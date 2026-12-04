@@ -180,12 +180,19 @@ mod service {
             role_id: Option<u8>,
         ) -> async_graphql::Result<Connection<RawKey, RoleMap>> {
             if let Some(role_id) = role_id {
-                TableQuery::subindex::<AccountNumber>(
-                    RoleMapTable::with_service(guilds::SERVICE).get_index_pk(),
-                    &(fractal, role_id),
-                )
-                .query()
-                .await
+                // `(fractal, role_id)` is the whole primary key: there is that
+                // one row or none. It is fetched by its key and returned as
+                // the only edge of a connection with no page on either side,
+                // which is what a range query over that key gave, for one
+                // read in place of four range calls.
+                let index = RoleMapTable::with_service(guilds::SERVICE).get_index_pk();
+                let mut conn = Connection::new(false, false);
+                if let Some(row) = index.get(&(fractal, role_id)) {
+                    let mut key = index.prefix.clone();
+                    key.extend_from_slice(&psio::to_key(&(fractal, role_id)));
+                    conn.edges.push(connection::Edge::new(RawKey::new(key), row));
+                }
+                Ok(conn)
             } else {
                 TableQuery::subindex::<AccountNumber>(
                     RoleMapTable::with_service(guilds::SERVICE).get_index_pk(),

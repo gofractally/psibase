@@ -124,15 +124,21 @@ impl RateLimitPricing {
         crate::db::write::<RateLimitPricingTable, _>().put(&row).unwrap();
     }
 
-    fn update<F: FnOnce(&mut RateLimitPricing)>(resource: ResourceType, f: F) {
-        let id = resource.as_id();
-        let table = crate::db::write::<RateLimitPricingTable, _>();
-        let mut row = table
-            .get_index_pk()
-            .get(&id)
-            .expect(&format!("resource {} not initialized", resource.name()));
-        f(&mut row);
-        table.put(&row).unwrap();
+    /// Writes the row back. The row was read by the caller (`get`,
+    /// `get_assert`) and is changed in place, so that a change costs one
+    /// read and one write, not a second read of the same row.
+    ///
+    /// WARNING: between the caller's read and this write, nothing may change
+    /// the row in the database, because this writes the whole row as the
+    /// caller holds it. So in that span: no call to another service that
+    /// could come back into this one and update the row, and no database
+    /// write of this service's whose size changes (the node reports such a
+    /// write through `useDiskSys`, which updates pricing rows: that nested
+    /// update would be overwritten here).
+    /// `consume` and `new_block` call `diff-adj` in that span, as `update`
+    /// did between its own read and write: `diff-adj` does not call back.
+    fn save(&self) {
+        crate::db::write::<RateLimitPricingTable, _>().put(self).unwrap();
     }
 
     pub fn get_assert(resource: ResourceType) -> Self {
@@ -148,20 +154,18 @@ impl RateLimitPricing {
         ResourceType::from_id(self.resource_id)
     }
 
-    pub fn set_num_blocks_to_average(&self, num_blocks: u8) {
-        Self::update(self.resource(), |r| r.num_blocks_to_average = num_blocks);
+    pub fn set_num_blocks_to_average(&mut self, num_blocks: u8) {
+        self.num_blocks_to_average = num_blocks;
+        self.save();
     }
 
-    pub fn consume(&self, amount: u64) -> u64 {
+    pub fn consume(&mut self, amount: u64) -> u64 {
         let resource = self.resource();
-        let mut price = 0u64;
-        let mut billable_unit = 0u64;
 
-        Self::update(resource, |r| {
-            r.current_usage += amount;
-            price = r.price();
-            billable_unit = r.billable_unit;
-        });
+        self.current_usage += amount;
+        let price = self.price();
+        let billable_unit = self.billable_unit;
+        self.save();
 
         // Round up to the nearest billable unit
         let amount_units = amount.div_ceil(billable_unit);
@@ -171,19 +175,17 @@ impl RateLimitPricing {
             .expect(&format!("{} usage overflow", resource.name()))
     }
 
-    pub fn new_block(&self) -> u32 {
+    pub fn new_block(&mut self) -> u32 {
         let resource = self.resource();
-        let mut last_block_usage_ppm = 0u32;
 
-        Self::update(resource, |r| {
-            last_block_usage_ppm = update_average_usage(
-                &mut r.avg_usage,
-                &mut r.current_usage,
-                r.num_blocks_to_average,
-                capacity(resource),
-                r.diff_adjust_id,
-            );
-        });
+        let last_block_usage_ppm = update_average_usage(
+            &mut self.avg_usage,
+            &mut self.current_usage,
+            self.num_blocks_to_average,
+            capacity(resource),
+            self.diff_adjust_id,
+        );
+        self.save();
 
         last_block_usage_ppm
     }
@@ -206,17 +208,16 @@ impl RateLimitPricing {
         DiffAdjust::call().set_targets(self.diff_adjust_id, idle_ppm, congested_ppm);
     }
 
-    pub fn set_change_rates(&self, doubling_time_sec: u32, halving_time_sec: u32) {
+    pub fn set_change_rates(&mut self, doubling_time_sec: u32, halving_time_sec: u32) {
         assert!(
             doubling_time_sec > 0,
             "doubling time must be greater than 0",
         );
         assert!(halving_time_sec > 0, "halving time must be greater than 0");
 
-        Self::update(self.resource(), |r| {
-            r.doubling_time_sec = doubling_time_sec;
-            r.halving_time_sec = halving_time_sec;
-        });
+        self.doubling_time_sec = doubling_time_sec;
+        self.halving_time_sec = halving_time_sec;
+        self.save();
 
         DiffAdjust::call().set_ppm(
             self.diff_adjust_id,
@@ -225,8 +226,9 @@ impl RateLimitPricing {
         );
     }
 
-    pub fn set_billable_unit(&self, unit: u64) {
-        Self::update(self.resource(), |r| r.billable_unit = unit);
+    pub fn set_billable_unit(&mut self, unit: u64) {
+        self.billable_unit = unit;
+        self.save();
     }
 
     pub fn get_billable_unit(&self) -> u64 {

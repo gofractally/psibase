@@ -479,11 +479,16 @@ namespace SystemService
          return exists;
       }
 
-      std::optional<psibase::AccountNumber> getProxy(const psibase::AccountNumber& account)
+      // A site's configuration is one row. Serving a file needs several of
+      // its fields (SPA, proxy, policy, caching): the row is read once per
+      // site a request touches and handed to whatever needs it.
+      std::optional<SiteConfigRow> getSiteConfig(const psibase::AccountNumber& account)
       {
-         auto table      = Sites::Tables{getReceiver(), KvMode::read}.open<SiteConfigTable>();
-         auto siteConfig = table.get(account);
+         return Sites::Tables{getReceiver(), KvMode::read}.open<SiteConfigTable>().get(account);
+      }
 
+      std::optional<psibase::AccountNumber> getProxy(const std::optional<SiteConfigRow>& siteConfig)
+      {
          if (!siteConfig || !siteConfig->proxyAccount)
          {
             return std::nullopt;
@@ -492,48 +497,61 @@ namespace SystemService
          return *siteConfig->proxyAccount;
       }
 
-      bool useSpa(const psibase::AccountNumber& account)
+      // A site and its configuration, as read
+      struct SiteAndConfig
       {
-         auto siteConfig =
-             Sites::Tables{getReceiver(), KvMode::read}.open<SiteConfigTable>().get(account);
-         return siteConfig && siteConfig->spa;
+         psibase::AccountNumber       account;
+         std::optional<SiteConfigRow> config;
+      };
+
+      // Looks for `target` on `site`, then along its proxy chain. `site` comes
+      // in as the site asked, with its configuration, and is left as the last
+      // site looked on, with that site's configuration: when content is
+      // found, the site it was found on.
+      std::optional<SitesContentRow> getContentRow(SiteAndConfig& site, const std::string& target)
+      {
+         auto index = Sites::Tables{getReceiver(), KvMode::read}
+                          .open<SitesContentTable>()
+                          .getIndex<0>();
+
+         while (true)
+         {
+            std::optional<SitesContentRow> content;
+
+            if (site.config && site.config->spa)
+            {
+               auto t  = isStaticAsset(target) ? target : "/index.html";
+               content = index.get(SitesContentKey{site.account, t});
+            }
+            else
+            {
+               content = index.get(SitesContentKey{site.account, target});
+               if (!content)
+               {
+                  auto t  = target.ends_with('/') ? target : target + '/';
+                  content = index.get(SitesContentKey{site.account, t + "index.html"});
+               }
+            }
+
+            if (content)
+            {
+               return content;
+            }
+
+            auto proxyTarget = getProxy(site.config);
+            if (!proxyTarget)
+            {
+               return std::nullopt;
+            }
+            site = SiteAndConfig{*proxyTarget, getSiteConfig(*proxyTarget)};
+         }
       }
 
       std::optional<SitesContentRow> getContentRow(const psibase::AccountNumber& account,
                                                    const std::string&            target)
       {
-         auto tables = Sites::Tables{getReceiver(), KvMode::read};
-         auto isSpa  = useSpa(account);
-
-         std::optional<SitesContentRow> content;
-
-         auto index = tables.open<SitesContentTable>().getIndex<0>();
-
-         if (isSpa)
-         {
-            auto t  = isStaticAsset(target) ? target : "/index.html";
-            content = index.get(SitesContentKey{account, t});
-         }
-         else
-         {
-            content = index.get(SitesContentKey{account, target});
-            if (!content)
-            {
-               auto t  = target.ends_with('/') ? target : target + '/';
-               content = index.get(SitesContentKey{account, t + "index.html"});
-            }
-         }
-
-         if (!content)
-         {
-            auto proxyTarget = getProxy(account);
-            if (proxyTarget)
-            {
-               content = getContentRow(*proxyTarget, target);
-            }
-         }
-
-         return content;
+         SiteAndConfig site{account, getSiteConfig(account)};
+         return getContentRow(site, target);
       }
 
       // Whether the client prefers HTML over the plain-text 404. Subresource loads, fetch(), and CLI
@@ -544,12 +562,14 @@ namespace SystemService
                 acceptWeight(request.headers, "text", "plain");
       }
 
-      // The page to serve, with a 404 status, when a request matches none of `account`'s content
+      // The page to serve, with a 404 status, when a request matches none of `account`'s content.
+      // `hasProxy`: whether `account`'s configuration names a proxy.
       std::optional<SitesContentRow> getDefaultPage(const psibase::AccountNumber& account,
-                                                    const HttpRequest&            request)
+                                                    const HttpRequest&            request,
+                                                    bool                          hasProxy)
       {
          if (!prefersHtml(request) || account == Sites::service ||
-             account == HttpServer::commonApiService || getProxy(account))
+             account == HttpServer::commonApiService || hasProxy)
          {
             return std::nullopt;
          }
@@ -610,21 +630,50 @@ namespace SystemService
          Tables tables{getReceiver(), KvMode::read};
          auto   target = request.path();
 
-         auto content  = getContentRow(account, target);
+         // The site's configuration is read once and used for everything
+         // serving the file needs of it.
+         SiteAndConfig site{account, getSiteConfig(account)};
+         bool          hasProxy = getProxy(site.config).has_value();
+
+         auto content  = getContentRow(site, target);
          bool notFound = false;
          if (!content)
          {
-            content  = getDefaultPage(account, request);
+            content  = getDefaultPage(account, request, hasProxy);
             notFound = content.has_value();
          }
 
          if (content)
          {
-            std::string cspHeader =
-                getCspHeader(content, content->account, cspRootDomain(rootHost, request));
+            // The configuration of the site the content belongs to. Finding
+            // the content left it in `site`; a page served in place of a
+            // missing file is another site's, whose configuration is read
+            // if it is needed.
+            auto contentConfig = [&]() -> const std::optional<SiteConfigRow>&
+            {
+               if (site.account != content->account)
+                  site = SiteAndConfig{content->account, getSiteConfig(content->account)};
+               return site.config;
+            };
+
+            std::string cspHeader = DEFAULT_CSP_HEADER;
+            if (content->csp.has_value())
+            {
+               cspHeader = *content->csp;
+            }
+            else if (const auto& config = contentConfig(); config && config->globalCsp)
+            {
+               cspHeader = *config->globalCsp;
+            }
+            cspHeader = expandCspKeywords(std::move(cspHeader), cspRootDomain(rootHost, request));
             auto etag = psio::to_hex(content->contentHash.data(), content->contentHash.data() + 8);
 
-            bool        caching = !notFound && useCache(content->account);
+            bool caching = false;
+            if (!notFound)
+            {
+               const auto& config = contentConfig();
+               caching            = !config || config->cache;
+            }
             const char* cacheControl =
                 caching && namesContent(request, target, *content, etag) ? keepForever : revalidate;
 
@@ -931,34 +980,6 @@ namespace SystemService
       }
       row->proxyAccount = std::nullopt;
       table.put(*row);
-   }
-
-   std::string Sites::getCspHeader(const std::optional<SitesContentRow>& content,
-                                   const AccountNumber&                  account,
-                                   std::string_view                      rootDomain)
-   {
-      std::string cspHeader = DEFAULT_CSP_HEADER;
-      if (content && content->csp.has_value())
-      {
-         cspHeader = *content->csp;
-      }
-      else
-      {
-         auto siteConfig = open<SiteConfigTable>(KvMode::read).get(account);
-         if (siteConfig && siteConfig->globalCsp)
-         {
-            cspHeader = *siteConfig->globalCsp;
-         }
-      }
-      return expandCspKeywords(std::move(cspHeader), rootDomain);
-   }
-
-   bool Sites::useCache(const AccountNumber& account)
-   {
-      auto siteConfig = open<SiteConfigTable>(KvMode::read)
-                            .get(account)
-                            .value_or(SiteConfigRow{.account = getSender()});
-      return siteConfig.cache;
    }
 
    namespace

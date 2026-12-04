@@ -289,7 +289,7 @@ mod service {
         // The row settlement adds this receiver's fees to
         FeesOwed::open(fee_receiver);
 
-        let pricing = CapacityPricing::get_assert(Disk);
+        let mut pricing = CapacityPricing::get_assert(Disk);
         pricing.reduce_reserve_budget(pricing.max_reserve - max_supply);
     }
 
@@ -389,11 +389,11 @@ mod service {
         let Some((account, sub)) = tx_cache::billable::billed() else {
             return;
         };
-        if !is_billing_enabled() {
+        let Some(config) = BillingConfig::get_enabled() else {
             return;
-        }
-        balance_cache::refresh(account, sub.clone());
-        CpuLimit::rpc().setCpuLimit(get_cpu_limit(account, sub));
+        };
+        balance_cache::refresh(config.token, account, sub.clone());
+        CpuLimit::rpc().setCpuLimit(Some(cpu_limit(&config, account, sub)));
     }
 
     /// Empties the sender's named reserve `sub_account` into the sender's main
@@ -413,8 +413,14 @@ mod service {
             "cannot delete a sub-account that has pending billing this transaction",
         );
 
+        // `config` was read at the top and is used again after the transfer
+        // below (for the CPU limit), where it used to be read anew. That is
+        // sound while a `tokens2` transfer calls nobody who could change the
+        // billing configuration: `tokens2` has no receiver hooks, and
+        // `init_billing` / `enable_billing` take this service itself as the
+        // sender. A hook on transfers would make that worth checking again.
         let sub = Some(sub_account);
-        let balance = UserSettings::get_resource_balance(sender, sub.clone()).value;
+        let balance = fuel::balance(config.token, fuel::fuel(sender, &sub));
         if balance != 0 {
             fuel::transfer(
                 config.token,
@@ -423,7 +429,7 @@ mod service {
                 balance,
             );
             balance_cache::moved(sender, None, balance as i128);
-            refresh_cpu_limit(sender, None);
+            refresh_cpu_limit(&config, sender, None);
         }
     }
 
@@ -675,8 +681,7 @@ mod service {
         let amount_bits = amount_bytes.checked_mul(8).expect("network usage overflow");
         let sub = tx_cache::billable::get_sub(user);
         let raw_cost = RateLimitPricing::get_assert(Net).consume(amount_bits);
-        let cost = if is_billing_enabled() { raw_cost } else { 0 };
-        accrual::rate_limited::consume(Net, user, sub, cost);
+        let cost = bill_rate_limited(Net, user, sub, raw_cost);
 
         let amount = to_i64(amount_bytes, "Consumed network bandwidth");
         let cost = to_i64(cost, "Consumed network bandwidth cost");
@@ -696,8 +701,7 @@ mod service {
 
         let sub = tx_cache::billable::get_sub(user);
         let raw_cost = RateLimitPricing::get_assert(Cpu).consume(amount_ns);
-        let cost = if is_billing_enabled() { raw_cost } else { 0 };
-        accrual::rate_limited::consume(Cpu, user, sub, cost);
+        let cost = bill_rate_limited(Cpu, user, sub, raw_cost);
 
         let amount = to_i64(amount_ns, "Consumed CPU");
         let cost = to_i64(cost, "Consumed CPU cost");
@@ -762,8 +766,10 @@ mod service {
         // settled, whether or not billing has been enabled by then: what they
         // write is accounted like everything written before billing, on the
         // curve alone.
-        let billing =
-            is_billing_enabled() && tx_cache::billable::get_billable_account().is_some();
+        // (Read from the table, not through the `is_billing_enabled` action,
+        // which would check `init` a second time on every write.)
+        let billing = BillingConfig::get_enabled().is_some()
+            && tx_cache::billable::get_billable_account().is_some();
         let sub = tx_cache::billable::get_sub(user);
 
         let cost = match db_id {
@@ -778,11 +784,12 @@ mod service {
                     }
                 } else {
                     // amount_bytes < 0
-                    let (user_refund, fee) =
-                        CapacityPricing::get_assert(Disk).free((-amount_bytes) as u64);
+                    let mut pricing = CapacityPricing::get_assert(Disk);
+                    let (user_refund, fee) = pricing.free((-amount_bytes) as u64);
                     if billing {
+                        // `pricing` is the row as `free` wrote it.
                         let refund =
-                            accrual::capacity_limited::free(Disk, user, sub, user_refund, fee);
+                            accrual::capacity_limited::free(&pricing, user, sub, user_refund, fee);
                         -(to_i64(refund, "Disk refund"))
                     } else {
                         0
@@ -850,25 +857,49 @@ mod service {
     /// transaction that funds itself part-way is still stopped at what it
     /// could afford before. Does nothing unless `account`/`sub_account` is the
     /// balance the running transaction is billed to.
-    fn refresh_cpu_limit(account: AccountNumber, sub_account: Option<String>) {
+    ///
+    /// `config` is the billing configuration, already read by the caller.
+    fn refresh_cpu_limit(config: &BillingConfig, account: AccountNumber, sub_account: Option<String>) {
         if !tx_cache::billable::is_billed(account, &sub_account) {
             return;
         }
-        CpuLimit::rpc().setCpuLimit(get_cpu_limit(account, sub_account));
+        let limit = config
+            .enabled
+            .then(|| cpu_limit(config, account, sub_account));
+        CpuLimit::rpc().setCpuLimit(limit);
     }
 
     fn get_cpu_limit(account: AccountNumber, sub_account: Option<String>) -> Option<u64> {
-        if !is_billing_enabled() {
-            return None;
-        }
+        BillingConfig::get_enabled().map(|config| cpu_limit(&config, account, sub_account))
+    }
 
+    /// Charges `raw_cost` of a rate-limited resource to `user` if billing is
+    /// enabled, and returns what was charged. The billing configuration is
+    /// read once, for both whether to bill and the token to bill in.
+    fn bill_rate_limited(
+        resource: ResourceType,
+        user: AccountNumber,
+        sub: Option<String>,
+        raw_cost: u64,
+    ) -> u64 {
+        let Some(config) = BillingConfig::get_enabled() else {
+            return 0;
+        };
+        accrual::rate_limited::consume(config.token, resource, user, sub, raw_cost);
+        raw_cost
+    }
+
+    /// The CPU limit while billing is enabled; `config` is the billing
+    /// configuration, already read by the caller.
+    fn cpu_limit(config: &BillingConfig, account: AccountNumber, sub_account: Option<String>) -> u64 {
         let cpu_pricing = RateLimitPricing::get_assert(Cpu);
-        let res_balance = balance_cache::get_available(account, sub_account).value;
+        let res_balance = balance_cache::get_available(config.token, account, sub_account).value;
 
         let price_per_unit = cpu_pricing.price();
         let ns_per_unit = cpu_pricing.billable_unit;
 
-        let full_block_units = NetworkSpecs::get_assert().cpu_ns / ns_per_unit; // rounded down
+        let block_cpu_ns = NetworkSpecs::get_assert().cpu_ns;
+        let full_block_units = block_cpu_ns / ns_per_unit; // rounded down
         let affordable_units = res_balance / price_per_unit;
         let limit_units = min(full_block_units, affordable_units);
         let mut limit_ns = limit_units * ns_per_unit;
@@ -879,9 +910,9 @@ mod service {
         //   the transaction at the end.
         const CPU_LEEWAY: u64 = 5_000_000u64; // 5 ms
         limit_ns = limit_ns.saturating_add(CPU_LEEWAY);
-        limit_ns = min(limit_ns, NetworkSpecs::get_assert().cpu_ns);
+        limit_ns = min(limit_ns, block_cpu_ns);
 
-        Some(limit_ns)
+        limit_ns
     }
 
     // This function is used to warm the balance_cache for any accounts whose resource token
@@ -889,11 +920,11 @@ mod service {
     // any such queries during the tx to hit the cache instead of triggering an inline action
     // call.
     fn warm_billable_account_caches(user_account: AccountNumber) {
-        if !BillingConfig::is_initialized() {
+        let Some(config) = BillingConfig::get() else {
             return;
-        }
+        };
 
-        let _ = balance_cache::get_available(user_account, None);
+        let _ = balance_cache::get_available(config.token, user_account, None);
     }
 
     /// A notification called before the start of a transaction that specifies the primary

@@ -250,3 +250,80 @@ fn an_offer_is_told_to_its_two_accounts_and_the_issuer(chain: psibase::Chain) ->
     assert_eq!(Wrapper::push_from(&chain, dave).getCredRecord(id + 1000).get()?.map(|offer| offer.debitor), None);
     Ok(())
 }
+
+// One pending NFT asked for by its number is fetched by its key
+// (gofractally/psibase#2402). The answer is the range query's, which a
+// request that carries a cursor still runs: the same edge, the same cursor,
+// no page on either side, and the same refusals. (`last` is left out: it
+// goes down the range query either way.)
+#[psibase::test_case(packages("Nft"))]
+fn a_pending_nft_asked_for_by_its_number_is_answered_as_the_range_query_answers(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    for account in [alice, bob] {
+        chain.new_account(account)?;
+    }
+    // Alice offers bob two; both wait for him.
+    let a = Wrapper::push_from(&chain, alice);
+    let first = a.mint(None).get()?;
+    let second = a.mint(None).get()?;
+    let third = a.mint(None).get()?;
+    a.credit(first, bob, "".into()).get()?;
+    a.credit(second, bob, "".into()).get()?;
+    chain.finish_block();
+
+    let token = chain.login(bob, Wrapper::SERVICE)?;
+    let ask = |args: &str| -> Result<serde_json::Value, psibase::Error> {
+        let query = format!(
+            r#"{{ userPending(user: "bob"{args}) {{ pageInfo {{ hasPreviousPage hasNextPage startCursor endCursor }} edges {{ cursor node {{ user nftId }} }} }} }}"#
+        );
+        Ok(chain.graphql_auth(Wrapper::SERVICE, &query, &token)?)
+    };
+
+    // By its number: the one row, and no page before or after it.
+    let one = ask(&format!(", nftId: {first}"))?;
+    let page = &one["data"]["userPending"];
+    assert_eq!(page["edges"].as_array().map(|edges| edges.len()), Some(1), "{one}");
+    assert_eq!(page["edges"][0]["node"], serde_json::json!({"user": "bob", "nftId": first}), "{one}");
+    assert_eq!(page["pageInfo"]["hasPreviousPage"], false, "{one}");
+    assert_eq!(page["pageInfo"]["hasNextPage"], false, "{one}");
+    let cursor = page["edges"][0]["cursor"].as_str().expect("a cursor").to_string();
+    assert_eq!(page["pageInfo"]["startCursor"], cursor.as_str());
+    assert_eq!(page["pageInfo"]["endCursor"], cursor.as_str());
+
+    // The list of all of bob's holds the same edge, under the same cursor.
+    let all = ask("")?;
+    let edges = all["data"]["userPending"]["edges"].as_array().expect("edges").clone();
+    assert_eq!(edges.len(), 2, "{all}");
+    assert!(edges.contains(&page["edges"][0]), "{all}");
+
+    // A cursor just past the row leaves it in range, and sends the request
+    // down the range query: every answer is the same with and without it.
+    let past = format!(r#", before: "{cursor}00""#);
+    for id in [first, second, third, third + 1000] {
+        for limit in ["", ", first: 1", ", first: 5", ", first: 0", ", first: -1"] {
+            let args = format!(", nftId: {id}{limit}");
+            let by_key = ask(&args)?;
+            let by_range = ask(&format!("{args}{past}"))?;
+            if id == first {
+                assert_eq!(by_key, by_range, "{args}");
+            } else {
+                // The cursor is of another row; these have none of their own
+                // to compare cursors by, or a different one.
+                assert_eq!(by_key["errors"], by_range["errors"], "{args}");
+            }
+            let found = by_key["data"]["userPending"]["edges"].as_array().map(|edges| edges.len());
+            let refused = !by_key["errors"].is_null();
+            let none_wanted = limit.ends_with(": 0");
+            let pending = id == first || id == second;
+            assert_eq!(found, if refused { None } else { Some((pending && !none_wanted) as usize) }, "{args}: {by_key}");
+        }
+    }
+    // The second, the same way, against a cursor just past it
+    let two = ask(&format!(", nftId: {second}"))?;
+    let cursor = two["data"]["userPending"]["edges"][0]["cursor"].as_str().expect("a cursor").to_string();
+    assert_eq!(two, ask(&format!(r#", nftId: {second}, before: "{cursor}00""#))?);
+    assert_eq!(two["data"]["userPending"]["edges"][0]["node"]["nftId"], second);
+    Ok(())
+}

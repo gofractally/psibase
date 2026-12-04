@@ -207,11 +207,7 @@ namespace SystemService
       void clearProxy();
 
      private:
-      bool                              useCache(const psibase::AccountNumber& account);
       std::optional<psibase::HttpReply> serveSitesApp(const psibase::HttpRequest& request);
-      std::string                       getCspHeader(const std::optional<SitesContentRow>& content,
-                                                     const psibase::AccountNumber&         account,
-                                                     std::string_view rootDomain);
    };
 
    PSIO_REFLECT(

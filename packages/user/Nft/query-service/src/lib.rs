@@ -265,6 +265,38 @@ mod service {
             self.check_user_auth(user)?;
 
             if let Some(nft_id) = nft_id {
+                // `(user, nft_id)` is the whole primary key: the subindex
+                // below holds that one row or none. Asked forwards and
+                // without a cursor, the answer is that row, fetched by its
+                // key, as the only edge of a connection with no page on
+                // either side: what the range query below gives, for one
+                // read in place of four range calls. A request with a cursor
+                // or with `last` keeps the range query: its answer depends
+                // on the cursor's bytes, and on how the library pages
+                // backwards.
+                if before.is_none() && after.is_none() && last.is_none() {
+                    let index = UserPendingTable::with_service(psibase::services::nft::SERVICE)
+                        .get_index_pk();
+                    return connection::query_with(
+                        None::<String>,
+                        None::<String>,
+                        first,
+                        None,
+                        |_: Option<RawKey>, _: Option<RawKey>, first: Option<usize>, _: Option<usize>| async move {
+                            let mut conn = Connection::new(false, false);
+                            // `first: 0` asks for no rows
+                            if first != Some(0) {
+                                if let Some(row) = index.get(&(user, nft_id)) {
+                                    let mut key = index.prefix.clone();
+                                    key.extend_from_slice(&psio::to_key(&(user, nft_id)));
+                                    conn.edges.push(connection::Edge::new(RawKey::new(key), row));
+                                }
+                            }
+                            Ok::<_, &'static str>(conn)
+                        },
+                    )
+                    .await;
+                }
                 TableQuery::subindex::<NID>(
                     UserPendingTable::with_service(psibase::services::nft::SERVICE).get_index_pk(),
                     &(user, nft_id),

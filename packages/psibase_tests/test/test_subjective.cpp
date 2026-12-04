@@ -6,6 +6,7 @@
 #include <services/test/AsRpc.hpp>
 #include <services/test/SubjectiveCounterService.hpp>
 #include <services/test/SubjectiveDb.hpp>
+#include <services/test/XDbProbe.hpp>
 #include <services/test/XSudo.hpp>
 
 using namespace psibase;
@@ -161,4 +162,135 @@ TEST_CASE("replay subjective")
    CHECK(t.get<int>(SubjectiveCounterService::service, "/value") == 2);
    sync();
    CHECK(u.get<int>(SubjectiveCounterService::service, "/value") == 1);
+}
+
+namespace
+{
+   // The file a test service is installed from, and its code row as a local service
+   CodeRow localCodeRow(AccountNumber account, std::string_view filename, std::uint64_t flags)
+   {
+      auto code = readWholeFile(filename);
+      return CodeRow{account, flags, sha256(code.data(), code.size()), 0, 0};
+   }
+}  // namespace
+
+// What the db service keeps of a sender's code rows within one transaction
+// or request must not outlive a change of those rows
+// (gofractally/psibase#2402).
+TEST_CASE("x-db: privilege taken away in the middle of a transaction")
+{
+   DefaultTestChain t;
+   auto             probe = AccountNumber{"probe"};
+   auto             other = AccountNumber{"probe2"};
+   t.addService(probe, "XDbProbe.wasm", XDbProbe::flags);
+   t.addService(other, "XDbProbe.wasm", XDbProbe::flags);
+   t.startBlock();
+
+   transactor<XDbProbe> asProbe{probe, probe};
+   transactor<XDbProbe> asOther{other, other};
+   transactor<SetCode>  setCode{SetCode::service, SetCode::service};
+   auto                 run = [&](std::vector<Action> actions, const std::string& error = "")
+   {
+      // A block of its own: the same actions are sent more than once
+      t.startBlock();
+      expect(t.pushTransaction(t.makeTransaction(std::move(actions))), error);
+   };
+   const std::string refused = "Service cannot write this db";
+
+   // The chain marks it privileged: it may write its node-local tables
+   run({asProbe.openWrite(), asProbe.openWrite()});
+
+   // The flag goes between two opens of one transaction: the db service
+   // answered "privileged" for the first and must not answer it from
+   // memory for the second
+   run({asProbe.openWrite(), setCode.setFlags(probe, 0), asProbe.openWrite()}, refused);
+   run({asProbe.openWrite(), setCode.setFlags(probe, 0), asOther.openWrite(), asProbe.openWrite()},
+       refused);
+   // The flag is taken away and the table opened in one transaction: refused
+   run({setCode.setFlags(probe, 0), asProbe.openWrite()}, refused);
+   // ... also when the db service is running already and has answered
+   // for another service, and for this one where it needed no privilege
+   run({asOther.openWrite(), setCode.setFlags(probe, 0), asProbe.openWrite()}, refused);
+   run({asOther.openWrite(), asOther.openWrite(), setCode.setFlags(probe, 0), asOther.openWrite(),
+        asProbe.openWrite()},
+       refused);
+   // Those transactions failed and changed nothing
+   run({asProbe.openWrite()});
+
+   // Given in the transaction that opens: allowed
+   run({setCode.setFlags(probe, 0)});
+   run({asProbe.openWrite()}, refused);
+   run({asOther.openWrite(), setCode.setFlags(probe, XDbProbe::flags), asProbe.openWrite()});
+
+   // Taken away in one transaction, refused in the next of the same block
+   t.startBlock();
+   expect(t.pushTransaction(t.makeTransaction({asProbe.openWrite()})));
+   expect(t.pushTransaction(t.makeTransaction({setCode.setFlags(probe, 0)})));
+   expect(t.pushTransaction(t.makeTransaction({asProbe.openNative(), asProbe.openWrite()})),
+          "Service cannot access this db");
+   expect(t.pushTransaction(t.makeTransaction({asOther.openWrite(), asProbe.openWrite()})),
+          refused);
+
+}
+
+// Nothing the db service read in one request is there in the next: the
+// instance that kept it is gone with its request. A service is read as
+// not local in one request, made a privileged local service by the node
+// (not through the db service, which therefore cannot know), and asked
+// again in the next.
+TEST_CASE("x-db: nothing is kept from one request to the next")
+{
+   DefaultTestChain t;
+   auto             probe = AccountNumber{"probe"};
+   t.addService(probe, "XDbProbe.wasm", XDbProbe::flags);
+   t.from(probe).to<HttpServer>().registerServer(probe);
+   t.startBlock();
+   auto status = [&](std::string_view path)
+   {
+      auto reply = t.post(probe, path, PsszBody{std::tuple{}});
+      INFO(std::string(reply.body.data(), reply.body.size()));
+      return (int)reply.status;
+   };
+
+   // Privileged on the chain, not local: its own table, not the native ones
+   CHECK(status("/write") == 200);
+   CHECK(status("/native") == 500);
+   CHECK(status("/write") == 200);
+
+   addLocalService(t, probe, "XDbProbe.wasm", XDbProbe::flags);
+   registerLocalServer(t, probe);
+
+   CHECK(status("/native") == 200);
+   CHECK(status("/write") == 200);
+}
+
+TEST_CASE("x-db: a local code row installed in the middle of a request")
+{
+   DefaultTestChain t;
+   auto             probe     = AccountNumber{"probe"};
+   auto             installer = AccountNumber{"x-probe"};
+   // On the chain and privileged there, not a local service
+   t.addService(probe, "XDbProbe.wasm", XDbProbe::flags);
+   t.from(probe).to<HttpServer>().registerServer(probe);
+   // A privileged local service, which may write the node-local native tables
+   t.addAccount(installer);
+   addLocalService(t, installer, "XDbProbe.wasm", XDbProbe::flags);
+   t.startBlock();
+
+   auto row = localCodeRow(probe, "XDbProbe.wasm", XDbProbe::flags);
+   // The code itself is there already (the installer runs the same file);
+   // the request installs the row that makes `probe` a local service.
+
+   // Not local: the node-local native tables are closed to it, in a
+   // transaction and in a request alike
+   expect(t.pushTransaction(
+              t.makeTransaction({transactor<XDbProbe>{probe, probe}.openNative()})),
+          "Service cannot access this db");
+
+   // One request: it opens its own table to write (the db service reads
+   // that it is not local), is made a privileged local service, and opens
+   // the native tables, which only a privileged local service may
+   auto reply = t.post(probe, "/", PsszBody{std::tuple{installer, row}});
+   INFO(std::string(reply.body.data(), reply.body.size()));
+   CHECK((int)reply.status == 200);
 }

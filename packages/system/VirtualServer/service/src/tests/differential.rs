@@ -1,0 +1,498 @@
+//! The service as it is now against the service as it was, on the same
+//! chain (gofractally/psibase#2402).
+//!
+//! The changes of #2402 remove database reads and must change nothing
+//! else: the same rows written, the same values returned, the same errors,
+//! the same events. So the same transactions are run on two copies of one
+//! chain, one running this crate's service and one running a pinned build
+//! of the service from before those changes, and everything the two leave
+//! behind is compared: every row of the objective databases, every
+//! transaction trace, every event.
+//!
+//! THE OLD SERVICE is not in the repository. It is this crate at commit
+//! 950038802 (the parent of the first #2402 change, e38905be1), built by
+//! `tools/vserver-baseline.sh <build-dir>`, which prints the file's path;
+//! the test is given that path in the environment variable
+//! `VSERVER_BASELINE_WASM` and checks the file against `BASELINE_SHA256`
+//! below (made with rustc 1.100.0; the script builds at a fixed path,
+//! which the bytes depend on). Without the variable the test says so and
+//! does nothing.
+//!
+//! The baseline is replaced deliberately. When the service is MEANT to
+//! behave differently (a new field, a changed price), this test fails;
+//! then the script's commit and the sha256 here are moved to the revision
+//! just before the next change that is meant to alter nothing, in one
+//! commit that says so.
+//!
+//! THE CLOCK: a transaction is billed for the CPU time it took, which is
+//! never the same twice. Both copies run the mock `cpu-limit` service of
+//! the tree's tests (packages/psibase_tests/src/MockCpuLimit.cpp), which
+//! reports 100 microseconds for every transaction and enforces no limit.
+//! It is taken as the build made it, `MockCpuLimit.wasm` in the build
+//! directory (found from the tester's data directory, or named in
+//! `MOCK_CPU_LIMIT_WASM`).
+
+use super::helpers::{buy_fuel, initial_setup, send, Tokens2, FEES};
+use super::query::{get_disk_state, get_network_vars, get_server_specs};
+use crate::tables::tables::BufferConfig;
+use crate::Wrapper;
+use psibase::services::tokens2::Address;
+use psibase::services::token_types::{Quantity, TID};
+use psibase::services::virtual_server::fuel_address;
+use psibase::{
+    account, tester::PRODUCER_ACCOUNT, AccountNumber, ActionTrace, Chain, CodeByHashRow, CodeRow,
+    DbId, InnerTraceEnum, KvHandle, KvMode, Push, ServiceWrapper, SignedTransaction, Table,
+    Transaction,
+    TransactionTrace, CODE_BY_HASH_TABLE, NATIVE_TABLE_PRIMARY_INDEX,
+};
+
+/// The commit the baseline is built from and the sha256 of the build
+/// (`tools/vserver-baseline.sh`).
+const BASELINE_COMMIT: &str = "950038802";
+const BASELINE_SHA256: &str = "01D4D0DE2DA59E35B94775A5695B48B86EBFE7EBFE7AB42698ED08CB8FE3DB96";
+
+/// The old service and the mock clock, or why the test cannot run.
+fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
+    let baseline = std::env::var("VSERVER_BASELINE_WASM").map_err(|_| {
+        format!(
+            "VSERVER_BASELINE_WASM is not set (the service at {BASELINE_COMMIT}, built by tools/vserver-baseline.sh)"
+        )
+    })?;
+    // From here on the test was asked for: what is wrong is an error.
+    let old = std::fs::read(&baseline)
+        .unwrap_or_else(|e| panic!("VSERVER_BASELINE_WASM={baseline}: {e}"));
+    let sha = psio::to_hex(&psibase::sha256(&old)[..]);
+    assert!(
+        sha.eq_ignore_ascii_case(BASELINE_SHA256),
+        "{baseline} is not the baseline this test was reviewed against: its sha256 is {sha}, expected {BASELINE_SHA256} (commit {BASELINE_COMMIT}, tools/vserver-baseline.sh)"
+    );
+    let mock = std::env::var("MOCK_CPU_LIMIT_WASM").unwrap_or_else(|_| {
+        // <build>/share/psibase is the tester's data directory
+        let data = std::env::var("PSIBASE_DATADIR").expect("PSIBASE_DATADIR");
+        format!("{data}/../../MockCpuLimit.wasm")
+    });
+    let mock = std::fs::read(&mock).unwrap_or_else(|e| {
+        panic!("the mock cpu-limit service, {mock}: {e} (it is built with the tree's tests; or name it in MOCK_CPU_LIMIT_WASM)")
+    });
+    Ok((old, mock))
+}
+
+const CPU_LIMIT: AccountNumber = account!("cpu-limit");
+const TRANSACT: AccountNumber = psibase::services::transact::SERVICE;
+
+/// Puts `code` in place of the code `account` runs, in the chain's native
+/// tables directly: no transaction, so nothing is billed for it and the two
+/// copies of the chain stay the same in everything but this.
+fn replace_code(chain: &mut Chain, account: AccountNumber, code: &[u8]) {
+    let mut row = CodeRow {
+        codeNum: account,
+        flags: 0,
+        codeHash: Default::default(),
+        vmType: 0,
+        vmVersion: 0,
+    };
+    row = chain
+        .kv_get::<CodeRow, _>(DbId::Native, &row.key())
+        .unwrap()
+        .expect("the account runs a service");
+    row.codeHash = psibase::sha256(code);
+    let by_hash = CodeByHashRow {
+        codeHash: row.codeHash.clone(),
+        vmType: row.vmType,
+        vmVersion: row.vmVersion,
+        code: code.to_vec(),
+    };
+    chain.kv_put(DbId::Native, &by_hash.key(), &by_hash);
+    chain.kv_put(DbId::Native, &row.key(), &row);
+}
+
+/// Rows written between blocks are dropped when the next block starts,
+/// unless the tester is told to keep them as the chain's state.
+fn keep_what_was_written(chain: &Chain) {
+    chain.select_chain();
+    unsafe { commitState(psibase::tester_raw::get_selected_chain()) };
+    chain.start_block();
+}
+
+#[link(wasm_import_module = "psibase")]
+extern "C" {
+    /// psitest: makes what was written between blocks the chain's state.
+    fn commitState(chain_handle: u32);
+}
+
+/// Every row of a database of `chain`.
+fn rows(chain: &Chain, db: DbId) -> Vec<(Vec<u8>, Vec<u8>)> {
+    chain.select_chain();
+    let handle = KvHandle::new(db, &[], KvMode::Read);
+    let mut out = Vec::new();
+    let mut key = Vec::new();
+    while let Some(value) = psibase::kv_greater_equal_bytes(&handle, &key, 0) {
+        key = psibase::get_key_bytes();
+        out.push((key.clone(), value));
+        key.push(0);
+    }
+    out
+}
+
+/// What a trace says happened, without how long it took.
+fn told(trace: &TransactionTrace) -> Vec<String> {
+    fn walk(atrace: &ActionTrace, depth: usize, out: &mut Vec<String>) {
+        let a = &atrace.action;
+        out.push(format!(
+            "{depth} {} => {}::{} data={} retval={} error={:?}",
+            a.sender,
+            a.service,
+            a.method,
+            psio::to_hex(&a.rawData),
+            psio::to_hex(&atrace.raw_retval),
+            atrace.error_text(),
+        ));
+        for inner in &atrace.inner_traces {
+            match &inner.inner {
+                InnerTraceEnum::ActionTrace(child) => walk(child, depth + 1, out),
+                InnerTraceEnum::ConsoleTrace(console) => {
+                    out.push(format!("{depth} console {}", console.console))
+                }
+            }
+        }
+    }
+    let mut out = vec![format!("error={:?}", trace.error_text())];
+    for atrace in &trace.action_traces {
+        walk(atrace, 0, &mut out);
+    }
+    out
+}
+
+/// The innermost call of this service that failed: where a charge was refused.
+fn refused_in(trace: &TransactionTrace) -> Option<String> {
+    fn walk(atrace: &ActionTrace, found: &mut Option<String>) {
+        if atrace.error.is_some() && atrace.action.service == Wrapper::SERVICE {
+            *found = Some(atrace.action.method.to_string());
+        }
+        for inner in &atrace.inner_traces {
+            if let InnerTraceEnum::ActionTrace(child) = &inner.inner {
+                walk(child, found);
+            }
+        }
+    }
+    let mut found = None;
+    for atrace in &trace.action_traces {
+        walk(atrace, &mut found);
+    }
+    found
+}
+
+fn push_all(chain: &Chain, actions: Vec<psibase::Action>) -> TransactionTrace {
+    let mut trx = Transaction {
+        tapos: Default::default(),
+        actions,
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut trx, 2);
+    chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    })
+}
+
+fn transfer(token: TID, from: AccountNumber, to: Address, amount: u64) -> psibase::Action {
+    Tokens2::pack_from(from).transfer(
+        token,
+        Address::own(from),
+        to,
+        amount.into(),
+        "".into(),
+        vec![],
+        false,
+    )
+}
+
+const REFUSED: &str = "has insufficient resource balance";
+
+/// The transactions, the same for both copies. Returns each one's trace
+/// under a name.
+fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
+    let (alice, bob, carol) = (account!("alice"), account!("bob"), account!("carol"));
+    let own = || chain.propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE);
+    let as_transact = || chain.propose::<Wrapper>(PRODUCER_ACCOUNT, TRANSACT);
+    let mut traces = Vec::new();
+    let mut did = |name: &'static str, trace: TransactionTrace, error: Option<&str>| {
+        match (error, trace.error_text()) {
+            (None, None) => {}
+            (Some(wanted), Some(got)) if got.contains(wanted) => {}
+            (wanted, got) => panic!("{name}: expected {wanted:?}, got {got:?}"),
+        }
+        traces.push((name, trace));
+    };
+
+    // Billing: its configuration, the producer's fuel, on.
+    did("init_billing", own().init_billing(FEES, token).trace, None);
+    did("init_billing again", own().init_billing(FEES, token).trace, Some("Billing already initialized"));
+    did("fund producer", send(chain, token, alice, PRODUCER_ACCOUNT, 60_000_0000).trace, None);
+    did("producer's fuel", buy_fuel(chain, token, PRODUCER_ACCOUNT, PRODUCER_ACCOUNT, 10_000_0000).trace, None);
+    did("refresh_res, billing off", Wrapper::push_from(chain, alice).refresh_res().trace, None);
+    did("enable_billing", own().enable_billing().trace, None);
+    did("enable_billing again", own().enable_billing().trace, None);
+    did("alice's fuel", buy_fuel(chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).trace, None);
+    did("bob's fuel", buy_fuel(chain, token, PRODUCER_ACCOUNT, bob, 1_000_0000).trace, None);
+
+    // A transfer; a second, past the rows the first one made.
+    did("transfer", send(chain, token, alice, bob, 1).trace, None);
+    did("transfer again", send(chain, token, alice, bob, 1).trace, None);
+
+    // A row written and then freed, billing on: charged, then refunded.
+    let buffer = BufferConfig { threshold_percent: 0, capacity: 0 };
+    did("disk write", Wrapper::push_from(chain, alice).conf_buffer(Some(buffer)).trace, None);
+    did("disk free", Wrapper::push_from(chain, alice).conf_buffer(None).trace, None);
+    // Written and freed in one transaction, with a transfer between.
+    let buffer = BufferConfig { threshold_percent: 0, capacity: 0 };
+    did(
+        "disk write and free in one",
+        push_all(chain, vec![
+            Wrapper::pack_from(alice).conf_buffer(Some(buffer)),
+            transfer(token, alice, Address::own(bob), 2),
+            Wrapper::pack_from(alice).conf_buffer(None),
+        ]),
+        None,
+    );
+
+    // A named reserve pays for a transaction.
+    let games = fuel_address(alice, Some("games"));
+    did(
+        "fund a reserve",
+        Tokens2::push_from(chain, PRODUCER_ACCOUNT)
+            .transfer(token, Address::own(PRODUCER_ACCOUNT), games, 500_0000u64.into(), "".into(), vec![], false)
+            .trace,
+        None,
+    );
+    did(
+        "billed to the reserve",
+        push_all(chain, vec![
+            Wrapper::pack_from(alice).bill_to_sub("games".into()),
+            transfer(token, alice, Address::own(bob), 3),
+        ]),
+        None,
+    );
+    // ... a reserve that holds nothing is refused
+    did(
+        "billed to an empty reserve",
+        push_all(chain, vec![
+            Wrapper::pack_from(alice).bill_to_sub("none".into()),
+            transfer(token, alice, Address::own(bob), 3),
+        ]),
+        Some(REFUSED),
+    );
+    // The reserve emptied into the main fuel, by the account being billed;
+    // and again, empty.
+    did("del_res_sub", Wrapper::push_from(chain, alice).del_res_sub("games".into()).trace, None);
+    did("del_res_sub, empty", Wrapper::push_from(chain, alice).del_res_sub("games".into()).trace, None);
+    // Emptied while it is the one being billed.
+    did(
+        "refund a reserve",
+        Tokens2::push_from(chain, PRODUCER_ACCOUNT)
+            .transfer(token, Address::own(PRODUCER_ACCOUNT), fuel_address(alice, Some("games")), 500_0000u64.into(), "".into(), vec![], false)
+            .trace,
+        None,
+    );
+    did(
+        "del_res_sub of the reserve being billed",
+        push_all(chain, vec![
+            Wrapper::pack_from(alice).bill_to_sub("games".into()),
+            Wrapper::pack_from(alice).del_res_sub("games".into()),
+        ]),
+        Some("cannot delete a sub-account that has pending billing"),
+    );
+
+    // Fuel bought inside the transaction it pays for.
+    did(
+        "refresh_res",
+        push_all(chain, vec![
+            transfer(token, alice, fuel_address(alice, None), 10_0000),
+            Wrapper::pack_from(alice).refresh_res(),
+            transfer(token, alice, Address::own(bob), 4),
+        ]),
+        None,
+    );
+
+    // The server grows; the reserve budget shrinks.
+    let mut vars = get_network_vars(chain);
+    vars.obj_storage_bytes *= 2;
+    did(
+        "set_network_variables, more than the server has",
+        own().set_network_variables(vars.clone()).trace,
+        Some("Total storage allocation must not exceed available server storage"),
+    );
+    let mut specs = get_server_specs(chain);
+    specs.storage_bytes *= 2;
+    did("set_specs", own().set_specs(specs).trace, None);
+    did("set_network_variables", own().set_network_variables(vars).trace, None);
+    let decrease = get_disk_state(chain).max_reserve.quantity.value / 2;
+    did("reduce_disk_budget", own().reduce_disk_budget(Quantity::from(decrease)).trace, None);
+    did("net_min_unit", own().net_min_unit(16).trace, None);
+    did("cpu_blocks_avg", own().cpu_blocks_avg(3).trace, None);
+    did("net_rates", own().net_rates(300, 900).trace, None);
+    did("transfer at the new prices", send(chain, token, alice, bob, 5).trace, None);
+    let buffer = BufferConfig { threshold_percent: 0, capacity: 0 };
+    did("disk write at the new prices", Wrapper::push_from(chain, bob).conf_buffer(Some(buffer)).trace, None);
+    did("disk free at the new prices", Wrapper::push_from(chain, bob).conf_buffer(None).trace, None);
+
+    // Blocks, past two multiples of ten: `notifyBlock` reports every tenth.
+    for _ in 0..21 {
+        chain.start_block();
+    }
+
+    // An account without fuel, refused at each place a charge is checked:
+    // bandwidth, CPU, and settlement (disk is charged without a check).
+    did("no fuel: bandwidth", as_transact().useNetSys(carol, 100).trace, Some(REFUSED));
+    did("no fuel: CPU", as_transact().useCpuSys(carol, 1).trace, Some(REFUSED));
+    did(
+        "no fuel: disk, at settlement",
+        as_transact().useDiskSys(carol, DbId::Service, 1_000_000_000).trace,
+        Some(REFUSED),
+    );
+    did("no fuel: her own transaction", Wrapper::push_from(chain, carol).conf_buffer(None).trace, Some(REFUSED));
+    // ... and a little fuel, which the first charge leaves too little of
+    did("carol's fuel", buy_fuel(chain, token, PRODUCER_ACCOUNT, carol, 1).trace, None);
+    did("too little fuel: CPU", as_transact().useCpuSys(carol, 1).trace, None);
+    did("too little fuel: CPU again", as_transact().useCpuSys(carol, 1).trace, Some(REFUSED));
+
+    // The fees, paid out; and a last transfer after everything.
+    did("pay_fees", Wrapper::push_from(chain, bob).pay_fees().trace, None);
+    did("pay_fees, nothing owed", Wrapper::push_from(chain, bob).pay_fees().trace, None);
+    did("last transfer", send(chain, token, bob, alice, 1).trace, None);
+    chain.finish_block();
+    traces
+}
+
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn the_service_does_what_it_did_before_its_reads_were_removed(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    let (old_service, mock_cpu_limit) = match fixtures() {
+        Ok(found) => found,
+        Err(why) => {
+            println!("SKIPPED the_service_does_what_it_did_before_its_reads_were_removed: {why}");
+            return Ok(());
+        }
+    };
+
+    let token = initial_setup(&chain)?;
+    // An account that will have no fuel (made now: with billing on, making
+    // an account costs fuel)
+    chain.new_account(account!("carol"))?;
+
+    // Two copies of the chain as it is now. Both get the fixed clock; one
+    // gets the old service.
+    let mut new = chain.fork();
+    let mut old = chain.fork();
+    // (Native tables are written between blocks.)
+    new.finish_block();
+    old.finish_block();
+    replace_code(&mut new, CPU_LIMIT, &mock_cpu_limit);
+    replace_code(&mut old, CPU_LIMIT, &mock_cpu_limit);
+    replace_code(&mut old, Wrapper::SERVICE, &old_service);
+    keep_what_was_written(&new);
+    keep_what_was_written(&old);
+    let code_of_account = |chain: &Chain, account: AccountNumber| {
+        let key = CodeRow { codeNum: account, flags: 0, codeHash: Default::default(), vmType: 0, vmVersion: 0 }.key();
+        chain.kv_get::<CodeRow, _>(DbId::Native, &key).unwrap().unwrap().codeHash
+    };
+    let code_of = |chain: &Chain| code_of_account(chain, Wrapper::SERVICE);
+    assert_eq!(code_of(&old), psibase::sha256(&old_service));
+    assert_ne!(code_of(&new), code_of(&old), "the pinned service is the service under test");
+
+    let new_traces = run(&new, token);
+    let old_traces = run(&old, token);
+    // Each copy ran the code it was given, to the end.
+    assert_eq!(code_of(&old), psibase::sha256(&old_service));
+    assert_ne!(code_of(&new), code_of(&old));
+    assert_eq!(code_of_account(&new, CPU_LIMIT), psibase::sha256(&mock_cpu_limit));
+    assert_eq!(code_of_account(&old, CPU_LIMIT), psibase::sha256(&mock_cpu_limit));
+
+    // Every transaction: the same calls with the same arguments, the same
+    // values returned, the same errors.
+    assert_eq!(new_traces.len(), old_traces.len());
+    for ((name, new_trace), (_, old_trace)) in new_traces.iter().zip(&old_traces) {
+        let (now, before) = (told(new_trace), told(old_trace));
+        for (line, (a, b)) in now.iter().zip(&before).enumerate() {
+            assert_eq!(a, b, "{name}: the traces differ at line {line}");
+        }
+        assert_eq!(now.len(), before.len(), "{name}: one trace is longer");
+    }
+    // The refusals were where they were meant to be.
+    let refused = |name: &str| {
+        let trace = &new_traces.iter().find(|(n, _)| *n == name).unwrap().1;
+        refused_in(trace).unwrap_or_default()
+    };
+    assert_eq!(refused("no fuel: bandwidth"), "usenetsys");
+    assert_eq!(refused("no fuel: CPU"), "usecpusys");
+    assert_eq!(refused("no fuel: disk, at settlement"), "finishtx");
+    assert_eq!(refused("too little fuel: CPU again"), "usecpusys");
+
+    // Every event, block by block.
+    let (new_events, old_events) = (new.take_events(), old.take_events());
+    assert!(
+        new_events.iter().any(|e| e.service == Wrapper::SERVICE),
+        "the service emitted nothing"
+    );
+    assert_eq!(new_events.len(), old_events.len(), "a different number of events");
+    for (i, (a, b)) in new_events.iter().zip(&old_events).enumerate() {
+        assert!(
+            (a.blockNum, a.service, a.kind, &a.event) == (b.blockNum, b.service, b.kind, &b.event),
+            "event {i} differs: block {} of {} against block {} of {}",
+            a.blockNum,
+            a.service,
+            b.blockNum,
+            b.service
+        );
+    }
+
+    // Every row of the chain's state, of every service, and the blocks
+    // themselves. Left out: the rows that say which code the service is.
+    let code_row = psio::to_key(
+        &CodeRow { codeNum: Wrapper::SERVICE, flags: 0, codeHash: Default::default(), vmType: 0, vmVersion: 0 }.key(),
+    );
+    let code_by_hash = psio::to_key(&(CODE_BY_HASH_TABLE, NATIVE_TABLE_PRIMARY_INDEX));
+    for db in [DbId::Service, DbId::Native, DbId::WriteOnly, DbId::BlockLog] {
+        let keep = |(key, _): &(Vec<u8>, Vec<u8>)| {
+            !(matches!(db, DbId::Native) && (*key == code_row || key.starts_with(&code_by_hash)))
+        };
+        let now: Vec<_> = rows(&new, db).into_iter().filter(keep).collect();
+        let before: Vec<_> = rows(&old, db).into_iter().filter(keep).collect();
+        assert!(now.len() > 10 || matches!(db, DbId::WriteOnly), "{db:?} was not read");
+        for (a, b) in now.iter().zip(&before) {
+            assert!(
+                a == b,
+                "{db:?}: the row at {} is {} now and was {} at {}",
+                psio::to_hex(&a.0),
+                psio::to_hex(&a.1),
+                psio::to_hex(&b.1),
+                psio::to_hex(&b.0),
+            );
+        }
+        assert_eq!(now.len(), before.len(), "{db:?}: a different number of rows");
+    }
+    Ok(())
+}
+
+// Settlement settles the resources `ResourceType::CAPACITY_LIMITED` lists,
+// each by its key: every row the capacity pricing table holds must be one
+// of them, or it would never be settled.
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn every_capacity_priced_resource_is_settled(chain: Chain) -> Result<(), psibase::Error> {
+    use crate::resource_type::ResourceType;
+    use crate::tables::tables::CapacityPricingTable;
+    let rows: Vec<_> = (&chain.open::<_, CapacityPricingTable>().get_index_pk())
+        .into_iter()
+        .collect();
+    assert!(!rows.is_empty());
+    for row in rows {
+        assert!(
+            ResourceType::CAPACITY_LIMITED.contains(&row.resource()),
+            "capacity pricing row {} is not settled",
+            row.resource_id
+        );
+    }
+    Ok(())
+}
