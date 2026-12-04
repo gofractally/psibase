@@ -1567,9 +1567,44 @@ TEST_CASE("health sources: the system's figures are there on this platform")
    CHECK(b.process.memory == a.process.memory);
    CHECK(measured == 1);
    CHECK(!a.store);  // no store: the record says so
-   std::this_thread::sleep_for(std::chrono::milliseconds(260));
-   (void)sources.sample();
+   // (the measurement slept 2 ms, and longer on a busy machine: it is due
+   // again 100 times that later, whatever that was)
+   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+   while (measured == 1 && std::chrono::steady_clock::now() < deadline)
+   {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      (void)sources.sample();
+   }
    CHECK(measured == 2);
    std::vector<frame::Segment> segments;
    CHECK(!sources.segments(segments));
+}
+
+// Not run by default: what one sample of the system's figures costs on this
+// machine without the memory measurement and without a store
+// (HealthTests "[.cost]").
+TEST_CASE("health sources: the cost of a sample", "[.cost]")
+{
+   SystemSources sources(std::nullopt, std::filesystem::temp_directory_path(), {});
+   (void)sources.sample();
+   const int n     = 2000;
+   auto      start = std::chrono::steady_clock::now();
+   for (int i = 0; i < n; ++i)
+      (void)sources.sample();
+   auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                 std::chrono::steady_clock::now() - start)
+                 .count();
+   WARN("one sample without memory and store: " << ns / n << " ns");
+   Record r;
+   start = std::chrono::steady_clock::now();
+   std::uint64_t sum = 0;
+   for (int i = 0; i < n; ++i)
+   {
+      r.time = static_cast<std::uint64_t>(i) + 1;
+      sum += r.encode()[14];
+   }
+   ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
+                                                              start)
+            .count();
+   WARN("one record encoded: " << ns / n << " ns (" << sum << ")");
 }

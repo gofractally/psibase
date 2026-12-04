@@ -17,6 +17,7 @@
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <utility>
 
 #ifdef __APPLE__
 #include <libproc.h>

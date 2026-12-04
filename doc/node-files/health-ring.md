@@ -170,7 +170,7 @@ bytes can reach 97,410, so the modulo matters: 382 bytes of 255 give
 |---|---|
 | 0 | this is the first record after the node (the sampler) started |
 | 1 | the clock went back before this record: the sampler saw the system clock show an earlier time than at its previous look, or the record's time is not after the previous record's. Never set together with a first record |
-| 2 | the node has no chain yet (the head block's id is all zero); head block, head block time and irreversible block are then what the node holds, normally 0 |
+| 2 | the node has no chain yet (the head block's id is all zero); head block, head block time and irreversible block are then what the node holds: both nodes number their empty head 1 and hold 1 as the irreversible block, with head block time 0 (the example file's first record has 0 in all three: its samples are made up) |
 | 3 | the six memory figures could not be measured: they are 0 |
 | 4 | the process's read and written bytes are not available: both are 0 |
 | 5 | a machine figure could not be read; the ones that could not (volume size and free; machine memory and free; load) are 0 |
@@ -236,7 +236,10 @@ The memory figures are what `GET /native/admin/perf` reports. A
 measurement walks the process's mappings (6 to 50 ms with a large store),
 so it is made on the sampler thread and reused for 100 times what it cost:
 consecutive records repeat the same six numbers until a new measurement is
-due.
+due. (A measurement that costs under 10 ms is therefore made for every
+record; it is nearly all of what a sample costs. On an Apple M-series
+machine the C++ node's sampler works 5 to 9 ms a record with it, and 9
+microseconds for everything else.)
 
 On the Rust node, with no flag: segments pinned and mlock failures are 0
 (its store pins and locks nothing), segments queued is 0 unless a C++ node
@@ -247,6 +250,16 @@ counts are the 25 kinds of the store's per-session counters
 (`session_ops.bin`), in its order; on the Rust node at psitri 207d27eb the
 kinds its engine uses are counted (a live node shows cursor lower bound,
 upper bound, seek, next, prev, value, and transaction upsert and remove).
+
+On the C++ node, with no flag: wasm memory and wasm code are 0 with the
+wasmtime engine, which reports no spans to the node (that memory is in
+unclassified); segments pinned and mlock failures are 0 (the node opens
+the store with no pinned cache); segments queued is what the store keeps
+prepared for its sessions (8 on a live node). The store-operation counts
+are counted by the C++ engine's sessions too (a live node shows cursor
+lower bound, upper bound, next, prev, value, and transaction upsert and
+remove). On macOS `written` stays 0 as `read` does while the store writes
+through its mapping.
 
 Segment ages (the stream's type 3) are measured on the store's clock,
 which is the machine's monotonic clock in milliseconds (`CLOCK_MONOTONIC`

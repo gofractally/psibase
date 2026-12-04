@@ -15,6 +15,7 @@
 
 #include <psibase/HealthRecord.hpp>
 
+#include <algorithm>
 #include <cassert>
 #include <filesystem>
 #include <optional>

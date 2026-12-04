@@ -36,6 +36,7 @@
 #include <psibase/HealthSample.hpp>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <vector>
