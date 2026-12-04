@@ -1281,10 +1281,25 @@ await flow("d4-switch-by-script", async (r) => {
     expect(r, asked.ticked === true, "the box was not shown as set");
     expect(r, asked.now === from && asked.to === to && asked.session === from, `it asked to switch ${asked.now} to ${asked.to}, with the session ${asked.session}'s`);
     expect(r, (await fastFor(p, wallet)) === true, "\"Stay\" changed the box");
-    // THE SAME ADDRESS AGAIN, now by a navigation that carries the visitor's mark (the address
-    // bar; a reload carries it too): it was used, so it asks, and nothing is switched.
-    // (In the place of the page the tab is on, so that the tab's history keeps no visit the flows after this one would go Back to.)
-    await p.page.evaluate((go) => window.location.replace(go), address);
+    // THE SAME ADDRESS AGAIN, now by a navigation that carries the visitor's mark: it was used, so
+    // it asks, and nothing is switched. The node gives the mark to a navigation the browser says the
+    // visitor started (Sec-Fetch-User) FROM A PAGE OF THIS NETWORK (Sec-Fetch-Site same-origin or
+    // same-site), so the visit is a real press on a button in the wallet's own page, whose handler
+    // navigates. (The tab is taken to the wallet first: the walk Back above has left it wherever
+    // Back rests, which may be the provider's page, and a visit from there is cross-site and is
+    // rightly not marked. And in the place of the wallet's page, so that the tab's history keeps
+    // no visit to the switching page that the flows after this one would go Back to.)
+    await p.page.goto(`${WALLET}/`);
+    await arrived(p, wallet);
+    await p.page.evaluate((go) => {
+        const visit = document.createElement("button");
+        visit.id = "flows-visit";
+        visit.textContent = "visit";
+        visit.style.cssText = "position:fixed;left:0;top:0;z-index:2147483647";
+        visit.addEventListener("click", () => window.location.replace(go));
+        document.body.append(visit);
+    }, address);
+    await p.page.click("#flows-visit");
     const again = await switchQuestion(p).catch(() => undefined);
     const mark = await p.page.evaluate(() => performance.getEntriesByType("navigation")[0].serverTiming.map((e) => e.name)).catch(() => []);
     expect(r, mark.includes("psibase-visitor"), `this second visit does not carry the visitor's mark (${mark}), so it shows nothing about an address being good once`);
