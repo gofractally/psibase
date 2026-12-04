@@ -551,7 +551,7 @@ class TestSites(unittest.TestCase):
         with a.get('/common/enter?path=/', 'foo', headers=dict(visit, Host=ported)) as reply:
             self.assertEqual(reply.status_code, 200, reply.text)
             self.assertIn('data-root="%s:8651"' % a.hostname, reply.text)
-            self.assertIn('frame-src vault.%s:8651;' % a.hostname, reply.headers['Content-Security-Policy'])
+            self.assertIn('frame-src vault.%s:8651 supervisor.%s:8651;' % (a.hostname, a.hostname), reply.headers['Content-Security-Policy'])
         vault_ported = {'Host': 'vault.%s:8651' % a.hostname}
         with a.put('/common/transit/key', 'vault', data='v', headers=dict(vault_ported, Origin='https://vault.%s:8651' % a.hostname)) as reply:
             self.assertEqual(reply.status_code, 204, reply.text)
@@ -563,8 +563,8 @@ class TestSites(unittest.TestCase):
         with a.get('/about.html', 'foo', allow_redirects=False) as reply:
             self.assertEqual(reply.status_code, 401)
 
-        policy = ("default-src 'none'; script-src 'self'; frame-src vault.%s; "
-                  "frame-ancestors 'none'; base-uri 'none'; form-action 'none'") % a.hostname
+        policy = ("default-src 'none'; script-src 'self'; frame-src vault.%s supervisor.%s; "
+                  "frame-ancestors 'none'; base-uri 'none'; form-action 'none'") % (a.hostname, a.hostname)
         # The app's own policy does not reach the page
         with a.get('/common/enter?path=%2Fabout.html%3Fx%3D1', 'foo', headers=visit) as reply:
             self.assertEqual(reply.status_code, 200, reply.text)
@@ -720,6 +720,27 @@ class TestSites(unittest.TestCase):
             for name in ['__Host-TRANSIT-key=;', '__Host-TRANSIT-chosen=;', '__Host-TRANSIT-otk-tokens2=;', '__Host-TRANSIT-login-a-b-9=;', '__Host-SESSION=;']:
                 self.assertIn(name, cleared)
             self.assertNotIn('__Host-OTHER', cleared)
+
+        # ... and only for the supervisor's page or a page of that very host: not another app's page (whose
+        # request the browser sends with the cookies, within the site), not another site's form, not a
+        # request that names no origin, and not by a GET
+        held = '__Host-TRANSIT-key=abc; __Host-SESSION=x'
+        for who in [None, origin('foo'), origin('bar'), 'https://evil.example', 'null']:
+            headers = {'Cookie': held} if who is None else {'Origin': who, 'Cookie': held}
+            with a.post('/common/end-session', 'vault', headers=headers) as reply:
+                self.assertEqual(reply.status_code, 403, who)
+                self.assertNotIn('Set-Cookie', reply.headers, who)
+        with a.get('/common/end-session', 'vault', headers={'Origin': origin('supervisor'), 'Cookie': held}) as reply:
+            self.assertNotIn('Set-Cookie', reply.headers)
+        # The host's own page ends the host's own session and what is in transit there, and nothing wider
+        with a.post('/common/end-session', 'vault', headers={'Origin': origin('vault'), 'Cookie': held}) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            cleared = reply.headers['Set-Cookie']
+            self.assertIn('__Host-TRANSIT-key=;', cleared)
+            self.assertIn('__Host-SESSION=;', cleared)
+            self.assertNotIn('VISITOR', cleared)
+        with a.post('/common/end-session', 'vault', headers={'Origin': origin('supervisor'), 'Cookie': held}) as reply:
+            self.assertIn('__Secure-VISITOR=;', reply.headers['Set-Cookie'])
 
         # A session is set for the sign-in page and nobody else: not another app, and not the app's own page
         # (an app's origin is not trusted to say who its visitor is)
