@@ -32,12 +32,62 @@ const KNOWN: &[(&str, &str)] = &[
     ("native push_boot, no Content-Type", "as above"),
 ];
 
-/// Exchanges whose body is a file of the build's own x-admin package: the
-/// page names its script and style by a hash of their content, so it is
-/// another file in every build, and the recording is of one build. Status
-/// and headers are still compared. The bodies of both nodes are compared
-/// where both serve the same build: `live/http_diff.py`.
-const BODY_OF_THE_BUILD: &[&str] = &["x-admin /", "x-admin / as a browser", "x-admin /index.html"];
+/// Whether a recorded exchange is a file of the build's own x-admin package:
+/// the page names its script and style by a hash of their content, and
+/// `common-lib.js` is built from the source, so each is another file in
+/// every build, and the recording is of one build.
+///
+/// Decided from the recording, not from a list of names: a GET at the
+/// x-admin host, outside `/native/`, that the C++ node answered 200 with
+/// the content type of a page, a script, a style or an image. On a node
+/// without a chain everything else the x-admin host answers 200 with is
+/// JSON the node computes (`/native/...`, `/common/rootdomain`,
+/// `/common/thisservice`), and those are compared whole.
+///
+/// For a file of the build the status and the header fields are still
+/// compared, except `Content-Length`, which is the file's (the reply must
+/// have a body). The bodies of both nodes are compared where both serve
+/// the same build: `live/http_diff.py`.
+fn is_file_of_the_build(request: &[u8], status: u64, headers: &[(String, String)]) -> bool {
+    const STATIC_TYPES: &[&str] = &[
+        "text/html",
+        "text/javascript",
+        "text/css",
+        "image/svg+xml",
+        "image/png",
+        "image/x-icon",
+        "font/woff2",
+    ];
+    let head = String::from_utf8_lossy(request);
+    let mut lines = head.split("\r\n");
+    let mut request_line = lines.next().unwrap_or("").split(' ');
+    let (method, target) = (request_line.next(), request_line.next().unwrap_or(""));
+    let host = lines
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("host").then(|| value.trim().to_string())
+        })
+        .unwrap_or_default();
+    let content_type = headers
+        .iter()
+        .find(|(name, _)| name == "content-type")
+        .map(|(_, value)| value.split(';').next().unwrap_or("").trim());
+    method == Some("GET")
+        && status == 200
+        && host.starts_with("x-admin.")
+        && !target.starts_with("/native/")
+        && content_type.is_some_and(|t| STATIC_TYPES.contains(&t))
+}
+
+/// Exchanges that must be among the files of the build, so that a change
+/// to the recording or to the rule above cannot quietly empty the set.
+const FILES_OF_THE_BUILD_AT_LEAST: &[&str] = &[
+    "x-admin /",
+    "x-admin / as a browser",
+    "x-admin /index.html",
+    "x-admin /common/common-lib.js",
+];
 
 fn unhex(text: &str) -> Vec<u8> {
     (0..text.len())
@@ -64,6 +114,7 @@ fn a_node_without_a_chain_answers_as_the_cpp_node_did() {
     let exchanges = recorded["exchanges"].as_array().unwrap();
     let mut different = Vec::new();
     let mut known_seen = Vec::new();
+    let mut files_of_the_build = Vec::new();
     for exchange in exchanges {
         let before = different.len();
         let name = exchange["name"].as_str().unwrap();
@@ -93,14 +144,35 @@ fn a_node_without_a_chain_answers_as_the_cpp_node_did() {
             .filter(|(n, _)| n != "server" && n != "date")
             .collect();
         headers.sort();
-        let expected_headers: Vec<(String, String)> = exchange["headers"]
+        let mut expected_headers: Vec<(String, String)> = exchange["headers"]
             .as_array()
             .unwrap()
             .iter()
             .map(|h| (h[0].as_str().unwrap().to_string(), h[1].as_str().unwrap().to_string()))
             .collect();
+        let file_of_the_build = is_file_of_the_build(
+            &raw,
+            exchange["status"].as_u64().unwrap_or(0),
+            &expected_headers,
+        );
+        if file_of_the_build {
+            files_of_the_build.push(name);
+            // The length is the file's; the reply's own must be its body's
+            let own_length = headers
+                .iter()
+                .find(|(n, _)| n == "content-length")
+                .map(|(_, v)| v.clone());
+            if own_length != Some(reply.body.len().to_string()) {
+                different.push(format!(
+                    "{name}: Content-Length {own_length:?} with a body of {} bytes",
+                    reply.body.len()
+                ));
+            }
+            headers.retain(|(n, _)| n != "content-length");
+            expected_headers.retain(|(n, _)| n != "content-length");
+        }
         let body_equal = match exchange["body"].as_str() {
-            _ if BODY_OF_THE_BUILD.contains(&name) => !reply.body.is_empty(),
+            _ if file_of_the_build => !reply.body.is_empty(),
             Some(body) => unhex(body) == reply.body,
             None => {
                 exchange["body_len"].as_u64() == Some(reply.body.len() as u64)
@@ -130,6 +202,13 @@ fn a_node_without_a_chain_answers_as_the_cpp_node_did() {
             known_seen.push(name);
         }
     }
+    for name in FILES_OF_THE_BUILD_AT_LEAST {
+        assert!(
+            files_of_the_build.contains(name),
+            "{name} is a file of the build and the rule did not find it (found: {files_of_the_build:?})"
+        );
+    }
+    eprintln!("files of the build, body not compared: {files_of_the_build:?}");
     for (known, cause) in KNOWN {
         assert!(
             known_seen.contains(known),

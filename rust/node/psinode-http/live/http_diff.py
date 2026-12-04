@@ -166,7 +166,7 @@ def normalized(resp, volatile=False, own=None, trace=False):
 # ---- the corpus --------------------------------------------------------------
 
 SERVICES = ['accounts', 'auth-any', 'auth-sig', 'auth-delegate', 'tokens', 'symbol', 'nft', 'producers',
-            'transact', 'r-transact', 'setcode', 'packages', 'sites', 'explorer', 'events', 'invite',
+            'transact', 'transact+1', 'setcode', 'packages', 'sites', 'explorer', 'events', 'invite',
             'staged-tx', 'common-api', 'homepage', 'supervisor', 'chainmail', 'cpu-limit', 'virtual-server',
             'x-admin', 'x-http', 'x-peers', 'x-packages', 'x-transact', 'x-run', 'x-db', 'x-sites', 'x-usage',
             'alice', 'loopercap', 'nosuchsvc']
@@ -357,7 +357,9 @@ def corpus():
     add('push_transaction, garbage', 'POST', '/push_transaction', 'transact', headers=OCTET, body=b'\xff' * 40)
     add('push_transaction, JSON', 'POST', '/push_transaction', 'transact', headers=JSON, body=b'{}')
     add('push_transaction by GET', 'GET', '/push_transaction', 'transact')
-    add('push_transaction on r-transact', 'POST', '/push_transaction', 'r-transact', headers=OCTET, body=b'\x00')
+    # RTransact, which answers push_transaction for the host `transact`, is the
+    # account transact+1 (it was r-transact): its own host
+    add('push_transaction on transact+1', 'POST', '/push_transaction', 'transact+1', headers=OCTET, body=b'\x00')
     add('login without a token', 'POST', '/login', 'transact', headers=JSON, body=b'{}')
     add('logout', 'POST', '/logout', 'transact')
     return cases
@@ -529,7 +531,7 @@ def transactions(capture, b):
 
     key = {'service': 'verify-k1', 'rawData': '00' * 33}
     nosuch = psibase.Action('alice', 'tokens', 'nosuchmethod', rawData=b'')
-    cases.append(('claim without proof (r-transact: proofs and claims must have same size)',
+    cases.append(('claim without proof (RTransact: proofs and claims must have same size)',
                   packed(trx([nosuch], [key]), [])))
     cases.append(('proof without claim', packed(trx([nosuch]), [b'\x11' * 64])))
     cases.append(('action on a missing service', packed(trx([psibase.Action('alice', 'missingsvc', 'frob', rawData=b'')]))))
