@@ -232,6 +232,14 @@ const useHostAgrees = (
 ) => {
     useEffect(() => {
         if (!shown) return;
+        // A node's own services (hosts named `x-…`, such as the node's admin
+        // page) are answered by the node before the chain's services are
+        // reached: their hosts have no session of a chain account, ever, so
+        // "the host says nobody" is no disagreement there. Without this the
+        // admin page left for the sign-in page a moment after loading for
+        // anyone who was signed in to the network in this browser, and an
+        // admin who signed in with the node's own passkey could not stay.
+        if (window.location.hostname.startsWith("x-")) return;
         let stopped = false;
         let asked = 0;
         let nowIs: string | null = null;

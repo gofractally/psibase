@@ -284,6 +284,13 @@ export class Supervisor {
      */
     private onSignInRequired(enter?: unknown) {
         if (this.signInRequested || window.top !== window) return;
+        // A page of one of the node's own services (a host named `x-…`, such
+        // as the node's admin page) is not an app that a chain account enters:
+        // its visitor may be the node's admin with no chain account at all.
+        // It is never sent away to sign in to the chain. What it asked of the
+        // supervisor fails with the supervisor's own error, for the page to
+        // show beside what it does not need an account for.
+        if (window.location.hostname.startsWith("x-")) return;
         this.signInRequested = true;
         const next = new URLSearchParams({
             app: window.location.hostname.split(".")[0],

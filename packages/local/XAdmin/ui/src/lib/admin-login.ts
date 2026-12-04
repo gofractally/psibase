@@ -213,6 +213,11 @@ export const creationOptions = (
         userVerification: "required",
     },
     ...(begin.timeout !== undefined ? { timeout: begin.timeout } : {}),
+    // The passkey is made able to give a secret of its own (the PRF
+    // extension), though nothing asks for one yet: the node's keys are to be
+    // derived from it at sign-in (gofractally/psibase#2395, "nothing at
+    // rest"), and a passkey made without this could not do that later.
+    extensions: { prf: {} } as AuthenticationExtensionsClientInputs,
 });
 
 /** The part of a new passkey the node is told: read by the browser's own accessors. */

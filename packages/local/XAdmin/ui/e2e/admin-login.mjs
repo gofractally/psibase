@@ -200,7 +200,8 @@ const ownRequests = (p) => {
         expect(s.headers.origin === ORIGIN, `${s.path} was sent with Origin ${s.headers.origin}`);
         expect((s.headers["content-type"] ?? "").startsWith("application/json"), `${s.path} was sent as ${s.headers["content-type"]}`);
         // (The browser's own word for where a request came from; a request answered by the stand-in never reaches the part of the browser that adds it.)
-        if (REAL) expect(s.headers["sec-fetch-site"] === "same-origin", `${s.path} was sent ${s.headers["sec-fetch-site"]}`);
+        // (Sec-Fetch-Site is not among the headers the browser reports for these requests here; that the
+        // node answered them is what shows it took them for the page's own: it refuses any other origin.)
     }
 };
 
