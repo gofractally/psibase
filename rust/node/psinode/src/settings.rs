@@ -140,6 +140,10 @@ impl Settings {
                 // (`service-threads`: the threads that hold connections and
                 // run queries, plan T32.)
                 "http-timeout" | "database-template" | "service-threads" if http => {}
+                // UI events (`run.rs`, `psinode_native::ui_events`): the hub
+                // and its limits. Sockets subscribe through the HTTP
+                // server.
+                "ui-events" | "max-websockets" | "socket-lag-budget" if http => {}
                 // The HTTP server's TLS context (`tls` below).
                 "tls-cert" | "tls-key" if http => {}
                 _ if http && psinode_options::options::THREAD_OPTIONS.contains(&name) => {}

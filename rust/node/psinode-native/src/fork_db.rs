@@ -656,6 +656,23 @@ pub fn execute_block(
     }
 }
 
+/// A block that is the head, as the node's event hub is given it.
+fn published_block(
+    header: &psibase::BlockHeader,
+    id: &Checksum256,
+    events: Vec<crate::block_context::EmittedEvent>,
+) -> crate::ui_events::PublishedBlock {
+    crate::ui_events::PublishedBlock {
+        block_num: header.blockNum,
+        block_id: *id,
+        previous: header.previous,
+        time_us: header.time.ticks(),
+        producer: header.producer,
+        commit_num: header.commitNum,
+        events,
+    }
+}
+
 /// The body of C++ `ForkDb::execute_block` for a block whose header state
 /// (`state`, made by [`BlockHeaderState::next`] when the block was inserted)
 /// exists already.
@@ -845,6 +862,9 @@ pub struct ForkDb {
     pub state_signatures_made: Vec<(Checksum256, StateChecksum, nt::StateSignature)>,
     pub blocks_produced: u64,
     // ---- end T23 ----
+    /// C++ `executedUiEvents`: the events of the block `execute_block` ran
+    /// last, for `execute_fork`, which makes the block the head.
+    executed_ui_events: Option<(Checksum256, Vec<crate::block_context::EmittedEvent>)>,
     test_executor: Option<TestExecutor>,
     /// Ids of irreversible blocks read from the block log
     /// ([`ForkDb::get_block_id`]). Not in the C++, which reads and unpacks
@@ -892,6 +912,7 @@ impl ForkDb {
             proof_watchdog_limit: None,
             state_signatures_made: Vec::new(),
             blocks_produced: 0,
+            executed_ui_events: None,
             test_executor: None,
             block_id_cache: RefCell::new(BTreeMap::new()),
             last_rejected: None,
@@ -1334,6 +1355,8 @@ impl ForkDb {
             }
         }
         if self.head != original_head {
+            // Says nothing if the head is the last block published
+            self.ui_events_head_is();
             Ok(Some(self.head_state().info.clone()))
         } else {
             Ok(None)
@@ -1418,7 +1441,11 @@ impl ForkDb {
                 state,
                 &stored.block,
             )
-            .map(|executed| executed.state)
+            .map(|executed| {
+                // For execute_fork, which makes the block the head
+                self.executed_ui_events = Some((*id, executed.events));
+                executed.state
+            })
             .map_err(|failure| failure.error),
         };
         match result {
@@ -1469,9 +1496,41 @@ impl ForkDb {
             self.system_context
                 .shared_database
                 .set_head(&self.writer, revision)?;
+            self.publish_ui_events(&id);
             prev = id;
         }
         Ok(true)
+    }
+
+    /// C++ `publishUiEvents`. A block's events are given to the node's hub
+    /// once the block is the head, so that state read after seeing them is
+    /// at least as new as they are.
+    ///
+    /// The events of the block `execute_block` ran last. A block that was
+    /// executed earlier (a fork that is switched back to) has none: its
+    /// subscribers are told to read their state again.
+    fn publish_ui_events(&mut self, id: &Checksum256) {
+        let events = self.executed_ui_events.take();
+        let Some(hub) = self.system_context.ui_events.borrow().clone() else {
+            return;
+        };
+        let Some(state) = self.states.get(id) else {
+            return;
+        };
+        match events {
+            Some((executed, events)) if executed == *id => {
+                hub.publish(published_block(&state.info.header, id, events))
+            }
+            _ => hub.head_changed(state.block_num(), *id),
+        }
+    }
+
+    /// C++ `uiEventsHeadIs`: the head is `head`, however it got there. The
+    /// hub says nothing if that is the last block published.
+    fn ui_events_head_is(&self) {
+        if let Some(hub) = self.system_context.ui_events.borrow().clone() {
+            hub.head_changed(self.head_state().block_num(), self.head);
+        }
     }
 
     pub fn get_state(&self, id: &Checksum256) -> Option<&BlockHeaderState> {
@@ -2085,6 +2144,13 @@ impl ForkDb {
             self.system_context
                 .shared_database
                 .set_head(&self.writer, revision.clone())?;
+            // The block is the head: its events go to the node's hub
+            // (C++ `takeUiEvents`, `addBlockEvent`, `hub->publish`). The
+            // hand-off is one move of the buffer; nothing is waited for.
+            if let Some(hub) = self.system_context.ui_events.borrow().clone() {
+                let events = std::mem::take(&mut *bc.events.borrow_mut());
+                hub.publish(published_block(&bc.current.borrow().header, &id, events));
+            }
             let block = bc.current.borrow().clone();
             let info = BlockInfo {
                 header: block.header.clone(),

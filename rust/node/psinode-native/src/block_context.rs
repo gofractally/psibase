@@ -1198,7 +1198,12 @@ impl BlockContext {
         }
         count[k] += 1;
         self.event_count.set(count);
-        if self.system_context.keep_events || self.indexing.get() {
+        // One copy, into the block's buffer, if a reader wants it: a tool
+        // that prints events, the history indexer, the node's hub.
+        if self.system_context.keep_events
+            || self.indexing.get()
+            || (self.keep_ui_events.get() && self.system_context.ui_events.borrow().is_some())
+        {
             self.events.borrow_mut().push(EmittedEvent {
                 service,
                 kind,

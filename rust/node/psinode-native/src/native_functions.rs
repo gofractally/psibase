@@ -1417,8 +1417,8 @@ impl Host for NativeFunctions {
 
     fn socket_subscribe(
         cx: &mut HostContext<'_, Self>,
-        _fd: i32,
-        _subscription: Span,
+        fd: i32,
+        subscription: Span,
     ) -> HostResult<i32> {
         let tc = tc_of(cx);
         let db_mode = db_mode_of(&tc);
@@ -1427,10 +1427,26 @@ impl Host for NativeFunctions {
             db_mode.sockets,
             "Sockets disabled during speculative execution",
         )?;
-        // UiSubscription and the event hub are plan T27. A node without a
-        // hub answers ENOSYS (after checking the subscription's format,
-        // which is not ported: a malformed one is not refused here).
-        Ok(-WASI_ERRNO_NOSYS)
+        let (memory, _) = cx.memory_and_host();
+        let Some(subscription) = crate::ui_events::parse_subscription(memory.slice(subscription)?) else {
+            return Err(Error::msg("Malformed arguments to socketSubscribe").into());
+        };
+        let system = &tc.block_context.system_context;
+        // A node that keeps no events, or serves no sockets
+        let hub = system.ui_events.borrow().clone();
+        let Some(hub) = hub.filter(|hub| {
+            hub.enabled() && hub.serve_sockets.load(std::sync::atomic::Ordering::Relaxed)
+        }) else {
+            return Ok(-WASI_ERRNO_NOSYS);
+        };
+        let Some(socket) = system.sockets().and_then(|sockets| sockets.get(fd)) else {
+            return Ok(-crate::socket::WASI_ERRNO_BADF);
+        };
+        let Some(sink) = socket.ui_event_sink() else {
+            return Ok(-crate::socket::WASI_ERRNO_NOTSUP);
+        };
+        hub.subscribe(sink, subscription);
+        Ok(0)
     }
 
     fn events_region(cx: &mut HostContext<'_, Self>, region: Span) -> HostResult<u32> {

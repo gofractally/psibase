@@ -36,7 +36,7 @@ C++ node among the tests; clippy is clean.
 | `src/parser.rs` | one HTTP/1.x request from a connection, as Beast's `request_parser` takes or refuses it; `Reader` (incremental) | the Beast parser as `http_session.hpp:101-113` configures it |
 | `src/message.rs` | request and response, header fields, the bytes of a response | Beast `request<vector_body>`, `response<vector_body>`, `fields`, `keep_alive`, `prepare_payload`, `obsolete_reason` |
 | `src/handle_request.rs` | `handle_request`, `HttpReplyBuilder`, `HttpSocket`, `autoReply`, the native endpoints, `stampBlock`, `callClose`, `HttpConfig` | `handle_request.cpp` (of the reference build, see "The reference is newer than this tree"), `close.cpp`, `http.hpp` |
-| `src/websocket.rs` | `WebSocket` (a socket a service holds), `recv`, close | `websocket.{hpp,cpp}` without P2P and UI events |
+| `src/websocket.rs` | `WebSocket` (a socket a service holds), `recv`, close; `WsSink`, the socket as the event hub sees it | `websocket.{hpp,cpp}` without P2P |
 | `src/init.rs` | `initialize_database`, `load_local_packages`, `TempSocket`, the package reader | `programs/psinode/init.cpp`, the parts of `package.cpp` it uses |
 | `src/node.rs` | `Node` (the state of the execution thread), `Executor`, the run loop, the database callbacks, session rows | `SharedState`, `main.cpp:1716-1747`, `:1962-2060` |
 | `src/lib.rs` | `prepare`, `start`, `serve`, `start_session` | `main.cpp:1749`, `:2356-2393` |
@@ -434,8 +434,8 @@ them by those headers alone.
   like a connection that was refused, with a warning that says why. The
   rest of `socketOpen` is ported: "Outgoing requests and peer connections
   (T20)" below.
-* The log stream `/native/admin/log`; UI events and `socketSubscribe`
-  (T27); usage metering and quotas (T28).
+* The log stream `/native/admin/log`; usage metering and quotas (T28).
+  (UI events and `socketSubscribe` are ported: "UI events as built".)
 * `tls-trustfile`, and with it everything of outgoing TLS (the item
   above). What it needs: a rustls client configuration made from the
   trust files, or from the system's roots when none is given (C++
@@ -879,13 +879,51 @@ from `libraries/psibase/common/include/psibase/UiEvent.hpp`,
   subscription"). The service does not evaluate anything per block per
   socket: the page applies the events to what it holds.
 
-**What the Rust node has of it**: nothing in the node. `--ui-events` is
-reported as not implemented, `socketSubscribe` and `/subscribe` do not
-deliver, and `emitEvent` only counts the event against the block's limit.
-`psinode-native/src/event_indexer.rs` is the history indexer in the form
-`psitest` needs (ported by the psitest work, set by the tester only); the
-ring, the dispatcher, the sinks and the limits (`UiEvents.{hpp,cpp}`,
-1,817 + 839 lines, plan T27) are not ported.
+**What the Rust node has of it** (since gofractally/psibase#2389, gap b):
+the history indexer on the node, the hub with a dispatch thread, the
+sinks and the limits, on the thread model the node has (WebSockets are
+objects of the node thread; their connections are on the service
+threads). See "UI events as built" below and
+`../psinode-native/NOTES.md`, "Events". The phase 4 shape below (each
+service thread scanning the chain's buffer for its own sockets, no
+dispatch thread) is still the plan and is not built.
+
+### UI events as built (2026-12-03; not phase 4)
+
+* **Chain (node) thread**: `ForkDb` hands the block's event buffer to
+  `UiEventHub::publish` when the block is the head: one `Vec` moved into
+  an unbounded channel, bounded by a count (64 blocks; one more is dropped
+  and the subscribers are reset). It never waits, and what it does per
+  block does not depend on the number of subscribers. `socketSubscribe`
+  (called by `x-events::recv`, which runs on the node thread, once per
+  client message) puts the socket's sink and the subscription in the same
+  channel, so a subscription and the blocks around it are in one order.
+* **Dispatch thread** (`ui-events`, the hub's own): checks each event
+  once, matches it through `(service, account) -> subscriptions`, builds
+  each subscriber's `EventsOfBlock` (one copy of the bodies per
+  subscription that is sent them) and gives it to the socket's `WsSink`.
+* **`WsSink`** puts the message in the socket's command queue (the same
+  queue the service's `socketSend` uses, so a query's answer goes out
+  before the events that follow it) and wakes the connection's task on
+  its service thread. It counts the bytes given and not yet written
+  (`ui_written` from the connection after each flush). **A socket that
+  has something waiting and would hold more than 256 kB
+  (`MAX_UI_PENDING_BYTES`), or has written nothing for 5 s, refuses the
+  message**: the dispatcher unsubscribes it and closes it, `1008 "too
+  slow"`; what waited for it is dropped, and the connection ends within
+  1 s whatever the peer does. A socket with nothing waiting takes a
+  message of any size. Over `max-websockets`: answer-only, then `1013
+  "too many subscribers"`.
+* **Memory per subscribed socket that is sent nothing**: about 0.9 kB on
+  the dispatch thread (measured with three filters in two subscriptions:
+  `ui_events::tests::memory_per_idle_subscriber`, 200,000 subscribers,
+  including the test's own sink object), plus the `WsSink` (one small
+  allocation, made at the first subscription). A WebSocket that never
+  subscribes holds nothing for events.
+* **Not done here, and why it is phase 4**: one dispatch thread serves
+  every socket (the C++ shape), each message crosses to a service thread
+  through the socket's mutex-guarded queue, and the bodies are copied
+  once per subscription rather than once per thread.
 
 ### The chain thread's wait in the C++ (confirmed from `UiEvents.cpp:1057-1092`)
 
@@ -1186,7 +1224,7 @@ to 18 allocations and 21 to 22 mutex acquisitions per socket per block
 and 30,000 subscribers on this machine its dispatcher falls more than 50 ms
 behind and it starts closing sockets.
 
-**The Rust node has no per-block message at all** (no UI events; no
+**The Rust node had no per-block message at all when this was measured** (no UI events then; no
 service of the reference build pushes per block by calling `socketSend` in
 a loop). The closest thing that can be measured on it is the echo above.
 

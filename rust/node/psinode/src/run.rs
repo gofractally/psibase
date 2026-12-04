@@ -573,12 +573,36 @@ pub fn run(
     }
     let (system_context, shared) = open_database(settings)?;
     create_config_file(&settings.database, config_template);
+    // UI events (`ui-events`, on by default): the hub the fork database
+    // hands each block's events to, and its dispatch thread. Off, the node
+    // keeps none and nobody can subscribe (`socketSubscribe`: ENOSYS).
+    // Sockets may subscribe when the node serves HTTP.
+    let ui_events = options.ui_events.then(|| {
+        let limits = psinode_native::ui_events::EventLimits::default();
+        limits
+            .max_subscribers
+            .store(options.max_websockets, std::sync::atomic::Ordering::Relaxed);
+        limits
+            .lag_budget_ms
+            .store(options.socket_lag_budget, std::sync::atomic::Ordering::Relaxed);
+        let hub = psinode_native::ui_events::UiEventHub::new(limits);
+        hub.serve_sockets
+            .store(settings.packages.is_some(), std::sync::atomic::Ordering::Relaxed);
+        hub.start();
+        hub
+    });
+    *system_context.ui_events.borrow_mut() = ui_events.clone();
     let chain = ForkDb::new(system_context).map_err(|e| e.to_string())?;
     {
         let head = chain.get_head_state();
         log::info!(target: "chain", "block {} {}: Read head block",
             head.block_num(), psio::hex::to_hex(head.block_id()));
         log::info!(target: "chain", "Last irreversible block: {}", chain.commit_index());
+        // A subscription made before the first block of this run is told
+        // where it starts.
+        if let Some(hub) = &ui_events {
+            hub.head_changed(head.block_num(), *head.block_id());
+        }
     }
     // The HTTP server's side of the execution layer, before any block is
     // applied: sockets and the watchdog go into the system context the fork

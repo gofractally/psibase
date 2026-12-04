@@ -321,13 +321,14 @@ option that only has its default is not reported.
 | `proof-timeout-ms` | how long the proof of a transaction taken from the queue may run (`ForkDb::set_proof_watchdog_limit`) |
 | `--p2p`, `p2p = on` | x-peers' option, in the configuration document as in the C++: with it any node may connect on `/p2p`, without it only a named peer user (a peer that is refused gets `401`). **Reported** when on in a node without the local services (nobody listens there) |
 | `tls-cert`, `tls-key` | the certificate chain and the key of the TLS listeners, PEM, loaded when the node starts whether or not a TLS endpoint is listed (as the C++ loads them): a file that cannot be read or used, or a key that is not the certificate's, is an error (`use_certificate_chain_file: ...`, `use_private_key_file: ...`) and the node does not start. A TLS endpoint without `tls-cert` is an error too (the C++ node listens and fails every handshake). **Reported** in a node without the local services |
-| `mount`, `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`, `usage-metering`, `usage-trusted-proxy`, `usage-max-records`, `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`, `usage-window`, `usage-flush-interval`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
+| `ui-events`, `max-websockets`, `socket-lag-budget` | UI events (`psinode_native::ui_events`, made in `run.rs`): `ui-events` (default on) makes the hub that delivers the events of each block to the WebSockets subscribed through `x-events`; off, nobody can subscribe (`socketSubscribe` answers `-ENOSYS`, as in the C++). `max-websockets`: the most sockets subscribed at once; one more only answers queries and is closed with `1013 "too many subscribers"`. `socket-lag-budget` (ms): how late the dispatch thread may come to a block before it closes the hundredth of the subscribers with the most waiting (`1008 "too slow"`). The C++ chain thread also waits for its dispatch thread up to this budget; this node's never waits (`../psinode-native/NOTES.md`, "Events"). History events are indexed with or without `ui-events`. **Reported** in a node without the local services |
+| `mount`, `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `transaction-traces`, `usage-metering`, `usage-trusted-proxy`, `usage-max-records`, `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`, `usage-window`, `usage-flush-interval`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
 | any other `--option`, positional argument or config file key | a service option. x-admin stops the C++ node on one it does not know ("Unknown option: ..."), and so does `psinode-rs`, with the same line at `error` and exit status 1 |
 
 So **accepted and not implemented**, complete list for a node with its
 local services: `passphrase-file`, `mount`, `tls-trustfile` (outgoing
 TLS), `pkcs11-module` (the node signs with software keys
-only), `service-threads`, `max-websockets`, `socket-lag-budget`, `ui-events`, `transaction-traces`,
+only), `transaction-traces`,
 `usage-metering`, `usage-trusted-proxy`, `usage-max-records`,
 `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`,
 `usage-window`, `usage-flush-interval`, `debug-services`. (A node without
@@ -680,7 +681,7 @@ through x-admin (as for every listener: item 7 of "What differs" below).
 **Not wired** (each is listed as not ported in `psinode-http`'s notes, or
 is the node's to do):
 `mount` and file replies; TLS for `socketOpen`; the log stream
-`/native/admin/log`; UI events; usage metering; the PKCS #11 key endpoints
+`/native/admin/log`; usage metering; the PKCS #11 key endpoints
 (`keys/devices`, `keys/unlock`, `keys/lock` answer as a node without a
 module; `GET` and `POST /native/admin/keys` and `push_boot` are wired
 since T23: "Production");
@@ -2746,8 +2747,9 @@ Nothing beyond what a follower persists. In particular:
 6. **`push_boot` reaches the node through a loan** (`producer::NodeLoan`):
    the HTTP server's callbacks are made before the node exists, so the
    loop lends the node to each HTTP job.
-7. UI events of produced blocks are not kept (T27); usage metering of
-   `WasmProducerMessage` is not done (T28).
+7. Usage metering of `WasmProducerMessage` is not done (T28). (UI events
+   of produced and received blocks are delivered since #2389:
+   `../psinode-native/NOTES.md`, "Events".)
 8. `pkcs11-module` and `passphrase-file` are still read and reported: the
    node signs with software keys only.
 9. **The id of block 1 is cached** (`ForkDb::get_block_id`,
@@ -3355,8 +3357,7 @@ for `psinode`, `psinode-http`, `psinode-native`.
 ### What a C++ node does that this one still does not
 
 * **Outgoing TLS**: `https://` peers, `tls-trustfile`. (TLS listeners exist: "TLS".)
-* **Usage metering of a peer connection** (`setUsage` in `enableP2P`),
-  UI events, `socketSubscribe`.
+* **Usage metering of a peer connection** (`setUsage` in `enableP2P`).
 * **Logging**: no `RemoteEndpoint` attribute on a peer's log lines (the
   endpoint is in the "Connected" line); a write to a peer that has gone is
   the connection's end at info, where the C++ logs "Broken pipe" at

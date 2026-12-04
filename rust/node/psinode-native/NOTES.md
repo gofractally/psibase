@@ -328,7 +328,8 @@ is tested (see "Results", 4).
 | `readFile` | 1280-1313 | Checks, then clears the result (no mounts). |
 | `emitEvent` | 1218-1229 | Order: aborting, kind, mode, size (2,591 bytes), then the block's counter. |
 | `fileAppend` ... `fileRead` | 1334-1372 | `filesOf`'s checks, then "This node has no file store". |
-| `eventsRegion`, `eventsWait` | 1244-1256 | `indexerOf`'s checks, then "Events are indexed on the indexer's thread only". |
+| `eventsRegion`, `eventsWait` | 1244-1256 | `indexerOf`'s checks, then "Events are indexed on the indexer's thread only" outside the indexer's context. In it: the region and the wait of `event_indexer.rs` ("Events" below). |
+| `socketSubscribe` | 1274-1294 | The checks, then "Malformed arguments to socketSubscribe" for bytes that are not a `UiSubscription`; `-ENOSYS` on a node that keeps no events or serves no sockets, `-EBADF` for a number that is no socket, `-ENOTSUP` for a socket that cannot be sent events; otherwise the socket's sink and the subscription go to the hub (`ui_events.rs`) and the result is 0. |
 | `kvGetTransactionUsage` | 1146-1150 | A method of the host object, in neither import list, as in C++. |
 
 `kvNotify` (`notify_kv_mut`, 616-661): every charged write calls
@@ -1088,7 +1089,8 @@ leaves it in `state_signatures_made` for the node to broadcast.
 Different from the C++: `finish_block` has no `makeData` argument (the
 caller sets the `auxConsensusData` of the stored block with
 `set_produced_block_data`); `push_transaction` never defers (no
-`deferUncompiledCode`); UI events of the produced block are not kept.
+`deferUncompiledCode`). The events of a produced block are handed to the
+node's hub when the block is the head ("Events" below).
 How it is driven, and every result: `../psinode/NOTES.md`, "Production".
 
 `get_block_id` (not production, changed with it): the cache of
@@ -1097,3 +1099,66 @@ to take a zero id for "not found" and read and unpacked block 2 (the boot
 block) at every call for block 1, which a node serving a peer that synced
 from genesis makes at every new head. `../psinode/NOTES.md`, "Production",
 "Different from the C++", 9.
+
+## Events (plan T27; gofractally/psibase#2389, gap b)
+
+What the C++ has in `UiEvents.{hpp,cpp}` and `EventIndexer.{hpp,cpp}`, as
+it is here. Nothing of it is consensus: a block's header covers none of it
+(`eventMerkleRoot` is copied from the status row as before), and whether a
+transaction fits a block depends on the counters only, which are kept the
+same whether or not the events are.
+
+| C++ | here |
+|---|---|
+| the ring (`EventStream`), written event by event, published per transaction | the block's own buffer, `BlockContext::events`: one copy out of wasm memory per event, truncated when a transaction fails |
+| `BlockContext::keepUiEvents`, set by the fork database | `BlockContext::keep_ui_events`, set by `ForkDb::start_block` and `execute_block_state` |
+| `EventIndexer` on a thread of its own, reading the ring; the chain thread waits for it at the end of the block | `event_indexer.rs`: `x-index::run` on the chain thread at that point, reading the buffer through `eventsRegion` / `eventsWait`. A block without history events does not call it |
+| `UiEventHub`: the chain thread's end and a dispatch thread | `ui_events.rs`, `UiEventHub`: `publish` (one move of the buffer into a channel when the block is the head) and a dispatch thread (`Dispatcher`) |
+| `UiEventDispatcher`: topics, subscribers, `deliver`, `replay`, `shed`, `reset` | `Dispatcher`, the same rules |
+| `UiEventSink` (a WebSocket): runs in the ring, copied out by the connection | `UiEventSink`: finished messages; `psinode-http/src/websocket.rs`, `WsSink` |
+| `EventLimits` (`max-websockets`, `socket-lag-budget`), answer-only sockets | `EventLimits`, the same numbers and close codes |
+| `ForkDb::publishUiEvents`, `uiEventsHeadIs` | `ForkDb::publish_ui_events`, `ui_events_head_is`, and `finish_block` |
+
+**Different from the C++, deliberately** (the owner's rule: the chain
+thread never waits for delivery; a subscriber that cannot keep up is
+closed, not waited for):
+
+1. **A block's events are delivered when the block is the head, whole**:
+   one `EventsOfBlock` per subscription of a socket, the block event last.
+   The C++ sends them a transaction at a time while the block is built
+   and takes a block back (`EventsReset`) if it is given up. A client is
+   written for either ("a block's events come in one message or in
+   several"). A subscriber of this node therefore sees an event up to one
+   block interval later than on a C++ node, and is never sent part of a
+   block that does not become the head.
+2. **The chain thread does not wait** for the dispatch thread, at all (the
+   C++ waits up to `socket-lag-budget`, once per episode). When
+   `MAX_BLOCKS_WAITING` (64) blocks are waiting, the next is dropped and
+   every subscriber is told `EventsReset` at the next block that is taken.
+   That is also the bound on what the hub holds for a dispatch thread that
+   is stuck (the C++ bound is the ring's size).
+3. **Events are kept whether or not anyone is subscribed** (the C++
+   writes none without a subscriber, and the first subscriber is told to
+   read again at the end of the block it fell into). The cost is the copy
+   of each event into the block's buffer, which the indexer needs anyway
+   for history events; what it buys is that a first subscription is
+   replayed from the last 5 s of blocks instead of reset.
+4. **A sink that cannot take a replayed block is ended** ("too slow"); the
+   C++ stops replaying to it and says nothing.
+5. **Answer-only sockets**: "asked nothing for 2 s" is counted from the
+   socket's last `socketSubscribe` (every query on the socket makes one),
+   not from its last message of any kind.
+6. `socket-lag-budget` is therefore only the dispatch thread's own budget
+   (later than that at a block, it ends the hundredth of the subscribers
+   with the most waiting); `max-websockets` is the C++ limit; `ui-events =
+   off` makes no hub (`socketSubscribe`: `-ENOSYS`). History is indexed
+   either way.
+
+Not ported: per-transaction streaming and with it `blockAbandoned`; the
+ring (`EventStream`, `copyRun`, `release`, `ringShortOf`); the counters of
+`/native/admin/perf` for events (the hub has its own `Counters`, read by
+nothing yet); the idle grace (`idleGraceMs`: nothing to switch off). Tests:
+`src/ui_events.rs` (the cases of `UiEventsTests.cpp` that are about what a
+subscriber is sent), `../psinode-http/src/websocket.rs` (the sink's
+bounds), `../psinode-http/tests/events.rs` (x-events over a real
+WebSocket).

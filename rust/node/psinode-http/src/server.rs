@@ -1555,14 +1555,24 @@ pub(crate) async fn websocket_session(
     // propagate code" there), then the peer's close frame is waited for,
     // so that what the peer was writing meanwhile is taken and its writes
     // do not fail. A peer that does not answer is dropped after a second.
-    async fn close(ws: &mut WebSocketStream<BoxStream>) {
-        let _ = ws
-            .close(Some(CloseFrame {
+    //
+    // `said`: the code and the reason of a socket the event hub closed
+    // (C++ `uiCloseCode`, `closeReason`). Such a peer may not be reading
+    // at all (which is why it is too slow), so the whole of the close has
+    // a deadline (C++ `uiCloseDeadline`).
+    async fn close(ws: &mut WebSocketStream<BoxStream>, said: Option<(u16, &'static str)>) {
+        let frame = match said {
+            Some((code, reason)) => CloseFrame {
+                code: CloseCode::from(code),
+                reason: reason.into(),
+            },
+            None => CloseFrame {
                 code: CloseCode::Normal,
                 reason: "".into(),
-            }))
-            .await;
+            },
+        };
         let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            let _ = ws.close(Some(frame)).await;
             while let Some(Ok(_)) = ws.next().await {}
         })
         .await;
@@ -1594,14 +1604,20 @@ pub(crate) async fn websocket_session(
     // message larger than the connection's buffers to the other (two
     // producers forwarding the boot block to each other) would otherwise
     // both wait for the other to read, for good.
-    let mut outbox: std::collections::VecDeque<(Message, Option<websocket::Written>)> =
+    // The number with each is the size of an event message (0: not one):
+    // the hub's sink is told when it has been written.
+    let mut outbox: std::collections::VecDeque<(Message, Option<websocket::Written>, usize)> =
         std::collections::VecDeque::new();
     // A message has been given to the stream and is not flushed yet
-    // (`Some(None)`: something without a completion, a pong).
-    let mut writing: Option<Option<websocket::Written>> = None;
+    // (`Some((None, 0))`: something without a completion, a pong).
+    let mut writing: Option<(Option<websocket::Written>, usize)> = None;
     // The execution side closed the socket: the close frame goes out when
     // the outbox has (C++ `StateType::draining`).
     let mut draining = false;
+    // The event hub closed the socket: what the close frame says, and by
+    // when the connection ends whatever the peer does.
+    let mut said: Option<(u16, &'static str)> = None;
+    let mut deadline: Option<tokio::time::Instant> = None;
     enum Step {
         Command(Option<WsCommand>),
         Flushed(bool),
@@ -1609,17 +1625,17 @@ pub(crate) async fn websocket_session(
     }
     loop {
         if writing.is_none() {
-            if let Some((message, written)) = outbox.pop_front() {
+            if let Some((message, written, event)) = outbox.pop_front() {
                 // (The stream takes one message at a time: the last was
                 // flushed, so it is ready.)
                 if ws.start_send_unpin(message).is_err() {
                     drop(written);
                     break;
                 }
-                writing = Some(written);
+                writing = Some((written, event));
             } else if draining {
-                Box::pin(close(&mut ws)).await;
-                return;
+                Box::pin(close(&mut ws, said)).await;
+                break;
             }
         }
         let is_writing = writing.is_some();
@@ -1644,9 +1660,17 @@ pub(crate) async fn websocket_session(
                 Poll::Pending
             }) => step,
             _ = stopped(&mut stop, CLOSING) => {
-                Box::pin(close(&mut ws)).await;
+                Box::pin(close(&mut ws, None)).await;
                 break;
             }
+            // A socket the hub closed that does not take its last message
+            // or its close frame in time is ended as it is.
+            _ = async {
+                match deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            } => break,
         };
         match step {
             Step::Command(Some(WsCommand::Message { data, binary, written })) => {
@@ -1660,14 +1684,32 @@ pub(crate) async fn websocket_session(
                         Err(_) => continue,
                     }
                 };
-                outbox.push_back((message, written));
+                outbox.push_back((message, written, 0));
+            }
+            Step::Command(Some(WsCommand::Event { data })) => {
+                let bytes = data.len();
+                outbox.push_back((Message::Binary(data.into()), None, bytes));
             }
             Step::Command(Some(WsCommand::ReadNext)) => reading = true,
             Step::Command(Some(WsCommand::Close) | None) => draining = true,
+            Step::Command(Some(WsCommand::CloseWith { code, reason, drop_pending })) => {
+                if drop_pending {
+                    // All but the message being written, if one is
+                    outbox.clear();
+                }
+                said = Some((code, reason));
+                draining = true;
+                deadline = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+            }
             Step::Flushed(sent) => {
-                // The peer manager's write handler.
-                if let Some(Some(written)) = writing.take() {
-                    written.done(sent);
+                if let Some((written, event)) = writing.take() {
+                    // The peer manager's write handler.
+                    if let Some(written) = written {
+                        written.done(sent);
+                    }
+                    if event != 0 {
+                        link.commands.ui_written(event);
+                    }
                 }
                 if !sent {
                     break;
@@ -1689,7 +1731,7 @@ pub(crate) async fn websocket_session(
                     // The pong is queued; it goes out now, not with the
                     // next message.
                     if writing.is_none() {
-                        writing = Some(None);
+                        writing = Some((None, 0));
                     }
                 }
                 Some(Ok(Message::Close(_))) => {

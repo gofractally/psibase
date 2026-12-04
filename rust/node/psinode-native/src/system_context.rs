@@ -8,9 +8,9 @@
 //!
 //! Not here, because their subsystems are later tasks of the plan: mounts
 //! (T29; the file store of node-local services is here, set by `psitest`
-//! only), the usage meter (T28), the UI event hub (T27), and
-//! `SharedState`'s pool of contexts (T17). The history indexer is here in
-//! the form `psitest` needs (`event_indexer.rs`); no node sets it.
+//! only), the usage meter (T28), and `SharedState`'s pool of contexts
+//! (T17). The history indexer (`event_indexer.rs`) and the UI event hub
+//! (`ui_events.rs`) are set by the node.
 
 use crate::db::SharedDatabase;
 use crate::event_indexer::{EventIndexer, IndexerPort};
@@ -54,6 +54,10 @@ pub struct SystemContext {
     /// C++ `eventIndexer`: what builds the history index of a block
     /// (`event_indexer.rs`). The node and `psitest` set it.
     pub event_indexer: RefCell<Option<Rc<EventIndexer>>>,
+    /// C++ `uiEvents`: the node's UI events (`ui_events.rs`). `None`: the
+    /// node keeps none (`ui-events = off`, a tool, a thread that only
+    /// answers queries) and nobody can subscribe.
+    pub ui_events: RefCell<Option<std::sync::Arc<crate::ui_events::UiEventHub>>>,
     /// C++ `indexerPort`: set in the system context the indexer's service
     /// runs in, and nowhere else.
     pub indexer_port: RefCell<Option<Rc<IndexerPort>>>,
@@ -73,6 +77,7 @@ impl SystemContext {
             sockets: RefCell::new(None),
             files: RefCell::new(None),
             event_indexer: RefCell::new(None),
+            ui_events: RefCell::new(None),
             indexer_port: RefCell::new(None),
         }
     }

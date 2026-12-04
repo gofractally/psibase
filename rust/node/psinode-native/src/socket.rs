@@ -50,8 +50,8 @@
 //!
 //! # Not here
 //!
-//! The usage record of a socket and the UI event sink: their subsystems
-//! are other tasks of the plan (T27, T28).
+//! The usage record of a socket: its subsystem is another task of the plan
+//! (T28).
 
 use crate::db::{Database, SharedDatabase, Writer};
 use crate::error::{check, Error, Result};
@@ -235,6 +235,13 @@ pub trait Socket {
         );
     }
     fn info(&self) -> SocketInfo;
+    /// C++ `uiEventSink`: what the node's event hub sends this socket's
+    /// events to, if it is a socket that can be sent events (a WebSocket).
+    /// Whoever takes the sink may subscribe it: from here on the hub is
+    /// told when the socket ends.
+    fn ui_event_sink(&self) -> Option<std::sync::Arc<dyn crate::ui_events::UiEventSink>> {
+        None
+    }
     /// Called on shutdown. Drops whatever the socket holds of its
     /// connection.
     fn abandon(&self) {}
