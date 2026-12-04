@@ -236,7 +236,9 @@ const carryOn = async (p, name, { password, host = `${app}.${root}` } = {}) => {
     for (;;) {
         if (Date.now() > end) throw new Error(`did not reach ${host}; did: ${did.join(", ") || "nothing"}`);
         const at = new URL(page.url());
-        if (at.host === host && !(await visible(page, "#signin"))) {
+        // (The app's host also serves the entering page, which a visitor passes on the way in and shows "Finishing
+        // sign-in" while the vault's and the supervisor's frames collect: that is not the app yet. signin-lib.mjs.)
+        if (at.host === host && !at.pathname.startsWith("/common/enter") && !(await visible(page, "#signin"))) {
             await page.waitForTimeout(400);
             if (new URL(page.url()).host === host) return did;
         }
