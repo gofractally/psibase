@@ -112,7 +112,8 @@ extern "C" void called(AccountNumber thisService, AccountNumber sender)
       auto data = psio::from_pssz<SystemService::VerifyPopArgs>(act.rawData);
       auto k    = key(bytes(data.key));
       auto sig  = signature(bytes(data.proof));
-      verify(k, sig, bytes(data.key), bytes(VerifyBls::possessionTag));
+      auto msg  = VerifyBls::possessionMessage(data.account, data.key);
+      verify(k, sig, bytes(msg), bytes(VerifyBls::possessionTag));
    }
    else
       check(false, "Unknown action");

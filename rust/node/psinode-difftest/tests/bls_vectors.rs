@@ -22,6 +22,8 @@ struct Case {
     name: String,
     method: &'static str,
     hash: Option<[u8; 32]>,
+    /// Of a proof of possession: the account it is presented for
+    account: Option<&'static str>,
     keys: Vec<Vec<u8>>,
     proof: Vec<u8>,
     valid: bool,
@@ -34,10 +36,22 @@ fn decide(case: &Case) -> bool {
             case.keys.len() == 1 && verify(&case.keys[0], &case.hash.unwrap(), &case.proof)
         }
         "verifyAgg" => verify_aggregate(&case.keys, &case.hash.unwrap(), &case.proof),
-        "verifyPop" => case.keys.len() == 1 && verify_possession(&case.keys[0], &case.proof),
+        "verifyPop" => {
+            case.keys.len() == 1
+                && verify_possession(account(case.account.unwrap()), &case.keys[0], &case.proof)
+        }
         other => panic!("unknown method {}", other),
     }
 }
+
+fn account(name: &str) -> psibase::AccountNumber {
+    name.parse().unwrap()
+}
+
+/// The accounts each test key has a proof of possession for in the file:
+/// those of the tests that register keys (`Producers-test.cpp`, and the
+/// runs on a node).
+const ACCOUNTS: [&str; 6] = ["dana", "elena", "frank", "gary", "a", "bobfinal1"];
 
 const NAMES: [&str; 5] = ["a", "b", "c", "d", "e"];
 
@@ -56,6 +70,7 @@ fn cases() -> Vec<Case> {
             name: name.to_string(),
             method: "verifySys",
             hash: Some(hash_),
+            account: None,
             keys: vec![key],
             proof,
             valid,
@@ -110,6 +125,7 @@ fn cases() -> Vec<Case> {
             name: name.to_string(),
             method: "verifyAgg",
             hash: Some(hash_),
+            account: None,
             keys: keys_,
             proof,
             valid,
@@ -157,6 +173,7 @@ fn cases() -> Vec<Case> {
             name: format!("several: {} of {}", n, n),
             method: "verifyAgg",
             hash: Some(hash),
+            account: None,
             keys,
             proof: aggregate(&sigs).to_vec(),
             valid: true,
@@ -164,30 +181,40 @@ fn cases() -> Vec<Case> {
         });
     }
 
-    // ---- Proofs of possession
-    let mut pop = |name: &str, key: Vec<u8>, proof: Vec<u8>, valid, why| {
+    // ---- Proofs of possession, each made for one account
+    let mut pop = |name: &str, who: &'static str, key: Vec<u8>, proof: Vec<u8>, valid, why| {
         out.push(Case {
             name: name.to_string(),
             method: "verifyPop",
             hash: None,
+            account: Some(who),
             keys: vec![key],
             proof,
             valid,
             why,
         })
     };
-    pop("possession", pk_a.to_vec(), possession(&a).to_vec(), true, "");
-    pop("possession: another key's proof", pk_a.to_vec(), possession(&b).to_vec(), false,
+    pop("possession", "dana", pk_a.to_vec(), possession(&a, account("dana")).to_vec(), true, "");
+    pop("possession: the same proof for another account", "elena", pk_a.to_vec(),
+        possession(&a, account("dana")).to_vec(), false,
+        "the proof was made for dana: the account is part of what is signed, so a proof that was used cannot be used by another");
+    pop("possession: the same key, its holder's proof for the other account", "elena", pk_a.to_vec(),
+        possession(&a, account("elena")).to_vec(), true,
+        "the holder of a key can make a proof for any account");
+    pop("possession: another key's proof", "dana", pk_a.to_vec(), possession(&b, account("dana")).to_vec(), false,
         "the proof is another key's");
-    pop("possession: a signature of the key's bytes, not a proof", pk_a.to_vec(),
-        a.sign(&pk_a, SIGNATURE_TAG, &[]).compress().to_vec(), false,
+    pop("possession: a proof over the key alone", "dana", pk_a.to_vec(),
+        possession_of_no_account(&a).to_vec(), false,
+        "the scheme's own proof, which names no account, is not taken");
+    pop("possession: a signature of the same bytes, not a proof", "dana", pk_a.to_vec(),
+        a.sign(&possession_message(account("dana"), &pk_a), SIGNATURE_TAG, &[]).compress().to_vec(), false,
         "signed under the tag of signatures: a signature of some message can never be taken for a proof");
-    pop("possession: the key made from another's", rogue.to_vec(), possession(&e).to_vec(), false,
-        "nobody can make this key's proof");
-    pop("possession: the key at infinity", infinity_key.to_vec(), infinity_sig.to_vec(), false,
+    pop("possession: the key made from another's", "dana", rogue.to_vec(),
+        possession(&e, account("dana")).to_vec(), false, "nobody can make this key's proof");
+    pop("possession: the key at infinity", "dana", infinity_key.to_vec(), infinity_sig.to_vec(), false,
         "the point at infinity is not a key");
-    pop("possession: a key outside the subgroup", outside_g1().to_vec(), possession(&a).to_vec(), false,
-        "on the curve, not of prime order");
+    pop("possession: a key outside the subgroup", "dana", outside_g1().to_vec(),
+        possession(&a, account("dana")).to_vec(), false, "on the curve, not of prime order");
     let _ = pk_b;
     out
 }
@@ -239,7 +266,20 @@ fn document() -> J {
                             ("name", J::str(*name)),
                             ("secret", J::hex(&sk.to_bytes())),
                             ("public", J::hex(&public(&sk))),
-                            ("possession", J::hex(&possession(&sk))),
+                            (
+                                "possessions",
+                                J::Arr(
+                                    ACCOUNTS
+                                        .iter()
+                                        .map(|who| {
+                                            J::Obj(vec![
+                                                ("account", J::str(*who)),
+                                                ("proof", J::hex(&possession(&sk, account(who)))),
+                                            ])
+                                        })
+                                        .collect(),
+                                ),
+                            ),
                         ])
                     })
                     .collect(),
@@ -266,6 +306,7 @@ fn document() -> J {
                             ("name", J::str(c.name.clone())),
                             ("method", J::str(c.method)),
                             ("hash", c.hash.map_or(J::Null, |h| J::hex(&h))),
+                            ("account", c.account.map_or(J::Null, J::str)),
                             ("keys", J::Arr(c.keys.iter().map(|k| J::hex(k)).collect())),
                             ("proof", J::hex(&c.proof)),
                             ("valid", J::Bool(c.valid)),
@@ -311,7 +352,10 @@ fn bls_vectors_verify() {
         let got = match case["method"].as_str().unwrap() {
             "verifySys" => keys.len() == 1 && verify(&keys[0], hash.as_ref().unwrap(), &proof),
             "verifyAgg" => verify_aggregate(&keys, hash.as_ref().unwrap(), &proof),
-            "verifyPop" => keys.len() == 1 && verify_possession(&keys[0], &proof),
+            "verifyPop" => {
+                keys.len() == 1
+                    && verify_possession(account(case["account"].as_str().unwrap()), &keys[0], &proof)
+            }
             other => panic!("unknown method {}", other),
         };
         assert_eq!(got, case["valid"].as_bool().unwrap(), "{}", case["name"]);
@@ -319,7 +363,15 @@ fn bls_vectors_verify() {
     }
     assert!(count >= 30);
     for key in doc["keys"].as_array().unwrap() {
-        assert!(verify_possession(&bytes(&key["public"]), &bytes(&key["possession"])));
+        let possessions = key["possessions"].as_array().unwrap();
+        assert_eq!(possessions.len(), ACCOUNTS.len());
+        for (i, p) in possessions.iter().enumerate() {
+            let who = account(p["account"].as_str().unwrap());
+            assert!(verify_possession(who, &bytes(&key["public"]), &bytes(&p["proof"])));
+            // and for no other account
+            let other = account(ACCOUNTS[(i + 1) % ACCOUNTS.len()]);
+            assert!(!verify_possession(other, &bytes(&key["public"]), &bytes(&p["proof"])));
+        }
     }
     let commit = &doc["commit"];
     let block_id: [u8; 32] = bytes(&commit["blockId"]).try_into().unwrap();
@@ -336,4 +388,30 @@ fn bls_vectors_verify() {
         }
     }
     assert!(verify_aggregate(&keys, &bytes(&commit["sha256"]), &bytes(&commit["signature"])));
+}
+
+/// Vectors this project did not make: the published BLS test vectors of the
+/// Ethereum consensus specifications, which use this ciphersuite with
+/// 32-byte messages (`doc/consensus/vectors/bls-published.json`; its
+/// `source` and `licence` members say where it is from). `bls.json` is blst
+/// checked against blst; these are another implementer's answers.
+#[test]
+fn published_vectors_verify() {
+    let path = vectors::bls_path().with_file_name("bls-published.json");
+    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(doc["scheme"].as_str().unwrap().as_bytes(), SIGNATURE_TAG);
+    let bytes = |v: &serde_json::Value| unhex(v.as_str().unwrap());
+    let (mut valid, mut invalid) = (0, 0);
+    for case in doc["verify"].as_array().unwrap() {
+        let got = verify(&bytes(&case["pubkey"]), &bytes(&case["message"]), &bytes(&case["signature"]));
+        assert_eq!(got, case["output"].as_bool().unwrap(), "{}", case["name"]);
+        if got { valid += 1 } else { invalid += 1 }
+    }
+    for case in doc["fast_aggregate_verify"].as_array().unwrap() {
+        let keys: Vec<Vec<u8>> = case["pubkeys"].as_array().unwrap().iter().map(bytes).collect();
+        let got = verify_aggregate(&keys, &bytes(&case["message"]), &bytes(&case["signature"]));
+        assert_eq!(got, case["output"].as_bool().unwrap(), "{}", case["name"]);
+        if got { valid += 1 } else { invalid += 1 }
+    }
+    assert_eq!((valid, invalid), (13, 28));
 }

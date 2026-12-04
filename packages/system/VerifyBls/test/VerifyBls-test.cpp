@@ -143,7 +143,8 @@ TEST_CASE("verify-bls: the shared vectors")
       {
          REQUIRE(method == "verifyPop");
          REQUIRE(keys.size() == 1);
-         answer = f.call(method, psio::to_pssz(VerifyPopArgs{keys[0], proof}));
+         answer = f.call(method, psio::to_pssz(VerifyPopArgs{
+                                     AccountNumber{*c.find("account")->as_string()}, keys[0], proof}));
       }
       bool expected = *c.find("valid")->as_bool();
       INFO(answer);
@@ -154,16 +155,68 @@ TEST_CASE("verify-bls: the shared vectors")
    CHECK(valid >= 9);
    CHECK(invalid >= 20);
 
-   // Every listed key's proof of possession. (A block later: one of them
-   // was a case above, and the chain does not take a transaction twice.)
-   f.t.startBlock();
+   // Every listed key's proofs of possession: each for its account, and for
+   // no other. (Each loop a block later: the chain does not take the same
+   // transaction twice.)
    for (const auto& key : *document.find("keys")->as_array())
    {
+      f.t.startBlock();
       INFO(*key.find("name")->as_string());
-      CHECK(f.call("verifyPop",
-                   psio::to_pssz(VerifyPopArgs{hexOf(key, "public"), hexOf(key, "possession")}))
-                .empty());
+      const auto&   possessions = *key.find("possessions")->as_array();
+      AccountNumber previous{*possessions.back().find("account")->as_string()};
+      for (const auto& p : possessions)
+      {
+         AccountNumber account{*p.find("account")->as_string()};
+         INFO(account.str());
+         CHECK(f.call("verifyPop",
+                      psio::to_pssz(VerifyPopArgs{account, hexOf(key, "public"), hexOf(p, "proof")}))
+                   .empty());
+         CHECK(!f.call("verifyPop", psio::to_pssz(VerifyPopArgs{previous, hexOf(key, "public"),
+                                                                hexOf(p, "proof")}))
+                    .empty());
+         previous = account;
+      }
    }
+}
+
+// Answers this project did not compute: the published vectors of the
+// Ethereum consensus specifications, for the same ciphersuite with 32-byte
+// messages (doc/consensus/vectors/bls-published.json; README.md there says
+// where they are from).
+TEST_CASE("verify-bls: published vectors")
+{
+   Fixture f;
+   auto    contents = readWholeFile("bls-published.json");
+   auto    document =
+       psio::from_ijson<psio::json_value>(std::string{contents.data(), contents.size()});
+   REQUIRE(*document.find("scheme")->as_string() == VerifyBls::signatureTag);
+   std::size_t valid = 0, invalid = 0;
+   for (const auto& c : *document.find("verify")->as_array())
+   {
+      INFO(*c.find("name")->as_string());
+      auto answer =
+          f.call("verifySys", psio::to_pssz(VerifyArgs{hashOf(hexOf(c, "message")),
+                                                       Claim{VerifyBls::service, hexOf(c, "pubkey")},
+                                                       hexOf(c, "signature")}));
+      bool expected = *c.find("output")->as_bool();
+      INFO(answer);
+      CHECK(answer.empty() == expected);
+      ++(expected ? valid : invalid);
+   }
+   for (const auto& c : *document.find("fast_aggregate_verify")->as_array())
+   {
+      INFO(*c.find("name")->as_string());
+      std::vector<Bytes> keys;
+      for (const auto& key : *c.find("pubkeys")->as_array())
+         keys.push_back(fromHex(*key.as_string()));
+      auto answer   = f.verifyAgg(hashOf(hexOf(c, "message")), keys, hexOf(c, "signature"));
+      bool expected = *c.find("output")->as_bool();
+      INFO(answer);
+      CHECK(answer.empty() == expected);
+      ++(expected ? valid : invalid);
+   }
+   CHECK(valid == 13);
+   CHECK(invalid == 28);
 }
 
 // What producers sign for a block's finality, from the block's id to the

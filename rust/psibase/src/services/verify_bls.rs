@@ -8,7 +8,7 @@
 #[crate::service(name = "verify-bls", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use crate::{Checksum256, Claim};
+    use crate::{AccountNumber, Checksum256, Claim};
 
     const SERVICE_FLAGS: u64 = crate::CodeRow::IS_VERIFY;
 
@@ -25,10 +25,11 @@ mod service {
         unimplemented!()
     }
 
-    /// A proof of possession: the signature of the 48 bytes of `key` by
-    /// `key` itself, under the tag of proofs.
+    /// A proof of possession, made for one account: the signature by `key`
+    /// itself, under the tag of proofs, of the account's number (8 bytes,
+    /// least significant first) and then the 48 bytes of `key`.
     #[action]
-    fn verifyPop(key: Vec<u8>, proof: Vec<u8>) {
+    fn verifyPop(account: AccountNumber, key: Vec<u8>, proof: Vec<u8>) {
         unimplemented!()
     }
 }

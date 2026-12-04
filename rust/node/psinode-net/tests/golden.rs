@@ -354,7 +354,7 @@ fn bft_proof_commits() {
 
 /// An irreversibility proof by one aggregated signature
 /// (gofractally/psibase#2399): a bitmap over the producers in ascending
-/// order of their names, and the sum of the signatures that the producers
+/// order of their account numbers (the value, not the text of the name), and the sum of the signatures that the producers
 /// named each made, with their finality keys, of the SHA-256 of
 /// `00 ce a8 'F'` and the block's id.
 #[test]
@@ -390,8 +390,17 @@ fn bft_proof_aggregate() {
             let producers = expected["producers"].as_array().unwrap();
             let names: Vec<AccountNumber> =
                 producers.iter().map(|p| text(p, "producer").parse().unwrap()).collect();
+            // Ascending by account NUMBER: the value, not the text
             for pair in names.windows(2) {
-                assert!(pair[0] < pair[1], "{}: producers out of order", name);
+                assert!(pair[0].value < pair[1].value, "{}: producers out of order", name);
+            }
+            if name == "bft-proof-aggregate-ten" {
+                assert_eq!(names.len(), 10);
+                assert_eq!(confirm.signers.len(), 2);
+                let text: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+                let mut sorted = text.clone();
+                sorted.sort();
+                assert_ne!(text, sorted, "{}: the order by number is the order by text", name);
             }
             // The bitmap is the one encoding of who signed
             let signed = bls::signers(&confirm.signers, producers.len()).unwrap();
@@ -424,7 +433,7 @@ fn bft_proof_aggregate() {
         assert!(proof.aggregate.is_some() || proof.nextAggregate.is_some(), "{}", name);
         seen += 1;
     }
-    assert_eq!(seen, 2);
+    assert_eq!(seen, 3);
 }
 
 /// A proof in the form of one signature of each producer has the bytes it

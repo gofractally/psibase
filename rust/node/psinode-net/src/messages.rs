@@ -511,7 +511,8 @@ net_message!(RequestViewMessage, 41, |self| "request view".to_string());
 /// `AggregateConfirm`, gofractally/psibase#2399).
 ///
 /// `signers` is a bitmap over the producers in ascending order of their
-/// names: producer i signed if bit (i % 8) of byte (i / 8) is set, the least
+/// account numbers (the value of the `AccountNumber`, not the text of the
+/// name; they differ for sub-accounts: prod+9 is before prod+10): producer i signed if bit (i % 8) of byte (i / 8) is set, the least
 /// significant bit first. Exactly ceil(n / 8) bytes for n producers, the
 /// bits past the last producer zero.
 ///

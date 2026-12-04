@@ -62,6 +62,8 @@ mod service {
     /// (gofractally/psibase#2399), or, with no key, removes it. The sender
     /// is a registered candidate; `proof` is the key's proof of possession,
     /// checked here by the verify service the claim names.
+    /// A key has one holder: a key another account has registered is
+    /// refused. Replacing or removing a key frees the old one.
     #[action]
     fn regFinality(finality: Option<Claim>, proof: Vec<u8>) {
         unimplemented!();
@@ -70,6 +72,8 @@ mod service {
     /// Chooses how a block's finality is proved: with `service`, by one
     /// signature that is the sum of the producers'; with none, by one
     /// signature of each producer. A change of consensus.
+    /// A service is refused for now: no node proves or checks finality in
+    /// that form yet.
     #[action]
     fn setFinality(service: Option<AccountNumber>) {
         unimplemented!();

@@ -281,6 +281,9 @@ fn bft_proof_vector(blocks: &[Captured], out: &mut Vec<J>) -> (BlockConfirm, Blo
 /// of the captured proof, with the fixed test keys of `vectors::bls`.
 ///
 /// * `bft-proof-aggregate`: producers a, b, c, d, of whom a, c and d signed.
+/// * `bft-proof-aggregate-ten`: ten producers (two bytes of bitmap), eight
+///   signed; the producers are in ascending order of their account
+///   NUMBERS, which is not the order of their names as text.
 /// * `bft-proof-aggregate-next`: the captured proof's own commits, one
 ///   signature each, for the producers; one signature for the next
 ///   producers b and e, as during a change to the aggregated form.
@@ -290,7 +293,8 @@ fn bft_proof_aggregate_vectors(captured: &(BlockConfirm, BlockHeader, Checksum25
     let preimage = aggregate_commit_preimage(id);
     let hash = sha256(&preimage);
     let verifier: AccountNumber = "verify-bls".parse().unwrap();
-    // The producers, in ascending order of their names, and who signed
+    // The producers, in ascending order of their account numbers (the
+    // value, not the text), and who signed
     let side = |producers: &[(&str, bool)]| -> (AggregateConfirm, J) {
         let mut names: Vec<(AccountNumber, bool)> =
             producers.iter().map(|(name, signed)| (name.parse().unwrap(), *signed)).collect();
@@ -345,6 +349,35 @@ fn bft_proof_aggregate_vectors(captured: &(BlockConfirm, BlockHeader, Checksum25
     vector(
         "bft-proof-aggregate",
         "the block of bft-proof, proved by one signature of a, c and d out of a, b, c, d",
+        BlockConfirm {
+            blockNum: proof.blockNum,
+            commits: Vec::new(),
+            nextCommits: None,
+            aggregate: Some(aggregate),
+            nextAggregate: None,
+        },
+        described,
+        J::Null,
+    );
+    // More producers than one byte of bitmap holds, and names whose order
+    // as account numbers (the order the bitmap goes by) is not their order
+    // as text.
+    let ten = [
+        ("zoe", true), ("b", true), ("alice", false), ("z", true), ("bob-2", true),
+        ("a1", true), ("prod+10", false), ("prod+9", true), ("aa", true), ("y-y", true),
+    ];
+    {
+        let mut by_value: Vec<AccountNumber> = ten.iter().map(|(n, _)| n.parse().unwrap()).collect();
+        by_value.sort();
+        let mut by_text: Vec<String> = ten.iter().map(|(n, _)| n.to_string()).collect();
+        by_text.sort();
+        assert_ne!(by_value.iter().map(|a| a.to_string()).collect::<Vec<_>>(), by_text);
+    }
+    let (aggregate, described) = side(&ten);
+    assert_eq!(aggregate.signers.len(), 2);
+    vector(
+        "bft-proof-aggregate-ten",
+        "the block of bft-proof, proved by one signature of eight of ten producers, whose order as account numbers is not their order as text",
         BlockConfirm {
             blockNum: proof.blockNum,
             commits: Vec::new(),

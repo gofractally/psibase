@@ -196,6 +196,8 @@ namespace SystemService
       check(!status->consensus.next || status->consensus.next->blockNum == status->current.blockNum,
             "Consensus update pending");
       auto aggregateFinality = pendingOrCurrent(*status).aggregateFinality;
+      check(!aggregateFinality || std::holds_alternative<BftConsensus>(consensus),
+            "Finality by one aggregated signature needs BFT consensus");
       std::visit([&](const auto& c) { checkFinality(c.producers, aggregateFinality); }, consensus);
       status->consensus.next = {{std::move(consensus), status->consensus.current.services,
                                  status->consensus.current.wasmConfig, aggregateFinality},
@@ -246,6 +248,17 @@ namespace SystemService
       check(!status->consensus.next || status->consensus.next->blockNum == status->current.blockNum,
             "Consensus update pending");
       Consensus next = pendingOrCurrent(*status);
+      if (service)
+      {
+         // Nothing proves or checks finality in that form yet: a consensus
+         // that said so would be hashed into headers while every node still
+         // proved with one signature of each producer.
+         check(aggregateFinalityEnabled,
+               "Finality by one aggregated signature cannot be chosen yet: no node proves or "
+               "checks it");
+         check(std::holds_alternative<BftConsensus>(next.data),
+               "Finality by one aggregated signature needs BFT consensus");
+      }
       std::visit(
           [&](const auto& c)
           {
@@ -270,19 +283,21 @@ namespace SystemService
       table.put(CandidateInfo{getSender(), endpoint, claim, finality});
    }
 
+   static Checksum256 finalityKeyId(const Claim& claim)
+   {
+      return sha256(psio::to_pssz(claim));
+   }
+
    void Producers::regFinality(std::optional<psibase::Claim> finality, std::vector<char> proof)
    {
-      auto sender    = getSender();
-      auto table     = Tables().open<CandidateInfoTable>();
-      auto candidate = table.get(sender);
+      auto   sender = getSender();
+      Tables tables;
+      auto   table     = tables.open<CandidateInfoTable>();
+      auto   keys      = tables.open<FinalityKeyTable>();
+      auto   candidate = table.get(sender);
       check(!!candidate, "Not a registered candidate");
       if (candidate->finality == finality)
          return;
-
-      // A producer's key is part of the consensus: it changes there.
-      check(!std::ranges::contains(::getProducers(), sender, &Producer::name) &&
-                !std::ranges::contains(::getNextProducers(), sender, &Producer::name),
-            "Cannot change the finality key of an active or scheduled producer");
 
       if (finality)
       {
@@ -290,10 +305,19 @@ namespace SystemService
          check(code && (code->flags & CodeRow::isVerify),
                "Service account " + finality->service.str() +
                    " cannot be used for block production");
-         // The proof of possession. The service aborts if it is not one.
-         Actor<VerifyBls>{getReceiver(), finality->service}.verifyPop(finality->rawData,
+         // One holder for a key. (The sender's own key is not found here:
+         // registering it again returned above.)
+         auto id = finalityKeyId(*finality);
+         if (auto holder = keys.get(id))
+            abortMessage("Finality key already registered by " + holder->account.str());
+         // The proof of possession, made for this account. The service
+         // aborts if it is not one.
+         Actor<VerifyBls>{getReceiver(), finality->service}.verifyPop(sender, finality->rawData,
                                                                       std::move(proof));
+         keys.put({id, sender});
       }
+      if (candidate->finality)
+         keys.erase(finalityKeyId(*candidate->finality));
       candidate->finality = std::move(finality);
       table.put(*candidate);
    }
@@ -310,7 +334,12 @@ namespace SystemService
       check(!std::ranges::contains(nextProducers, sender, &Producer::name),
             "Cannot unregister: account is scheduled to become a producer");
 
-      Tables().open<CandidateInfoTable>().erase(sender);
+      Tables tables;
+      auto   table = tables.open<CandidateInfoTable>();
+      // Its finality key is free for another account
+      if (auto candidate = table.get(sender); candidate && candidate->finality)
+         tables.open<FinalityKeyTable>().erase(finalityKeyId(*candidate->finality));
+      table.erase(sender);
    }
 
    std::optional<CandidateInfo> Producers::getCandidate(psibase::AccountNumber account)
