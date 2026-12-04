@@ -1568,17 +1568,23 @@ namespace
                                       .origin   = origin,
                                       .deadline = now + finaliseAwait});
          to<XHttp>().autoClose(socket, false);
-         // One timer serves every waiting request. If the one on record is
-         // long overdue it was lost, and another is set.
+         // The looks at the waiting requests are all arranged here, one
+         // every `finalisePollInterval` until just after this request's
+         // time is up: a timer's callback cannot set the next timer (x-timer
+         // is not entered again while it runs one). The looks serve every
+         // waiting request, so only those past the last one arranged are
+         // added: at most 61 for a request, and none for one that comes
+         // right after another.
          auto pollTable = XSignup{}.open<SignupFinalisePollTable>();
          auto poll      = pollTable.get({}).value_or(SignupFinalisePoll{});
-         if (!poll.scheduled || poll.due + std::chrono::seconds(5) < now)
+         auto last      = now + finaliseAwait + finalisePollInterval;
+         auto next      = std::max(poll.until, now) + finalisePollInterval;
+         for (; next <= last; next += finalisePollInterval)
          {
-            poll.scheduled = true;
-            poll.due       = now + finalisePollInterval;
-            to<XTimer>().runAt(poll.due, MethodNumber{"onPoll"});
-            pollTable.put(poll);
+            to<XTimer>().runAt(next, MethodNumber{"onPoll"});
+            poll.until = next;
          }
+         pollTable.put(poll);
          held = true;
       }
       return held;
@@ -1619,21 +1625,13 @@ namespace
    {
       std::vector<SignupFinaliseWait> waiting;
       auto                            now = monotonicNow();
-      // The next look is arranged before anything is answered, so that a
-      // reply that cannot be sent does not end the looking.
+      // The looks were all arranged when the requests were taken
+      // (holdFinalise), so one that fails does not end the looking.
       PSIBASE_SUBJECTIVE_TX
       {
          waiting.clear();
          for (auto row : XSignup{}.open<SignupFinaliseWaitTable>().getIndex<0>())
             waiting.push_back(std::move(row));
-         SignupFinalisePoll poll;
-         if (!waiting.empty())
-         {
-            poll.scheduled = true;
-            poll.due       = now + finalisePollInterval;
-            to<XTimer>().runAt(poll.due, MethodNumber{"onPoll"});
-         }
-         XSignup{}.open<SignupFinalisePollTable>().put(poll);
       }
       std::map<std::string, Standing> standings;
       for (const auto& request : waiting)

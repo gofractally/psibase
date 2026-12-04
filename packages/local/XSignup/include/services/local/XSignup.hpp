@@ -324,13 +324,12 @@ namespace LocalService
        psibase::Table<SignupFinaliseWait, &SignupFinaliseWait::client>;
    PSIO_REFLECT_TYPENAME(SignupFinaliseWaitTable)
 
-   /// Whether a timer is set that looks at the held finalise requests, and
-   /// when it is due.
+   /// The time of the last look at the held finalise requests that a timer
+   /// is set for.
    struct SignupFinalisePoll
    {
-      bool                            scheduled = false;
-      psibase::MonotonicTimePointUSec due;
-      PSIO_REFLECT(SignupFinalisePoll, scheduled, due)
+      psibase::MonotonicTimePointUSec until;
+      PSIO_REFLECT(SignupFinalisePoll, until)
    };
    using SignupFinalisePollTable = psibase::Table<SignupFinalisePoll, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(SignupFinalisePollTable)
