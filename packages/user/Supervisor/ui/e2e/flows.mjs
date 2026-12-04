@@ -118,7 +118,7 @@ const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
 const FLOWS = [
     // ---- a visitor the browser does not know
     { id: "a1-signup", start: "a", state: 1, choice: "sign up through the provider", end: "the wallet, as the new account", max: 7, why: "E S P S K E A (the development provider has no page: 6)", passkey: 1, presses: 3, asked: 0 },
-    { id: "a1-signup-at-vault", start: "a", state: 1, choice: "sign up through the provider; what the vault's page and the entering page show on the way", end: "the wallet, as the new account", max: 7, why: "as a1-signup", passkey: 1, presses: 3, asked: 0 },
+    { id: "a1-signup-at-vault", start: "a", state: 1, choice: "sign up through the provider; what the vault's page and the entering page show on the way", end: "the wallet, as the new account", max: 7, why: "E S P S K E A (the development provider has no page: 6)", passkey: 1, presses: 3, asked: 0 },
     { id: "f1-signup-deep", start: "f", state: 1, choice: "sign up through the provider", end: "the page that was asked for, as the new account", max: 7, why: "E S P S K E A; the path rides with the round", passkey: 1, presses: 3, asked: 0 },
     { id: "a1-name-taken", start: "a", state: 1, choice: "sign up; the first name typed is taken", end: "the wallet, as the second name", max: 9, why: "as a1-signup: a taken name is said on the name's own screen", passkey: 1, presses: 3, asked: 0 },
     { id: "a1-passkey-cancelled", start: "a", state: 1, choice: "sign up; the passkey prompt is cancelled once, then made", end: "the username screen again, and then the wallet", max: 11, why: "as a1-signup, and K S once more for the prompt that was cancelled", passkey: 2, presses: 4, asked: 0 },

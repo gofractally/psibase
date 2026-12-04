@@ -56,6 +56,7 @@ import { exportedKeyPem } from "./account-keys";
 import { wifEncode } from "./common-lib";
 import { readRecord } from "../cli-login/chain-record";
 import { grantFor } from "../enter/make-grant";
+import { noteChosen } from "../enter/chosen";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { peekOtk, put, putFor, takeFor } from "../transit";
@@ -558,6 +559,8 @@ const signUp = async () => {
     // there. Without either, the app's entering page takes the visitor
     // through signing in, which their new passkey does.
     await takeFor("otk", app);
+    // (Making an account on the way into an app is the visitor's choice of it for that app: enter/chosen.ts.)
+    await noteChosen(app, account).catch(() => undefined);
     const keysLeft = !sealed || (await putFor("keys", app, `${sealed.message}.${sealed.key}`));
     const loginLeft = Date.now() - signedAt < (LOGIN_SECONDS - 20) * 1000 && (await putFor("login", app, `${account}.${login}`));
     location.replace(appEntry(keysLeft && loginLeft));

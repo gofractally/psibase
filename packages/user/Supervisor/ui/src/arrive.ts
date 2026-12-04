@@ -31,6 +31,7 @@
 import { siblingUrl } from "@psibase/common-lib";
 
 import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
+import { noteArrival } from "./arrived-list";
 import { markSigned } from "./signed-mark";
 import { vaultRequest } from "./vault-client";
 
@@ -106,6 +107,8 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
         const held = await vaultRequest("host", "host", { op: "ks/held", app });
         const apart = held.ok && (held.value as { partition?: boolean }).partition === true;
         if (!apart) listOnDevice(app, account);
+        // (And where the sign-in pages find it, whichever storage this frame has: arrived-list.ts.)
+        else noteArrival(app, account);
         markSigned(true);
         const { startLegacySupervisor } = await import("./legacy-start");
         await (await startLegacySupervisor()).arrivedAs(appOrigin, account);

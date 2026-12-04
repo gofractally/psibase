@@ -4,6 +4,7 @@
 // What is kept here is public: account names and the sequence values their
 // keys were derived with. The active private keys are in the vault's key
 // store; owner keys are nowhere.
+import { takeArrivals } from "../arrived-list";
 import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
@@ -102,7 +103,34 @@ export interface DeviceAccounts {
  */
 export const NETWORK_KEY = "psibase.network.v1";
 
+/**
+ * Accounts made on the vault's own page on the way into an app, which the
+ * supervisor's frame there noted for these pages (arrived-list.ts): listed
+ * as this browser's and chosen for that app, as a sign-up on these pages
+ * listed them. The key sequence values of a new account are the first.
+ */
+const takeUpArrivals = () => {
+    const arrived = takeArrivals();
+    if (!arrived.length) return;
+    try {
+        const device = JSON.parse(window.localStorage.getItem(DEVICE_KEY) ?? "{}") as Partial<DeviceAccounts>;
+        let accounts = Array.isArray(device.accounts) ? device.accounts : [];
+        const apps = { ...device.apps };
+        let current = device.current;
+        for (const { app, account } of arrived) {
+            if (!accounts.some((a) => a.name === account)) accounts = [...accounts, { name: account, ownerSeq: "0", activeSeq: "0", held: true } as DeviceEntry];
+            apps[app] = account;
+            current = account;
+        }
+        window.localStorage.setItem(DEVICE_KEY, JSON.stringify({ ...device, accounts, apps, current }));
+        markSigned(true);
+    } catch {
+        // No storage: nothing is listed, and the passkey says who this is.
+    }
+};
+
 export const loadDevice = (): DeviceAccounts => {
+    takeUpArrivals();
     try {
         const parsed = JSON.parse(
             window.localStorage.getItem(DEVICE_KEY) ?? "{}",

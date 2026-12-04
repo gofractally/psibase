@@ -376,8 +376,9 @@ namespace SystemService
     history.replaceState(null, "", location.pathname + "?path=" + encodeURIComponent(d.path));
     clearTimeout(slow);
     status.textContent = "Finishing sign-in\u2026";
-    const kept = await ask({ type: "enter/collect" }, 10000);
-    if (kept.type !== "enter/collected" && kept.type !== "enter/direct") return false;
+    // (Whatever the vault's frame found: where no keys waited, the app's own
+    // pages have the visitor fetch them, signed in by then.)
+    await ask({ type: "enter/collect" }, 10000);
     const done = await ask({ type: "arrive/finish" }, 30000, hold(scheme + "supervisor." + d.root, "/arrive.html"));
     return done.type === "arrive/done";
   };
