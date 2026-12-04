@@ -248,8 +248,8 @@ for (const theme of ["light", "dark"]) {
         expect(/^Segment 13: prepared; 0 B freed$/.test(await map.locator(".viz-block").nth(13).getAttribute("title")), `a prepared segment's words: ${await map.locator(".viz-block").nth(13).getAttribute("title")}`);
         same(
             await text("segment-map-rule"),
-            "The compactor takes a read-only segment only once at least 16 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. 0 of the 9 read-only segments are over it. These numbers are assumed: this node does not say its store's rules.",
-            "the rule, in a sentence (the C++ scenario is a node that does not say its store's rules)",
+            "The compactor takes a read-only segment only once at least 16 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. 0 of the 9 read-only segments are over it.",
+            "the rule, in a sentence",
         );
     });
 
@@ -464,35 +464,77 @@ for (const theme of ["light", "dark"]) {
             node.setNoChain(false);
         });
 
-        await step("the store's rules: assumed, and said to be, where the node does not give them; the node's where it does", async () => {
+        await step("the store's sizes are the node's, asked each time the page opens; assumed, and said to be, where it gives none (404, 503)", async () => {
             node.setScenario("cpp");
             node.setCross(false);
-            await open();
-            // (The C++ scenario is a node without /native/admin/health/info.)
             const rule = () => text("segment-map-rule");
-            await page.locator('[data-testid="segment-map"]').waitFor({ timeout: T });
-            same(
-                await rule(),
-                "The compactor takes a read-only segment only once at least 16 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. 0 of the 9 read-only segments are over it. These numbers are assumed: this node does not say its store's rules.",
-                "the rule where the node does not say",
-            );
-            expect(asked.some((a) => a.path === "/native/admin/health/info"), "the node was not asked for its store's rules");
+            const base = "The compactor takes a read-only segment only once at least 16 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. 0 of the 9 read-only segments are over it.";
+            const opened = async () => {
+                const before = asked.filter((a) => a.path === "/native/admin/health/info").length;
+                await open();
+                await page.locator('[data-testid="segment-map"]').waitFor({ timeout: T });
+                same(asked.filter((a) => a.path === "/native/admin/health/info").length - before >= 1, true, "the node was asked when the page opened");
+            };
+            await opened();
+            same(await rule(), base, "the rule by the node's word");
+            same(await text("health-reach"), "The record goes back 7 days.", "how far back the record goes");
+            // A node from before the route (404), and one that had no store open when it started (503).
+            node.setScenario("old");
+            await opened();
+            same(await rule(), `${base} These numbers are assumed: this node does not say its store's sizes.`, "a node without the route");
+            same(await text("health-reach"), "The record goes back 7 days (assumed).", "the record's reach where the node does not say");
+            node.setScenario("nostore");
+            await opened();
+            same(await rule(), `${base} These numbers are assumed: this node had no store open when it started, and does not know its sizes.`, "a node that does not know its store's sizes");
             // The node says: a line at 12 MiB. Segments with 12 MiB or more freed are then over it, and nothing is assumed.
+            node.setScenario("cpp");
             node.setInfo({ compactThreshold: 12 * MIB });
-            const before = asked.filter((a) => a.path === "/native/admin/health/info").length;
-            await open();
-            await page.locator('[data-testid="segment-map"]').waitFor({ timeout: T });
+            await opened();
             const all = node.segments(Math.floor(Date.now() / 1000));
             const n = all.filter((x) => stateOf(x) === "read-only" && Math.floor(x.freed / 64) * 64 >= 12 * MIB).length;
             expect(n > 0 && n < 9, `the stand-in's read-only segments over 12 MiB: ${n}`);
-            await until("the rule by the node's word", async () => (await rule()) === `The compactor takes a read-only segment only once at least 12 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. ${n} of the 9 read-only segments ${n === 1 ? "is" : "are"} over it.`).catch(async (e) => {
-                throw new Error(`${e.message}: "${await rule()}"`);
-            });
-            same(await page.locator('[data-testid="segment-map-assumed"]').count(), 0, "\"assumed\" where the node said");
+            same(await rule(), `The compactor takes a read-only segment only once at least 12 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. ${n} of the 9 read-only segments ${n === 1 ? "is" : "are"} over it.`, "the rule by the node's word, changed");
             same(await page.locator('[data-testid="segment-map"] .viz-block.viz-over').count(), n, "blocks outlined");
-            // Read once when the page opens, not with every record.
+            // Asked once by one page, not with every record.
+            const mark = asked.filter((a) => a.path === "/native/admin/health/info").length;
             await page.waitForTimeout(2500);
-            same(asked.filter((a) => a.path === "/native/admin/health/info").length - before, 1, "requests for the store's rules by one page");
+            same(asked.filter((a) => a.path === "/native/admin/health/info").length, mark, "more requests for the sizes by the same page");
+            node.setInfo(undefined);
+        });
+
+        await step("a ring of 24 hours: no \"7 days\" is offered, and the page says how far back the record goes", async () => {
+            node.setScenario("day");
+            await open();
+            await page.locator('[data-testid="health-page"]').waitFor({ timeout: T });
+            await until("the day's choices", async () => (await page.locator('[data-testid^="health-time-"]:is(button)').allInnerTexts()).join() === "5 minutes,1 hour,24 hours");
+            same(await text("health-reach"), "The record goes back 1 day.", "how far back");
+            const before = asked.length;
+            await page.locator('[data-testid="health-time-24h"]').click();
+            await until("the day's range", async () => asked.slice(before).some((a) => a.path.endsWith("/range") && Number(a.query.to) - Number(a.query.from) === 86400));
+            // A ring of an hour offers nothing longer.
+            node.setInfo({ capacity: 3600 });
+            await open();
+            await until("the hour's choices", async () => (await page.locator('[data-testid^="health-time-"]:is(button)').allInnerTexts()).join() === "5 minutes,1 hour");
+            same(await text("health-reach"), "The record goes back 1.0 hours.", "how far back");
+            node.setInfo(undefined);
+        });
+
+        await step("a record of another version: said plainly, and nothing of it is read", async () => {
+            node.setScenario("cpp");
+            node.setInfo({ version: 2 });
+            const sockets0 = sockets.length;
+            await open();
+            same(
+                await text("health-unknown-version"),
+                "This page does not know this record version: the node's health record is version 2 with records of 384 bytes, and this page reads version 1 with records of 384 bytes. Nothing of it is shown.",
+                "what the page says",
+            );
+            await page.waitForTimeout(1500);
+            same(sockets.length, sockets0, "streams opened for a record the page cannot read");
+            same(await page.locator('[data-testid="health-page"]').count(), 0, "charts");
+            node.setInfo({ recordSize: 512 });
+            await open();
+            expect((await text("health-unknown-version")).includes("version 1 with records of 512 bytes"), await text("health-unknown-version"));
             node.setInfo(undefined);
         });
 

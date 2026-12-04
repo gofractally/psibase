@@ -14,7 +14,7 @@
 //   GET  /native/admin/health/stream          the WebSocket: backfill, segments, a notice, then a record a second
 //   GET  /native/admin/health/range           a range, reduced as the format says
 //   GET, PUT /native/admin/health/recorder    the setting
-//   GET  /native/admin/health/info            the store's rules (404 in the C++ scenario: a node that does not say them)
+//   GET  /native/admin/health/info            the ring's capacity and the store's sizes (404, 503 and a ring of a day by scenario)
 //   GET  /native/admin/status, /keys, /keys/devices   []
 //   GET  /native/admin/perf                   a C++ node's own answer, its 64-bit figures as numbers or as strings
 //
@@ -33,6 +33,8 @@
 //          is then free. No wasm memory or code (the engine reports none).
 //   rust   a Rust node: 256 MiB in 8 segments, none prepared; wasm code and
 //          a little wasm memory.
+//   day, nostore, old   the C++ node's figures from a node that keeps 24 hours of records, from one that had no
+//          store open when it started (503 for its sizes), and from one without the route that says them (404).
 //   large  a store of 100 GiB: 3,200 segments, which the map draws in groups.
 //   huge   200,000 segments (6.1 TiB). The segments of these two do not
 //          change, so they are sent once to each subscriber.
@@ -235,6 +237,11 @@ const OPERATIONS = {
     cpp: { op_cursor_lower_bound: 160, op_cursor_upper_bound: 21, op_cursor_next: 58, op_cursor_prev: 9, op_cursor_value: 100, op_txn_upsert: 37, op_txn_remove: 3 },
     rust: { op_cursor_lower_bound: 150, op_cursor_upper_bound: 18, op_cursor_seek: 12, op_cursor_next: 52, op_cursor_prev: 7, op_cursor_value: 95, op_txn_upsert: 34, op_txn_remove: 3 },
 };
+// A C++ node's figures again, for three more nodes: one that keeps a day of records, one that had no store open when it started
+// (it does not know its store's sizes), and one from before the route that says them.
+OPERATIONS.day = OPERATIONS.cpp;
+OPERATIONS.nostore = OPERATIONS.cpp;
+OPERATIONS.old = OPERATIONS.cpp;
 OPERATIONS.large = Object.fromEntries(Object.entries(OPERATIONS.cpp).map(([kind, rate]) => [kind, rate * 20]));
 OPERATIONS.huge = Object.fromEntries(Object.entries(OPERATIONS.cpp).map(([kind, rate]) => [kind, rate * 60]));
 export const SCENARIOS = Object.keys(OPERATIONS);
@@ -248,6 +255,10 @@ const chance = (t, purpose) => {
 };
 /** `about`, a few percent more or less. */
 const near = (about, t, purpose, spread = 0.15) => Math.round(about * (1 - spread + 2 * spread * chance(t, purpose)));
+
+/** The body of `GET /native/admin/health/info`: these members in this order, no spaces. */
+export const infoBody = ({ version = 1, recordSize = RECORD, capacity = 604800, segmentSize = SEGMENT_BYTES, compactThreshold = COMPACT_AT, compactThresholdPinned = 4 * MIB, enabled = true } = {}) =>
+    JSON.stringify({ version, recordSize, capacity, segmentSize, compactThreshold, compactThresholdPinned, enabled });
 
 /** A record's 384 bytes from its fields by name; a field not given is 0. The check is written last. */
 export const encode = (fields, values) => {
@@ -518,6 +529,9 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         }
     };
 
+    /** Records the ring holds: a day's in the `day` scenario, seven days' otherwise; a test's `setInfo({ capacity })` over both. */
+    const capacity = () => s.info?.capacity ?? (s.scenario === "day" ? 86400 : 604800);
+
     const answer = (request, response, dist) => {
         const url = new URL(request.url, "http://x");
         const reply = (status, body, type = "text/plain") => {
@@ -560,7 +574,7 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
                 const body = range({
                     fields,
                     recordOf,
-                    capacity: 604800,
+                    capacity: capacity(),
                     from: Number(q.get("from")),
                     to: Number(q.get("to")),
                     points: Number(q.get("points")),
@@ -569,11 +583,13 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
                 return reply(200, Buffer.from(body), "application/octet-stream");
             }
             if (url.pathname === "/native/admin/health/info") {
-                // The store's rules, from a node that says them; the C++ scenario is a node that does not yet (404).
-                const info = s.info === undefined ? (s.scenario === "cpp" ? null : {}) : s.info;
+                // What the node says of its record and its store. `old`: a node from before this route (404).
+                // `nostore`: one that had no store open when it started (503). `day`: a ring of 24 hours.
+                const info = s.info === undefined ? (s.scenario === "old" ? null : {}) : s.info;
                 if (!info) return reply(404, "Not found");
                 if (request.method !== "GET") return reply(405, "Method not allowed");
-                return reply(200, JSON.stringify({ version: 1, recordSize: RECORD, capacity: 604800, segmentSize: SEGMENT_BYTES, compactThreshold: COMPACT_AT, compactThresholdPinned: 4 * MIB, enabled: s.enabled, ...info }), "application/json");
+                if (s.scenario === "nostore" && s.info === undefined) return reply(503, "The store's sizes are not known");
+                return reply(200, infoBody({ capacity: capacity(), enabled: s.enabled, ...info }), "application/json");
             }
             if (url.pathname === "/native/admin/health/recorder") {
                 if (request.method === "GET") return reply(200, JSON.stringify({ enabled: s.enabled }), "application/json");

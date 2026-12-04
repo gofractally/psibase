@@ -45,18 +45,13 @@ import {
     pointsOfBuckets,
     pointsOfRecords,
 } from "./series";
+import { ASSUMED_CAPACITY, VERSION, reach, timeChoices } from "./info";
+import { RECORD_SIZE } from "./record";
 import { ASSUMED, reclaimOf } from "./store-rules";
 import { RECORDER_OFF } from "./stream";
-import { useHealthRange, useHealthStream, useRecorder, useSetRecorder, useStoreRules } from "./use-health";
+import { useHealthInfo, useHealthRange, useHealthStream, useRecorder, useSetRecorder } from "./use-health";
 
 const LIVE = 300;
-const TIMES = [
-    { key: "5m", label: "5 minutes", span: undefined },
-    { key: "1h", label: "1 hour", span: 3600 },
-    { key: "24h", label: "24 hours", span: 86400 },
-    { key: "7d", label: "7 days", span: 604800 },
-] as const;
-
 const LIMIT_KIND = ["", "the size it is configured for", "the disk's space"];
 
 const Notice = ({ testId, children }: { testId: string; children: React.ReactNode }) => (
@@ -76,10 +71,16 @@ export const HealthPage = () => {
     const recorder = useRecorder();
     const setRecorder = useSetRecorder();
     const present = recorder.data !== undefined && !recorder.data.absent;
-    const stream = useHealthStream(present);
-    // The node's word on its store's rules, or (from a node that does not say) this page's assumption.
-    const rules = useStoreRules(present).data ?? ASSUMED;
-    const [time, setTime] = useState<(typeof TIMES)[number]["key"]>("5m");
+    // The node's word on its record and its store, asked each time the page opens (src/health/info.ts).
+    const info = useHealthInfo(present);
+    const readable = info.data?.known !== false;
+    const stream = useHealthStream(present && info.data !== undefined && readable);
+    const rules = info.data?.known ? info.data.rules : ASSUMED;
+    const capacity = info.data?.known ? info.data.capacity : ASSUMED_CAPACITY;
+    // The times offered are the ones the ring holds whole.
+    const TIMES = useMemo(() => timeChoices(capacity), [capacity]);
+    const [chosen, setTime] = useState("5m");
+    const time = TIMES.some((t) => t.key === chosen) ? chosen : "5m";
     const span = TIMES.find((t) => t.key === time)!.span;
 
     const latest: HealthRecord | undefined = stream.records[stream.records.length - 1];
@@ -137,6 +138,24 @@ export const HealthPage = () => {
             </>
         );
 
+    if (info.isError)
+        return (
+            <>
+                <PageHeading title="Database health" />
+                <Notice testId="health-error">The node did not say what its health record is: {(info.error as Error).message}</Notice>
+            </>
+        );
+    if (info.data && !info.data.known)
+        return (
+            <>
+                <PageHeading title="Database health" />
+                <Notice testId="health-unknown-version">
+                    This page does not know this record version: the node's health record is version {info.data.version} with records of{" "}
+                    {info.data.recordSize} bytes, and this page reads version {VERSION} with records of {RECORD_SIZE} bytes. Nothing of it is shown.
+                </Notice>
+            </>
+        );
+
     const enabled = recorder.data?.absent === false && recorder.data.enabled;
     const off = stream.notice === RECORDER_OFF || !enabled;
     const memory = latest ? memoryTotal(latest) : undefined;
@@ -145,6 +164,7 @@ export const HealthPage = () => {
     const parts: Part[] = latest ? MEMORY.map((m, i) => ({ key: m.key, label: m.label, value: m.of(latest) ?? 0, color: i + 1 })) : [];
     // A segment's size: the node's word; where it does not say, the store's size over its segments.
     const segmentSize = !rules.assumed ? rules.segmentSize : store && store.segments > 0 ? store.store_size / store.segments : undefined;
+    const why = info.data?.known && info.data.assumed ? info.data.why : undefined;
 
     return (
         <div className="health-viz space-y-6" data-testid="health-page">
@@ -274,6 +294,10 @@ export const HealthPage = () => {
                         {t.label}
                     </button>
                 ))}
+                <span className="text-muted-foreground text-xs" data-testid="health-reach">
+                    The record goes back {reach(capacity)}
+                    {info.data?.known && info.data.assumed ? " (assumed)" : ""}.
+                </span>
                 <span className="text-muted-foreground text-xs" data-testid="health-time-note">
                     {span === undefined
                         ? "live, one record a second"
@@ -304,7 +328,7 @@ export const HealthPage = () => {
                     {chart("chart-reader-lag", "Oldest reader lag", [READER_LAG], "How far the oldest reader is behind the end of the recycle queue; 0: none is behind.")}
                 </div>
                 {stream.segments ? (
-                    <SegmentMap testId="segment-map" segments={stream.segments.segments} segmentSize={segmentSize} rules={rules} time={stream.segments.time} />
+                    <SegmentMap testId="segment-map" segments={stream.segments.segments} segmentSize={segmentSize} rules={rules} why={why} time={stream.segments.time} />
                 ) : null}
             </Section>
 

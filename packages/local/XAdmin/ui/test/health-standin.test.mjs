@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 
-import { NEVER, SCENARIOS, encode, frame, healthStandIn, layout, range, refusal, ring } from "../e2e/health-standin.mjs";
+import { NEVER, SCENARIOS, encode, frame, healthStandIn, infoBody, layout, range, refusal, ring } from "../e2e/health-standin.mjs";
 import { FLAG, decodeFrame, decodeRecord } from "../src/health/record.ts";
 import { NEVER_PERFORMED } from "../src/health/series.ts";
 import { ASSUMED, isCompactable } from "../src/health/store-rules.ts";
@@ -147,4 +147,8 @@ test("a node with no chain: head 1, irreversible 1, no head time, and the flag",
     node.setNoChain(true);
     const r = decodeRecord(node.recordOf(1900000000));
     assert.deepEqual([r.flags & FLAG.noChain, r.head_block, r.irreversible_block, r.head_block_time, r.blocks_applied], [FLAG.noChain, 1, 1, 0, 0]);
+});
+
+test("the info route's answers, byte for byte", () => {
+    for (const c of json("info.json").cases) assert.equal(infoBody(c), c.body, c.note);
 });

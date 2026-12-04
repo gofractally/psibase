@@ -218,9 +218,12 @@ export const SegmentMap = memo(function SegmentMap({
     segments,
     segmentSize,
     rules,
+    why,
     time,
     testId,
 }: {
+    /** Where the rules are assumed: why the node gave none, in words. */
+    why?: string;
     segments: Segment[];
     /** Bytes in a segment, where it is known. */
     segmentSize: number | undefined;
@@ -317,7 +320,7 @@ export const SegmentMap = memo(function SegmentMap({
                     {rules.assumed ? (
                         <span data-testid={`${testId}-assumed`}>
                             {" "}
-                            These numbers are assumed: this node does not say its store's rules.
+                            These numbers are assumed: {why ?? "this node does not say its store's sizes"}.
                         </span>
                     ) : null}
                 </p>

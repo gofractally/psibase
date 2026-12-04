@@ -1,0 +1,32 @@
+{
+  "about": "GET /native/admin/health/info. `body` is the whole answer (application/json): these members in this order, no spaces. `capacity` is the ring's, the three sizes are the store's (bytes), `enabled` is the recorder's setting.",
+  "cases": [
+    {
+      "note": "a node with psitri's sizes at 207d27eb, the recorder on",
+      "capacity": 604800,
+      "segmentSize": 33554432,
+      "compactThreshold": 16777216,
+      "compactThresholdPinned": 4194304,
+      "enabled": true,
+      "body": "{\"version\":1,\"recordSize\":384,\"capacity\":604800,\"segmentSize\":33554432,\"compactThreshold\":16777216,\"compactThresholdPinned\":4194304,\"enabled\":true}"
+    },
+    {
+      "note": "the same, the recorder off",
+      "capacity": 604800,
+      "segmentSize": 33554432,
+      "compactThreshold": 16777216,
+      "compactThresholdPinned": 4194304,
+      "enabled": false,
+      "body": "{\"version\":1,\"recordSize\":384,\"capacity\":604800,\"segmentSize\":33554432,\"compactThreshold\":16777216,\"compactThresholdPinned\":4194304,\"enabled\":false}"
+    },
+    {
+      "note": "other sizes: every member is what the node holds, none is fixed text",
+      "capacity": 16,
+      "segmentSize": 67108864,
+      "compactThreshold": 267386880,
+      "compactThresholdPinned": 0,
+      "enabled": true,
+      "body": "{\"version\":1,\"recordSize\":384,\"capacity\":16,\"segmentSize\":67108864,\"compactThreshold\":267386880,\"compactThresholdPinned\":0,\"enabled\":true}"
+    }
+  ]
+}

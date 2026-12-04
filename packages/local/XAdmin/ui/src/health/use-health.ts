@@ -5,43 +5,31 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
-import { z } from "zod";
-
 import { adminFetch, adminWebSocket } from "../lib/admin-fetch";
-import { u64, understood } from "../lib/node-answers";
 import { type HealthRecord, decodeRange, rangePath } from "./record";
-import { ASSUMED, type StoreRules, rulesOf } from "./store-rules";
+import { type HealthInfo, INFO_ROUTE, assumedInfo, infoOf } from "./info";
 import { type SocketLike, type StreamState, healthStream } from "./stream";
 
 const RECORDER = "/native/admin/health/recorder";
-const INFO = "/native/admin/health/info";
-
-const Info = z.object({
-    version: z.number(),
-    recordSize: z.number(),
-    capacity: z.number(),
-    segmentSize: u64,
-    compactThreshold: u64,
-    compactThresholdPinned: u64,
-    enabled: z.boolean(),
-});
-
 /**
- * The store's rules, read once when the page opens: the node's word
- * (`GET /native/admin/health/info`), or, from a node without that route
- * (404), this page's assumption, marked as one (src/health/store-rules.ts).
+ * What the node says of its record and its store (src/health/info.ts), asked
+ * each time the page opens and never kept from one opening to the next.
  */
-export const useStoreRules = (on: boolean) =>
+export const useHealthInfo = (on: boolean) =>
     useQuery({
         queryKey: ["health", "info"],
         enabled: on,
-        staleTime: Infinity,
+        staleTime: 0,
+        gcTime: 0,
+        refetchOnMount: "always",
+        refetchOnWindowFocus: false,
         retry: false,
-        queryFn: async (): Promise<StoreRules> => {
-            const reply = await adminFetch(INFO, { headers: { Accept: "application/json" } });
-            if (reply.status === 404) return ASSUMED;
+        queryFn: async (): Promise<HealthInfo> => {
+            const reply = await adminFetch(INFO_ROUTE, { headers: { Accept: "application/json" } });
+            if (reply.status === 404) return assumedInfo("this node does not say its store's sizes");
+            if (reply.status === 503) return assumedInfo("this node had no store open when it started, and does not know its sizes");
             if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
-            return rulesOf(understood(INFO, Info, await reply.json()));
+            return infoOf(await reply.json());
         },
     });
 
