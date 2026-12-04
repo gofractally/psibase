@@ -9,7 +9,7 @@ mod types;
 use trust::*;
 
 // Other plugins
-use bindings::host::accounts::auth_svc as HostAccounts;
+use bindings::host::login::auth_svc as HostLogin;
 use bindings::host::crypto::keyvault as HostCrypto;
 use bindings::host::types::types as HostTypes;
 use bindings::host::types::types::{Claim, Error, Keypair, Pem};
@@ -95,7 +95,7 @@ impl Session for AuthSig {
             return Err(AuthorizationFailed(account_name).into());
         }
         HostCrypto::import_key(&private_key)?;
-        HostAccounts::add_account(&account_name)
+        HostLogin::add_account(&account_name)
     }
 
     fn login(account_name: String) -> Result<(), Error> {
@@ -106,7 +106,7 @@ impl Session for AuthSig {
         // Pass the claim through for query-token minting only. User-tx
         // claims still come from hook-user-auth at finish-tx.
         let claim = resolve_credential(&account_name)?;
-        HostAccounts::login(&account_name, Some(&claim))
+        HostLogin::login(&account_name, Some(&claim))
     }
 }
 

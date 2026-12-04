@@ -5,7 +5,7 @@ use errors::ErrorType::Unauthorized;
 
 use bindings::exports::auth_any::plugin::session::Guest as Session;
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
-use bindings::host::accounts::auth_svc as HostAccounts;
+use bindings::host::login::auth_svc as HostLogin;
 use bindings::host::client::api as Client;
 use bindings::host::types::types::{self as CommonTypes, Error, Pem};
 
@@ -30,14 +30,14 @@ impl Session for AuthAny {
         if !from_host() {
             return Err(Unauthorized("session::add_account").into());
         }
-        HostAccounts::add_account(&account_name)
+        HostLogin::add_account(&account_name)
     }
 
     fn login(account_name: String) -> Result<(), Error> {
         if !from_host() {
             return Err(Unauthorized("session::login").into());
         }
-        HostAccounts::login(&account_name, None)
+        HostLogin::login(&account_name, None)
     }
 }
 

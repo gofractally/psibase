@@ -1,0 +1,27 @@
+package transact:query-auth;
+
+interface api {
+    use host:types/types.{claim, error};
+
+    /// Builds, signs, and POSTs a `loginSys` transaction to `/login` for
+    /// `user` against `app`, returning the bearer token used for
+    /// authenticated queries.
+    ///
+    /// `claim` is appended to the login transaction's claim list and
+    /// the matching proof is produced via `host:crypto/keyvault.sign`
+    /// (the keystore must contain the matching private key). `claim`
+    /// is `none` for accounts whose auth-service does not require a
+    /// signed login (e.g. `auth-any`); in that case the login
+    /// transaction has zero claims and zero proofs.
+    ///
+    /// Only callable by `host`.
+    get-query-token: func(
+        app: string,
+        user: string,
+        claim: option<claim>,
+    ) -> result<string, error>;
+}
+
+world imports {
+    import api;
+}

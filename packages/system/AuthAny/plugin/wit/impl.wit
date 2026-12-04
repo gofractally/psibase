@@ -4,7 +4,7 @@ world impl {
     include host:client/imports;
     include host:http/imports;
     include transact:plugin/hook-user-auth;
-    import host:accounts/auth-svc;
+    import host:login/auth-svc;
 
     export session;
 }

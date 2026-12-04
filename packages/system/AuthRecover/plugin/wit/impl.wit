@@ -3,7 +3,7 @@ package auth-recover:plugin;
 world impl {
     include host:crypto/imports;
     include transact:plugin/imports;
-    import host:accounts/auth-svc;
+    import host:login/auth-svc;
 
     include transact:plugin/hook-user-auth;
 

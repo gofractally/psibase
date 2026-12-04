@@ -1,5 +1,6 @@
 use crate::bindings::accounts::query::api as AccountsQuery;
 use crate::bindings::auth_any::plugin::session as AuthAny;
+use crate::bindings::auth_none::plugin::session as AuthNone;
 use crate::bindings::auth_recover::plugin::session as AuthRecover;
 use crate::bindings::auth_sig::plugin::session as AuthSig;
 use crate::bindings::exports::host::login_prompt::api::Credential;
@@ -10,6 +11,7 @@ use crate::errors::ErrorType;
 enum AuthService {
     AuthSig,
     AuthAny,
+    AuthNone,
     AuthRecover,
 }
 
@@ -22,6 +24,7 @@ impl AuthService {
         match details.auth_service.as_str() {
             "auth-sig" => Ok(Self::AuthSig),
             "auth-any" => Ok(Self::AuthAny),
+            "auth-none" => Ok(Self::AuthNone),
             "auth-rcovr" => Ok(Self::AuthRecover),
             service => Err(ErrorType::UnsupportedAuthService(service.to_string()).into()),
         }
@@ -32,6 +35,7 @@ impl AuthService {
         match self {
             Self::AuthSig => AuthSig::add_account(account, key),
             Self::AuthAny => AuthAny::add_account(account, key),
+            Self::AuthNone => AuthNone::add_account(account, key),
             Self::AuthRecover => AuthRecover::add_account(account, key),
         }
     }
@@ -40,6 +44,7 @@ impl AuthService {
         match self {
             Self::AuthSig => AuthSig::login(account),
             Self::AuthAny => AuthAny::login(account),
+            Self::AuthNone => AuthNone::login(account),
             Self::AuthRecover => AuthRecover::login(account),
         }
     }

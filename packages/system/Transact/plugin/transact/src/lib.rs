@@ -10,23 +10,20 @@ mod open_tx_table;
 use open_tx_table::OpenTx;
 
 use transact::plugin::hook_handlers::*;
-use host::client::api as Client;
-use host::crypto::keyvault as HostCrypto;
-use host::http::api as Server;
-use host::types::types::{self as HostTypes, BodyTypes, Claim, PluginRef};
 
-use exports::transact::plugin::types::{Action as ExportAction, Claim as ExportClaim};
+use host::client::api as Client;
+use host::http::api::post_graphql_get_json;
+use host::types::types::{self as HostTypes, PluginRef};
+
+use exports::transact::plugin::types::{Action, Claim};
 use exports::transact::plugin::{
-    api::Guest as Api, auth::Guest as Auth, authorized::Guest as Authorized, hooks::Guest as Hooks,
+    api::Guest as Api, authorized::Guest as Authorized, hooks::Guest as Hooks,
     network::Guest as Network,
 };
 
 use crate::trust::*;
 use psibase::fracpack::Pack;
 use psibase::services::transact::action_structs::setSnapTime;
-use psibase::{Hex, SignedTransaction, Tapos, TimePointSec, Transaction};
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 psibase::define_trust! {
     descriptions {
@@ -42,7 +39,7 @@ psibase::define_trust! {
         None => [add_signature, unhook_actions_sender, add_action_to_transaction],
         Low => [],
         High => [hook_actions_sender],
-        Max => [set_propose_latch, propose, set_snapshot_time, get_query_token],
+        Max => [set_propose_latch, propose, set_snapshot_time],
     }
 }
 
@@ -102,7 +99,7 @@ fn schedule_action(
     validate_action_name(&method_name)?;
     let sender = get_action_sender(service.as_str(), method_name.as_str())?;
 
-    let action = psibase::Action::from(ExportAction {
+    let action = psibase::Action::from(Action {
         sender,
         service,
         method: method_name,
@@ -118,7 +115,7 @@ fn schedule_action(
     Ok(())
 }
 
-fn pack_staged_propose(actions: Vec<ExportAction>, auto_exec: bool) -> (String, String, Vec<u8>) {
+fn pack_staged_propose(actions: Vec<Action>, auto_exec: bool) -> (String, String, Vec<u8>) {
     let inner: Vec<psibase::Action> = actions.into_iter().map(Into::into).collect();
     (
         psibase::services::staged_tx::SERVICE.to_string(),
@@ -136,22 +133,13 @@ fn flush_propose_latch() -> Result<(), HostTypes::Error> {
         .map_err(|_| NotLoggedIn("flush_propose_latch").into())
 }
 
-impl From<ExportAction> for psibase::Action {
-    fn from(action: ExportAction) -> Self {
+impl From<Action> for psibase::Action {
+    fn from(action: Action) -> Self {
         psibase::Action {
             sender: action.sender.parse().unwrap(),
             service: action.service.parse().unwrap(),
             method: psibase::MethodNumber::from(action.method.as_str()),
             rawData: action.raw_data.into(),
-        }
-    }
-}
-
-impl From<Claim> for psibase::Claim {
-    fn from(claim: Claim) -> Self {
-        psibase::Claim {
-            service: claim.verify_service.parse().unwrap(),
-            rawData: Hex::from(claim.raw_data.clone()),
         }
     }
 }
@@ -189,7 +177,7 @@ impl Api for TransactPlugin {
         schedule_action(Client::get_sender(), method_name, packed_args)
     }
 
-    fn add_signature(claim: ExportClaim) -> Result<(), HostTypes::Error> {
+    fn add_signature(claim: Claim) -> Result<(), HostTypes::Error> {
         OpenTx::add_claim(psibase::Claim {
             service: claim.verify_service.parse().unwrap(),
             rawData: psibase::Hex::from(claim.raw_data),
@@ -218,7 +206,7 @@ impl Api for TransactPlugin {
         Ok(())
     }
 
-    fn propose(actions: Vec<ExportAction>, auto_exec: bool) -> Result<(), HostTypes::Error> {
+    fn propose(actions: Vec<Action>, auto_exec: bool) -> Result<(), HostTypes::Error> {
         assert_authorized_with_whitelist(FunctionName::propose, vec!["packages".into()])?;
 
         let (service, method, packed) = pack_staged_propose(actions, auto_exec);
@@ -239,81 +227,9 @@ impl Network for TransactPlugin {
     }
 }
 
-#[derive(Deserialize)]
-struct LoginReply {
-    access_token: String,
-    #[allow(dead_code)]
-    token_type: String,
-}
-
-impl Auth for TransactPlugin {
-    fn get_query_token(
-        app: String,
-        user: String,
-        claim: Option<Claim>,
-    ) -> Result<String, HostTypes::Error> {
-        assert_authorized_with_whitelist(FunctionName::get_query_token, vec!["host".into()])?;
-
-        let root_host: String = serde_json::from_str(&Server::get_json("/common/rootdomain")?)
-            .expect("Failed to deserialize rootdomain");
-        let actions = vec![ExportAction {
-            sender: user,
-            service: app,
-            method: "loginSys".to_string(),
-            raw_data: (root_host,).packed(),
-        }];
-
-        let claims: Vec<psibase::Claim> = claim.into_iter().map(Into::into).collect();
-        let actions: Vec<psibase::Action> = actions.into_iter().map(Into::into).collect();
-
-        let expiration = TimePointSec::from(chrono::Utc::now() + chrono::Duration::seconds(3));
-        let tapos = Tapos {
-            expiration,
-            refBlockSuffix: 0,
-            flags: Tapos::DO_NOT_BROADCAST_FLAG,
-            refBlockIndex: 0,
-        };
-
-        let tx = Transaction {
-            tapos,
-            actions,
-            claims,
-        };
-        let tx_hash = Sha256::digest(&tx.packed());
-        let proofs: Vec<Hex<Vec<u8>>> = tx
-            .claims
-            .iter()
-            .map(|c| HostCrypto::sign(&tx_hash, &c.rawData).map(Hex::from))
-            .collect::<Result<_, _>>()?;
-        let signed_tx = SignedTransaction {
-            transaction: Hex::from(tx.packed()),
-            proofs,
-            subjectiveData: None,
-        };
-        if signed_tx.proofs.len() != tx.claims.len() {
-            return Err(ClaimProofMismatch.into());
-        }
-
-        let response = Server::post(&HostTypes::PostRequest {
-            endpoint: "/login".to_string(),
-            body: HostTypes::BodyTypes::Bytes(signed_tx.packed()),
-        })?;
-
-        let reply = match response {
-            BodyTypes::Json(t) => {
-                serde_json::from_str::<LoginReply>(&t).expect("Failed to deserialize response")
-            }
-            _ => {
-                return Err(BadResponse("Invalid body type").into());
-            }
-        };
-        Ok(reply.access_token)
-    }
-}
-
 impl Authorized for TransactPlugin {
     fn graphql(query: String) -> Result<String, HostTypes::Error> {
-        Server::post_graphql_get_json(&query)
+        post_graphql_get_json(&query)
     }
 }
 

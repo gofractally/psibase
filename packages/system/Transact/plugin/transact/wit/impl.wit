@@ -11,7 +11,6 @@ world impl {
     include host:http/imports;
     include host:db/imports;
     include host:types/imports;
-    include host:crypto/imports;
     include host:accounts/imports;
     include permissions:plugin/imports;
 
@@ -20,7 +19,6 @@ world impl {
     export api;
     export hooks;
     export types;
-    export auth;
     export authorized;
     export network;
 }
