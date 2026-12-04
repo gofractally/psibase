@@ -343,9 +343,9 @@ class TestSites(unittest.TestCase):
                 self.assertEqual(reply.status_code, 403, cookie)
                 self.assertNotIn('Set-Cookie', reply.headers)
         # The token has to be a live session of an account: otherwise nothing is set and the host
-        # stays entered as it was (a token that is no session, a token of another network's
-        # making, one cut short)
-        for token in ['abc.def.ghi', alice[:-4] + 'AAAA', bob.rsplit('.', 1)[0] + '.']:
+        # stays entered as it was (a token that is no session, one with
+        # its signature changed, one with another token's signature)
+        for token in ['abc.def.ghi', alice[:-4] + 'AAAA', bob.rsplit('.', 1)[0] + '.' + alice.rsplit('.', 1)[1]]:
             with switch(data=dict(form, token=token)) as reply:
                 self.assertEqual(reply.status_code, 403, token)
                 self.assertNotIn('Set-Cookie', reply.headers)
@@ -353,7 +353,7 @@ class TestSites(unittest.TestCase):
         # What the form may say
         for bad in [dict(form, mode='other'), dict(form, mode=''), dict(form, visitorOnly='1'),
                     dict(form, path='//evil.example/'), dict(form, path='https://evil.example/'),
-                    dict(form, token='a b'), dict(form, maxAge='x')]:
+                    dict(form, token='a b'), dict(form, token=bob.rsplit('.', 1)[0] + '.'), dict(form, maxAge='x')]:
             with switch(data=bad) as reply:
                 self.assertEqual(reply.status_code, 400, bad)
                 self.assertNotIn('Set-Cookie', reply.headers)
