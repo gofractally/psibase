@@ -1,12 +1,12 @@
 use crate::bindings::host::accounts::admin as HostAccounts;
 use crate::bindings::host::auth::api as HostAuth;
-use crate::bindings::host::types::types::Error;
-use crate::bindings::transact::query_auth::api as QueryAuth;
+use crate::bindings::host::types::types::{Claim, Error};
+use crate::query_token;
 
-pub(crate) fn login(user: &str, app: &str) -> Result<(), Error> {
+pub(crate) fn login(user: &str, app: &str, claim: Option<&Claim>) -> Result<(), Error> {
     let token = match HostAuth::get_active_query_token(app, user) {
         Some(t) => t,
-        None => QueryAuth::get_query_token(app, user)?,
+        None => query_token::mint(app, user, claim)?,
     };
     HostAuth::set_session(user, app, &token);
     HostAccounts::connect(user, app);

@@ -3,22 +3,23 @@ mod bindings;
 
 mod errors;
 mod helpers;
-mod import;
+mod query_token;
 mod session;
 
 use errors::ErrorType::NotConnected;
 use helpers::*;
 
-use bindings::exports::host::login::admin::{Credential, Guest as Admin};
+use bindings::exports::host::login::admin::Guest as Admin;
 use bindings::exports::host::login::api::Guest as Api;
+use bindings::exports::host::login::auth_svc::Guest as AuthSvc;
 use bindings::host::accounts::admin as HostAccounts;
 use bindings::host::client::api as Client;
 use bindings::host::prompt::api as Prompt;
-use bindings::host::types::types::Error;
+use bindings::host::types::types::{Claim, Error};
 
 struct HostLogin;
 
-/// Login, connect, and import orchestration.
+/// Login and connect orchestration.
 impl Api for HostLogin {
     fn login(user: String) -> Result<(), Error> {
         let app = get_assert_top_level_app("login", &[])?;
@@ -28,7 +29,7 @@ impl Api for HostLogin {
             return Err(NotConnected(user).into());
         }
 
-        session::login(&user, &app)
+        session::login(&user, &app, None)
     }
 
     fn logout() -> Result<(), Error> {
@@ -52,17 +53,20 @@ impl Api for HostLogin {
     }
 }
 
+impl AuthSvc for HostLogin {
+    fn add_account(account: String) -> Result<(), Error> {
+        check_auth_service(&account, "add-account@host:login/auth-svc")?;
+        HostAccounts::connect(&account, HOST_APP);
+        Ok(())
+    }
+
+    fn login(account: String, claim: Option<Claim>) -> Result<(), Error> {
+        check_auth_service(&account, "login@host:login/auth-svc")?;
+        session::login(&account, &Client::get_active_app(), claim.as_ref())
+    }
+}
+
 impl Admin for HostLogin {
-    fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, Error)>> {
-        check_caller(&[HOST_APP, "homepage"], "import-existing@host:login/admin");
-        import::import_existing(credentials)
-    }
-
-    fn login_to_app(user: String, app: String) -> Result<(), Error> {
-        check_caller(&[HOST_APP], "login-to-app@host:login/admin");
-        session::login(&user, &app)
-    }
-
     fn logout(app: String) {
         check_caller(&[HOST_APP], "logout@host:login/admin");
         session::logout(&app);

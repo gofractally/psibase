@@ -8,7 +8,6 @@ members = [
     "system/AuthSig/plugin/",
     "system/Transact/plugin/transact/",
     "system/Transact/plugin/admin/",
-    "system/Transact/plugin/query-auth/",
     "system/SetCode/plugin/",
     "system/Producers/plugin/",
     "user/Aes/plugin",
