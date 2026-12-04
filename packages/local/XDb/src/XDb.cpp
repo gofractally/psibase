@@ -3,6 +3,8 @@
 #include <psibase/dispatch.hpp>
 #include <psibase/nativeTables.hpp>
 
+#include <vector>
+
 using namespace psibase;
 using namespace LocalService;
 
@@ -20,20 +22,70 @@ namespace
    // These are lookups made whenever a service opens a node-local table.
    // A read needs no section: outside one it is a read of what was
    // published last and takes no lock (gofractally/psibase#2276).
+   //
+   // A service opens many tables in one request or transaction, and each
+   // open asks the same thing of the same row. What was read of a sender's
+   // code rows is kept for as long as this instance lives (one request,
+   // callback or transaction), so each row is read once
+   // (gofractally/psibase#2402).
+   struct SenderCode
+   {
+      AccountNumber sender;
+      // The node-local code row (nativeSubjective)
+      bool haveLocal         = false;
+      bool isLocal           = false;
+      bool isLocalPrivileged = false;
+      // The chain's code row (native)
+      bool havePrivileged = false;
+      bool isPrivileged   = false;
+   };
+   std::vector<SenderCode> senders;
+   // Set once anybody has been handed the node-local native tables to
+   // write: the local code rows may change under what is kept, so from then
+   // on they are read every time.
+   bool localCodeMayChange = false;
+
+   SenderCode& codeOf(AccountNumber sender)
+   {
+      for (auto& entry : senders)
+         if (entry.sender == sender)
+            return entry;
+      senders.push_back(SenderCode{.sender = sender});
+      return senders.back();
+   }
+
+   SenderCode& localCodeOf(AccountNumber sender)
+   {
+      auto& entry = codeOf(sender);
+      if (!entry.haveLocal || localCodeMayChange)
+      {
+         auto row = Native::subjectiveDirect(KvMode::read).open<CodeTable>().get(sender);
+         entry.haveLocal         = true;
+         entry.isLocal           = row.has_value();
+         entry.isLocalPrivileged = row && (row->flags & CodeRow::isPrivileged);
+      }
+      return entry;
+   }
+
    bool isLocal(AccountNumber sender)
    {
-      return Native::subjectiveDirect(KvMode::read).open<CodeTable>().get(sender).has_value();
+      return localCodeOf(sender).isLocal;
    }
 
    bool isLocalPrivileged(AccountNumber sender)
    {
-      auto row = Native::subjectiveDirect(KvMode::read).open<CodeTable>().get(sender);
-      return row && (row->flags & CodeRow::isPrivileged);
+      return localCodeOf(sender).isLocalPrivileged;
    }
    bool isPrivileged(AccountNumber sender)
    {
-      auto row = Native::tablesDirect(KvMode::read).open<CodeTable>().get(sender);
-      return row && (row->flags & CodeRow::isPrivileged);
+      auto& entry = codeOf(sender);
+      if (!entry.havePrivileged)
+      {
+         auto row = Native::tablesDirect(KvMode::read).open<CodeTable>().get(sender);
+         entry.havePrivileged = true;
+         entry.isPrivileged   = row && (row->flags & CodeRow::isPrivileged);
+      }
+      return entry.isPrivileged;
    }
 
 }  // namespace
@@ -63,6 +115,10 @@ UniqueKvHandle XDb::open(DbId db, psio::pssz_view<std::vector<char>> prefixView,
       if (!isLocalPrivileged(sender))
       {
          abortMessage("Service cannot access this db");
+      }
+      if (db == DbId::nativeSubjective && isWrite(mode))
+      {
+         localCodeMayChange = true;
       }
    }
    else if (db == DbId::native)
