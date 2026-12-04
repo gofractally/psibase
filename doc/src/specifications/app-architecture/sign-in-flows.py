@@ -1,6 +1,6 @@
 import html, os
 E=html.escape
-ORG={"app":("App's host","tokens.net"),"sup":("Supervisor","supervisor.net"),"vault":("Vault","vault.net"),"ext":("Sign-in provider","github.com"),"popup":("Supervisor, in a popup","supervisor.net"),"node":("Node's sign-up service","x-signup.net")}
+ORG={"app":("App's host","tokens.net"),"sup":("Supervisor","supervisor.net"),"vault":("Vault","vault.net"),"ext":("Sign-in provider","github.com"),"popup":("Supervisor, in a popup","supervisor.net"),"node":("Node's sign-up service","x-signup.net"),"pnode":("Sign-up service, in the window","x-signup.net"),"pext":("Provider, in the window","github.com"),"pvault":("Vault, in the window","vault.net")}
 def screen(lines):
     out=[]
     for l in lines:
@@ -23,7 +23,7 @@ def card(n,org,title,lines,does,state,load=True,note=None,act=None):
 def flow(id,title,sub,loads,cards,after=None):
     return f'''<section class="flow" id="{id}"><div class="fh"><h2>{title}</h2><div class="loads">{loads}</div></div><p class="sub">{sub}</p>
 <div class="row">{"<div class='arrow'>→</div>".join(cards)}</div>{f'<div class="after">{after}</div>' if after else ''}</section>'''
-A="app";S="sup";V="vault";X="ext";P="popup";N="node"
+A="app";S="sup";V="vault";X="ext";P="popup";N="node";PN="pnode";PX="pext";PV="pvault"
 # state chip classes: k=key material, s=session, r=record, t=in transit, x=nothing
 
 start_app=lambda what: card(0,A,"The app's page",["#Tokens","Hold, send and receive tokens.","[Sign in]","[Create account]"],what,[("k","Tokens' partition:","one-time private key"),("t","Vault host slot (cookie):","one-time public key, for Tokens"),("x","Sessions:","none")],load=False)
@@ -34,6 +34,14 @@ signup=[
  card(3,N,"Sign-up service: the name",["#Choose your username","_alice","[Create alice]"],"The name is chosen in the service's own flow.",[("s","Sign-up service:","its own ticket for this sign-up")],act=True),
  card(4,V,"Passkey (the vault's own page)",["#Your passkey is ready","~Creating alice…","Your keys were made on this device and never leave it. Save your backup file from Account.","Add a recovery partner so a lost device is not a lost account."],"The passkey is made here and only here. The vault seals Tokens' keys to the one-time key from its slot and signs alice's sign-in for Tokens. Then it <b>tells the node's sign-up service the public keys</b>, with the service's own ticket, and waits for the answer: created, or not. While the node confirms the account, the page says what keeps it safe.",[("k","Vault:","master secret, active key"),("r","On chain:","alice, with her public keys (signed by the node)"),("t","Vault host slot (cookie):","sealed keys and a signed sign-in, for Tokens")],act=True),
  card(5,A,"The app",["#Tokens","~Finishing sign-in…","alice · 100.0000 PSI"],"As the page starts, the vault's frame collects what waits for it, <b>once</b>: it opens the sealed keys with the private half it kept, and hands the signed sign-in to the supervisor's frame, which exchanges it for a session and has the node set Tokens' session cookie. The page is told alice is signed in.",[("s","Tokens' host:","session = alice (HttpOnly cookie)"),("k","Tokens' partition:","active key, Tokens' own sub-master key"),("r","Supervisor (cookie):","this browser knows alice")],act="dest"),
+]
+signup_popup=[
+ card(0,A,"The app (stays open)",["#Tokens","Hold, send and receive tokens.","[Sign in]","[Create account]"],"The click opens <b>one</b> small window. The app's page is not touched again until the end.",[("k","Tokens' partition:","one-time private key"),("t","Vault host slot (cookie):","one-time public key, for Tokens")],load=False),
+ card(1,PN,"Sign-up service: how",["#Create your account","[Continue with GitHub]","[Continue with Stripe]","Have an account? Log in"],"The same page as in the tab, in the window.",[("x","Sessions:","none")],act=True),
+ card(2,PX,"Provider",["#Authorize Psinet?","[Authorize]"],"The provider is reached by <b>going to its page in this same window</b> and coming back, not by a window of its own. There is never a second window.",[("x","Sessions:","none")],act=True),
+ card(3,PN,"Sign-up service: the name",["#Choose your username","_alice","[Create alice]"],"",[("s","Sign-up service:","its own ticket for this sign-up")],act=True),
+ card(4,PV,"Passkey (the vault's own page)",["#Your passkey is ready","~Creating alice…","Your keys were made on this device and never leave it."],"Exactly as in the tab. When the account is confirmed, the window closes itself.",[("k","Vault:","master secret, active key"),("t","Vault host slot (cookie):","sealed keys and a signed sign-in, for Tokens")],act=True),
+ card(0,A,"The app (never reloaded)",["#Tokens","alice · 100.0000 PSI","[Send]","[Receive]"],"The page sees the window close and has its frames collect what is waiting, as they would when a page starts. Nothing had to travel back through the window, so it does not matter what a provider's page did to the link between the two.",[("s","Tokens' host:","session = alice"),("k","Tokens' partition:","active key, Tokens' own sub-master key")],load=False),
 ]
 first=[
  card(0,A,"The app's page",["#Exchange","Swap any token.","[Sign in]"],"The vault's frame here has left a one-time public key in the vault host's slot, as every app's page does.",[("k","Exchange's partition:","one-time private key"),("t","Vault host slot (cookie):","one-time public key, for Exchange")],load=False),
@@ -71,7 +79,8 @@ main{max-width:1500px;margin:0 auto;padding:32px 28px 80px}h1{font-size:28px;mar
 .sub{color:var(--mut);margin:6px 0 14px;max-width:1000px}
 .row{display:flex;flex-wrap:wrap;gap:10px 6px;padding-bottom:10px;align-items:stretch}.arrow{align-self:center;color:var(--mut);font-size:20px;flex:0 0 auto}
 .card{flex:0 0 232px;background:var(--card);border:1px solid var(--line);border-top:5px solid var(--c);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
-.card.app{--c:var(--app)}.card.sup,.card.popup{--c:var(--sup)}.card.vault{--c:var(--vault)}.card.node{--c:var(--node)}.card.ext{--c:var(--ext)}.card.popup{box-shadow:0 0 0 3px color-mix(in srgb,var(--sup) 30%,transparent);border-style:dashed}
+.card.app{--c:var(--app)}.card.sup,.card.popup{--c:var(--sup)}.card.vault{--c:var(--vault)}.card.node{--c:var(--node)}.card.ext{--c:var(--ext)}.card.pnode{--c:var(--node)}.card.pext{--c:var(--ext)}.card.pvault{--c:var(--vault)}.card.pnode,.card.pext,.card.pvault{border-style:dashed;box-shadow:0 0 0 3px color-mix(in srgb,var(--c) 28%,transparent)}
+.card.popup{box-shadow:0 0 0 3px color-mix(in srgb,var(--sup) 30%,transparent);border-style:dashed}
 .card header{display:flex;align-items:center;gap:8px;font-size:12px}.n{background:var(--c);color:#fff;border-radius:999px;min-width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;font-weight:700}.n.none{background:transparent;color:var(--mut);border:1px dashed var(--line)}
 .o{font-weight:700;color:var(--c)}.u{color:var(--mut);margin-left:auto;font-family:ui-monospace,Menlo,monospace;font-size:11px}
 .title{font-weight:600}.screen{border:1px solid var(--line);border-radius:8px;padding:10px;min-height:128px;background:color-mix(in srgb,var(--c) 5%,var(--card));display:flex;flex-direction:column;gap:6px;font-size:12.5px}
@@ -103,6 +112,7 @@ doc=f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="widt
 <p class="sub">The same steps are taken in every browser, so there is one flow to understand. A page marked <b>waits for you</b> is doing something only you can do. A page marked <b>passes by itself</b> moves something between two places that may not talk to each other directly.</p>
 
 {flow("signup","Signing up","A browser that knows nothing arrives at an app and makes an account.","4 pages between the app and the app: 3 wait for you, and the provider asks only the first time",signup,"No page of the supervisor is visited: its frame inside the app finishes the sign-in. The vault does not know what a sign-up is: its rule is only that the page which sent the visitor may name one address on its own host to be told the public keys, and that the vault waits for a yes or a no before going on. Only public keys and the service's own ticket cross; the answer is treated as data. Because the vault hears the answer, a sign-up that fails leaves nothing waiting to be collected. The one-time key and the sealed keys never appear in an address and never pass through the sign-up service: they wait in slots on the vault's host, which no page can write.")}
+{flow("signup-popup","Signing up in a small window","The same four pages, shown in one window beside the app. Used when the app asks for it and the browser allows a window; otherwise the flow above runs in the tab.","0 loads of the app · 4 pages in one window",signup_popup,"The difference from the flow above is where the pages appear and how it ends. In the tab, the app is unloaded and loaded again. In the window, the app keeps everything it had: its data, its frames and its plugins.")}
 {flow("first","Opening another app for the first time","Already signed in on this browser. This is the one moment the vault asks: an app is about to receive an account's keys on this device.","4 page loads: 1 waits for you, 2 pass by themselves, then the app",first,"Trust is given to a <b>publisher</b>, not to one app. Once you have let one of a publisher's apps use an account, its other apps open without the question.")}
 {flow("back","Coming back to an app","The app already holds your keys on this device; only its session ran out.","2 page loads: none waits for you",back,"Why a signature and not just a message: what passes between the supervisor and the app's corner of the vault can be seen and replayed by the app's own page. A statement signed by the account's key, for this app and this moment, can be delivered or withheld by that page but never altered, reused or pointed at another account.")}
 {flow("switch","Switching accounts","From the app's own menu, to another account you have used with this app.","0 loads of the app · 1 small window",switch,"Each app has its own “don't ask again”. The list of apps that switch without asking is shown where you manage your accounts, each with its own switch.")}
@@ -111,6 +121,7 @@ doc=f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="widt
 <h2>Page loads at a glance</h2>
 <table><tr><th>What you do</th><th>Page loads</th><th>Pages that wait for you</th></tr>
 <tr><td>Sign up</td><td class="num">4, then the app</td><td>3: how, your name, your passkey. The provider asks only the first time you use it.</td></tr>
+<tr><td>Sign up in a small window</td><td class="num">0, and 4 in the window</td><td>the same 3</td></tr>
 <tr><td>Open another app for the first time</td><td class="num">4</td><td>1: the vault's question, once per publisher</td></tr>
 <tr><td>Come back to an app</td><td class="num">2</td><td>none</td></tr>
 <tr><td>Switch accounts</td><td class="num">0, and a small window</td><td>1, or none for an app you told not to ask</td></tr>
