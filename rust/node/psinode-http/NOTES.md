@@ -110,7 +110,7 @@ and are 404 pages of the service elsewhere. All are under `/native/admin/`
 | Target | Method | Here |
 |---|---|---|
 | `status` | GET | the list of state names; `needgenesis` is cleared once the head state has a head block |
-| `perf` | GET | callback `get_perf`; default: the C++ object with `memory`, `tasks`, `events` null |
+| `perf` | GET | callback `get_perf`; default: the C++ object with `memory` and `tasks` of this process on macOS (`src/perf.rs`), null elsewhere, and `events` null |
 | `metrics` | GET | callback `get_metrics`; default: an empty OpenMetrics exposition |
 | `keys` | GET, POST `application/json` | callbacks `get_keys`, `new_key`; default: `[]`, and a refusal |
 | `keys/devices` | GET | callback; default `[]` |

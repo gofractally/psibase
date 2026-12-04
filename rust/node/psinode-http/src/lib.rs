@@ -24,6 +24,7 @@ pub mod init;
 pub mod message;
 pub mod node;
 pub mod parser;
+pub mod perf;
 pub mod ring;
 pub mod send_request;
 pub mod server;

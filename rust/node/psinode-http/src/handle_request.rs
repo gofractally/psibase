@@ -195,7 +195,8 @@ impl HttpConfig {
     /// * a new key, `keys/unlock`, `keys/lock`, `push_boot`: refused with
     ///   the reason (after the request itself was checked as the C++
     ///   checks it);
-    /// * `perf`: the C++ `Perf` object with no memory, task or event
+    /// * `perf`: the C++ `Perf` object with the memory and task statistics
+    ///   of the platform (`perf.rs`: macOS; null elsewhere) and no event
     ///   statistics; `metrics`: an empty OpenMetrics exposition.
     pub fn with_native_defaults(mut self) -> HttpConfig {
         const NO_KEYS: &str = "this node holds no keys";
@@ -209,10 +210,14 @@ impl HttpConfig {
                 .map_err(|e| format!("exception: {e}"))?;
             Err("this node does not produce blocks".to_string())
         }));
-        self.get_perf = Some(Box::new(|_| {
+        // The thread that sets the node up is the one that runs the chain:
+        // the `chain` group of the answer (`perf.rs`).
+        let chain_thread = crate::perf::current_thread_id();
+        self.get_perf = Some(Box::new(move |node| {
             let timestamp = psinode_native::transaction_context::monotonic_nanos() / 1000;
-            format!(r#"{{"timestamp":{timestamp},"memory":null,"tasks":null,"events":null}}"#)
-                .into_bytes()
+            let memory = crate::perf::memory(&node.system.shared_database.directory());
+            let tasks = crate::perf::tasks(chain_thread);
+            crate::perf::json(timestamp, memory.as_ref(), tasks.as_deref())
         }));
         // The usage totals per kind (C++ `write_om_usage`); the C++ node's
         // memory, task and event metrics before them are not here.
