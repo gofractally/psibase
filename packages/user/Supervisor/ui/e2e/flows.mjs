@@ -110,10 +110,16 @@ const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
 //       not where the round comes back from G: that return is a fresh load and posts at once
 //   R   the return: the session is posted to the app's host (its entering page, or /common/accept-session), which the node answers with a page
 //   A   the app
+//
+// SIGNING UP ENDS AT THE VAULT (#2390): from an app's entering page the sign-up service gives a ticket, the vault's own
+// page (K) makes the passkey and the keys, tells the service's finalise address the public keys and waits for the
+// account, and sends the visitor to the app's entering page (E), where the vault's frame and the supervisor's frame
+// collect what the vault's page left. No page of the supervisor is visited after the name: E S P S K E A.
 const FLOWS = [
     // ---- a visitor the browser does not know
-    { id: "a1-signup", start: "a", state: 1, choice: "sign up through the provider", end: "the wallet, as the new account", max: 9, why: "E S P S K S L R A", passkey: 1, presses: 3, asked: 0 },
-    { id: "f1-signup-deep", start: "f", state: 1, choice: "sign up through the provider", end: "the page that was asked for, as the new account", max: 9, why: "E S P S K S L R A; the path rides with the round", passkey: 1, presses: 3, asked: 0 },
+    { id: "a1-signup", start: "a", state: 1, choice: "sign up through the provider", end: "the wallet, as the new account", max: 7, why: "E S P S K E A (the development provider has no page: 6)", passkey: 1, presses: 3, asked: 0 },
+    { id: "a1-signup-at-vault", start: "a", state: 1, choice: "sign up through the provider; what the vault's page and the entering page show on the way", end: "the wallet, as the new account", max: 7, why: "as a1-signup", passkey: 1, presses: 3, asked: 0 },
+    { id: "f1-signup-deep", start: "f", state: 1, choice: "sign up through the provider", end: "the page that was asked for, as the new account", max: 7, why: "E S P S K E A; the path rides with the round", passkey: 1, presses: 3, asked: 0 },
     { id: "a1-name-taken", start: "a", state: 1, choice: "sign up; the first name typed is taken", end: "the wallet, as the second name", max: 9, why: "as a1-signup: a taken name is said on the name's own screen", passkey: 1, presses: 3, asked: 0 },
     { id: "a1-passkey-cancelled", start: "a", state: 1, choice: "sign up; the passkey prompt is cancelled once, then made", end: "the username screen again, and then the wallet", max: 11, why: "as a1-signup, and K S once more for the prompt that was cancelled", passkey: 2, presses: 4, asked: 0 },
     { id: "a1-provider-has-account", start: "a", state: 1, choice: "the provider identity already has an account", end: "the first screen, which says so; nobody is signed in", max: 5, why: "E S P S, and S again: the sign-up's page gives way to the first screen", passkey: 0, presses: 2, asked: 0 },
@@ -914,6 +920,8 @@ const flow = async (id, walk) => {
         for (const l of r.log ?? []) console.log(`       ${l}`);
     }
     if (r.backSays) console.log(`     Back ${r.backSays}`);
+    // FLOWS_LOG=<text>: the lines of the browser's console that have the text in them, to see what a page said on the way.
+    if (process.env.FLOWS_LOG && r.p) for (const l of r.p.log.filter((l) => l.includes(process.env.FLOWS_LOG))) console.log(`       ${l.slice(0, 400)}`);
 };
 
 // ------------------------------------------------------------------ the run
@@ -930,6 +938,69 @@ await flow("a1-signup", async (r) => {
         end: { host: wallet, as: p.name },
         back: { names: [p.name] },
     });
+});
+
+// What the vault's page shows while the account is made, and the entering page while the two frames collect: each told
+// to the console as it appears, since neither waits for the visitor.
+const WATCH_SIGNUP = () => {
+    const told = {};
+    const tell = () => {
+        const text = (id) => document.getElementById(id)?.textContent ?? "";
+        const wait = document.getElementById("wait");
+        if (location.pathname === "/passkey.html" && wait && !wait.hidden) {
+            // (Short lines: the console's are cut at 300 characters where they are kept.)
+            const own = [...document.querySelectorAll("#wait ul.safe li")].map((li) => li.textContent ?? "");
+            const now = JSON.stringify({
+                title: text("title"),
+                by: text("said-by"),
+                saidMarkup: document.getElementById("said")?.children.length ?? -1,
+                own: own.length,
+                keys: /never leave/.test(own[0] ?? ""),
+                backup: /backup/.test(own[2] ?? ""),
+            });
+            if (now !== told.wait) console.log(`SIGNUP_WAIT ${(told.wait = now)}`);
+            const said = document.getElementById("said-box")?.hidden ? "" : text("said");
+            if (said !== told.said) console.log(`SIGNUP_SAID ${(told.said = said)}`);
+        }
+        const status = text("status");
+        if (location.pathname === "/common/enter" && status && status !== told.status) console.log(`ENTERING_STATUS ${(told.status = status)}`);
+    };
+    new MutationObserver(tell).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+};
+
+await flow("a1-signup-at-vault", async (r) => {
+    const p = await fresh("atvault");
+    p.name = newName("fv");
+    await p.page.context().addInitScript(WATCH_SIGNUP);
+    let pages = [];
+    await measure(r, p, {
+        act: async () => {
+            await signUpAtWallet(p, p.name);
+            await settle(p);
+            pages = p.nav.filter((n) => !n.redirect).map((n) => new URL(n.url));
+        },
+        end: { host: wallet, as: p.name },
+        back: { names: [p.name] },
+    });
+    const lines = (mark) => p.log.filter((l) => l.includes(`${mark} `)).map((l) => l.slice(l.indexOf(`${mark} `) + mark.length + 1));
+    // The vault's own page waited for the account, with its own words and, apart from them, the sign-up service's.
+    const waits = lines("SIGNUP_WAIT").map((l) => JSON.parse(l));
+    expect(r, waits.length > 0, "the vault's page did not show that it was waiting for the account");
+    const first = waits[0] ?? {};
+    const said = lines("SIGNUP_SAID");
+    expect(r, first.title === `Creating ${p.name}`, `the vault's page waited under "${first.title}"`);
+    expect(r, first.by === `x-signup.${root.replace(/:\d+$/, "")} says:`, `what the sign-up service says is marked "${first.by}"`);
+    expect(r, waits.every((w) => w.saidMarkup === 0), "what the sign-up service says was put on the vault's page as markup");
+    expect(r, !!said[0]?.includes(p.name) && said.every((l) => l.length <= 160), `the line given with the request is shown as ${JSON.stringify(said)}`);
+    expect(r, first.own === 3 && first.keys && first.backup, `the vault's own words while it waits: ${JSON.stringify(first)}`);
+    // The app's entering page said what it was doing while the two frames collected.
+    expect(r, lines("ENTERING_STATUS").some((l) => l.startsWith("Finishing sign-in")), `the entering page showed ${JSON.stringify(lines("ENTERING_STATUS"))}`);
+    // No page of the supervisor after the vault's: the visitor went from the vault to the app.
+    const vaultAt = pages.findIndex((u) => u.pathname === "/passkey.html" && u.searchParams.get("do") === "signup");
+    expect(r, vaultAt >= 0, "the sign-up did not go by the vault's page for signing up");
+    expect(r, vaultAt >= 0 && !pages.slice(vaultAt + 1).some((u) => u.host.startsWith("supervisor.")), `a page of the supervisor was visited after the vault's: ${r.route}`);
+    // Nothing of the round is left in the addresses the visitor ends on.
+    expect(r, !/ticket=|arrived=/.test(p.page.url()), `the visitor rests on ${p.page.url()}`);
 });
 
 await flow("a4-open", async (r) => {
