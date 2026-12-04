@@ -92,7 +92,8 @@ const DEEP = "/issuer";
 //       have to be fetched: where the app's pages hold the account's keys already, entering the
 //       app as that account goes S L R A as in any browser, with a signed statement of who in
 //       the place of the keys, and the vault's page is not visited and asks nothing)
-//   L   the sign-in page loaded once more to post the session in place of itself (last-step.ts);
+//   W   the supervisor's switching page: an app is switched to another of the accounts it has been entered as (#2390)
+//   L   the sign-in page (or the switching page) loaded once more to post the session in place of itself (last-step.ts);
 //       not where the round comes back from G: that return is a fresh load and posts at once
 //   R   the return: the session is posted to the app's host (its entering page, or /common/accept-session), which the node answers with a page
 //   A   the app
@@ -117,7 +118,10 @@ const FLOWS = [
     { id: "d4-chooser-back", start: "d", state: 4, choice: "none: the browser's Back from the accounts", end: "the wallet, as before", max: 2, why: "S, and the wallet again", passkey: 0, presses: 0, asked: 0 },
     { id: "d4-continue-same", start: "d", state: 4, choice: "\"Continue as\" the account the app already has", end: "the wallet, as the same account", max: 4, why: ["S L R A", "S L R A: the wallet's page asks the vault's frame for the request as the menu's item is pressed (common-lib `account`), so the round does not go by the entering page for it; the wallet's pages hold the account's keys, so the vault's page is not visited"], passkey: 0, presses: 1, asked: 0 },
     { id: "d4-new-provider", start: "d", state: 4, choice: "\"New account: Continue with <provider>\"", end: "the wallet, as the new account", max: 8, why: ["S P S K S L R A", "S P S K S L R A: the request came with the visitor from the wallet's page"], passkey: 1, presses: 3, asked: 0 },
-    { id: "d4-switch-listed", start: "d", state: 4, choice: "another account, from the menu's own list", end: "the wallet, as that account", max: 4, why: ["S L R A", "S L R A: the request came with the visitor from the wallet's page, and the wallet's pages hold that account's keys from when it was entered before (they stay when another account is entered), so nothing is fetched and nothing asked"], passkey: 0, presses: 0, asked: 0 },
+    { id: "d4-switch-listed", start: "d", state: 4, choice: "another account, from the menu's own list; the switching page asks, the visitor ticks \"Don't ask again\" and presses \"Switch to\"", end: "the wallet, as that account; a transfer sent then is that account's", max: [2, 4], why: ["W A: the supervisor's switching page (the wallet's pages hold that account's keys, so nothing is fetched); it posts the session to the wallet's host itself and sends the visitor on in its own place", "W L R A: the frames under the wallet's pages follow a new account only on a statement signed with the account's key, which the vault's frame there takes from the wallet's entering page alone; so the switching page posts to that page (R), in its own place (L), and not with mode=switch"], passkey: 0, presses: 1, asked: 0 },
+    { id: "d4-switch-fast", start: "d", state: 4, choice: "the other account from the menu's list, with \"Don't ask again\" set for the wallet", end: "the wallet, as that account, with no question: the page in between says \"Switching to ...\"", max: [2, 4], why: ["W A", "W L R A: as d4-switch-listed"], passkey: 0, presses: 0, asked: 0 },
+    { id: "d4-switch-by-script", start: "d", state: 4, choice: "the wallet's own script navigates to the switching page (nobody pressed), with \"Don't ask again\" set; the visitor presses \"Stay as\"", end: "the question, although the box is set; then the wallet, as before, and the same address asks again", max: 2, why: "W, and the wallet again", passkey: 0, presses: 1, asked: 0 },
+    { id: "m4-fast-switching", start: "m", state: 4, choice: "\"Fast account switching\" on the accounts' page: the wallet is listed; \"Turn off\"; back, and another account from the menu's list", end: "the question again; then the wallet, as that account", max: [4, 6], why: ["S A, then W A", "S A, then W L R A"], passkey: 0, presses: 3, asked: 0 },
     { id: "d4-switch-back", start: "d", state: 4, choice: "back again: \"Continue as\" the other account on the sign-in page", end: "the wallet, as the other account", max: 4, why: ["S L R A", "S L R A: as d4-switch-listed"], passkey: 0, presses: 1, asked: 0 },
     { id: "x4-stale-tab-call", start: "x", state: 4, choice: "the tab left open calls the app's plugin as the account it was shown (`account.call`)", end: "refused, and nothing done: the tab is told who is signed in now", max: 0, why: "no load: the call is refused where it is made, by the supervisor's frame", passkey: 0, presses: 0, asked: 0 },
     { id: "x4-stale-tab-send", start: "x", state: 4, choice: "the tab left open, showing the first account and a transfer filled in, presses Send", end: "nothing is sent by either account; the tab says who is signed in now and shows the wallet as that account", max: 0, why: "no load: the wallet's page is refused the transfer and draws itself again as the account it is now", passkey: 0, presses: 0, asked: 0 },
@@ -212,6 +216,12 @@ const visitor = async (name) => {
         p.lastNav = Date.now();
         p.nav.push({ url: q.url(), method: q.method(), redirect: r.status() >= 300 && r.status() < 400, status: r.status() });
     });
+    // What the node answered each time a session was posted to an app's entering route, by a page or by a form.
+    p.entered = [];
+    p.context.on("response", (r) => {
+        const q = r.request();
+        if (q.method() === "POST" && new URL(q.url()).pathname === "/common/enter") p.entered.push({ url: q.url().split("#")[0], status: r.status(), switch: /(^|&)mode=switch(&|$)/.test(q.postData() ?? "") });
+    });
     // A passkey prompt the visitor closes: refused a moment after it was put (at once would be a
     // browser that wants a touch first, which the vault's page answers with a button).
     await p.context.exposeFunction("__flowsCancel", () => (p.cancel > 0 ? p.cancel-- > 0 : false));
@@ -228,6 +238,26 @@ const visitor = async (name) => {
                 return orig(o);
             };
         }
+    });
+    // The supervisor's switching page says what it shows, as it shows it: the question, or what it
+    // says while it goes on by itself (which is there for a moment only).
+    await p.context.addInitScript(() => {
+        if (window.top !== window || location.pathname !== "/switch.html" || !location.hostname.startsWith("supervisor.")) return;
+        const said = new Set();
+        try {
+            console.log(`SWITCH_PAGE loaded, ${performance.getEntriesByType("navigation")[0].serverTiming.some((e) => e.name === "psibase-visitor") ? "with" : "without"} the visitor's mark (${performance.getEntriesByType("navigation")[0].type})`);
+        } catch {
+            // Not said.
+        }
+        const look = () => {
+            const ask = document.getElementById("view-ask");
+            const working = document.getElementById("view-working");
+            const now = ask && !ask.hidden ? "asked" : working && !working.hidden ? `says ${document.getElementById("working-title")?.textContent ?? ""}` : "";
+            if (!now || said.has(now)) return;
+            said.add(now);
+            console.log(`SWITCH_PAGE ${now}`);
+        };
+        new MutationObserver(look).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     });
     // The vault's own page on the way into an app: where it asks, the visitor lets it (once the
     // control is active); what it showed is noted, and the flow says whether a question was due.
@@ -271,6 +301,7 @@ const begin = async (p) => {
     p.nav.length = 0;
     p.log.length = 0;
     p.grants.length = 0;
+    p.entered.length = 0;
     p.presses = 0;
 };
 const press = async (p, target, options = {}) => {
@@ -346,6 +377,10 @@ const where = async (p) => {
     if (address === "about:blank") return { ...at, kind: "empty", says: "an empty tab" };
     const u = new URL(address);
     if (u.host !== root && !u.host.endsWith(`.${root}`)) return { ...at, kind: "provider", says: "the provider's own page" };
+    if (u.host === `supervisor.${root}` && u.pathname === "/switch.html") {
+        if (await visible(p, "#view-ask:not([hidden])")) return { ...at, kind: "question", says: `the switching page: "${(await p.page.locator("#ask-title").innerText().catch(() => "")).trim()}"` };
+        return { ...at, kind: "working", says: `the switching page: "${(await p.page.locator("#working-title").innerText().catch(() => "")).trim()}"` };
+    }
     if (u.host === `supervisor.${root}`) {
         for (const [view, kind] of [["welcome", "first-screen"], ["manage", "manage"], ["refused", "refused"], ["unsupported", "unsupported"], ["working", "working"], ["done", "working"]])
             if (await visible(p, `#view-${view}:not([hidden])`)) return { ...at, kind, says: `the sign-in page: ${kind === "first-screen" ? "its first screen" : kind}`, notice: await p.page.locator("#notice").innerText().catch(() => "") };
@@ -438,6 +473,66 @@ const toChooser = async (p) => {
     const other = menuItem(p, "Another account");
     if (await other.isVisible({ timeout: 1500 }).catch(() => false)) await other.click();
     await p.page.waitForSelector('#view-account:not([hidden]) #acct-list button:has-text("Continue as")', { timeout: T });
+};
+/** The wallet's menu, Switch account, and the account the menu itself lists. */
+const switchByMenu = async (p, name) => {
+    await openMenu(p);
+    await menuItem(p, "Switch account").click();
+    const listed = p.page.locator(`[data-testid="switch-account"] [role="menuitem"]:has-text("${name}")`).first();
+    if (!(await listed.isVisible({ timeout: 3000 }).catch(() => false))) {
+        const offered = await p.page.locator('[data-testid="switch-account"] [role="menuitem"]').allInnerTexts().catch(() => []);
+        throw new Error(`the wallet's menu does not list ${name} to switch to: it offers ${offered.join(" | ") || "the accounts page only"}`);
+    }
+    await listed.click();
+};
+/** The supervisor's switching page, asking: what it says, once it does. */
+const switchQuestion = async (p, ms = T) => {
+    await p.page.waitForSelector("#view-ask:not([hidden])", { timeout: ms });
+    const text = (id) => p.page.locator(id).innerText().then((t) => t.trim());
+    return {
+        title: await text("#ask-title"),
+        now: await text("#ask-now"),
+        to: await text("#ask-to"),
+        box: await text("#ask-fast-label"),
+        ticked: await p.page.isChecked("#ask-fast"),
+        stay: await text("#ask-stay"),
+        go: await text("#ask-switch"),
+        // (Not active for a moment after it is shown.)
+        active: !(await p.page.isDisabled("#ask-switch")),
+    };
+};
+/** Presses "Switch to", once it is active; `tick`: the box is set so first. */
+const pressSwitch = async (p, tick) => {
+    if (tick !== undefined) await p.page.setChecked("#ask-fast", tick);
+    await p.page.waitForSelector("#ask-switch:not([disabled])", { timeout: 5000 });
+    await press(p, "#ask-switch");
+};
+/** What the switching page showed on the way, as it noted it itself (`visitor`): "asked", or what it said while going on. */
+const switchSaid = (p) => p.log.filter((l) => l.includes("SWITCH_PAGE ")).map((l) => l.slice(l.indexOf("SWITCH_PAGE ") + 12));
+/** Whether the wallet switches without asking, by the supervisor's own record (read on a page of the supervisor's). */
+const fastFor = async (p, host) => {
+    const tab = await p.context.newPage();
+    try {
+        await tab.goto(`${S}://supervisor.${root}/assets/nothing-here`);
+        return await tab.evaluate((app) => JSON.parse(localStorage.getItem("psibase.switch.fast.v1") ?? "{}")[app] === true, host);
+    } finally {
+        await tab.close();
+    }
+};
+/** The wallet's balances of whoever it is entered as now, and whose the wallet's client plugin says they are; read in a tab of its own. */
+const walletBalances = async (p) => {
+    const reader = await p.context.newPage();
+    try {
+        await reader.goto(`${WALLET}/approve.html`);
+        return await reader.evaluate(async () => {
+            const lib = await import("/common/common-lib.js");
+            const page = await lib.clientPlugin().call("balances", { page: { first: 50, after: null, last: null, before: null } });
+            return { user: (await lib.clientPlugin().call("summary")).user, lines: JSON.stringify(page.edges.map((e) => [e.node.token.id, e.node.amount]).sort()) };
+        });
+    } finally {
+        await reader.close();
+        await p.page.bringToFront().catch(() => undefined);
+    }
 };
 const continueAs = (p, name) => press(p, `#acct-list button:has-text("Continue as ${name}")`);
 const logOutByMenu = async (p) => {
@@ -769,6 +864,8 @@ await flow("d4-continue-same", async (r) => {
         end: { host: wallet, as: p.name },
         back: { names: [p.name] },
     });
+    // (The same account is no switch: the switching page has no part in it.)
+    expect(r, !r.route.includes("switch.html"), `the route goes by the switching page: ${r.route}`);
 });
 
 await flow("m4-accounts-and-keys", async (r) => {
@@ -883,21 +980,143 @@ await flow("d4-switch-listed", async (r) => {
     const p = await pairMember("two");
     const at = await showsAccount(p, p.second);
     if (at.who !== p.second) throw new Error(`to begin with, the wallet shows ${at.says} and not ${p.second}`);
+    let asked;
     await measure(r, p, {
         act: async () => {
-            await openMenu(p);
-            await menuItem(p, "Switch account").click();
-            const listed = p.page.locator(`[data-testid="switch-account"] [role="menuitem"]:has-text("${p.name}")`).first();
-            if (!(await listed.isVisible({ timeout: 3000 }).catch(() => false))) {
-                const offered = await p.page.locator('[data-testid="switch-account"] [role="menuitem"]').allInnerTexts().catch(() => []);
-                throw new Error(`the wallet's menu does not list ${p.name} to switch to: it offers ${offered.join(" | ") || "the accounts page only"}`);
-            }
-            await listed.click();
+            await switchByMenu(p, p.name);
+            asked = await switchQuestion(p);
+            // Nothing is changed by being asked.
+            asked.session = await sessionAt(p, wallet);
+            await pressSwitch(p, true);
             await arrived(p, wallet);
         },
         end: { host: wallet, as: p.name },
         back: { names: [p.name] },
     });
+    const host = `${wallet}.${root.replace(/:\d+$/, "")}`;
+    expect(r, !!asked, "the switching page did not ask");
+    if (!asked) return;
+    expect(r, asked.title === `Switch account on ${host}?`, `the question is "${asked.title}"`);
+    expect(r, asked.now === p.second && asked.to === p.name, `it says the wallet is ${asked.now}'s and is to be ${asked.to}'s, and it was ${p.second}'s and ${p.name} was pressed`);
+    expect(r, asked.stay === `Stay as ${p.second}` && asked.go === `Switch to ${p.name}`, `its controls are "${asked.stay}" and "${asked.go}"`);
+    expect(r, asked.box === `Don't ask again for ${host}` && asked.ticked === false, `its box is "${asked.box}", ${asked.ticked ? "ticked" : "not ticked"} to begin with`);
+    expect(r, asked.active === false, "\"Switch to\" was active as soon as the page was shown");
+    expect(r, asked.session === p.second, `while the page asked, the wallet's session was ${asked.session}'s`);
+    expect(r, r.route.startsWith("supervisor/switch.html") && !r.route.includes("sign-in.html"), `the route does not go by the switching page alone: ${r.route}`);
+    expect(r, (await fastFor(p, wallet)) === true, "the box was ticked and the supervisor kept no word of it for the wallet");
+    // The node took the switch: as any browser by `mode=switch` (303, to the wallet's host and no other); as Safari by the entering page (200), without it.
+    const posted = p.entered.map((e) => `${label(e.url)} ${e.status}${e.switch ? " mode=switch" : ""}`).join(", ");
+    expect(r, p.entered.length === 1 && new URL(p.entered[0].url).host === `${wallet}.${root}` && p.entered[0].status === (SAFARI ? 200 : 303) && p.entered[0].switch === !SAFARI, `the session was posted: ${posted || "nowhere"}`);
+    // A TRANSFER MADE NOW IS THE NEW ACCOUNT'S: its balances move, and the wallet's plugin says they are its own.
+    const before = await walletBalances(p);
+    await p.page.goto(`${WALLET}/send`);
+    await p.page.waitForSelector("#send-to", { timeout: T });
+    await p.page.fill("#send-to", "prod");
+    await p.page.fill("#send-amount", "1");
+    await p.page.waitForSelector('form button[type="submit"]:not([disabled])', { timeout: T });
+    await p.page.click('form button[type="submit"]');
+    const sent = await p.page.waitForFunction(() => location.pathname.startsWith("/token/"), null, { timeout: 60000 }).then(() => true, () => false);
+    const after = await walletBalances(p);
+    expect(r, sent, `the transfer was not sent: the page shows "${await textOf(p, 160)}"`);
+    expect(r, before.user === p.name && after.user === p.name, `the wallet's plugin acts as ${before.user}, then ${after.user}, and the wallet was switched to ${p.name}`);
+    expect(r, before.lines !== after.lines, `${p.name}'s balances did not move: ${before.lines}`);
+    await p.page.goto(`${WALLET}/`);
+    await arrived(p, wallet);
+});
+
+await flow("d4-switch-fast", async (r) => {
+    const p = await pairMember("two");
+    const from = await sessionAt(p, wallet);
+    if (from !== p.name || !(await fastFor(p, wallet))) throw new Error(`to begin with, the wallet is ${from}'s and "Don't ask again" is ${(await fastFor(p, wallet)) ? "set" : "not set"}: d4-switch-listed leaves it ${p.name}'s, with the box set`);
+    await measure(r, p, {
+        act: async () => {
+            await switchByMenu(p, p.second);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: p.second },
+        back: { names: [p.second] },
+    });
+    const said = switchSaid(p);
+    const host = `${wallet}.${root.replace(/:\d+$/, "")}`;
+    expect(r, !said.includes("asked"), `the switching page asked, with "Don't ask again" set and the visitor's own press: it showed ${said.join(" | ")}`);
+    expect(r, said.includes(`says Switching to ${p.second} on ${host}\u2026`), `the page in between did not say what it was doing: it showed ${said.join(" | ") || "nothing"}`);
+});
+
+await flow("d4-switch-by-script", async (r) => {
+    const p = await pairMember("two");
+    const from = await sessionAt(p, wallet);
+    const to = from === p.name ? p.second : p.name;
+    if (!from || !(await fastFor(p, wallet))) throw new Error(`to begin with, the wallet is ${from ?? "nobody"}'s and "Don't ask again" is not set`);
+    const address = `${S}://supervisor.${root}/switch.html?${new URLSearchParams({ app: wallet, account: to, path: "/", n: `${rand()}${rand()}` })}`;
+    let asked;
+    await measure(r, p, {
+        act: async () => {
+            // The page's own script, with no press: as an app that would switch its visitor by itself.
+            // (After seven seconds in which this test leaves the page alone: a browser takes what a
+            // script does within five seconds of a press for the visitor's doing, and everything
+            // a test runs or looks for in a page counts as a press there.)
+            await p.page.evaluate((go) => void setTimeout(() => window.location.assign(go), 7000), address);
+            await new Promise((later) => setTimeout(later, 8000));
+            asked = await switchQuestion(p);
+            asked.mark = await p.page.evaluate(() => performance.getEntriesByType("navigation")[0].serverTiming.map((e) => e.name));
+            asked.session = await sessionAt(p, wallet);
+            await press(p, "#ask-stay");
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: from },
+        back: { names: [from] },
+    });
+    expect(r, !!asked, "the switching page went on by itself for a navigation nobody pressed for");
+    if (!asked) return;
+    expect(r, !asked.mark.includes("psibase-visitor"), `the navigation a script started carried the visitor's mark (${asked.mark})`);
+    expect(r, asked.ticked === true, "the box was not shown as set");
+    expect(r, asked.now === from && asked.to === to && asked.session === from, `it asked to switch ${asked.now} to ${asked.to}, with the session ${asked.session}'s`);
+    expect(r, (await fastFor(p, wallet)) === true, "\"Stay\" changed the box");
+    // THE SAME ADDRESS AGAIN, now by a navigation that carries the visitor's mark (the address
+    // bar; a reload carries it too): it was used, so it asks, and nothing is switched.
+    await p.page.goto(address);
+    const again = await switchQuestion(p).catch(() => undefined);
+    const mark = await p.page.evaluate(() => performance.getEntriesByType("navigation")[0].serverTiming.map((e) => e.name)).catch(() => []);
+    expect(r, mark.includes("psibase-visitor"), `this second visit does not carry the visitor's mark (${mark}), so it shows nothing about an address being good once`);
+    expect(r, !!again, `the address was shown again and the page did not ask: the tab is at ${label(p.page.url())}`);
+    await p.page.reload();
+    expect(r, !!(await switchQuestion(p).catch(() => undefined)), "reloaded, the page did not ask");
+    expect(r, (await sessionAt(p, wallet)) === from, `the wallet's session is now ${await sessionAt(p, wallet)}'s`);
+    await p.page.goto(`${WALLET}/`);
+    await arrived(p, wallet);
+});
+
+await flow("m4-fast-switching", async (r) => {
+    const p = await pairMember("two");
+    const from = await sessionAt(p, wallet);
+    const to = from === p.name ? p.second : p.name;
+    if (!from || !(await fastFor(p, wallet))) throw new Error(`to begin with, the wallet is ${from ?? "nobody"}'s and "Don't ask again" is not set`);
+    const host = `${wallet}.${root.replace(/:\d+$/, "")}`;
+    let listed;
+    let asked;
+    await measure(r, p, {
+        act: async () => {
+            await openMenu(p);
+            await menuItem(p, "Accounts & keys").click();
+            await p.page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+            const panel = p.page.locator('[data-testid="fast-switching"]');
+            listed = { title: await panel.locator(".si-label").innerText().catch(() => ""), apps: await panel.locator("[data-app]").evaluateAll((rows) => rows.map((row) => row.querySelector("span")?.textContent ?? "")).catch(() => []) };
+            await press(p, panel.locator(`[data-app="${wallet}"] button:has-text("Turn off")`));
+            await p.page.waitForFunction(() => !document.querySelector('[data-testid="fast-switching"]'), null, { timeout: T });
+            await press(p, `#mg-below button:has-text("Return to ${wallet}")`);
+            await arrived(p, wallet);
+            await switchByMenu(p, to);
+            asked = await switchQuestion(p).catch(() => undefined);
+            if (asked) await pressSwitch(p);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: to },
+        back: { names: [to], allow: ["manage"] },
+    });
+    expect(r, listed?.title === "Fast account switching" && listed.apps.length === 1 && listed.apps[0] === host, `the accounts' page lists ${JSON.stringify(listed)} under "Fast account switching", and the wallet is the one app with the box set`);
+    expect(r, !!asked, "with fast switching turned off for the wallet, the next switch did not ask");
+    expect(r, asked?.ticked === false, "the box was still shown as set");
+    expect(r, (await fastFor(p, wallet)) === false, "the supervisor still keeps the wallet as an app that switches without asking");
 });
 
 await flow("d4-switch-back", async (r) => {

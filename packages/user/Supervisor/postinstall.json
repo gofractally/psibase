@@ -25,5 +25,14 @@
       "path": "/cli-login.html",
       "csp": "default-src 'none';script-src 'self';style-src 'self';base-uri 'none';form-action 'none';object-src 'none';frame-ancestors 'none';"
     }
+  },
+  {
+    "sender": "supervisor",
+    "service": "sites",
+    "method": "setcsp",
+    "data": {
+      "path": "/switch.html",
+      "csp": "default-src 'self';script-src 'self' 'wasm-unsafe-eval' blob:;worker-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' blob: {{root}} *.{{root}} ws://x-events.{{root}} wss://x-events.{{root}};frame-src {{root}} *.{{root}};frame-ancestors 'none';base-uri 'none';form-action 'self' {{root}} *.{{root}};object-src 'none';"
+    }
   }
 ]

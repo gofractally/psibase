@@ -1063,4 +1063,41 @@ await step(c, `A HOSTILE ENTERING PAGE THAT HOLDS A STATEMENT BACK: the visitor 
     return `held back: a statement for ${C1}; put in place of the one for ${C2}: ${swapped.answers}`;
 });
 
+await step(c, `A PAGE'S OWN SCRIPT CANNOT SWITCH (gofractally/psibase#2390): the wallet is ${C2}'s and its pages hold ${C1}'s keys too. (a) The entering form with mode=switch, posted by a script of the wallet's own origin, is refused by the node, and the session is as it was. (b) A script that sends the visitor to the supervisor's switching page for ${C1}, with nobody pressing and no "Don't ask again" set, meets the question, and nothing is switched`, async (page) => {
+    await page.goto(`${WALLET}/`);
+    await arrived(page, wallet);
+    check((await sessionSub(c, wallet)) === C2, `to begin with, the wallet's session is ${await sessionSub(c, wallet)}`);
+    // (a) Any token: the route looks at where the post came from before anything else.
+    const refused = await page.evaluate(async () => {
+        const reply = await fetch("/common/enter", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ token: "eyJhbGciOiJIUzI1NiJ9.e30.AAAA", path: "/", maxAge: "60", mode: "switch" }).toString(),
+            redirect: "manual",
+        });
+        return { status: reply.status, type: reply.type, text: (await reply.text().catch(() => "")).slice(0, 80) };
+    });
+    check(refused.status === 403, `(a) the node answered ${refused.status} (${refused.type}) "${refused.text}" to a switch posted from the wallet's own origin`);
+    check((await sessionSub(c, wallet)) === C2, `(a) the wallet's session is now ${await sessionSub(c, wallet)}`);
+    // (b) After seven seconds in which this test leaves the page alone: a browser takes what a
+    // script does within five seconds of a press for the visitor's doing, and everything a test
+    // runs or looks for in a page counts as a press there.
+    const address = `${S}://supervisor.${root}/switch.html?${new URLSearchParams({ app: wallet, account: C1, path: "/", n: `${rand()}${rand()}` })}`;
+    await page.evaluate((go) => void setTimeout(() => window.location.assign(go), 7000), address);
+    await new Promise((later) => setTimeout(later, 8000));
+    await page.waitForSelector("#view-ask:not([hidden])", { timeout: T });
+    const mark = await page.evaluate(() => performance.getEntriesByType("navigation")[0].serverTiming.map((e) => e.name));
+    check(!mark.includes("psibase-visitor"), `(b) the navigation a script started carried the visitor's mark (${mark})`);
+    const asked = { now: (await page.innerText("#ask-now")).trim(), to: (await page.innerText("#ask-to")).trim(), ticked: await page.isChecked("#ask-fast") };
+    check(asked.now === C2 && asked.to === C1 && !asked.ticked, `(b) the page asks ${JSON.stringify(asked)}`);
+    // Left to itself, it stays a question.
+    await page.waitForTimeout(3000);
+    check(await page.locator("#view-ask:not([hidden])").isVisible(), `(b) the page went on by itself: the tab is at ${page.url()}`);
+    check((await sessionSub(c, wallet)) === C2, `(b) the wallet's session is now ${await sessionSub(c, wallet)}`);
+    await page.click("#ask-stay");
+    await arrived(page, wallet);
+    await stillAs(c, C2, C1, "after Stay");
+    return `(a) ${refused.status} "${refused.text}"; (b) asked to switch ${asked.now} to ${asked.to}, and stayed`;
+});
+
 await done(`accounts: ${A}, ${B}, ${C1}, ${C2}`);

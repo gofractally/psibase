@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="color-scheme" content="dark light" />
+        <!-- No icon of its own: without this a browser asks for /favicon.ico, which is not there. -->
+        <link rel="icon" href="data:," />
+        <title>Switch account</title>
+        <!-- The sign-in page's stylesheet, as it is in sign-in.html: put here by the build (vite.config.mts), so that there is one copy of it. -->
+        <!--sign-in-style-->
+    </head>
+    <body id="signin">
+        <div class="si-backdrop" aria-hidden="true">
+            <div class="si-orb si-orb-a"></div>
+            <div class="si-orb si-orb-b"></div>
+            <div class="si-grid"></div>
+        </div>
+
+        <main class="si-shell">
+            <section class="si-card" aria-live="polite">
+                <header class="si-brand">
+                    <svg class="si-mark" viewBox="0 0 40 40" aria-hidden="true">
+                        <defs>
+                            <linearGradient id="mark-g" x1="0" y1="0" x2="1" y2="1">
+                                <stop offset="0" stop-color="#8b9dff" />
+                                <stop offset="1" stop-color="#5eead4" />
+                            </linearGradient>
+                        </defs>
+                        <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#mark-g)" />
+                        <path
+                            d="M14 29V11h7.2a6 6 0 0 1 0 12H18.5"
+                            fill="none"
+                            stroke="#0b1020"
+                            stroke-width="3.2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                        />
+                    </svg>
+                    <a class="si-network" id="network" href="/" title="Home"></a>
+                </header>
+
+                <!-- The question: which account, on which app, and the two ways on. -->
+                <div id="view-ask" class="si-view" hidden>
+                    <h1 id="ask-title"></h1>
+                    <div class="si-panel">
+                        <div class="si-row"><span>You are signed in as</span><strong id="ask-now"></strong></div>
+                        <div class="si-row"><span>Switch to</span><strong id="ask-to"></strong></div>
+                    </div>
+                    <p class="si-hint">
+                        <label><input type="checkbox" id="ask-fast" /> <span id="ask-fast-label"></span></label>
+                    </p>
+                    <div class="si-inline">
+                        <button class="si-btn si-ghost" id="ask-stay" type="button"></button>
+                        <!-- (Beside "Stay", not under it: the sign-in page's main button is as wide as its card.) -->
+                        <button class="si-btn si-primary" id="ask-switch" type="button" style="width: auto; flex: 1 1 auto" disabled></button>
+                    </div>
+                </div>
+
+                <!-- Going on: said for a moment, so that the page in between is seen for what it is. -->
+                <div id="view-working" class="si-view si-center" hidden>
+                    <div class="si-spinner" aria-hidden="true"></div>
+                    <h2 id="working-title"></h2>
+                    <p class="si-lede" id="working-detail"></p>
+                </div>
+            </section>
+        </main>
+        <script type="module" src="/src/sign-in/switch.ts"></script>
+    </body>
+</html>

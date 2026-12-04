@@ -477,6 +477,15 @@ export const adoptFromVault = async (
 
 export const loginFor = (app: string, account: string) =>
     callPlugin(accountsAdmin("loginFor", app, account));
+/**
+ * The session `account` has for `app` on this browser, as `loginFor` left
+ * it (host:auth keeps it, and gives it to the supervisor's own pages and
+ * to no app): for the switching page, which posts it to the app's host.
+ */
+export const tokenFor = async (app: string, account: string): Promise<string | undefined> => {
+    const token = await callPlugin({ service: "host", plugin: "auth", intf: "api", method: "getActiveQueryToken", params: [app, account] });
+    return typeof token === "string" && token ? token : undefined;
+};
 /** The accounts `app` has been entered as on this browser. */
 export const connectedAccounts = async (app: string): Promise<string[]> => {
     const list = await callPlugin(accountsAdmin("getConnectedAccounts", app));

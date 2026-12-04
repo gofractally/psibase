@@ -1,3 +1,4 @@
+import fs from "fs";
 import path from "path";
 import { type Plugin, defineConfig } from "vite";
 
@@ -86,6 +87,25 @@ const declaredUpFront = (): Plugin => ({
     },
 });
 
+// The switching page (switch.html) looks as the sign-in page does. That
+// page's stylesheet is in its document (it is drawn without waiting for a
+// second file), so the switching page is given the same one as it is built:
+// one copy to change, and nothing more for either page to fetch.
+const SIGN_IN_STYLE = "<!--sign-in-style-->";
+const signInStyle = (): Plugin => ({
+    name: "supervisor-sign-in-style",
+    transformIndexHtml: {
+        order: "pre",
+        handler(html) {
+            if (!html.includes(SIGN_IN_STYLE)) return html;
+            const from = fs.readFileSync(path.resolve(appDirectory, "sign-in.html"), "utf8");
+            const style = /<style>[\s\S]*?<\/style>/.exec(from)?.[0];
+            if (!style) throw new Error("sign-in.html has no stylesheet for switch.html to take");
+            return html.replace(SIGN_IN_STYLE, style);
+        },
+    },
+});
+
 // https://vitejs.dev/config/
 export default defineConfig((config) => ({
     plugins: [
@@ -125,6 +145,7 @@ export default defineConfig((config) => ({
         createPsibaseConfig(config, { appDirectory }),
         ...getSharedUIPlugins(),
         declaredUpFront(),
+        signInStyle(),
         // What a signed-in visitor's browser may fetch ahead (/warm.json).
         // Not the translator (megabytes, fetched only when a plugin has to
         // be translated) nor the page for trying password managers.
@@ -170,6 +191,8 @@ export default defineConfig((config) => ({
                 "host-frame": path.resolve(appDirectory, "host.html"),
                 prompt: path.resolve(appDirectory, "prompt.html"),
                 "sign-in": path.resolve(appDirectory, "sign-in.html"),
+                // Switching an app to another of its accounts: the page in between (gofractally/psibase#2390).
+                switch: path.resolve(appDirectory, "switch.html"),
                 // Framed by the network's front page to ask whether this browser is signed in.
                 "signed-in": path.resolve(appDirectory, "signed-in.html"),
                 // Signs a terminal in: the link a terminal client shows names this file.

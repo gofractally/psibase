@@ -25,9 +25,11 @@
 //   - it calls this app's client plugin, by the library's one path for it
 //     (`account.call`), AS THE ACCOUNT IT REPORTED: see below;
 //   - it navigates. Signing in, switching, connecting and signing out are
-//     VISITS to the supervisor's sign-in page, not calls from this page:
-//     the device's records, the user's token and the app's session cookie
-//     are written there. The sign-in page brings the visitor back.
+//     VISITS to the supervisor's sign-in page (or, for a switch among the
+//     accounts this app has been entered as, its switching page), not
+//     calls from this page: the device's records, the user's token and
+//     the app's session cookie are written there. That page brings the
+//     visitor back.
 //
 // The app in every address is ALWAYS this page's own, read from this page's
 // host: nothing here takes an app's name, so a page cannot build a round
@@ -146,10 +148,14 @@ export interface Account {
     signUp(round?: AccountRound): Promise<void>;
     /**
      * Switches this app to `name`, one of the accounts it has been entered
-     * as before: the sign-in page does it without asking again, and shows
-     * its accounts for any other name. Without a name: the accounts, to
-     * choose one or make one (also where a visitor of an app signs in).
-     * To a named account only on the visitor's own press.
+     * as before. While the app is entered as an account and `name` is
+     * another of `accounts`, by the supervisor's switching page, which
+     * says what is happening, asks unless the visitor told it not to for
+     * this app, and brings the visitor back: two page loads. Otherwise by
+     * the sign-in page, which does it without asking again and shows its
+     * accounts for any other name. Without a name: the accounts, to choose
+     * one or make one (also where a visitor of an app signs in). To a
+     * named account only on the visitor's own press.
      */
     switchTo(name?: string, round?: AccountRound): Promise<void>;
     /** Leaves this app's account. The visitor comes back to the app's first page, as nobody. */
@@ -216,6 +222,23 @@ const here = () =>
 
 const signInPage = (params: Record<string, string>, path = here()) =>
     `${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ ...params, app: thisApp(), path })}`;
+
+/**
+ * The supervisor's switching page, for a switch among the accounts this app
+ * has been entered as (gofractally/psibase#2390):
+ * `/switch.html?app=<this app>&account=<name>&path=<path>&n=<one-use value>`.
+ * The address carries nothing but names: that page reads who the app is
+ * entered as from the supervisor's own records, asks the visitor, and does
+ * the switch itself; this page is handed nothing back. `n` makes each
+ * address good once: shown again (a reload, Back), that page asks.
+ */
+const switchPage = (name: string, path = here()) =>
+    `${originOf("supervisor")}/switch.html?${new URLSearchParams({
+        app: thisApp(),
+        account: name,
+        path,
+        n: Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join(""),
+    })}`;
 
 const links: Account["links"] = {
     // `/sign-in.html?app=<this app>&path=<path>`
@@ -623,7 +646,24 @@ export const account: Account = {
         const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
         if (name && activation && !activation.isActive)
             return Promise.reject(new Error("An account is switched by its user, with a click."));
-        return leave(links.switchTo(name, round?.path), { request: true });
+        if (!name) return leave(links.switchTo(undefined, round?.path), { request: true });
+        // IN TWO LOADS, where nothing has to be fetched: this app is
+        // entered as an account now, and `name` is another of the accounts
+        // it has been entered as (`accounts`: the supervisor's frame is
+        // asked now if no page has read the list yet). The supervisor's
+        // switching page does it. In every other case the sign-in page's
+        // round, which that page also falls back to by itself. The request
+        // goes with both: where a framed origin's storage is kept apart,
+        // the switch ends at this app's entering page, which needs it.
+        // (One round at a time, as `leave` has it: a second press while
+        // this one finds out is this one.)
+        return (pressed ??= (async () => {
+            const now = known ? current : await start();
+            if (now && name !== now && !listed) await list();
+            const address = now && name !== now && accounts.includes(name) ? switchPage(name, round?.path) : links.switchTo(name, round?.path);
+            pressed = undefined;
+            return leave(address, { request: true });
+        })());
     },
     signOut: () => {
         // The visitor asked to be signed out here: this tab is not then

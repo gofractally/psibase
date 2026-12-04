@@ -19,6 +19,7 @@ import {
     rememberOnDevice,
     sameKey,
 } from "./device";
+import { clearFast, fastApps, setFast } from "./fast-switch";
 import { pushAsOwner } from "./owner-tx";
 import { type AccountKeys, type Unlocked, accountKeys, exportKeyPage, terminalNote } from "./passkey";
 
@@ -517,6 +518,49 @@ export const runManageStep = async (ctx: PageContext) => {
         }
     };
 
+    // "Fast account switching": the apps the visitor told the switching
+    // page not to ask about again (fast-switch.ts), each with a way to
+    // take that back, and one for all of them. Nothing here turns it on:
+    // that is said per app, on the switching page, when it asks.
+    const fastSwitching = () => {
+        const apps = fastApps();
+        if (!apps.length) return undefined;
+        const panel = el(
+            "div",
+            { class: "si-panel" },
+            el("p", { class: "si-label", text: "Fast account switching" }),
+            el("p", {
+                class: "si-hint",
+                text: "These apps switch between the accounts you use with them without asking first.",
+            }),
+        );
+        panel.dataset.testid = "fast-switching";
+        for (const app of apps) {
+            const line = el(
+                "div",
+                { class: "si-row" },
+                el("span", { text: `${app}.${ctx.rootName}` }),
+                linkButton("Turn off", () => {
+                    setFast(app, false);
+                    void render();
+                }),
+            );
+            line.dataset.app = app;
+            panel.append(line);
+        }
+        panel.append(
+            el(
+                "p",
+                { class: "si-below" },
+                linkButton("Turn off for every app", () => {
+                    clearFast();
+                    void render();
+                }),
+            ),
+        );
+        return panel;
+    };
+
     const render = async () => {
         const device = loadDevice();
         $("mg-title").textContent = "Your accounts";
@@ -572,6 +616,8 @@ export const runManageStep = async (ctx: PageContext) => {
         }
         const usage = await usageLine();
         if (usage) side.append(usage);
+        const fast = fastSwitching();
+        if (fast) side.append(fast);
         body.replaceChildren(side, ...(main.childElementCount ? [main] : []));
         // The way out comes first: back to the app this page was opened
         // from, and home to the network.

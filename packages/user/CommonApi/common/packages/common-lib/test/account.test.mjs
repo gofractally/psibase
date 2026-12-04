@@ -720,3 +720,100 @@ test("a frame that cannot say leaves no accounts, and the list as it was", async
     await rest();
     assert.deepEqual(p.account.accounts, ["alice", "bob"]);
 });
+
+// ---------------------------------------------------------------------
+// Switching among the app's accounts: by the supervisor's switching page.
+
+const SWITCH = `${SUPERVISOR}/switch.html`;
+/** Leaves by `call`, with the vault's frame answering `request` (or not being there). */
+const leaving = async (p, call) => {
+    const left = call();
+    await rest();
+    p.frames.at(-1).fire("load");
+    p.answer(p.frames.at(-1), VAULT, { v: 1, id: p.frames.at(-1).posted[0][0].id, type: "enter/begun", request: "r" });
+    await left;
+    return new URL(p.went.at(-1)[1]);
+};
+
+test("a switch to another of the app's accounts goes to the supervisor's switching page, with names only and a value of one use", async () => {
+    const p = await page({ whoami: [{ account: "alice" }], path: "/issuer?a=1#top" });
+    frame([["alice", "bob"]]);
+    await p.account.ready;
+    void p.account.accounts;
+    await rest();
+    const to = await leaving(p, () => p.account.switchTo("bob"));
+    assert.equal(p.went.at(-1)[0], "assign");
+    assert.equal(`${to.origin}${to.pathname}`, SWITCH);
+    assert.deepEqual([...to.searchParams.keys()], ["app", "account", "path", "n", "enter"]);
+    assert.equal(to.searchParams.get("app"), "tokens2");
+    assert.equal(to.searchParams.get("account"), "bob");
+    assert.equal(to.searchParams.get("path"), "/issuer?a=1#top");
+    assert.equal(to.searchParams.get("enter"), "r");
+    assert.match(to.searchParams.get("n"), /^[0-9a-f]{24}$/);
+    assert.equal(to.hash, "");
+
+    // Another press, on another page: another value.
+    const q = await page({ whoami: [{ account: "alice" }] });
+    frame([["alice", "bob"]]);
+    await q.account.ready;
+    void q.account.accounts;
+    await rest();
+    const again = await leaving(q, () => q.account.switchTo("bob"));
+    assert.notEqual(again.searchParams.get("n"), to.searchParams.get("n"));
+});
+
+test("a page that never read the accounts: the frame is asked as the visitor presses, and nothing is concluded before", async () => {
+    const p = await page({ whoami: [{ account: "alice" }] });
+    const f = frame([["alice", "bob"]]);
+    assert.equal(f.asked.length, 0);
+    const to = await leaving(p, () => p.account.switchTo("bob"));
+    assert.equal(f.asked.length, 1);
+    assert.equal(`${to.origin}${to.pathname}`, SWITCH);
+    assert.equal(to.searchParams.get("account"), "bob");
+});
+
+test("every other switch is the sign-in page's round, as before", async () => {
+    const signIn = (to) => `${to.origin}${to.pathname}` === SIGN_IN && to.searchParams.get("step") === "account";
+    // The same account: nothing to switch.
+    const same = await page({ whoami: [{ account: "alice" }] });
+    frame([["alice", "bob"]]);
+    await same.account.ready;
+    void same.account.accounts;
+    await rest();
+    let to = await leaving(same, () => same.account.switchTo("alice"));
+    assert.ok(signIn(to) && to.searchParams.get("switch") === "alice", to.href);
+
+    // An account the app was never entered as.
+    const other = await page({ whoami: [{ account: "alice" }] });
+    frame([["alice", "bob"]]);
+    await other.account.ready;
+    void other.account.accounts;
+    await rest();
+    to = await leaving(other, () => other.account.switchTo("carol"));
+    assert.ok(signIn(to) && to.searchParams.get("switch") === "carol", to.href);
+
+    // Nobody is signed in to the app: the first entry is the sign-in page's.
+    const nobody = await page({ whoami: [{ account: null }] });
+    frame([["bob"]]);
+    await nobody.account.ready;
+    void nobody.account.accounts;
+    await rest();
+    to = await leaving(nobody, () => nobody.account.switchTo("bob"));
+    assert.ok(signIn(to) && to.searchParams.get("switch") === "bob", to.href);
+
+    // The supervisor's frame cannot say which accounts the app has been entered as.
+    const unsaid = await page({ whoami: [{ account: "alice" }] });
+    frame([new Error("no answer")]);
+    await unsaid.account.ready;
+    to = await leaving(unsaid, () => unsaid.account.switchTo("bob"));
+    assert.ok(signIn(to) && to.searchParams.get("switch") === "bob", to.href);
+
+    // No name: the accounts.
+    const chooser = await page({ whoami: [{ account: "alice" }] });
+    frame([["alice", "bob"]]);
+    await chooser.account.ready;
+    void chooser.account.accounts;
+    await rest();
+    to = await leaving(chooser, () => chooser.account.switchTo());
+    assert.ok(signIn(to) && !to.searchParams.has("switch"), to.href);
+});
