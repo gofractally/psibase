@@ -1335,7 +1335,9 @@ impl Database {
                 cfg.max_database_size = config.max_bytes as i64;
             }
             cfg.min_free_disk_space = config.min_free_bytes as i64;
+            let mut checked = false;
             if !fresh && !unclean && !readonly {
+                checked = true;
                 // Validate the native manifest in genuine read-only mode
                 // before acquiring a writable engine/session. Never repair
                 // another store.
@@ -1350,17 +1352,34 @@ impl Database {
                     return Err(Error::runtime("psibase manifest identity mismatch"));
                 }
             }
-            let db = engine::Database::open(
-                path,
-                if readonly {
-                    psitri::OpenMode::ReadOnly
-                } else if fresh {
-                    psitri::OpenMode::CreateOnly
-                } else {
-                    psitri::OpenMode::OpenExisting
-                },
-                &cfg,
-            )?;
+            // The check above held the store's files locked a moment ago.
+            // A child process that another thread is starting at that
+            // moment inherits copies of those descriptors, and with them
+            // the locks, until its exec closes them: the open that follows
+            // then finds the store locked by nobody that exists. So after
+            // the check, and only then, a locked store is waited for, for a
+            // bounded time (3 s); a store that another process really holds
+            // is still refused.
+            let mut tries = 0;
+            let db = loop {
+                match engine::Database::open(
+                    path,
+                    if readonly {
+                        psitri::OpenMode::ReadOnly
+                    } else if fresh {
+                        psitri::OpenMode::CreateOnly
+                    } else {
+                        psitri::OpenMode::OpenExisting
+                    },
+                    &cfg,
+                ) {
+                    Err(psitri::Error::Locked { .. }) if checked && tries < 300 => {
+                        tries += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    other => break other?,
+                }
+            };
             let reader = db.start_read_session()?;
             let writer = if readonly {
                 None
