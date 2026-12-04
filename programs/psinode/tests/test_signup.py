@@ -18,6 +18,52 @@ from predicates import new_block
 from psinode import PrivateKey
 
 SPONSOR = 'sponsor1'
+WAITING = 'Waiting for the network to confirm'
+POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+          "form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
+
+class StandInProvider:
+    '''A sign-in provider on this machine: a token for a code, and who the token is.
+    The code 'refused' gets no token and the code 'slow' no answer for a long while; any other
+    code is the visitor's id.'''
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from urllib.parse import parse_qs
+        provider = self
+        self.asked = []
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            def do_POST(self):
+                form = parse_qs(self.rfile.read(int(self.headers.get('Content-Length', '0'))).decode())
+                provider.asked.append(form)
+                code = form.get('code', [''])[0]
+                if code == 'slow':
+                    time.sleep(40)
+                if code == 'refused':
+                    self.answer(400, {'error': 'invalid_grant'})
+                else:
+                    self.answer(200, {'access_token': 'token-' + code})
+            def do_GET(self):
+                token = self.headers.get('Authorization', '').removeprefix('Bearer token-')
+                self.answer(200, {'id': token, 'login': 'octo-' + token})
+            def log_message(self, *args):
+                pass
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.url = 'http://127.0.0.1:%d' % self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+    def config(self):
+        return {'name': 'standin', 'label': 'Stand-in', 'client_id': 'cid', 'client_secret': 'sec',
+                'authorize_url': self.url + '/authorize', 'token_url': self.url + '/token', 'user_url': self.url + '/user',
+                'scope': 'who', 'id_field': 'id', 'handle_field': 'login', 'token_auth': 'post'}
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
 
 def lines_of(reply):
     '''The lines of a finalise answer'''
@@ -125,7 +171,7 @@ class TestSignup(unittest.TestCase):
             elapsed = time.monotonic() - start
             lines = lines_of(reply)
             print('created in %g s: %s' % (elapsed, lines))
-            self.assertEqual(lines, [{'status': 'submitted'}, {'created': True, 'account': 'arrival001'}])
+            self.assertEqual(lines, [{'status': WAITING}, {'created': True, 'account': 'arrival001'}])
             self.assertEqual(reply.headers['Access-Control-Allow-Origin'], vault['Origin'])
             self.assertEqual(reply.headers['Cache-Control'], 'no-store')
             self.assertNotIn('Access-Control-Allow-Credentials', reply.headers)
@@ -209,6 +255,143 @@ class TestSignup(unittest.TestCase):
         a.wait(new_block())
         with a.get('/status', 'x-signup') as reply:
             reply.raise_for_status()
+
+    @testutil.psinode_test
+    def test_own_pages(self, cluster):
+        '''The whole new path: the service's pages, /begin, the provider's round trip, the name page's
+        question, and the vault's finalise'''
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        own = {'Origin': 'https://x-signup.%s' % a.hostname}
+        vault = {'Origin': 'https://vault.%s' % a.hostname}
+        def pages():
+            for path in ['/', '/name', '/?app=homepage&path=%2F', '/name?ticket=abc']:
+                with a.get(path, 'x-signup') as reply:
+                    self.assertEqual(reply.status_code, 200, path)
+                    self.assertTrue(reply.headers['Content-Type'].startswith('text/html'), reply.headers['Content-Type'])
+                    self.assertEqual(reply.headers['Content-Security-Policy'], POLICY)
+                    self.assertEqual(reply.headers['Referrer-Policy'], 'no-referrer')
+                    self.assertEqual(reply.headers['Cache-Control'], 'no-cache')
+                    self.assertIn('/signup.css', reply.text)
+                    self.assertIn('/name.js' if path.startswith('/name') else '/how.js', reply.text)
+            for (path, kind) in [('/how.js', 'text/javascript'), ('/name.js', 'text/javascript'),
+                                 ('/common.js', 'text/javascript'), ('/signup.css', 'text/css')]:
+                with a.get(path, 'x-signup') as reply:
+                    self.assertEqual(reply.status_code, 200, path)
+                    self.assertTrue(reply.headers['Content-Type'].startswith(kind), reply.headers['Content-Type'])
+                    self.assertEqual(reply.headers['Referrer-Policy'], 'no-referrer')
+                    self.assertGreater(len(reply.content), 100)
+        def begin(provider, app='homepage', path='/welcome?from=menu', headers=own):
+            return a.post('/begin', 'x-signup', json={'provider': provider, 'app': app, 'path': path}, headers=headers)
+        def info(ticket, headers=own):
+            return a.post('/ticket/info', 'x-signup', json={'ticket': ticket}, headers=headers)
+        def finalise(ticket, name):
+            body = {'ticket': ticket, 'name': name,
+                    'owner': {'key': PrivateKey().spki_der().hex(), 'seq': 1},
+                    'active': {'key': PrivateKey().spki_der().hex(), 'seq': 2}}
+            with a.post('/finalise', 'x-signup', json=body, headers=vault, timeout=60) as reply:
+                return lines_of(reply)
+
+        # The pages are the service's own: a node has them before it has a chain
+        pages()
+        with begin('dev') as reply:
+            self.assertEqual(reply.status_code, 403, reply.text)
+            self.assertIn('not creating accounts', reply.json()['error'])
+
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        provider = StandInProvider()
+        with a.put('/config', 'x-signup', json={'open': True, 'sponsor': SPONSOR, 'dev_provider': True, 'providers': [provider.config()]}) as reply:
+            reply.raise_for_status()
+        with a.get('/sponsor', 'x-signup') as reply:
+            reply.raise_for_status()
+            sponsor_key = reply.json()['key']
+        der = base64.b64decode(''.join(line for line in sponsor_key.splitlines() if not line.startswith('-----')))
+        spec = {'key': der, 'seq': 0, 'verifier': None}
+        a.push_action('root', 'auth-sig', 'newAccount', {'name': SPONSOR, 'owner': spec, 'active': spec})
+        def sponsor_ready(node):
+            with node.get('/sponsor', 'x-signup') as reply:
+                reply.raise_for_status()
+                return reply.json()['ready']
+        a.wait(sponsor_ready)
+        pages()
+        # What the first page reads
+        with a.get('/status', 'x-signup') as reply:
+            status = reply.json()
+            self.assertTrue(status['open'])
+            self.assertIn({'name': 'standin', 'label': 'Stand-in'}, status['providers'])
+
+        # The development provider: begun, verified at once, named, finalised by the vault's page
+        with begin('dev') as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertNotIn('Set-Cookie', reply.headers)
+            begun = reply.json()
+            self.assertIsNone(begun['url'])
+        ticket = begun['ticket']
+        with info(ticket) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.json(), {'state': 'verified', 'handle': 'developer', 'provider': 'Development sign-in (no identity check)',
+                                            'app': 'homepage', 'path': '/welcome?from=menu', 'account': None})
+        with a.get('/check_name?name=ownpage001', 'x-signup') as reply:
+            self.assertTrue(reply.json()['ok'])
+        self.assertEqual(finalise(ticket, 'ownpage001'), [{'status': WAITING}, {'created': True, 'account': 'ownpage001'}])
+        with info(ticket) as reply:
+            told = reply.json()
+            self.assertEqual((told['state'], told['account'], told['app']), ('created', 'ownpage001', 'homepage'))
+
+        # Only this host's own pages ask; and only for an app, a page of it, a way this node offers
+        for headers in [{}, vault, {'Origin': 'https://supervisor.%s' % a.hostname}]:
+            with begin('dev', headers=headers) as reply:
+                self.assertEqual(reply.status_code, 403)
+            with info(ticket, headers=headers) as reply:
+                self.assertEqual(reply.status_code, 403)
+        for (app, path) in [('Home', '/'), ('homepage', '//evil.example/'), ('homepage', 'welcome')]:
+            with begin('dev', app, path) as reply:
+                self.assertEqual(reply.status_code, 400, (app, path))
+        with begin('nobody') as reply:
+            self.assertEqual(reply.status_code, 404)
+        with info('A' * 43) as reply:
+            self.assertEqual(reply.status_code, 404)
+
+        # A provider with pages of its own: the ticket rides the round trip
+        def round_trip(code):
+            with begin('standin') as reply:
+                self.assertEqual(reply.status_code, 200, reply.text)
+                begun = reply.json()
+            self.assertTrue(begun['url'].startswith(provider.url + '/authorize?'), begun['url'])
+            self.assertNotIn(begun['ticket'], begun['url'])
+            state = begun['url'].split('&state=')[1].split('&')[0]
+            with info(begun['ticket']) as reply:
+                self.assertEqual(reply.json()['state'], 'started')
+            query = 'error=access_denied' if code is None else 'code=' + code
+            with a.get('/oauth/callback?%s&state=%s' % (query, state), 'x-signup', allow_redirects=False, timeout=30) as reply:
+                self.assertEqual(reply.status_code, 303, reply.text)
+                return (begun['ticket'], reply.headers['Location'])
+        back = '/?app=homepage&path=%2Fwelcome%3Ffrom%3Dmenu&provider_error='
+        (ticket, location) = round_trip('visitor7')
+        self.assertEqual(location, '/name?ticket=' + ticket)
+        self.assertEqual(provider.asked[-1]['code'], ['visitor7'])
+        with info(ticket) as reply:
+            self.assertEqual(reply.json(), {'state': 'verified', 'handle': 'octo-visitor7', 'provider': 'Stand-in',
+                                            'app': 'homepage', 'path': '/welcome?from=menu', 'account': None})
+        self.assertEqual(finalise(ticket, 'ownpage002')[-1], {'created': True, 'account': 'ownpage002'})
+        # The same person again: that sign-in has an account
+        (ticket, location) = round_trip('visitor7')
+        self.assertEqual(location, back + 'has-account')
+        with info(ticket) as reply:
+            self.assertEqual(reply.json()['state'], 'started')
+        self.assertEqual(finalise(ticket, 'ownpage003')[-1]['code'], 'not-verified')
+        # The visitor said no; the provider said no
+        self.assertEqual(round_trip(None)[1], back + 'cancelled')
+        self.assertEqual(round_trip('refused')[1], back + 'timeout')
+        # The provider does not answer: it is waited for 15 seconds
+        begun = time.monotonic()
+        self.assertEqual(round_trip('slow')[1], back + 'timeout')
+        waited = time.monotonic() - begun
+        print('gave up on the provider after %g s' % waited)
+        self.assertGreater(waited, 10)
+        self.assertLess(waited, 25)
+        # The provider cannot be reached
+        provider.close()
+        self.assertEqual(round_trip('visitor8')[1], back + 'timeout')
 
 if __name__ == '__main__':
     testutil.main()

@@ -1,5 +1,7 @@
 #include <services/local/XSignup.hpp>
 
+#include <SignupPages.hpp>
+
 #include <algorithm>
 #include <format>
 #include <map>
@@ -33,6 +35,7 @@ namespace
    // chosen name is held for it.
    constexpr std::uint32_t creationSeconds = 45;
    constexpr auto          devProvider     = "dev";
+   constexpr auto          devProviderLabel = "Development sign-in (no identity check)";
    // How long a recovery grant lasts once a provider sign-in has earned it
    constexpr auto          recoveryGrantTtl = std::chrono::minutes(10);
    // An account list is exactly this long: the browser pads it, so that its
@@ -77,6 +80,15 @@ namespace
    constexpr std::size_t maxHeldFinalise = 64;
    // A ticket, a name and two public keys as hex are well under this.
    constexpr std::size_t maxFinaliseBody = 4096;
+   // How long a provider is waited for when the browser has come back from
+   // it for a ticket: the browser waits meanwhile, in a navigation.
+   constexpr auto providerWait = std::chrono::seconds(15);
+   // The most tickets whose provider step is not complete that are kept at
+   // once, whoever made them: /begin makes one for anybody who asks. One
+   // more takes the place of the one that expires first.
+   constexpr std::uint32_t maxStartedTickets = 4096;
+   // An app, a path and a provider's name are well under this.
+   constexpr std::size_t maxBeginBody = 4096;
    // What a new account is given on a network that funds its new accounts
    // (WELCOME_BALANCE in packages/user/Genesis): with less than this left,
    // the creation is certain to fail, and is not tried.
@@ -660,7 +672,7 @@ namespace
             status.providers.push_back({full.name, *full.label});
       }
       if (config.dev_provider)
-         status.providers.push_back({devProvider, "Development sign-in (no identity check)"});
+         status.providers.push_back({devProvider, devProviderLabel});
       if (!session.guest.empty())
       {
          for (auto& link : linksOfGuest(session.guest))
@@ -713,6 +725,69 @@ namespace
       std::optional<RecoveryInfo> recovery;
       PSIO_REFLECT(StartReply, attr(url, utf8), link, recovery)
    };
+
+   // Records a provider round trip that is about to start, and returns the
+   // provider's page to send the browser to.
+   std::string beginRoundTrip(const SignupProvider& provider, const SignupAuthRequest& started)
+   {
+      auto now = wallNow();
+      PSIBASE_SUBJECTIVE_TX
+      {
+         auto                           table = XSignup{}.open<SignupAuthRequestTable>();
+         std::vector<SignupAuthRequest> expired;
+         for (auto row : table.getIndex<1>())
+         {
+            if (row.expires > now)
+               break;
+            expired.push_back(std::move(row));
+         }
+         for (const auto& row : expired)
+            table.remove(row);
+         table.put(started);
+      }
+      auto query = formEncode({{"response_type", "code"},
+                               {"client_id", *provider.client_id},
+                               {"redirect_uri", started.redirect_uri},
+                               {"scope", *provider.scope},
+                               {"state", started.state},
+                               {"code_challenge", codeChallenge(started.code_verifier)},
+                               {"code_challenge_method", "S256"}});
+      return *provider.authorize_url + "?" + query;
+   }
+
+   // Asks the provider for the token its authorization code stands for, and
+   // returns the socket of that request.
+   std::int32_t requestToken(const SignupProvider& provider, const SignupAuthRequest& started)
+   {
+      std::string             form;
+      std::vector<HttpHeader> headers{{"Accept", "application/json"},
+                                      {"User-Agent", "psibase-node"}};
+      if (*provider.token_auth == "basic")
+      {
+         form = formEncode({{"grant_type", "authorization_code"},
+                            {"code", *started.code},
+                            {"redirect_uri", started.redirect_uri},
+                            {"code_verifier", started.code_verifier}});
+         auto credentials = *provider.client_id + ":" + *provider.client_secret;
+         headers.push_back({"Authorization", "Basic " + toBase64(credentials)});
+      }
+      else
+      {
+         form = formEncode({{"grant_type", "authorization_code"},
+                            {"client_id", *provider.client_id},
+                            {"client_secret", *provider.client_secret},
+                            {"code", *started.code},
+                            {"redirect_uri", started.redirect_uri},
+                            {"code_verifier", started.code_verifier}});
+      }
+      // x-http does not add Content-Length to outgoing requests
+      headers.push_back({"Content-Length", std::to_string(form.size())});
+      return sendTo(*provider.token_url,
+                    HttpRequest{.method      = "POST",
+                                .contentType = "application/x-www-form-urlencoded",
+                                .headers     = std::move(headers),
+                                .body        = std::vector<char>(form.begin(), form.end())});
+   }
 
    HttpReply serveStart(const HttpRequest&          req,
                         std::optional<std::int32_t> socket,
@@ -768,28 +843,7 @@ namespace
           .resume        = body.resume,
           .expires       = now + authRequestTtl,
           .recover       = recover};
-      PSIBASE_SUBJECTIVE_TX
-      {
-         auto                           table = XSignup{}.open<SignupAuthRequestTable>();
-         std::vector<SignupAuthRequest> expired;
-         for (auto row : table.getIndex<1>())
-         {
-            if (row.expires > now)
-               break;
-            expired.push_back(std::move(row));
-         }
-         for (const auto& row : expired)
-            table.remove(row);
-         table.put(started);
-      }
-      auto query = formEncode({{"response_type", "code"},
-                               {"client_id", *provider->client_id},
-                               {"redirect_uri", started.redirect_uri},
-                               {"scope", *provider->scope},
-                               {"state", started.state},
-                               {"code_challenge", codeChallenge(started.code_verifier)},
-                               {"code_challenge_method", "S256"}});
-      return json(req, StartReply{.url = *provider->authorize_url + "?" + query});
+      return json(req, StartReply{.url = beginRoundTrip(*provider, started)});
    }
 
    struct CallbackQuery
@@ -800,17 +854,31 @@ namespace
       PSIO_REFLECT(CallbackQuery, attr(code, utf8), attr(state, utf8), attr(error, utf8))
    };
 
-   // The provider sends the browser here. Nothing is trusted yet: the code
-   // is parked, and the sign-in page, holding the secret, must claim it.
-   HttpReply serveCallback(const HttpRequest& req, std::optional<std::int32_t> socket)
+   // The way back from the provider for a round trip that /begin started
+   // (see the tickets below)
+   std::optional<HttpReply> ticketCallback(std::int32_t      socket,
+                                           SignupAuthRequest started,
+                                           const std::string& code);
+
+   // The provider sends the browser here. For a round trip of the sign-in
+   // page nothing is trusted yet: the code is parked, and the sign-in page,
+   // holding the secret, must claim it. For one that /begin started there
+   // is no page in between: the code is used now, for that ticket.
+   std::optional<HttpReply> serveCallback(const HttpRequest&          req,
+                                          std::optional<std::int32_t> socket)
    {
       auto                             query = req.query<CallbackQuery>();
       std::optional<SignupAuthRequest> started;
+      bool                             ofTicket = false;
       PSIBASE_SUBJECTIVE_TX
       {
          auto table = XSignup{}.open<SignupAuthRequestTable>();
          started    = table.get(query.state);
-         if (started && !started->code && started->expires > wallNow())
+         ofTicket   = started && started->ticket;
+         // One attempt: whatever happens next, the round trip is over.
+         if (ofTicket)
+            table.remove(*started);
+         else if (started && !started->code && started->expires > wallNow())
          {
             if (query.code.empty())
                table.remove(*started);
@@ -823,6 +891,8 @@ namespace
          else
             started.reset();
       }
+      if (ofTicket)
+         return ticketCallback(*socket, std::move(*started), query.code);
       auto page = siblingOrigin(req, socket, supervisor) + signInPage;
       if (!started)
          return redirectTo(page + "?step=account&provider_error=expired");
@@ -862,35 +932,7 @@ namespace
       if (!provider)
          return fail(req, HttpStatus::serviceUnavailable, "Sign-in provider is not configured.");
 
-      std::string             form;
-      std::vector<HttpHeader> headers{{"Accept", "application/json"},
-                                      {"User-Agent", "psibase-node"}};
-      if (*provider->token_auth == "basic")
-      {
-         form = formEncode({{"grant_type", "authorization_code"},
-                            {"code", *started->code},
-                            {"redirect_uri", started->redirect_uri},
-                            {"code_verifier", started->code_verifier}});
-         auto credentials = *provider->client_id + ":" + *provider->client_secret;
-         headers.push_back({"Authorization", "Basic " + toBase64(credentials)});
-      }
-      else
-      {
-         form = formEncode({{"grant_type", "authorization_code"},
-                            {"client_id", *provider->client_id},
-                            {"client_secret", *provider->client_secret},
-                            {"code", *started->code},
-                            {"redirect_uri", started->redirect_uri},
-                            {"code_verifier", started->code_verifier}});
-      }
-      // x-http does not add Content-Length to outgoing requests
-      headers.push_back({"Content-Length", std::to_string(form.size())});
-      auto outbound =
-          sendTo(*provider->token_url,
-                 HttpRequest{.method      = "POST",
-                             .contentType = "application/x-www-form-urlencoded",
-                             .headers     = std::move(headers),
-                             .body        = std::vector<char>(form.begin(), form.end())});
+      auto outbound = requestToken(*provider, *started);
       track(outbound, MethodNumber{"onToken"},
             SignupPendingRequest{.client   = *socket,
                                  .guest    = session.guest,
@@ -1116,12 +1158,31 @@ namespace
    // Without it the ticket is `started`: it is verified when `guest` gets a
    // link (see finaliseTicket), or when a later step sets its `provider` and
    // `subject`.
-   SignupTicket issueTicket(const std::optional<SignupLink>& link, std::string_view guest)
+   // How many tickets are `started`. Call inside PSIBASE_SUBJECTIVE_TX,
+   // with the change to the tickets it counts.
+   void countStarted(int change)
+   {
+      auto table = XSignup{}.open<SignupTicketCountTable>();
+      auto row   = table.get({}).value_or(SignupTicketCount{});
+      if (change < 0 && row.started < static_cast<std::uint32_t>(-change))
+         row.started = 0;
+      else
+         row.started += change;
+      table.put(row);
+   }
+
+   SignupTicket issueTicket(const std::optional<SignupLink>& link,
+                            std::string_view                 guest,
+                            std::string_view                 app  = {},
+                            std::string_view                 path = {},
+                            std::string                      id   = newTicketId())
    {
       auto         now = wallNow();
-      SignupTicket ticket{.ticket  = newTicketId(),
+      SignupTicket ticket{.ticket  = std::move(id),
                           .guest   = std::string{guest},
-                          .expires = now + ticketTtl};
+                          .expires = now + ticketTtl,
+                          .app     = std::string{app},
+                          .path    = std::string{path}};
       if (link)
       {
          ticket.provider = link->provider;
@@ -1141,7 +1202,11 @@ namespace
             gone.push_back(std::move(row));
          }
          for (const auto& row : gone)
+         {
+            if (row.state == SignupTicket::started)
+               countStarted(-1);
             table.remove(row);
+         }
          if (!guest.empty())
          {
             std::vector<SignupTicket> mine;
@@ -1157,9 +1222,29 @@ namespace
                      oldest = pos;
                if (oldest == mine.end())
                   break;
+               if (oldest->state == SignupTicket::started)
+                  countStarted(-1);
                table.remove(*oldest);
                mine.erase(oldest);
             }
+         }
+         if (ticket.state == SignupTicket::started)
+         {
+            // As many unverified tickets as may be kept: this one takes the
+            // place of the one that expires first.
+            auto count = XSignup{}.open<SignupTicketCountTable>().get({}).value_or(
+                SignupTicketCount{});
+            std::optional<SignupTicket> oldest;
+            if (count.started >= maxStartedTickets)
+               for (auto row : table.getIndex<3>().subindex(SignupTicket::started))
+               {
+                  oldest = std::move(row);
+                  break;
+               }
+            if (oldest)
+               table.remove(*oldest);
+            else
+               countStarted(1);
          }
          table.put(ticket);
       }
@@ -1225,7 +1310,10 @@ namespace
             current->provider = row.provider;
             current->subject  = row.subject;
             if (current->state == SignupTicket::started)
+            {
                current->state = SignupTicket::verified;
+               countStarted(-1);
+            }
             table.put(*current);
          }
       }
@@ -1265,6 +1353,9 @@ namespace
    }
 
    constexpr auto notConfirmed = "The account is not confirmed yet. Ask again in a moment.";
+   // The status line of a finalise answer: the vault's page shows it to the
+   // visitor while the request waits.
+   constexpr auto waitingText = "Waiting for the network to confirm";
 
    // An error line with the usual words for its code
    std::vector<char> errorLine(std::string_view code)
@@ -1495,10 +1586,10 @@ namespace
       return FinaliseOutcome{.hold = true, .submitted = true};
    }
 
-   // The origin of the vault's pages if `req` names it as its Origin:
-   // https, or http on a localhost name; the host `vault.<root>`; the port
-   // the request came on. Nothing for any other Origin, or none.
-   std::optional<std::string> vaultOrigin(const HttpRequest& req)
+   // The origin of `service`'s pages if `req` names it as its Origin:
+   // https, or http on a localhost name; the host `<service>.<root>`; the
+   // port the request came on. Nothing for any other Origin, or none.
+   std::optional<std::string> originOf(const HttpRequest& req, AccountNumber service)
    {
       auto header = req.getHeader("origin");
       if (!header)
@@ -1518,13 +1609,18 @@ namespace
       auto root = to<XHttp>().rootHost(req.host);
       if (root.empty())
          return std::nullopt;
-      auto host = vault.str() + "." + root;
+      auto host = service.str() + "." + root;
       if (plain && !host.ends_with(".localhost"))
          return std::nullopt;
       host += hostHeaderPortSuffix(req);
       if (rest != host)
          return std::nullopt;
       return std::string{origin};
+   }
+
+   std::optional<std::string> vaultOrigin(const HttpRequest& req)
+   {
+      return originOf(req, vault);
    }
 
    std::vector<HttpHeader> finaliseHeaders(std::string_view origin)
@@ -1609,7 +1705,7 @@ namespace
       if (!mine)
          return;
       // A request waits only for a creation that was handed in.
-      auto lines = lineOf(StatusLine{"submitted"});
+      auto lines = lineOf(StatusLine{waitingText});
       lines.insert(lines.end(), last.begin(), last.end());
       auto reply = finaliseReply(waiting.origin, std::move(lines));
       PSIBASE_SUBJECTIVE_TX
@@ -1710,7 +1806,7 @@ namespace
       auto              outcome = finaliseTicket(body, owner, active);
       std::vector<char> lines;
       if (outcome.submitted)
-         lines = lineOf(StatusLine{"submitted"});
+         lines = lineOf(StatusLine{waitingText});
       if (outcome.hold)
       {
          if (holdFinalise(socket, body.ticket, *origin))
@@ -1719,6 +1815,370 @@ namespace
       }
       lines.insert(lines.end(), outcome.line.begin(), outcome.line.end());
       return finaliseReply(*origin, std::move(lines));
+   }
+
+   // ------------------------------------------------------ the own pages
+
+   // What the service's two pages may do: load this host's scripts and
+   // styles and ask this host, and nothing else. They are framed by nobody
+   // and post no forms.
+   constexpr auto pagePolicy =
+       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+       "form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+
+   // The pages and what they load (ui/src, written into SignupPages.hpp by
+   // the build). A reply of a local service goes to the browser as the
+   // service wrote it: no list of allowed headers stands in between.
+   std::optional<HttpReply> servePage(const HttpRequest& req, std::string_view target)
+   {
+      struct File
+      {
+         std::string_view path;
+         std::string_view type;
+         std::string_view text;
+         bool             page;
+      };
+      static constexpr File files[] = {
+          {"/", "text/html", SignupPages::index_html, true},
+          {"/name", "text/html", SignupPages::name_html, true},
+          {"/how.js", "text/javascript", SignupPages::how_js, false},
+          {"/name.js", "text/javascript", SignupPages::name_js, false},
+          {"/common.js", "text/javascript", SignupPages::common_js, false},
+          {"/signup.css", "text/css", SignupPages::signup_css, false},
+      };
+      for (const auto& file : files)
+      {
+         if (target != file.path)
+            continue;
+         if (req.method != "GET")
+            return HttpReply::methodNotAllowed(req);
+         HttpReply reply{.contentType = std::string{file.type},
+                         .body        = std::vector<char>(file.text.begin(), file.text.end()),
+                         .headers     = {{"Cache-Control", "no-cache"},
+                                         {"Referrer-Policy", "no-referrer"},
+                                         {"X-Content-Type-Options", "nosniff"}}};
+         if (file.page)
+            reply.headers.push_back({"Content-Security-Policy", pagePolicy});
+         return reply;
+      }
+      return std::nullopt;
+   }
+
+   // An answer to one of the pages' own requests: read by this host's pages
+   // only (it names no other origin), and not kept.
+   template <typename T>
+   HttpReply ownJson(const T& value)
+   {
+      HttpReply reply{.contentType = "application/json"};
+      reply.headers.push_back({"Cache-Control", "no-store"});
+      psio::to_ijson(value, reply.body);
+      return reply;
+   }
+
+   HttpReply ownError(HttpStatus status, std::string_view message)
+   {
+      auto reply = failNoCors(status, message);
+      reply.headers.push_back({"Cache-Control", "no-store"});
+      return reply;
+   }
+
+   // Whether the request is one of this host's own pages asking in JSON; if
+   // not, the reply that says so.
+   std::optional<HttpReply> notOwnRequest(const HttpRequest& req)
+   {
+      if (!originOf(req, XSignup::service))
+         return ownError(HttpStatus::forbidden, "Only this host's own pages ask this.");
+      if (req.method != "POST")
+         return HttpReply::methodNotAllowed(req);
+      if (req.contentType != "application/json")
+         return ownError(HttpStatus::unsupportedMediaType, "Content-Type must be application/json");
+      if (req.body.size() > maxBeginBody)
+         return ownError(HttpStatus::contentTooLarge, "That is too long.");
+      return std::nullopt;
+   }
+
+   // The name of an app: an account name, written the one way it is written.
+   bool validApp(std::string_view text)
+   {
+      if (text.empty() || text.size() > 18 || text[0] < 'a' || text[0] > 'z' ||
+          !std::ranges::all_of(text, [](char c) {
+             return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+          }))
+         return false;
+      AccountNumber name{text};
+      return name != AccountNumber{} && name.str() == text;
+   }
+
+   // A path on the app's host and nowhere else: the rule of the entering
+   // page (isLocalPath in packages/user/CommonApi/src/CommonApi.cpp).
+   bool isLocalPath(std::string_view path)
+   {
+      return !path.empty() && path.size() <= 2048 && path[0] == '/' &&
+             !path.starts_with("//") && path.find('\\') == std::string_view::npos &&
+             std::ranges::none_of(path, [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+   }
+
+   HttpReply seeOther(std::string location)
+   {
+      return HttpReply{.status  = HttpStatus::seeOther,
+                       .headers = {{"Location", std::move(location)},
+                                   {"Cache-Control", "no-store"},
+                                   {"Referrer-Policy", "no-referrer"}}};
+   }
+
+   // The name page of a ticket whose provider step is complete
+   HttpReply toName(std::string_view ticket)
+   {
+      return seeOther("/name?ticket=" + std::string{ticket});
+   }
+
+   // Back to the first page, which says what went wrong: `cancelled`,
+   // `timeout` or `has-account`.
+   HttpReply toHow(const std::optional<SignupTicket>& ticket, std::string_view problem)
+   {
+      if (!ticket)
+         return seeOther("/?" + formEncode({{"provider_error", problem}}));
+      return seeOther("/?" + formEncode({{"app", ticket->app},
+                                         {"path", ticket->path},
+                                         {"provider_error", problem}}));
+   }
+
+   // Gives a provider identity to a sign-up that has no guest session: the
+   // link is made, or kept as it is with the handle of today. Nothing if
+   // the identity has an account already.
+   std::optional<SignupLink> linkTicket(std::string_view provider,
+                                        std::string_view subject,
+                                        std::string_view handle)
+   {
+      std::optional<SignupLink> existing;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         existing = XSignup{}.open<SignupLinkTable>().get(
+             std::tuple{std::string{provider}, std::string{subject}});
+      }
+      if (existing && settle(std::move(*existing)).account)
+         return std::nullopt;
+      SignupLink link;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         auto table = XSignup{}.open<SignupLinkTable>();
+         link       = table.get(std::tuple{std::string{provider}, std::string{subject}})
+                    .value_or(SignupLink{.provider = std::string{provider},
+                                         .subject  = std::string{subject},
+                                         .created  = wallNow()});
+         link.handle = std::string{handle};
+         table.put(link);
+      }
+      return link;
+   }
+
+   // What a provider is called on the pages: as /status names it.
+   std::string providerLabel(const SignupConfig& config, std::string_view name)
+   {
+      if (name == devProvider)
+         return devProviderLabel;
+      for (const auto& p : config.providers)
+         if (p.name == name)
+            return *withDefaults(p).label;
+      return std::string{name};
+   }
+
+   struct BeginRequest
+   {
+      std::string provider;
+      std::string app;
+      std::string path;
+      PSIO_REFLECT(BeginRequest, attr(provider, utf8), attr(app, utf8), attr(path, utf8))
+   };
+
+   struct BeginReply
+   {
+      std::string ticket;
+      // The provider's page, or nothing for a provider that has none
+      std::optional<std::string> url;
+      PSIO_REFLECT(BeginReply, attr(ticket, utf8), attr(url, utf8))
+   };
+
+   // POST /begin: the first request of a sign-up, from the first page. It
+   // needs no session and sets no cookie: the ticket it makes is all the
+   // browser carries from here on.
+   HttpReply serveBegin(const HttpRequest& req, std::optional<std::int32_t> socket)
+   {
+      if (auto refused = notOwnRequest(req))
+         return std::move(*refused);
+      BeginRequest body;
+      if (!psio::decode_json_checked(psio::ijson{}, std::span<const char>{req.body}, body).ok())
+         return ownError(HttpStatus::badRequest, "Malformed request.");
+      if (!validApp(body.app))
+         return ownError(HttpStatus::badRequest, "That is not the name of an app.");
+      if (!isLocalPath(body.path))
+         return ownError(HttpStatus::badRequest, "That is not a page of the app.");
+      auto config = readConfig();
+      if (!chainIsBooted() || !config.open)
+         return ownError(HttpStatus::forbidden, "This node is not creating accounts.");
+
+      if (body.provider == devProvider)
+      {
+         if (!config.dev_provider)
+            return ownError(HttpStatus::notFound, "Unknown sign-in provider.");
+         // The development provider checks nothing, and answers at once.
+         // Each sign-up through it is an identity of its own.
+         auto id   = newTicketId();
+         auto link = linkTicket(devProvider, id, "developer");
+         check(link.has_value(), "a new ticket has no account");
+         return ownJson(BeginReply{issueTicket(link, {}, body.app, body.path, id).ticket,
+                                   std::nullopt});
+      }
+
+      auto provider = findProvider(config, body.provider);
+      if (!provider)
+         return ownError(HttpStatus::notFound, "Unknown sign-in provider.");
+      auto              ticket = issueTicket(std::nullopt, {}, body.app, body.path);
+      SignupAuthRequest started{
+          .state         = randomToken(),
+          .provider      = provider->name,
+          .code_verifier = randomToken(),
+          .redirect_uri  = siblingOrigin(req, socket, XSignup::service) + "/oauth/callback",
+          .expires       = wallNow() + authRequestTtl,
+          .ticket        = ticket.ticket};
+      return ownJson(BeginReply{ticket.ticket, beginRoundTrip(*provider, started)});
+   }
+
+   std::optional<HttpReply> ticketCallback(std::int32_t       socket,
+                                           SignupAuthRequest  started,
+                                           const std::string& code)
+   {
+      auto ticket = readTicket(*started.ticket);
+      if (ticket && ticket->expires <= wallNow())
+         ticket.reset();
+      if (!ticket)
+         return toHow(ticket, "timeout");
+      if (code.empty())
+         return toHow(ticket, "cancelled");
+      auto provider = findProvider(readConfig(), started.provider);
+      if (started.expires <= wallNow() || !provider)
+         return toHow(ticket, "timeout");
+      // The browser waits here while the provider is asked who this is.
+      started.code  = code;
+      auto outbound = requestToken(*provider, started);
+      auto deadline = monotonicNow() + providerWait;
+      track(outbound, MethodNumber{"onToken"},
+            SignupPendingRequest{.client   = socket,
+                                 .provider = provider->name,
+                                 .ticket   = started.ticket,
+                                 .deadline = deadline});
+      PSIBASE_SUBJECTIVE_TX
+      {
+         to<XHttp>().autoClose(socket, false);
+         to<XTimer>().runAt(deadline, MethodNumber{"onLate"});
+      }
+      return std::nullopt;
+   }
+
+   // Sends the browser that waits in /oauth/callback where it goes next.
+   void redirectBrowser(const SignupPendingRequest& pending, const HttpReply& reply)
+   {
+      PSIBASE_SUBJECTIVE_TX
+      {
+         to<XHttp>().autoClose(pending.client, true);
+         to<XHttp>().sendReply(pending.client, reply);
+      }
+   }
+
+   // The provider did not say who the visitor is: a round trip of a ticket
+   // goes back to the first page.
+   void ticketFailed(const SignupPendingRequest& pending)
+   {
+      auto ticket = readTicket(*pending.ticket);
+      redirectBrowser(pending, toHow(ticket, "timeout"));
+   }
+
+   // The provider said who the visitor is: the ticket is that identity's,
+   // unless it has an account already.
+   void ticketVerified(const SignupPendingRequest& pending,
+                       std::string_view            subject,
+                       std::string_view            handle)
+   {
+      auto ticket = readTicket(*pending.ticket);
+      if (ticket && ticket->expires <= wallNow())
+         ticket.reset();
+      if (!ticket)
+         return redirectBrowser(pending, toHow(ticket, "timeout"));
+      auto link = linkTicket(pending.provider, subject, handle);
+      if (!link)
+         return redirectBrowser(pending, toHow(ticket, "has-account"));
+      bindTicket(*ticket, *link);
+      touchTicket(*ticket);
+      redirectBrowser(pending, toName(ticket->ticket));
+   }
+
+   struct TicketInfoRequest
+   {
+      std::string ticket;
+      PSIO_REFLECT(TicketInfoRequest, attr(ticket, utf8))
+   };
+
+   struct TicketInfo
+   {
+      // "started", "verified" or "created"
+      std::string state;
+      // Who the provider said the visitor is, and what the provider is called
+      std::string handle;
+      std::string provider;
+      std::string app;
+      std::string path;
+      // When created
+      std::optional<AccountNumber> account;
+      PSIO_REFLECT(TicketInfo,
+                   attr(state, utf8),
+                   attr(handle, utf8),
+                   attr(provider, utf8),
+                   attr(app, utf8),
+                   attr(path, utf8),
+                   account)
+   };
+
+   // POST /ticket/info: where a sign-up stands, for the name page. It says
+   // what the ticket's holder gave or was told, and nothing else.
+   HttpReply serveTicketInfo(const HttpRequest& req)
+   {
+      if (auto refused = notOwnRequest(req))
+         return std::move(*refused);
+      TicketInfoRequest body;
+      if (!psio::decode_json_checked(psio::ijson{}, std::span<const char>{req.body}, body).ok())
+         return ownError(HttpStatus::badRequest, "Malformed request.");
+      std::optional<SignupTicket> row;
+      if (validTicketId(body.ticket))
+         row = readTicket(body.ticket);
+      if (!row)
+         return ownError(HttpStatus::notFound, "This sign-up is not known here.");
+      if (row->expires <= wallNow())
+         return ownError(HttpStatus::gone, "This sign-up has expired.");
+      touchTicket(*row);
+
+      TicketInfo info{.state = "started", .app = row->app, .path = row->path};
+      // A creation that has landed since is noticed here.
+      if (chainIsBooted())
+         standingOf(*row);
+      if (row->state == SignupTicket::created)
+      {
+         info.state   = "created";
+         info.account = row->name;
+      }
+      else if (row->state != SignupTicket::started)
+         info.state = "verified";
+      if (!row->provider.empty())
+      {
+         info.provider = providerLabel(readConfig(), row->provider);
+         std::optional<SignupLink> link;
+         PSIBASE_SUBJECTIVE_TX
+         {
+            link = XSignup{}.open<SignupLinkTable>().get(std::tuple{row->provider, row->subject});
+         }
+         if (link)
+            info.handle = link->handle;
+      }
+      return ownJson(info);
    }
 
    // ------------------------------------------------------- account lists
@@ -2066,6 +2526,13 @@ auto XSignup::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
    // The vault's pages only, and no session: the ticket is the credential.
    if (target == "/finalise")
       return serveFinalise(request, *socket);
+   // This host's own pages, and what they ask before there is any session
+   if (auto page = servePage(request, target))
+      return page;
+   if (request.method != "OPTIONS" && target == "/begin")
+      return serveBegin(request, socket);
+   if (request.method != "OPTIONS" && target == "/ticket/info")
+      return serveTicketInfo(request);
    if (request.method == "OPTIONS")
       return HttpReply{.headers = cors(request)};
 
@@ -2132,6 +2599,8 @@ void XSignup::onToken(std::int32_t socket, HttpReply reply)
    auto provider = findProvider(readConfig(), pending.provider);
    auto body     = parseJson(reply);
    auto token    = body ? jsonText(*body, "access_token") : std::nullopt;
+   if ((!provider || !token) && pending.ticket)
+      return ticketFailed(pending);
    if (!provider || !token)
    {
       replyToBrowser(pending, failNoCors(HttpStatus::badGateway,
@@ -2155,6 +2624,8 @@ void XSignup::onUser(std::int32_t socket, HttpReply reply)
    auto provider = findProvider(readConfig(), pending.provider);
    auto body     = parseJson(reply);
    auto subject  = body && provider ? jsonText(*body, *provider->id_field) : std::nullopt;
+   if ((!subject || subject->empty()) && pending.ticket)
+      return ticketFailed(pending);
    if (!subject || subject->empty())
    {
       replyToBrowser(pending, failNoCors(HttpStatus::badGateway,
@@ -2162,6 +2633,8 @@ void XSignup::onUser(std::int32_t socket, HttpReply reply)
       return;
    }
    auto handle = jsonText(*body, *provider->handle_field).value_or(*subject);
+   if (pending.ticket)
+      return ticketVerified(pending, *subject, handle);
    if (pending.recover)
    {
       // The identity is not linked to this guest (who may hold a new
@@ -2191,8 +2664,28 @@ void XSignup::onError(std::int32_t socket, std::optional<HttpReply> reply)
 {
    check(getSender() == XHttp::service, "Wrong sender");
    auto pending = takePending(socket);
+   if (pending.ticket)
+      return ticketFailed(pending);
    replyToBrowser(pending, failNoCors(HttpStatus::badGateway,
                                       "Could not reach the sign-in provider."));
+}
+
+void XSignup::onLate(std::uint64_t)
+{
+   check(getSender() == XTimer::service, "Wrong sender");
+   std::vector<std::int32_t> late;
+   auto                      now = monotonicNow();
+   PSIBASE_SUBJECTIVE_TX
+   {
+      late.clear();
+      for (auto row : open<SignupPendingRequestTable>().getIndex<0>())
+         if (row.ticket && row.deadline <= now)
+            late.push_back(row.socket);
+   }
+   // Closing the request to the provider ends it as one that could not be
+   // reached (onError), which answers the browser.
+   for (auto socket : late)
+      to<XHttp>().asyncClose(socket);
 }
 
 void XSignup::onPoll(std::uint64_t)
