@@ -874,3 +874,324 @@ fn a_tree_built_by_an_owned_writer_is_adopted_into_the_block() {
     assert_eq!(value_at(&read, DbId::WriteOnly, b"own"), b"block");
     assert_eq!(value_at(&read, DbId::Service, b"row"), b"block");
 }
+
+/// Service code epochs (gofractally/psibase#2402, `Database::code_epoch`):
+/// two reads of the code tables at the same epoch, which is not 0, see the
+/// same rows. What an open of a service found is remembered under it
+/// (`execution_context.rs`), so an epoch that outlives a change of those
+/// tables would be a wrong answer on every node that remembered. The C++
+/// twin is "a code epoch ends with every write of the code tables that can
+/// be seen" in `PsitriDatabaseTests.cpp`.
+#[test]
+fn a_code_epoch_ends_with_every_write_of_the_code_tables_that_can_be_seen() {
+    // Keys of the two tables, a key of another table, and one too short to
+    // name a table (which counts as one of the two).
+    const CODE: &[u8] = &[0, 2, b'a'];
+    const RECORD: &[u8] = &[0, 3, b'h'];
+    const OTHER: &[u8] = &[0, 7, b'x'];
+    const TINY: &[u8] = &[0];
+    const NONE: &[u8] = &[0, 2, b'n'];
+    let chain = DbId::Native;
+    let local = DbId::NativeSubjective;
+    type Write = Box<dyn Fn(&Database)>;
+    fn is_new(seen: &mut Vec<u64>, e: u64) -> bool {
+        let result = e != 0 && !seen.contains(&e);
+        seen.push(e);
+        result
+    }
+
+    // The chain's
+    {
+        let scratch = Scratch::new("code-epoch");
+        let shared =
+            SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
+        let writer = shared.create_writer();
+        let epoch_of = |r: &ConstRevisionPtr| {
+            let db = Database::new(shared.clone(), r.clone());
+            let _session = db.start_read().unwrap();
+            db.code_epoch(chain)
+        };
+        // No session: no epoch (a read fails there, and goes on failing)
+        {
+            let db = Database::new(shared.clone(), shared.get_head());
+            assert_eq!(db.code_epoch(chain), 0);
+            assert_eq!(db.code_epoch(local), 0);
+        }
+        // A state of unknown origin has none; a state made of it has its own
+        assert_eq!(epoch_of(&shared.empty_revision()), 0);
+        let r1 = {
+            let db = Database::new(shared.clone(), shared.empty_revision());
+            let session = db.start_write(writer.clone()).unwrap();
+            assert_eq!(db.code_epoch(chain), 0);
+            db.kv_put_raw(chain, CODE, b"v1").unwrap();
+            assert_eq!(db.code_epoch(chain), 0);
+            session.write_revision(&block_id(1, 0)).unwrap()
+        };
+        let e1 = epoch_of(&r1);
+        assert_ne!(e1, 0);
+        assert_eq!(epoch_of(&r1), e1);
+
+        // A block that writes other tables, other databases and the
+        // node-local code tables keeps it
+        let r2 = {
+            let db = Database::new(shared.clone(), r1.clone());
+            let session = db.start_write(writer.clone()).unwrap();
+            assert_eq!(db.code_epoch(chain), e1);
+            db.kv_put_raw(chain, OTHER, b"x").unwrap();
+            db.kv_put_raw(DbId::Service, CODE, b"x").unwrap();
+            db.kv_remove_raw(chain, OTHER).unwrap();
+            db.checkout_subjective().unwrap();
+            db.kv_put_raw(local, CODE, b"x").unwrap();
+            db.abort_subjective().unwrap();
+            assert_eq!(db.code_epoch(chain), e1);
+            // (also as trees, and after its changes were made trees)
+            assert_eq!(epoch_of(&db.get_modified_revision().unwrap()), e1);
+            assert_eq!(db.code_epoch(chain), e1);
+            session.write_revision(&block_id(2, 0)).unwrap()
+        };
+        assert_eq!(epoch_of(&r2), e1);
+
+        // Each kind of write of the two tables ends it, for the session
+        // from the write on and for the state the session makes
+        let mut seen = vec![e1];
+        let writes: Vec<Write> = vec![
+            Box::new(move |db| db.kv_put_raw(chain, CODE, b"v2").unwrap()),
+            Box::new(move |db| db.kv_put_raw(chain, CODE, b"v1").unwrap()), // the same value again
+            Box::new(move |db| db.kv_put_raw(chain, RECORD, b"r").unwrap()),
+            Box::new(move |db| db.kv_remove_raw(chain, CODE).unwrap()),
+            Box::new(move |db| db.kv_remove_raw(chain, RECORD).unwrap()),
+            Box::new(move |db| db.kv_remove_raw(chain, NONE).unwrap()), // of no row
+            Box::new(move |db| db.kv_put_raw(chain, TINY, b"t").unwrap()),
+        ];
+        let mut n = 10;
+        for write in &writes {
+            let db = Database::new(shared.clone(), r2.clone());
+            let session = db.start_write(writer.clone()).unwrap();
+            assert_eq!(db.code_epoch(chain), e1);
+            write(&db);
+            assert_eq!(db.code_epoch(chain), 0);
+            assert!(is_new(&mut seen, epoch_of(&db.get_modified_revision().unwrap())));
+            assert_eq!(db.code_epoch(chain), 0);
+            n += 1;
+            let made = session.write_revision(&block_id(n, 0)).unwrap();
+            assert!(is_new(&mut seen, epoch_of(&made)));
+            // The state it was made on, and that one's base, keep theirs
+            assert_eq!(epoch_of(&r2), e1);
+            assert_eq!(epoch_of(&r1), e1);
+        }
+
+        // A write in a nested session that is rolled back: no epoch until
+        // the top-level session ends, and the state it makes has a new one
+        {
+            let db = Database::new(shared.clone(), r2.clone());
+            let session = db.start_write(writer.clone()).unwrap();
+            {
+                let _nested = db.start_write(writer.clone()).unwrap();
+                assert_eq!(db.code_epoch(chain), e1);
+                db.kv_put_raw(chain, CODE, b"v3").unwrap();
+                assert_eq!(db.code_epoch(chain), 0);
+            }
+            assert_eq!(value_at(&db, chain, CODE), b"v1");
+            assert_eq!(db.code_epoch(chain), 0);
+            {
+                let nested = db.start_write(writer.clone()).unwrap();
+                assert_eq!(db.code_epoch(chain), 0);
+                nested.commit().unwrap();
+            }
+            assert_eq!(db.code_epoch(chain), 0);
+            n += 1;
+            let made = session.write_revision(&block_id(n, 0)).unwrap();
+            assert!(is_new(&mut seen, epoch_of(&made)));
+        }
+        // A top-level session that is rolled back: the next one on the same
+        // database object reads at the base's again
+        {
+            let db = Database::new(shared.clone(), r2.clone());
+            {
+                let _session = db.start_write(writer.clone()).unwrap();
+                db.kv_put_raw(chain, CODE, b"v3").unwrap();
+                assert_eq!(db.code_epoch(chain), 0);
+            }
+            assert_eq!(db.code_epoch(chain), 0); // no session
+            let _session = db.start_write(writer.clone()).unwrap();
+            assert_eq!(db.code_epoch(chain), e1);
+            assert_eq!(value_at(&db, chain, CODE), b"v1");
+        }
+        // Forks: two states made on one, of which one wrote code
+        let a = {
+            let db = Database::new(shared.clone(), r2.clone());
+            let session = db.start_write(writer.clone()).unwrap();
+            db.kv_put_raw(chain, CODE, b"fork").unwrap();
+            session.write_revision(&block_id(30, 1)).unwrap()
+        };
+        let b = {
+            let db = Database::new(shared.clone(), r2.clone());
+            let session = db.start_write(writer.clone()).unwrap();
+            put(&db, DbId::Service, b"fork");
+            session.write_revision(&block_id(30, 2)).unwrap()
+        };
+        assert!(is_new(&mut seen, epoch_of(&a)));
+        assert_eq!(epoch_of(&b), e1);
+        // A revision read from the store has an epoch of its own each time
+        shared.set_head(&writer, b.clone()).unwrap();
+        for _ in 0..2 {
+            let loaded = shared.get_revision(&writer, &block_id(30, 2)).unwrap().unwrap();
+            assert!(is_new(&mut seen, epoch_of(&loaded)));
+        }
+        // The head as another thread takes it (its own handles of the same
+        // trees) has the head's epoch
+        let handle = shared.share();
+        let elsewhere = std::thread::spawn(move || {
+            let shared = handle.attach().unwrap();
+            let db = Database::new(shared.clone(), shared.get_head());
+            let _session = db.start_read().unwrap();
+            db.code_epoch(DbId::Native)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(elsewhere, e1);
+        // The auth services' tree, handed out as a revision, has none
+        {
+            let db = Database::new(shared.clone(), b.clone());
+            let _session = db.start_write(writer.clone()).unwrap();
+            db.set_prev_auth_services(Some(&a)).unwrap();
+            let auth = db.get_prev_auth_services().unwrap().unwrap();
+            assert_eq!(epoch_of(&auth), 0);
+            assert_eq!(db.code_epoch(chain), e1);
+        }
+    }
+
+    // The node's
+    {
+        let scratch = Scratch::new("code-epoch-local");
+        let shared =
+            SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
+        let writer = shared.create_writer();
+        let db = Database::new(shared.clone(), shared.empty_revision());
+        let _session = db.start_write(writer.clone()).unwrap();
+        let e1 = db.code_epoch(local);
+        assert_ne!(e1, 0);
+        assert_eq!(db.code_epoch(local), e1);
+        let mut seen = vec![e1];
+        // Sections and direct writes that write no key of the two tables
+        // of nativeSubjective keep it
+        db.checkout_subjective().unwrap();
+        assert_eq!(db.code_epoch(local), e1);
+        db.kv_put_raw(local, OTHER, b"x").unwrap();
+        db.kv_put_raw(DbId::Subjective, CODE, b"x").unwrap();
+        db.kv_put_raw(DbId::NativeSession, CODE, b"x").unwrap();
+        assert_eq!(db.code_epoch(local), e1);
+        assert!(db.commit_subjective().unwrap());
+        assert_eq!(db.code_epoch(local), e1);
+        shared.kv_put_subjective(&writer, local, OTHER, b"y").unwrap();
+        shared.kv_put_subjective(&writer, DbId::Subjective, CODE, b"y").unwrap();
+        shared.kv_remove_subjective(&writer, local, OTHER).unwrap();
+        assert_eq!(db.code_epoch(local), e1);
+
+        // A section that writes one has none from the write on; what it
+        // publishes has a new one
+        let mut e = e1;
+        let writes: Vec<Write> = vec![
+            Box::new(move |db| db.kv_put_raw(local, CODE, b"v1").unwrap()),
+            Box::new(move |db| db.kv_put_raw(local, CODE, b"v1").unwrap()),
+            Box::new(move |db| db.kv_put_raw(local, RECORD, b"r").unwrap()),
+            Box::new(move |db| db.kv_remove_raw(local, CODE).unwrap()),
+            Box::new(move |db| db.kv_remove_raw(local, RECORD).unwrap()),
+            Box::new(move |db| db.kv_put_raw(local, TINY, b"t").unwrap()),
+        ];
+        for write in &writes {
+            db.checkout_subjective().unwrap();
+            assert_eq!(db.code_epoch(local), e);
+            db.checkout_subjective().unwrap(); // nested
+            write(&db);
+            assert_eq!(db.code_epoch(local), 0);
+            assert!(db.commit_subjective().unwrap());
+            assert_eq!(db.code_epoch(local), 0);
+            assert!(db.commit_subjective().unwrap());
+            e = db.code_epoch(local);
+            assert!(is_new(&mut seen, e));
+        }
+        // Abandoned: the epoch published stays, at the section's end
+        db.checkout_subjective().unwrap();
+        db.kv_put_raw(local, CODE, b"v2").unwrap();
+        assert_eq!(db.code_epoch(local), 0);
+        db.abort_subjective().unwrap();
+        assert_eq!(db.code_epoch(local), e);
+        // The write abandoned in a nested level: none until the section ends
+        db.checkout_subjective().unwrap();
+        db.checkout_subjective().unwrap();
+        db.kv_put_raw(local, CODE, b"v2").unwrap();
+        db.abort_subjective().unwrap();
+        assert_eq!(db.code_epoch(local), 0);
+        db.kv_put_raw(local, OTHER, b"x").unwrap();
+        assert!(db.commit_subjective().unwrap());
+        // (what was published had a write of the tables in its section: a
+        // new epoch, although the rows are the same)
+        e = db.code_epoch(local);
+        assert!(is_new(&mut seen, e));
+        // A section on empty databases has none and publishes nothing
+        db.checkout_empty_subjective().unwrap();
+        assert_eq!(db.code_epoch(local), 0);
+        db.abort_subjective().unwrap();
+        assert_eq!(db.code_epoch(local), e);
+        // Direct writes of the two tables
+        shared.kv_put_subjective(&writer, local, CODE, b"d").unwrap();
+        assert!(is_new(&mut seen, db.code_epoch(local)));
+        shared.kv_remove_subjective(&writer, local, CODE).unwrap();
+        assert!(is_new(&mut seen, db.code_epoch(local)));
+        let row = |key: &[u8]| SubjectiveWrite {
+            key: key.to_vec(),
+            value: Some(b"x".to_vec()),
+        };
+        e = db.code_epoch(local);
+        shared.kv_write_subjective(&writer, local, &[row(OTHER)]).unwrap();
+        assert_eq!(db.code_epoch(local), e);
+        shared
+            .kv_write_subjective(&writer, local, &[row(OTHER), row(RECORD)])
+            .unwrap();
+        assert!(is_new(&mut seen, db.code_epoch(local)));
+        // Another database object sees the same epoch, and so does another
+        // thread, before and after a publication; a section started before
+        // a publication keeps what it started on
+        e = db.code_epoch(local);
+        let other = Database::new(shared.clone(), shared.empty_revision());
+        let _read = other.start_read().unwrap();
+        assert_eq!(other.code_epoch(local), e);
+        other.checkout_subjective().unwrap(); // no write session: no lock, a snapshot
+        use std::sync::mpsc::channel;
+        let (to_thread, from_node) = channel::<()>();
+        let (to_node, from_thread) = channel::<(u64, Vec<u8>)>();
+        let handle = shared.share();
+        let thread = std::thread::spawn(move || {
+            let shared = handle.attach().unwrap();
+            let db = Database::new(shared.clone(), shared.empty_revision());
+            let _session = db.start_read().unwrap();
+            let look = || {
+                (
+                    db.code_epoch(DbId::NativeSubjective),
+                    value_at(&db, DbId::NativeSubjective, CODE),
+                )
+            };
+            to_node.send(look()).unwrap();
+            from_node.recv().unwrap();
+            to_node.send(look()).unwrap();
+        });
+        assert_eq!(from_thread.recv().unwrap(), (e, b"<missing>".to_vec()));
+        shared.kv_put_subjective(&writer, local, CODE, b"node").unwrap();
+        to_thread.send(()).unwrap();
+        let after = db.code_epoch(local);
+        assert!(is_new(&mut seen, after));
+        assert_eq!(from_thread.recv().unwrap(), (after, b"node".to_vec()));
+        thread.join().unwrap();
+        assert_eq!(other.code_epoch(local), e);
+        assert_eq!(value_at(&other, local, CODE), b"<missing>");
+        other.abort_subjective().unwrap();
+        assert_eq!(other.code_epoch(local), after);
+        assert_eq!(value_at(&other, local, CODE), b"node");
+        // A copy of the database is published on its own
+        let copy = shared.clone_database();
+        let fourth = Database::new(copy.clone(), copy.empty_revision());
+        let _s4 = fourth.start_read().unwrap();
+        assert!(is_new(&mut seen, fourth.code_epoch(local)));
+    }
+}

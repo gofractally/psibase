@@ -142,19 +142,23 @@ namespace psibase
           std::span<const char> prefix,
           const std::function<void(std::span<const char> key, std::span<const char> value)>& f);
 
-      IndependentRevision getSubjective();
+      // `codeEpoch`: set to the epoch of the code tables of the
+      // `nativeSubjective` returned (Database::codeEpoch).
+      IndependentRevision getSubjective(std::uint64_t* codeEpoch = nullptr);
       // The write lock of the node-local databases, for a section
       // (Database::checkoutSubjective ... commitSubjective), and, with the
       // lock held, publication of what the section built: the roots are
       // replaced and the socket changes applied (false if they cannot be
-      // applied; nothing is published then).
+      // applied; nothing is published then). `codeChanged`: the section
+      // wrote a key of the code tables of `nativeSubjective`.
       void lockSubjective();
       void unlockSubjective();
       bool publishSubjective(Writer&             writer,
                              IndependentRevision updated,
                              SocketChangeSet&&   socketChanges,
                              Sockets&            sockets,
-                             SocketAutoCloseSet& closing);
+                             SocketAutoCloseSet& closing,
+                             bool                codeChanged);
 
       std::optional<bool>                isSlow() const;
       storage::usage_info                storageUsage() const;
@@ -333,5 +337,27 @@ namespace psibase
       }
 
       void setCallbackFlags(DatabaseCallbacks::Flags);
+
+      /// The epoch at which this database reads the service code tables
+      /// (codeTable, codeByHashTable) of `db`, which is `native` or
+      /// `nativeSubjective`, now; 0 if it has none (gofractally/psibase#2402).
+      ///
+      /// Two reads of those tables at the same epoch, which is not 0, see
+      /// the same rows, whichever database object, session, thread, block
+      /// or fork they are made from. So what an open of a service found
+      /// may be used again while the epoch read here is the one it was
+      /// found at (ServiceCode.hpp).
+      ///
+      /// The epoch of `native` is the base revision's until the open
+      /// session writes a key of the two tables, and 0 from then until the
+      /// top-level session ends (also when a nested session that made the
+      /// write is rolled back). A revision keeps its base's epoch exactly
+      /// when the session that made it wrote no such key; otherwise it has
+      /// one of its own. The epoch of `nativeSubjective` is that of what is
+      /// published, replaced by every publication that includes a write of
+      /// a key of the two tables; inside a section it is that of what the
+      /// section started on until the section writes such a key, then 0,
+      /// and 0 in a section on empty databases.
+      std::uint64_t codeEpoch(DbId db);
    };  // Database
 }  // namespace psibase

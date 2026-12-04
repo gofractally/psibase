@@ -19,6 +19,7 @@
 #include <mutex>
 #include <psibase/ActionContext.hpp>
 #include <psibase/PsizamPolicy.hpp>
+#include <psibase/ServiceCode.hpp>
 #include <psibase/NativeAotCache.hpp>
 #include <psibase/NativeHostFunctions.hpp>
 #include <psibase/db.hpp>
@@ -409,7 +410,12 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
             vmOptions{vmOptions, wasmCache.nativeArtifacts},
             wa{memory.wa}
       {
-         auto [ca, db] = getCode(service);
+         // Which code runs, and that its record exists: the code row from
+         // the node-local database (in the modes that run node-local
+         // services) or the chain's, then the existence of the record the
+         // row names. The reads are remembered for as long as the code
+         // tables they were made from are unchanged (ServiceCode.hpp).
+         auto [ca, db] = openServiceCode(database, service, dbMode.isSubjective);
 
          code   = std::move(ca);
          // The code itself is read only to compile it. It is hundreds of
@@ -417,10 +423,8 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
          // transaction touches; reading and unpacking it each time, to then
          // take the compiled module from the cache, was a fifth of the time
          // a transfer spent in the chain. The record must still exist, so
-         // that a node with the module cached and one without agree.
-         const auto codeRecord =
-             psio::encode(psio::key{}, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
-         check(database.kvContains(db, codeRecord), "service code record is missing");
+         // that a node with the module cached and one without agree
+         // (openServiceCode has checked that it does).
          std::optional<CodeByHashRow> c;
          auto                         loadCode = [&]
          {
@@ -514,27 +518,6 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
       }
 
       psizam::detail::stack_manager& getAltStack() { return transactionContext.getAltStack(); }
-
-      std::pair<CodeRow, DbId> getCode(AccountNumber service)
-      {
-         if (dbMode.isSubjective)
-         {
-            // Check subjective first, then objective
-            auto ca = database.kvGet<CodeRow>(DbId::nativeSubjective, codeKey(service));
-            if (ca.has_value() && ca->codeHash != Checksum256{})
-            {
-               ca->flags &= CodeRow::localServiceFlags;
-               ca->flags |= ExecutionContext::isLocal;
-               return {std::move(*ca), DbId::nativeSubjective};
-            }
-         }
-         // Use objective service
-         auto ca = database.kvGet<CodeRow>(DbId::native, codeKey(service));
-         check(ca.has_value(), "unknown service account: " + service.str());
-         check(ca->codeHash != Checksum256{}, "service account has no code");
-         ca->flags &= CodeRow::chainServiceFlags;
-         return {std::move(*ca), DbId::native};
-      }
 
       void init()
       {

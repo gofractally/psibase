@@ -109,6 +109,16 @@ set_tests_properties(PsizamTests PROPERTIES TIMEOUT 30)
 add_test(NAME VmLimitsTests COMMAND PsizamTests "[limits]")
 set_tests_properties(VmLimitsTests PROPERTIES TIMEOUT 600 PROCESSORS 4)
 
+# Which code runs when a service is opened (gofractally/psibase#2402): the
+# rows read at an open, in every situation where they change.
+add_executable(ServiceOpenTests ServiceOpenTests.cpp)
+target_compile_definitions(ServiceOpenTests PRIVATE
+    PSIBASE_PSIZAM_SERVICE_WASM="${PSIZAM_SERVICE_WASM}")
+target_link_directories(ServiceOpenTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(ServiceOpenTests psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME ServiceOpenTests COMMAND ServiceOpenTests)
+set_tests_properties(ServiceOpenTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
 # Service debugging (psinode --debug-services) is the default engine's to
 # provide, and that engine is wasmtime. The test links the debugger interface
 # the engine defines, so it is built where wasmtime is the default.

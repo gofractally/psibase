@@ -44,11 +44,54 @@ namespace psibase
          return static_cast<std::uint32_t>(db) - static_cast<std::uint32_t>(DbId::beginIndependent);
       }
 
+      // Service code epochs (gofractally/psibase#2402).
+      //
+      // Opening a service reads its code row and checks that the code
+      // record the row names exists: rows of the tables codeTable and
+      // codeByHashTable, in `native` for the chain's services and in
+      // `nativeSubjective` for the node's own. They change only when code is
+      // set, and were read for every service in every execution context. An
+      // epoch names one content of those two tables of one database, so
+      // that what an open found can be remembered (ServiceCode.cpp) for as
+      // long as the epoch a context reads at is the same:
+      //
+      //   two reads at the same epoch, which is not 0, see the same rows of
+      //   the two tables.
+      //
+      // An epoch is a number taken from this counter, never used twice in
+      // the process. It is taken when a state is made whose two tables are
+      // not known to equal those of a state that has one: a revision read
+      // from the store, a revision written by a session that wrote a key of
+      // the two tables, the node-local databases when they are opened and
+      // each time a key of the two tables in `nativeSubjective` is
+      // published. A state made from another without such a write keeps the
+      // other's epoch. 0 is "not known": nothing is remembered at 0.
+      //
+      // The counter is touched when an epoch is taken (opening the store,
+      // a block or a publication that sets code), never to read one.
+      std::atomic<std::uint64_t> lastCodeEpoch{0};
+      std::uint64_t              newCodeEpoch()
+      {
+         return lastCodeEpoch.fetch_add(1, std::memory_order_relaxed) + 1;
+      }
+      // Whether a key of a native database is of the two tables an epoch
+      // covers. A key too short to name its table is taken to be.
+      bool isCodeKey(std::span<const char> key)
+      {
+         if (key.size() < sizeof(NativeTableNum))
+            return true;
+         NativeTableNum table = 0;
+         for (std::size_t i = 0; i < sizeof(table); ++i)
+            table = static_cast<NativeTableNum>((table << 8) | static_cast<unsigned char>(key[i]));
+         return table == codeTable || table == codeByHashTable;
+      }
    }  // namespace
 
       struct Revision
    {
       storage::shared_root roots[numChainDatabases];
+      // The epoch of the code tables of roots[native] (see newCodeEpoch)
+      std::uint64_t codeEpoch = 0;
 
       Revision()                           = default;
       Revision(const Revision&)            = delete;
@@ -62,6 +105,7 @@ namespace psibase
 
          for (uint32_t i = 0; i < numChainDatabases; ++i)
             result->roots[i] = roots[i];
+         result->codeEpoch = codeEpoch;
 
          return result;
       }
@@ -82,6 +126,8 @@ namespace psibase
       }
       else if (nullIfNotFound)
          return nullptr;
+      // Read from the store: nothing says which revision in memory it equals.
+      revision->codeEpoch = newCodeEpoch();
 
       return revision;
    }
@@ -159,12 +205,19 @@ namespace psibase
       // was spent waiting here for the service thread's commits.
       // Lock order: subjectiveMutex, then this.
       mutable std::mutex  subjectiveSnapshotMutex;
-      void setSubjective(IndependentRevision&& next)
+      void setSubjective(IndependentRevision&& next, bool codeChanged)
       {
          std::lock_guard l{subjectiveSnapshotMutex};
          subjective = std::move(next);
+         if (codeChanged)
+            subjectiveCodeEpoch = newCodeEpoch();
       }
       IndependentRevision subjective;
+      // The epoch of the code tables of the published `nativeSubjective`
+      // (see newCodeEpoch). Read and replaced with `subjective`, under
+      // subjectiveSnapshotMutex: whoever takes the roots and the epoch
+      // together has the epoch of those roots.
+      std::uint64_t subjectiveCodeEpoch = newCodeEpoch();
 
       static constexpr auto numPersistentDatabases =
           static_cast<std::uint32_t>(DbId::endPersistent) -
@@ -219,6 +272,8 @@ namespace psibase
          topRoot    = other.topRoot;
          head       = other.head;
          subjective = other.subjective;
+         // (subjectiveCodeEpoch: an epoch of its own. This database is
+         // published separately from now on.)
       }
 
       auto getTopRoot()
@@ -231,6 +286,11 @@ namespace psibase
       {
          std::lock_guard l{subjectiveSnapshotMutex};
          return subjective[independentIndex(db)];
+      }
+      std::uint64_t getSubjectiveCodeEpoch()
+      {
+         std::lock_guard l{subjectiveSnapshotMutex};
+         return subjectiveCodeEpoch;
       }
 
       auto getHead()
@@ -416,7 +476,8 @@ namespace psibase
       writer.upsert(proposedSubjective[independentIndex(db)], key, value);
       accounting::Publication publication;
       impl->publishSubjective(writer, proposedSubjective);
-      impl->setSubjective(std::move(proposedSubjective));
+      impl->setSubjective(std::move(proposedSubjective),
+                          db == DbId::nativeSubjective && isCodeKey(key));
       publication.finish();
    }
 
@@ -428,7 +489,8 @@ namespace psibase
       writer.remove(proposedSubjective[independentIndex(db)], key);
       accounting::Publication publication;
       impl->publishSubjective(writer, proposedSubjective);
-      impl->setSubjective(std::move(proposedSubjective));
+      impl->setSubjective(std::move(proposedSubjective),
+                          db == DbId::nativeSubjective && isCodeKey(key));
       publication.finish();
    }
 
@@ -451,8 +513,11 @@ namespace psibase
       std::lock_guard l{impl->subjectiveMutex};
       auto            proposedSubjective = impl->subjective;
       auto&           root               = proposedSubjective[independentIndex(db)];
+      bool            codeChanged        = false;
       for (const auto& w : writes)
       {
+         if (db == DbId::nativeSubjective && isCodeKey(w.key))
+            codeChanged = true;
          if (w.value)
             writer.upsert(root, w.key, *w.value);
          else
@@ -460,7 +525,7 @@ namespace psibase
       }
       accounting::Publication publication;
       impl->publishSubjective(writer, proposedSubjective);
-      impl->setSubjective(std::move(proposedSubjective));
+      impl->setSubjective(std::move(proposedSubjective), codeChanged);
       publication.finish();
    }
 
@@ -484,9 +549,11 @@ namespace psibase
       }
    }
 
-   IndependentRevision SharedDatabase::getSubjective()
+   IndependentRevision SharedDatabase::getSubjective(std::uint64_t* codeEpoch)
    {
       std::lock_guard l{impl->subjectiveSnapshotMutex};
+      if (codeEpoch)
+         *codeEpoch = impl->subjectiveCodeEpoch;
       return impl->subjective;
    }
 
@@ -508,7 +575,8 @@ namespace psibase
                                           IndependentRevision  updated,
                                           SocketChangeSet&&    socketChanges,
                                           Sockets&             sockets,
-                                          SocketAutoCloseSet&  closing)
+                                          SocketAutoCloseSet&  closing,
+                                          bool                 codeChanged)
    {
       check(impl->trie->owns(writer), "writer belongs to another database view");
       // Only the irreversible effects are accepted/uncancellable.
@@ -531,9 +599,13 @@ namespace psibase
       }
       impl->publishSubjective(writer, updated);
       if (snapshot.owns_lock())
+      {
          impl->subjective = std::move(updated);
+         if (codeChanged)
+            impl->subjectiveCodeEpoch = newCodeEpoch();
+      }
       else
-         impl->setSubjective(std::move(updated));
+         impl->setSubjective(std::move(updated), codeChanged);
       publication.finish();
       return true;
    }
@@ -655,11 +727,48 @@ namespace psibase
       // checkoutEmptySubjective: a section on empty databases that is never
       // published (a speculative run). It takes no lock.
       bool subjectiveIsolated = false;
+      // Service code epochs (see newCodeEpoch), as this database reads.
+      //
+      // The chain's: the open session has written a key of the code tables
+      // of `native` (or replaced its tree), so what it reads there is no
+      // longer what its base revision holds. It stays set until the
+      // top-level session ends, whatever a nested session that is rolled
+      // back takes away again: the rows are then read from the store, as
+      // they always were.
+      bool nativeCodeChanged = false;
+      // The node's: the epoch of the published databases the open section
+      // was started on (0 for a section on empty databases), and whether
+      // the section has written a key of the code tables of
+      // `nativeSubjective`; that too stays set until the section's last
+      // level ends.
+      std::uint64_t sectionCodeEpoch   = 0;
+      bool          sectionCodeChanged = false;
       void subjectiveWrite()
       {
          check(!subjectiveRevisions.empty(),
                "subjectiveCheckout is required to write the subjective database");
          subjectiveDirty = true;
+      }
+      // The epoch a read of the code tables of `db` (native or
+      // nativeSubjective) is made at now; 0 if it has none, or if no
+      // session is open (a read then fails, and must go on failing).
+      std::uint64_t codeEpoch(DbId db)
+      {
+         if (!(readOnlyRevision || writing) || !(readSession || writeSession))
+            return 0;
+         if (db == DbId::native)
+         {
+            if (readOnlyRevision)
+               return readOnlyRevision->codeEpoch;
+            return nativeCodeChanged ? 0 : baseRevision->codeEpoch;
+         }
+         if (db == DbId::nativeSubjective)
+         {
+            if (subjectiveRevisions.empty())
+               return shared.impl->getSubjectiveCodeEpoch();
+            return sectionCodeChanged ? 0 : sectionCodeEpoch;
+         }
+         return 0;
       }
       void releaseSubjective()
       {
@@ -722,6 +831,8 @@ namespace psibase
          // No store work happens here, but every storage call is a point
          // where an exhausted budget stops the caller.
          accounting::check();
+         if (db == DbId::native && isCodeKey(key))
+            nativeCodeChanged = true;
          auto& changes = pending[(int)db];
          changes.put(key, value);
          if (changes.bytes() > foldBytes)
@@ -731,6 +842,8 @@ namespace psibase
       {
          session.require_writable();
          accounting::check();
+         if (db == DbId::native && isCodeKey(key))
+            nativeCodeChanged = true;
          pending[(int)db].erase(key);
       }
       // Make the trees current: apply every database's changes to its tree and
@@ -787,8 +900,9 @@ namespace psibase
       }
       void endWrite()
       {
-         writing  = false;
-         deferred = {};
+         writing           = false;
+         nativeCodeChanged = false;
+         deferred          = {};
          frames.clear();
          for (auto& changes : pending)
             changes.clear();
@@ -850,7 +964,8 @@ namespace psibase
          {
             for (std::size_t i = 0; i < numChainDatabases; ++i)
                work.roots[i] = baseRevision->roots[i];
-            writing = true;
+            writing           = true;
+            nativeCodeChanged = false;
          }
          else
          {
@@ -881,6 +996,7 @@ namespace psibase
          check(writing && frames.empty(), "not final commit");
          fold(true);
          auto rev = work.clone();
+         rev->codeEpoch = stateCodeEpoch();
          shared.impl->writeRevision(*writeSession, blockId, *rev);
          baseRevision = std::move(rev);
          endWrite();
@@ -905,13 +1021,24 @@ namespace psibase
          }
       }
 
+      // The epoch of the code tables of the open write session's state, for
+      // a revision made of it: the base revision's if the session wrote no
+      // key of them and the base has one, a new one otherwise.
+      std::uint64_t stateCodeEpoch() const
+      {
+         if (!nativeCodeChanged && baseRevision->codeEpoch)
+            return baseRevision->codeEpoch;
+         return newCodeEpoch();
+      }
+
       // The state of the open write session as trees.
       ConstRevisionPtr modifiedRevision()
       {
          if (!writing)
             return baseRevision;
          fold();
-         auto result = work.clone();
+         auto result       = work.clone();
+         result->codeEpoch = stateCodeEpoch();
          // What is kept aside until the end is in the trees handed out
          // all the same: applied to a copy, and kept.
          for (std::size_t i = 0; i < numChainDatabases; ++i)
@@ -926,6 +1053,8 @@ namespace psibase
                "Checking out specific subjective content is only possible at the top level");
          subjectiveRevisions.resize(2);
          subjectiveIsolated = true;
+         sectionCodeEpoch   = 0;
+         sectionCodeChanged = false;
          callbackFlags      = 0;
       }
 
@@ -941,8 +1070,13 @@ namespace psibase
                shared.lockSubjective();
                subjectiveLocked = true;
             }
-            subjectiveRevisions.push_back({0, shared.getSubjective(), temporaryDb});
-            callbackFlags = 0;
+            // The roots and their epoch, taken together
+            std::uint64_t epoch = 0;
+            auto          roots = shared.getSubjective(&epoch);
+            subjectiveRevisions.push_back({0, std::move(roots), temporaryDb});
+            sectionCodeEpoch   = epoch;
+            sectionCodeChanged = false;
+            callbackFlags      = 0;
          }
          subjectiveRevisions.push_back({socketChanges.size(), subjectiveRevisions.back().db,
                                         subjectiveRevisions.back().temporaryDb});
@@ -968,7 +1102,8 @@ namespace psibase
             if (subjectiveLocked && (subjectiveDirty || !socketChanges.empty()))
             {
                if (!shared.publishSubjective(*writeSession, subjectiveRevisions.back().db,
-                                             std::move(socketChanges), sockets, closing))
+                                             std::move(socketChanges), sockets, closing,
+                                             sectionCodeChanged))
                {
                   // The socket changes could not be applied (a socket went
                   // away meanwhile). Nothing was published; the caller runs
@@ -1107,6 +1242,8 @@ namespace psibase
    {
       check(impl->writing && impl->frames.empty(), "adoptRoot needs the top-level write session");
       check(impl->deferred[(int)db], "adoptRoot needs deferFold");
+      if (db == DbId::native)
+         impl->nativeCodeChanged = true;
       impl->work.roots[(int)db] = from->roots[(int)db];
    }
 
@@ -1275,7 +1412,11 @@ namespace psibase
           [&](auto& session, auto& revision)
           {
              if (isIndependent(db))
+             {
                 impl->subjectiveWrite();
+                if (db == DbId::nativeSubjective && isCodeKey(key))
+                   impl->sectionCodeChanged = true;
+             }
              if (impl->keptAside(db))
                 impl->put(session, db, std::string_view{key.data(), key.size()}, std::string_view{value.data(), value.size()});
              else
@@ -1291,7 +1432,11 @@ namespace psibase
           [&](auto& session, auto& revision)
           {
              if (isIndependent(db))
+             {
                 impl->subjectiveWrite();
+                if (db == DbId::nativeSubjective && isCodeKey(key))
+                   impl->sectionCodeChanged = true;
+             }
              if (impl->keptAside(db))
                 impl->erase(session, db, std::string_view{key.data(), key.size()});
              else
@@ -1404,6 +1549,11 @@ namespace psibase
    void Database::setCallbackFlags(DatabaseCallbacks::Flags flags)
    {
       impl->callbackFlags |= flags;
+   }
+
+   std::uint64_t Database::codeEpoch(DbId db)
+   {
+      return impl->codeEpoch(db);
    }
 
 }  // namespace psibase

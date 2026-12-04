@@ -13,6 +13,7 @@
 #include <vector>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <random>
 #include <set>
@@ -1725,5 +1726,296 @@ TEST_CASE("a tree committed by another thread's own session is stored in a revis
       // And goes on after a restart
       auto four = blockWithIndex(shared, writer, shared.getHead(), blockId(4, 1), "four");
       checkBlock(shared, four, {"one", "two-b", "three", "four"}, {"two-a"});
+   }
+}
+
+// Service code epochs (gofractally/psibase#2402, Database::codeEpoch): two
+// reads of the code tables at the same epoch, which is not 0, see the same
+// rows. What an open of a service found is remembered under it
+// (ServiceCode.hpp), so an epoch that outlives a change of those tables
+// would be a wrong answer on every node that remembered.
+TEST_CASE("a code epoch ends with every write of the code tables that can be seen",
+          "[storage][psitri][epoch]")
+{
+   SharedDatabase     shared(directory("code-epoch"), config,
+                             psibase::storage::open_mode::create_new);
+   Sockets            sockets(shared);
+   SocketAutoCloseSet closing;
+   auto               writer = shared.createWriter();
+   // Keys of the two tables, a key of another table, and one too short to
+   // name a table (which counts as one of the two).
+   const std::string code{'\0', '\2', 'a'}, record{'\0', '\3', 'h'}, other{'\0', '\7', 'x'};
+   const std::string tiny{'\0'}, none{'\0', '\2', 'n'};
+   const auto        chain = DbId::native;
+   const auto        local = DbId::nativeSubjective;
+   auto epochOf = [&](const ConstRevisionPtr& r)
+   {
+      Database db(shared, r);
+      auto     session = db.startRead();
+      return db.codeEpoch(chain);
+   };
+
+   SECTION("the chain's")
+   {
+      // No session: no epoch (a read fails there, and goes on failing)
+      {
+         Database db(shared, shared.getHead());
+         CHECK(db.codeEpoch(chain) == 0);
+         CHECK(db.codeEpoch(local) == 0);
+      }
+      // A state of unknown origin has none; a state made of it has its own
+      CHECK(epochOf(shared.emptyRevision()) == 0);
+      ConstRevisionPtr r1;
+      {
+         Database db(shared, shared.emptyRevision());
+         auto     session = db.startWrite(writer);
+         CHECK(db.codeEpoch(chain) == 0);
+         put(db, chain, "v1", code);
+         CHECK(db.codeEpoch(chain) == 0);
+         r1 = session.writeRevision(blockId(1));
+      }
+      const auto e1 = epochOf(r1);
+      REQUIRE(e1 != 0);
+      CHECK(epochOf(r1) == e1);
+
+      // A block that writes other tables, other databases and the
+      // node-local code tables keeps it
+      ConstRevisionPtr r2;
+      {
+         Database db(shared, r1);
+         auto     session = db.startWrite(writer);
+         CHECK(db.codeEpoch(chain) == e1);
+         put(db, chain, "x", other);
+         put(db, DbId::service, "x", code);
+         db.kvRemoveRaw(chain, span(other));
+         db.checkoutSubjective();
+         put(db, local, "x", code);
+         db.abortSubjective();
+         CHECK(db.codeEpoch(chain) == e1);
+         // (also as trees, and after its changes were made trees)
+         CHECK(epochOf(db.getModifiedRevision()) == e1);
+         CHECK(db.codeEpoch(chain) == e1);
+         r2 = session.writeRevision(blockId(2));
+      }
+      CHECK(epochOf(r2) == e1);
+
+      // Each kind of write of the two tables ends it, for the session from
+      // the write on and for the state the session makes
+      std::vector<std::uint64_t> seen{e1};
+      auto isNew = [&](std::uint64_t e)
+      {
+         bool result = e != 0 && std::ranges::find(seen, e) == seen.end();
+         seen.push_back(e);
+         return result;
+      };
+      unsigned n = 10;
+      for (auto write : std::vector<std::function<void(Database&)>>{
+               [&](Database& db) { put(db, chain, "v2", code); },
+               [&](Database& db) { put(db, chain, "v1", code); },  // the same value again
+               [&](Database& db) { put(db, chain, "r", record); },
+               [&](Database& db) { db.kvRemoveRaw(chain, span(code)); },
+               [&](Database& db) { db.kvRemoveRaw(chain, span(record)); },
+               [&](Database& db) { db.kvRemoveRaw(chain, span(none)); },  // of no row
+               [&](Database& db) { put(db, chain, "t", tiny); }})
+      {
+         Database db(shared, r2);
+         auto     session = db.startWrite(writer);
+         CHECK(db.codeEpoch(chain) == e1);
+         write(db);
+         CHECK(db.codeEpoch(chain) == 0);
+         CHECK(isNew(epochOf(db.getModifiedRevision())));
+         CHECK(db.codeEpoch(chain) == 0);
+         auto made = session.writeRevision(blockId(++n));
+         CHECK(isNew(epochOf(made)));
+         // The state it was made on, and that one's base, keep theirs
+         CHECK(epochOf(r2) == e1);
+         CHECK(epochOf(r1) == e1);
+      }
+
+      // A write in a nested session that is rolled back: no epoch until
+      // the top-level session ends, and the state it makes has a new one
+      {
+         Database db(shared, r2);
+         auto     session = db.startWrite(writer);
+         {
+            auto nested = db.startWrite(writer);
+            CHECK(db.codeEpoch(chain) == e1);
+            put(db, chain, "v3", code);
+            CHECK(db.codeEpoch(chain) == 0);
+         }
+         CHECK(value(db, chain, code) == "v1");
+         CHECK(db.codeEpoch(chain) == 0);
+         {
+            auto nested = db.startWrite(writer);
+            CHECK(db.codeEpoch(chain) == 0);
+            nested.commit();
+         }
+         CHECK(db.codeEpoch(chain) == 0);
+         CHECK(isNew(epochOf(session.writeRevision(blockId(++n)))));
+      }
+      // A top-level session that is rolled back: the next one on the same
+      // database object reads at the base's again
+      {
+         Database db(shared, r2);
+         {
+            auto session = db.startWrite(writer);
+            put(db, chain, "v3", code);
+            CHECK(db.codeEpoch(chain) == 0);
+         }
+         CHECK(db.codeEpoch(chain) == 0);  // no session
+         auto session = db.startWrite(writer);
+         CHECK(db.codeEpoch(chain) == e1);
+         CHECK(value(db, chain, code) == "v1");
+      }
+      // Forks: two states made on one, of which one wrote code
+      ConstRevisionPtr a, b;
+      {
+         Database db(shared, r2);
+         auto     session = db.startWrite(writer);
+         put(db, chain, "fork", code);
+         a = session.writeRevision(blockId(30, 1));
+      }
+      {
+         Database db(shared, r2);
+         auto     session = db.startWrite(writer);
+         put(db, DbId::service, "fork");
+         b = session.writeRevision(blockId(30, 2));
+      }
+      CHECK(isNew(epochOf(a)));
+      CHECK(epochOf(b) == e1);
+      // A revision read from the store has an epoch of its own each time
+      shared.setHead(*writer, b);
+      auto loaded = shared.getRevision(*writer, blockId(30, 2));
+      REQUIRE(loaded);
+      CHECK(isNew(epochOf(loaded)));
+      CHECK(isNew(epochOf(shared.getRevision(*writer, blockId(30, 2)))));
+      // The auth services' tree, handed out as a revision, has none
+      {
+         Database db(shared, b);
+         auto     session = db.startWrite(writer);
+         db.setPrevAuthServices(a);
+         auto auth = db.getPrevAuthServices();
+         REQUIRE(auth);
+         CHECK(epochOf(auth) == 0);
+         CHECK(db.codeEpoch(chain) == e1);
+      }
+   }
+
+   SECTION("the node's")
+   {
+      Database db(shared, shared.emptyRevision());
+      auto     session = db.startWrite(writer);
+      const auto e1    = db.codeEpoch(local);
+      REQUIRE(e1 != 0);
+      CHECK(db.codeEpoch(local) == e1);
+      std::vector<std::uint64_t> seen{e1};
+      auto isNew = [&](std::uint64_t e)
+      {
+         bool result = e != 0 && std::ranges::find(seen, e) == seen.end();
+         seen.push_back(e);
+         return result;
+      };
+      // Sections and direct writes that write no key of the two tables of
+      // nativeSubjective keep it
+      db.checkoutSubjective();
+      CHECK(db.codeEpoch(local) == e1);
+      put(db, local, "x", other);
+      put(db, DbId::subjective, "x", code);
+      put(db, DbId::nativeSession, "x", code);
+      CHECK(db.codeEpoch(local) == e1);
+      REQUIRE(db.commitSubjective(sockets, closing));
+      CHECK(db.codeEpoch(local) == e1);
+      shared.kvPutSubjective(*writer, local, span(other), span("y"));
+      shared.kvPutSubjective(*writer, DbId::subjective, span(code), span("y"));
+      shared.kvRemoveSubjective(*writer, local, span(other));
+      CHECK(db.codeEpoch(local) == e1);
+
+      // A section that writes one has none from the write on; what it
+      // publishes has a new one
+      auto e = e1;
+      for (auto write : std::vector<std::function<void()>>{
+               [&] { put(db, local, "v1", code); },
+               [&] { put(db, local, "v1", code); },
+               [&] { put(db, local, "r", record); },
+               [&] { db.kvRemoveRaw(local, span(code)); },
+               [&] { db.kvRemoveRaw(local, span(record)); },
+               [&] { put(db, local, "t", tiny); }})
+      {
+         db.checkoutSubjective();
+         CHECK(db.codeEpoch(local) == e);
+         db.checkoutSubjective();  // nested
+         write();
+         CHECK(db.codeEpoch(local) == 0);
+         REQUIRE(db.commitSubjective(sockets, closing));
+         CHECK(db.codeEpoch(local) == 0);
+         REQUIRE(db.commitSubjective(sockets, closing));
+         e = db.codeEpoch(local);
+         CHECK(isNew(e));
+      }
+      // Abandoned: the epoch published stays, at the section's end
+      db.checkoutSubjective();
+      put(db, local, "v2", code);
+      CHECK(db.codeEpoch(local) == 0);
+      db.abortSubjective();
+      CHECK(db.codeEpoch(local) == e);
+      // The write abandoned in a nested level: none until the section ends
+      db.checkoutSubjective();
+      db.checkoutSubjective();
+      put(db, local, "v2", code);
+      db.abortSubjective();
+      CHECK(db.codeEpoch(local) == 0);
+      put(db, local, "x", other);
+      REQUIRE(db.commitSubjective(sockets, closing));
+      // (what was published had a write of the tables in its section: a
+      // new epoch, although the rows are the same)
+      CHECK(isNew(db.codeEpoch(local)));
+      e = db.codeEpoch(local);
+      // A section on empty databases has none and publishes nothing
+      db.checkoutEmptySubjective();
+      CHECK(db.codeEpoch(local) == 0);
+      db.abortSubjective();
+      CHECK(db.codeEpoch(local) == e);
+      // Direct writes of the two tables
+      shared.kvPutSubjective(*writer, local, span(code), span("d"));
+      CHECK(isNew(db.codeEpoch(local)));
+      shared.kvRemoveSubjective(*writer, local, span(code));
+      CHECK(isNew(db.codeEpoch(local)));
+      std::vector<SharedDatabase::SubjectiveWrite> batch;
+      batch.push_back({{other.begin(), other.end()}, std::vector<char>{'x'}});
+      e = db.codeEpoch(local);
+      shared.kvWriteSubjective(*writer, local, batch);
+      CHECK(db.codeEpoch(local) == e);
+      batch.push_back({{record.begin(), record.end()}, std::vector<char>{'x'}});
+      shared.kvWriteSubjective(*writer, local, batch);
+      CHECK(isNew(db.codeEpoch(local)));
+      // Another database object, and another thread, see the same epoch;
+      // a section started before a publication keeps what it started on
+      e = db.codeEpoch(local);
+      Database other2(shared, shared.emptyRevision());
+      auto     read = other2.startRead();
+      CHECK(other2.codeEpoch(local) == e);
+      other2.checkoutSubjective();  // no write session: no lock, a snapshot
+      std::uint64_t elsewhere = 0;
+      std::thread{[&]
+                  {
+                     auto     mine = shared.createWriter();
+                     Database third(shared, shared.emptyRevision());
+                     auto     s = third.startWrite(mine);
+                     elsewhere  = third.codeEpoch(local);
+                     shared.kvPutSubjective(*mine, local, span(code), span("thread"));
+                  }}
+          .join();
+      CHECK(elsewhere == e);
+      CHECK(isNew(db.codeEpoch(local)));
+      CHECK(other2.codeEpoch(local) == e);
+      CHECK(value(other2, local, code) == "<missing>");
+      other2.abortSubjective();
+      CHECK(other2.codeEpoch(local) == db.codeEpoch(local));
+      CHECK(value(other2, local, code) == "thread");
+      // A copy of the database is published on its own
+      auto copy = shared.clone();
+      Database fourth(copy, copy.emptyRevision());
+      auto     s4 = fourth.startRead();
+      CHECK(isNew(fourth.codeEpoch(local)));
    }
 }

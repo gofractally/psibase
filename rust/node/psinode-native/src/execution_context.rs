@@ -15,7 +15,9 @@ use psizam::engine::{
     CodeKey, Compiled, EntryPoint, HostContext, Instance, InstanceLimits, ObtainError, Scope,
     NATIVE_BYTES_PER_BUDGET, SERVICE_NATIVE_STACK_BYTES,
 };
+use crate::db::Database;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 /// C++ `ExecutionContext::callerSudo`: the caller acts as another sender.
@@ -43,29 +45,199 @@ pub struct ExecutionContext {
     this: Weak<ExecutionContext>,
 }
 
-/// C++ `ExecutionContextImpl::getCode`: which code runs for an account, and
-/// the database its record is in.
-fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow, DbId)> {
-    let database = &tc.block_context.db;
-    if tc.db_mode.get().is_subjective {
-        // Check subjective first, then objective
-        let ca = database.kv_get::<CodeRow, _>(DbId::NativeSubjective, &nt::code_key(service))?;
-        if let Some(mut ca) = ca {
-            if ca.codeHash != [0u8; 32] {
-                ca.flags &= CodeRow::LOCAL_SERVICE_FLAGS;
-                ca.flags |= IS_LOCAL;
-                return Ok((ca, DbId::NativeSubjective));
+/// What this thread found when it opened services, for one epoch of each
+/// database (see [`open_service_code`]). One thread's own: nothing here is
+/// shared, locked or counted. C++ `Remembered` in `ServiceCode.cpp`.
+#[derive(Default)]
+struct Remembered {
+    /// The masked row of a chain service whose record exists.
+    chain_epoch: u64,
+    chain: HashMap<AccountNumber, CodeRow>,
+    /// The masked row of a node-local service whose record exists, or
+    /// `None`: the account has no node-local code.
+    local_epoch: u64,
+    local: HashMap<AccountNumber, Option<CodeRow>>,
+}
+/// No more accounts than this are remembered per database: any name can be
+/// asked for.
+const MAX_REMEMBERED: usize = 4096;
+
+thread_local! {
+    static REMEMBERED: RefCell<Remembered> = RefCell::default();
+}
+
+fn find<V: Clone>(
+    epoch: u64,
+    held: u64,
+    map: &HashMap<AccountNumber, V>,
+    service: AccountNumber,
+) -> Option<V> {
+    if epoch == 0 || epoch != held {
+        return None;
+    }
+    map.get(&service).cloned()
+}
+
+/// `epoch` is what the database read at before the rows were read. It is
+/// kept only if the database still reads at that epoch: then no write of
+/// the code tables came between the reads.
+fn keep<V>(
+    database: &Database,
+    db: DbId,
+    epoch: u64,
+    held: &mut u64,
+    map: &mut HashMap<AccountNumber, V>,
+    service: AccountNumber,
+    value: V,
+) {
+    if epoch == 0 || database.code_epoch(db) != epoch {
+        return;
+    }
+    if *held != epoch || map.len() >= MAX_REMEMBERED {
+        map.clear();
+        *held = epoch;
+    }
+    map.insert(service, value);
+}
+
+fn has_record(database: &Database, db: DbId, code: &CodeRow) -> Result<bool> {
+    let key = nt::code_by_hash_key(&code.codeHash, code.vmType, code.vmVersion);
+    Ok(database.kv_contains(db, &psio::to_key(&key))?)
+}
+
+/// Which code runs for `service`, and the database its record is in: the
+/// reads made when a service is opened (an execution context is created for
+/// it), gofractally/psibase#2402. C++ `openServiceCode` (`ServiceCode.hpp`),
+/// which was `ExecutionContextImpl::getCode` and the check after it.
+///
+/// The reads, in this order, with what each decides:
+///
+/// 1. `subjective` only (the modes that run node-local services: callbacks
+///    and queries, and the calls of a transaction made in such a mode): the
+///    `CodeRow` at `code_key(service)` in `nativeSubjective`. A row with a
+///    code hash makes the service a node-local one: its flags are the row's
+///    `LOCAL_SERVICE_FLAGS` plus [`IS_LOCAL`], and its record is looked for
+///    in `nativeSubjective`. No row, or a row without a hash: go on.
+/// 2. Otherwise the `CodeRow` at `code_key(service)` in `native`. No row:
+///    "unknown service account: <service>". No hash: "service account has
+///    no code". Its flags are the row's `CHAIN_SERVICE_FLAGS`.
+/// 3. Whether the `CodeByHashRow` at `code_by_hash_key(codeHash, vmType,
+///    vmVersion)` exists in the database the row came from. If not:
+///    "service code record is missing". (The code itself is read only by a
+///    node that has to compile it; the record must exist all the same, so
+///    that a node with the module and one without agree.)
+///
+/// A service is opened once per transaction context and mode; the reads
+/// repeated because every transaction, callback and request is a context of
+/// its own: 113 of the 410 store lookups of a pushed transfer, 51 of 169 of
+/// an idle block, 18 of 54 of a page request, for rows that change only
+/// when code is set.
+///
+/// # What is remembered of an open
+///
+/// What the reads found is remembered, on the thread that read, under the
+/// epoch the database read at ([`Database::code_epoch`]), and used again by
+/// an open on that thread whose database reads at the same epoch. An epoch
+/// names one content of the code tables of one database: any write of a key
+/// of those tables, through any context, ends it for whoever can see the
+/// write, and a state that such a write did not touch keeps it. So:
+///
+/// - a write of a code row or record by this transaction, earlier in the
+///   same action or in an earlier one: the session has no epoch from that
+///   write on, and every later open reads the store. (A service that is
+///   already open keeps the code it was opened with until its transaction
+///   context ends, as before: that is the map of execution contexts, which
+///   this does not touch.)
+/// - a transaction that is rolled back after such a write: nothing was
+///   remembered while the write was visible, because the session had no
+///   epoch; the session has none until its block ends.
+/// - a block that sets code: its state has an epoch of its own; the states
+///   before it, and the forks beside it, keep theirs.
+/// - a fork switch: a context reads at the epoch of the state it is on.
+///   States on two forks share an epoch only if no block between them and
+///   their common ancestor wrote the code tables.
+/// - a speculative run or a query on the head while a block is made on
+///   another thread: each thread remembers for itself, and the block's own
+///   writes are visible to nobody else until its state is the head.
+/// - a node-local service installed, changed or removed: the publication
+///   ends the node-local epoch for every thread; inside the section that
+///   makes the change there is none from the write on.
+///
+/// Only a successful open is remembered (and, for step 1, that the service
+/// is no node-local one): every refusal is found by reading. The errors and
+/// their texts are as before. A read is timed but not metered or billed, so
+/// no objective value changes; what a read also was is one more point at
+/// which a run whose time is up stops, and a remembered open has two or
+/// three fewer of those.
+fn open_service_code(
+    database: &Database,
+    service: AccountNumber,
+    subjective: bool,
+) -> Result<(CodeRow, DbId)> {
+    REMEMBERED.with(|remembered| {
+        let mine = &mut *remembered.borrow_mut();
+        if subjective {
+            // Check subjective first, then objective
+            let epoch = database.code_epoch(DbId::NativeSubjective);
+            match find(epoch, mine.local_epoch, &mine.local, service) {
+                Some(Some(known)) => return Ok((known, DbId::NativeSubjective)),
+                Some(None) => {}
+                None => {
+                    let ca = database
+                        .kv_get::<CodeRow, _>(DbId::NativeSubjective, &nt::code_key(service))?;
+                    let mut local = None;
+                    if let Some(mut ca) = ca {
+                        if ca.codeHash != [0u8; 32] {
+                            ca.flags &= CodeRow::LOCAL_SERVICE_FLAGS;
+                            ca.flags |= IS_LOCAL;
+                            check(
+                                has_record(database, DbId::NativeSubjective, &ca)?,
+                                "service code record is missing",
+                            )?;
+                            local = Some(ca);
+                        }
+                    }
+                    keep(
+                        database,
+                        DbId::NativeSubjective,
+                        epoch,
+                        &mut mine.local_epoch,
+                        &mut mine.local,
+                        service,
+                        local.clone(),
+                    );
+                    if let Some(ca) = local {
+                        return Ok((ca, DbId::NativeSubjective));
+                    }
+                }
             }
         }
-    }
-    // Use objective service
-    let ca = database.kv_get::<CodeRow, _>(DbId::Native, &nt::code_key(service))?;
-    let Some(mut ca) = ca else {
-        return Err(Error::msg(format!("unknown service account: {service}")));
-    };
-    check(ca.codeHash != [0u8; 32], "service account has no code")?;
-    ca.flags &= CodeRow::CHAIN_SERVICE_FLAGS;
-    Ok((ca, DbId::Native))
+        // Use objective service
+        let epoch = database.code_epoch(DbId::Native);
+        if let Some(known) = find(epoch, mine.chain_epoch, &mine.chain, service) {
+            return Ok((known, DbId::Native));
+        }
+        let ca = database.kv_get::<CodeRow, _>(DbId::Native, &nt::code_key(service))?;
+        let Some(mut ca) = ca else {
+            return Err(Error::msg(format!("unknown service account: {service}")));
+        };
+        check(ca.codeHash != [0u8; 32], "service account has no code")?;
+        ca.flags &= CodeRow::CHAIN_SERVICE_FLAGS;
+        check(
+            has_record(database, DbId::Native, &ca)?,
+            "service code record is missing",
+        )?;
+        keep(
+            database,
+            DbId::Native,
+            epoch,
+            &mut mine.chain_epoch,
+            &mut mine.chain,
+            service,
+            ca.clone(),
+        );
+        Ok((ca, DbId::Native))
+    })
 }
 
 impl ExecutionContext {
@@ -77,15 +249,15 @@ impl ExecutionContext {
         service: AccountNumber,
     ) -> Result<Rc<ExecutionContext>> {
         let database = &tc.block_context.db;
-        let (mut code, db) = get_code(tc, service)?;
+        // Which code runs, and that its record exists. The reads are
+        // remembered for as long as the code tables they were made from
+        // are unchanged (`open_service_code`).
+        let (mut code, db) =
+            open_service_code(database, service, tc.db_mode.get().is_subjective)?;
         // The code itself is read only to compile it. The record must
         // still exist, so that a node with the module cached and one
-        // without agree.
+        // without agree (`open_service_code` has checked that it does).
         let code_key = nt::code_by_hash_key(&code.codeHash, code.vmType, code.vmVersion);
-        check(
-            database.kv_contains(db, &psio::to_key(&code_key))?,
-            "service code record is missing",
-        )?;
         check(code.vmType == 0, "vmType is not 0")?;
         // The version a service was deployed under selects the execution
         // policy its code keeps until it is next deployed.

@@ -80,7 +80,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const REVISION_HEAD_PREFIX: u8 = 0;
@@ -158,6 +158,48 @@ fn fail<T>(message: &str) -> Result<T> {
     Err(Error::Message(message.to_string()))
 }
 
+/// Service code epochs (gofractally/psibase#2402; C++ `newCodeEpoch` in
+/// `usePsitri.cpp`).
+///
+/// Opening a service reads its code row and checks that the code record the
+/// row names exists: rows of the tables `CODE_TABLE` and
+/// `CODE_BY_HASH_TABLE`, in `native` for the chain's services and in
+/// `nativeSubjective` for the node's own. They change only when code is
+/// set, and were read for every service in every execution context. An
+/// epoch names one content of those two tables of one database, so that
+/// what an open found can be remembered (`execution_context.rs`) for as long
+/// as the epoch a context reads at is the same:
+///
+/// > two reads at the same epoch, which is not 0, see the same rows of the
+/// > two tables.
+///
+/// An epoch is a number taken from this counter, never used twice in the
+/// process. It is taken when a state is made whose two tables are not known
+/// to equal those of a state that has one: a revision read from the store,
+/// a revision written by a session that wrote a key of the two tables, the
+/// node-local databases when they are opened and each time a key of the two
+/// tables in `nativeSubjective` is published. A state made from another
+/// without such a write keeps the other's epoch. 0 is "not known": nothing
+/// is remembered at 0.
+///
+/// The counter is touched when an epoch is taken (opening the store, a
+/// block or a publication that sets code), never to read one.
+static LAST_CODE_EPOCH: AtomicU64 = AtomicU64::new(0);
+fn new_code_epoch() -> u64 {
+    LAST_CODE_EPOCH.fetch_add(1, Ordering::Relaxed) + 1
+}
+/// Whether a key of a native database is of the two tables an epoch covers.
+/// A key too short to name its table is taken to be.
+fn is_code_key(key: &[u8]) -> bool {
+    match key {
+        [high, low, ..] => {
+            let table = u16::from_be_bytes([*high, *low]);
+            table == psibase::CODE_TABLE || table == psibase::CODE_BY_HASH_TABLE
+        }
+        _ => true,
+    }
+}
+
 pub type Writer = storage::WriteSession;
 /// C++ `std::shared_ptr<Writer>`: a writer is a handle, copies are the same
 /// writer.
@@ -169,6 +211,9 @@ pub type IndependentRevision = [DbPtr; NUM_INDEPENDENT_DATABASES];
 #[derive(Default)]
 pub struct Revision {
     roots: [SharedRoot; NUM_CHAIN_DATABASES],
+    /// The epoch of the code tables of `roots[native]` (see
+    /// [`new_code_epoch`]).
+    code_epoch: u64,
 }
 pub type ConstRevisionPtr = Arc<Revision>;
 
@@ -176,6 +221,7 @@ impl Revision {
     fn clone_revision(&self) -> Revision {
         Revision {
             roots: self.roots.clone(),
+            code_epoch: self.code_epoch,
         }
     }
     /// The same trees behind handles of this thread's own
@@ -184,6 +230,7 @@ impl Revision {
     fn unshared(&self) -> Revision {
         Revision {
             roots: std::array::from_fn(|i| self.roots[i].unshared()),
+            code_epoch: self.code_epoch,
         }
     }
     /// The tree of one chain database.
@@ -211,6 +258,8 @@ fn load_revision(
     } else if null_if_not_found {
         return Ok(None);
     }
+    // Read from the store: nothing says which revision in memory it equals.
+    revision.code_epoch = new_code_epoch();
     Ok(Some(revision))
 }
 
@@ -306,8 +355,18 @@ struct SharedDatabaseImpl {
     /// C++ `head` under `headMutex`.
     head: Arc<Published<ConstRevisionPtr>>,
     subjective_mutex: WriteLock,
-    /// C++ `subjective` under `subjectiveSnapshotMutex`.
-    subjective: Arc<Published<IndependentRevision>>,
+    /// C++ `subjective` and `subjectiveCodeEpoch` under
+    /// `subjectiveSnapshotMutex`.
+    subjective: Arc<Published<PublishedSubjective>>,
+}
+
+/// The published node-local databases and the epoch of the code tables of
+/// their `nativeSubjective` (see [`new_code_epoch`]): one value, so whoever
+/// takes the roots has the epoch of those roots.
+#[derive(Clone, Default)]
+struct PublishedSubjective {
+    roots: IndependentRevision,
+    code_epoch: u64,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -364,7 +423,7 @@ pub struct SubjectiveStats {
 struct Local {
     callbacks: RefCell<Option<Rc<DatabaseCallbacks>>>,
     head: RefCell<Cached<ConstRevisionPtr>>,
-    subjective: RefCell<Cached<IndependentRevision>>,
+    subjective: RefCell<Cached<PublishedSubjective>>,
     /// The thread's storage session: the store's writer on the thread that
     /// opened it, a session that only reads on any other.
     session: storage::WriteSession,
@@ -462,7 +521,10 @@ impl SharedDatabaseImpl {
             top_root: Mutex::new(top_root),
             head: Arc::new(Published::new(Arc::new(head))),
             subjective_mutex: WriteLock::default(),
-            subjective: Arc::new(Published::new(subjective)),
+            subjective: Arc::new(Published::new(PublishedSubjective {
+                roots: subjective,
+                code_epoch: new_code_epoch(),
+            })),
         })
     }
 
@@ -638,9 +700,13 @@ impl SharedDatabase {
     /// C++ `SharedDatabaseImpl::getSubjective(db)`: one of the published
     /// node-local databases, as this thread's copy.
     fn get_native_subjective(&self, db: DbId) -> SharedRoot {
-        self.with_subjective(|subjective| subjective[independent_index(db)].clone())
+        self.with_subjective(|subjective| subjective.roots[independent_index(db)].clone())
     }
-    fn with_subjective<R>(&self, f: impl FnOnce(&IndependentRevision) -> R) -> R {
+    /// The epoch of the code tables of the published `nativeSubjective`.
+    fn subjective_code_epoch(&self) -> u64 {
+        self.with_subjective(|subjective| subjective.code_epoch)
+    }
+    fn with_subjective<R>(&self, f: impl FnOnce(&PublishedSubjective) -> R) -> R {
         let writer = self.local.writer;
         let mut cached = self.local.subjective.borrow_mut();
         let before = cached.reader.seen();
@@ -648,7 +714,10 @@ impl SharedDatabase {
             if writer {
                 published.clone()
             } else {
-                std::array::from_fn(|i| published[i].unshared())
+                PublishedSubjective {
+                    roots: std::array::from_fn(|i| published.roots[i].unshared()),
+                    code_epoch: published.code_epoch,
+                }
             }
         });
         let result = f(value);
@@ -674,7 +743,12 @@ impl SharedDatabase {
             top_root: Mutex::new(other.get_top_root()),
             head: Arc::new(Published::new(self.get_head())),
             subjective_mutex: WriteLock::default(),
-            subjective: Arc::new(Published::new(subjective)),
+            // (An epoch of its own: this database is published separately
+            // from now on.)
+            subjective: Arc::new(Published::new(PublishedSubjective {
+                roots: subjective,
+                code_epoch: new_code_epoch(),
+            })),
         });
         SharedDatabase {
             // (the C++ copy constructor leaves the callbacks null)
@@ -925,16 +999,22 @@ impl SharedDatabase {
         imp.subjective_mutex.lock()?;
         self.local.count(|s| s.direct_writes += 1);
         let result = (|| {
-            let mut proposed = self.get_subjective();
+            let (mut proposed, mut code_epoch) = self.get_subjective_with_epoch();
             let root = &mut proposed[independent_index(db)];
             for w in writes {
+                if db == DbId::NativeSubjective && is_code_key(&w.key) {
+                    code_epoch = new_code_epoch();
+                }
                 match &w.value {
                     Some(value) => writer.upsert(root, &w.key, value)?,
                     None => writer.remove(root, &w.key)?,
                 }
             }
             imp.publish_subjective(writer, &proposed)?;
-            imp.subjective.publish(proposed);
+            imp.subjective.publish(PublishedSubjective {
+                roots: proposed,
+                code_epoch,
+            });
             Ok(())
         })();
         imp.subjective_mutex.unlock();
@@ -967,7 +1047,12 @@ impl SharedDatabase {
 
     /// The published node-local databases, as this thread's copy.
     pub fn get_subjective(&self) -> IndependentRevision {
-        self.with_subjective(|subjective| subjective.clone())
+        self.with_subjective(|subjective| subjective.roots.clone())
+    }
+    /// The same with the epoch of the code tables of their
+    /// `nativeSubjective`, taken together.
+    fn get_subjective_with_epoch(&self) -> (IndependentRevision, u64) {
+        self.with_subjective(|subjective| (subjective.roots.clone(), subjective.code_epoch))
     }
     /// The write lock of the node-local databases, for a section
     /// ([`Database::checkout_subjective`] ... `commit_subjective`).
@@ -979,11 +1064,27 @@ impl SharedDatabase {
     }
     /// With the lock held: publication of what a section built. The caller
     /// built `updated` on what was published last, so publishing is replacing
-    /// the roots.
-    pub fn publish_subjective(&self, writer: &Writer, updated: IndependentRevision) -> Result<()> {
+    /// the roots. `code_changed`: the section wrote a key of the code tables
+    /// of `nativeSubjective`.
+    pub fn publish_subjective(
+        &self,
+        writer: &Writer,
+        updated: IndependentRevision,
+        code_changed: bool,
+    ) -> Result<()> {
         self.imp.owns(writer)?;
         self.imp.publish_subjective(writer, &updated)?;
-        self.imp.subjective.publish(updated);
+        // (The caller holds the write lock: what is published now is what
+        // it started on, and this thread's copy of it is current.)
+        let code_epoch = if code_changed {
+            new_code_epoch()
+        } else {
+            self.subjective_code_epoch()
+        };
+        self.imp.subjective.publish(PublishedSubjective {
+            roots: updated,
+            code_epoch,
+        });
         self.local.count(|s| s.published_sections += 1);
         Ok(())
     }
@@ -1077,6 +1178,21 @@ struct DatabaseImpl {
     // checkoutEmptySubjective: a section on empty databases that is never
     // published (a speculative run). It takes no lock.
     subjective_isolated: bool,
+    // Service code epochs (see `new_code_epoch`), as this database reads.
+    //
+    // The chain's: the open session has written a key of the code tables of
+    // `native` (or replaced its tree), so what it reads there is no longer
+    // what its base revision holds. It stays set until the top-level
+    // session ends, whatever a nested session that is rolled back takes
+    // away again: the rows are then read from the store, as they always
+    // were.
+    native_code_changed: bool,
+    // The node's: the epoch of the published databases the open section was
+    // started on (0 for a section on empty databases), and whether the
+    // section has written a key of the code tables of `nativeSubjective`;
+    // that too stays set until the section's last level ends.
+    section_code_epoch: u64,
+    section_code_changed: bool,
     subjective_revisions: Vec<SubjectiveRevision>,
     subjective_limit: usize,
     socket_changes: Vec<SocketChange>,
@@ -1109,6 +1225,41 @@ impl DatabaseImpl {
         )?;
         self.subjective_dirty = true;
         Ok(())
+    }
+    /// The epoch a read of the code tables of `db` (native or
+    /// nativeSubjective) is made at now; 0 if it has none, or if no session
+    /// is open (a read then fails, and must go on failing).
+    fn code_epoch(&self, db: DbId) -> u64 {
+        if self.reading().is_err() {
+            return 0;
+        }
+        match db {
+            DbId::Native => match &self.read_only_revision {
+                Some(revision) => revision.code_epoch,
+                None if self.native_code_changed => 0,
+                None => self.base_revision.code_epoch,
+            },
+            DbId::NativeSubjective => {
+                if self.subjective_revisions.is_empty() {
+                    self.shared.subjective_code_epoch()
+                } else if self.section_code_changed {
+                    0
+                } else {
+                    self.section_code_epoch
+                }
+            }
+            _ => 0,
+        }
+    }
+    /// The epoch of the code tables of the open write session's state, for
+    /// a revision made of it: the base revision's if the session wrote no
+    /// key of them and the base has one, a new one otherwise.
+    fn state_code_epoch(&self) -> u64 {
+        if !self.native_code_changed && self.base_revision.code_epoch != 0 {
+            self.base_revision.code_epoch
+        } else {
+            new_code_epoch()
+        }
     }
     fn release_subjective(&mut self) {
         if self.subjective_locked {
@@ -1231,6 +1382,7 @@ impl DatabaseImpl {
     }
     fn end_write(&mut self) {
         self.writing = false;
+        self.native_code_changed = false;
         self.deferred = Default::default();
         self.frames.clear();
         for changes in &mut self.pending {
@@ -1289,6 +1441,7 @@ impl DatabaseImpl {
         if !self.writing {
             self.work.roots = self.base_revision.roots.clone();
             self.writing = true;
+            self.native_code_changed = false;
         } else {
             let mut frame = Frame::default();
             for i in 0..NUM_CHAIN_DATABASES {
@@ -1317,7 +1470,9 @@ impl DatabaseImpl {
         check(self.write_session.is_some(), "writeSession is missing")?;
         check(self.writing && self.frames.is_empty(), "not final commit")?;
         self.fold(true)?;
-        let rev = Arc::new(self.work.clone_revision());
+        let mut rev = self.work.clone_revision();
+        rev.code_epoch = self.state_code_epoch();
+        let rev = Arc::new(rev);
         self.shared
             .imp
             .write_revision(self.write_session()?, block_id, &rev)?;
@@ -1347,6 +1502,7 @@ impl DatabaseImpl {
         }
         self.fold(false)?;
         let mut result = self.work.clone_revision();
+        result.code_epoch = self.state_code_epoch();
         // What is kept aside until the end is in the trees handed out all the
         // same: applied to a copy, and kept.
         for i in 0..NUM_CHAIN_DATABASES {
@@ -1366,6 +1522,8 @@ impl DatabaseImpl {
         self.subjective_revisions
             .resize(2, SubjectiveRevision::default());
         self.subjective_isolated = true;
+        self.section_code_epoch = 0;
+        self.section_code_changed = false;
         self.callback_flags = 0;
         Ok(())
     }
@@ -1385,12 +1543,16 @@ impl DatabaseImpl {
                 self.subjective_locked = true;
                 self.shared.local.count(|s| s.locked_sections += 1);
             }
+            // The roots and their epoch, taken together
+            let (roots, epoch) = self.shared.get_subjective_with_epoch();
             self.subjective_revisions.push(SubjectiveRevision {
                 socket_change_pos: 0,
-                db: self.shared.get_subjective(),
+                db: roots,
                 temporary_db: self.temporary_db.clone(),
                 temp_mark: self.temp_pending.save(),
             });
+            self.section_code_epoch = epoch;
+            self.section_code_changed = false;
             self.callback_flags = 0;
         }
         let mut top = self.subjective_revisions.last().expect("not empty").clone();
@@ -1453,7 +1615,8 @@ impl DatabaseImpl {
                         return Ok(false);
                     }
                 }
-                self.shared.publish_subjective(session, updated)?;
+                self.shared
+                    .publish_subjective(session, updated, self.section_code_changed)?;
             } else if self.detached && !self.socket_changes.is_empty() {
                 // A thread that is not the writer publishes nothing. The
                 // sockets it can name are its own (its socket set has no
@@ -1698,6 +1861,9 @@ impl Database {
                 subjective_locked: false,
                 subjective_dirty: false,
                 subjective_isolated: false,
+                native_code_changed: false,
+                section_code_epoch: 0,
+                section_code_changed: false,
                 subjective_revisions: Vec::new(),
                 subjective_limit: 0,
                 socket_changes: Vec::new(),
@@ -1753,6 +1919,9 @@ impl Database {
             "adoptRoot needs the top-level write session",
         )?;
         check(imp.deferred[db as usize], "adoptRoot needs deferFold")?;
+        if db == DbId::Native {
+            imp.native_code_changed = true;
+        }
         imp.work.roots[db as usize] = from.roots[db as usize].clone();
         Ok(())
     }
@@ -1892,6 +2061,12 @@ impl Database {
         let session = imp.writing()?;
         if is_independent(db) {
             imp.subjective_write()?;
+            if db == DbId::NativeSubjective && is_code_key(key) {
+                imp.section_code_changed = true;
+            }
+        }
+        if db == DbId::Native && is_code_key(key) {
+            imp.native_code_changed = true;
         }
         if kept_aside(db) {
             // On a thread that is not the writer the changes stay aside
@@ -1926,6 +2101,12 @@ impl Database {
         let session = imp.writing()?;
         if is_independent(db) {
             imp.subjective_write()?;
+            if db == DbId::NativeSubjective && is_code_key(key) {
+                imp.section_code_changed = true;
+            }
+        }
+        if db == DbId::Native && is_code_key(key) {
+            imp.native_code_changed = true;
         }
         if kept_aside(db) {
             if !imp.detached {
@@ -2071,6 +2252,31 @@ impl Database {
 
     pub fn set_callback_flags(&self, flags: CallbackFlags) {
         self.imp.borrow_mut().callback_flags |= flags;
+    }
+
+    /// The epoch at which this database reads the service code tables
+    /// (`CODE_TABLE`, `CODE_BY_HASH_TABLE`) of `db`, which is `Native` or
+    /// `NativeSubjective`, now; 0 if it has none (gofractally/psibase#2402;
+    /// C++ `Database::codeEpoch`).
+    ///
+    /// Two reads of those tables at the same epoch, which is not 0, see the
+    /// same rows, whichever database object, session, thread, block or fork
+    /// they are made from. So what an open of a service found may be used
+    /// again while the epoch read here is the one it was found at
+    /// (`execution_context.rs`).
+    ///
+    /// The epoch of `Native` is the base revision's until the open session
+    /// writes a key of the two tables, and 0 from then until the top-level
+    /// session ends (also when a nested session that made the write is
+    /// rolled back). A revision keeps its base's epoch exactly when the
+    /// session that made it wrote no such key; otherwise it has one of its
+    /// own. The epoch of `NativeSubjective` is that of what is published,
+    /// replaced by every publication that includes a write of a key of the
+    /// two tables; inside a section it is that of what the section started
+    /// on until the section writes such a key, then 0, and 0 in a section
+    /// on empty databases.
+    pub fn code_epoch(&self, db: DbId) -> u64 {
+        self.imp.borrow().code_epoch(db)
     }
 }
 
