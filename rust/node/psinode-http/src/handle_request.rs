@@ -196,7 +196,7 @@ impl HttpConfig {
     ///   the reason (after the request itself was checked as the C++
     ///   checks it);
     /// * `perf`: the C++ `Perf` object with the memory and task statistics
-    ///   of the platform (`perf.rs`: macOS; null elsewhere) and no event
+    ///   of the platform (`perf.rs`: macOS and Linux; null elsewhere) and no event
     ///   statistics; `metrics`: an empty OpenMetrics exposition.
     pub fn with_native_defaults(mut self) -> HttpConfig {
         const NO_KEYS: &str = "this node holds no keys";

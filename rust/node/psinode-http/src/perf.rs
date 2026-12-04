@@ -23,8 +23,45 @@
 //! `wasmMemory`; a mapping of a file inside the database directory is
 //! `database`; of what is left, an executable mapping is `code`, a mapping
 //! of a file is `data`, and the rest (anonymous memory, `[heap]`,
-//! `[stack]`) is `unclassified`. The Rust node has no Linux implementation
-//! yet: `memory` and `tasks` are null there.
+//! `[stack]`) is `unclassified`. A mapping is counted whole, for the
+//! first range it intersects. The Rust node does the same (below,
+//! "Linux").
+//!
+//! # The wasm engine's ranges
+//!
+//! The C++ node asks its engine: `SharedState::codeSpan()` (every cached
+//! module's allocator and code span, under the cache's mutex) and
+//! `linearMemorySpan()` (each execution memory's span, under the shared
+//! state's mutex). psizam's own engines answer; the C++ wasmtime engine
+//! answers with nothing ("wasmtime owns its code and memory mappings"), so
+//! a C++ node on wasmtime reports 0 for both. The Rust node, which is on
+//! wasmtime, keeps the ranges itself: `psizam::engine::ranges` (the
+//! reservation of each instance pool, found once when the engine is made; the memory
+//! of each live instance outside a pool, in a list per thread; the image
+//! of each loaded module). [`engine_ranges`] takes them, sorted, for each
+//! measurement on both platforms.
+//!
+//! # Linux
+//!
+//! **Memory.** `/proc/self/smaps` is read whole and each mapping's `Rss`
+//! goes to a group by the rule above ([`procfs::classify_smaps`]), with the
+//! engine's ranges and the database directory resolved (`canonicalize`).
+//! The groups are what the mappings add up to; nothing is a remainder.
+//! The kernel walks the page tables of every mapping to answer, so the
+//! result is kept and reused as on macOS (100 times its cost). The C++
+//! node reads it again on every request.
+//!
+//! **Threads.** For each entry of `/proc/self/task`: `stat` gives the
+//! thread id, `majflt` (field 12), `utime` and `stime` (fields 14 and 15,
+//! in clock ticks; `sysconf(_SC_CLK_TCK)` a second, converted to
+//! microseconds as the C++ does); `comm` the name; `io` `read_bytes` and
+//! `write_bytes` (0 if the file cannot be read). The fields of `stat` are
+//! counted from the LAST `)`: the second field is the name in parentheses
+//! and a name may hold spaces and parentheses. (The C++ splits the line on
+//! white space, so a thread named `a b` shifts every field by one there.)
+//! A thread whose `stat` cannot be read has ended and is left out. `group`
+//! is as on macOS; the node's own thread is the one the caller names (the
+//! C++ takes the process's first thread).
 //!
 //! # macOS (the algorithm; `programs/psinode/main.cpp` has the same one
 //! # under `__APPLE__`, step for step)
@@ -40,14 +77,29 @@
 //!    process or not), which is not the question. If the sysctl cannot be
 //!    set there is no answer: `memory` is null.
 //! 1. *Ranges.* The caller gives address ranges whose group it knows (the
-//!    wasm engine's code and linear memories; the Rust node has none, see
-//!    below), sorted. A cursor goes through them: the region at or after
+//!    wasm engine's code and linear memories, see above), sorted. A cursor goes through them: the region at or after
 //!    the cursor is asked for with `mach_vm_region_recurse` (full info; a
 //!    submap is entered: depth + 1, same address). While that region
 //!    starts before the range ends, `pages_resident` times the page size
 //!    is added to the range's group and the cursor moves to the region's
 //!    end, so a region is counted once, for the first range it
 //!    intersects (the C++ rule on Linux).
+//!
+//!    Compiled code (`wasmCode`) is not asked for by region but with
+//!    `mincore` over the range: the pages of it that are in memory. The
+//!    engine maps a module's image once and then gives its parts their
+//!    protections, which leaves several regions on one memory object, and
+//!    for a region whose object is mapped more than once the kernel goes
+//!    through every region of the process to tell whether the other
+//!    mappings are this process's own. A running node has some 80,000
+//!    regions (the kernel keeps a reservation in pieces of 128 MB and the
+//!    two instance pools reserve terabytes) and about a hundred modules
+//!    with three regions each: measured, 3 ms a region and 0.6 to 1.9 s a
+//!    measurement. `mincore` looks at the pages and nothing else; the
+//!    image is anonymous memory of this process alone, so a page of it in
+//!    memory is a page this process holds. (A pool's reservation is gone
+//!    through region by region, about 17,000 of them without pages, which
+//!    the kernel answers in under a microsecond each.)
 //! 2. *Files.* `proc_pidinfo(PROC_PIDREGIONPATHINFO2)` from address 0:
 //!    each call answers the next region at or after the address that maps
 //!    a file, with the file's path, and the walk goes on at that region's
@@ -76,9 +128,6 @@
 //!   are the node's own binary and other mapped files.
 //! * Compressed (swapped) memory is not resident and is not counted, as
 //!   Linux does not count swap in `Rss`.
-//! * The Rust node runs wasm on wasmtime, whose code and linear memories
-//!   are anonymous mappings the node does not track: `wasmMemory` and
-//!   `wasmCode` are 0 and that memory is in `unclassified`.
 //! * Neither `PROC_PIDREGIONPATHINFO2` (22; XNU `bsd/sys/proc_info.h`,
 //!   since 10.9) nor the sysctl is in the SDK's headers. The documented
 //!   way is to walk every region with `mach_vm_region_recurse` and ask
@@ -146,6 +195,48 @@ pub struct ThreadInfo {
     pub written: u64,
 }
 
+/// The group of a mapping whose group is known before the system is asked
+/// what kind of mapping it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Database,
+    Code,
+    Data,
+    WasmMemory,
+    WasmCode,
+}
+
+/// An address range the caller knows the group of (C++ `RegionInfo`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range {
+    pub begin: u64,
+    pub end: u64,
+    pub group: Group,
+}
+
+/// The wasm engine's linear memories and compiled code at this moment,
+/// sorted by address (module comment, "The wasm engine's ranges").
+pub fn engine_ranges() -> Vec<Range> {
+    let engine = psizam::engine::ranges::snapshot();
+    let of = |group| move |r: &std::ops::Range<usize>| Range { begin: r.start as u64, end: r.end as u64, group };
+    let mut ranges: Vec<Range> =
+        engine.memory.iter().map(of(Group::WasmMemory)).chain(engine.code.iter().map(of(Group::WasmCode))).collect();
+    ranges.sort_unstable_by_key(|r| r.begin);
+    ranges
+}
+
+/// C++ `psibase::storage::databaseMapping`: `file` is inside `directory`,
+/// by path components.
+pub fn database_mapping(file: &Path, directory: &Path) -> bool {
+    if !directory.is_absolute() {
+        return false;
+    }
+    match file.strip_prefix(directory) {
+        Ok(rest) => !rest.as_os_str().is_empty(),
+        Err(_) => false,
+    }
+}
+
 /// The id of the calling thread, as `tasks[].id` identifies it before it
 /// is reduced to 31 bits. 0 where threads are not reported.
 pub fn current_thread_id() -> u64 {
@@ -153,20 +244,73 @@ pub fn current_thread_id() -> u64 {
     {
         mach::current_thread_id()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::current_thread_id()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         0
+    }
+}
+
+/// One measurement of the memory, not cached.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn measure_memory(ranges: &[Range], database_directory: &Path) -> Option<MemStats> {
+    #[cfg(target_os = "macos")]
+    {
+        mach::measure_memory(ranges, database_directory).map(|(stats, _, _)| stats)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::measure_memory(ranges, database_directory)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod cache {
+    use super::MemStats;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    struct Cached {
+        directory: PathBuf,
+        at: Instant,
+        cost: Duration,
+        value: MemStats,
+    }
+    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+    /// A measurement is reused for this many times what it cost to make.
+    const REUSE_FACTOR: u32 = 100;
+
+    pub fn memory(database_directory: &Path) -> Option<MemStats> {
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cache.as_ref() {
+            if c.directory == database_directory && c.at.elapsed() < c.cost * REUSE_FACTOR {
+                return Some(c.value.clone());
+            }
+        }
+        let start = Instant::now();
+        let value = super::measure_memory(&super::engine_ranges(), database_directory)?;
+        *cache = Some(Cached {
+            directory: database_directory.to_path_buf(),
+            at: Instant::now(),
+            cost: start.elapsed(),
+            value: value.clone(),
+        });
+        Some(value)
     }
 }
 
 /// The memory statistics of this process, or `None` where there is no
 /// implementation.
 pub fn memory(database_directory: &Path) -> Option<MemStats> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        mach::cached_memory(database_directory)
+        cache::memory(database_directory)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = database_directory;
         None
@@ -196,7 +340,11 @@ pub fn tasks(chain_thread: u64) -> Option<Vec<ThreadInfo>> {
                 .collect(),
         )
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::tasks(chain_thread)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = chain_thread;
         None
@@ -204,7 +352,7 @@ pub fn tasks(chain_thread: u64) -> Option<Vec<ThreadInfo>> {
 }
 
 /// C++ `getThreadInfo`, the group of a thread.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn group(is_chain: bool, name: &str) -> &'static str {
     if is_chain {
         "chain"
@@ -267,11 +415,11 @@ pub fn json(timestamp: u64, memory: Option<&MemStats>, tasks: Option<&[ThreadInf
 #[cfg(target_os = "macos")]
 pub(crate) mod mach {
     use super::MemStats;
+    pub use super::{database_mapping, Group, Range};
     use std::ffi::c_void;
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
 
     /// The Mach and libproc calls, declared by hand (no crate; they are in
     /// libSystem). Layouts from the SDK's `mach/task_info.h`,
@@ -413,6 +561,7 @@ pub(crate) mod mach {
             pub fn thread_info(thread: u32, flavor: u32, info: *mut i32, count: *mut u32) -> i32;
             pub fn mach_port_deallocate(task: u32, name: u32) -> i32;
             pub fn mach_vm_deallocate(task: u32, address: u64, size: u64) -> i32;
+            pub fn mincore(address: *const c_void, length: usize, pages: *mut u8) -> i32;
             pub fn pthread_threadid_np(thread: *mut c_void, id: *mut u64) -> i32;
             pub fn sysctlbyname(
                 name: *const std::ffi::c_char,
@@ -447,28 +596,6 @@ pub(crate) mod mach {
         (kr == sys::KERN_SUCCESS).then_some(info)
     }
 
-    /// The group of a region (module comment, step 3).
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Group {
-        Database,
-        Code,
-        Data,
-        // Only from a caller's ranges. The Rust node has none; the C++
-        // node, whose algorithm this is, does.
-        #[allow(dead_code)]
-        WasmMemory,
-        #[allow(dead_code)]
-        WasmCode,
-    }
-
-    /// An address range the caller knows the group of (C++ `RegionInfo`).
-    #[derive(Clone, Copy, Debug)]
-    pub struct Range {
-        pub begin: u64,
-        pub end: u64,
-        pub group: Group,
-    }
-
     /// Resident bytes per group, by `pages_resident` (module comment,
     /// steps 1 to 3). Call it in footprint mode.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -491,18 +618,6 @@ pub(crate) mod mach {
                 Group::WasmMemory => self.wasm_memory += bytes,
                 Group::WasmCode => self.wasm_code += bytes,
             }
-        }
-    }
-
-    /// C++ `psibase::storage::databaseMapping`: `file` is inside
-    /// `directory`, by path components.
-    pub fn database_mapping(file: &Path, directory: &Path) -> bool {
-        if !directory.is_absolute() {
-            return false;
-        }
-        match file.strip_prefix(directory) {
-            Ok(rest) => !rest.as_os_str().is_empty(),
-            Err(_) => false,
         }
     }
 
@@ -576,6 +691,22 @@ pub(crate) mod mach {
         ))
     }
 
+    /// The bytes of `begin..end` whose pages are in memory, by `mincore`
+    /// (module comment, step 1, compiled code). 0 if any of it is not
+    /// mapped (the module was dropped in between).
+    fn in_core(begin: u64, end: u64, page: u64) -> u64 {
+        const MINCORE_INCORE: u8 = 1;
+        let begin = begin / page * page;
+        let pages = end.saturating_sub(begin).div_ceil(page) as usize;
+        let mut state = vec![0u8; pages];
+        // SAFETY: `state` has a byte for every page of the range.
+        let rc = unsafe { sys::mincore(begin as *const c_void, pages * page as usize, state.as_mut_ptr()) };
+        if rc != 0 {
+            return 0;
+        }
+        state.iter().filter(|s| **s & MINCORE_INCORE != 0).count() as u64 * page
+    }
+
     /// Module comment, steps 1 to 3. `ranges` must be sorted by `begin`.
     /// `directory`: the database directory, resolved (`canonicalize`).
     pub fn walk_regions(ranges: &[Range], directory: &Path) -> RegionSums {
@@ -586,6 +717,11 @@ pub(crate) mod mach {
         // Step 1.
         let mut cursor = 0u64;
         for range in ranges {
+            if range.group == Group::WasmCode {
+                sums.add(range.group, in_core(range.begin.max(cursor), range.end, page));
+                cursor = cursor.max(range.end);
+                continue;
+            }
             cursor = cursor.max(range.begin);
             while cursor < range.end {
                 let Some(region) = region_at(cursor, 0) else { break };
@@ -692,35 +828,6 @@ pub(crate) mod mach {
         Some((combine(&sums, info.resident_size), info, sums))
     }
 
-    struct Cached {
-        directory: PathBuf,
-        at: Instant,
-        cost: Duration,
-        value: MemStats,
-    }
-    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
-    /// A measurement is reused for this many times what it cost to make.
-    const REUSE_FACTOR: u32 = 100;
-
-    pub fn cached_memory(database_directory: &Path) -> Option<MemStats> {
-        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = cache.as_ref() {
-            if c.directory == database_directory && c.at.elapsed() < c.cost * REUSE_FACTOR {
-                return Some(c.value.clone());
-            }
-        }
-        let start = Instant::now();
-        // No ranges: wasmtime's memory is not tracked (module comment).
-        let (value, _, _) = measure_memory(&[], database_directory)?;
-        *cache = Some(Cached {
-            directory: database_directory.to_path_buf(),
-            at: Instant::now(),
-            cost: start.elapsed(),
-            value: value.clone(),
-        });
-        Some(value)
-    }
-
     /// A thread of this process. Times in microseconds.
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub struct Thread {
@@ -792,6 +899,200 @@ pub(crate) mod mach {
             unsafe { sys::mach_port_deallocate(task, port) };
         }
         unsafe { sys::mach_vm_deallocate(task, list as u64, u64::from(count) * std::mem::size_of::<u32>() as u64) };
+        Some(result)
+    }
+}
+
+/// The parsers of the Linux `/proc` files. They are here for every
+/// platform so that their tests run wherever the crate is tested.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod procfs {
+    use super::{database_mapping, Group, MemStats, Range};
+    use std::path::Path;
+
+    /// The first line of a mapping in `smaps` (C++ `parse_map_line`):
+    /// `begin-end perms offset dev inode   pathname`.
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Mapping<'a> {
+        pub begin: u64,
+        pub end: u64,
+        pub executable: bool,
+        /// Empty for an anonymous mapping; `[heap]`, `[stack]`, ... for
+        /// the kernel's own; else a file, as the kernel names it (with
+        /// ` (deleted)` after it if the file was removed).
+        pub pathname: &'a str,
+    }
+
+    /// `None` for a line that is not the first line of a mapping (the
+    /// `Key:   value` lines that follow one).
+    pub fn parse_map_line(line: &str) -> Option<Mapping<'_>> {
+        let (addresses, rest) = line.split_once(' ')?;
+        let (begin, end) = addresses.split_once('-')?;
+        let begin = u64::from_str_radix(begin, 16).ok()?;
+        let end = u64::from_str_radix(end, 16).ok()?;
+        let mut rest = rest;
+        let mut field = || {
+            rest = rest.trim_start_matches(' ');
+            let end = rest.find(' ').unwrap_or(rest.len());
+            let (field, after) = rest.split_at(end);
+            rest = after;
+            field
+        };
+        let perms = field();
+        let (_offset, _device, _inode) = (field(), field(), field());
+        Some(Mapping { begin, end, executable: perms.contains('x'), pathname: rest.trim_start_matches(' ') })
+    }
+
+    /// The value of a `Key:   <n> kB` line after its key, in bytes (C++
+    /// `parse_mapping_field`).
+    pub fn parse_kb(value: &str) -> Option<u64> {
+        value.trim_start_matches(' ').strip_suffix(" kB")?.parse::<u64>().ok()?.checked_mul(1024)
+    }
+
+    /// C++ `getMemStats`: the `Rss` of every mapping of `smaps`, by group.
+    /// `ranges` sorted by `begin`; `directory` the database directory,
+    /// resolved.
+    pub fn classify_smaps(smaps: &str, ranges: &[Range], directory: &Path) -> MemStats {
+        let mut stats = MemStats { database: Some(0), database_attribution: "file-backed", ..MemStats::default() };
+        let mut add = |mapping: &Mapping<'_>, rss: u64| {
+            // C++ `RegionInfo::get`: the first range the mapping
+            // intersects.
+            let first = ranges.partition_point(|r| r.end <= mapping.begin);
+            let group = match ranges.get(first) {
+                Some(range) if range.begin < mapping.end => Some(range.group),
+                _ if database_mapping(Path::new(mapping.pathname), directory) => Some(Group::Database),
+                _ => None,
+            };
+            let special = mapping.pathname.starts_with('[') && mapping.pathname.ends_with(']');
+            let to = match group {
+                Some(Group::Database) => stats.database.get_or_insert(0),
+                Some(Group::WasmCode) => &mut stats.wasm_code,
+                Some(Group::WasmMemory) => &mut stats.wasm_memory,
+                Some(Group::Code) => &mut stats.code,
+                Some(Group::Data) => &mut stats.data,
+                None if mapping.executable => &mut stats.code,
+                None if !mapping.pathname.is_empty() && !special => &mut stats.data,
+                None => &mut stats.unclassified,
+            };
+            *to += rss;
+        };
+        let mut current: Option<(Mapping<'_>, u64)> = None;
+        for line in smaps.lines() {
+            if let Some(mapping) = parse_map_line(line) {
+                if let Some((mapping, rss)) = current.take() {
+                    add(&mapping, rss);
+                }
+                current = Some((mapping, 0));
+            } else if let (Some(value), Some((_, rss))) = (line.strip_prefix("Rss:"), current.as_mut()) {
+                *rss = parse_kb(value).unwrap_or(0);
+            }
+        }
+        if let Some((mapping, rss)) = current {
+            add(&mapping, rss);
+        }
+        stats
+    }
+
+    /// What `/proc/<pid>/task/<tid>/stat` says that the answer has.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    pub struct Stat {
+        pub id: i32,
+        pub major_faults: u64,
+        /// Clock ticks.
+        pub utime: u64,
+        pub stime: u64,
+    }
+
+    /// The fields are counted from the last `)` (module comment).
+    pub fn parse_stat(stat: &str) -> Option<Stat> {
+        let id = stat[..stat.find(" (")?].trim().parse().ok()?;
+        // After the name: state is field 3.
+        let mut fields = stat[stat.rfind(')')? + 1..].split_ascii_whitespace();
+        let mut field = |number: usize, at: &mut usize| -> Option<u64> {
+            let value = fields.nth(number - *at)?.parse().ok()?;
+            *at = number + 1;
+            Some(value)
+        };
+        let mut at = 3;
+        Some(Stat { id, major_faults: field(12, &mut at)?, utime: field(14, &mut at)?, stime: field(15, &mut at)? })
+    }
+
+    /// C++ `read_as_microseconds`.
+    pub fn ticks_to_microseconds(ticks: u64, ticks_per_second: u64) -> u64 {
+        ticks / ticks_per_second * 1_000_000 + (ticks % ticks_per_second) * 1_000_000 / ticks_per_second
+    }
+
+    /// `read_bytes` and `write_bytes` of `/proc/<pid>/task/<tid>/io`.
+    pub fn parse_io(io: &str) -> (u64, u64) {
+        let (mut read, mut written) = (0, 0);
+        for line in io.lines() {
+            match line.split_once(": ") {
+                Some(("read_bytes", value)) => read = value.trim().parse().unwrap_or(0),
+                Some(("write_bytes", value)) => written = value.trim().parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+        (read, written)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) mod linux {
+    use super::{group, procfs, MemStats, Range, ThreadInfo};
+    use std::path::Path;
+
+    extern "C" {
+        fn sysconf(name: i32) -> i64;
+    }
+    /// `<bits/confname.h>`, the same on every Linux architecture.
+    const SC_CLK_TCK: i32 = 2;
+
+    /// The kernel's id of the calling thread (what `gettid` answers and
+    /// `/proc/self/task` lists): `/proc/thread-self` is a link to
+    /// `<pid>/task/<tid>`. Should that fail, the process's id, which is
+    /// its first thread's.
+    pub fn current_thread_id() -> u64 {
+        std::fs::read_link("/proc/thread-self")
+            .ok()
+            .and_then(|link| link.file_name()?.to_str()?.parse().ok())
+            .unwrap_or_else(|| u64::from(std::process::id()))
+    }
+
+    /// Module comment, "Linux", memory.
+    pub fn measure_memory(ranges: &[Range], database_directory: &Path) -> Option<MemStats> {
+        let smaps = std::fs::read("/proc/self/smaps").ok()?;
+        let directory = std::fs::canonicalize(database_directory).unwrap_or_else(|_| database_directory.to_path_buf());
+        Some(procfs::classify_smaps(&String::from_utf8_lossy(&smaps), ranges, &directory))
+    }
+
+    /// Module comment, "Linux", threads.
+    pub fn tasks(chain_thread: u64) -> Option<Vec<ThreadInfo>> {
+        // SAFETY: a plain call.
+        let ticks_per_second = match unsafe { sysconf(SC_CLK_TCK) } {
+            n if n > 0 => n as u64,
+            _ => 100,
+        };
+        let mut result = Vec::new();
+        for entry in std::fs::read_dir("/proc/self/task").ok()? {
+            let Ok(entry) = entry else { continue };
+            let task = entry.path();
+            let Some(stat) = std::fs::read(task.join("stat")).ok().and_then(|s| procfs::parse_stat(&String::from_utf8_lossy(&s)))
+            else {
+                continue;
+            };
+            let name = std::fs::read(task.join("comm")).unwrap_or_default();
+            let name = String::from_utf8_lossy(&name);
+            let (read, written) = std::fs::read_to_string(task.join("io")).map(|io| procfs::parse_io(&io)).unwrap_or((0, 0));
+            result.push(ThreadInfo {
+                id: stat.id,
+                group: group(stat.id as u64 == chain_thread, name.trim_end_matches('\n')),
+                user: procfs::ticks_to_microseconds(stat.utime, ticks_per_second),
+                system: procfs::ticks_to_microseconds(stat.stime, ticks_per_second),
+                page_faults: stat.major_faults,
+                read,
+                written,
+            });
+        }
         Some(result)
     }
 }
@@ -965,6 +1266,29 @@ mod macos_tests {
         unsafe { munmap(p, len) };
     }
 
+    /// Compiled code is counted by page, whatever regions it is in.
+    #[test]
+    fn code_ranges_are_counted_by_page() {
+        const PROT_WRITE: i32 = 2;
+        const MAP_PRIVATE: i32 = 2;
+        const MAP_ANON: i32 = 0x1000;
+        let len = 8 * MB as usize;
+        let p = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0) };
+        assert_ne!(p as isize, -1);
+        // The second quarter, and a range that starts and ends inside a
+        // page.
+        unsafe { std::ptr::write_bytes((p as *mut u8).add(len / 4), 1, len / 4) };
+        let range = mach::Range { begin: p as u64 + 100, end: p as u64 + len as u64 - 100, group: mach::Group::WasmCode };
+        let (stats, info, _) = mach::measure_memory(&[range], std::path::Path::new("/nonexistent/db")).unwrap();
+        assert_eq!(stats.wasm_code, len as u64 / 4, "{stats:?}");
+        assert_eq!(stats.wasm_memory, 0);
+        assert_eq!(stats.sum(), { info.resident_size });
+        unsafe { munmap(p, len) };
+        // A range that is not mapped any more counts nothing.
+        let (stats, _, _) = mach::measure_memory(&[range], std::path::Path::new("/nonexistent/db")).unwrap();
+        assert_eq!(stats.wasm_code, 0);
+    }
+
     #[test]
     fn unclassified_is_the_remainder() {
         let sums = mach::RegionSums { database: 25, code: 10, data: 5, files: 3, ..Default::default() };
@@ -1036,5 +1360,386 @@ mod macos_tests {
         }
         assert_eq!(refs(port), before);
         unsafe { sys::mach_port_deallocate(sys::mach_task_self_, port) };
+    }
+}
+
+/// The Linux parsers, from text: they run on every platform.
+#[cfg(test)]
+mod procfs_tests {
+    use super::procfs::*;
+    use super::*;
+
+    /// An excerpt of a node's `/proc/self/smaps` (x86-64, Linux 6.8), with
+    /// the fields of each mapping cut down to a few and the addresses of
+    /// the engine's mappings chosen for the test.
+    const SMAPS: &str = "\
+55d0c8a00000-55d0c8e00000 r--p 00000000 fd:01 1310790                    /usr/local/bin/psinode-rs
+Size:               4096 kB
+KernelPageSize:        4 kB
+Rss:                3072 kB
+Pss:                3072 kB
+VmFlags: rd mr mw me sd
+55d0c8e00000-55d0c9c00000 r-xp 00400000 fd:01 1310790                    /usr/local/bin/psinode-rs
+Size:              14336 kB
+Rss:                9000 kB
+VmFlags: rd ex mr mw me sd
+55d0ca000000-55d0ca100000 rw-p 00000000 00:00 0                          [heap]
+Size:               1024 kB
+Rss:                 512 kB
+VmFlags: rd wr mr mw me ac sd
+7f0000000000-7f0000010000 rw-p 00000000 00:00 0
+Size:                 64 kB
+Rss:                  48 kB
+VmFlags: rd wr mr mw me ac sd
+7f0000010000-7f00ffffc000 ---p 00000000 00:00 0
+Size:            4194224 kB
+Rss:                   0 kB
+VmFlags: mr mw me sd
+7f00ffffc000-7f0100000000 rw-p 00000000 00:01 2054                       /memfd:wasm-memory-image (deleted)
+Size:                 16 kB
+Rss:                  16 kB
+VmFlags: rd wr mr mw me ac sd
+7f2000000000-7f2000020000 r-xp 00000000 00:00 0
+Size:                128 kB
+Rss:                 100 kB
+VmFlags: rd ex mr mw me sd
+7f2000020000-7f2000030000 r-xp 00000000 00:00 0
+Size:                 64 kB
+Rss:                  20 kB
+VmFlags: rd ex mr mw me sd
+7f3000000000-7f3040000000 rw-s 00000000 fd:01 2621444                    /var/lib/psibase/my db/data/segs
+Size:            1048576 kB
+Rss:              204800 kB
+VmFlags: rd wr sh mr mw me ms sd
+7f3040000000-7f3040001000 rw-s 00000000 fd:01 2621445                    /var/lib/psibase/my db-other/header
+Size:                  4 kB
+Rss:                   4 kB
+VmFlags: rd wr sh mr mw me ms sd
+7f4000000000-7f4000200000 r-xp 00000000 fd:01 1312345                    /usr/lib/x86_64-linux-gnu/libc.so.6
+Size:               2048 kB
+Rss:                1500 kB
+VmFlags: rd ex mr mw me sd
+7f4000200000-7f4000204000 r--p 00200000 fd:01 1312345                    /usr/lib/x86_64-linux-gnu/libc.so.6
+Size:                 16 kB
+Rss:                  16 kB
+VmFlags: rd mr mw me ac sd
+7f5000000000-7f5000800000 rw-p 00000000 00:00 0
+Size:               8192 kB
+Rss:                6000 kB
+VmFlags: rd wr mr mw me ac sd
+7ffd1c000000-7ffd1c021000 rw-p 00000000 00:00 0                          [stack]
+Size:                132 kB
+Rss:                  40 kB
+VmFlags: rd wr mr mw me gd ac
+7ffd1c100000-7ffd1c102000 r-xp 00000000 00:00 0                          [vdso]
+Size:                  8 kB
+Rss:                   8 kB
+VmFlags: rd ex mr mw me de sd
+";
+
+    #[test]
+    fn a_mapping_line() {
+        let line = "7f3000000000-7f3040000000 rw-s 00000000 fd:01 2621444                    /var/lib/psibase/my db/data/segs";
+        assert_eq!(
+            parse_map_line(line),
+            Some(Mapping {
+                begin: 0x7f30_0000_0000,
+                end: 0x7f30_4000_0000,
+                executable: false,
+                pathname: "/var/lib/psibase/my db/data/segs"
+            })
+        );
+        let anonymous = parse_map_line("7f2000000000-7f2000020000 r-xp 00000000 00:00 0").unwrap();
+        assert_eq!((anonymous.executable, anonymous.pathname), (true, ""));
+        assert_eq!(parse_map_line("7f2000000000-7f2000020000 r-xp 00000000 00:00 0 ").unwrap().pathname, "");
+        for line in ["Rss:                3072 kB", "VmFlags: rd ex mr mw me sd", "Private_Clean:         0 kB", "", "THPeligible:           0"] {
+            assert_eq!(parse_map_line(line), None, "{line}");
+        }
+        assert_eq!(parse_kb("                3072 kB"), Some(3072 * 1024));
+        assert_eq!(parse_kb("  7"), None);
+    }
+
+    #[test]
+    fn smaps_by_group() {
+        const KB: u64 = 1024;
+        let range = |begin, end, group| Range { begin, end, group };
+        let ranges = [
+            // A linear memory: the 4 GiB from its base. Its pages, the
+            // reservation after them and a file mapped inside it.
+            range(0x7f00_0000_0000, 0x7f01_0000_0000, Group::WasmMemory),
+            // A module's image, which the kernel shows as one mapping, and
+            // a second that ends inside the mapping after it: that mapping
+            // is counted whole (the C++ rule).
+            range(0x7f20_0000_0000, 0x7f20_0002_0000, Group::WasmCode),
+            range(0x7f20_0002_0000, 0x7f20_0002_8000, Group::WasmCode),
+        ];
+        let stats = classify_smaps(SMAPS, &ranges, Path::new("/var/lib/psibase/my db"));
+        assert_eq!(
+            stats,
+            MemStats {
+                // "my db-other" is not inside "my db".
+                database: Some(204800 * KB),
+                database_attribution: "file-backed",
+                // The binary's text, libc's text, the vdso.
+                code: (9000 + 1500 + 8) * KB,
+                // The binary's and libc's read-only data, the other file.
+                data: (3072 + 16 + 4) * KB,
+                wasm_memory: (48 + 16) * KB,
+                wasm_code: (100 + 20) * KB,
+                // The heap, the stack, anonymous memory.
+                unclassified: (512 + 6000 + 40) * KB,
+            }
+        );
+        // The groups are every mapping's Rss.
+        let total: u64 = SMAPS.lines().filter_map(|l| l.strip_prefix("Rss:")).map(|v| parse_kb(v).unwrap()).sum();
+        assert_eq!(stats.sum(), total);
+
+        // Without ranges the engine's memory is what the kernel says it is:
+        // anonymous (unclassified), executable (code), a file (data).
+        let plain = classify_smaps(SMAPS, &[], Path::new("/var/lib/psibase/my db"));
+        assert_eq!((plain.wasm_memory, plain.wasm_code), (0, 0));
+        assert_eq!(plain.unclassified, stats.unclassified + 48 * KB);
+        assert_eq!(plain.code, stats.code + 120 * KB);
+        assert_eq!(plain.data, stats.data + 16 * KB);
+        assert_eq!(plain.sum(), total);
+        // A directory that is not absolute holds nothing.
+        assert_eq!(classify_smaps(SMAPS, &[], Path::new("var/lib/psibase/my db")).database, Some(0));
+        assert_eq!(classify_smaps("", &[], Path::new("/db")).sum(), 0);
+    }
+
+    #[test]
+    fn a_stat_line() {
+        // `/proc/<pid>/task/<tid>/stat` of an idle thread: majflt 7,
+        // utime 1234, stime 56.
+        let tail = "S 1 4321 4321 0 -1 4194368 250 0 7 0 1234 56 0 0 20 0 9 0 5000 1000000 300 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 -1 3 0 0 0 0 0";
+        let expected = Some(Stat { id: 4330, major_faults: 7, utime: 1234, stime: 56 });
+        assert_eq!(parse_stat(&format!("4330 (http-3) {tail}")), expected);
+        // Names the thread itself chose: spaces, parentheses, a state
+        // letter and numbers that look like fields.
+        for name in ["tokio runtime w", "a) R 1 (b", ") S 9 9 9 9 9 9", "(((", ""] {
+            assert_eq!(parse_stat(&format!("4330 ({name}) {tail}\n")), expected, "{name}");
+        }
+        assert_eq!(parse_stat("4330 (x) S 1 2 3"), None);
+        assert_eq!(parse_stat(""), None);
+    }
+
+    #[test]
+    fn ticks_and_io() {
+        assert_eq!(ticks_to_microseconds(1234, 100), 12_340_000);
+        assert_eq!(ticks_to_microseconds(1, 1024), 976);
+        // 50 days of processor time at 100 ticks a second.
+        assert_eq!(ticks_to_microseconds(432_000_001, 100), 4_320_000_010_000);
+        let io = "rchar: 11\nwchar: 22\nsyscr: 3\nsyscw: 4\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 5\n";
+        assert_eq!(parse_io(io), (4096, 8192));
+        assert_eq!(parse_io(""), (0, 0));
+    }
+}
+
+/// The wasm engine's memory and code in the measurement, on the platform
+/// the test runs on.
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod wasm_tests {
+    use super::*;
+    use psizam::engine::{EngineOptions, FloatProfile, InstanceLimits, Runtime};
+
+    const WASM_PAGE: usize = 65536;
+    const MB: u64 = 1 << 20;
+
+    /// `(module (memory 64))`: 4 MiB, no function.
+    const MODULE: &[u8] = &[0, b'a', b's', b'm', 1, 0, 0, 0, 5, 3, 1, 0, 64];
+    /// The pages the test writes to.
+    const TOUCHED: usize = 48;
+
+    fn limits() -> InstanceLimits {
+        InstanceLimits::of(&psizam::admission::VmOptions::default())
+    }
+
+    fn check(options: EngineOptions) {
+        let nowhere = Path::new("/nonexistent/db");
+        let runtime = Runtime::<()>::new(options, &[]).unwrap();
+        let module = runtime.engine().compile_metered(MODULE, &[], None).unwrap();
+        let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+        assert_eq!(instance.memory().len(), 64 * WASM_PAGE);
+        let base = instance.memory().as_ptr() as u64;
+
+        // The registry has this memory, once.
+        let ranges = engine_ranges();
+        let mine: Vec<Range> = ranges.iter().copied().filter(|r| r.begin <= base && base < r.end).collect();
+        assert_eq!(mine.len(), 1, "{mine:?}");
+        assert_eq!(mine[0].group, Group::WasmMemory);
+        let pooled = options.pool_instances != 0;
+        // Outside a pool the range is this memory's; a pool's range is the
+        // whole pool, whose other slots are not in use.
+        assert!(pooled || mine[0].begin == base);
+        assert!(ranges.iter().any(|r| r.group == Group::WasmCode));
+
+        // In this memory's range alone (other tests of this binary run
+        // wasm at the same time): what was written to is resident, and
+        // not much else. The allowance of 1 MiB is for what the system
+        // maps around a page it faults in.
+        let before = measure_memory(&mine, nowhere).unwrap().wasm_memory;
+        for page in 0..TOUCHED {
+            for offset in (0..WASM_PAGE).step_by(4096) {
+                instance.memory_mut()[page * WASM_PAGE + offset] = 1;
+            }
+        }
+        let after = measure_memory(&mine, nowhere).unwrap().wasm_memory;
+        let touched = (TOUCHED * WASM_PAGE) as u64;
+        assert!(before <= MB, "{before}");
+        assert!((touched..=touched + MB).contains(&(after - before)), "before {before} after {after}");
+
+        // With every range of the engine, as the endpoint measures.
+        let start = std::time::Instant::now();
+        let ranges = engine_ranges();
+        let all = measure_memory(&ranges, nowhere).unwrap();
+        eprintln!("a measurement with {} engine ranges: {:?}", ranges.len(), start.elapsed());
+        assert!(all.wasm_memory >= touched, "{all:?}");
+        assert!(all.wasm_code > 0, "{all:?}");
+
+        // A pool's slot stays the engine's when the instance is gone.
+        // (That a memory outside a pool leaves the list with its instance
+        // is tested where the list is: `psizam::engine::ranges`.)
+        drop(instance);
+        if pooled {
+            assert!(engine_ranges().contains(&mine[0]));
+        }
+    }
+
+    #[test]
+    fn wasm_memory_and_code_in_a_pool() {
+        // The node's pool: 256 slots.
+        check(EngineOptions::pooled(FloatProfile::Strict, false, psizam::engine::DEFAULT_POOL_INSTANCES));
+    }
+
+    #[test]
+    fn wasm_memory_and_code_outside_a_pool() {
+        check(EngineOptions::unpooled(FloatProfile::Strict, false));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+    use std::ffi::c_void;
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    extern "C" {
+        fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
+        fn munmap(addr: *mut c_void, len: usize) -> i32;
+    }
+    const PROT_READ: i32 = 1;
+    const MAP_SHARED: i32 = 1;
+    const MB: u64 = 1 << 20;
+
+    /// `VmRSS` of `/proc/self/status`, in bytes.
+    fn vm_rss() -> u64 {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:")).unwrap();
+        procfs::parse_kb(line.trim_start()).unwrap()
+    }
+
+    /// The groups against what the process is known to hold, and their sum
+    /// against `VmRSS`.
+    #[test]
+    fn memory_is_classified() {
+        let temp = tempfile::Builder::new().prefix("psinode-rs-perf").tempdir_in("/tmp").unwrap();
+        let db = temp.path().join("db");
+        let other = temp.path().join("db-other");
+        std::fs::create_dir(&db).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let before = linux::measure_memory(&[], &db).unwrap();
+        assert_eq!((before.database, before.database_attribution), (Some(0), "file-backed"));
+
+        let len = 4 * MB as usize;
+        let map = |path: &Path, len: usize| {
+            std::fs::write(path, vec![1u8; len]).unwrap();
+            let file = std::fs::File::open(path).unwrap();
+            let p = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_SHARED, file.as_raw_fd(), 0) };
+            assert_ne!(p as isize, -1);
+            let mut sum = 0u64;
+            for offset in (0..len).step_by(4096) {
+                sum += u64::from(unsafe { std::ptr::read_volatile((p as *const u8).add(offset)) });
+            }
+            assert_eq!(sum, (len / 4096) as u64);
+            p
+        };
+        let in_db = map(&db.join("segs"), len);
+        let in_other = map(&other.join("segs"), 2 * len);
+        let anonymous = vec![7u8; 64 * MB as usize];
+        std::hint::black_box(&anonymous);
+
+        let stats = linux::measure_memory(&[], &db).unwrap();
+        let rss = vm_rss();
+        // Every page of the file was read through the mapping: all of it.
+        assert_eq!(stats.database, Some(len as u64), "{stats:?}");
+        // db-other is not the database. 1 MiB: other files this process
+        // maps may have lost pages in between.
+        assert!(stats.data + MB >= before.data + 2 * len as u64, "{before:?} {stats:?}");
+        // The test binary's own text.
+        assert!(stats.code > 0, "{stats:?}");
+        assert!(stats.unclassified >= 64 * MB, "{stats:?}");
+        assert_eq!((stats.wasm_memory, stats.wasm_code), (0, 0));
+        // The groups are the Rss of every mapping; VmRSS is the kernel's
+        // own total, read a moment later. 32 MiB: the other tests of this
+        // binary run on other threads and allocate and free in between,
+        // and the kernel keeps VmRSS in per-thread batches.
+        assert!(stats.sum().abs_diff(rss) <= 32 * MB, "sum {} VmRSS {rss}", stats.sum());
+
+        // The public call (cached, with the engine's ranges).
+        assert_eq!(memory(&db).unwrap().database, Some(len as u64));
+        unsafe {
+            munmap(in_db, len);
+            munmap(in_other, 2 * len);
+        }
+    }
+
+    /// A named thread that computes shows processor time, its group, and
+    /// the thread that asked is `chain`. Prints what the endpoint would
+    /// answer for this process.
+    #[test]
+    fn a_busy_named_thread_is_reported() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("http-perf-test".into())
+            .spawn({
+                let stop = stop.clone();
+                move || {
+                    tx.send(current_thread_id()).unwrap();
+                    let mut x = 0u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                    }
+                }
+            })
+            .unwrap();
+        let id = rx.recv().unwrap() as i32;
+        let me = current_thread_id();
+        assert_ne!(me as i32, id);
+        // Until it has 50 ms of processor time; 20 s for a busy machine.
+        let start = std::time::Instant::now();
+        let reported = loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let reported = tasks(me).unwrap();
+            let busy = reported.iter().find(|t| t.id == id).expect("the named thread");
+            if busy.user >= 50_000 || start.elapsed().as_secs() >= 20 {
+                break reported;
+            }
+        };
+        let body = json(1, memory(Path::new("/nonexistent/db")).as_ref(), Some(&reported));
+        stop.store(true, Ordering::Relaxed);
+        thread.join().unwrap();
+
+        let busy = reported.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(busy.group, "http");
+        assert!(busy.user >= 50_000, "{busy:?}");
+        assert_eq!(reported.iter().find(|t| t.id == me as i32).unwrap().group, "chain");
+        assert_eq!(reported.iter().filter(|t| t.group == "chain").count(), 1);
+        // Past the test harness's capture, for the log of a Linux run.
+        let mut err = std::io::stderr().lock();
+        let _ = writeln!(err, "PERF-JSON-LINUX {}", String::from_utf8_lossy(&body));
     }
 }
