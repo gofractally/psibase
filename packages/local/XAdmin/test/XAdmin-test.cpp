@@ -1054,6 +1054,11 @@ TEST_CASE("x-admin login: a token for the node's other local services")
                 "x-peers.psibase.io")
              .status == HttpStatus::unauthorized);
 
+   CHECK(f.send("GET", "/peers", "",
+                {remote, {"Authorization", "Basic padm." + mine}, {"Origin", ownOrigin}},
+                "x-peers.psibase.io")
+             .status == HttpStatus::unauthorized);
+
    // On the admin host itself a token is nothing, with any Origin or
    // none: it is no way round the rule for the cookie
    const std::string grant = R"({"account":"alice","admin":true})";
