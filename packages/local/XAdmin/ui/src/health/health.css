@@ -1,0 +1,93 @@
+/*
+ * The health page's charts (gofractally/psibase#2396). Colours are named by
+ * what they do and given once per mode here; the charts are written against
+ * the names. The six series colours and their order were checked as a set,
+ * on the card's surface in each mode, for colour-blind separation and
+ * contrast; four of the light ones are under 3:1 on white, which is why
+ * every chart also has a table.
+ *
+ * No colour here says good or bad: nothing on the page is judged yet
+ * (src/health/thresholds.ts).
+ */
+.health-viz {
+    --viz-surface: var(--card);
+    --viz-ink: #191919;
+    --viz-ink-2: #666666;
+    --viz-grid: #e7e7e7;
+    --viz-axis: #c2c2c2;
+    --viz-neutral: #c2c2c2;
+    --viz-track: #cce3fd;
+    --series-1: #257de0;
+    --series-2: #f47230;
+    --series-3: #00b894;
+    --series-4: #f2a600;
+    --series-5: #ee7fac;
+    --series-6: #008a17;
+    --viz-on-4: #0b0b0b;
+}
+.dark .health-viz {
+    --viz-ink: #efefef;
+    --viz-ink-2: #9c9c9c;
+    --viz-grid: #303030;
+    --viz-axis: #474747;
+    --viz-neutral: #474747;
+    --viz-track: #0e3d7e;
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --series-4: #d28e05;
+    --series-5: #e24d8b;
+    --series-6: #0aac23;
+    --viz-on-4: #ffffff;
+}
+.health-viz svg text {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 11px;
+    fill: var(--viz-ink-2);
+    font-variant-numeric: tabular-nums;
+}
+.health-viz .viz-plot:focus-visible {
+    outline: 2px solid var(--series-1);
+    outline-offset: 2px;
+}
+.health-viz .viz-tip {
+    position: absolute;
+    pointer-events: none;
+    z-index: 5;
+    min-width: 9rem;
+    padding: 0.4rem 0.55rem;
+    border-radius: 0.375rem;
+    border: 1px solid var(--border);
+    background: var(--popover);
+    color: var(--viz-ink);
+    font-size: 12px;
+    line-height: 1.35;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.15);
+    white-space: nowrap;
+}
+.health-viz .viz-key {
+    display: inline-block;
+    width: 12px;
+    height: 2px;
+    border-radius: 1px;
+    vertical-align: middle;
+}
+.health-viz .viz-swatch {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    vertical-align: middle;
+}
+.health-viz .viz-cell {
+    position: relative;
+    width: 14px;
+    height: 14px;
+    border-radius: 2px;
+    overflow: hidden;
+}
+.health-viz .viz-cell:focus-visible,
+.health-viz .viz-cell:hover {
+    outline: 2px solid var(--viz-ink);
+    outline-offset: 1px;
+}

@@ -1,6 +1,7 @@
 import {
     Activity,
     FileText,
+    HeartPulse,
     Key,
     LayoutDashboard,
     Network,
@@ -11,6 +12,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 
 import App from "./app";
 import { ConfigurationPage } from "./configuration/configuration-page";
+import { HealthPage } from "./health/health-page";
 import { useStatuses } from "./hooks/use-statuses";
 import { Layout } from "./layout";
 import { LogsPage } from "./log/logs-page";
@@ -47,6 +49,12 @@ export const routes = [
         icon: FileText,
         path: "logs",
         element: <LogsPage />,
+    },
+    {
+        name: "Database health",
+        icon: HeartPulse,
+        path: "health",
+        element: <HealthPage />,
     },
     {
         name: "Usage",
