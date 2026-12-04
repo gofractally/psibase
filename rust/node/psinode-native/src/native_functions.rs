@@ -405,7 +405,7 @@ fn verify_write_session(
         return Ok(false);
     } else if table == nt::RUN_ORIGIN_TABLE {
         // A run posted for an account: taken from x-run's code only
-        crate::usage_meter::apply_run_origin(db, writer, writer_is_local, key, value)?;
+        crate::usage_meter::apply_run_origin(None, db, writer, writer_is_local, key, value)?;
         return Ok(false);
     } else {
         return Err(Error::msg("Unrecognized key in nativeSession"));

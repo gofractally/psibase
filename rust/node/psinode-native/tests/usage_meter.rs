@@ -6,14 +6,15 @@
 //! row and its checks:
 //!
 //! * "a run posted for an account is charged to it, not to the node": the
-//!   write is taken inside the section that posts the run, and nothing is
-//!   stored. What is charged to whom is the meter's and is not here.
+//!   write is taken inside the section that posts the run, nothing is
+//!   stored, and the run, and what it posts, is the account's.
 //! * "only x-run's code may say which account a run is posted for"
 //! * "only x-http's code may say whose a socket's requests are"
 //! * "a run origin for a run that does not exist is refused"
 //! * "a run origin names an account, under its own key, or is refused"
-//!   (its last part, the same with metering off, is every case here: this
-//!   node has no meter).
+//!   (with its last part: the same with metering off or no meter).
+//!
+//! The meter's other cases are in `tests/usage.rs`.
 //!
 //! The last test goes through `kvPut` with real local services, which the
 //! C++ tests do not: it is what tells that the writer the checks are given
@@ -32,7 +33,8 @@ use psinode_native::db_mode::DbMode;
 use psinode_native::prover::FixedProver;
 use psinode_native::system_context::SystemContext;
 use psinode_native::transaction_context::TransactionContext;
-use psinode_native::usage_meter::{apply_run_origin, check_socket_identity_writer};
+use psinode_native::usage::{UsageField, UsageIdentity};
+use psinode_native::usage_meter::{apply_run_origin, check_socket_identity_writer, UsageMeter, UsageSettings};
 use psinode_native::vm_engine::WasmCache;
 use psinode_native::Result;
 use psinode_storage::{DatabaseConfig, OpenMode};
@@ -65,14 +67,32 @@ fn run_row(run: u64) -> RunRow {
     }
 }
 
-/// What `x-run::post` does: the run's row.
-fn post(db: &Database, run: u64) {
+/// What `x-run::post` does: the run's row, and, as native notes on that
+/// write, the origin of whoever is executing (a timer callback is nobody:
+/// the node).
+fn post(meter: &UsageMeter, db: &Database, run: u64) {
     db.kv_put(DbId::NativeSubjective, &psibase::run_key(run), &run_row(run))
         .unwrap();
+    meter.set_run_origin(run, meter.node().as_ref());
 }
 
-fn write(db: &Database, row: &RunOriginRow, writer: AccountNumber, local: bool) -> Result<()> {
-    apply_run_origin(db, writer, local, &psio::to_key(&row.key()), &psio::to_pssz(row))
+fn write(meter: &UsageMeter, db: &Database, row: &RunOriginRow, writer: AccountNumber, local: bool) -> Result<()> {
+    apply_run_origin(Some(meter), db, writer, local, &psio::to_key(&row.key()), &psio::to_pssz(row))
+}
+
+/// Whom run `run` is charged to.
+fn who(meter: &UsageMeter, run: u64) -> String {
+    meter.run_origin(run).unwrap().identity.to_string()
+}
+
+/// What `BlockContext::call_run` charges a speculative run and its verify
+/// runs with: to the run's origin.
+fn charge(meter: &UsageMeter, run: u64) {
+    let who = meter.run_origin(run).unwrap();
+    who.add(UsageField::TrxPushed, 1);
+    who.add(UsageField::TrialOk, 1);
+    who.add(UsageField::TrialNs, 1000);
+    who.add(UsageField::VerifyRuns, 2);
 }
 
 fn origin(run: u64, name: &str) -> RunOriginRow {
@@ -113,49 +133,79 @@ impl Fixture {
 fn a_run_origin_is_taken_in_the_section_that_posts_the_run_and_is_not_stored() {
     let f = Fixture::new("origin-taken");
     let db = f.db();
+    let meter = UsageMeter::new(UsageSettings::default());
     let _session = db.start_write(f.writer.clone()).unwrap();
     // In the section that posts the run, before it commits: x-run::postFor
     db.checkout_subjective().unwrap();
-    post(&db, 7);
-    post(&db, 8);
-    write(&db, &origin(7, "alice"), x_run(), true).unwrap();
+    post(&meter, &db, 7);
+    post(&meter, &db, 8);
+    assert_eq!(who(&meter, 7), "local:node");
+    write(&meter, &db, &origin(7, "alice"), x_run(), true).unwrap();
     assert!(db.commit_subjective().unwrap());
+    assert_eq!(who(&meter, 7), "account:alice");
+    // Exactly that run
+    assert_eq!(who(&meter, 8), "local:node");
     // Nothing was stored: the write is a message
     assert_eq!(
         db.kv_get_raw(DbId::NativeSession, &psio::to_key(&psibase::run_origin_key(7)))
             .unwrap(),
         None
     );
-    // After the section, while the run's row is there, and for an account
-    // not named before
-    write(&db, &origin(8, "bob"), x_run(), true).unwrap();
+    charge(&meter, 7);
+    // A run that the run posts inherits its origin (call_run makes the
+    // origin the identity that is executing; the write of the run's row
+    // copies it)
+    meter.set_run_origin(9, meter.run_origin(7).as_ref());
+    charge(&meter, 9);
+    let changes = meter.collect();
+    let row = |text: &str| {
+        let identity = UsageIdentity::parse(text).unwrap();
+        changes.rows.iter().find(|row| row.kind == identity.kind as u8 && row.id == identity.id)
+    };
+    let alice = row("account:alice").unwrap();
+    assert_eq!(alice.total.trxPushed, 2);
+    assert_eq!(alice.total.trialOk, 2);
+    assert_eq!(alice.total.trialNs, 2000);
+    assert_eq!(alice.total.verifyRuns, 4);
+    assert!(row("local:node").is_none());
+    // An account the meter has not seen is created as by any first use
+    assert!(row("account:bob").is_none());
+    write(&meter, &db, &origin(8, "bob"), x_run(), true).unwrap();
+    assert_eq!(who(&meter, 8), "account:bob");
+    // The origin goes with the run's row
+    meter.clear_run_origin(7);
+    assert_eq!(who(&meter, 7), "local:unknown");
 }
 
 #[test]
 fn only_x_runs_code_may_say_which_account_a_run_is_posted_for() {
     let f = Fixture::new("origin-writer");
     let db = f.db();
+    let meter = UsageMeter::new(UsageSettings::default());
     let _session = db.start_write(f.writer.clone()).unwrap();
     db.checkout_subjective().unwrap();
-    post(&db, 7);
+    post(&meter, &db, 7);
     assert!(db.commit_subjective().unwrap());
     let row = origin(7, "alice");
     const REFUSED: &str = "Only x-run may say which account a run is posted for";
     // Other local services that can write nativeSession, and the one that
     // asks x-run for its runs
     for other in ["x-http", "x-admin", "x-timer", "r-transact", "transact", "x-ru", "x-runn"] {
-        assert_eq!(message(write(&db, &row, account(other), true)), REFUSED, "{other}");
+        assert_eq!(message(write(&meter, &db, &row, account(other), true)), REFUSED, "{other}");
     }
-    assert_eq!(message(write(&db, &row, AccountNumber::default(), true)), REFUSED);
+    assert_eq!(message(write(&meter, &db, &row, AccountNumber::default(), true)), REFUSED);
     // A chain service that has the name is not the node's x-run
-    assert_eq!(message(write(&db, &row, x_run(), false)), REFUSED);
+    assert_eq!(message(write(&meter, &db, &row, x_run(), false)), REFUSED);
     // The writer is checked before the row: what is not a row at all is
     // refused for its writer
     assert_eq!(
-        message(apply_run_origin(&db, account("x-http"), true, b"", b"")),
+        message(apply_run_origin(Some(&meter), &db, account("x-http"), true, b"", b"")),
         REFUSED
     );
-    write(&db, &row, x_run(), true).unwrap();
+    assert_eq!(who(&meter, 7), "local:node");
+    assert!(meter.collect().rows.is_empty());
+    write(&meter, &db, &row, x_run(), true).unwrap();
+    assert_eq!(who(&meter, 7), "account:alice");
 }
 
 #[test]
@@ -185,45 +235,51 @@ fn only_x_https_code_may_say_whose_a_sockets_requests_are() {
 fn a_run_origin_for_a_run_that_does_not_exist_is_refused() {
     let f = Fixture::new("origin-no-run");
     let db = f.db();
+    let meter = UsageMeter::new(UsageSettings::default());
     let _session = db.start_write(f.writer.clone()).unwrap();
     const REFUSED: &str = "RunOriginRow names a run that does not exist";
     // Never posted
-    assert_eq!(message(write(&db, &origin(7, "alice"), x_run(), true)), REFUSED);
+    assert_eq!(message(write(&meter, &db, &origin(7, "alice"), x_run(), true)), REFUSED);
     // Posted in a section that was given up
     db.checkout_subjective().unwrap();
-    post(&db, 7);
+    post(&meter, &db, 7);
     db.abort_subjective().unwrap();
-    assert_eq!(message(write(&db, &origin(7, "alice"), x_run(), true)), REFUSED);
+    assert_eq!(message(write(&meter, &db, &origin(7, "alice"), x_run(), true)), REFUSED);
     // Posted, and finished (x-run::finish removes the row)
     db.checkout_subjective().unwrap();
-    post(&db, 8);
+    post(&meter, &db, 8);
     assert!(db.commit_subjective().unwrap());
-    write(&db, &origin(8, "alice"), x_run(), true).unwrap();
+    write(&meter, &db, &origin(8, "alice"), x_run(), true).unwrap();
     db.checkout_subjective().unwrap();
     db.kv_remove_raw(DbId::NativeSubjective, &psio::to_key(&psibase::run_key(8)))
         .unwrap();
     assert!(db.commit_subjective().unwrap());
-    assert_eq!(message(write(&db, &origin(8, "alice"), x_run(), true)), REFUSED);
-    // Nothing was left waiting for a run with that number: posted again,
-    // the row is taken again and still nothing is stored
+    meter.clear_run_origin(8);
+    assert_eq!(message(write(&meter, &db, &origin(8, "alice"), x_run(), true)), REFUSED);
+    // Nothing is left waiting for a run with that number: when it is
+    // posted, by a timer, it is the node's; the row is taken again and
+    // still nothing is stored
+    assert_eq!(who(&meter, 8), "local:unknown");
     db.checkout_subjective().unwrap();
-    post(&db, 8);
+    post(&meter, &db, 8);
     assert!(db.commit_subjective().unwrap());
+    assert_eq!(who(&meter, 8), "local:node");
     assert_eq!(
         db.kv_get_raw(DbId::NativeSession, &psio::to_key(&psibase::run_origin_key(8)))
             .unwrap(),
         None
     );
-    write(&db, &origin(8, "alice"), x_run(), true).unwrap();
+    write(&meter, &db, &origin(8, "alice"), x_run(), true).unwrap();
 }
 
 #[test]
 fn a_run_origin_names_an_account_under_its_own_key_or_is_refused() {
     let f = Fixture::new("origin-form");
     let db = f.db();
+    let meter = UsageMeter::new(UsageSettings::default());
     let _session = db.start_write(f.writer.clone()).unwrap();
     db.checkout_subjective().unwrap();
-    post(&db, 7);
+    post(&meter, &db, 7);
     assert!(db.commit_subjective().unwrap());
     // No account
     let nobody = RunOriginRow {
@@ -231,7 +287,7 @@ fn a_run_origin_names_an_account_under_its_own_key_or_is_refused() {
         account: AccountNumber::default(),
     };
     assert_eq!(
-        message(write(&db, &nobody, x_run(), true)),
+        message(write(&meter, &db, &nobody, x_run(), true)),
         "RunOriginRow does not name an account"
     );
     // A number that is not the number of a name
@@ -241,12 +297,13 @@ fn a_run_origin_names_an_account_under_its_own_key_or_is_refused() {
         not_a_name
     );
     assert_eq!(
-        message(write(&db, &RunOriginRow { run: 7, account: not_a_name }, x_run(), true)),
+        message(write(&meter, &db, &RunOriginRow { run: 7, account: not_a_name }, x_run(), true)),
         "RunOriginRow does not name an account"
     );
     // Under another run's key
     assert_eq!(
         message(apply_run_origin(
+            Some(&meter),
             &db,
             x_run(),
             true,
@@ -265,6 +322,7 @@ fn a_run_origin_names_an_account_under_its_own_key_or_is_refused() {
     };
     assert_eq!(
         message(apply_run_origin(
+            Some(&meter),
             &db,
             x_run(),
             true,
@@ -273,17 +331,23 @@ fn a_run_origin_names_an_account_under_its_own_key_or_is_refused() {
         )),
         "RunOriginRow has invalid format"
     );
-    // A run that does not exist, a writer that is not x-run, and the row
-    // that is taken (the C++ cases with metering off)
+    assert_eq!(who(&meter, 7), "local:node");
+
+    // With metering off, or no meter, the write is checked the same and
+    // records nothing
+    let none = UsageMeter::new(UsageSettings { enabled: false, ..Default::default() });
+    let apply = |meter: Option<&UsageMeter>, row: &RunOriginRow, writer: AccountNumber| {
+        message(apply_run_origin(meter, &db, writer, true, &psio::to_key(&row.key()), &psio::to_pssz(row)))
+    };
     assert_eq!(
-        message(write(&db, &origin(7, "alice"), account("x-http"), true)),
+        apply(Some(&none), &origin(7, "alice"), account("x-http")),
         "Only x-run may say which account a run is posted for"
     );
-    assert_eq!(
-        message(write(&db, &origin(9, "alice"), x_run(), true)),
-        "RunOriginRow names a run that does not exist"
-    );
-    write(&db, &origin(7, "alice"), x_run(), true).unwrap();
+    assert_eq!(apply(None, &origin(9, "alice"), x_run()), "RunOriginRow names a run that does not exist");
+    assert_eq!(apply(None, &origin(7, "alice"), x_run()), "<ok>");
+    assert_eq!(apply(Some(&none), &origin(7, "alice"), x_run()), "<ok>");
+    assert!(none.run_origin(7).is_none());
+    assert_eq!(who(&meter, 7), "local:node");
 }
 
 // ── Through kvPut ───────────────────────────────────────────────────────────
