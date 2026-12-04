@@ -30,6 +30,12 @@ namespace LocalService::AdminLogin
    /// upgrade, or any request whose Origin is the admin host's own origin.
    bool authorizes(const psibase::HttpRequest& req);
 
+   /// True if the request carries a live `Bearer padm.<token>` and may act
+   /// on it: it is for a host of the node other than the admin host, and
+   /// its Origin is the admin host's own origin. On the admin host a token
+   /// is nothing.
+   bool tokenAuthorizes(const psibase::HttpRequest& req);
+
    /// The routes under /admin-login/. `authorized` says whether the request
    /// passes x-admin's admin check; it is asked only by the state route.
    std::optional<psibase::HttpReply> serve(const psibase::HttpRequest&  req,

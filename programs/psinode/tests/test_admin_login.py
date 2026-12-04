@@ -247,5 +247,69 @@ class TestAdminLogin(unittest.TestCase):
         state = admin.state()
         self.assertEqual((state['enrolled'], state['armed']), (True, False))
 
+    @testutil.psinode_test
+    def test_tokens_on_a_chain(self, cluster):
+        # The admin page's token for the node's other local services
+        # (padm). It ends with the session.
+        (a,) = cluster.complete('a', env={VARIABLE: PASSWORD})
+        a.boot(packages=['Minimal', 'Explorer'])
+        admin = Admin(a)
+
+        def local_service(service, path, token, origin=admin.origin):
+            headers = dict(REMOTE)
+            if token is not None:
+                headers['Authorization'] = 'Bearer padm.' + token
+            if origin is not None:
+                headers['Origin'] = origin
+            return a.get(path, service=service, headers=headers).status_code
+        def peers(token, origin=admin.origin):
+            return local_service('x-peers', '/peers', token, origin)
+        def packages(token, origin=admin.origin):
+            return local_service('x-packages', '/nothing', token, origin)
+        def tokens(session):
+            remote = dict(REMOTE, **session)
+            reply = admin.post('/admin-login/token', None, remote)
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.headers['Cache-Control'], 'no-store')
+            self.assertNotIn('Access-Control-Allow-Origin', reply.headers)
+            return reply.json()['token']
+
+        self.assertEqual(peers(None), 401)
+        self.assertEqual(packages(None), 401)
+        self.assertEqual(admin.post('/admin-login/token', None, REMOTE).status_code, 401)
+
+        passkey = Passkey()
+        reply = admin.enroll(passkey)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        session = session_of(reply)
+        token = tokens(session)
+
+        self.assertEqual(peers(token), 200)
+        self.assertEqual(packages(token), 404)
+        for origin in [None, 'https://evil.a', 'https://x-peers.a', 'http://x-admin.a']:
+            self.assertEqual(peers(token, origin), 401, origin)
+            self.assertEqual(packages(token, origin), 401, origin)
+        self.assertEqual(peers('A' * 43), 401)
+        # On the admin host a token is nothing
+        grant = {'account': 'alice', 'admin': True}
+        bearer = dict(REMOTE, Authorization='Bearer padm.' + token)
+        self.assertEqual(admin.post('/admin_accounts', grant, bearer).status_code, 401)
+        self.assertEqual(admin.post('/admin_accounts', grant, bearer, origin=False).status_code, 401)
+        self.assertEqual(admin.get('/config', bearer).status_code, 401)
+
+        # Signing out leaves nothing usable
+        self.assertEqual(admin.post('/admin-login/out', None, session).status_code, 204)
+        self.assertEqual(peers(token), 401)
+        self.assertEqual(packages(token), 401)
+
+        # Nor does a reset
+        reply = admin.sign_in(passkey)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        token = tokens(session_of(reply))
+        self.assertEqual(peers(token), 200)
+        restart(a, PASSWORD, ['--admin-reset-passkey'])
+        self.assertEqual(peers(token), 401)
+        self.assertFalse(admin.state()['enrolled'])
+
 if __name__ == '__main__':
     testutil.main()

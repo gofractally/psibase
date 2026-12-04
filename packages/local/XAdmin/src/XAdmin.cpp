@@ -766,6 +766,9 @@ namespace LocalService
       // the direct admin's session (see AdminLogin.cpp for its rule).
       if (AdminLogin::authorizes(req))
          return std::nullopt;
+      // And what the admin page presents to the other local services
+      if (AdminLogin::tokenAuthorizes(req))
+         return std::nullopt;
 
       return std::move(authenticator).getError();
    }

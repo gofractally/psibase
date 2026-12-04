@@ -32,6 +32,11 @@
 // so this has to work when there is none. The P-256 check is the code of
 // verify-r1 (packages/system/VerifyR1/src/VerifyR1.cpp), linked in.
 //
+// The admin page also uses the node's other local services, on their own
+// hosts, where the cookie does not go. For them it asks for a short-lived
+// token (POST /admin-login/token) and presents it as
+// `Authorization: Bearer padm.<token>`; see tokenAuthorizes.
+//
 // What is kept: the passkey's id and public key, the SHA-256 of each
 // session cookie, the SHA-256 of the spent password. Neither the password
 // nor a cookie's value is stored or written to the log.
@@ -61,6 +66,10 @@ namespace LocalService::AdminLogin
       constexpr std::int64_t  enrollChallengeUs = 300 * second;
       constexpr std::int64_t  signInChallengeUs = 120 * second;
       constexpr std::uint32_t sessionSeconds    = 43200;
+      constexpr std::string_view tokenPrefix    = "padm.";
+      constexpr std::uint32_t tokenSeconds      = 600;
+      // For each session, and for the callers without one as one group
+      constexpr std::size_t   maxTokens         = 8;
       // Authenticator data flags
       constexpr std::uint8_t userPresent  = 0x01;
       constexpr std::uint8_t userVerified = 0x04;
@@ -446,8 +455,23 @@ namespace LocalService::AdminLogin
          return hexOf(hashOf(cookie));
       }
 
+      // Call in a subjective transaction. Removes what a session was
+      // given: its tokens for the other local services.
+      void forgetTokens(const std::string& session)
+      {
+         auto                       service = XAdmin{};
+         auto                       tokens  = service.open<AdminTokenTable>();
+         std::vector<AdminTokenRow> mine;
+         for (auto row : tokens.getIndex<0>())
+            if (row.session == session)
+               mine.push_back(std::move(row));
+         for (const auto& row : mine)
+            tokens.remove(row);
+      }
+
       // Call in a subjective transaction. Expired sessions go; if as many
-      // as may exist remain, the oldest go too.
+      // as may exist remain, the oldest go too, and what they were given
+      // with them.
       void putSession(AdminSessionTable& table, const AdminSessionRow& row, std::int64_t now)
       {
          std::vector<AdminSessionRow> rows;
@@ -461,10 +485,14 @@ namespace LocalService::AdminLogin
          for (const auto& existing : rows)
          {
             if (existing.expires <= now)
+            {
                table.remove(existing);
+               forgetTokens(existing.id);
+            }
             else if (live >= maxSessions)
             {
                table.remove(existing);
+               forgetTokens(existing.id);
                --live;
             }
          }
@@ -478,14 +506,88 @@ namespace LocalService::AdminLogin
                  .created = now};
       }
 
-      bool hasSession(const HttpRequest& req)
+      std::optional<AdminSessionRow> liveSession(const HttpRequest& req)
       {
          auto cookie = cookieValue(req, cookieName);
          // 32 bytes in base64url
          if (!cookie || cookie->size() != 43)
-            return false;
+            return {};
          auto row = XAdmin{}.open<AdminSessionTable>().get(sessionId(*cookie));
-         return row && row->expires > nowUs();
+         if (row && row->expires > nowUs())
+            return row;
+         return {};
+      }
+
+      bool hasSession(const HttpRequest& req)
+      {
+         return liveSession(req).has_value();
+      }
+
+      // -------------------------------------------------------- tokens
+
+      // The admin host's own origin, as a request to another host of the
+      // node would name it: x-admin.<root> where the request's host is
+      // <service>.<root> and <root> is a configured host, with the port
+      // the request came on; https, or http when that host is a localhost
+      // name (the rule of isOwnOrigin). Nothing for the admin host itself
+      // and for a host that is not a service's.
+      bool isAdminOriginFor(const HttpRequest& req, std::string_view origin)
+      {
+         auto dot = req.host.find('.');
+         if (dot == std::string::npos || dot == 0)
+            return false;
+         std::string_view label = std::string_view{req.host}.substr(0, dot);
+         std::string_view root  = std::string_view{req.host}.substr(dot + 1);
+         if (label == XAdmin::service.str())
+            return false;
+         auto options = XAdmin{}.open<AdminOptionsTable>().get({});
+         if (!options || std::ranges::none_of(options->hosts,
+                                              [&](const std::string& name) { return name == root; }))
+            return false;
+         std::string adminHost = XAdmin::service.str() + "." + std::string{root};
+         std::string expected  = adminHost + std::string{hostHeaderPortSuffix(req)};
+         if (origin.starts_with("https://"))
+            return origin.substr(8) == expected;
+         if (origin.starts_with("http://") && origin.substr(7) == expected)
+            return adminHost.ends_with(".localhost");
+         return false;
+      }
+
+      // The `padm.` token a request presents, if it presents exactly one
+      std::optional<std::string> presentedToken(const HttpRequest& req)
+      {
+         std::optional<std::string> found;
+         for (const auto& header : req.headers)
+         {
+            if (!header.matches("authorization"))
+               continue;
+            std::string_view value{header.value};
+            if (value.size() < 7 || !iequal(value.substr(0, 7), "bearer "))
+               continue;
+            value.remove_prefix(7);
+            if (!value.starts_with(tokenPrefix))
+               continue;
+            value.remove_prefix(tokenPrefix.size());
+            // 32 bytes in base64url
+            if (found || value.size() != 43)
+               return {};
+            found = std::string{value};
+         }
+         return found;
+      }
+
+      bool tokenIsLive(std::string_view token)
+      {
+         auto service = XAdmin{};
+         auto row     = service.open<AdminTokenTable>().get(hexOf(hashOf(token)));
+         auto now     = nowUs();
+         if (!row || row->expires <= now)
+            return false;
+         if (row->session.empty())
+            return true;
+         // A token lives no longer than the session it was given to
+         auto session = service.open<AdminSessionTable>().get(row->session);
+         return session && session->expires > now;
       }
 
       // ------------------------------------------------- the assertion
@@ -798,6 +900,62 @@ namespace LocalService::AdminLogin
          return json(HttpStatus::ok, SignedInReply{}, {sessionCookie(cookie, sessionSeconds)});
       }
 
+      struct TokenReply
+      {
+         std::string token;
+         // Seconds since 1970
+         std::uint32_t expires = 0;
+         PSIO_REFLECT(TokenReply, token, expires)
+      };
+
+      HttpReply issueToken(const HttpRequest& req, const std::function<bool()>& authorized)
+      {
+         // As for any admin route: the reply says nothing about why
+         if (!authorized())
+            return fail(HttpStatus::unauthorized, "Not authorized");
+         auto          session = liveSession(req);
+         auto          now     = nowUs();
+         auto          token   = randomBase64Url();
+         AdminTokenRow row{.id      = hexOf(hashOf(token)),
+                           .session = session ? session->id : std::string{},
+                           .expires = now + static_cast<std::int64_t>(tokenSeconds) * second,
+                           .created = now};
+         auto          service  = XAdmin{};
+         auto          tokens   = service.open<AdminTokenTable>();
+         auto          sessions = service.open<AdminSessionTable>();
+         PSIBASE_SUBJECTIVE_TX
+         {
+            std::vector<AdminTokenRow> rows;
+            for (auto existing : tokens.getIndex<0>())
+               rows.push_back(std::move(existing));
+            std::ranges::sort(rows, {}, &AdminTokenRow::created);
+            std::size_t mine = 0;
+            for (const auto& existing : rows)
+               if (existing.expires > now && existing.session == row.session)
+                  ++mine;
+            for (const auto& existing : rows)
+            {
+               bool dead = existing.expires <= now;
+               if (!dead && !existing.session.empty())
+               {
+                  auto owner = sessions.get(existing.session);
+                  dead       = !owner || owner->expires <= now;
+               }
+               if (dead)
+                  tokens.remove(existing);
+               else if (existing.session == row.session && mine >= maxTokens)
+               {
+                  tokens.remove(existing);
+                  --mine;
+               }
+            }
+            tokens.put(row);
+         }
+         return json(HttpStatus::ok,
+                     TokenReply{token,
+                                static_cast<std::uint32_t>(row.expires / second)});
+      }
+
       HttpReply signOut(const HttpRequest& req)
       {
          if (auto cookie = cookieValue(req, cookieName); cookie && cookie->size() == 43)
@@ -808,6 +966,7 @@ namespace LocalService::AdminLogin
             {
                if (auto row = sessions.get(id))
                   sessions.remove(*row);
+               forgetTokens(id);
             }
          }
          return HttpReply{.status  = HttpStatus::noContent,
@@ -845,6 +1004,13 @@ namespace LocalService::AdminLogin
                signedIn.push_back(std::move(row));
             for (const auto& row : signedIn)
                sessions.remove(row);
+            // Every token, also those of callers that had no session
+            auto                       tokens = service.open<AdminTokenTable>();
+            std::vector<AdminTokenRow> issuedTokens;
+            for (auto row : tokens.getIndex<0>())
+               issuedTokens.push_back(std::move(row));
+            for (const auto& row : issuedTokens)
+               tokens.remove(row);
          }
       }
 
@@ -908,6 +1074,17 @@ namespace LocalService::AdminLogin
       return read || fromOwnOrigin(req);
    }
 
+   bool tokenAuthorizes(const HttpRequest& req)
+   {
+      // The Origin first: on the admin host, or from any page but the
+      // admin host's own, a token is not looked at.
+      auto origin = req.getHeader("origin");
+      if (!origin || !isAdminOriginFor(req, *origin))
+         return false;
+      auto token = presentedToken(req);
+      return token && tokenIsLive(*token);
+   }
+
    std::optional<HttpReply> serve(const HttpRequest& req, const std::function<bool()>& authorized)
    {
       auto rootHost = adminRootHost(req.host);
@@ -922,7 +1099,7 @@ namespace LocalService::AdminLogin
       }
       bool known = path == "/admin-login/enroll/begin" || path == "/admin-login/enroll/finish" ||
                    path == "/admin-login/begin" || path == "/admin-login/finish" ||
-                   path == "/admin-login/out";
+                   path == "/admin-login/out" || path == "/admin-login/token";
       if (!known)
          return fail(HttpStatus::notFound, "No such route");
       if (req.method != "POST")
@@ -937,6 +1114,8 @@ namespace LocalService::AdminLogin
          return signInBegin(req);
       if (path == "/admin-login/finish")
          return signInFinish(req);
+      if (path == "/admin-login/token")
+         return issueToken(req, authorized);
       return signOut(req);
    }
 }  // namespace LocalService::AdminLogin
