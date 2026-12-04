@@ -1,8 +1,8 @@
 import { z } from "zod";
 
-import { getJson, postJson, siblingUrl } from "@psibase/common-lib";
+import { siblingUrl } from "@psibase/common-lib";
 
-import { adminBearerAuthHeaders } from "./admin-login-jwt";
+import { adminGetJson, adminPostJson } from "./admin-fetch";
 
 // Usage metering (the x-usage service): what each connection identity used
 // of this node. 64-bit counters arrive as strings.
@@ -102,10 +102,7 @@ export interface UsageReportOptions {
 
 const usageUrl = (path: string) => siblingUrl(null, "x-usage", path);
 
-const adminOptions = async () => ({
-    credentials: "include" as const,
-    headers: await adminBearerAuthHeaders(),
-});
+const adminOptions = { credentials: "include" as const };
 
 export async function getUsageReport(
     options: UsageReportOptions = {},
@@ -117,16 +114,16 @@ export async function getUsageReport(
     if (options.limit) params.set("limit", String(options.limit));
     const query = params.toString();
     return UsageReport.parse(
-        await getJson(
+        await adminGetJson(
             usageUrl("/report" + (query ? "?" + query : "")),
-            await adminOptions(),
+            adminOptions,
         ),
     );
 }
 
 export async function getUsageQuotas(): Promise<UsageQuotaType[]> {
     return UsageQuota.array().parse(
-        await getJson(usageUrl("/quotas"), await adminOptions()),
+        await adminGetJson(usageUrl("/quotas"), adminOptions),
     );
 }
 
@@ -140,9 +137,9 @@ export async function setUsageQuota(
     for (const name of usageCounterNames) {
         perWindow[name] = String(limits[name] ?? 0);
     }
-    await postJson(
+    await adminPostJson(
         usageUrl("/quota"),
         { identity, perWindow },
-        await adminOptions(),
+        adminOptions,
     );
 }

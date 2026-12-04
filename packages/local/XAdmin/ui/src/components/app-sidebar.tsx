@@ -1,4 +1,4 @@
-import { ExternalLink, KeyRound, LogOut, Terminal } from "lucide-react";
+import { ExternalLink, LogOut, Terminal } from "lucide-react";
 import * as React from "react";
 import { Link, NavLink } from "react-router-dom";
 
@@ -63,6 +63,13 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                             <NetworkLogo
                                 producerName={config?.producer}
                                 enableBranding={isBooted}
+                                // The node's admin need not have a chain
+                                // account, and the network's name is the
+                                // chain's to give: without one, the host.
+                                fallbackName={
+                                    adminLogin.state?.rootHost ||
+                                    siblingUrl().replace(/^https?:\/\//, "")
+                                }
                             />
                         </SidebarMenuButton>
                     </SidebarMenuItem>
@@ -116,44 +123,20 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                 )}
             </SidebarContent>
             <SidebarFooter>
-                {adminLogin.canSignOut ||
-                adminLogin.canSignIn ||
-                adminLogin.canEnroll ? (
+                {adminLogin.canSignOut ? (
                     <SidebarMenu>
                         <SidebarMenuItem>
-                            {adminLogin.canSignOut ? (
-                                <SidebarMenuButton
-                                    data-testid="admin-sign-out"
-                                    onClick={() =>
-                                        void adminLogin
-                                            .signOut()
-                                            .catch(refused("Not signed out"))
-                                    }
-                                >
-                                    <LogOut />
-                                    <span>Sign out</span>
-                                </SidebarMenuButton>
-                            ) : adminLogin.canSignIn ? (
-                                <SidebarMenuButton
-                                    data-testid="admin-sign-in"
-                                    onClick={() =>
-                                        void adminLogin
-                                            .signIn()
-                                            .catch(refused("Not signed in"))
-                                    }
-                                >
-                                    <KeyRound />
-                                    <span>Sign in with your passkey</span>
-                                </SidebarMenuButton>
-                            ) : (
-                                <SidebarMenuButton
-                                    data-testid="admin-enroll"
-                                    onClick={adminLogin.enroll}
-                                >
-                                    <KeyRound />
-                                    <span>Set up the admin passkey</span>
-                                </SidebarMenuButton>
-                            )}
+                            <SidebarMenuButton
+                                data-testid="admin-sign-out"
+                                onClick={() =>
+                                    void adminLogin
+                                        .signOut()
+                                        .catch(refused("Not signed out"))
+                                }
+                            >
+                                <LogOut />
+                                <span>Sign out</span>
+                            </SidebarMenuButton>
                         </SidebarMenuItem>
                     </SidebarMenu>
                 ) : null}

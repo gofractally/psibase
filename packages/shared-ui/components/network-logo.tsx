@@ -10,6 +10,13 @@ interface Props extends React.ComponentProps<"div"> {
     enableBranding?: boolean;
     /** Content hash of the logo; changing it reloads the image */
     logoHash?: string;
+    /**
+     * For a page whose visitor may have no chain account (the node's admin
+     * pages): the network's name is asked for once, and if it cannot be
+     * had this is shown in its place, with no logo. The logo is not asked
+     * for before the name has come.
+     */
+    fallbackName?: string;
 }
 
 /** Intentionally crude placeholder — encourages networks to upload their own logo. */
@@ -26,14 +33,23 @@ export const NetworkLogo = ({
     producerName,
     enableBranding = true,
     logoHash,
+    fallbackName,
     ...props
 }: Props) => {
-    const { data: branding, isLoading } = useBranding({
+    const quiet = fallbackName !== undefined;
+    const {
+        data: asked,
+        isLoading,
+        isSuccess,
+    } = useBranding({
         enabled: enableBranding,
+        ...(quiet ? { retry: false, refetchOnWindowFocus: false } : {}),
     });
+    const branding =
+        asked ?? (enableBranding && !isLoading ? fallbackName : undefined);
     const [failedSrc, setFailedSrc] = useState<string>();
 
-    const logoSrc = enableBranding
+    const logoSrc = enableBranding && (!quiet || isSuccess)
         ? proxyUrl(
               "branding",
               logoHash ? `/network_logo?v=${logoHash}` : "/network_logo",

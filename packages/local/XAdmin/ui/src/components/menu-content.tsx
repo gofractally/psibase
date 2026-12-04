@@ -1,4 +1,4 @@
-import { Cog, KeyRound, LogOut, Moon, Power, RotateCcw, Sun } from "lucide-react";
+import { Cog, LogOut, Moon, Power, RotateCcw, Sun } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import { useToast } from "@/components/ui/use-toast";
@@ -59,32 +59,8 @@ export const MenuContent = ({ condense = false }: { condense?: boolean }) => {
                             <LogOut />
                             Sign out
                         </DropdownMenuItem>
-                    ) : adminLogin.canSignIn ? (
-                        <DropdownMenuItem
-                            data-testid="admin-menu-sign-in"
-                            onClick={() =>
-                                void adminLogin
-                                    .signIn()
-                                    .catch(refused("Not signed in"))
-                            }
-                        >
-                            <KeyRound />
-                            Sign in with your passkey
-                        </DropdownMenuItem>
-                    ) : adminLogin.canEnroll ? (
-                        <DropdownMenuItem
-                            data-testid="admin-menu-enroll"
-                            onClick={adminLogin.enroll}
-                        >
-                            <KeyRound />
-                            Set up the admin passkey
-                        </DropdownMenuItem>
                     ) : null}
-                    {adminLogin.canSignOut ||
-                    adminLogin.canSignIn ||
-                    adminLogin.canEnroll ? (
-                        <DropdownMenuSeparator />
-                    ) : null}
+                    {adminLogin.canSignOut ? <DropdownMenuSeparator /> : null}
                     <DropdownMenuItem onClick={() => void chain.restart()}>
                         <RotateCcw />
                         Restart

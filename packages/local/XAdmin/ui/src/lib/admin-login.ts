@@ -140,9 +140,15 @@ export const screenFor = (
     state: AdminLoginState | undefined,
 ): AdminLoginScreen => {
     if (!state) return "open";
-    if (state.signedIn || state.authorized) return "admin";
+    if (state.signedIn) return "admin";
+    // A node that has, or is about to have, an admin passkey shows nothing
+    // but the way in by it, whatever else the node would take this visitor
+    // for (`authorized`: a connection from the node's own machine is one).
     if (state.enrolled) return "sign-in";
-    return state.armed ? "enroll" : "not-armed";
+    if (state.armed) return "enroll";
+    // No passkey and none can be enrolled: a node run without one (a
+    // development node), whose admin is whoever the node says is.
+    return state.authorized ? "admin" : "not-armed";
 };
 
 // ------------------------------------------------------------------ enrolling

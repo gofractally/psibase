@@ -2,20 +2,17 @@ import type { ManifestPayload, PackageMeta } from "./package-extraction";
 
 import { siblingUrl } from "@psibase/common-lib";
 
-import { adminBearerAuthHeaders } from "../admin-login-jwt";
+import { adminFetch } from "../admin-fetch";
 
 /**
  * Call the preinstall API endpoint
  */
 export async function callPreinstall(meta: PackageMeta): Promise<void> {
-    const response = await fetch(
+    const response = await adminFetch(
         `${siblingUrl(null, "x-packages", "/preinstall")}`,
         {
             method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                ...(await adminBearerAuthHeaders()),
-            },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify(meta),
         },
     );
@@ -34,14 +31,11 @@ export async function installManifest(
     sha256: string,
     payload: ManifestPayload,
 ): Promise<void> {
-    const response = await fetch(
+    const response = await adminFetch(
         `${siblingUrl(null, "x-packages", "/manifest")}/${sha256.toUpperCase()}`,
         {
             method: "PUT",
-            headers: {
-                "Content-Type": "application/json",
-                ...(await adminBearerAuthHeaders()),
-            },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
         },
     );
@@ -57,14 +51,11 @@ export async function installManifest(
  * Call the postinstall API endpoint
  */
 export async function callPostinstall(meta: PackageMeta): Promise<void> {
-    const response = await fetch(
+    const response = await adminFetch(
         `${siblingUrl(null, "x-packages", "/postinstall")}`,
         {
             method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                ...(await adminBearerAuthHeaders()),
-            },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify(meta),
         },
     );

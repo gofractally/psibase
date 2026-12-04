@@ -11,6 +11,7 @@ export { type Progress } from "./progress-strip";
 
 export {
     getSupervisor,
+    NOT_SIGNED_IN_TO_NETWORK,
     type Supervisor,
     type AutoRedirectConfig,
 } from "./supervisor";

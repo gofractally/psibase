@@ -3,7 +3,7 @@ import { lookup } from "mrmime";
 
 import { siblingUrl } from "@psibase/common-lib";
 
-import { adminBearerAuthHeaders } from "../admin-login-jwt";
+import { adminFetch } from "../admin-fetch";
 
 function parseFlags(flags: string[] | undefined): string {
     if (flags === undefined || flags.length == 0) {
@@ -58,14 +58,11 @@ export async function installService(
     }
 
     if (info.server) {
-        const response = await fetch(
+        const response = await adminFetch(
             siblingUrl(null, "x-http", "/register_server"),
             {
                 method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    ...(await adminBearerAuthHeaders()),
-                },
+                headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     service: serviceName,
                     server: info.server,
@@ -140,12 +137,11 @@ export async function installDataFiles(zip: JSZip): Promise<void> {
 
             // PUT directly to the service's subdomain
             const url = siblingUrl(null, serviceName, filePath);
-            const response = await fetch(url, {
+            // (The host may be the admin host itself, for the admin
+            // pages' own files: nothing is attached then.)
+            const response = await adminFetch(url, {
                 method: "PUT",
-                headers: {
-                    "Content-Type": contentType,
-                    ...(await adminBearerAuthHeaders()),
-                },
+                headers: { "Content-Type": contentType },
                 body: data,
             });
 

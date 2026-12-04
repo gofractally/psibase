@@ -6,16 +6,19 @@ import {
     getArrayBuffer,
     getJson,
     postArrayBufferGetJson,
-    postGraphQLGetJson,
     postJson,
-    postJsonGetJson,
     siblingUrl,
     throwIfError,
     RPCError,
     verifierForKeyType,
 } from "@psibase/common-lib";
 
-import { adminBearerAuthHeaders } from "./admin-login-jwt";
+import {
+    adminFetch,
+    adminGetJson,
+    adminPostGraphQL,
+    adminPostJson,
+} from "./admin-fetch";
 
 import {
     type KeyDevice,
@@ -147,19 +150,16 @@ class Chain {
     public async getPeers(): Promise<z.infer<typeof Peers>> {
         const url = siblingUrl(null, "x-peers", "/graphql");
         const query = "query { peers { edges { node { id urls endpoint } } } }";
-        const res: any = await postGraphQLGetJson(url, query, {
-            credentials: "include",
-            headers: await adminBearerAuthHeaders(),
-        });
+        const res: any = await (
+            await adminPostGraphQL(url, query, { credentials: "include" })
+        ).json();
         return Peers.parse(res.data.peers.edges.map((e: any) => e.node));
     }
 
     public async getPeerUsers(): Promise<string[]> {
         const url = siblingUrl(null, "x-peers", "/graphql");
         const query = "query { users { edges { node { name } } } }";
-        const res: any = await postGraphQLGetJson(url, query, {
-            headers: await adminBearerAuthHeaders(),
-        });
+        const res: any = await (await adminPostGraphQL(url, query)).json();
         return z
             .string()
             .array()
@@ -168,9 +168,7 @@ class Chain {
 
     public async setPeerUser(account: string, accept: boolean): Promise<void> {
         const url = siblingUrl(null, "x-peers", "/users");
-        await postJson(url, { account, accept }, {
-            headers: await adminBearerAuthHeaders(),
-        });
+        await adminPostJson(url, { account, accept });
     }
 
     public async getAdminAccounts(): Promise<string[]> {
@@ -262,14 +260,7 @@ class Chain {
                 `Failed to find peer with ID ${id} in existing peers`,
             );
         const url = siblingUrl(null, "x-peers", "/disconnect");
-        await postJson(
-            url,
-            { id },
-            {
-                credentials: "include",
-                headers: await adminBearerAuthHeaders(),
-            },
-        );
+        await adminPostJson(url, { id }, { credentials: "include" });
     }
 
     public pushArrayBufferBoot(buffer: ArrayBufferLike) {
@@ -283,12 +274,11 @@ class Chain {
             "/push_transaction?wait_for=applied",
         );
         const res = await throwIfError(
-            await fetch(url, {
+            await adminFetch(url, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/octet-stream",
                     Accept: "application/octet-stream",
-                    ...(await adminBearerAuthHeaders()),
                 },
                 body: buffer as any,
             }),
@@ -312,10 +302,9 @@ class Chain {
         url: string;
     }): Promise<z.infer<typeof Peer>> {
         const url = siblingUrl(null, "x-peers", "/connect");
-        const result = await postJsonGetJson(url, config, {
-            credentials: "include",
-            headers: await adminBearerAuthHeaders(),
-        });
+        const result = await (
+            await adminPostJson(url, config, { credentials: "include" })
+        ).json();
         result.urls = [url];
         return Peer.parse(result);
     }
@@ -360,9 +349,7 @@ class Chain {
     public async getTransactStats(): Promise<TransactStatsType> {
         const url = siblingUrl(null, "transact", "/stats");
         return TransactStats.parse(
-            await getJson(url, {
-                headers: await adminBearerAuthHeaders(),
-            }),
+            await adminGetJson(url),
         );
     }
 

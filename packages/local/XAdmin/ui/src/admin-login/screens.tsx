@@ -89,13 +89,10 @@ export const EnrollScreen = ({
     state,
     node,
     onDone,
-    onBack,
 }: {
     state: AdminLoginState;
     node: Node;
     onDone: () => Promise<void> | void;
-    /** Shown from inside the admin pages: the way back to them. */
-    onBack?: () => void;
 }) => {
     const [password, setPassword] = useState("");
     const [busy, setBusy] = useState(false);
@@ -163,16 +160,6 @@ export const EnrollScreen = ({
             ) : (
                 <Failure>{CANNOT_ENROLL}</Failure>
             )}
-            {onBack ? (
-                <Button
-                    variant="ghost"
-                    className="w-full"
-                    disabled={busy}
-                    onClick={onBack}
-                >
-                    Back to the admin pages
-                </Button>
-            ) : null}
         </Screen>
     );
 };

@@ -40,6 +40,8 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
         challenges: new Map(),
         /** The sessions' cookie values. */
         sessions: new Set(),
+        /** The admin tokens given and not ended: token > the session it was given to ("" for an admin by other means). */
+        tokens: new Map(),
         /** The request is an admin's by other means (loopback, an appointed account). */
         authorizedOtherwise: false,
     };
@@ -159,9 +161,18 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
                 if (!good) return refuse(403, "The sign-in was not accepted: the signature is not the enrolled passkey's.");
                 return signIn();
             }
+            case "/admin-login/token": {
+                // What the page presents to the node's other hosts (`Authorization: Bearer padm.<token>`): ten minutes, and no longer than its session.
+                const session = sessionOf(headers);
+                if (!session && !s.authorizedOtherwise) return refuse(401, "Not authorized");
+                const token = b64(crypto.randomBytes(32));
+                s.tokens.set(token, session ?? "");
+                return { ...json(200, { token, expires: Math.floor(Date.now() / 1000) + 600 }), cacheControl: "no-store" };
+            }
             case "/admin-login/out": {
                 const session = sessionOf(headers);
                 if (session) s.sessions.delete(session);
+                for (const [token, owner] of s.tokens) if (owner === session) s.tokens.delete(token);
                 return { status: 204, body: "", cookie: `${COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0` };
             }
             default:

@@ -91,6 +91,13 @@ const sameOrigin = (a: string, b: string) => {
     }
 };
 
+/**
+ * What a call fails with on a page of the node's own (a host named `x-…`)
+ * whose visitor has no chain account signed in: see `noChainAccount`.
+ */
+export const NOT_SIGNED_IN_TO_NETWORK =
+    "Not signed in to the network: this needs a chain account.";
+
 const my = new URL(window.location.href);
 const myOrigin = `${my.protocol}//${my.hostname}${my.port ? ":" + my.port : ""}`;
 
@@ -288,9 +295,12 @@ export class Supervisor {
         // as the node's admin page) is not an app that a chain account enters:
         // its visitor may be the node's admin with no chain account at all.
         // It is never sent away to sign in to the chain. What it asked of the
-        // supervisor fails with the supervisor's own error, for the page to
-        // show beside what it does not need an account for.
-        if (window.location.hostname.startsWith("x-")) return;
+        // supervisor fails instead, for the page to show beside what it does
+        // not need an account for.
+        if (window.location.hostname.startsWith("x-")) {
+            this.failForNoChainAccount();
+            return;
+        }
         this.signInRequested = true;
         const next = new URLSearchParams({
             app: window.location.hostname.split(".")[0],
@@ -299,6 +309,30 @@ export class Supervisor {
             ...(typeof enter === "string" && /^[A-Za-z0-9._~-]{1,512}$/.test(enter) ? { enter } : {}),
         });
         window.location.assign(`${this.supervisorSrc}/sign-in.html?${next}`);
+    }
+
+    /**
+     * Set on a page of the node's own once the supervisor's frame has said
+     * that a sign-in is required. The frame says so in the place of an
+     * answer: the call that met it is never replied to, and having said it
+     * once the frame does not say it again. So from then on, and until the
+     * page is loaded anew, nothing this page asks of the supervisor is
+     * waited for: what is waiting fails with this, and so does what is asked
+     * later.
+     */
+    private noChainAccount?: GenericError;
+
+    /** What is waiting on the supervisor by a listener of its own (not in `pendingRequests`): how each is ended. */
+    private stranded = new Set<(error: GenericError) => void>();
+
+    private failForNoChainAccount() {
+        if (this.noChainAccount) return;
+        const error = new GenericError(NOT_SIGNED_IN_TO_NETWORK);
+        this.noChainAccount = error;
+        const waiting = this.pendingRequests;
+        this.pendingRequests = [];
+        for (const request of waiting) request.reject(error);
+        for (const end of [...this.stranded]) end(error);
     }
 
     private onSupervisorStartupFailed(message: string) {
@@ -318,6 +352,8 @@ export class Supervisor {
             (req) => req.id === response.id,
         );
         if (!pendingRequest) {
+            // (An answer to a call that was failed for want of a chain account: the page has had its answer.)
+            if (this.noChainAccount) return;
             throw Error(`Received unexpected response from supervisor.`);
         }
 
@@ -394,7 +430,9 @@ export class Supervisor {
         autoRedirectConfig: AutoRedirectConfig,
         request: any,
     ): Promise<any> {
+        if (this.noChainAccount) throw this.noChainAccount;
         await this.onLoaded();
+        if (this.noChainAccount) throw this.noChainAccount;
         const iframe = this.getSupervisorIframe();
 
         return new Promise((resolve, reject) => {
@@ -511,10 +549,16 @@ export class Supervisor {
         let done = false;
         // The page waits for the first answer.
         const answered = this.waits.begin();
+        const strand = () => {
+            if (done) return;
+            finish();
+            onMessage({ kind: "closed" });
+        };
         const finish = () => {
             done = true;
             answered();
             window.removeEventListener("message", listener);
+            this.stranded.delete(strand);
         };
         const listener = (event: MessageEvent) => {
             if (
@@ -528,6 +572,7 @@ export class Supervisor {
             onMessage(event.data.payload);
         };
         const post = async (text?: string) => {
+            if (this.noChainAccount) throw this.noChainAccount;
             await this.onLoaded();
             this.getSupervisorIframe().contentWindow!.postMessage(
                 buildOwnEventsRequest(id, text),
@@ -535,6 +580,7 @@ export class Supervisor {
             );
         };
         window.addEventListener("message", listener);
+        this.stranded.add(strand);
         post(query).catch(() => {
             if (done) return;
             finish();
@@ -577,7 +623,10 @@ export class Supervisor {
             )
                 onPayload(event.data.payload);
         };
+        const strand = (error: GenericError) =>
+            onPayload({ kind: "error", message: error.message });
         const post = async (what: LiveAppsRequest["action"]) => {
+            if (this.noChainAccount) throw this.noChainAccount;
             await this.onLoaded();
             this.getSupervisorIframe().contentWindow!.postMessage(
                 buildLiveAppsRequest(id, what, app),
@@ -585,6 +634,7 @@ export class Supervisor {
             );
         };
         window.addEventListener("message", listener);
+        this.stranded.add(strand);
         post(action).catch((e) =>
             onPayload({ kind: "error", message: String(e?.message ?? e) }),
         );
@@ -593,6 +643,7 @@ export class Supervisor {
             forget: () => {
                 answered();
                 window.removeEventListener("message", listener);
+                this.stranded.delete(strand);
             },
         };
     }

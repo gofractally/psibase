@@ -11,12 +11,27 @@
 // node's challenge echoed, what the passkey signed). Everything else (the
 // UI's files, `/native/admin/*`) is the node's own answer.
 //
+// THE ADMIN PAGES THEMSELVES, signed in by passkey (the admin token): each
+// page and panel is opened, and every request it makes, to the admin host and
+// to the node's other hosts, has to be answered, none of them 401 or 403, and
+// the panel has to show its data (a frame's requests are not the pages': what
+// was refused to one is listed at the end). `ADMIN_PACKAGE=<a node-local .psi>` also
+// installs that package through the Packages page (the node's other hosts are
+// written to, and a file is put on the service's own host). Against the
+// stand-in these steps show only that the pages still work: the node takes
+// the test's requests for an admin's whatever they carry. Against the node
+// itself (below) they are a remote visitor's, the log's WebSocket among them,
+// and after "Sign out" the tokens the pages held are presented again and have
+// to be refused.
+//
 // The steps: no passkey and enrolment not armed; armed (a wrong password, a
 // passkey prompt that fails, then enrolled); signed in; "Sign out" in the
 // menu of the pages that have no sidebar; signed out; signed in with the
-// passkey; an admin by other means who is not signed in by passkey (with a
-// passkey enrolled, and with none); a browser that cannot enrol; a node
-// without the routes.
+// passkey; a visitor the node takes for an admin by other means (loopback, an
+// appointed account), who is shown the passkey's screens all the same wherever
+// there is a passkey or one can be enrolled, and the admin pages only on a
+// node that has neither; a browser that cannot enrol; a node without the
+// routes.
 //
 // ON A NODE THAT HAS A CHAIN the admin pages, as they were before this work,
 // leave for the chain's sign-in page a moment after they load, unless the
@@ -37,7 +52,7 @@
 // remote visitor's (`X-Forwarded-For: 203.0.113.9`), so that the passkey's
 // cookie is their only authority; what the page sends is asserted as here,
 // and the steps that need a state only the stand-in can be put in (not armed,
-// a node without the routes) are left out and said to be. NOT RUN YET.
+// a node without the routes) are left out and said to be.
 import os from "node:os";
 import path from "node:path";
 
@@ -140,6 +155,38 @@ const visitor = async (node, { init, absent, local } = {}) => {
         const url = new URL(request.url());
         if (url.host === host && url.pathname.startsWith("/native/")) p.native.push(url.pathname);
     });
+    // Every answer to the page and to the frames in it, every request that got none, and every WebSocket.
+    p.replies = [];
+    p.lost = [];
+    p.sockets = [];
+    /** What the page and its frames wrote to the console as errors. */
+    p.errors = [];
+    p.page.on("console", (message) => message.type() === "error" && p.errors.push(message.text().replace(/\s+/g, " ").slice(0, 200)));
+    const from = (request) => {
+        try {
+            return request.frame() === p.page.mainFrame() ? "the page" : `a frame of ${new URL(request.frame().url()).host}`;
+        } catch {
+            return "a worker";
+        }
+    };
+    p.page.on("response", (response) => {
+        const request = response.request();
+        const url = new URL(request.url());
+        p.replies.push({ method: request.method(), host: url.host, path: url.pathname, status: response.status(), authorization: request.headers().authorization, from: from(request) });
+    });
+    p.page.on("requestfailed", (request) => {
+        const why = request.failure()?.errorText ?? "";
+        // (A request the page itself gave up, by leaving or by a newer one of the same, is not one the node refused.)
+        // (Nor is a picture the page names and the network does not have.)
+        if (!why.includes("ERR_ABORTED") && ["fetch", "xhr", "websocket"].includes(request.resourceType())) p.lost.push(`${request.method()} ${request.url()} (${why}), from ${from(request)}`);
+    });
+    p.page.on("websocket", (socket) => {
+        const entry = { url: socket.url(), received: 0, closed: false, error: undefined };
+        p.sockets.push(entry);
+        socket.on("framereceived", () => (entry.received += 1));
+        socket.on("close", () => (entry.closed = true));
+        socket.on("socketerror", (error) => (entry.error = String(error)));
+    });
     p.page.on("response", async (response) => {
         const request = response.request();
         const url = new URL(request.url());
@@ -204,6 +251,98 @@ const ownRequests = (p) => {
         // node answered them is what shows it took them for the page's own: it refuses any other origin.)
     }
 };
+
+// ---- The admin pages, panel by panel.
+const sibling = (label) => `${label}.${rootHost}:${port}`;
+/** What a panel says when it could not get what it shows. */
+/** Requests of frames in the admin pages that were answered 401 or 403. */
+const refusedInFrames = new Set();
+const SAYS_FAILED = /Error loading|Unable to load config|Something went wrong|No connection to|is not available:|Failed to fetch|Not authorized|Error fetching/;
+/**
+ * Opens a panel (`go`), lets its requests settle, and holds it to this: no request of the page or of a frame in it was
+ * answered 401 or 403; none of the page's own to the admin host or to a node service (`x-…`) was answered with an error
+ * or lost; each of `asks` (`[host, path]`) was asked and answered; and the panel says nothing of a failure.
+ */
+const panel = async (p, { go, asks = [], shows }) => {
+    const mark = p.replies.length;
+    const lost = p.lost.length;
+    await go();
+    const until = Date.now() + T;
+    const since = () => p.replies.slice(mark);
+    const answeredOk = ([h, path]) => since().some((r) => r.host === h && r.path === path && r.status < 300);
+    while (Date.now() < until && !asks.every(answeredOk)) await p.page.waitForTimeout(100);
+    await p.page.waitForTimeout(2000);
+    const line = (r) => `${r.method} https://${r.host}${r.path} > ${r.status}${r.authorization ? ` (sent with ${r.authorization.slice(0, 12)}…)` : ""}, from ${r.from}`;
+    const refused = since().filter((r) => r.status === 401 || r.status === 403);
+    // (What a frame in the page asked is not the admin pages' request: the supervisor's frame asks the chain as the
+    // visitor's chain account, and an admin need not have one. Such refusals are listed at the end, not failed on.)
+    for (const r of refused.filter((x) => x.from !== "the page")) refusedInFrames.add(`${r.method} https://${r.host}${r.path} > ${r.status}, from ${r.from}`);
+    const own = refused.filter((r) => r.from === "the page");
+    expect(own.length === 0, `refused:\n${own.map(line).join("\n")}`);
+    const failing = since().filter((r) => r.from === "the page" && r.status >= 400 && (r.host === host || r.host.startsWith("x-")));
+    expect(failing.length === 0, `answered with an error:\n${failing.map(line).join("\n")}`);
+    expect(p.lost.length === lost, `requests that got no answer:\n${p.lost.slice(lost).join("\n")}`);
+    for (const ask of asks) expect(answeredOk(ask), `https://${ask[0]}${ask[1]} was not asked and answered; of that host:\n${since().filter((r) => r.host === ask[0]).map(line).join("\n")}`);
+    const text = (await p.page.locator("body").innerText()).replace(/\s+/g, " ");
+    const failure = text.match(SAYS_FAILED);
+    expect(!failure, `the panel says "${failure?.[0]}": "${text.slice(Math.max(0, (failure?.index ?? 0) - 80), (failure?.index ?? 0) + 160)}"`);
+    if (shows) await shows(text);
+};
+const at = (p, hash, heading) => async () => {
+    // (Loaded anew where the page is at that address already, so that what the panel asks is asked now.)
+    if (p.page.url() === `${ORIGIN}/${hash}`) await p.page.reload();
+    else await p.page.goto(`${ORIGIN}/${hash}`);
+    await p.page.waitForSelector(heading, { timeout: T });
+};
+const tab = (p, name) => async () => {
+    await p.page.getByRole("tab", { name, exact: true }).click();
+    await p.page.waitForSelector('[role="tabpanel"][data-state="active"]', { timeout: T });
+};
+/** The token of each kind that the page last sent: `padm.…` to a node service, the chain token to a chain service. */
+const tokensSent = (p) => {
+    const bearer = (r) => r.authorization?.replace(/^Bearer /, "");
+    return {
+        node: bearer(p.replies.findLast((r) => r.host.startsWith("x-") && r.host !== host && bearer(r)?.startsWith("padm.")) ?? {}),
+        chain: bearer(p.replies.findLast((r) => r.host === sibling("transact") && r.authorization) ?? {}),
+    };
+};
+/**
+ * Presents the tokens again: x-peers is sent the admin token and transact the chain token, as the admin pages send them.
+ * `page`: what a `fetch` from the page got (a refusal that comes without the headers that let a page read it is
+ * "unreadable" there). `node`, `chain`: the node's answers to the same two requests made by the test itself, as the same
+ * remote visitor from the admin host's origin, which is where the status of an unreadable one is seen.
+ */
+const presented = async (p, tokens) => {
+    const peers = `https://${sibling("x-peers")}/graphql`;
+    const stats = `https://${sibling("transact")}/stats`;
+    const query = "query { peers { edges { node { id } } } }";
+    const page = await p.page.evaluate(
+        async ({ peers, stats, query, tokens }) => {
+            const said = (asked) => asked.then((reply) => reply.status, () => "unreadable");
+            return [
+                await said(fetch(peers, { method: "POST", headers: { "Content-Type": "application/graphql", Authorization: `Bearer ${tokens.node}` }, body: query })),
+                await said(fetch(stats, { headers: { Accept: "application/json", Authorization: `Bearer ${tokens.chain}` } })),
+            ];
+        },
+        { peers, stats, query, tokens },
+    );
+    const from = { Origin: ORIGIN, "X-Forwarded-For": "203.0.113.9" };
+    const node = await p.context.request.post(peers, { headers: { ...from, "Content-Type": "application/graphql", Authorization: `Bearer ${tokens.node}` }, data: query });
+    const chain = await p.context.request.get(stats, { headers: { ...from, Accept: "application/json", Authorization: `Bearer ${tokens.chain}` } });
+    return { page, node: node.status(), chain: chain.status() };
+};
+/** A WebSocket to the log, opened from the page: "open", or how it ended without opening. */
+const logSocket = (p) =>
+    p.page.evaluate(
+        (address) =>
+            new Promise((done) => {
+                const socket = new WebSocket(address);
+                socket.addEventListener("open", () => (socket.close(), done("open")));
+                socket.addEventListener("close", (event) => done(`closed (${event.code})`));
+                setTimeout(() => done("no answer"), 10000);
+            }),
+        `wss://${host}/native/admin/log`,
+    );
 
 console.log(`the admin's sign-in screens at ${ORIGIN}, ${REAL ? "AGAINST THE NODE'S OWN ROUTES" : "against a STAND-IN for the node's /admin-login routes (this does not test the node)"}\n`);
 
@@ -377,31 +516,182 @@ await step("\"Sign in with your passkey\": what the page sends, and then the adm
     expect(!!(await cookie(v))?.value, "no session cookie after the sign-in");
 });
 
-// ---- An admin by other means (loopback, an appointed account) who is not signed in by passkey.
-await step("an admin by other means, with a passkey enrolled: the admin pages, and the passkey sign-in inside them", async () => {
-    await v.page.click('[data-testid="admin-sign-out"]');
+// ---- The admin pages, signed in by passkey: every panel, and what each asks of the node's hosts.
+await step("an admin with no chain account: the page settles, with the host for the network's name, and asks the chain nothing twice", async () => {
+    // (The visitor has the node's passkey and no account on the chain. What the pages ask the chain as an account,
+    // through the supervisor's frame, the chain refuses: that has to end, once, in what the page shows without it.)
+    const mark = v.replies.length;
+    v.errors.length = 0;
+    await open(v);
+    await adminPages(v);
+    await v.page.waitForTimeout(10000);
+    const busy = await v.page.evaluate(() => ({
+        strip: document.querySelectorAll("psibase-progress").length,
+        busy: document.querySelectorAll('[aria-busy="true"]').length,
+        spinners: document.querySelectorAll(".animate-spin").length,
+        skeletons: [...document.querySelectorAll('[data-slot="skeleton"]')].map((e) => e.parentElement?.outerHTML.slice(0, 160)),
+    }));
+    same(busy, { strip: 0, busy: 0, spinners: 0, skeletons: [] }, "what is still loading 10 s after the page was opened (strip: common-lib's \"Loading…\", shown while a call to the supervisor is unanswered)");
+    const since = v.replies.slice(mark);
+    const refused = new Map();
+    for (const r of since.filter((x) => x.status === 401 && x.host !== host && !x.host.startsWith("x-"))) refused.set(`${r.method} https://${r.host}${r.path}`, (refused.get(`${r.method} https://${r.host}${r.path}`) ?? 0) + 1);
+    for (const [request, times] of refused) expect(times === 1, `${request} was answered 401 ${times} times`);
+    const name = (await v.page.locator('[data-sidebar="header"], [data-slot="sidebar-header"]').first().innerText()).replace(/\s+/g, " ").trim();
+    expect(name.length > 0, "the sidebar shows no name for the network");
+    if (refused.size) expect(name.includes(rootHost), `the chain refused the network's name, and the sidebar shows "${name}", not the host`);
+    const repeated = [...new Set(v.errors)].filter((text) => v.errors.filter((e) => e === text).length > 1);
+    expect(repeated.length === 0, `errors written to the console more than once:\n${repeated.map((text) => `${v.errors.filter((e) => e === text).length} x ${text}`).join("\n")}`);
+    console.log(`     (the chain refused: ${[...refused.keys()].join(", ") || "nothing"}; the sidebar's name: "${name}"; console errors: ${v.errors.length})`);
+});
+await step("the dashboard: memory from the admin host, transaction counts from the chain's transact", async () => {
+    await panel(v, {
+        go: at(v, "#/dashboard", 'h2:has-text("Dashboard")'),
+        asks: [[host, "/native/admin/status"], [host, "/native/admin/perf"], [sibling("transact"), "/stats"]],
+        shows: async () => {
+            for (const label of ["Succeeded", "Failed", "Expired", "Unprocessed"]) {
+                const stat = (await v.page.locator(`div:has(> div:text-is("${label}"))`).first().innerText()).replace(/\s+/g, " ");
+                expect(/\d+ transactions/.test(stat), `"${label}" shows "${stat}"`);
+            }
+        },
+    });
+    const sent = v.replies.findLast((r) => r.host === sibling("transact") && r.path === "/stats");
+    expect(sent.authorization?.startsWith("Bearer ") && !sent.authorization.startsWith("Bearer padm."), `transact was sent ${sent.authorization?.slice(0, 12)}`);
+});
+
+await step("setup: the node's configuration, its loggers, its specs (the chain's) and its admins", async () => {
+    await panel(v, { go: at(v, "#/configuration", 'h2:has-text("Setup")'), asks: [[host, "/config"]], shows: async () => expect(await v.page.locator("#blockProducerName").isVisible(), "no block producer field") });
+    await panel(v, { go: tab(v, "Logs"), shows: async (text) => expect(text.includes("Loggers"), `no loggers: "${text.slice(0, 200)}"`) });
+    await panel(v, { go: tab(v, "Node Specs"), asks: [[sibling("vserver"), "/graphql"]] });
+    await panel(v, {
+        go: tab(v, "Node admins"),
+        asks: [[host, "/admin_accounts"]],
+        shows: async (text) => expect(text.includes("No node admins") || (await v.page.locator('[role="tabpanel"][data-state="active"] table').count()) > 0, `neither a list of admins nor "No node admins": "${text.slice(0, 300)}"`),
+    });
+});
+
+await step("peers: the connections and the allowed peers, from x-peers with the admin token", async () => {
+    await panel(v, { go: at(v, "#/peers", 'h2:has-text("Peers")'), asks: [[sibling("x-peers"), "/graphql"]], shows: async (text) => expect(text.includes("No connections") || (await v.page.locator('[role="tabpanel"][data-state="active"] table').count()) > 0, `neither connections nor "No connections": "${text.slice(0, 300)}"`) });
+    await panel(v, { go: tab(v, "Settings"), shows: async (text) => expect(text.includes("No allowed peers") || (await v.page.locator('[role="tabpanel"][data-state="active"] table').count()) > 0, `neither allowed peers nor "No allowed peers": "${text.slice(0, 300)}"`) });
+    const sent = v.replies.filter((r) => r.host === sibling("x-peers") && r.path === "/graphql");
+    for (const r of sent) expect(r.authorization?.startsWith("Bearer padm."), `x-peers was sent ${r.authorization?.slice(0, 12)}`);
+    // What every request to another host carried: the admin token to the node's services and to nothing else; nothing to the admin host.
+    for (const r of v.replies.filter((x) => x.from === "the page" && x.authorization)) {
+        expect(r.host !== host, `${r.method} ${r.path} on the admin host was sent an Authorization header`);
+        expect(r.authorization.startsWith("Bearer padm.") === r.host.startsWith("x-"), `https://${r.host}${r.path} was sent ${r.authorization.slice(0, 12)}…`);
+    }
+});
+
+await step("usage: the report and the quotas, from x-usage", async () => {
+    await panel(v, {
+        go: at(v, "#/usage", 'h2:has-text("Usage")'),
+        asks: [[sibling("x-usage"), "/report"], [sibling("x-usage"), "/quotas"]],
+        shows: async (text) => expect(text.includes("Totals") && (await v.page.locator("table").count()) > 0, "no totals"),
+    });
+});
+
+await step("packages: what is installed on the node, from x-packages" + (process.env.ADMIN_PACKAGE ? "; a package is installed through the page" : ""), async () => {
+    await panel(v, {
+        go: at(v, "#/packages", 'h2:has-text("Packages")'),
+        asks: [[host, "/packages/index.json"], [sibling("x-packages"), "/graphql"]],
+        shows: async (text) => expect(/Installed: \d/.test(text), `no installed package is listed: "${text.slice(-400)}"`),
+    });
+    const file = process.env.ADMIN_PACKAGE;
+    if (!file) return;
+    // The package's services, from its name (XUsage.psi > x-usage): one service, as the packages this is run with have.
+    const service = path.basename(file, ".psi").replace(/^X/, "x-").toLowerCase();
+    const mark = v.replies.length;
+    await panel(v, {
+        go: async () => {
+            await v.page.setInputFiles("#package-file-input", file);
+            await v.page.click('button:has-text("Install Package")');
+            await v.page.waitForSelector('text=/Installation (successful|partially failed|failed)/', { timeout: 60000 });
+        },
+        asks: [[sibling("x-packages"), "/preinstall"], [sibling("x-packages"), "/postinstall"], [host, `/services/${service}`]],
+        shows: async (text) => expect(text.includes("Installation successful"), `the page says: "${text.match(/Installation (partially )?failed.{0,300}/)?.[0]}"`),
+    });
+    const wrote = v.replies.slice(mark).filter((r) => r.method !== "GET" && r.from === "the page").map((r) => `${r.method} ${r.host.split(".")[0]}${r.path.replace(/[0-9A-F]{64}/, "<sha256>")} ${r.status}`);
+    console.log(`     (installing ${path.basename(file)} wrote: ${wrote.join(", ")})`);
+    expect(wrote.some((w) => w.startsWith("PUT x-packages/manifest/")), "no manifest was written");
+});
+
+await step("keys and devices; and the pages that set a node up, on a node that has a chain", async () => {
+    await panel(v, { go: at(v, "#/keys-and-devices", "main, [data-slot='sidebar-inset']"), asks: [[host, "/native/admin/keys/devices"]] });
+    await panel(v, { go: at(v, "#/setup", 'text="Join an existing network by URL."'), asks: [[host, "/native/admin/status"]] });
+    await panel(v, { go: at(v, "#/setup/join", 'h1:has-text("Join a network")') });
+    await panel(v, { go: at(v, "#/setup/create", "h1"), asks: [[host, "/packages/index.json"]] });
+});
+
+await step("logs: the log's WebSocket connects under the session, and lines arrive" + (REAL ? "; without the session it is refused" : ""), async () => {
+    v.sockets.length = 0;
+    await panel(v, { go: at(v, "#/logs", 'h2:has-text("Logs")') });
+    const socket = v.sockets.find((x) => new URL(x.url).pathname === "/native/admin/log");
+    expect(socket, `no WebSocket to the log was opened (${v.sockets.map((x) => x.url).join(", ")})`);
+    // (A request is logged: one is made, and its line awaited.)
+    const until = Date.now() + T;
+    while (socket.received === 0 && Date.now() < until) {
+        await v.page.evaluate(() => fetch("/native/admin/status").then((r) => r.text()));
+        await v.page.waitForTimeout(500);
+    }
+    expect(socket.received > 0 && !socket.closed, `the log's socket: ${socket.received} line(s), ${socket.closed ? "closed" : "open"}${socket.error ? `, ${socket.error}` : ""}`);
+    expect((await v.page.locator("table tbody tr").count()) > 0, "no log line is shown");
+    same(await logSocket(v), "open", "a second socket, opened by the test from the page");
+    if (!REAL) return;
+    // The same upgrade from a remote visitor who has no session: were it let in, the one above would prove nothing.
+    const nobody = await visitor(undefined);
+    await open(nobody);
+    same((await shown(nobody)).screen, "sign-in", "what a remote visitor with no session is shown");
+    const refused = await logSocket(nobody);
+    expect(refused !== "open", "the log's WebSocket opened for a remote visitor with no session");
+    await nobody.context.close();
+});
+
+if (!REAL) skip("the tokens after sign-out", "the stand-in ends only its own token; the node's other hosts take this test's requests for an admin's whatever they carry");
+else
+    await step("the tokens are in memory only, and after \"Sign out\" the node refuses both", async () => {
+        await open(v);
+        await adminPages(v);
+        await panel(v, { go: at(v, "#/peers", 'h2:has-text("Peers")'), asks: [[sibling("x-peers"), "/graphql"]] });
+        await panel(v, { go: at(v, "#/dashboard", 'h2:has-text("Dashboard")'), asks: [[sibling("transact"), "/stats"]] });
+        const tokens = tokensSent(v);
+        expect(tokens.node?.startsWith("padm.") && tokens.chain, `the tokens the page sent: ${JSON.stringify({ node: tokens.node?.slice(0, 8), chain: tokens.chain?.slice(0, 8) })}`);
+        const stored = await v.page.evaluate(async () => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie, (await indexedDB.databases()).map((d) => d.name)]));
+        expect(!stored.includes(tokens.node.slice(5)) && !stored.includes(tokens.chain), "a token is in the page's storage");
+        // Presented by the test while the session lasts: accepted (so that the refusal below is the sign-out's).
+        same(await presented(v, tokens), { page: [200, 200], node: 200, chain: 200 }, "the tokens, presented again while signed in");
+        await v.page.click('[data-testid="admin-sign-out"]');
+        await waitFor(v, "admin-login-sign-in");
+        const after = await presented(v, tokens);
+        same([after.node, after.chain], [401, 401], "the node's answers to the tokens after signing out");
+        expect(after.page.every((status) => status === 401 || status === "unreadable"), `what the page got for them after signing out: ${JSON.stringify(after.page)}`);
+    });
+
+// ---- A visitor the node takes for an admin by other means (loopback, an appointed account), not signed in by passkey.
+await step("an admin by other means, with a passkey enrolled: the sign-in screen and nothing else", async () => {
+    // (Signed out already, where the step before did it.)
+    if (await v.page.locator('[data-testid="admin-sign-out"]').count()) await v.page.click('[data-testid="admin-sign-out"]');
     await waitFor(v, "admin-login-sign-in");
     // (Against the node itself: a visitor it takes for an admin without the cookie, which over loopback is one that sends no forwarding header.)
     const a = REAL ? await visitor(undefined, { local: true }) : v;
     if (!REAL) node.state.authorizedOtherwise = true;
+    a.native.length = 0;
     await open(a);
-    same((await shown(a)).screen, "admin", "what is shown");
-    await adminPages(a);
+    const s = await shown(a);
+    same(s.screen, "sign-in", "what is shown");
     const state = last(a, "/admin-login/state");
     same([state.answer.enrolled, state.answer.signedIn, state.answer.authorized], [true, false, true], "the state");
-    await waitFor(a, "admin-sign-in");
-    same((await a.page.locator('[data-testid="admin-sign-in"]').innerText()).trim(), "Sign in with your passkey", "the control in the admin pages' menu");
-    same(await a.page.locator('[data-testid="admin-sign-out"]').count(), 0, "\"Sign out\" for a visitor who is not signed in by passkey");
+    expect(await a.page.locator('button:has-text("Sign in with your passkey")').isVisible(), "no \"Sign in with your passkey\"");
+    same(await a.page.locator('[data-sidebar="sidebar"], [data-slot="sidebar"], [data-testid="admin-sign-out"], [data-testid="admin-sign-in"], [data-testid="admin-enroll"]').count(), 0, "anything of the admin pages beside the screen");
+    await a.page.waitForTimeout(1000);
+    same(a.native, [], "requests to the admin pages' routes before the passkey sign-in");
     if (REAL) return void (await a.context.close());
-    // Pressed: the passkey, and then "Sign out" in its place; signed out again, the admin pages stay.
+    // The passkey: the admin pages, with "Sign out"; signed out, the screen again and not the pages.
     const finishes = sentTo(a, "/admin-login/finish").length;
-    await a.page.click('[data-testid="admin-sign-in"]');
+    await a.page.click('button:has-text("Sign in with your passkey")');
     same((await answered(a, "/admin-login/finish", finishes)).status, 200, "the sign-in");
+    await adminPages(a);
     await waitFor(a, "admin-sign-out");
-    same(await a.page.locator('[data-testid="admin-sign-in"]').count(), 0, "\"Sign in with your passkey\" beside \"Sign out\"");
     await a.page.click('[data-testid="admin-sign-out"]');
-    await waitFor(a, "admin-sign-in");
-    same((await shown(a)).screen, "admin", "what is shown after signing out");
+    await waitFor(a, "admin-login-sign-in");
     node.state.authorizedOtherwise = false;
 });
 
@@ -410,27 +700,22 @@ if (REAL) {
     skip("a browser that cannot enrol", "the node under test has a passkey by now");
     skip("a node without the routes", "this node has them");
 } else {
-    await step("an admin by other means, no passkey yet and enrolment armed: the admin pages offer to set one up", async () => {
+    await step("an admin by other means, no passkey yet: armed, the enrolment screen and nothing else; not armed, the admin pages", async () => {
         const fresh = adminLoginStandIn({ host, rootHost, password: PASSWORD });
         fresh.state.authorizedOtherwise = true;
         const p = await visitor(fresh);
         await open(p);
-        same((await shown(p)).screen, "admin", "what is shown");
-        await adminPages(p);
-        await waitFor(p, "admin-enroll");
-        same(await p.page.locator('[data-testid="admin-sign-out"], [data-testid="admin-sign-in"]').count(), 0, "sign-in and sign-out controls with no passkey enrolled");
-        await p.page.click('[data-testid="admin-enroll"]');
-        await waitFor(p, "admin-login-enroll");
-        // Back, and nothing was changed.
-        await p.page.click('button:has-text("Back to the admin pages")');
-        await adminPages(p);
-        await p.page.click('[data-testid="admin-enroll"]');
+        same((await shown(p)).screen, "enroll", "what is shown where enrolment is armed");
+        same(await p.page.locator('[data-sidebar="sidebar"], [data-slot="sidebar"], [data-testid="admin-enroll"]').count(), 0, "anything of the admin pages beside the screen");
+        same(await p.page.locator('button:has-text("Back to the admin pages")').count(), 0, "a way round the screen");
+        await p.page.waitForTimeout(1000);
+        same(p.native, [], "requests to the admin pages' routes before a passkey is enrolled");
         await p.page.fill("#admin-login-password", PASSWORD);
         await p.page.click('button:has-text("Enrol a passkey")');
         same((await answered(p, "/admin-login/enroll/finish", 0)).status, 200, "the enrolment");
         await adminPages(p);
         await waitFor(p, "admin-sign-out");
-        // And not armed, not enrolled: the admin pages with nothing offered.
+        // Not armed, not enrolled (a node run without a passkey): the admin pages, with nothing of the passkey offered.
         const bare = adminLoginStandIn({ host, rootHost });
         bare.state.authorizedOtherwise = true;
         const q = await visitor(bare);
@@ -438,6 +723,12 @@ if (REAL) {
         await adminPages(q);
         await q.page.waitForTimeout(500);
         same(await q.page.locator('[data-testid="admin-sign-out"], [data-testid="admin-sign-in"], [data-testid="admin-enroll"]').count(), 0, "controls with no passkey and enrolment not armed");
+        // Such an admin's pages ask for no admin token, and send the node's services what they sent before there was one: the chain token.
+        const mark = q.replies.length;
+        await panel(q, { go: at(q, "#/peers", 'h2:has-text("Peers")'), asks: [[sibling("x-peers"), "/graphql"]] });
+        const since = q.replies.slice(mark);
+        same(q.sent.filter((x) => x.path === "/admin-login/token").length, 0, "admin tokens asked for by an admin by other means");
+        for (const r of since.filter((x) => x.host === sibling("x-peers") && x.path === "/graphql")) expect(r.authorization && !r.authorization.startsWith("Bearer padm."), `x-peers was sent ${r.authorization?.slice(0, 12)}`);
         await p.context.close();
         await q.context.close();
     });
@@ -467,5 +758,6 @@ if (REAL) {
 await browser.close();
 console.log(`\n${passed} passed, ${failed.length} failed${skipped.length ? `, ${skipped.length} not run (${skipped.join("; ")})` : ""}`);
 if (failed.length) console.log(`failed: ${failed.join("; ")}`);
+if (refusedInFrames.size) console.log(`(refused to a frame in the admin pages, which is not the admin pages' own request:\n  ${[...refusedInFrames].join("\n  ")})`);
 if (sentAway) console.log(`(${sentAway} time(s) the admin pages tried to leave for the chain's sign-in page, and were kept: see the note in \`visitor\`)`);
 process.exit(failed.length ? 1 : 0);

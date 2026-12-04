@@ -1,16 +1,10 @@
-import {
-    graphql,
-    type GraphQLUrlOptions,
-} from "@shared/lib/graphql";
+import { type GraphQLUrlOptions, graphql } from "@shared/lib/graphql";
 
-import { adminBearerAuthHeaders } from "./admin-login-jwt";
+import { adminFetch } from "./admin-fetch";
 
 export async function adminGraphql<T>(
     query: string,
-    options: Omit<GraphQLUrlOptions, "headers"> = {},
+    options: Omit<GraphQLUrlOptions, "headers" | "fetch"> = {},
 ): Promise<T> {
-    return graphql<T>(query, {
-        ...options,
-        headers: await adminBearerAuthHeaders(),
-    });
+    return graphql<T>(query, { ...options, fetch: adminFetch });
 }

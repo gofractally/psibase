@@ -108,10 +108,12 @@ test("the state: what is shown for each", () => {
     assert.equal(screenFor(state({})), "not-armed");
     assert.equal(screenFor(state({ enrolled: true })), "sign-in");
     assert.equal(screenFor(state({ enrolled: true, signedIn: true, authorized: true })), "admin");
-    // An admin by other means (loopback, an appointed account), whatever the passkey's state.
+    // An admin by other means (loopback, an appointed account) is shown the admin pages only on a node with no
+    // passkey and none to be enrolled; where there is one, or enrolment is armed, the passkey's screen and nothing else.
     assert.equal(screenFor(state({ authorized: true })), "admin");
-    assert.equal(screenFor(state({ authorized: true, armed: true })), "admin");
-    assert.equal(screenFor(state({ authorized: true, enrolled: true })), "admin");
+    assert.equal(screenFor(state({ authorized: true, armed: true })), "enroll");
+    assert.equal(screenFor(state({ authorized: true, enrolled: true })), "sign-in");
+    assert.equal(screenFor(state({ authorized: true, enrolled: true, signedIn: true })), "admin");
     // A node that does not say `authorized` yet: the passkey's session is the way in.
     assert.equal(parseState({ enrolled: true, armed: false, signedIn: true, rpId: "x" })?.authorized, true);
     assert.equal(parseState({ enrolled: true, armed: false, signedIn: false, rpId: "x" })?.authorized, false);
@@ -237,22 +239,30 @@ test("armed, enrolled, signed in, out, and in again", async () => {
     await assert.rejects(client.enroll(PASSWORD, device()), (e) => e.status === 409 && e.message === "A passkey is already enrolled for this node's admin.");
 });
 
-test("an admin by other means is let in, and is not signed in by passkey", async () => {
+test("an admin by other means is shown the passkey's screens all the same, until signed in by it", async () => {
     const node = adminLoginStandIn({ host: HOST, rootHost: "node.example", password: PASSWORD });
     node.state.authorizedOtherwise = true;
     const b = browser(node);
     const client = adminLogin(b.ask);
     let state = await client.state();
     assert.deepEqual([state?.enrolled, state?.armed, state?.signedIn, state?.authorized],[false, true, false, true]);
-    assert.equal(screenFor(state), "admin");
+    assert.equal(screenFor(state), "enroll");
     const keys = device();
     await client.enroll(PASSWORD, keys);
     await client.signOut();
     state = await client.state();
     assert.deepEqual([state?.enrolled, state?.signedIn, state?.authorized],[true, false, true]);
-    assert.equal(screenFor(state), "admin");
+    assert.equal(screenFor(state), "sign-in");
     await client.signIn(keys);
-    assert.equal((await client.state())?.signedIn, true);
+    state = await client.state();
+    assert.equal(state?.signedIn, true);
+    assert.equal(screenFor(state), "admin");
+    // And a node with no passkey and none to be enrolled: its admin by other means has the admin pages.
+    const bare = adminLoginStandIn({ host: HOST, rootHost: "node.example" });
+    bare.state.authorizedOtherwise = true;
+    assert.equal(screenFor(await adminLogin(browser(bare).ask).state()), "admin");
+    bare.state.authorizedOtherwise = false;
+    assert.equal(screenFor(await adminLogin(browser(bare).ask).state()), "not-armed");
 });
 
 test("what the node refuses is said in the node's words", async () => {

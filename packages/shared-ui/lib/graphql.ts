@@ -37,6 +37,11 @@ export type GraphQLUrlOptions = {
     service?: z.infer<typeof zAccount> | null;
     path?: string | null;
     headers?: Record<string, string>;
+    /** What makes the request, where the page's own `fetch` is not enough (the node's admin pages attach their token in theirs). */
+    fetch?: (
+        address: string,
+        init: { method: string; headers: Record<string, string>; body: string },
+    ) => Promise<Response>;
 };
 
 interface GraphqlResponse<T> {
@@ -50,7 +55,8 @@ export const graphql = async <T>(
 ): Promise<T> => {
     const { baseUrl, service, path, headers } = options;
     const host = service ? siblingUrl(baseUrl, service, path) : "";
-    const res = await fetch(`${host}/graphql`, {
+    const ask = options.fetch ?? ((address, init) => fetch(address, init));
+    const res = await ask(`${host}/graphql`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify({ query }),
