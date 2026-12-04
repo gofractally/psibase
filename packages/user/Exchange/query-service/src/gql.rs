@@ -199,10 +199,8 @@ fn token_of(v: &Value) -> Token {
 /// A token's details, as the service's own read gives them: two reads.
 fn token_details(id: u32) -> Token {
     if id > 0 {
-        if let Ok(answer) = serde_json::from_str::<Value>(&exchange::snapshot::token_catalog(id - 1, 1)) {
-            if let Some(found) = answer["tokens"].as_array().and_then(|tokens| tokens.iter().find(|t| t["id"].as_u64() == Some(id as u64))) {
-                return token_of(found);
-            }
+        if let Some(found) = exchange::snapshot::token(id) {
+            return token_of(&found);
         }
     }
     Token { id, ..Token::default() }
@@ -648,12 +646,7 @@ impl Query {
         if id == 0 {
             return Ok(None);
         }
-        let answer: Value = serde_json::from_str(&exchange::snapshot::token_catalog(id - 1, 1))
-            .map_err(|_| "the token's details are not JSON")?;
-        Ok(answer["tokens"]
-            .as_array()
-            .and_then(|tokens| tokens.iter().find(|t| t["id"].as_u64() == Some(id as u64)))
-            .map(token_of))
+        Ok(exchange::snapshot::token(id).as_ref().map(token_of))
     }
 
     /// `user`'s limit orders, by market, side and price; with `market`,

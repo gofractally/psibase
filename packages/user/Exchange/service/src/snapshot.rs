@@ -240,6 +240,15 @@ pub(crate) fn escrow_view(market: u64, token: u32, include_native: bool) -> Valu
         .unwrap_or(0);
     json!({"expected":integer(expected as u128),"actual":integer(actual as u128),"funded":expected==actual})
 }
+/// One token's details, as `token_catalog` gives them for each token it
+/// lists: the token's row, fetched by its id, and its symbol. `None` if there
+/// is no such token.
+pub fn token(id: u32) -> Option<Value> {
+    foreign::<_, tokens::tables::tables::TokenTable>(tokens::SERVICE)
+        .get_index_pk()
+        .get(&id)
+        .map(|t| metadata(&t))
+}
 pub fn token_catalog(after: u32, limit: u32) -> String {
     use std::ops::Bound::{Excluded, Unbounded};
     let limit = limit.clamp(1, 200) as usize;
