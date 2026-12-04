@@ -355,7 +355,8 @@ impl Node {
                     // socket. A node without local services has nobody to
                     // give it to.
                     let data = msg.unpack().map_err(|e| other(e.to_string()))?;
-                    self.recv_wasm_producer(&data);
+                    let usage = self.production.recv_usage.clone();
+                    self.recv_wasm_producer(&data, usage);
                 }
                 Ok(())
             }

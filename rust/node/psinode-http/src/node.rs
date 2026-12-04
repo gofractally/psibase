@@ -133,6 +133,10 @@ pub struct Node {
     /// sent its reply. A run whose limit passes after the reply was sent,
     /// or after `serve` has returned, is not one (`LocalExec::run`).
     pub serve_timed_out: Cell<bool>,
+    /// On a thread's node: whom the request `handle_request` just ran is
+    /// charged to, and its bytes. The caller counts the request if the run
+    /// is the one whose result is used (`threads.rs`).
+    pub request_usage: Cell<Option<(psinode_native::usage_meter::UsageHandle, u64)>>,
     /// The node is stopping: no outgoing connection is started any more
     /// (C++ `Sockets::add` fails with "Shutting down" from the moment the
     /// socket set is shut down, which is before the peers are closed: a
@@ -248,6 +252,7 @@ impl Node {
             stop: Cell::new(false),
             requests: Cell::new(0),
             serve_timed_out: Cell::new(false),
+            request_usage: Cell::new(None),
             closing: Cell::new(false),
             next_timer: Cell::new(Some(std::time::Instant::now())),
             websockets: RefCell::new(HashMap::new()),
@@ -338,6 +343,7 @@ impl Node {
             stop: Cell::new(false),
             requests: Cell::new(0),
             serve_timed_out: Cell::new(false),
+            request_usage: Cell::new(None),
             closing: Cell::new(false),
             next_timer: Cell::new(None),
             websockets: RefCell::new(HashMap::new()),

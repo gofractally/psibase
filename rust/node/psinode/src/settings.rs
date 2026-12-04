@@ -19,7 +19,16 @@ pub const NOT_IMPLEMENTED: &str = "not implemented in psinode-rs yet";
 
 /// The options of the C++ `psinode` that `psinode-rs` acts on. Everything
 /// else that is given is reported.
-pub const IMPLEMENTED: [&str; 11] = [
+pub const IMPLEMENTED: [&str; 19] = [
+    // Usage metering (`run.rs`, `psinode_native::usage_meter`).
+    "usage-metering",
+    "usage-trusted-proxy",
+    "usage-max-records",
+    "usage-retention-base",
+    "usage-retention-per-unit",
+    "usage-retention-max",
+    "usage-window",
+    "usage-flush-interval",
     // T23: the node produces blocks as `producer`, signs with the keys of
     // `key`, and bounds the proofs of queued transactions.
     "producer",

@@ -48,10 +48,8 @@
 //! callback of the database, and from then on carries the peer protocol's
 //! frames beside the service's.
 //!
-//! # Not here
-//!
-//! The usage record of a socket: its subsystem is another task of the plan
-//! (T28).
+//! The usage record of a socket (whom the node charges for what it carries)
+//! is `SocketBase::usage`.
 
 use crate::db::{Database, SharedDatabase, Writer};
 use crate::error::{check, Error, Result};
@@ -119,6 +117,11 @@ pub trait ConnectionBase {
     fn socket(&self) -> i32 {
         -1
     }
+    /// C++ `usageRecord`: who is charged for what arrives on this
+    /// connection.
+    fn usage_record(&self) -> Option<crate::usage_meter::UsageHandle> {
+        None
+    }
 }
 
 /// C++ `DatabaseCallbacks::socketP2P`.
@@ -156,6 +159,9 @@ pub struct SocketBase {
     pub receiving: Cell<bool>,
     pub close_locks: Cell<u16>,
     pub pending_recv: Cell<bool>,
+    /// C++ `usageRecord` (under `usageMutex` there; a socket here belongs
+    /// to one thread): who is charged for what the socket carries.
+    usage: RefCell<Option<crate::usage_meter::UsageHandle>>,
 }
 
 impl Default for SocketBase {
@@ -170,6 +176,7 @@ impl Default for SocketBase {
             receiving: Cell::new(false),
             close_locks: Cell::new(0),
             pending_recv: Cell::new(false),
+            usage: RefCell::new(None),
         }
     }
 }
@@ -177,6 +184,23 @@ impl Default for SocketBase {
 impl SocketBase {
     pub fn new() -> SocketBase {
         SocketBase::default()
+    }
+    /// C++ `Socket::usage`.
+    pub fn usage(&self) -> Option<crate::usage_meter::UsageHandle> {
+        self.usage.borrow().clone()
+    }
+    /// C++ `Socket::usageUnless`: the record, unless it is `same`.
+    pub fn usage_unless(&self, same: Option<&crate::usage_meter::UsageHandle>) -> Option<crate::usage_meter::UsageHandle> {
+        let usage = self.usage.borrow();
+        match (&*usage, same) {
+            (Some(mine), Some(same)) if std::sync::Arc::ptr_eq(mine, same) => None,
+            (None, _) => None,
+            (Some(mine), _) => Some(mine.clone()),
+        }
+    }
+    /// C++ `Socket::setUsage`.
+    pub fn set_usage(&self, record: Option<crate::usage_meter::UsageHandle>) {
+        *self.usage.borrow_mut() = record;
     }
     /// The socket set this socket is in, if it is in one.
     pub fn sockets(&self) -> Option<Rc<Sockets>> {
@@ -847,6 +871,8 @@ impl Sockets {
         {
             let new = other.base();
             new.id.set(id);
+            // What the replacement carries is charged to the same identity
+            new.set_usage(old.usage());
             *new.weak_sockets.borrow_mut() = std::mem::take(&mut *old.weak_sockets.borrow_mut());
             new.notify_close.set(old.notify_close.get());
             new.auto_closing.set(old.auto_closing.get());

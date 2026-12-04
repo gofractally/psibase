@@ -113,6 +113,9 @@ pub struct ThreadsConfig {
     /// behaviour before phase 2; what a caller without a shareable
     /// database gets).
     pub local: Option<LocalConfig>,
+    /// The node's usage meter: what connections and the threads' runs
+    /// charge to. `None`: nothing is metered.
+    pub usage: Option<Arc<psinode_native::usage_meter::UsageMeter>>,
 }
 
 impl Default for ThreadsConfig {
@@ -127,6 +130,7 @@ impl Default for ThreadsConfig {
             send_buffer: 65536,
             recv_buffer: 16384,
             local: None,
+            usage: None,
         }
     }
 }
@@ -146,6 +150,7 @@ impl ThreadsConfig {
             send_buffer: t.connection_send_buffer as usize,
             recv_buffer: t.connection_recv_buffer as usize,
             local,
+            usage: None,
         }
     }
 
@@ -379,6 +384,7 @@ impl LocalExec {
     /// does not: [`Ran::Elsewhere`].
     pub fn new(
         config: &LocalConfig,
+        usage: Option<Arc<psinode_native::usage_meter::UsageMeter>>,
         limits: Arc<Limits>,
         clock: &BudgetClock,
         number: u32,
@@ -393,6 +399,7 @@ impl LocalExec {
         }
         .map_err(|e| e.to_string())?;
         let system = Rc::new(SystemContext::new(database, cache));
+        *system.usage.borrow_mut() = usage;
         let budget = clock.register();
         *system.thread_budget.borrow_mut() = Some(budget.clone());
         let logs: Rc<RefCell<Vec<(Level, String)>>> = Rc::new(RefCell::new(Vec::new()));
@@ -470,8 +477,18 @@ impl LocalExec {
             // write is what "needs the node thread"): the node thread's.
             (false, false, _) => Ran::NeedsNode,
         };
+        // Usage metering: the time of every run is charged where it ran
+        // (`handle_request`); the request itself and its bytes are counted
+        // once, by the run whose result is used.
+        let final_run = matches!(ran, Ran::Reply(_)) || (timeout_is_final && matches!(ran, Ran::TimedOut(_)));
+        if let Some((who, bytes)) = self.node.request_usage.take() {
+            if final_run {
+                who.add(psinode_native::usage::UsageField::Requests, 1);
+                who.add(psinode_native::usage::UsageField::BytesIn, bytes);
+            }
+        }
         let mut logs = self.logs.borrow_mut();
-        if matches!(ran, Ran::Reply(_)) || (timeout_is_final && matches!(ran, Ran::TimedOut(_))) {
+        if final_run {
             for (level, message) in logs.iter() {
                 (self.logger)(*level, message);
             }
@@ -599,6 +616,7 @@ pub struct WorkerArgs {
     pub shared: Arc<WorkerShared>,
     pub ports: Vec<WorkerPort>,
     pub local: LocalConfig,
+    pub usage: Option<Arc<psinode_native::usage_meter::UsageMeter>>,
     pub limits: Arc<Limits>,
     pub clock: Arc<BudgetClock>,
     /// The worker's thread number in the node (socket numbers).
@@ -609,7 +627,7 @@ pub struct WorkerArgs {
 /// A query worker's loop.
 pub fn worker(args: WorkerArgs) {
     let _ = args.shared.thread.set(std::thread::current());
-    let exec = match LocalExec::new(&args.local, args.limits.clone(), &args.clock, args.number, true) {
+    let exec = match LocalExec::new(&args.local, args.usage.clone(), args.limits.clone(), &args.clock, args.number, true) {
         Ok(exec) => {
             let _ = args.shared.budget.set(exec.budget().clone());
             Some(exec)

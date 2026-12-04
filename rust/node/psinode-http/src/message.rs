@@ -98,11 +98,35 @@ impl Request {
     }
 }
 
+/// The usage record something is charged to (`psinode_native::usage_meter`).
+/// It travels with a request or a reply and is no part of either: two
+/// values compare equal whatever they hold.
+#[derive(Clone, Default)]
+pub struct Charged(pub Option<psinode_native::usage_meter::UsageHandle>);
+
+impl PartialEq for Charged {
+    fn eq(&self, _: &Charged) -> bool {
+        true
+    }
+}
+impl Eq for Charged {}
+impl std::fmt::Debug for Charged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Some(record) => write!(f, "Charged({})", record.identity),
+            None => f.write_str("Charged(nobody)"),
+        }
+    }
+}
+
 /// Who a connection is from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
     pub endpoint: Option<SocketEndpoint>,
     pub secure: bool,
+    /// Whom the request in hand is charged to while nothing says it is an
+    /// account's: the connection's record (C++ `http_session_base::usage`).
+    pub usage: Charged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +138,9 @@ pub struct Response {
     pub body: Vec<u8>,
     /// Whether the connection goes on after this response.
     pub keep_alive: bool,
+    /// Whom the bytes of this reply are charged to, if not the connection
+    /// (C++ `reply_usage`: the request's identity when it was answered).
+    pub usage: Charged,
 }
 
 impl Response {
@@ -124,6 +151,7 @@ impl Response {
             headers: Fields::default(),
             body: Vec::new(),
             keep_alive: true,
+            usage: Charged::default(),
         }
     }
 

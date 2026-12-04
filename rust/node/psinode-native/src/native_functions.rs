@@ -324,7 +324,7 @@ fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()
 /// peer manager (`socketEnableP2P`). A `SocketIdentityRow` and a
 /// `RunOriginRow` are messages: checked (who writes them, their form, and
 /// for a run origin that the run exists) and dropped. What the C++ then
-/// records in its usage meter is not part of this port yet (plan T28).
+/// records in its usage meter is in `usage_meter.rs`.
 fn verify_write_session(
     tc: &TransactionContext,
     writer: AccountNumber,
@@ -401,11 +401,12 @@ fn verify_write_session(
     } else if table == nt::SOCKET_IDENTITY_TABLE {
         // Whose a socket's requests are: taken from x-http's code only
         crate::usage_meter::check_socket_identity_writer(writer, writer_is_local)?;
-        crate::usage_meter::apply_socket_identity(key, value)?;
+        crate::usage_meter::apply_socket_identity(&tc.block_context, key, value)?;
         return Ok(false);
     } else if table == nt::RUN_ORIGIN_TABLE {
         // A run posted for an account: taken from x-run's code only
-        crate::usage_meter::apply_run_origin(None, db, writer, writer_is_local, key, value)?;
+        let meter = tc.block_context.system_context.usage.borrow().clone();
+        crate::usage_meter::apply_run_origin(meter.as_deref(), db, writer, writer_is_local, key, value)?;
         return Ok(false);
     } else {
         return Err(Error::msg("Unrecognized key in nativeSession"));
@@ -788,7 +789,7 @@ fn kv_put_impl(
         } else if bucket_db == DbId::NativeSubjective {
             verify_write_subjective(&database, &full_key, value)?;
             admit_stored_code(tc, &full_key, value, true)?;
-            // noteRunPosted: no usage meter.
+            crate::usage_meter::note_run_posted(&tc.block_context, &full_key);
         } else if bucket_db == DbId::NativeSession
             && !verify_write_session(tc, host.code.codeNum, host.is_local(), &full_key, value)?
         {
@@ -853,7 +854,9 @@ fn kv_remove_impl(
     if let Some((key_len, old_len, new_len)) = notify {
         notify_kv_mut(cx, tc, bucket_db, key_len, old_len, new_len)?;
     }
-    // noteRunRemoved (nativeSubjective): no usage meter.
+    if bucket_db == DbId::NativeSubjective {
+        crate::usage_meter::note_run_removed(&tc.block_context, &full_key);
+    }
     database.kv_remove_raw(bucket_db, &full_key)?;
     Ok(())
 }

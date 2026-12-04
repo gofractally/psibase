@@ -363,6 +363,21 @@ async fn event_loop(
     // The node's own timers (`Node::poll_timers`).
     let mut timers = tokio::time::interval(Duration::from_millis(200));
     timers.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // The usage counters are written to the node's storage every interval
+    // and once more when the node stops (C++ `UsageFlusher`). The writing
+    // is this thread's, which reads and writes the database already:
+    // metering brings no session of its own to the storage engine
+    // (gofractally/psibase#2273). It is given as little as possible: the
+    // rows are gathered and serialized on a thread of the runtime (no
+    // storage), and written here one batch of 128 per turn of the loop,
+    // after whatever else is ready. One flush at a time.
+    let usage = node.chain.system_context().usage_meter();
+    let mut usage_ticker = tokio::time::interval(Duration::from_secs(
+        usage.as_ref().map_or(1, |meter| meter.settings().flush_seconds.max(1)),
+    ));
+    usage_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut usage_prepare: Option<tokio::task::JoinHandle<usize>> = None;
+    let mut usage_writing = false;
 
     let exit = loop {
         // A deadline that has passed is looked at here, against the clock,
@@ -425,6 +440,33 @@ async fn event_loop(
             // built (C++ `process_transactions` posts itself after each).
             _ = std::future::ready(()), if node.transaction_loop_running() => {
                 node.process_transactions().map(|()| None)
+            }
+            _ = usage_ticker.tick(), if usage.is_some() && usage_prepare.is_none() && !usage_writing => {
+                let meter = usage.clone().expect("checked");
+                usage_prepare = Some(tokio::task::spawn_blocking(move || meter.prepare_flush().0));
+                Ok(None)
+            }
+            rows = async { match &mut usage_prepare { Some(prepared) => prepared.await, None => std::future::pending().await } } => {
+                usage_prepare = None;
+                usage_writing = rows.is_ok_and(|rows| rows != 0);
+                Ok(None)
+            }
+            _ = std::future::ready(()), if usage_writing => {
+                let meter = usage.as_ref().expect("a flush was prepared");
+                let chain = &node.chain;
+                let written = meter.write_flush(
+                    &chain.system_context().shared_database,
+                    chain.writer(),
+                    psinode_native::usage_meter::UsageMeter::BATCH_ROWS,
+                );
+                usage_writing = match written {
+                    Ok(result) => result.remaining != 0,
+                    Err(e) => {
+                        log::warn!(target: "psinode", "Usage counters not written: {e}");
+                        false
+                    }
+                };
+                Ok(None)
             }
             // Last: a posted run of the run queue goes after everything
             // else that is ready (C++: other work goes between two runs).
@@ -520,6 +562,18 @@ async fn event_loop(
         http.stop(node, SHUTDOWN_LIMIT / 2).await;
     }
     drop(service_peers);
+    // C++ `~UsageFlusher`: what was prepared and not written, then what
+    // was counted since.
+    if let Some(meter) = &usage {
+        if let Some(prepared) = usage_prepare.take() {
+            let _ = prepared.await;
+        }
+        let chain = &node.chain;
+        let (db, writer) = (&chain.system_context().shared_database, chain.writer());
+        if let Err(e) = meter.write_flush(db, writer, usize::MAX).and_then(|_| meter.flush(db, writer)) {
+            log::warn!(target: "psinode", "Usage counters not written: {e}");
+        }
+    }
     {
         let stops = running.into_iter().map(|(_, r)| r.stop()).collect::<Vec<_>>();
         let stopping = async move {
@@ -553,6 +607,30 @@ async fn event_loop(
         }
     }
     Ok(exit)
+}
+
+/// The `usage-*` options as the meter's settings (`main.cpp:2623-2652`,
+/// `:2772-2779`).
+fn usage_settings(options: &Options) -> Result<psinode_native::usage_meter::UsageSettings, String> {
+    let mut trusted_proxies = Vec::new();
+    for text in &options.usage_trusted_proxy {
+        trusted_proxies.push(
+            psinode_native::usage::IpPrefix::parse(text)
+                .ok_or_else(|| format!("usage-trusted-proxy: not an address prefix: {text}"))?,
+        );
+    }
+    Ok(psinode_native::usage_meter::UsageSettings {
+        enabled: options.usage_metering,
+        max_records: usize::try_from(options.usage_max_records).unwrap_or(usize::MAX),
+        window_seconds: options.usage_window,
+        flush_seconds: options.usage_flush_interval,
+        retention: psinode_native::usage::UsageRetention {
+            base: options.usage_retention_base,
+            per_unit: options.usage_retention_per_unit,
+            max: options.usage_retention_max,
+        },
+        trusted_proxies,
+    })
 }
 
 /// Runs the node until a signal. The process exit code: 0 after a signal,
@@ -592,6 +670,10 @@ pub fn run(
         hub
     });
     *system_context.ui_events.borrow_mut() = ui_events.clone();
+    // Usage metering (`usage-*`, on by default): the one meter of the node,
+    // in the system context of every thread that executes.
+    let usage = std::sync::Arc::new(psinode_native::usage_meter::UsageMeter::new(usage_settings(options)?));
+    *system_context.usage.borrow_mut() = Some(usage.clone());
     let chain = ForkDb::new(system_context).map_err(|e| e.to_string())?;
     {
         let head = chain.get_head_state();
@@ -644,6 +726,15 @@ pub fn run(
             None
         }
     };
+    // C++ `usageMeter->load`, `publishSettings` (`main.cpp:1658-1663`):
+    // the stored records, and the settings for the reporting service
+    // (x-usage), after the HTTP side has written the session's rows.
+    if usage.enabled() {
+        usage
+            .load(&shared, chain.writer())
+            .and_then(|()| usage.publish_settings(&shared, chain.writer()))
+            .map_err(|e| format!("usage metering: {e}"))?;
+    }
     // T23: the producer's name and keys before `load_producers`
     // (`main.cpp:1949-1959`).
     let mut node = Node::new_producer(

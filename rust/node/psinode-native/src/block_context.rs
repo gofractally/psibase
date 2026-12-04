@@ -17,7 +17,7 @@
 //! The production side (plan T23) is `call_start_block`, `push_transaction`,
 //! `fits` / `fits_alone`, `call_next_transaction`, `call_preverify` and
 //! `verify_proof_limited`; `callRun` and `callTimer` are in `run_queue.rs`.
-//! Not ported (plan T28): usage metering; and a producer's deferral of a transaction whose code is
+//! Not ported: a producer's deferral of a transaction whose code is
 //! not compiled yet (`deferUncompiledCode`: this node compiles where it
 //! runs). Events (plan T27): the block keeps the events its transactions
 //! emit in a buffer of its own (`events`); the history events are indexed
@@ -151,6 +151,9 @@ pub struct BlockContext {
     /// The block being executed, while the callbacks of a transaction
     /// applied in it run; 0 at any other time (see `BlockStamp::in_block`).
     pub reporting_in_block: Cell<BlockNum>,
+    /// C++ `usage`: the identity whose request, message or run this context
+    /// is executing; runs it posts are charged to the same record.
+    pub usage: RefCell<Option<crate::usage_meter::UsageHandle>>,
     /// C++ `keepUiEvents`: a block of the chain (one the fork database
     /// builds or applies), whose events are kept: its history events are
     /// indexed when it is complete. Set before `start`. Node-local: what
@@ -236,6 +239,7 @@ impl BlockContext {
             deferral: RefCell::new(None),
             transaction_traces: RefCell::new(Vec::new()),
             reporting_in_block: Cell::new(0),
+            usage: RefCell::new(None),
             keep_ui_events: Cell::new(false),
             indexing: Cell::new(false),
             indexer_finished: Cell::new(false),

@@ -78,6 +78,9 @@ struct TransactionContextImpl {
     alt_exec_contexts: RefCell<BTreeMap<AccountNumber, Rc<ExecutionContext>>>,
     /// The time since the context was made, where there is no watchdog.
     started: Instant,
+    /// The time `unbilled` took out of this context's limit: loading and
+    /// compiling the services it ran.
+    unbilled_time: Cell<Duration>,
     timeout: Arc<TimeoutState>,
     /// `None` where the system context has no watchdog manager (a tool
     /// that only applies blocks).
@@ -190,6 +193,7 @@ impl TransactionContext {
                 alt_mode: Cell::new(false),
                 alt_exec_contexts: RefCell::new(BTreeMap::new()),
                 started: Instant::now(),
+                unbilled_time: Cell::new(Duration::ZERO),
                 timeout,
                 watchdog,
                 budget,
@@ -616,6 +620,21 @@ impl TransactionContext {
     /// C++ `BillingPause`: `f` (loading or compiling a service) is not
     /// measured against the limit.
     pub fn unbilled<R>(&self, f: impl FnOnce() -> R) -> R {
+        let begin = Instant::now();
+        let result = self.unbilled_inner(f);
+        self.imp.unbilled_time.set(self.imp.unbilled_time.get() + begin.elapsed());
+        result
+    }
+
+    /// What `unbilled` took in this context so far. The usage meter charges
+    /// it to whoever pushed a transaction (C++ `startedCompileTime`, which
+    /// is the compiles the run started; here a service's module is loaded
+    /// or compiled where it first runs, and the two are not told apart).
+    pub fn unbilled_time(&self) -> Duration {
+        self.imp.unbilled_time.get()
+    }
+
+    fn unbilled_inner<R>(&self, f: impl FnOnce() -> R) -> R {
         if let Some(budget) = &self.imp.budget {
             let remaining = budget.pause();
             let result = f();

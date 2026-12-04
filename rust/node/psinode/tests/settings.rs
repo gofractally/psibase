@@ -141,16 +141,11 @@ fn every_option_is_acted_on_or_named() {
             "tls-trustfile",
             "transaction-traces",
             "ui-events",
-            "usage-flush-interval",
-            "usage-max-records",
-            "usage-metering",
-            "usage-retention-base",
-            "usage-retention-max",
-            "usage-retention-per-unit",
-            "usage-trusted-proxy",
-            "usage-window",
         ]
     );
+    // Usage metering runs with or without an HTTP server (posted runs are
+    // charged): the `usage-*` options are acted on, none is named.
+    assert!(!settings.not_implemented.iter().any(|text| text.starts_with("usage-")));
     assert!(settings.not_implemented.contains(&"listen = 127.0.0.1:8080 (no HTTP server: the installation has no share/psibase/packages; a unix socket serves GET /native/admin/status)".to_string()));
     // T23: the node produces as `producer`, signs with `key`, and bounds
     // the proofs of queued transactions by `proof-timeout-ms`.

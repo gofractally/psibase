@@ -85,6 +85,8 @@
 //! [`session`] as a `BoxStream` of its own, with the same thread table,
 //! budgets and queues; it is not implemented.
 
+use psinode_native::usage::UsageField;
+use psinode_native::usage_meter::{UsageConnection, UsageHandle, UsageMeter};
 use crate::handle_request::{handle_request, Limits, Outcome};
 use crate::message::{Peer, Request};
 use crate::node::Executor;
@@ -502,6 +504,7 @@ impl Server {
                     shared: worker_shared.clone(),
                     ports,
                     local: local.clone(),
+                    usage: threads_config.usage.clone(),
                     limits: config.limits.clone(),
                     clock: clock.clone(),
                     number: (n + worker_shared.index + 1) as u32,
@@ -1042,6 +1045,7 @@ impl Svc {
                 let peer = Peer {
                     endpoint: Some(SocketEndpoint::LocalEndpoint(LocalEndpoint { path: name.into() })),
                     secure: false,
+                    usage: Default::default(),
                 };
                 tokio::task::spawn_local(session(svc, Box::new(stream), peer));
             }
@@ -1052,6 +1056,7 @@ impl Svc {
         let peer = Peer {
             endpoint: Some(tcp_endpoint(addr)),
             secure,
+            usage: Default::default(),
         };
         if secure {
             tokio::task::spawn_local(async move {
@@ -1292,7 +1297,7 @@ fn service_thread(start: ThreadStart) {
             // With workers, a module is loaded there and not here: this
             // thread is not away from its loop for a load.
             let loads_modules = to_workers.is_empty();
-            match LocalExec::new(local, shared.limits.clone(), clock, me.index as u32 + 1, loads_modules) {
+            match LocalExec::new(local, shared.config.usage.clone(), shared.limits.clone(), clock, me.index as u32 + 1, loads_modules) {
                 Ok(exec) => {
                     let _ = me.budget.set(exec.budget().clone());
                     Some(exec)
@@ -1384,9 +1389,50 @@ async fn accept_own(svc: Rc<Svc>, at: usize, listener: std::net::TcpListener, se
     }
 }
 
+fn same_record(kept: &Option<UsageHandle>, now: Option<&UsageHandle>) -> bool {
+    match (kept, now) {
+        (Some(kept), Some(now)) => Arc::ptr_eq(kept, now),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// C++ `resolveUsage`: the record an unauthenticated request is charged
+/// to: the client's address, kept with the connection. Forwarding headers
+/// are looked at only if the transport peer is a trusted proxy, and
+/// resolved again only when they differ from the last request's.
+fn resolve_usage<'a>(
+    meter: &UsageMeter,
+    connection: &'a mut UsageConnection,
+    endpoint: &Option<SocketEndpoint>,
+    request: &Request,
+) -> Option<&'a UsageHandle> {
+    let trusted = connection.trusted(meter, || endpoint.clone());
+    // Proxies send one or two of these; more than fit are not believed
+    let mut forwarded: [(&str, &[u8]); 8] = [("", &[]); 8];
+    let mut count = 0;
+    if trusted {
+        for field in &request.headers.0 {
+            if field.name.eq_ignore_ascii_case("forwarded") || field.name.eq_ignore_ascii_case("x-forwarded-for") {
+                if count == forwarded.len() {
+                    count = 0;
+                    break;
+                }
+                forwarded[count] = (field.name.as_str(), &field.value[..]);
+                count += 1;
+            }
+        }
+    }
+    connection.record(meter, &forwarded[..count])
+}
+
 /// One connection.
-async fn session(svc: Rc<Svc>, mut stream: BoxStream, peer: Peer) {
+async fn session(svc: Rc<Svc>, mut stream: BoxStream, mut peer: Peer) {
     let limits = svc.shared.limits.clone();
+    // Usage metering: the connection's identity, resolved once and kept
+    // here (C++ `usage_connection`).
+    let meter = svc.shared.config.usage.clone().filter(|meter| meter.enabled());
+    let mut usage_connection = UsageConnection::default();
     bump(&svc.stats().accepted, 1);
     let conn = Conn::new(&svc);
     let id = conn.id;
@@ -1431,6 +1477,16 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, peer: Peer) {
         bump(&svc.stats().requests, 1);
         // The buffer goes back unless the client pipelined.
         svc.give_back(&mut reader);
+
+        // Whom the request is charged to unless it turns out to be an
+        // account's while it is served. A reference count is touched only
+        // when the record is another than the last request's.
+        if let Some(meter) = &meter {
+            let record = resolve_usage(meter, &mut usage_connection, &peer.endpoint, &request);
+            if !same_record(&peer.usage.0, record) {
+                peer.usage.0 = record.cloned();
+            }
+        }
 
         // Serve it. The idle timer does not run meanwhile.
         svc.set_deadline(id, 0);
@@ -1480,6 +1536,12 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, peer: Peer) {
                 if !matches!(written, Waited::Done(Ok(()))) {
                     return;
                 }
+                // The reply belongs to the request's identity as it was
+                // when it was answered; a reply of the node's own to the
+                // connection's.
+                if let Some(who) = response.usage.0.as_ref().or(peer.usage.0.as_ref()) {
+                    who.add(UsageField::BytesOut, bytes.len() as u64);
+                }
                 if !response.keep_alive {
                     return graceful_close(stream).await;
                 }
@@ -1495,6 +1557,9 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, peer: Peer) {
                         .executor
                         .post(Box::new(move |node| websocket::on_closed(node, key)));
                     return;
+                }
+                if let Some(who) = response.usage.0.as_ref().or(peer.usage.0.as_ref()) {
+                    who.add(UsageField::BytesOut, bytes.len() as u64);
                 }
                 // The WebSocket is a task of its own, and this one ends:
                 // what a request's connection keeps (the reader, the

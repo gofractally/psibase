@@ -12,6 +12,8 @@
 //!
 //! Everything here runs on the execution thread.
 
+use crate::message::Charged;
+use psinode_native::usage::UsageField;
 use crate::message::{Peer, Request, Response};
 use crate::node::{Level, Node, ShutdownArgs};
 use crate::websocket::WebSocket;
@@ -703,8 +705,15 @@ impl HttpSocket {
         self.reply.borrow().is_none()
     }
 
-    fn send_outcome(&self, outcome: Outcome) {
+    fn send_outcome(&self, mut outcome: Outcome) {
         if let Some(reply) = self.reply.borrow_mut().take() {
+            // Usage metering: the reply belongs to this request's
+            // identity, whatever the connection is doing by now.
+            match &mut outcome {
+                Outcome::Response(response) | Outcome::Upgrade { response, .. } => {
+                    response.usage = Charged(self.base.usage());
+                }
+            }
             reply(outcome);
         }
     }
@@ -1059,6 +1068,9 @@ impl Socket for HttpSocket {
 pub fn call_close(node: &Rc<Node>, socket: &dyn Socket) {
     let id = socket.base().id.get();
     if socket.base().notify_close.get() {
+        // Usage metering: the wall clock of the close handler
+        let usage = socket.base().usage();
+        let usage_start = std::time::Instant::now();
         let result = (|| -> Result<()> {
             let bc = BlockContext::new(
                 &node.system,
@@ -1067,6 +1079,7 @@ pub fn call_close(node: &Rc<Node>, socket: &dyn Socket) {
                 true,
             )?;
             bc.start(None, AccountNumber::default(), 0, 0)?;
+            *bc.usage.borrow_mut() = usage.clone();
             let action = Action {
                 sender: AccountNumber::default(),
                 service: proxy_service(),
@@ -1075,6 +1088,9 @@ pub fn call_close(node: &Rc<Node>, socket: &dyn Socket) {
             };
             exec_async_export(&bc, "close", action).1
         })();
+        if let Some(usage) = &usage {
+            usage.add_time(UsageField::RequestNs, usage_start.elapsed());
+        }
         match result {
             Ok(()) => node.log(Level::Debug, "x-http::close succeeded"),
             // While the node stops, a service that wants to open a
@@ -1101,6 +1117,14 @@ fn is_private_header(name: &str) -> bool {
 pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) {
     node.requests.set(node.requests.get() + 1);
     node.serve_timed_out.set(false);
+    // Usage metering: one request, its bytes, and the wall clock of this
+    // function, charged when it returns to whoever the request belongs to
+    // by then: the client's address, or the account if the request turned
+    // out to be authenticated while it was served.
+    let usage_start = std::time::Instant::now();
+    let usage_record = peer.usage.0.clone();
+    let usage_bytes = usage_record.as_ref().map_or(0, |_| request_bytes(&req));
+    let mut usage_socket: Option<Rc<HttpSocket>> = None;
     let builder = HttpReplyBuilder::new(node, &req, peer.secure);
     let reply = Rc::new(Cell::new(Some(reply)));
     let send_now = {
@@ -1176,9 +1200,16 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
             true,
         )?;
         bc.start(None, AccountNumber::default(), 0, 0)?;
+        // Runs posted while this request is served are charged to it
+        *bc.usage.borrow_mut() = usage_record.clone();
 
         let reply = reply.take().expect("not answered yet");
         let socket = HttpSocket::new(node, req, peer, reply);
+        socket.base().set_usage(usage_record.clone());
+        usage_socket = Some(socket.clone());
+        if let Some(meter) = system.usage_meter() {
+            meter.enforce_quota(usage_record.as_ref());
+        }
         {
             let tc = TransactionContext::new(
                 &bc,
@@ -1221,4 +1252,33 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
     // What the socket posted when its context ended: its close, and the
     // node's own answer if the service gave none.
     node.drain_local();
+    if let Some(record) = &usage_record {
+        // The socket's record if the request became an account's while it
+        // was served; otherwise the connection's.
+        let changed = usage_socket.as_ref().and_then(|socket| socket.base().usage_unless(Some(record)));
+        let who = changed.as_ref().unwrap_or(record);
+        // Elapsed time, whatever the thread did with it
+        // (gofractally/psibase#2253).
+        who.add_time(UsageField::RequestNs, usage_start.elapsed());
+        if node.thread {
+            // This run may be given up and the request run again on
+            // another thread: the caller counts it once.
+            node.request_usage.set(Some((who.clone(), usage_bytes)));
+        } else {
+            who.add(UsageField::Requests, 1);
+            who.add(UsageField::BytesIn, usage_bytes);
+        }
+    }
+}
+
+/// C++ `requestBytes`: the size of a request as it was sent, near enough:
+/// the request line, the fields and the body.
+fn request_bytes(req: &Request) -> u64 {
+    // "METHOD target HTTP/1.1\r\n" and the blank line
+    let mut result = req.method.len() + req.target.len() + 12 + 2;
+    for field in &req.headers.0 {
+        // "name: value\r\n"
+        result += field.name.len() + field.value.len() + 4;
+    }
+    (result + req.body.len()) as u64
 }

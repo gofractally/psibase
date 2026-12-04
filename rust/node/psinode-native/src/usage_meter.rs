@@ -56,9 +56,19 @@ pub fn check_socket_identity_writer(writer: AccountNumber, writer_is_local: bool
     )
 }
 
-/// C++ `applySocketIdentity`, as far as it goes with no meter or with
-/// metering off: the row is well formed and under its own key.
-pub fn apply_socket_identity(key: &[u8], value: &[u8]) -> Result<()> {
+/// C++ `applySocketIdentity` (gofractally/psibase#2270): a
+/// `SocketIdentityRow` is a message, not a row. A local service (x-http)
+/// writes it once it has verified the login token of the request on socket
+/// `fd`; from then on that request is charged to the account instead of
+/// the client's address: its socket (the request's counts, the reply, a
+/// websocket it becomes) and, if this context is serving that request, the
+/// runs it posts. A request with no session stays the address's and is
+/// counted against the host it asked as well, and against the visitor's
+/// id if it has one (gofractally/psibase#2328). Nothing is stored.
+///
+/// The form of the row is checked with metering on or off; whom it names
+/// only with metering on, as in the C++.
+pub fn apply_socket_identity(bc: &crate::block_context::BlockContext, key: &[u8], value: &[u8]) -> Result<()> {
     check(
         strict::<SocketIdentityRow>(value),
         "SocketIdentityRow has invalid format",
@@ -68,10 +78,88 @@ pub fn apply_socket_identity(key: &[u8], value: &[u8]) -> Result<()> {
         key == psio::to_key(&row.key()).as_slice(),
         "SocketIdentityRow has incorrect key",
     )?;
-    // No usage meter (plan T28). With metering on the C++ goes on to refuse
-    // a row that names nobody or names what is not an account or a visitor,
-    // and to make the socket's requests that identity's.
+    let Some(meter) = bc.system_context.usage_meter() else {
+        return Ok(());
+    };
+    let has_account = row.account != AccountNumber::default();
+    let has_host = row.host != AccountNumber::default();
+    check(
+        has_account || has_host || !row.visitor.is_empty(),
+        "SocketIdentityRow names nobody",
+    )?;
+    let identity = if has_account {
+        UsageIdentity::account(row.account)
+    } else if has_host {
+        UsageIdentity::host(row.host)
+    } else {
+        UsageIdentity::visitor(&row.visitor)
+    };
+    check(identity.is_valid(), "SocketIdentityRow does not name an account")?;
+    check(
+        row.visitor.is_empty() || (!has_account && UsageIdentity::visitor(&row.visitor).is_valid()),
+        "SocketIdentityRow does not name a visitor",
+    )?;
+    let Some(socket) = bc.system_context.sockets().and_then(|sockets| sockets.get(row.fd)) else {
+        return Ok(());
+    };
+    let previous = socket.base().usage();
+    // A peer connection stays a peer's, whoever the peer logged in as
+    if previous.as_ref().is_some_and(|previous| previous.identity.kind == UsageKind::Peer) {
+        return Ok(());
+    }
+    let mut record = meter.find(&identity);
+    // No session: the request stays the address's and is the host's too
+    if !has_account {
+        match &previous {
+            Some(previous) if !previous.combined() => {}
+            _ => return Ok(()),
+        }
+        record = meter.together(previous.as_ref(), record.as_ref());
+        if has_host && !row.visitor.is_empty() {
+            record = meter.together(record.as_ref(), meter.find(&UsageIdentity::visitor(&row.visitor)).as_ref());
+        }
+    }
+    socket.base().set_usage(record.clone());
+    // Only the context that serves this socket's request changes with it
+    let mut serving = bc.usage.borrow_mut();
+    if let (Some(mine), Some(previous)) = (&*serving, &previous) {
+        if Arc::ptr_eq(mine, previous) {
+            *serving = record;
+        }
+    }
     Ok(())
+}
+
+/// C++ `runIdOfKey`: the run a key of `nativeSubjective` is the row of.
+fn run_id_of_key(key: &[u8]) -> Option<u64> {
+    let prefix = psio::to_key(&psibase::run_prefix());
+    let id = key.strip_prefix(prefix.as_slice())?;
+    Some(u64::from_be_bytes(id.try_into().ok()?))
+}
+
+/// C++ `noteRunPosted`: the identity whose request, message or run is
+/// executing is remembered as the origin of a run it posts, in memory,
+/// keyed by the run's id, until the row is removed. Nothing is written for
+/// it. The write may belong to a section that is retried or abandoned;
+/// remembering an origin for a run that never exists costs one map entry.
+pub fn note_run_posted(bc: &crate::block_context::BlockContext, key: &[u8]) {
+    let Some(meter) = bc.system_context.usage_meter() else {
+        return;
+    };
+    if let Some(id) = run_id_of_key(key) {
+        let origin = bc.usage.borrow().clone().or_else(|| meter.node());
+        meter.set_run_origin(id, origin.as_ref());
+    }
+}
+
+/// C++ `noteRunRemoved`.
+pub fn note_run_removed(bc: &crate::block_context::BlockContext, key: &[u8]) {
+    let Some(meter) = bc.system_context.usage_meter() else {
+        return;
+    };
+    if let Some(id) = run_id_of_key(key) {
+        meter.clear_run_origin(id);
+    }
 }
 
 /// C++ `applyRunOrigin` (gofractally/psibase#2368): what native does with a

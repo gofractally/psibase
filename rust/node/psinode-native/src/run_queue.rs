@@ -35,6 +35,7 @@
 //!
 //! [`DatabaseCallbacks::run_queue`]: crate::db::DatabaseCallbacks
 
+use crate::usage::UsageField;
 use crate::action_context::empty_action_trace;
 use crate::block_context::BlockContext;
 use crate::db::{Database, WriterPtr};
@@ -233,6 +234,21 @@ pub fn call_run(
     let Some(writer) = bc.writer.clone() else {
         return;
     };
+    // Usage metering: the run, and its continuation, are charged to the
+    // identity that posted the run; whatever they post in turn inherits it.
+    let usage = bc.system_context.usage_meter().and_then(|meter| {
+        let usage = meter.run_origin(row.id);
+        meter.enforce_quota(usage.as_ref());
+        usage
+    });
+    if let Some(usage) = &usage {
+        *bc.usage.borrow_mut() = Some(usage.clone());
+        if row.mode == RunMode::SPECULATIVE {
+            usage.add(UsageField::TrxPushed, 1);
+        } else if row.mode == RunMode::VERIFY {
+            usage.add(UsageField::VerifyRuns, 1);
+        }
+    }
 
     let trace = {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), mode);
@@ -256,6 +272,23 @@ pub fn call_run(
                 tc.exec_non_trx_action(0, action.clone())
             }
         })();
+        if let Some(usage) = &usage {
+            // The time the action ran: elapsed time, so that a stall on
+            // cold data is charged (gofractally/psibase#2253), with loading
+            // and compiling services taken out. For a pushed transaction
+            // that part is charged too, as its own counter (C++
+            // `reportSpeculativeCompile`, gofractally/psibase#2256).
+            let time = tc.get_billable_time();
+            if row.mode == RunMode::SPECULATIVE {
+                usage.add(if result.is_err() { UsageField::TrialFailed } else { UsageField::TrialOk }, 1);
+                usage.add_time(UsageField::TrialNs, time);
+                usage.add_time(UsageField::CompileNs, tc.unbilled_time());
+            } else if row.mode == RunMode::VERIFY {
+                usage.add_time(UsageField::VerifyNs, time);
+            } else {
+                usage.add_time(UsageField::CallbackNs, time);
+            }
+        }
         finish_trace(&tc, &result)
     };
     let failed = trace.error.is_some();
@@ -293,6 +326,9 @@ pub fn call_run(
             };
             tc.exec_non_trx_action(0, action)
         })();
+        if let Some(usage) = &usage {
+            usage.add_time(UsageField::CallbackNs, tc.get_billable_time());
+        }
         finish_trace(&tc, &result)
     };
     report(

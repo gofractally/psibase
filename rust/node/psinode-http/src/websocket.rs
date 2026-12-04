@@ -48,8 +48,14 @@
 //! (`1008 "too slow"`). Nothing here runs on the node thread but making
 //! the sink and telling the hub that the socket has ended.
 //!
-//! Not here: usage metering (T28).
+//! Usage metering: a message is counted (bytes, one message, and for an
+//! inbound one the time `x-http::recv` took) against the socket's record
+//! where the node thread hands it over: when it arrives from the
+//! connection's task and when it is queued for it. (The C++ counts where
+//! the bytes are read and written; a message queued for a connection that
+//! closes before it is written is counted here and not there.)
 
+use psinode_native::usage::{UsageField, UsageIdentity};
 use crate::handle_request::{call_close, proxy_service};
 use crate::node::{Level, Node};
 use psibase::{AccountNumber, Action, MethodNumber, SocketEndpoint, SocketInfo, TLSInfo, WebSocketInfo};
@@ -258,6 +264,9 @@ pub struct WsSink {
     commands: Arc<Commands>,
     /// The hub closed the socket: nothing more is taken.
     closed: std::sync::atomic::AtomicBool,
+    /// Whom the events sent to this subscriber are charged to: the
+    /// socket's record when it first subscribed.
+    usage: Option<psinode_native::usage_meter::UsageHandle>,
 }
 
 impl WsSink {
@@ -290,6 +299,10 @@ impl WsSink {
         }
         state.queue.push_back(WsCommand::Event { data });
         drop(state);
+        if let Some(usage) = &self.usage {
+            usage.add(UsageField::BytesOut, bytes as u64);
+            usage.add(UsageField::MessagesOut, 1);
+        }
         self.commands.waker.wake();
         true
     }
@@ -478,11 +491,21 @@ impl WebSocket {
         }
     }
 
+    fn count_out(&self, bytes: usize) {
+        if let Some(usage) = self.base.usage() {
+            usage.add(UsageField::BytesOut, bytes as u64);
+            usage.add(UsageField::MessagesOut, 1);
+        }
+    }
+
     /// C++ `WebSocket::handleMessage`: `x-http::recv` with the message.
     fn handle_message(self: &Rc<Self>, node: &Rc<Node>, lock: CloseLock) {
         let Some((data, binary)) = self.input.borrow_mut().take() else {
             return;
         };
+        // Usage metering: the wall clock of handling this message
+        let usage = self.base.usage();
+        let usage_start = std::time::Instant::now();
         let flags = if binary {
             web_socket_flags::BINARY
         } else {
@@ -496,6 +519,7 @@ impl WebSocket {
                 true,
             )?;
             bc.start(None, AccountNumber::default(), 0, 0)?;
+            *bc.usage.borrow_mut() = usage.clone();
             let tc = TransactionContext::new(
                 &bc,
                 Rc::new(psibase::SignedTransaction::default()),
@@ -515,6 +539,9 @@ impl WebSocket {
             result
         })();
         self.recv_failed.set(result.is_err());
+        if let Some(usage) = &usage {
+            usage.add_time(UsageField::RequestNs, usage_start.elapsed());
+        }
         match result {
             Ok(()) => node.log(Level::Debug, "x-http::recv succeeded"),
             Err(e) => node.log(Level::Warning, &format!("x-http::recv failed: {e}")),
@@ -539,6 +566,7 @@ impl Socket for WebSocket {
             return Err(Error::msg(format!("Invalid websocket flags: {flags}")));
         }
         if self.normal.get() {
+            self.count_out(data.len());
             let _ = self.commands.send(WsCommand::Message {
                 data: data.to_vec(),
                 binary: flags == web_socket_flags::BINARY,
@@ -560,6 +588,7 @@ impl Socket for WebSocket {
                     key: NEXT_SINK.fetch_add(1, Ordering::Relaxed),
                     commands: self.commands.0.clone(),
                     closed: std::sync::atomic::AtomicBool::new(false),
+                    usage: self.base.usage(),
                 })
             })
             .clone();
@@ -585,6 +614,15 @@ impl Socket for WebSocket {
     fn enable_p2p(self: Rc<Self>, connect: &SocketP2P) {
         if self.p2p_state.get() != P2PState::Off {
             return;
+        }
+        // Usage metering: from here on the connection is a peer's.
+        // Everything it carries, in both directions, belongs to the owner
+        // of the connection, also if the peer logged in with an account.
+        // What the connection cost before this point (the HTTP request
+        // that asked for the upgrade) stays where it was charged.
+        // Connections this node opened get their record here too.
+        if let Some(meter) = self.node.upgrade().and_then(|node| node.system.usage_meter()) {
+            self.base.set_usage(meter.find(&UsageIdentity::peer(self.info.endpoint.as_ref())));
         }
         // A read is in progress: the connection reads from the handshake
         // on, and after every message a service has taken.
@@ -645,6 +683,7 @@ impl ConnectionBase for WebSocket {
             self.close(CloseCode::Error);
             return;
         }
+        self.count_out(data.len());
         // A failed send drops the command, which reports the write as
         // not done.
         let _ = self.commands.send(WsCommand::Message {
@@ -701,6 +740,10 @@ impl ConnectionBase for WebSocket {
     fn socket(&self) -> i32 {
         self.base.id.get()
     }
+
+    fn usage_record(&self) -> Option<psinode_native::usage_meter::UsageHandle> {
+        self.base.usage()
+    }
 }
 
 fn find(node: &Node, key: u64) -> Option<Rc<WebSocket>> {
@@ -722,6 +765,10 @@ pub fn on_message(node: &Rc<Node>, key: u64, data: Vec<u8>, binary: bool) {
     let Some(socket) = find(node, key) else {
         return;
     };
+    if let Some(usage) = socket.base.usage() {
+        usage.add(UsageField::BytesIn, data.len() as u64);
+        usage.add(UsageField::MessagesIn, 1);
+    }
     *socket.input.borrow_mut() = Some((data, binary));
     if socket.handle_p2p() {
         node.drain_local();
@@ -784,6 +831,7 @@ mod ui_sink_tests {
             key: 7,
             commands: tx.0.clone(),
             closed: std::sync::atomic::AtomicBool::new(false),
+            usage: None,
         };
         (sink, tx, rx)
     }

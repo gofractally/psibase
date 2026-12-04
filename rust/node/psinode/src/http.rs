@@ -222,6 +222,7 @@ impl Http {
                 cache_size: 128,
                 logger: Arc::new(log),
             }),
+            usage: system.usage.borrow().clone(),
         };
         // C++ `node.chain().onSocketP2P(...)` (`main.cpp:2358`): a
         // WebSocket x-peers made a peer connection goes to the peer

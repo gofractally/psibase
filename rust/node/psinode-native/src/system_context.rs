@@ -8,7 +8,7 @@
 //!
 //! Not here, because their subsystems are later tasks of the plan: mounts
 //! (T29; the file store of node-local services is here, set by `psitest`
-//! only), the usage meter (T28), and `SharedState`'s pool of contexts
+//! only), and `SharedState`'s pool of contexts
 //! (T17). The history indexer (`event_indexer.rs`) and the UI event hub
 //! (`ui_events.rs`) are set by the node.
 
@@ -61,9 +61,17 @@ pub struct SystemContext {
     /// C++ `indexerPort`: set in the system context the indexer's service
     /// runs in, and nowhere else.
     pub indexer_port: RefCell<Option<Rc<IndexerPort>>>,
+    /// C++ `usage`: the node's usage meter (`usage_meter.rs`), the same one
+    /// in the system context of every thread. `None`: nothing is metered
+    /// (a tool).
+    pub usage: RefCell<Option<Arc<crate::usage_meter::UsageMeter>>>,
 }
 
 impl SystemContext {
+    /// The usage meter, if there is one and metering is on.
+    pub fn usage_meter(&self) -> Option<Arc<crate::usage_meter::UsageMeter>> {
+        self.usage.borrow().clone().filter(|meter| meter.enabled())
+    }
     pub fn new(shared_database: SharedDatabase, wasm_cache: WasmCache) -> SystemContext {
         SystemContext {
             shared_database,
@@ -78,6 +86,7 @@ impl SystemContext {
             files: RefCell::new(None),
             event_indexer: RefCell::new(None),
             ui_events: RefCell::new(None),
+            usage: RefCell::new(None),
             indexer_port: RefCell::new(None),
         }
     }

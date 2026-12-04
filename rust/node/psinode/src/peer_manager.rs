@@ -183,7 +183,10 @@ impl PeerManager {
                     log::debug!(target: "p2p", "[peer {id}] Received message: {}", message.to_log_string());
                 }
                 // (`InitMessage` is checked by the node's dispatch.)
-                node.recv(id, message)
+                node.production.recv_usage = self.connections.get(&id).and_then(|c| c.usage_record());
+                let result = node.recv(id, message);
+                node.production.recv_usage = None;
+                result
             }
             // A type with no handler
             Ok(None) => Ok(()),

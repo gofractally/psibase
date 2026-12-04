@@ -118,6 +118,11 @@ pub struct ProductionState {
     pub deferred_ids: BTreeSet<Checksum256>,
     /// Set by the database's `nextTransaction` callback (C++
     /// `onChangeNextTransaction`, which posts `schedule_process_transactions`).
+    /// Usage metering: who the peer message being handled is charged to,
+    /// the owner of the connection it arrived on (C++
+    /// `network().connectionUsage(origin)`). Set by the services' peer
+    /// manager around `Node::recv`; `None` for the node's own link.
+    pub recv_usage: Option<psinode_native::usage_meter::UsageHandle>,
     pub transactions_available: Rc<Cell<bool>>,
     /// The node's keys (`--key`, the key endpoints).
     pub prover: Option<Arc<psinode_prover::CompoundProver>>,
@@ -141,6 +146,7 @@ impl Default for ProductionState {
             deferred_transactions: Vec::new(),
             retry_transactions: VecDeque::new(),
             deferred_ids: BTreeSet::new(),
+            recv_usage: None,
             transactions_available: Rc::new(Cell::new(false)),
             prover: None,
             key_update: Rc::new(Cell::new(false)),
@@ -751,7 +757,15 @@ impl Node {
 
     /// C++ `blocknet::recv(WasmProducerMessage)` and `ForkDb::recvMessage`:
     /// the data goes to `x-http::recv` on the producer socket.
-    pub(crate) fn recv_wasm_producer(&mut self, msg: &WasmProducerMessage) {
+    ///
+    /// `usage`: who the message is charged to (the owner of the connection
+    /// it arrived on); `None` if nobody is. The wall clock of handling it
+    /// is charged, and the runs it posts are that record's.
+    pub(crate) fn recv_wasm_producer(
+        &mut self,
+        msg: &WasmProducerMessage,
+        usage: Option<psinode_native::usage_meter::UsageHandle>,
+    ) {
         let system = self.chain.system_context().clone();
         if system.sockets().is_none() {
             return;
@@ -763,6 +777,7 @@ impl Node {
             rawData: psio::to_pssz(&(psibase::SocketRow::PRODUCER_MULTICAST, msg.data.clone(), 0u32)),
         };
         // TODO (C++): This can run concurrently
+        let usage_start = std::time::Instant::now();
         let result = (|| -> psinode_native::Result<()> {
             let bc = psinode_native::block_context::BlockContext::new(
                 &system,
@@ -770,9 +785,13 @@ impl Node {
                 system.shared_database.create_writer(),
                 true,
             )?;
+            *bc.usage.borrow_mut() = usage.clone();
             let (_trace, result) = psinode_native::run_queue::exec_async_export(&bc, "recv", action);
             result
         })();
+        if let Some(usage) = &usage {
+            usage.add_time(psinode_native::usage::UsageField::RequestNs, usage_start.elapsed());
+        }
         match result {
             Ok(()) => log::debug!(target: "transaction", "x-http::recv succeeded"),
             Err(e) => log::warn!(target: "transaction", "x-http::recv failed: {e}"),
