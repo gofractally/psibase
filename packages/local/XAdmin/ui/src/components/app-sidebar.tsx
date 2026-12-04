@@ -1,4 +1,4 @@
-import { ExternalLink, Terminal } from "lucide-react";
+import { ExternalLink, KeyRound, LogOut, Terminal } from "lucide-react";
 import * as React from "react";
 import { Link, NavLink } from "react-router-dom";
 
@@ -17,11 +17,13 @@ import {
     SidebarMenuItem,
 } from "@shared/shadcn/ui/sidebar";
 
+import { useAdminLogin } from "../admin-login/gate";
 import { useConfig } from "../hooks/use-config";
 import { useKeyDevices } from "../hooks/use-key-devices";
 import { useStatuses } from "../hooks/use-statuses";
 import { routes } from "../routing";
 import { MenuContent } from "./menu-content";
+import { useToast } from "./ui/use-toast";
 
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     const { data: status, isLoading: isLoadingStatus } = useStatuses();
@@ -30,6 +32,17 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     const isBootable = status && status.includes("needgenesis");
     const isBooted = !!status && !isBootable;
     const hasKeyDevices = keyDevices && keyDevices.length > 0;
+    // The node admin's passkey (gofractally/psibase#2395): out of a passkey's
+    // session; into one, for an admin who is let in another way (loopback, an
+    // appointed account); or the passkey itself, where none is enrolled yet.
+    const adminLogin = useAdminLogin();
+    const { toast } = useToast();
+    const refused = (title: string) => (e: unknown) =>
+        void toast({
+            variant: "destructive",
+            title,
+            description: e instanceof Error ? e.message : String(e),
+        });
 
     if (isLoadingStatus) {
         return null;
@@ -103,6 +116,47 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                 )}
             </SidebarContent>
             <SidebarFooter>
+                {adminLogin.canSignOut ||
+                adminLogin.canSignIn ||
+                adminLogin.canEnroll ? (
+                    <SidebarMenu>
+                        <SidebarMenuItem>
+                            {adminLogin.canSignOut ? (
+                                <SidebarMenuButton
+                                    data-testid="admin-sign-out"
+                                    onClick={() =>
+                                        void adminLogin
+                                            .signOut()
+                                            .catch(refused("Not signed out"))
+                                    }
+                                >
+                                    <LogOut />
+                                    <span>Sign out</span>
+                                </SidebarMenuButton>
+                            ) : adminLogin.canSignIn ? (
+                                <SidebarMenuButton
+                                    data-testid="admin-sign-in"
+                                    onClick={() =>
+                                        void adminLogin
+                                            .signIn()
+                                            .catch(refused("Not signed in"))
+                                    }
+                                >
+                                    <KeyRound />
+                                    <span>Sign in with your passkey</span>
+                                </SidebarMenuButton>
+                            ) : (
+                                <SidebarMenuButton
+                                    data-testid="admin-enroll"
+                                    onClick={adminLogin.enroll}
+                                >
+                                    <KeyRound />
+                                    <span>Set up the admin passkey</span>
+                                </SidebarMenuButton>
+                            )}
+                        </SidebarMenuItem>
+                    </SidebarMenu>
+                ) : null}
                 <div className="flex gap-2 p-2">
                     <MenuContent condense={isBootable} />
                 </div>

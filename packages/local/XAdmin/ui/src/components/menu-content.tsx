@@ -1,5 +1,7 @@
-import { Cog, Moon, Power, RotateCcw, Sun } from "lucide-react";
+import { Cog, KeyRound, LogOut, Moon, Power, RotateCcw, Sun } from "lucide-react";
 import { Link } from "react-router-dom";
+
+import { useToast } from "@/components/ui/use-toast";
 
 import { chain } from "@/lib/chain-endpoints";
 
@@ -13,8 +15,20 @@ import {
     DropdownMenuTrigger,
 } from "@shared/shadcn/ui/dropdown-menu";
 
+import { useAdminLogin } from "../admin-login/gate";
+
 export const MenuContent = ({ condense = false }: { condense?: boolean }) => {
     const { setTheme } = useTheme();
+    // The node admin's passkey (gofractally/psibase#2395), here as well as in
+    // the sidebar: the pages that set a node up have this menu and no sidebar.
+    const adminLogin = useAdminLogin();
+    const { toast } = useToast();
+    const refused = (title: string) => (e: unknown) =>
+        void toast({
+            variant: "destructive",
+            title,
+            description: e instanceof Error ? e.message : String(e),
+        });
     return (
         <>
             {condense && (
@@ -33,6 +47,44 @@ export const MenuContent = ({ condense = false }: { condense?: boolean }) => {
                     </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent className="w-56" align="end">
+                    {adminLogin.canSignOut ? (
+                        <DropdownMenuItem
+                            data-testid="admin-menu-sign-out"
+                            onClick={() =>
+                                void adminLogin
+                                    .signOut()
+                                    .catch(refused("Not signed out"))
+                            }
+                        >
+                            <LogOut />
+                            Sign out
+                        </DropdownMenuItem>
+                    ) : adminLogin.canSignIn ? (
+                        <DropdownMenuItem
+                            data-testid="admin-menu-sign-in"
+                            onClick={() =>
+                                void adminLogin
+                                    .signIn()
+                                    .catch(refused("Not signed in"))
+                            }
+                        >
+                            <KeyRound />
+                            Sign in with your passkey
+                        </DropdownMenuItem>
+                    ) : adminLogin.canEnroll ? (
+                        <DropdownMenuItem
+                            data-testid="admin-menu-enroll"
+                            onClick={adminLogin.enroll}
+                        >
+                            <KeyRound />
+                            Set up the admin passkey
+                        </DropdownMenuItem>
+                    ) : null}
+                    {adminLogin.canSignOut ||
+                    adminLogin.canSignIn ||
+                    adminLogin.canEnroll ? (
+                        <DropdownMenuSeparator />
+                    ) : null}
                     <DropdownMenuItem onClick={() => void chain.restart()}>
                         <RotateCcw />
                         Restart

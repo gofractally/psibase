@@ -1,0 +1,246 @@
+// The screens shown in the place of the admin pages to a visitor the node
+// does not take for an admin (gofractally/psibase#2395): see gate.tsx.
+import { KeyRound } from "lucide-react";
+import { type FormEvent, type ReactNode, useState } from "react";
+
+import { Button } from "@shared/shadcn/ui/button";
+import {
+    Card,
+    CardContent,
+    CardDescription,
+    CardHeader,
+    CardTitle,
+} from "@shared/shadcn/ui/card";
+import { Input } from "@shared/shadcn/ui/input";
+import { Label } from "@shared/shadcn/ui/label";
+
+import {
+    type AdminLoginState,
+    CANNOT_ENROLL,
+    type adminLogin,
+    canEnroll,
+    wasCancelled,
+} from "../lib/admin-login";
+
+type Node = ReturnType<typeof adminLogin>;
+
+/** The host the heading names: the network's root host (a node without a chain has no name). */
+const hostOf = (state: AdminLoginState) =>
+    state.rootHost || state.rpId || window.location.hostname;
+
+export const Screen = ({
+    testId,
+    title,
+    description,
+    children,
+}: {
+    testId: string;
+    title: string;
+    description?: string;
+    children: ReactNode;
+}) => (
+    <div
+        className="flex min-h-dvh w-full items-center justify-center px-4 py-16"
+        data-testid={testId}
+    >
+        <Card className="w-full max-w-md">
+            <CardHeader>
+                <div className="bg-sidebar-primary text-sidebar-primary-foreground mb-2 flex size-8 items-center justify-center rounded-lg">
+                    <KeyRound className="size-4" />
+                </div>
+                <CardTitle>
+                    <h1>{title}</h1>
+                </CardTitle>
+                {description ? (
+                    <CardDescription>{description}</CardDescription>
+                ) : null}
+            </CardHeader>
+            <CardContent className="space-y-4">{children}</CardContent>
+        </Card>
+    </div>
+);
+
+const Failure = ({ children }: { children: ReactNode }) => (
+    <p
+        className="text-destructive text-sm"
+        role="alert"
+        data-testid="admin-login-error"
+    >
+        {children}
+    </p>
+);
+
+const Note = ({ children }: { children: ReactNode }) => (
+    <p className="text-muted-foreground text-sm" data-testid="admin-login-note">
+        {children}
+    </p>
+);
+
+const Code = ({ children }: { children: ReactNode }) => (
+    <code className="bg-muted rounded px-1 py-0.5 font-mono text-xs break-words">
+        {children}
+    </code>
+);
+
+const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** No passkey is enrolled and enrolment is armed: the one-time password, then a passkey. */
+export const EnrollScreen = ({
+    state,
+    node,
+    onDone,
+    onBack,
+}: {
+    state: AdminLoginState;
+    node: Node;
+    onDone: () => Promise<void> | void;
+    /** Shown from inside the admin pages: the way back to them. */
+    onBack?: () => void;
+}) => {
+    const [password, setPassword] = useState("");
+    const [busy, setBusy] = useState(false);
+    const [failure, setFailure] = useState<string>();
+    const [note, setNote] = useState<string>();
+    const able = canEnroll();
+
+    const submit = async (event: FormEvent) => {
+        event.preventDefault();
+        if (busy || !password) return;
+        setBusy(true);
+        setFailure(undefined);
+        setNote(undefined);
+        try {
+            await node.enroll(password, navigator.credentials);
+            await onDone();
+        } catch (e) {
+            // (The password is not spent by a prompt that was closed: the same one enrols.)
+            if (wasCancelled(e))
+                setNote(
+                    "The passkey prompt was closed, and nothing was enrolled. You can try again.",
+                );
+            else setFailure(said(e));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <Screen
+            testId="admin-login-enroll"
+            title={`Set up the admin passkey for ${hostOf(state)}`}
+            description="This node has no admin passkey yet. Enter the one-time password the node was started with, and this device's passkey becomes the way to sign in as the node's admin. The password is used up by it."
+        >
+            {able ? (
+                <form
+                    className="space-y-4"
+                    onSubmit={(e) => void submit(e)}
+                    autoComplete="off"
+                >
+                    <div className="space-y-2">
+                        <Label htmlFor="admin-login-password">
+                            One-time password
+                        </Label>
+                        <Input
+                            id="admin-login-password"
+                            type="password"
+                            autoComplete="off"
+                            autoFocus
+                            value={password}
+                            disabled={busy}
+                            onChange={(e) => setPassword(e.target.value)}
+                        />
+                    </div>
+                    {failure ? <Failure>{failure}</Failure> : null}
+                    {note ? <Note>{note}</Note> : null}
+                    <Button
+                        type="submit"
+                        className="w-full"
+                        disabled={busy || !password}
+                    >
+                        {busy ? "Waiting for the passkey…" : "Enrol a passkey"}
+                    </Button>
+                </form>
+            ) : (
+                <Failure>{CANNOT_ENROLL}</Failure>
+            )}
+            {onBack ? (
+                <Button
+                    variant="ghost"
+                    className="w-full"
+                    disabled={busy}
+                    onClick={onBack}
+                >
+                    Back to the admin pages
+                </Button>
+            ) : null}
+        </Screen>
+    );
+};
+
+/** No passkey is enrolled and none can be: how one is, and nothing else. */
+export const NotArmedScreen = ({ state }: { state: AdminLoginState }) => (
+    <Screen
+        testId="admin-login-not-armed"
+        title={`${hostOf(state)} has no admin passkey`}
+    >
+        <p className="text-sm leading-relaxed">
+            To enrol one, start the node with the environment variable{" "}
+            <Code>PSIBASE_ADMIN_ENROLL_PASSWORD</Code> set to a one-time
+            password of at least 16 characters, then open this page again.
+        </p>
+    </Screen>
+);
+
+/** A passkey is enrolled and the visitor is not signed in. */
+export const SignInScreen = ({
+    state,
+    node,
+    onDone,
+}: {
+    state: AdminLoginState;
+    node: Node;
+    onDone: () => Promise<void> | void;
+}) => {
+    const [busy, setBusy] = useState(false);
+    const [failure, setFailure] = useState<string>();
+    const [note, setNote] = useState<string>();
+
+    const signIn = async () => {
+        if (busy) return;
+        setBusy(true);
+        setFailure(undefined);
+        setNote(undefined);
+        try {
+            await node.signIn(navigator.credentials);
+            await onDone();
+        } catch (e) {
+            if (wasCancelled(e))
+                setNote("The passkey prompt was closed. You can try again.");
+            else setFailure(said(e));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <Screen
+            testId="admin-login-sign-in"
+            title={`Node admin of ${hostOf(state)}`}
+            description="Sign in with the passkey that was enrolled for this node's admin."
+        >
+            {failure ? <Failure>{failure}</Failure> : null}
+            {note ? <Note>{note}</Note> : null}
+            <Button
+                className="w-full"
+                disabled={busy}
+                onClick={() => void signIn()}
+            >
+                {busy ? "Waiting for the passkey…" : "Sign in with your passkey"}
+            </Button>
+            <p className="text-muted-foreground text-xs leading-relaxed">
+                A lost passkey is reset by starting the node with{" "}
+                <Code>--admin-reset-passkey</Code>.
+            </p>
+        </Screen>
+    );
+};
