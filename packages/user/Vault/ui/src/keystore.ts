@@ -24,6 +24,7 @@
 // Both sit in this origin's IndexedDB. Only requests the Supervisor's own
 // `host` service forwards reach them (answer.ts); an app's requests for
 // its own keys have no operation that names one of these.
+import { takeFor } from "./transit";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { VaultError } from "./core";
@@ -325,6 +326,17 @@ export type KeyStoreOp =
      * `host` ask anything here).
      */
     | { op: "ks/settings-key"; account: string; app: string }
+    /**
+     * A NEW ACCOUNT ARRIVES AT `app` from the vault's own page (gofractally/
+     * psibase#2390): the page signed the account's sign-in for the app with
+     * the account's own key and left it with the node for this app
+     * (transit.ts `login`). It is taken, once, and given to Supervisor's
+     * frame, which exchanges it for the session. `account`: whose it is, as
+     * the vault's page wrote it beside it. Nothing if none waits. It is good
+     * for one sign-in, to this app, for five minutes, and Supervisor's
+     * origin is the only one this frame answers.
+     */
+    | { op: "ks/arrived"; app: string }
     /** A key the caller holds, to be kept from now on. */
     | { op: "ks/import"; privateKey: string }
     | { op: "ks/delete"; publicKey: string };
@@ -354,6 +366,12 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             // One use, believed or not: the next round makes a request of its own.
             await dropPending();
             return { believed: ok, partition: true };
+        }
+        case "ks/arrived": {
+            const waiting = await takeFor("login", String(request.app));
+            const dot = waiting?.indexOf(".") ?? -1;
+            if (!waiting || dot < 1) return {};
+            return { account: waiting.slice(0, dot), login: waiting.slice(dot + 1) };
         }
         case "ks/settings-key": {
             const chain = await chainId();

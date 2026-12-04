@@ -34,6 +34,21 @@
             <button class="primary" id="act" hidden></button>
             <button id="cancel" hidden>Cancel</button>
 
+            <!-- While an account is being made (src/passkey/page.ts `signUp`): the vault's own
+                 words, and, apart from them and marked as another host's, what the sign-up
+                 service says. That text is set as text, on one line, and is never a control. -->
+            <div id="wait" hidden>
+                <ul class="safe">
+                    <li>Your keys were made on this device and never leave it. The network is given only your public keys.</li>
+                    <li>Your passkey is how you sign in. Keep it in a password manager that syncs, so that losing one device does not lose the account.</li>
+                    <li>Once you are in, save a backup of your vault and choose a recovery partner. Either one gets you back in if the passkey is ever lost.</li>
+                </ul>
+                <blockquote class="said" id="said-box" hidden>
+                    <span class="said-by" id="said-by"></span>
+                    <span id="said"></span>
+                </blockquote>
+            </div>
+
             <!-- A passkey that gives no secret works together with a password that
                  is made here. A real form with a name and a password field, really
                  submitted: that is what every password manager recognises and

@@ -14,6 +14,20 @@
 //        on the way into an app, from its entering page; the new account's
 //        keys for that app's pages are made ready in this same visit
 //        (`grantForNew`).
+//   ?do=signup&account=<name>&app=<app>&path=<page in the app>&ticket=<ticket>
+//             &tell=<the sign-up service's finalise address>[&say=<a line>]
+//             &return=<the sign-up service's page, or the sign-in page>[&enter=<request>]
+//        A sign-up finished HERE (gofractally/psibase#2390): the node's
+//        sign-up service sends the visitor with its ticket and the name
+//        chosen on its pages. The passkey, the vault and the keys are made;
+//        the app's keys are sealed to the one-time key the vault's frame
+//        under the app's page left with the node (transit.ts `otk`); the
+//        account's sign-in for the app is signed; the service's finalise
+//        address is told the two public keys and the ticket, and the page
+//        waits for its answer, showing its own words meanwhile. Then the
+//        sealed keys and the sign-in are left for the app, and the visitor
+//        goes there. Nothing goes back to the page that sent them but, if
+//        the account was not made, the visitor and a code.
 //   ?do=get[&credential=<id>][&account=<name>][&ask=1]&return=<sign-in page>
 //        Uses a passkey where the browser would not let the frame, or the
 //        passkey works with a password, which is typed here and nowhere
@@ -44,9 +58,11 @@ import { readRecord } from "../cli-login/chain-record";
 import { grantFor } from "../enter/make-grant";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
-import { put } from "../transit";
+import { peekOtk, put, putFor, takeFor } from "../transit";
+import { sealedGrantFor } from "../enter/make-grant";
+import { LOGIN_SECONDS, type FinaliseCode, finalise, finaliseAddress, isTicket, sanitiseSaid, signedLogin } from "./signup";
 import { carried } from "./held";
-import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith } from "./ops";
+import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
 import {
     Cancelled,
     type PrfResult,
@@ -76,6 +92,8 @@ const back = ((): URL | undefined => {
         // The vault's own page that gives an app's pages their keys asks for
         // the passkey here too, and is come back to (enter/page.ts).
         if (what === "get" && url.origin === location.origin && url.pathname === "/grant.html") return url;
+        // A sign-up is sent here by the node's sign-up service, from its own pages.
+        if (what === "signup" && url.host === `x-signup.${root}`) return url;
         return url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" ? url : undefined;
     } catch {
         return undefined;
@@ -94,6 +112,7 @@ const screen = (title: string, lede: string, busy = false) => {
     $("fb-keep").hidden = true;
     $("fb-ask").hidden = true;
     $("export").hidden = true;
+    $("wait").hidden = true;
 };
 
 /** One button, and optionally a way out. Resolves when the button is pressed. */
@@ -391,6 +410,159 @@ const grantForNew = async (unlocked: Unlocked): Promise<string | undefined> => {
     }
 };
 
+// ------------------------------------------------- a sign-up finished here
+
+const WORDS: Record<FinaliseCode, (name: string) => string> = {
+    "name-taken": (name) => `${name} was taken a moment ago. Choose another name: a passkey is made for it.`,
+    "name-invalid": (name) => `${name} is not a name an account can have. Choose another name.`,
+    "ticket-unknown": () => "This sign-up is not known to the network any more. Start again.",
+    "ticket-expired": () => "This sign-up ran out of time. Start again.",
+    "not-verified": () => "The sign-up was not completed with the sign-up service. Start again.",
+    closed: () => "This network isn't creating new accounts right now.",
+    "no-funds": () => "The network cannot pay for new accounts right now. Try again later.",
+    "not-confirmed": (name) => `The network did not confirm ${name} in time. Nothing was lost: try again, or choose another name.`,
+    unreachable: () => "The sign-up service could not be reached. Check your connection and try again.",
+    refused: () => "The sign-up service refused the request. Start again.",
+};
+
+/** Back to the page that sent the visitor, saying why: the same sign-up goes on there, under its ticket. */
+const backWith = (code: string) => {
+    if (!back) return;
+    back.searchParams.set("su_error", code);
+    location.replace(back.href);
+};
+
+/**
+ * The words the vault has for the visitor while the account is made, and,
+ * apart from them and marked as another host's, what the sign-up service
+ * says (`say` in the address, then each status line of its answer).
+ */
+const waiting = (name: string, host: string, said: string) => {
+    screen(`Creating ${name}`, "Your keys were made on this device. The network is creating the account.", true);
+    $("said-by").textContent = `${host} says:`;
+    $("said").textContent = said;
+    $("said-box").hidden = !said;
+    $("wait").hidden = false;
+};
+
+const signUp = async () => {
+    const app = query.get("app") ?? "";
+    const path = query.get("path") ?? "/";
+    const ticket = query.get("ticket");
+    const tell = finaliseAddress(query.get("tell"), rootHost(), location.protocol);
+    if (!ACCOUNT_NAME.test(app) || app === "vault" || app === "supervisor" || !isTicket(ticket) || !tell || !path.startsWith("/") || path.startsWith("//"))
+        return screen("Nothing to do here", "This page is reached from signing up.");
+    const tellHost = new URL(tell).hostname;
+    const said = sanitiseSaid(query.get("say"));
+    const appEntry = (arrived: boolean) =>
+        `${location.protocol}//${app}.${rootHost()}/common/enter?${new URLSearchParams({ path, ...(arrived ? { arrived: "1" } : {}) })}`;
+    $("who").textContent = `For ${account} on ${rootName}`;
+
+    // The one-time key of the vault's frame under the app's page: where
+    // that frame left it (it stays there until the account exists), or, in
+    // a browser that kept no cookie for it, as the address carries it.
+    const request = decodeRequest((await peekOtk(app)) ?? query.get("enter"));
+
+    screen("Creating your passkey", "Follow the prompt from your device.", true);
+    const chain = bytesToHex(await fetchChainId());
+    let prf: PrfResult;
+    try {
+        prf = await withGesture("Create the passkey", () =>
+            createPasskey(
+                rootName,
+                { name: account, displayName: account },
+                () => screen("One more touch", "Confirm once more to finish setting up.", true),
+                userIdFor(account, chain, false),
+            ),
+        );
+    } catch (e) {
+        if (e instanceof Cancelled) return backWith("cancelled");
+        throw e;
+    }
+    screen("One moment", "Making your keys on this device.", true);
+    const unlocked = await unlockWith(prf);
+    let sealed: { message: string; key: string } | undefined;
+    let login: string;
+    let keys: ReturnType<typeof publicKeys>;
+    try {
+        keys = publicKeys(unlocked, account, 0n, 0n);
+        // The account's vault, made with its passkey before the account
+        // itself, and its signing key beside it (as `create` does).
+        const made = await openVaultWith(unlocked, account, false, true, await mayStartAgain());
+        if (made !== "created") throw new Error(`This browser already has a vault for ${account}.`);
+        await keepActiveKey(unlocked, account, 0n, 0n);
+        if (request && !request.shared) {
+            const v = await store.recall(await idOf(account));
+            if (v) {
+                try {
+                    sealed = await sealedGrantFor(v, request, account, app);
+                } finally {
+                    v.fill(0);
+                }
+            }
+        }
+        const active = activeKeyOf(unlocked, account, 0n, 0n);
+        try {
+            login = await signedLogin(account, app, keys.active.key, active);
+        } finally {
+            active.fill(0);
+        }
+    } finally {
+        unlocked.wipe();
+    }
+    const signedAt = Date.now();
+
+    // The finalise address is told the public keys, and the page waits.
+    const ask = async (body: object) => {
+        waiting(account, tellHost, said);
+        return finalise(tell, body, account, (status) => {
+            $("said").textContent = status;
+            $("said-box").hidden = false;
+        });
+    };
+    let outcome = await ask({ ticket, name: account, owner: keys.owner, active: keys.active });
+    for (;;) {
+        // (A lost connection: the ticket alone asks where the sign-up stands.)
+        for (let i = 0; !outcome.created && outcome.code === "unreachable" && i < 3; ++i) {
+            await new Promise((r) => setTimeout(r, 1500));
+            outcome = await ask({ ticket });
+        }
+        if (outcome.created) break;
+        const code = outcome.code;
+        screen("The account was not created", WORDS[code](account));
+        const again = code === "not-confirmed" || code === "unreachable";
+        if (!again) {
+            // The passkey and the vault made for this name open nothing and never will.
+            await forgetAccountKey(account).catch(() => undefined);
+            await button(code === "name-taken" || code === "name-invalid" ? "Choose another name" : "Back");
+            return backWith(code);
+        }
+        // Once more with the same keys, or back to the name with the same ticket.
+        const chosen = await new Promise<"again" | "back">((resolve) => {
+            void button("Try again", () => resolve("back")).then(() => resolve("again"));
+            $("cancel").textContent = "Choose another name";
+        });
+        $("cancel").textContent = "Cancel";
+        if (chosen === "back") {
+            await forgetAccountKey(account).catch(() => undefined);
+            return backWith(code);
+        }
+        outcome = await ask({ ticket, name: account, owner: keys.owner, active: keys.active });
+    }
+
+    // The account exists, with this passkey's keys: the vault is its own.
+    screen("One moment", `Taking you to ${app}.${rootName} as ${account}.`, true);
+    await store.confirm(await idOf(account));
+    // What waits for the app's pages: the sealed keys with their sealed
+    // one-time key, and the sign-in, if it is still good when it gets
+    // there. Without either, the app's entering page takes the visitor
+    // through signing in, which their new passkey does.
+    await takeFor("otk", app);
+    const keysLeft = !sealed || (await putFor("keys", app, `${sealed.message}.${sealed.key}`));
+    const loginLeft = Date.now() - signedAt < (LOGIN_SECONDS - 20) * 1000 && (await putFor("login", app, `${account}.${login}`));
+    location.replace(appEntry(keysLeft && loginLeft));
+};
+
 const withExisting = async () => {
     screen("Checking your passkey", "Follow the prompt from your device.", true);
     const credential = query.get("credential");
@@ -559,6 +731,7 @@ const start = async () => {
     if (!back) return nothing();
     try {
         if (what === "create" && ACCOUNT_NAME.test(account)) await create();
+        else if (what === "signup" && ACCOUNT_NAME.test(account)) await signUp();
         else if (what === "get") await withExisting();
         else if (what === "export" && ACCOUNT_NAME.test(account)) await exportActive();
         else nothing();

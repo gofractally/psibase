@@ -16,7 +16,7 @@ import * as store from "../store";
 import { put } from "../transit";
 import { presentEpoch } from "./epoch";
 import { MAX_SEALED_TEXT, encodeGrant } from "./grant";
-import { type Request, sealFor } from "./transport";
+import { type Request, type Sealed, sealFor } from "./transport";
 
 /**
  * The grant of `account`'s keys for `app`'s pages, sealed to the frame that
@@ -25,6 +25,19 @@ import { type Request, sealFor } from "./transport";
  * the sealed grant's text, for an address fragment.
  */
 export const grantFor = async (v: Uint8Array, request: Request, account: string, app: string): Promise<string> => {
+    const sealed = await sealedGrantFor(v, request, account, app);
+    // The sealed one-time key, left with the node for the frame: it is
+    // sent before the visitor is, so it is there when the frame asks.
+    await put("key", sealed.key);
+    return sealed.message;
+};
+
+/**
+ * The same grant, sealed, with nothing left anywhere: both halves are the
+ * caller's to hand over (passkey/page.ts leaves them together, for the app,
+ * once the account exists: transit.ts `keys`).
+ */
+export const sealedGrantFor = async (v: Uint8Array, request: Request, account: string, app: string): Promise<Sealed> => {
     const chain = await chainId();
     const chainHex = bytesToHex(chain);
     const scope = { chainId: chain, account };
@@ -61,10 +74,7 @@ export const grantFor = async (v: Uint8Array, request: Request, account: string,
     try {
         const sealed = await sealFor(request, "grant", app, plain);
         if (sealed.message.length > MAX_SEALED_TEXT) throw new Error("What this app keeps in the vault is more than can be handed to its pages at once.");
-        // The sealed one-time key, left with the node for the frame: it is
-        // sent before the visitor is, so it is there when the frame asks.
-        await put("key", sealed.key);
-        return sealed.message;
+        return sealed;
     } finally {
         plain.fill(0);
         signingKey.secret.fill(0);

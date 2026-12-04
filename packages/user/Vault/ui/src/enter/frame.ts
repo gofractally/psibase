@@ -18,6 +18,19 @@
 //   frame -> enter/again { request }      no key here and nothing that opens: once more, with this request
 //   frame -> enter/failed { reason }
 //
+//   page  -> enter/collect                the visitor comes from the vault's own page, which
+//                                         made an account's keys for this app and left them,
+//                                         sealed, with the node (gofractally/psibase#2390)
+//   frame -> enter/collected              taken, opened and kept
+//   frame -> enter/direct                 nothing was needed: the vault's own storage is seen here
+//   frame -> enter/nothing                nothing waited, or it did not open
+//
+// `enter/begin` also leaves the request with the node for this app
+// (transit.ts `otk`), where the vault's own page finds it however many
+// pages of other hosts the visitor passes on the way: nothing has to carry
+// it. It goes in the address too, as before, for a browser that does not
+// keep the cookie.
+//
 // Every message carries `v: 1` and the page's `id`; an answer repeats the
 // id. A message of another version is ignored.
 //
@@ -29,7 +42,7 @@
 // nothing and shows nothing; what it keeps, it keeps in this origin's
 // storage, which no app's script reads.
 import * as store from "../store";
-import { take } from "../transit";
+import { putFor, take, takeFor } from "../transit";
 import { decodeGrant } from "./grant";
 import { epochs } from "./epoch";
 import { dropPending, newRequest, pendingRequest } from "./request";
@@ -79,7 +92,10 @@ const begin = async (app: string): Promise<object> => {
     try {
         // (A hint, said as it is seen: the vault's own page decides nothing on it that it could not undo.)
         const shared = await store.seesOwnPage();
-        return { type: "enter/begun", request: await newRequest(shared, shared ? [] : await heldHere(app).catch(() => [])) };
+        const request = await newRequest(shared, shared ? [] : await heldHere(app).catch(() => []));
+        // (Not waited for: the request goes in the address as well.)
+        void putFor("otk", app, request);
+        return { type: "enter/begun", request };
     } catch {
         return { type: "enter/failed", reason: "storage" };
     }
@@ -134,6 +150,37 @@ const finish = async (app: string, sealed: unknown): Promise<object> => {
     }
 };
 
+/**
+ * What the vault's own page left for this app's pages (transit.ts `keys`):
+ * the sealed grant and the sealed one-time key, joined by a dot. Opened with
+ * the one-time key this partition kept when it made its request, and kept as
+ * any grant is. Where this frame sees the vault's own storage there is
+ * nothing to keep: what waited is taken all the same, so that it is not left.
+ */
+const collect = async (app: string): Promise<object> => {
+    try {
+        const waiting = await takeFor("keys", app);
+        if (await store.seesOwnPage()) {
+            await dropPending();
+            return { type: "enter/direct" };
+        }
+        if (!waiting) return { type: "enter/nothing" };
+        const pending = await pendingRequest();
+        const dot = waiting.indexOf(".");
+        if (!pending || dot < 1) return { type: "enter/nothing" };
+        const request = { publicHalf: pending.publicHalf, nonce: pending.nonce, shared: false };
+        const grant = decodeGrant(await openWith(pending.privateKey, request, "grant", app, { message: waiting.slice(0, dot), key: waiting.slice(dot + 1) }));
+        if (grant.app !== app || (await chainHex()) !== hex(grant.chainId)) return { type: "enter/nothing" };
+        await (await import("./kept")).keepGrant(grant);
+        grant.signingKey.secret.fill(0);
+        grant.serviceSecret.fill(0);
+        await dropPending();
+        return { type: "enter/collected" };
+    } catch {
+        return { type: "enter/nothing" };
+    }
+};
+
 /** One answer for each question: a second message with an id that was answered is ignored. */
 const answered = new Set<string>();
 
@@ -145,12 +192,12 @@ window.addEventListener("message", (event: MessageEvent) => {
     if (above && (above.length !== 1 || above[0] !== event.origin)) return;
     const message = event.data as { v?: unknown; id?: unknown; type?: unknown; grant?: unknown } | null;
     if (!message || message.v !== 1 || typeof message.id !== "string" || message.id.length > 64) return;
-    if (message.type !== "enter/begin" && message.type !== "enter/finish") return;
+    if (message.type !== "enter/begin" && message.type !== "enter/finish" && message.type !== "enter/collect") return;
     const id = `${message.type}\n${message.id}`;
     if (answered.has(id)) return;
     answered.add(id);
     const origin = event.origin;
-    void (message.type === "enter/begin" ? begin(app) : finish(app, message.grant ?? null)).then((answer) =>
+    void (message.type === "enter/begin" ? begin(app) : message.type === "enter/collect" ? collect(app) : finish(app, message.grant ?? null)).then((answer) =>
         window.parent.postMessage({ v: 1, id: message.id, ...answer }, origin),
     );
 });

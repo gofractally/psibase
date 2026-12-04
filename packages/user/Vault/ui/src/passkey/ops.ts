@@ -77,7 +77,7 @@ const numberOf = (account: string): bigint => {
 };
 
 /** The account's two public keys under what `kept` holds. */
-const publicKeys = (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): { owner: KeySpec; active: KeySpec } => {
+export const publicKeys = (kept: Unlocked, account: string, ownerSeq: bigint, activeSeq: bigint): { owner: KeySpec; active: KeySpec } => {
     const n = numberOf(account);
     const owner = ownerSecret(kept.chainId, kept.root, n, ownerSeq);
     const active = activeSecret(kept.chainId, owner, n, activeSeq);

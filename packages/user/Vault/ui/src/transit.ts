@@ -48,3 +48,61 @@ export const take = async (slot: Slot): Promise<string | undefined> => {
         return undefined;
     }
 };
+
+// ---------------------------------------------------------- one per app
+//
+// A sign-up or sign-in that goes by pages of other hosts, and may take many
+// minutes (gofractally/psibase#2390): what the vault's documents hand each
+// other is kept ONE PER APP, so that two apps' rounds in two tabs do not
+// meet, and nothing of it travels through the pages in between.
+//
+//   PUT  /common/transit/<kind>/<app>
+//   POST /common/transit/<kind>/<app>/take      once
+//   POST /common/transit/<kind>/<app>/peek      `otk` only: read and left
+//
+//   otk    the one-time public key (the request of the vault's frame under
+//          the app's pages): 256 characters, half an hour
+//   keys   the sealed keys and the sealed one-time key: 1,024, ten minutes
+//   login  the account's signed sign-in for the app: 1,024, five minutes
+//
+// THE APP IN THE NAME IS THIS ORIGIN'S OWN WORD: the node only checks that
+// one of the vault's documents asks. A frame names the app from the origin
+// of the page that holds it, as the browser gives it, never from a message.
+
+export type Kind = "otk" | "keys" | "login";
+export const KIND_MAX: Record<Kind, number> = { otk: 256, keys: 1024, login: 1024 };
+const APP = /^[a-z][a-z0-9-]{0,17}$/;
+
+/** Leaves `value` under `kind` for `app`. False if it is not a value that fits, or the node did not keep it. */
+export const putFor = async (kind: Kind, app: string, value: string): Promise<boolean> => {
+    if (!APP.test(app) || value.length === 0 || value.length > KIND_MAX[kind] || !VALUE.test(value)) return false;
+    try {
+        const reply = await fetch(`/common/transit/${kind}/${app}`, {
+            method: "PUT",
+            headers: { "Content-Type": "text/plain" },
+            body: value,
+            credentials: "same-origin",
+            cache: "no-store",
+        });
+        return reply.status === 204 || reply.ok;
+    } catch {
+        return false;
+    }
+};
+
+const read = async (kind: Kind, app: string, how: "take" | "peek"): Promise<string | undefined> => {
+    if (!APP.test(app)) return undefined;
+    try {
+        const reply = await fetch(`/common/transit/${kind}/${app}/${how}`, { method: "POST", credentials: "same-origin", cache: "no-store" });
+        if (reply.status !== 200) return undefined;
+        const value = await reply.text();
+        return value.length > 0 && value.length <= KIND_MAX[kind] && VALUE.test(value) ? value : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+/** What was left under `kind` for `app`, once. */
+export const takeFor = (kind: Kind, app: string) => read(kind, app, "take");
+/** The one-time public key left for `app`, which stays where it is. */
+export const peekOtk = (app: string) => read("otk", app, "peek");

@@ -72,7 +72,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     // app is then not needed, and one that differs is refused. (Where the
     // browser gives no such list, it is Supervisor's word, as for every
     // other request here.)
-    if (message.request?.op === "ks/entered") {
+    if (message.request?.op === "ks/entered" || message.request?.op === "ks/arrived") {
         const above = location.ancestorOrigins;
         const top = above && above.length ? above[above.length - 1] : undefined;
         const root = location.host.slice(location.host.indexOf(".") + 1);

@@ -129,3 +129,23 @@ input[readonly] { color: var(--soft); }
 details { margin-top: 14px; color: var(--dim); font-size: 13.5px; }
 details p { font-size: 13.5px; margin: 8px 0 0; }
 pre.key { margin: 6px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-all; user-select: all; }
+
+/* What another host says on the vault's page: always in a box of its own, named. */
+.said {
+    margin: 1rem 0 0;
+    padding: 0.6rem 0.8rem;
+    border-left: 3px solid currentColor;
+    opacity: 0.85;
+    font-size: 0.9rem;
+    overflow-wrap: anywhere;
+}
+.said-by {
+    display: block;
+    font-size: 0.75rem;
+    text-transform: none;
+    opacity: 0.7;
+    margin-bottom: 0.2rem;
+}
+ul.safe li {
+    margin-bottom: 0.4rem;
+}

@@ -13,6 +13,15 @@
         "service": "sites",
         "method": "setcsp",
         "data": {
+            "path": "/passkey.html",
+            "csp": "default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;connect-src 'self' x-signup.{{root}};base-uri 'none';form-action 'none';object-src 'none';frame-ancestors 'none';"
+        }
+    },
+    {
+        "sender": "vault",
+        "service": "sites",
+        "method": "setcsp",
+        "data": {
             "path": "/frame.html",
             "csp": "default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;connect-src 'self';base-uri 'none';form-action 'none';object-src 'none';frame-ancestors {{root}} *.{{root}};"
         }
