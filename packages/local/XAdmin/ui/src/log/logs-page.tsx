@@ -23,6 +23,13 @@ import {
 import { websocketURL } from "../helpers";
 import { adminWebSocket } from "../lib/admin-fetch";
 import { LogFilterInputs, LogRecord } from "./interfaces";
+import {
+    LEVELS,
+    filterMessage,
+    filterNote,
+    levelFilter,
+    levelOf,
+} from "./level";
 
 const MAX_LOGS_ROWS = 20;
 
@@ -66,7 +73,7 @@ export const LogRecordSchema = z.object({
 });
 
 export const LogsPage = () => {
-    const [logFilter, setLogFilter] = useState("Severity >= info");
+    const [logFilter, setLogFilter] = useState(levelFilter("info"));
     const [logData, setLogData] = useState<LogRecord[]>([]);
 
     const [logConnectionError, setLogConnectionError] = useState<string>();
@@ -98,7 +105,7 @@ export const LogsPage = () => {
                 setLogConnectionError(undefined);
                 if (logFilter) {
                     setFilterError(undefined);
-                    newSocket.send(JSON.stringify({ filter: logFilter }));
+                    newSocket.send(filterMessage(logFilter));
                 }
             });
             newSocket.addEventListener("message", (event: MessageEvent) => {
@@ -137,7 +144,7 @@ export const LogsPage = () => {
         }
         if (logSocket !== null && logSocket.readyState == 1) {
             setFilterError(undefined);
-            logSocket.send(JSON.stringify({ filter: input.filter }));
+            logSocket.send(filterMessage(input.filter));
         }
     };
 
@@ -186,12 +193,48 @@ export const LogsPage = () => {
                 onSubmit={filterForm.handleSubmit(onFilter)}
                 className="mb-4 space-y-1.5"
             >
-                <Label htmlFor="log-filter">Filter</Label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor="log-filter">Filter</Label>
+                    {/* The level is this connection's filter (src/log/level.ts): the node's own loggers are not changed. */}
+                    <div
+                        className="flex items-center gap-2"
+                        role="group"
+                        aria-label="The least severe records shown"
+                    >
+                        <span className="text-muted-foreground text-xs">
+                            Level
+                        </span>
+                        {LEVELS.map((level) => (
+                            <button
+                                key={level}
+                                type="button"
+                                data-testid={`log-level-${level}`}
+                                aria-pressed={levelOf(logFilter) === level}
+                                onClick={() => {
+                                    filterForm.setValue(
+                                        "filter",
+                                        levelFilter(level),
+                                    );
+                                    onFilter({ filter: levelFilter(level) });
+                                }}
+                                className={`rounded-md border px-2.5 py-1 text-xs ${levelOf(logFilter) === level ? "bg-primary text-primary-foreground border-transparent font-medium" : "hover:bg-muted"}`}
+                            >
+                                {level}
+                            </button>
+                        ))}
+                    </div>
+                </div>
                 <Input
                     id="log-filter"
                     placeholder="Severity >= info"
                     {...filterForm.register("filter")}
                 />
+                <p
+                    className="text-muted-foreground text-xs"
+                    data-testid="log-filter-note"
+                >
+                    {filterNote(logFilter)}
+                </p>
                 {filterError && (
                     <p className="text-destructive text-sm">{filterError}</p>
                 )}
