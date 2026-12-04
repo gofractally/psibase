@@ -1579,7 +1579,7 @@ its timers in the thread's timer, and flow-control credit in place of
 | `Limits` (`idle_timeout_us`, `shutdown`) | relaxed loads | none |
 | `Shared::stop_flag` | not read per request (the thread's `Cell` copy is) | none |
 | the engines, compiled modules (`Arc`) | instantiation from the thread's cache | the engine's own: measured below |
-| the logger | one record per request at `info` ("x-http::serve succeeded"), written after the run | the logger's mutex, once per record |
+| the logger | one record per request at `debug` ("x-http::serve succeeded"; it was `info` before gofractally/psibase#2401), written after the run | the logger's mutex, once per record |
 | rings, `AtomicWaker` | not touched by an inline request | none |
 | `UsageRecord` (usage metering, added after phase 2) | four relaxed atomic adds to the record of the request's identity (eight with a host); the records are found through the connection and the thread's own `UsageCache` | none: 0 acquisitions of the meter's mutex and 0 allocations added per request, `tests/alloc.rs`; the atomics are shared by the threads that serve the same identity (`../psinode/NOTES.md`, "Usage metering") |
 

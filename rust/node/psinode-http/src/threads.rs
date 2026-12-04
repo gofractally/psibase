@@ -177,6 +177,9 @@ pub struct ThreadStats {
     /// service threads.
     pub answered: AtomicU64,
     pub answer_us: AtomicU64,
+    /// Of `answered`, those answered with a 5xx: the "failed requests" of
+    /// the log's activity line (gofractally/psibase#2401).
+    pub answered_5xx: AtomicU64,
     /// Runs executed on this thread, and their time.
     pub executed: AtomicU64,
     pub exec_ns: AtomicU64,
@@ -334,6 +337,13 @@ impl ThreadsStatus {
             requests: self.sum(|s| &s.answered),
             request_time_us: self.sum(|s| &s.answer_us),
         }
+    }
+
+    /// What the log's activity line takes of the HTTP threads: requests
+    /// answered, and how many of them with a 5xx (relaxed loads of every
+    /// service thread's own counters).
+    pub fn activity(&self) -> (u64, u64) {
+        (self.sum(|s| &s.answered), self.sum(|s| &s.answered_5xx))
     }
 
     pub fn sum(&self, field: impl Fn(&ThreadStats) -> &AtomicU64) -> u64 {

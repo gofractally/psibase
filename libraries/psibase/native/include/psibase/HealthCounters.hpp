@@ -65,6 +65,15 @@ namespace psibase::health
       std::atomic<std::uint64_t> connectionsClosed{0};
       std::atomic<std::uint64_t> websocketsOpened{0};
       std::atomic<std::uint64_t> websocketsClosed{0};
+      // For the activity line of the log (gofractally/psibase#2401):
+      // transactions that failed on this thread, requests this thread
+      // answered with a 5xx, and the slowest block this thread applied in
+      // the activity window `activityWindow`
+      std::atomic<std::uint64_t> transactionsFailed{0};
+      std::atomic<std::uint64_t> requestsFailed{0};
+      std::atomic<std::uint64_t> activityWindow{0};
+      std::atomic<std::uint32_t> slowestUs{0};
+      std::atomic<std::uint32_t> slowestNumber{0};
 
       // total += n, by the only writer: a load and a store, no lock prefix
       static void add(std::atomic<std::uint64_t>& total, std::uint64_t n)
@@ -98,6 +107,29 @@ namespace psibase::health
    struct alignas(128) SamplerLine
    {
       std::atomic<std::uint64_t> window{0};
+   };
+
+   // The activity line's own line: its window number. Written by the one
+   // thread that writes the activity line (ActivityLog), once an interval.
+   struct alignas(128) ActivityLine
+   {
+      // (1: a thread's block starts at window 0, so its first block opens
+      // the window)
+      std::atomic<std::uint64_t> window{1};
+   };
+
+   // What the activity line is made of: totals since the process started,
+   // and the slowest block of the window that just ended
+   struct ActivityTotals
+   {
+      std::uint64_t blocks             = 0;
+      std::uint64_t transactions       = 0;
+      std::uint64_t transactionsFailed = 0;
+      std::uint64_t requests           = 0;
+      std::uint64_t requestsFailed     = 0;
+      // 0, 0: no block in the window
+      std::uint32_t slowestBlockUs     = 0;
+      std::uint32_t slowestBlockNumber = 0;
    };
 
    // What the sampler reads of the counters
@@ -140,6 +172,20 @@ namespace psibase::health
          auto size   = static_cast<std::uint32_t>(bytes > 0xffffffffu ? 0xffffffffu : bytes);
          auto window = sampler_.window.load(std::memory_order_relaxed);
          auto relax  = std::memory_order_relaxed;
+         // The slowest block of the activity window, kept as the worst
+         // block of the second is below
+         auto activityWindow = activity_.window.load(relax);
+         if (slot.activityWindow.load(relax) != activityWindow)
+         {
+            slot.slowestUs.store(us, relax);
+            slot.slowestNumber.store(number, relax);
+            slot.activityWindow.store(activityWindow, relax);
+         }
+         else if (us > slot.slowestUs.load(relax) || slot.slowestNumber.load(relax) == 0)
+         {
+            slot.slowestUs.store(us, relax);
+            slot.slowestNumber.store(number, relax);
+         }
          if (slot.window.load(relax) != window)
          {
             // the first block of a new window
@@ -190,16 +236,25 @@ namespace psibase::health
       // takes.
       CounterTotals sample();
 
+      // The activity line's read (gofractally/psibase#2401): the totals,
+      // and the slowest block since the previous call. Ends the activity
+      // window. One caller (the thread that writes the activity line),
+      // once an interval. Takes the registry's mutex, which no counting
+      // path takes; does not touch the sampler's window.
+      ActivityTotals activity();
+
       // How many threads have a block now (for tests)
       std::size_t threads() const;
       // Where a thread's block, the chain's gauges and the sampler's line
       // lie (for the test that they share no cache line)
       const ChainGauges* chainAddress() const { return &chain_; }
       const SamplerLine* samplerAddress() const { return &sampler_; }
+      const ActivityLine* activityAddress() const { return &activity_; }
 
      private:
       ChainGauges chain_;
       SamplerLine sampler_;
+      ActivityLine activity_;
       mutable std::mutex       mutex_;
       std::vector<ThreadSlot*> slots_;
       // The totals of threads that have ended
@@ -213,6 +268,8 @@ namespace psibase::health
          std::uint64_t connectionsClosed   = 0;
          std::uint64_t websocketsOpened    = 0;
          std::uint64_t websocketsClosed    = 0;
+         std::uint64_t transactionsFailed  = 0;
+         std::uint64_t requestsFailed      = 0;
       } retired_;
    };
 
@@ -231,13 +288,20 @@ namespace psibase::health
    {
       Counters::global().blockApplied(threadSlot(), number, micros, bytes, transactions);
    }
+   // A transaction failed on the calling thread
+   inline void transactionFailed()
+   {
+      ThreadSlot::add(threadSlot().transactionsFailed, 1);
+   }
    // The calling thread made the reply of a request that took `micros`
-   // from being read whole
-   inline void requestAnswered(std::uint64_t micros)
+   // from being read whole. `failed`: the reply is a 5xx.
+   inline void requestAnswered(std::uint64_t micros, bool failed = false)
    {
       auto& slot = threadSlot();
       ThreadSlot::add(slot.requests, 1);
       ThreadSlot::add(slot.requestTimeUs, micros);
+      if (failed)
+         ThreadSlot::add(slot.requestsFailed, 1);
    }
    // An accepted connection begins or ends (a WebSocket that came from
    // one counts as one for as long as it lives)

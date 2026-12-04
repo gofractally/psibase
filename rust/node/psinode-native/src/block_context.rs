@@ -1176,6 +1176,9 @@ impl BlockContext {
             // rejection is notified.)
             let _ = reached_commit;
             trace.error = Some(e.what().into());
+            // Node-local: for the log's activity line
+            // (gofractally/psibase#2401), where the C++ counts it.
+            crate::health::counters::node().transaction_failed();
             let _ = self.call_on_transaction(&id, &trace);
         }
         (trace, result)

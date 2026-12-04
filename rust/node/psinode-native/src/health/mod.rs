@@ -13,8 +13,11 @@
 //! * [`reduce`]: a range reduced to buckets, and the stream's frames;
 //! * [`info`]: the answer of `GET /native/admin/health/info`;
 //! * [`counters`]: what the node thread publishes for the sampler;
-//! * [`sampler`]: the thread that takes the samples and serves the stream.
+//! * [`sampler`]: the thread that takes the samples and serves the stream;
+//! * [`activity`]: the log's one line a minute, from the same counters
+//!   (gofractally/psibase#2401).
 
+pub mod activity;
 pub mod counters;
 pub mod info;
 pub mod record;

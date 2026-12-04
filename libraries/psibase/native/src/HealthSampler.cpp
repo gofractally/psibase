@@ -66,6 +66,8 @@ namespace psibase::health
          retired_.connectionsClosed += slot->connectionsClosed.load(relax);
          retired_.websocketsOpened += slot->websocketsOpened.load(relax);
          retired_.websocketsClosed += slot->websocketsClosed.load(relax);
+         retired_.transactionsFailed += slot->transactionsFailed.load(relax);
+         retired_.requestsFailed += slot->requestsFailed.load(relax);
          slots_.erase(std::find(slots_.begin(), slots_.end(), slot));
       }
       delete slot;
@@ -75,6 +77,37 @@ namespace psibase::health
    {
       std::lock_guard l{mutex_};
       return slots_.size();
+   }
+
+   ActivityTotals Counters::activity()
+   {
+      auto relax = std::memory_order_relaxed;
+      auto ended = activity_.window.load(relax);
+      activity_.window.store(ended + 1, relax);
+      std::lock_guard l{mutex_};
+      ActivityTotals  result{.blocks             = retired_.blocksApplied,
+                             .transactions       = retired_.transactionsApplied,
+                             .transactionsFailed = retired_.transactionsFailed,
+                             .requests           = retired_.requests,
+                             .requestsFailed     = retired_.requestsFailed};
+      for (auto* slot : slots_)
+      {
+         result.blocks += slot->blocksApplied.load(relax);
+         result.transactions += slot->transactionsApplied.load(relax);
+         result.transactionsFailed += slot->transactionsFailed.load(relax);
+         result.requests += slot->requests.load(relax);
+         result.requestsFailed += slot->requestsFailed.load(relax);
+         if (slot->activityWindow.load(relax) == ended)
+         {
+            auto us = slot->slowestUs.load(relax);
+            if (us > result.slowestBlockUs || result.slowestBlockNumber == 0)
+            {
+               result.slowestBlockUs     = us;
+               result.slowestBlockNumber = slot->slowestNumber.load(relax);
+            }
+         }
+      }
+      return result;
    }
 
    CounterTotals Counters::sample()

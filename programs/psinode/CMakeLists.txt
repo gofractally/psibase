@@ -137,6 +137,10 @@ if(Python_Interpreter_FOUND)
     add_psinode_test(test_health)
     set_tests_properties(psinode_test_health PROPERTIES TIMEOUT 180)
     set_tests_properties(psinode_test_usage PROPERTIES PROCESSORS 4)
+    # The log at the default filter (gofractally/psibase#2401): blocks,
+    # transactions and requests are counted, not told; one line an interval
+    # says what the node did.
+    add_psinode_test(test_quiet_log)
 endif()
 
 configure_file(config.in ${ROOT_BINARY_DIR}/share/psibase/config.in COPYONLY)

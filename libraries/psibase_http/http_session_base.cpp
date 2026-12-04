@@ -91,7 +91,7 @@ namespace psibase::http
                 }
                 else
                 {
-                   PSIBASE_LOG(logger, info) << "Idle connection closed";
+                   PSIBASE_LOG(logger, debug) << "Idle connection closed";
                 }
                 _closed = true;
              }
@@ -232,18 +232,27 @@ namespace psibase::http
    // reply being ready, wherever it ran. Written to the block of counters
    // of the thread this runs on: two loads and two stores, no lock, no
    // allocation.
-   void http_session_base::count_reply()
+   void http_session_base::count_reply(unsigned status)
    {
       auto elapsed = steady_clock::now() - request_read;
-      health::requestAnswered(static_cast<std::uint64_t>(
-          std::max<std::int64_t>(
-              std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count(), 0)));
+      health::requestAnswered(
+          static_cast<std::uint64_t>(std::max<std::int64_t>(
+              std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count(), 0)),
+          status >= 500);
+   }
+
+   // The severity of "Handled HTTP request" (gofractally/psibase#2401): a
+   // request that was answered is counted, not told; one that the node
+   // failed (5xx) is told.
+   static psibase::loggers::level reply_level(unsigned status)
+   {
+      return status >= 500 ? psibase::loggers::level::info : psibase::loggers::level::debug;
    }
 
    // Called by the HTTP handler to send a response.
    void http_session_base::operator()(message_type&& msg)
    {
-      count_reply();
+      count_reply(msg.result_int());
       // This holds a work item
       struct work_impl : work
       {
@@ -261,7 +270,7 @@ namespace psibase::http
          BOOST_LOG_SCOPED_LOGGER_ATTR(logger, "ResponseBytes",
                                       boost::log::attributes::constant<std::uint64_t>(
                                           msg.payload_size() ? *msg.payload_size() : 0));
-         PSIBASE_LOG(logger, info) << "Handled HTTP request";
+         BOOST_LOG_SEV(logger, reply_level(msg.result_int())) << "Handled HTTP request";
          request_attrs.reset();
       }
 
@@ -280,7 +289,7 @@ namespace psibase::http
 
    void http_session_base::operator()(file_message_type&& msg)
    {
-      count_reply();
+      count_reply(msg.result_int());
       // This holds a work item
       struct work_impl : work
       {
@@ -298,7 +307,7 @@ namespace psibase::http
          BOOST_LOG_SCOPED_LOGGER_ATTR(logger, "ResponseBytes",
                                       boost::log::attributes::constant<std::uint64_t>(
                                           msg.payload_size() ? *msg.payload_size() : 0));
-         PSIBASE_LOG(logger, info) << "Handled HTTP request";
+         BOOST_LOG_SEV(logger, reply_level(msg.result_int())) << "Handled HTTP request";
          request_attrs.reset();
       }
 
@@ -320,7 +329,7 @@ namespace psibase::http
                                       accept_p2p_websocket_t                            f,
                                       boost::beast::websocket::stream_base::decorator&& decorator)
    {
-      count_reply();
+      count_reply(static_cast<unsigned>(bhttp::status::switching_protocols));
       struct work_impl : work
       {
          http_session_base&                              self;
@@ -347,7 +356,7 @@ namespace psibase::http
       {
          BOOST_LOG_SCOPED_LOGGER_TAG(logger, "ResponseStatus",
                                      static_cast<unsigned>(bhttp::status::switching_protocols));
-         PSIBASE_LOG(logger, info) << "Handled HTTP request";
+         PSIBASE_LOG(logger, debug) << "Handled HTTP request";
          request_attrs.reset();
       }
 

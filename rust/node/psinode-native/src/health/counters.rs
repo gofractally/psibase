@@ -49,6 +49,13 @@ pub struct NodeSlot {
     has_chain: AtomicU32,
     peers: AtomicU32,
     websockets: AtomicU32,
+    /// For the activity line of the log (gofractally/psibase#2401):
+    /// transactions that failed, and the slowest block of the activity
+    /// window `activity_window`.
+    transactions_failed: AtomicU64,
+    activity_window: AtomicU64,
+    slowest_us: AtomicU32,
+    slowest_number: AtomicU32,
 }
 
 /// The sampler's line: the window number. Written by the sampler only.
@@ -58,10 +65,36 @@ struct SamplerSlot {
     window: AtomicU64,
 }
 
-#[derive(Default)]
+/// The activity line's own line: its window number. Written by the one
+/// thread that writes the activity line ([`super::activity`]), once an
+/// interval.
+#[repr(align(128))]
+struct ActivitySlot {
+    window: AtomicU64,
+}
+
 pub struct NodeCounters {
     slot: NodeSlot,
     sampler: SamplerSlot,
+    activity: ActivitySlot,
+}
+
+impl Default for NodeCounters {
+    fn default() -> NodeCounters {
+        NodeCounters::new()
+    }
+}
+
+/// What the activity line takes of [`NodeCounters`]: totals since the
+/// process started, and the slowest block of the window that just ended
+/// (0, 0: no block in it).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct NodeActivity {
+    pub blocks: u64,
+    pub transactions: u64,
+    pub transactions_failed: u64,
+    pub slowest_block_us: u32,
+    pub slowest_block_number: u32,
 }
 
 /// What the sampler reads of [`NodeCounters`]: totals since the process
@@ -107,9 +140,18 @@ impl NodeCounters {
                 has_chain: AtomicU32::new(0),
                 peers: AtomicU32::new(0),
                 websockets: AtomicU32::new(0),
+                transactions_failed: AtomicU64::new(0),
+                activity_window: AtomicU64::new(0),
+                slowest_us: AtomicU32::new(0),
+                slowest_number: AtomicU32::new(0),
             },
             sampler: SamplerSlot {
                 window: AtomicU64::new(0),
+            },
+            // (1: the node thread's block starts at window 0, so its first
+            // block opens the window)
+            activity: ActivitySlot {
+                window: AtomicU64::new(1),
             },
         }
     }
@@ -125,6 +167,17 @@ impl NodeCounters {
             .store(s.transactions_applied.load(Relaxed).wrapping_add(transactions), Relaxed);
         let micros = micros.min(u32::MAX as u64) as u32;
         let bytes = bytes.min(u32::MAX as u64) as u32;
+        // The slowest block of the activity window, kept as the worst
+        // block of the second is below.
+        let activity_window = self.activity.window.load(Relaxed);
+        if s.activity_window.load(Relaxed) != activity_window {
+            s.slowest_us.store(micros, Relaxed);
+            s.slowest_number.store(number, Relaxed);
+            s.activity_window.store(activity_window, Relaxed);
+        } else if micros > s.slowest_us.load(Relaxed) || s.slowest_number.load(Relaxed) == 0 {
+            s.slowest_us.store(micros, Relaxed);
+            s.slowest_number.store(number, Relaxed);
+        }
         let window = self.sampler.window.load(Relaxed);
         if s.window.load(Relaxed) != window {
             // the first block of a new window
@@ -141,6 +194,13 @@ impl NodeCounters {
                 s.largest_bytes.store(bytes, Relaxed);
             }
         }
+    }
+
+    /// A transaction failed on the node thread.
+    #[inline]
+    pub fn transaction_failed(&self) {
+        let s = &self.slot;
+        s.transactions_failed.store(s.transactions_failed.load(Relaxed).wrapping_add(1), Relaxed);
     }
 
     /// The head, as the node thread sees it after a turn of its loop.
@@ -188,10 +248,32 @@ impl NodeCounters {
         }
     }
 
+    /// The activity line's read (gofractally/psibase#2401): the totals,
+    /// and the slowest block since the previous call. Ends the activity
+    /// window; does not touch the sampler's. One caller (the thread that
+    /// writes the activity line), once an interval.
+    pub fn activity(&self) -> NodeActivity {
+        let s = &self.slot;
+        let ended = self.activity.window.load(Relaxed);
+        self.activity.window.store(ended.wrapping_add(1), Relaxed);
+        let in_window = s.activity_window.load(Relaxed) == ended;
+        NodeActivity {
+            blocks: s.blocks_applied.load(Relaxed),
+            transactions: s.transactions_applied.load(Relaxed),
+            transactions_failed: s.transactions_failed.load(Relaxed),
+            slowest_block_us: if in_window { s.slowest_us.load(Relaxed) } else { 0 },
+            slowest_block_number: if in_window { s.slowest_number.load(Relaxed) } else { 0 },
+        }
+    }
+
     /// Where the node thread's block and the sampler's line lie (for the
     /// test that they share no cache line).
     pub fn addresses(&self) -> (usize, usize) {
         (&self.slot as *const NodeSlot as usize, &self.sampler as *const SamplerSlot as usize)
+    }
+    /// Where the activity line's window lies (for the same test).
+    pub fn activity_address(&self) -> usize {
+        &self.activity as *const ActivitySlot as usize
     }
 }
 
@@ -214,6 +296,40 @@ mod tests {
         assert_eq!(slot % 128, 0);
         assert_eq!(sampler % 128, 0);
         assert_eq!(std::mem::size_of::<NodeSlot>(), 128, "the node thread's figures fit one block");
+        let activity = counters.activity_address();
+        assert_eq!(activity % 128, 0);
+        assert!(activity.abs_diff(slot) >= 128);
+        assert!(activity.abs_diff(sampler) >= 128);
+    }
+
+    #[test]
+    fn the_slowest_block_belongs_to_its_activity_interval() {
+        let c = NodeCounters::new();
+        assert_eq!(c.activity(), NodeActivity::default());
+        // blocks before the first read of an interval are that interval's
+        c.block_applied(6, 300, 4000, 1);
+        c.block_applied(7, 700, 200, 0);
+        c.block_applied(8, 100, 300, 5);
+        c.transaction_failed();
+        c.transaction_failed();
+        // (the sampler's window is its own: its read changes nothing here)
+        c.sample();
+        c.sample();
+        assert_eq!(
+            c.activity(),
+            NodeActivity { blocks: 3, transactions: 6, transactions_failed: 2, slowest_block_us: 700, slowest_block_number: 7 }
+        );
+        // an interval without a block
+        assert_eq!(
+            c.activity(),
+            NodeActivity { blocks: 3, transactions: 6, transactions_failed: 2, slowest_block_us: 0, slowest_block_number: 0 }
+        );
+        // the next interval has its own slowest block; and the sampler's
+        // worst block of the second is not disturbed by this read
+        c.block_applied(9, 50, 100, 1);
+        let a = c.activity();
+        assert_eq!((a.blocks, a.slowest_block_us, a.slowest_block_number), (4, 50, 9));
+        assert_eq!(c.sample().worst_block_us, 50);
     }
 
     #[test]

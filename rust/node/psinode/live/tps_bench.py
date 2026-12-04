@@ -51,6 +51,11 @@ import sys
 import time
 import http.client
 
+# The bench times blocks by their "Produced block" lines. Those are debug
+# lines (gofractally/psibase#2401), so the filter asks for the block channel
+# beside what a node logs by default; the lines for each transaction and
+# request stay out, as on a node with the default filter.
+LOG_FILTER = 'Severity >= info or Channel = block'
 LOG_FORMAT = '[{TimeStamp}] [{Severity}]{?: [{Channel}]}: {Message}{?: {TransactionId}}{?: {BlockId}}'
 CONFIG = '''# psinode config
 mount  = $PSIBASE_DATADIR/packages
@@ -58,7 +63,7 @@ http-timeout = 4
 service-threads = %d
 [logger.stderr]
 type   = console
-filter = Severity >= info
+filter = %s
 format = %s
 '''
 
@@ -72,7 +77,7 @@ format = %s
 ADMIN_ENROLL_VARIABLE = 'PSIBASE_ADMIN_ENROLL_PASSWORD'
 ADMIN_ENROLL_PASSWORD = 'rust-node-scripts-one-time-password'
 
-PRODUCED = re.compile(r'^\[(\S+?)Z?\] \[info\][^\n]*?: Produced block[^0-9A-F\n]*([0-9A-F]{64})\s*$', re.M)
+PRODUCED = re.compile(r'^\[(\S+?)Z?\] \[(?:debug|info)\][^\n]*?: Produced block[^0-9A-F\n]*([0-9A-F]{64})\s*$', re.M)
 CHILD_LIMIT = 1500
 
 
@@ -118,7 +123,7 @@ class Node:
         self.port = free_port()
         self.url = 'http://psibase.localhost:%d/' % self.port
         with open(os.path.join(self.dir, 'config'), 'x') as f:
-            f.write(CONFIG % (bench.args.service_threads, LOG_FORMAT))
+            f.write(CONFIG % (bench.args.service_threads, LOG_FILTER, LOG_FORMAT))
         exe = bench.psinode_rs if kind == 'rust' else os.path.join(bench.build, 'psinode')
         argv = [exe, self.dir, '-l', self.socketpath, '-l', '127.0.0.1:%d' % self.port]
         if producer:
@@ -489,6 +494,8 @@ class Bench:
 
     def log_summary(self, node):
         log = node.log()
+        # (The first four are debug lines since gofractally/psibase#2401:
+        # with LOG_FILTER they count 0 unless a 5xx was answered.)
         return {
             'transaction_succeeded_lines': len(re.findall(r'Transaction succeeded', log)),
             'transaction_failed_lines': len(re.findall(r'Transaction failed', log)),

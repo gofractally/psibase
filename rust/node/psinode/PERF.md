@@ -275,8 +275,13 @@ And the block timer above, which moves block times rather than this number.
   about 10; it was never reached in the two hours this took). Runs alternated, so both
   sides saw it, but four runs do not average it out: see C++ 3 and the
   replay of Rust 4.
-* The C++ node logs 3.6 `info` lines per transfer (`Transaction succeeded`,
-  `x-http::serve succeeded`, `Handled HTTP request`), the Rust node 1.
+* When these runs were made the C++ node logged 3.6 `info` lines per
+  transfer (`Transaction succeeded`, `x-http::serve succeeded`, `Handled
+  HTTP request`), the Rust node 1. Since gofractally/psibase#2401 those
+  lines are `debug` in both nodes and neither logs a line per transfer at
+  the default filter (one `Chain activity` line a minute instead); the
+  bench's filter adds the block channel, for the `Produced block` lines it
+  times blocks by. The figures above have not been measured again.
 * The C++ node runs an event indexer thread and has the socket and usage
   machinery the Rust node lacks; `usage-metering` and `ui-events` were
   turned off on both for that reason, `transaction-traces` was left at its

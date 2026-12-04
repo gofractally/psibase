@@ -349,6 +349,10 @@ async fn event_loop(
         http.set_status(Status::of(node).json());
         http.start()?;
     }
+    // The activity line of the log (gofractally/psibase#2401): what the
+    // node did, once a minute, in place of a line for every block and
+    // request. Stopped when this function returns.
+    let _activity_log = start_activity_log(http.as_ref().and_then(|http| http.thread_status()));
     let mut http_wake: Option<std::time::Instant> = Some(std::time::Instant::now());
     let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .map_err(|e| e.to_string())?;
@@ -783,6 +787,34 @@ pub fn run(
         log::info!(target: "psinode", "Shutdown");
     }
     Ok(code)
+}
+
+/// The thread that writes the log's activity line
+/// (`psinode_native::health::activity`): the node thread's counters and,
+/// with an HTTP server, the sums of its threads' counters. The C++ node's
+/// is `psibase::health::ActivityLog` in `programs/psinode/main.cpp`.
+fn start_activity_log(
+    http_threads: Option<std::sync::Arc<psinode_http::threads::ThreadsStatus>>,
+) -> psinode_native::health::activity::ActivityLog {
+    use psinode_native::health::activity::{interval, ActivityLog, Totals, INTERVAL_VARIABLE};
+    let interval = interval(std::env::var(INTERVAL_VARIABLE).ok().as_deref());
+    ActivityLog::start(
+        interval,
+        Box::new(move || {
+            let node = psinode_native::health::counters::node().activity();
+            let (requests, requests_failed) = http_threads.as_ref().map_or((0, 0), |threads| threads.activity());
+            Totals {
+                blocks: node.blocks,
+                transactions: node.transactions,
+                transactions_failed: node.transactions_failed,
+                requests,
+                requests_failed,
+                slowest_block_us: node.slowest_block_us,
+                slowest_block_number: node.slowest_block_number,
+            }
+        }),
+        Box::new(|line| log::info!(target: "psinode", "{line}")),
+    )
 }
 
 /// The head, the irreversible block and the number of peers, for the health

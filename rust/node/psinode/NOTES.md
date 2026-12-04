@@ -392,7 +392,8 @@ that logs nothing, C++ or Rust: that was the "silent node" of 2026-12-03.
 console logger writes each record to standard error and flushes it
 (`psinode-config/src/log/core.rs`); standard error is never block-buffered,
 also when it is a file. Every answered request is logged as the C++ does:
-`Handled HTTP request` at `info`, channel `http`, with `RemoteEndpoint`,
+`Handled HTTP request` at `debug` (at `info` when the reply is a 5xx;
+gofractally/psibase#2401), channel `http`, with `RemoteEndpoint`,
 `RequestMethod`, `RequestHost`, `RequestTarget` (query values replaced by
 `*`), `ResponseStatus`, `ResponseBytes` (not for a `101`) and
 `ResponseTime` (not for `/native/` targets, as in the C++); the record is

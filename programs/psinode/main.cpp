@@ -7,6 +7,7 @@
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/RunQueue.hpp>
 #include <psibase/EventIndexer.hpp>
+#include <psibase/ActivityLog.hpp>
 #include <psibase/HealthSampler.hpp>
 #include <psibase/Secrets.hpp>
 #include <psibase/TransactionContext.hpp>
@@ -2252,6 +2253,16 @@ void run(const std::string&              db_path,
                  << " us a record), " << stats.worstNs / 1000 << " us at most in one turn";
           }
        }};
+
+   // The activity line of the log (gofractally/psibase#2401): what the
+   // node did, once a minute, in place of a line for every block,
+   // transaction and request. From a thread of its own that sums the
+   // per-thread counters of the health record; stopped before the node's
+   // state goes.
+   psibase::health::ActivityLog activityLog{
+       psibase::health::Counters::global(),
+       psibase::health::activityInterval(std::getenv("PSIBASE_ACTIVITY_LOG_INTERVAL"))};
+   auto stopActivityLog = psibase::finally{[&activityLog] { activityLog.stop(); }};
 
    if (!listen.empty())
    {

@@ -285,6 +285,10 @@ fn a_full_queue_is_a_503_and_nothing_grows() {
     // are some.
     assert_eq!(service(status, |s| &s.busy), busy);
     assert!(busy > 0, "{}", status.json());
+    // For the log's activity line (gofractally/psibase#2401): the 503s,
+    // and only they, are the failed requests, each in its own thread's
+    // count.
+    assert_eq!(status.activity(), (ok + busy + 1, busy));
     assert_eq!(query(&node).text(), ANSWER);
     assert_eq!(node.sockets(), (1, 1));
 }

@@ -1,4 +1,5 @@
 #include <psibase/EventIndexer.hpp>
+#include <psibase/HealthCounters.hpp>
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
@@ -1092,7 +1093,12 @@ namespace psibase
             active = true;
          }
          BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
-         PSIBASE_LOG(trxLogger, info) << "Transaction succeeded";
+         // Counted, not told (gofractally/psibase#2401): the block's
+         // transactions are in the health record and in the log's activity
+         // line. A tool that shows each transaction (psitest) asks for it.
+         BOOST_LOG_SEV(trxLogger, logEveryTransaction ? loggers::level::info
+                                                      : loggers::level::debug)
+             << "Transaction succeeded";
          return result;
       }
       catch (const std::exception& e)
@@ -1107,6 +1113,7 @@ namespace psibase
          trace.error = e.what();
          BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
          PSIBASE_LOG(trxLogger, info) << "Transaction failed";
+         health::transactionFailed();
          callOnTransaction(id, trace);
          throw;
       }

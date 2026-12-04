@@ -532,6 +532,8 @@ fn each_thread_counts_in_a_block_of_its_own_and_the_sampler_sums_them() {
         client.join().unwrap();
     }
     assert_eq!(answered(&h) - before, 200, "every request is in exactly one thread's count");
+    // (none of them failed: the log's activity line, gofractally/psibase#2401)
+    assert_eq!(h.node.status.activity().1, 0);
     let per_thread: Vec<u64> =
         h.node.status.service.iter().map(|t| t.stats.answered.load(Ordering::Relaxed)).collect();
     assert!(per_thread.iter().filter(|n| **n != 0).count() >= 2, "more than one thread answered: {per_thread:?}");

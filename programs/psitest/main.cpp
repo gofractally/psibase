@@ -2405,6 +2405,10 @@ int main(int argc, char* argv[])
          std::cerr << help;
       return error;
    }
+   // The tester's log is the account of a test's transactions: each one is
+   // told at info, as before the node stopped doing so
+   // (gofractally/psibase#2401).
+   psibase::BlockContext::logEveryTransaction = true;
    // A service's backtrace is logged as a warning, which the tester does not
    // show by default. Someone who asked to debug services wants to see it.
    if (psibase::vm::serviceDebugging() && logConfig.stderr.filter == ConsoleLog{}.filter)

@@ -1411,7 +1411,8 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
         if !socket.reply_sent() {
             match &*socket.error.borrow() {
                 Some(error) => node.log(Level::Warning, &format!("x-http::serve failed: {error}")),
-                None => node.log(Level::Info, "x-http::serve succeeded"),
+                // Counted, not told (gofractally/psibase#2401).
+                None => node.log(Level::Debug, "x-http::serve succeeded"),
             }
         }
         Ok(())

@@ -18,9 +18,11 @@ import psinode
 def transactions_per_block(node):
     out, n = [], 0
     for line in open(node.logpath, errors='replace'):
-        if 'Transaction succeeded' in line or 'Transaction failed' in line:
+        # (The message itself: at the debug filter the node also writes
+        # 'onTransaction succeeded' and the like.)
+        if ']: Transaction succeeded' in line or ']: Transaction failed' in line:
             n += 1
-        elif 'Produced block' in line:
+        elif ']: Produced block' in line:
             out.append(n)
             n = 0
     return out
@@ -57,7 +59,9 @@ if __name__ == '__main__':
     root = args.dir or tempfile.mkdtemp(prefix='block-size-')
     shutil.rmtree(root, ignore_errors=True)
     ok = True
-    with psinode.Cluster(dir=root) as cluster:
+    # The lines counted here ('Transaction succeeded', 'Produced block') are debug
+    # lines of a node (gofractally/psibase#2401): the nodes of this script log them.
+    with psinode.Cluster(dir=root, log_filter='Severity >= debug') as cluster:
         a = cluster.make_node('a', executable=os.path.abspath(args.producer))
         a.psibase = os.path.abspath(args.psibase)
         a.boot()

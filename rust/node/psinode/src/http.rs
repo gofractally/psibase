@@ -90,11 +90,22 @@ pub struct Http {
     pub loan: crate::producer::NodeLoan,
 }
 
-/// C++ `PSIBASE_LOG(logger, info) << "Handled HTTP request"` with the
-/// request's and the reply's attributes (`http_session_base.cpp`).
-fn log_request(request: &psinode_http::RequestLog<'_>) {
-    use psinode_config::log::{Level as L, Record, Value};
-    let mut record = Record::new(L::Info, "Handled HTTP request");
+/// The severity of "Handled HTTP request" (C++ `reply_level`,
+/// `http_session_base.cpp`; gofractally/psibase#2401): a request that was
+/// answered is counted, not told; one that the node failed (5xx) is told.
+fn request_level(status: u16) -> psinode_config::log::Level {
+    if status >= 500 {
+        psinode_config::log::Level::Info
+    } else {
+        psinode_config::log::Level::Debug
+    }
+}
+
+/// C++ `"Handled HTTP request"` with the request's and the reply's
+/// attributes (`http_session_base.cpp`).
+fn request_record(request: &psinode_http::RequestLog<'_>) -> psinode_config::log::Record {
+    use psinode_config::log::{Record, Value};
+    let mut record = Record::new(request_level(request.status), "Handled HTTP request");
     record.set("Channel", "http");
     record.set("RemoteEndpoint", request.endpoint);
     record.set("RequestMethod", request.method);
@@ -107,7 +118,11 @@ fn log_request(request: &psinode_http::RequestLog<'_>) {
     if let Some(micros) = request.micros {
         record.set("ResponseTime", Value::Micros(micros as i64));
     }
-    crate::logging::emit(&record);
+    record
+}
+
+fn log_request(request: &psinode_http::RequestLog<'_>) {
+    crate::logging::emit(&request_record(request));
 }
 
 fn log(level: Level, message: &str) {
@@ -292,6 +307,11 @@ impl Http {
         })
     }
 
+    /// Every HTTP thread's counters, once the server has started.
+    pub fn thread_status(&self) -> Option<Arc<psinode_http::threads::ThreadsStatus>> {
+        self.thread_status.borrow().clone()
+    }
+
     /// `x-http::startSession`, then the listeners (`main.cpp:2356-2393`).
     pub fn start(&mut self) -> Result<(), String> {
         let server = psinode_http::start_on(
@@ -380,5 +400,49 @@ impl Http {
             server.stop();
         }
         self.node.shutdown_sockets();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use psinode_config::log::{Level, Value};
+
+    fn request(status: u16) -> psinode_http::RequestLog<'static> {
+        psinode_http::RequestLog {
+            method: "GET",
+            host: "x-admin.psibase.localhost",
+            target: "/native/admin/status",
+            status,
+            bytes: Some(12),
+            micros: Some(435),
+            endpoint: "127.0.0.1:50000",
+        }
+    }
+
+    /// gofractally/psibase#2401: a request that was answered is counted,
+    /// not told; a 5xx is told. The record is the same either way.
+    #[test]
+    fn handled_http_request_is_debug_unless_the_node_failed_it() {
+        for status in [101, 200, 204, 304, 400, 401, 404, 429, 499] {
+            assert_eq!(request_level(status), Level::Debug, "{status}");
+        }
+        for status in [500, 502, 503, 504, 599] {
+            assert_eq!(request_level(status), Level::Info, "{status}");
+        }
+        let severity = |status| match request_record(&request(status)).get("Severity") {
+            Some(Value::Level(level)) => *level,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(severity(200), Level::Debug);
+        assert_eq!(severity(503), Level::Info);
+        let record = request_record(&request(200));
+        assert!(matches!(record.get("Message"), Some(Value::Str(text)) if &text[..] == b"Handled HTTP request"));
+        assert!(matches!(record.get("ResponseStatus"), Some(Value::Unsigned(200))));
+        assert!(matches!(record.get("ResponseBytes"), Some(Value::U64(12))));
+        assert!(matches!(record.get("ResponseTime"), Some(Value::Micros(435))));
+        for name in ["Channel", "RemoteEndpoint", "RequestMethod", "RequestTarget", "RequestHost"] {
+            assert!(record.get(name).is_some(), "{name}");
+        }
     }
 }

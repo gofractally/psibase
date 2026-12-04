@@ -139,6 +139,34 @@ Examples:
 - Everything except debug messages: `Severity >= info`
 - Everything about a specific peer: `PeerId = 42`
 - Warnings, errors, and blocks: `Severity >= warning or Channel = block`
+- The default, and a line for every answered request: `Severity >= info or Channel = http`
+
+## What is logged at `info`
+
+A line at `info` tells an operator something they could act on or would want to know happened: a start, a stop, a change of state, a refusal, a fault. What happens every second or once per request is counted, not logged. These lines are written at `debug`:
+
+| Line | When |
+|------|------|
+| `Produced block <id>` | every block this node produces |
+| `Transaction succeeded <id>` | every transaction applied to a block |
+| `Handled HTTP request: <method> <host><target> <status> ...` | every request answered with a status below 500 |
+| `<service>::serve succeeded` | a request whose service answered after `serve` returned |
+| `Idle connection closed` | a connection closed at `http-timeout` |
+
+A failure is still told when it happens: `Transaction failed` and a request answered with a `5xx` are `info`; `<service>::serve failed` is a `warning`.
+
+In place of the routine lines the node writes one line at `info`, at most once a minute, that says what it did in that time. A minute in which nothing was counted has no line.
+
+```
+Chain activity: 60 blocks, 60 transactions, 0 failed transactions, 12 requests, 0 failed requests, slowest block 1234 µs, in 60 s
+```
+
+- `blocks`, `transactions`: blocks applied (produced or validated) and the transactions in them. Every block begins with one transaction of the chain's own (`transact::startBlock`), so an idle chain shows as many transactions as blocks.
+- `failed transactions`: transactions that failed where blocks are made. A transaction refused before that (when it is pushed) is reported to its sender and is not counted here.
+- `requests`, `failed requests`: HTTP requests answered, and how many of them with a `5xx`.
+- `slowest block`: the longest time taken to apply one block in the interval; absent when no block was applied.
+
+The same figures, each second, are in the node's health record. The interval can be changed with the environment variable `PSIBASE_ACTIVITY_LOG_INTERVAL` (seconds; `0` turns the line off).
 
 ## Log Formatters
 

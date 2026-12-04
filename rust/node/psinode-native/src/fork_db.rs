@@ -2200,7 +2200,8 @@ impl ForkDb {
             );
             self.blocks.insert(id, stored);
             self.blocks_produced += 1;
-            log::info!(target: "block", "{text}: Produced block");
+            // Counted above, not told (gofractally/psibase#2401).
+            log::debug!(target: "block", "{text}: Produced block");
             Ok(state)
         })();
         match result {
@@ -2270,6 +2271,7 @@ impl ForkDb {
                 u64::from(bc.max_block_size.get()).wrapping_sub(bc.start_bytes.get()),
             );
             log::info!(target: "chain", "Transaction failed: {error} {}", id_text(&id));
+            crate::health::counters::node().transaction_failed();
             let trace = TransactionTrace {
                 action_traces: Vec::new(),
                 error: Some(error.into()),

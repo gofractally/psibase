@@ -151,6 +151,12 @@ namespace psibase
       std::optional<std::string> deferral;
 
       loggers::common_logger trxLogger;
+      // "Transaction succeeded" at info instead of debug. A node counts
+      // its transactions and does not tell each one
+      // (gofractally/psibase#2401); a tool whose log is the account of a
+      // test's transactions (psitest) sets this once, before any thread
+      // executes a transaction.
+      static inline bool logEveryTransaction = false;
 
       BlockContext(SystemContext&                  systemContext,
                    std::shared_ptr<const Revision> revision,

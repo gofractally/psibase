@@ -1515,6 +1515,13 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, mut peer: Peer) {
             let stats = svc.stats();
             bump(&stats.answered, 1);
             bump(&stats.answer_us, served.elapsed().as_micros() as u64);
+            let status = match &outcome {
+                Outcome::Response(response) => response.status,
+                Outcome::Upgrade { response, .. } => response.status,
+            };
+            if status >= 500 {
+                bump(&stats.answered_5xx, 1);
+            }
         }
         if let Some((logger, method, host, target, native)) = logged {
             let (status, bytes) = match &outcome {

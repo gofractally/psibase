@@ -4,6 +4,7 @@
 // is the proof that the two nodes agree: it fails if a field offset, the
 // check, a rule of the record or a rule of the reduction differs.
 
+#include <psibase/ActivityLog.hpp>
 #include <psibase/HealthCounters.hpp>
 #include <psibase/HealthRecord.hpp>
 #include <psibase/HealthReduce.hpp>
@@ -895,6 +896,121 @@ TEST_CASE("health counters: totals are exact and the worst block belongs to its 
    // the irreversible block alone
    counters.setIrreversible(7);
    CHECK(counters.sample().node.irreversibleBlock == 7);
+   counters.detach(&slot);
+}
+
+// ---- the activity line of the log (gofractally/psibase#2401) ----
+
+TEST_CASE("activity: the totals are every thread's and the slowest block belongs to its interval")
+{
+   using namespace std::chrono_literals;
+   Counters counters;
+   auto&    a = *counters.attach();
+   auto*    b = counters.attach();
+   auto     address = [](const void* p) { return reinterpret_cast<std::uintptr_t>(p); };
+   // the activity line's window is on a line of its own
+   CHECK(address(counters.activityAddress()) % 128 == 0);
+   for (const void* other : {static_cast<const void*>(&a), static_cast<const void*>(b),
+                             static_cast<const void*>(counters.chainAddress()),
+                             static_cast<const void*>(counters.samplerAddress())})
+   {
+      auto x = address(counters.activityAddress()), y = address(other);
+      CHECK((x > y ? x - y : y - x) >= 128);
+   }
+   auto start = counters.activity();
+   CHECK(start.blocks == 0);
+   CHECK(start.slowestBlockNumber == 0);
+   // nothing happened: no line
+   CHECK(!activityLine(start, counters.activity(), 60s));
+
+   // blocks before the first read of an interval are that interval's
+   counters.blockApplied(a, 6, 300, 4000, 1);
+   counters.blockApplied(a, 7, 700, 200, 0);
+   counters.blockApplied(*b, 8, 100, 300, 5);
+   ThreadSlot::add(a.transactionsFailed, 2);
+   ThreadSlot::add(b->transactionsFailed, 1);
+   ThreadSlot::add(a.requests, 11);
+   ThreadSlot::add(b->requests, 4);
+   ThreadSlot::add(b->requestsFailed, 1);
+   // (the health sampler's window is its own: its read changes nothing here)
+   counters.sample();
+   auto first = counters.activity();
+   CHECK(first.blocks == 3);
+   CHECK(first.transactions == 6);
+   CHECK(first.transactionsFailed == 3);
+   CHECK(first.requests == 15);
+   CHECK(first.requestsFailed == 1);
+   CHECK(first.slowestBlockUs == 700);
+   CHECK(first.slowestBlockNumber == 7);
+   CHECK(activityLine(start, first, 60s) ==
+         std::optional<std::string>{
+             "Chain activity: 3 blocks, 6 transactions, 3 failed transactions, 15 requests, "
+             "1 failed requests, slowest block 700 µs, in 60 s"});
+
+   // requests only: a line, without a slowest block
+   ThreadSlot::add(a.requests, 2);
+   auto second = counters.activity();
+   CHECK(second.blocks == 3);
+   CHECK(second.slowestBlockNumber == 0);
+   CHECK(activityLine(first, second, 59'600ms) ==
+         std::optional<std::string>{
+             "Chain activity: 0 blocks, 0 transactions, 0 failed transactions, 2 requests, "
+             "0 failed requests, in 60 s"});
+   // nothing since: no line
+   CHECK(!activityLine(second, counters.activity(), 60s));
+
+   // a thread that ends keeps its totals; the next interval has its own slowest block
+   counters.detach(b);
+   counters.blockApplied(a, 9, 50, 100, 1);
+   auto third = counters.activity();
+   CHECK(third.blocks == 4);
+   CHECK(third.transactions == 7);
+   CHECK(third.transactionsFailed == 3);
+   CHECK(third.requests == 17);
+   CHECK(third.requestsFailed == 1);
+   CHECK(third.slowestBlockUs == 50);
+   CHECK(third.slowestBlockNumber == 9);
+   CHECK(activityLine(second, third, 200ms) ==
+         std::optional<std::string>{
+             "Chain activity: 1 blocks, 1 transactions, 0 failed transactions, 0 requests, "
+             "0 failed requests, slowest block 50 µs, in 1 s"});
+   counters.detach(&a);
+}
+
+TEST_CASE("activity: the interval is a minute unless the environment says otherwise")
+{
+   using namespace std::chrono_literals;
+   CHECK(activityInterval(nullptr) == 60s);
+   CHECK(activityInterval("") == 60s);
+   CHECK(activityInterval("2") == 2s);
+   CHECK(activityInterval("0.5") == 500ms);
+   CHECK(activityInterval("0") == 0s);
+   CHECK(activityInterval("soon") == 60s);
+   CHECK(activityInterval("5 s") == 60s);
+   CHECK(activityInterval("-1") == 60s);
+}
+
+TEST_CASE("activity: the thread reads the counters each interval and stops at once")
+{
+   using namespace std::chrono_literals;
+   Counters counters;
+   auto&    slot = *counters.attach();
+   {
+      ActivityLog off{counters, 0ms};
+   }
+   auto started = std::chrono::steady_clock::now();
+   {
+      ActivityLog log{counters, 20ms};
+      counters.blockApplied(slot, 1, 10, 100, 1);
+      std::this_thread::sleep_for(100ms);
+   }
+   {
+      // an interval far longer than the test: stopping does not wait for it
+      ActivityLog log{counters, 3600s};
+   }
+   CHECK(std::chrono::steady_clock::now() - started < 5s);
+   // The thread ended the window the block was applied in
+   CHECK(counters.activity().slowestBlockNumber == 0);
    counters.detach(&slot);
 }
 

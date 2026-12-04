@@ -1412,7 +1412,7 @@ namespace psibase::http
                   PSIBASE_LOG(logger, warning)
                       << proxyServiceNum.str() << "::serve failed: " << *error;
                else
-                  PSIBASE_LOG(logger, info) << proxyServiceNum.str() << "::serve succeeded";
+                  PSIBASE_LOG(logger, debug) << proxyServiceNum.str() << "::serve succeeded";
             }
          }
       }

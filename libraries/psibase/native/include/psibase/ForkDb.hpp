@@ -2079,7 +2079,8 @@ namespace psibase
                 stored->second.size(), blockContext->current.transactions.size());
             publishHealthHead(head);
             PSIBASE_LOG_CONTEXT_BLOCK(blockLogger, blockContext->current.header, id);
-            PSIBASE_LOG(blockLogger, info) << "Produced block";
+            // Counted above, not told (gofractally/psibase#2401)
+            PSIBASE_LOG(blockLogger, debug) << "Produced block";
             blockContext.reset();
             return head;
          }
@@ -2135,6 +2136,7 @@ namespace psibase
                                 " (maxBlockSize)";
                   BOOST_LOG_SCOPED_THREAD_TAG("TransactionId", id);
                   PSIBASE_LOG(logger, info) << "Transaction failed: " << *trace.error;
+                  health::transactionFailed();
                   bc->callOnTransaction(id, trace);
                   return std::nullopt;
                }

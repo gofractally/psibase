@@ -93,7 +93,7 @@ namespace psibase::http
       // a WebSocket) is counted, with the time since, on the thread that
       // makes it, in that thread's own block of counters.
       std::chrono::steady_clock::time_point request_read;
-      void                                  count_reply();
+      void                                  count_reply(unsigned status);
 
       // Usage metering (gofractally/psibase#2270).
       //
