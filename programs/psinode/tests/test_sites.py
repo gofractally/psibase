@@ -414,10 +414,10 @@ class TestSites(unittest.TestCase):
             self.assertEqual(reply.status_code, 400, reply.text)
             self.assertIn('too far ahead', reply.text)
         # signed before the account exists: refused without being spent, then good once
-        early = signed_login('carol', 300)
+        early = signed_login('carolina1', 300)
         with present(early) as reply:
             self.assertEqual(reply.status_code, 404, reply.text)
-        Accounts(a).new_account('carol')
+        Accounts(a).new_account('carolina1')
         a.wait(new_block())
         with present(early) as reply:
             self.assertEqual(reply.status_code, 200, reply.text)
