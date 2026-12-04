@@ -32,7 +32,7 @@ export PATH=$BUILD:$BUILD/rust/release:$PATH
 lsof -ti "tcp:$PORT" | xargs kill 2>/dev/null
 sleep 2
 rm -rf "$CHAIN"
-bash "$HERE/../page-load/boot-chain.sh" "$BUILD" "$PORT" "$CHAIN" 2>&1 | tail -4
+bash "$HERE/../page-load/boot-chain.sh" "$BUILD" "$PORT" "$CHAIN" 2>&1 | tail -6
 cd "$BUILD"
 P() { ./rust/release/psibase "$@" -a "http://$HOST/" --proxy "unix:$CHAIN/socket"; }
 P install --package-source share/psibase/packages --local -y XIndex XEvents 2>&1 | tail -1
@@ -43,8 +43,9 @@ P install --package-source share/psibase/packages -y Tokens2 Www BtcWallet 2>&1 
 # as on the other local chains; otherwise the development provider stays.
 STUB=${STUB:-http://127.0.0.1:9911}
 if curl -s -m 2 -o /dev/null "$STUB/authorize"; then
-    curl -sS --cacert "${PSIBASE_CA:-$HOME/.psibase-dev-ca}/ca.pem" --resolve "x-signup.$HOST:$PORT:127.0.0.1" \
-        -X PUT "https://x-signup.$HOST:$PORT/config" -H "Content-Type: application/json" -o /dev/null \
+    # (An admin's request: over the node's socket, as in boot-chain.sh.)
+    curl -sS --unix-socket "$CHAIN/socket" \
+        -X PUT "http://x-signup.$HOST/config" -H "Content-Type: application/json" -o /dev/null \
         -w "sign-up through the stand-in at $STUB: %{http_code}\n" -d @- <<JSON
 {"open":true,"sponsor":"signupsvc","dev_provider":false,"providers":[{"name":"github","label":"GitHub (local stand-in)",
  "client_id":"local-stub","client_secret":"local-stub-secret",

@@ -69,20 +69,26 @@ P boot $API -p prod $SRC DevDefault > "$DIR/boot.log" 2>&1 || { echo "boot faile
 sleep 5
 P install $API $SRC --local -y XSignup > "$DIR/signup-install.log" 2>&1 || { echo "XSignup install failed" >&2; kill $PID; exit 1; }
 
-R="--resolve x-signup.$HOST:$PORT:127.0.0.1 --resolve x-http.$HOST:$PORT:127.0.0.1"
-U="https://x-signup.$HOST:$PORT"
-curl -sS $R -X PUT "$U/config" -H "Content-Type: application/json" \
+# What only the node's admin may ask goes over the node's own socket, which is
+# the admin's way in that needs no sign-in: a node started with a one-time
+# password for an admin passkey (PSIBASE_ADMIN_ENROLL_PASSWORD) does not take
+# a connection to its port from this machine for an admin's. Over the socket
+# the request is plain http and the service is named by the Host of the URL.
+A() { curl -sS --unix-socket "$DIR/socket" "$@"; }
+R="--resolve x-signup.$HOST:$PORT:127.0.0.1"
+A -X PUT "http://x-signup.$HOST/config" -H "Content-Type: application/json" \
     -d '{"open":true,"sponsor":"signupsvc","dev_provider":true,"providers":[]}' -o /dev/null -w "signup config: %{http_code}\n"
-curl -sS $R "$U/sponsor" | python3 -c "import json,sys;open('$DIR/sponsor.pem','w').write(json.load(sys.stdin)['key'])"
+A "http://x-signup.$HOST/sponsor" | python3 -c "import json,sys;open('$DIR/sponsor.pem','w').write(json.load(sys.stdin)['key'])"
 P create $API -k "$DIR/sponsor.pem" signupsvc > "$DIR/sponsor.log" 2>&1 || { echo "sponsor account failed; see $DIR/sponsor.log" >&2; }
 # Billing is on from the boot (the Genesis package): the sponsor is named to the
 # service that funds new accounts, which gives it fuel and lets it have each
 # account it creates funded (100 PSI and a full buffer of fuel) as it creates it.
 echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"signupsvc","enabled":true}}]' \
     | P push $API - >> "$DIR/sponsor.log" 2>&1 || { echo "naming the sponsor failed; see $DIR/sponsor.log" >&2; }
-curl -sS $R -X PUT "https://x-http.$HOST:$PORT/identity_gate" -H "Content-Type: application/json" \
+A -X PUT "http://x-http.$HOST/identity_gate" -H "Content-Type: application/json" \
     -d '{"required":true}' -o /dev/null -w "identity gate: %{http_code}\n"
-echo "signup status: $(curl -sS $R "$U/status")"
+# (Anyone may ask this one: it is asked as a visitor would, through the port.)
+echo "signup status: $(curl -sS $R "https://x-signup.$HOST:$PORT/status")"
 echo "chain: $DIR"
 echo "pid:   $PID"
 echo "url:   https://$HOST:$PORT"

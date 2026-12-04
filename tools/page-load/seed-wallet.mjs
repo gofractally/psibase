@@ -67,8 +67,9 @@ const NODE = ["-a", `http://${HOST}/`, "--proxy", `unix:${CHAIN}/socket`];
 fs.mkdirSync(OUT, { recursive: true });
 
 const cli = (...a) => execFileSync(CLI, a, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: 64 << 20 });
-const curl = (...a) => execFileSync("curl", ["-sS", "-k", "--resolve", `x-http.${HOST}:${PORT}:127.0.0.1`, ...a], { encoding: "utf8" });
-const gateUrl = `https://x-http.${HOST}:${PORT}/identity_gate`;
+// (An admin's request: over the node's socket, which needs no sign-in; the service is named by the Host of the URL.)
+const curl = (...a) => execFileSync("curl", ["-sS", "--unix-socket", `${CHAIN}/socket`, ...a], { encoding: "utf8" });
+const gateUrl = `http://x-http.${HOST}/identity_gate`;
 const gql = (service, query) =>
     JSON.parse(execFileSync("curl", ["-sS", "--unix-socket", `${CHAIN}/socket`, `http://${service}.${HOST}/graphql`, "-H", "Content-Type: application/graphql", "-d", query], { encoding: "utf8" }));
 
