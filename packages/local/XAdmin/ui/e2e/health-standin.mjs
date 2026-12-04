@@ -13,7 +13,7 @@
 //   GET  /admin-login/state                   404: a node without the passkey routes, so the pages are shown
 //   GET  /native/admin/health/stream          the WebSocket: backfill, segments, a notice, then a record a second
 //   GET  /native/admin/health/range           a range, reduced as the format says
-//   GET, PUT /native/admin/health/recorder    the setting
+//   GET, PUT /native/admin/health/recorder    the setting: off removes the ring and its records, on makes a new and empty one
 //   GET  /native/admin/health/info            the ring's capacity and the store's sizes (404, 503, a ring of a day or of a minute, and a record that is off, by scenario)
 //   GET  /native/admin/status, /keys, /keys/devices   []
 //   GET  /native/admin/perf                   a C++ node's own answer, its 64-bit figures as numbers or as strings
@@ -38,9 +38,12 @@
 //   stuck  the C++ node's figures with a reader that is stuck for 45 seconds
 //          in every ten minutes: the oldest reader's lag climbs by one a
 //          second to 45 and is then gone.
-//   off    a node whose record is off (it keeps no file): its info says
-//          `"enabled":false`, a range has no record, the backfill is empty,
-//          and the stream sends a record a second all the same.
+//   off    a node whose recorder was turned off: it holds no ring. Its
+//          info says `"capacity":0,"enabled":false,"span":604800`, a range
+//          has no record, the backfill is empty, and the stream sends a
+//          record a second all the same, after the notice `recorder off`.
+//   nospan a node whose span is 0: the same, with no `span` in its info,
+//          and 409 for turning the recorder on.
 //   minute a node that keeps 60 seconds of records.
 //   large  a store of 100 GiB: 3,200 segments, which the map draws in groups.
 //   huge   200,000 segments (6.1 TiB). The segments of these two do not
@@ -252,6 +255,7 @@ OPERATIONS.old = OPERATIONS.cpp;
 // And three more: a reader that is stuck now and then, a node whose record is off, and one that keeps a minute of records.
 OPERATIONS.stuck = OPERATIONS.cpp;
 OPERATIONS.off = OPERATIONS.cpp;
+OPERATIONS.nospan = OPERATIONS.cpp;
 OPERATIONS.minute = OPERATIONS.cpp;
 OPERATIONS.large = Object.fromEntries(Object.entries(OPERATIONS.cpp).map(([kind, rate]) => [kind, rate * 20]));
 OPERATIONS.huge = Object.fromEntries(Object.entries(OPERATIONS.cpp).map(([kind, rate]) => [kind, rate * 60]));
@@ -269,9 +273,9 @@ const chance = (t, purpose) => {
 /** `about`, a few percent more or less. */
 const near = (about, t, purpose, spread = 0.15) => Math.round(about * (1 - spread + 2 * spread * chance(t, purpose)));
 
-/** The body of `GET /native/admin/health/info`: these members in this order, no spaces. */
-export const infoBody = ({ version = 1, recordSize = RECORD, capacity = 604800, segmentSize = SEGMENT_BYTES, compactThreshold = COMPACT_AT, compactThresholdPinned = 4 * MIB, enabled = true } = {}) =>
-    JSON.stringify({ version, recordSize, capacity, segmentSize, compactThreshold, compactThresholdPinned, enabled });
+/** The body of `GET /native/admin/health/info`: these members in this order, no spaces; `span` last, and only where it is not the capacity. */
+export const infoBody = ({ version = 1, recordSize = RECORD, capacity = 604800, segmentSize = SEGMENT_BYTES, compactThreshold = COMPACT_AT, compactThresholdPinned = 4 * MIB, enabled = true, span = capacity } = {}) =>
+    JSON.stringify({ version, recordSize, capacity, segmentSize, compactThreshold, compactThresholdPinned, enabled, ...(span !== capacity ? { span } : {}) });
 
 /** A record's 384 bytes from its fields by name; a field not given is 0. The check is written last. */
 export const encode = (fields, values) => {
@@ -290,7 +294,12 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
     const s = {
         scenario,
         routes: true,
-        enabled: true,
+        /** The recorder's setting. The record is on when this is and the span is not 0. */
+        enabled: scenario !== "off",
+        /** The second the ring was made in, where the recorder was turned on while this ran: it holds nothing older. */
+        ringSince: undefined,
+        /** Whether the "node" can write its settings: where not, its answer to a PUT says so. */
+        persisted: true,
         paused: false,
         empty: false,
         noChain: false,
@@ -300,7 +309,7 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         info: undefined,
         /** Nothing: a segment crosses the compactor's line every four minutes. `true`: one is over it now. `false`: none ever is. */
         cross: undefined,
-        /** The second the recorder was last turned on in, for the flag of the record after. */
+        /** The second of the first record after the recorder was last turned on or off, for that record's flag. */
         resumed: undefined,
         clients: new Set(),
         /** The fields of the newest record sent on the stream, live or in a backfill. */
@@ -311,8 +320,10 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
     const hole = (t) => (t - started) % 600 >= 300 && (t - started) % 600 < 320;
     /** Whether the `stuck` scenario's reader is stuck in second `n` since the start. */
     const stalled = (n) => s.scenario === "stuck" && ((n % 600) + 600) % 600 >= STALL.at && ((n % 600) + 600) % 600 < STALL.at + STALL.seconds;
-    /** Whether a record is kept (a file): not in the `off` scenario, where the sampler runs and nothing is written. */
-    const kept = () => s.scenario !== "off";
+    /** Whether the record is on (the node holds a ring): the span is not 0 and the recorder is on. Off, the sampler runs and nothing is written. */
+    const kept = () => span() !== 0 && s.enabled;
+    /** The record the ring holds of second `t`: none where there is no ring, and none from before the ring was made. */
+    const held = (t) => (kept() && (s.ringSince === undefined || t >= s.ringSince) ? recordOf(t) : undefined);
 
     /**
      * The store's segments at second `t`, in the file's order. In the C++
@@ -517,8 +528,9 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         // The newest of them may be newer than the last record sent live (the timer has not yet come to this second).
         const newest = records.length ? fieldsOf(records[records.length - 1]) : undefined;
         if (newest && (!s.last || newest.time >= s.last.time)) s.last = newest;
-        if (s.enabled) send(socket, frame.segments(t, segments(t)));
-        if (!s.enabled) send(socket, frame.notice("recorder off"));
+        // The segments whether the record is on or off; then the notice to one who connects while it is off.
+        send(socket, frame.segments(t, segments(t)));
+        if (!kept()) send(socket, frame.notice("recorder off"));
         s.clients.add(socket);
     };
     const all = (payload) => s.clients.forEach((socket) => send(socket, payload));
@@ -526,8 +538,8 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
     const backfill = (t) => {
         const records = [];
         if (!kept()) return records;
-        for (let at = t - Math.min(300, capacity()) + 1; at <= t; ++at) {
-            const record = recordOf(at);
+        for (let at = t - Math.min(300, span()) + 1; at <= t; ++at) {
+            const record = held(at);
             if (record) records.push(Buffer.from(record));
         }
         return records;
@@ -535,7 +547,8 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
 
     /** One second's work: called by the timer of `listen`, or by a test. */
     const tick = () => {
-        if (!s.enabled || s.paused) return;
+        // (A record a second whether the record is on or off: off, it is written nowhere.)
+        if (s.paused) return;
         const t = now();
         const record = recordOf(t);
         if (record) {
@@ -553,14 +566,23 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         }
     };
 
-    /** Records the ring holds: a day's in the `day` scenario, a minute's in `minute`, seven days' otherwise; a test's `setInfo({ capacity })` over all. */
-    const capacity = () => s.info?.capacity ?? (s.scenario === "day" ? 86400 : s.scenario === "minute" ? 60 : 604800);
-    /** The recorder's setting as the node gives it: off where no record is kept. */
-    const setting = () => s.enabled && kept();
-    /** The body of the info route for the scenario, with a test's members over it. */
-    const info = (members = {}) => infoBody({ capacity: capacity(), enabled: setting(), ...members });
-    /** A range's answer: from what the ring holds, which is nothing where no record is kept. */
-    const rangeOf = (from, to, points) => range({ fields, recordOf: kept() ? recordOf : () => undefined, capacity: capacity(), from, to, points, seconds: { from: started, to: now() + 1 } });
+    /** The node's span: a day in the `day` scenario, a minute in `minute`, 0 in `nospan`, seven days otherwise; a test's `setInfo({ capacity })` over all. */
+    function span() {
+        return s.info?.capacity ?? (s.scenario === "day" ? 86400 : s.scenario === "minute" ? 60 : s.scenario === "nospan" ? 0 : 604800);
+    }
+    /** The body of the info route: the ring's capacity (0 with no ring), whether the record is on, and the span where it is not the capacity; a test's other members over them. */
+    const info = (members = {}) => infoBody({ ...members, capacity: kept() ? span() : 0, enabled: kept(), span: span() });
+    /** A range's answer: from what the ring holds, clipped to the span (to seven days on a node whose span is 0). */
+    const rangeOf = (from, to, points) => range({ fields, recordOf: held, capacity: span() || 604800, from, to, points, seconds: { from: started, to: now() + 1 } });
+    /** The setting, as `GET /native/admin/health/recorder` gives it. */
+    const recorder = () => JSON.stringify({ enabled: kept() });
+    /** A `PUT` of the setting, by the format's table: the status and the body. */
+    const putRecorder = (enabled) => {
+        if (enabled && span() === 0) return { status: 409, body: "health-span is 0: this node keeps no health record" };
+        const removed = !enabled && kept();
+        api.setRecorder(enabled);
+        return { status: 200, body: JSON.stringify({ enabled: kept(), ...(removed ? { removed: true } : {}), ...(s.persisted ? {} : { persisted: false }) }) };
+    };
 
     const answer = (request, response, dist) => {
         const url = new URL(request.url, "http://x");
@@ -614,7 +636,7 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
                 return reply(200, info(members), "application/json");
             }
             if (url.pathname === "/native/admin/health/recorder") {
-                if (request.method === "GET") return reply(200, JSON.stringify({ enabled: setting() }), "application/json");
+                if (request.method === "GET") return reply(200, recorder(), "application/json");
                 if (request.method !== "PUT") return reply(405, "Method not allowed");
                 if (!(request.headers["content-type"] ?? "").startsWith("application/json")) return reply(415, "Unsupported media type");
                 let text = "";
@@ -628,9 +650,8 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
                     }
                     if (!body || typeof body !== "object" || Object.keys(body).join() !== "enabled" || typeof body.enabled !== "boolean")
                         return reply(400, "The body is {\"enabled\": true} or {\"enabled\": false}");
-                    // (A record that is off by the node's own setting stays off: the page's switch does not make a file.)
-                    if (kept()) api.setRecorder(body.enabled);
-                    reply(200, JSON.stringify({ enabled: setting() }), "application/json");
+                    const put = putRecorder(body.enabled);
+                    reply(put.status, put.body, put.status === 200 ? "application/json" : "text/plain");
                 });
                 return;
             }
@@ -662,11 +683,22 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         info: () => info(s.info ?? {}),
         range: rangeOf,
         backfill,
+        /** The setting as the route gives it, and a `PUT` of it: `{ status, body }`. */
+        recorder,
+        put: putRecorder,
+        /** Whether the "node" can write its settings; where not, its answers to a `PUT` end with `"persisted":false`. */
+        setPersisted: (persisted) => {
+            s.persisted = persisted;
+        },
         scenario: () => s.scenario,
         /** One of `SCENARIOS`: what its figures look like from now on (its history changes with it). */
         setScenario: (name) => {
             if (!SCENARIOS.includes(name)) throw new Error(`no scenario ${name}`);
             s.scenario = name;
+            // The recorder is on but in `off`, and the ring is the scenario's whole history.
+            s.enabled = name !== "off";
+            s.ringSince = undefined;
+            s.resumed = undefined;
             s.segmentsMark = undefined;
             s.last = undefined;
         },
@@ -690,11 +722,18 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         last: () => s.last,
         clients: () => s.clients.size,
         tick,
-        /** As the node's setting: off sends the notice to every subscriber, on resumes at the next second. */
+        /**
+         * The recorder turned on or off, as the node does it: off removes the
+         * ring and tells every subscriber; on makes a new and empty ring. The
+         * records go on either way, and the next has the flag of an interruption.
+         */
         setRecorder: (enabled) => {
             if (enabled === s.enabled) return;
+            const was = kept();
             s.enabled = enabled;
-            if (enabled) s.resumed = now() + 1;
+            if (kept() === was) return;
+            s.resumed = now() + 1;
+            if (kept()) s.ringSince = now() + 1;
             else all(frame.notice("recorder off"));
         },
         /** No records are sent while paused (the "node" hangs); the connections stay. */

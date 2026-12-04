@@ -210,7 +210,7 @@ export const FLAG = {
     noMachine: 1 << 5,
     /** The store's figures are not available: offsets 168 to 355 are 0. */
     noStore: 1 << 6,
-    /** The recorder was off before this record. */
+    /** The record was interrupted before this record: the recorder was turned off or on, or the sampler rested. */
     recorderWasOff: 1 << 7,
 } as const;
 

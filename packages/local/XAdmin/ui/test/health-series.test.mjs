@@ -28,6 +28,7 @@ import {
     peakLinesOf,
     pointsOfBuckets,
     pointsOfRecords,
+    runsOf,
 } from "../src/health/series.ts";
 import { THRESHOLDS, judge } from "../src/health/thresholds.ts";
 
@@ -124,6 +125,22 @@ test("oldest reader lag: a range draws each interval's greatest first, with the 
     assert.deepEqual(peakLinesOf(READER_LAG, [...range, without]).map((l) => l.values[3]), [undefined, undefined]);
     // No point at all: the one line, empty.
     assert.deepEqual(peakLinesOf(READER_LAG, []).map((l) => l.values), [[]]);
+});
+
+test("a line is broken where records are missing, and at a record that says the record was interrupted, live and over a range", () => {
+    const at = (time, flags = 0) => ({ ...record, time, flags });
+    // Live: three seconds in a row, the second of them the first after the recorder was turned on or off.
+    const live = pointsOfRecords([at(100), at(101, FLAG.recorderWasOff), at(102), at(105), at(106)]);
+    assert.deepEqual(live.map((p) => p.interrupted), [false, true, false, false, false]);
+    const values = live.map(() => 1);
+    assert.deepEqual(runsOf(values, live, 1), [[0], [1, 2], [3, 4]]);
+    // A value that was not measured is a gap too, as before.
+    assert.deepEqual(runsOf([1, undefined, 1, 1, 1], pointsOfRecords([at(100), at(101), at(102), at(103), at(104)]), 1), [[0], [2, 3, 4]]);
+    // A range: the flags of an interval's records are in its greatest and its mean; an interval that holds an interruption starts a new line.
+    const bucket = (start, flags) => ({ start, count: 4, min: at(start), max: at(start, flags), mean: at(start, flags) });
+    const range = pointsOfBuckets([bucket(1000, 0), bucket(1004, 0), bucket(1008, FLAG.recorderWasOff), bucket(1012, 0)], 4);
+    assert.deepEqual(range.map((p) => p.interrupted), [false, false, true, false]);
+    assert.deepEqual(runsOf(range.map(() => 1), range, 4), [[0, 1], [2, 3]]);
 });
 
 test("an axis has round steps: whole binary units for bytes, 1-2-5 for the rest", () => {

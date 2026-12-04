@@ -5,7 +5,8 @@
 // from the format's description (health-standin.mjs, beside this file, which
 // test/health-standin.test.mjs holds to the format's example files). What is
 // tested is the page: that the figures it shows are the ones in the records
-// it was sent, what it says when the recorder is off, when the stream is
+// it was sent, that it asks before the record is turned off (its history is
+// deleted) and what it shows once it is, what it says when the stream is
 // lost, when the node is too new to have the routes or has no record yet,
 // that it opens the stream again, what it asks for an hour and for seven
 // days, that the segment map tells freed space that is being left alone from
@@ -14,7 +15,8 @@
 // theme. Once, in the light theme: stores of 3,200 and of 200,000 segments
 // (the map draws groups), a Rust node's figures, a node with no chain, a
 // reader that is stuck (the lag chart's greatest shows it), a node whose
-// record is off, and one that keeps a minute of records. And, since the
+// record is off (and turned on from there), one whose span is 0, one that
+// could not write its settings, and one that keeps a minute of records. And, since the
 // stand-in's visitor has no chain account: that the sidebar names the node's
 // host, with no placeholder.
 //
@@ -313,31 +315,68 @@ for (const theme of ["light", "dark"]) {
         });
     }
 
-    await step(`${theme}: the recorder's switch: off is sent to the node and said on the page; on, and records come again`, async () => {
+    const choices = async () => (await page.locator('[data-testid^="health-time-"]:is(button)').allInnerTexts()).join();
+    const puts = (from) => asked.slice(from).filter((a) => a.method === "PUT").map((a) => [a.path, a.body]);
+
+    await step(`${theme}: the recorder's switch: turning off asks first and sends nothing if declined; confirmed, the record is off; on again is a new and empty record`, async () => {
         node.pause(false);
         const before = asked.length;
-        await page.locator('[data-testid="health-recorder"]').click();
-        await page.locator('[data-testid="health-recorder-off"]').waitFor({ timeout: T });
-        const put = asked.slice(before).filter((a) => a.method === "PUT");
-        same(put.map((a) => [a.path, a.body]), [["/native/admin/health/recorder", '{"enabled":false}']], "what was sent");
-        same(await page.locator('[data-testid="health-recorder"]').getAttribute("aria-checked"), "false", "the switch");
-        // The stream stays open, and what the ring holds stays on the page.
-        same(node.clients(), 1, "subscribers while the recorder is off");
-        expect((await text("tile-store-value")).includes("MiB"), "the tiles while the recorder is off");
+        const recorder = page.locator('[data-testid="health-recorder"]');
+        await recorder.click();
+        same(await text("health-turn-off-question"), "Turn the record off? Its history (7 days) is deleted.", "the question");
+        await page.locator('[data-testid="health-turn-off-cancel"]').click();
+        await page.waitForTimeout(600);
+        same(puts(before), [], "what was sent when the question was declined");
+        same([await recorder.getAttribute("aria-checked"), await count('[data-testid="health-record-off"]'), await count('[data-testid="health-turn-off-question"]')], ["true", 0, 0], "the page after declining");
+        // Confirmed: sent, and the page is the off state, read again from the node.
+        await recorder.click();
+        await page.locator('[data-testid="health-turn-off-confirm"]').click();
+        await page.locator('[data-testid="health-record-off"]').waitFor({ timeout: T });
+        same(puts(before), [["/native/admin/health/recorder", '{"enabled":false}']], "what was sent");
+        same(await text("health-record-off"), "The record is off: only what arrives while this page is open is shown", "what the page says");
+        await until("the switch", async () => (await recorder.getAttribute("aria-checked")) === "false");
+        await until("the live view alone", async () => (await choices()) === "5 minutes");
+        // The stream stays open and its records go on: the node samples all the same, and the page does not say that it does not.
+        same(node.clients(), 1, "subscribers while the record is off");
         const stopped = await text("health-footer");
-        await page.waitForTimeout(2200);
-        same(await text("health-footer"), stopped, "the latest record while the recorder is off");
-        await page.locator('[data-testid="health-recorder"]').click();
-        await until("records again", async () => (await text("health-footer")) !== stopped);
-        same(await count('[data-testid="health-recorder-off"]'), 0, "the notice once records come again");
-        same(await page.locator('[data-testid="health-recorder"]').getAttribute("aria-checked"), "true", "the switch");
+        await until("records while the record is off", async () => (await text("health-footer")) !== stopped);
+        await page.waitForTimeout(1200);
+        same(await count('[data-testid="health-recorder-off"]'), 0, "a warning that the node is not sampling");
+        // On: not asked, a new ring of the node's span, and nothing in it from before.
+        const mark = asked.length;
+        await recorder.click();
+        await until("the times of a record that is kept", async () => (await choices()) === "5 minutes,1 hour,24 hours,7 days");
+        same(puts(mark), [["/native/admin/health/recorder", '{"enabled":true}']], "what was sent");
+        same([await count('[data-testid="health-turn-off-question"]'), await count('[data-testid="health-record-off"]')], [0, 0], "a question, or the off line, once it is on");
+        await until("the switch", async () => (await recorder.getAttribute("aria-checked")) === "true");
+        same(await text("health-reach"), "The record goes back 7 days.", "how far back the new record can go");
+        await page.locator('[data-testid="health-time-1h"]').click();
+        await until("the hour's note", async () => (await text("health-time-note")).includes("each point is the mean of 12 s"));
+        const chart = page.locator('[data-testid="chart-store-size"]');
+        await chart.locator('button:has-text("Table")').click();
+        await page.waitForTimeout(500);
+        const rows = await chart.locator("tbody tr").count();
+        expect(rows <= 3, `an hour of a record made seconds ago has ${rows} intervals with records`);
+        await chart.locator('button:has-text("Chart")').click();
+        await page.locator('[data-testid="health-time-5m"]').click();
+        // (The stand-in's history again, for the steps below.)
+        node.setScenario("cpp");
+        await open();
+        await until("records", async () => (await text("health-footer")).startsWith("Latest record"));
     });
 
-    await step(`${theme}: the node's own notices: the recorder turned off elsewhere, and a record that could not be written`, async () => {
+    await step(`${theme}: the node's own word: the recorder turned off and on elsewhere, and a record that could not be written`, async () => {
+        const recorder = page.locator('[data-testid="health-recorder"]');
         node.setRecorder(false);
-        await page.locator('[data-testid="health-recorder-off"]').waitFor({ timeout: T });
+        await page.locator('[data-testid="health-record-off"]').waitFor({ timeout: T });
+        await until("the switch", async () => (await recorder.getAttribute("aria-checked")) === "false");
+        same(await count('[data-testid="health-recorder-off"], [data-testid="health-turn-off-question"]'), 0, "a stale warning, or a question nobody asked for");
         node.setRecorder(true);
-        await until("the notice gone with the next record", async () => (await count('[data-testid="health-recorder-off"]')) === 0);
+        await until("the off line gone with the first record of the new ring", async () => (await count('[data-testid="health-record-off"]')) === 0);
+        await until("the switch", async () => (await recorder.getAttribute("aria-checked")) === "true");
+        node.setScenario("cpp");
+        await open();
+        await until("records", async () => (await text("health-footer")).startsWith("Latest record"));
         node.notice("write error: No space left on device (os error 28)");
         same(await text("health-notice"), "The node says: write error: No space left on device (os error 28)", "the write error");
     });
@@ -606,6 +645,47 @@ for (const theme of ["light", "dark"]) {
             expect(rows < 30, `the table has ${rows} rows a few seconds after the page opened`);
             await chart.locator('button:has-text("Chart")').click();
             same(asked.slice(before).filter((a) => a.path.endsWith("/range")).length, 0, "ranges asked of a node that keeps no record");
+            // The node said `recorder off` on the stream, before its records: no warning that it is not sampling stands beside the off line.
+            same(await count('[data-testid="health-recorder-off"]'), 0, "a warning that the node is not sampling");
+            // Turned on from here: not asked, and the times of the node's span come back, read again from the node.
+            const mark = asked.length;
+            await page.locator('[data-testid="health-recorder"]').click();
+            await until("the times of a record that is kept", async () => (await choices()) === "5 minutes,1 hour,24 hours,7 days");
+            same(puts(mark), [["/native/admin/health/recorder", '{"enabled":true}']], "what was sent");
+            same([await count('[data-testid="health-record-off"]'), await count('[data-testid="health-turn-off-question"]')], [0, 0], "the off line, or a question, once it is on");
+            same(await text("health-reach"), "The record goes back 7 days.", "how far back");
+        });
+
+        await step("a node set to keep no record (a span of 0): said, the switch disabled, and the live view drawn from the stream", async () => {
+            node.setScenario("nospan");
+            const before = asked.length;
+            await open();
+            await page.locator('[data-testid="health-page"]').waitFor({ timeout: T });
+            same(await text("health-record-none"), "This node is set to keep no health record (health-span is 0): only what arrives while this page is open is shown", "what the page says");
+            const recorder = page.locator('[data-testid="health-recorder"]');
+            same([await recorder.getAttribute("aria-checked"), await recorder.isDisabled()], ["false", true], "the switch");
+            same(await choices(), "5 minutes", "the times offered");
+            await until("records", async () => (await text("health-footer")).startsWith("Latest record"));
+            same(await text("tile-store-value"), "704 MiB", "the store's tile");
+            same(await count('[data-testid="health-record-off"], [data-testid="health-recorder-off"], [data-testid="health-reach"]'), 0, "what is said of a record that could be kept");
+            same(asked.slice(before).filter((a) => a.method === "PUT" || a.path.endsWith("/range")).length, 0, "changes or ranges asked of a node that keeps no record");
+        });
+
+        await step("a node that could not write its settings: the page says how long the change holds", async () => {
+            node.setScenario("cpp");
+            node.setPersisted(false);
+            await open();
+            await until("records", async () => (await text("health-footer")).startsWith("Latest record"));
+            same(await count('[data-testid="health-not-persisted"]'), 0, "before anything was changed");
+            await page.locator('[data-testid="health-recorder"]').click();
+            await page.locator('[data-testid="health-turn-off-confirm"]').click();
+            same(await text("health-not-persisted"), "This holds until the node stops; the node could not write its settings.", "what the page says");
+            await page.locator('[data-testid="health-record-off"]').waitFor({ timeout: T });
+            // A node that can write them again: the next change is said no such thing of.
+            node.setPersisted(true);
+            await page.locator('[data-testid="health-recorder"]').click();
+            await until("the line gone", async () => (await count('[data-testid="health-not-persisted"]')) === 0);
+            node.setScenario("cpp");
         });
 
         await step("a record of 60 seconds: the live view is what the ring holds, and is named for it", async () => {

@@ -3,8 +3,9 @@
 //
 // The page takes from it, and from nowhere else where the node gives it:
 // how many records the ring holds (which decides how far back the page can
-// look, and so which times it offers), whether a record is kept at all, the
-// size of a segment, and the two lines of the compactor. None of them is a constant of this page: a test
+// look, and so which times it offers), whether a record is kept at all (and
+// if not, whether one could be: the node's span), the size of a segment, and
+// the two lines of the compactor. None of them is a constant of this page: a test
 // network keeps a day, the thresholds are a setting of the store.
 //
 //   200, version 1, records of 384 bytes   the node's word
@@ -33,6 +34,8 @@ const Info = z.object({
     compactThreshold: u64,
     compactThresholdPinned: u64,
     enabled: z.boolean(),
+    // Given only where it is not the capacity: the recorder was turned off on a node whose span is not 0.
+    span: u64.optional(),
 });
 
 export type HealthInfo =
@@ -44,24 +47,34 @@ export type HealthInfo =
           capacity: number;
           rules: StoreRules;
           /**
-           * Whether the node keeps a record. Off: there is no file, a range
-           * has nothing in it, and the stream still sends a record a second.
+           * Whether the record is on. Off: there is no file (the capacity is
+           * 0), a range has nothing in it, and the stream still sends a
+           * record a second.
            */
           enabled: boolean;
+          /** The node's span: the seconds of records it keeps, or would keep if the recorder were turned on; 0: it is set to keep none. */
+          span: number;
           /** Not the node's word: `why` it gave none. */
           assumed: boolean;
           why?: string;
       };
 
 /** What holds where the node gives no word: `why` says which case it is. */
-export const assumedInfo = (why: string): HealthInfo => ({ known: true, capacity: ASSUMED_CAPACITY, rules: ASSUMED, assumed: true, enabled: true, why });
+export const assumedInfo = (why: string): HealthInfo => ({ known: true, capacity: ASSUMED_CAPACITY, rules: ASSUMED, assumed: true, enabled: true, span: ASSUMED_CAPACITY, why });
 
 /** The node's answer (the parsed JSON of a 200). */
 export const infoOf = (answer: unknown): HealthInfo => {
     const info = understood(INFO_ROUTE, Info, answer);
     if (info.version !== VERSION || info.recordSize !== RECORD_SIZE) return { known: false, version: info.version, recordSize: info.recordSize };
-    return { known: true, capacity: info.capacity, rules: rulesOf(info), assumed: false, enabled: info.enabled };
+    return { known: true, capacity: info.capacity, rules: rulesOf(info), assumed: false, enabled: info.enabled, span: info.span ?? info.capacity };
 };
+
+/**
+ * The record's state: `on`; `off`, the recorder was turned off and turning
+ * it on makes a ring of the span; `none`, the node's span is 0 and it keeps
+ * no record whatever the recorder's setting.
+ */
+export const recordState = (info: { enabled: boolean; span: number }): "on" | "off" | "none" => (info.enabled ? "on" : info.span > 0 ? "off" : "none");
 
 // ------------------------------------------------- the times the page offers
 

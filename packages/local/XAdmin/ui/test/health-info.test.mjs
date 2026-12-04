@@ -7,7 +7,7 @@ import fs from "node:fs";
 import test from "node:test";
 
 import { NotUnderstood } from "../src/lib/node-answers.ts";
-import { ASSUMED_CAPACITY, assumedInfo, infoOf, liveSeconds, reach, timeChoices } from "../src/health/info.ts";
+import { ASSUMED_CAPACITY, assumedInfo, infoOf, liveSeconds, reach, recordState, timeChoices } from "../src/health/info.ts";
 import { ASSUMED } from "../src/health/store-rules.ts";
 
 const cases = JSON.parse(fs.readFileSync(new URL("./fixtures/health/info.json", import.meta.url), "utf8")).cases;
@@ -16,7 +16,7 @@ test("every example answer: the capacity and the store's sizes are the node's, n
     for (const c of cases) {
         assert.deepEqual(
             infoOf(JSON.parse(c.body)),
-            { known: true, capacity: c.capacity, rules: { segmentSize: c.segmentSize, compactAtFreed: c.compactThreshold, compactAtFreedPinned: c.compactThresholdPinned, assumed: false }, assumed: false, enabled: c.enabled },
+            { known: true, capacity: c.capacity, rules: { segmentSize: c.segmentSize, compactAtFreed: c.compactThreshold, compactAtFreedPinned: c.compactThresholdPinned, assumed: false }, assumed: false, enabled: c.enabled, span: c.span },
             c.note,
         );
     }
@@ -33,7 +33,7 @@ test("another version, or another record size: a record this page does not read"
 });
 
 test("where the node gives no word the sizes are assumed, and marked", () => {
-    assert.deepEqual(assumedInfo("why"), { known: true, capacity: ASSUMED_CAPACITY, rules: ASSUMED, assumed: true, enabled: true, why: "why" });
+    assert.deepEqual(assumedInfo("why"), { known: true, capacity: ASSUMED_CAPACITY, rules: ASSUMED, assumed: true, enabled: true, span: ASSUMED_CAPACITY, why: "why" });
     assert.equal(ASSUMED.assumed, true);
 });
 
@@ -53,9 +53,21 @@ test("how far back the record goes, in words", () => {
     assert.deepEqual([604800, 86400, 172800, 43200, 3600, 5400, 600, 16].map(reach), ["7 days", "1 day", "2 days", "12 hours", "1.0 hours", "1.5 hours", "10 minutes", "16 seconds"]);
 });
 
+test("on, turned off, or a node set to keep no record: told by the capacity, the setting and the span, read each time", () => {
+    const by = (note) => infoOf(JSON.parse(cases.find((c) => c.note.startsWith(note)).body));
+    assert.equal(recordState(by("a node with psitri's sizes")), "on");
+    // Turned off: no ring (capacity 0), and the span that turning it on would make.
+    const turnedOff = by("health-span = 86400, the recorder turned off");
+    assert.deepEqual([recordState(turnedOff), turnedOff.capacity, turnedOff.span], ["off", 0, 86400]);
+    // A span of 0: no `span` member, and nothing to turn on.
+    const none = by("health-span = 0");
+    assert.deepEqual([recordState(none), none.capacity, none.span], ["none", 0, 0]);
+    // Where the node gives no word, a record is assumed.
+    assert.equal(recordState(assumedInfo("why")), "on");
+});
+
 test("a record that is off: only the live view is offered, whatever the capacity says", () => {
-    const body = JSON.parse(cases[0].body);
-    const off = infoOf({ ...body, enabled: false });
+    const off = infoOf(JSON.parse(cases[1].body));
     assert.equal(off.enabled, false);
     assert.deepEqual(timeChoices(off.capacity, off.enabled), [{ key: "5m", label: "5 minutes", span: undefined }]);
     assert.deepEqual(timeChoices(0, false), [{ key: "5m", label: "5 minutes", span: undefined }]);
