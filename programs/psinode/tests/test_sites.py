@@ -3,7 +3,7 @@
 from predicates import *
 from test_psibase import TestPackage, make_package_repository
 import testutil
-from services import Transact
+from services import Transact, Accounts
 import json
 import tempfile
 import unittest
@@ -387,6 +387,42 @@ class TestSites(unittest.TestCase):
         with a.get('/switch.html', 'foo', headers=dict(pressed, Cookie='__Host-SESSION=' + alice)) as reply:
             self.assertEqual(reply.text, 'an app page')
             self.assertNotIn('Server-Timing', reply.headers)
+
+        # A signed login is exchanged once, may be signed before its account exists, and may not
+        # expire far ahead (gofractally/psibase#2390)
+        import urllib3
+        from psinode import Transaction, Action
+        import psio
+        def signed_login(account, seconds):
+            tapos = a.get_tapos(timeout=seconds, flags=1)
+            root = urllib3.util.parse_url(a.url).host
+            return a.pack_signed_transaction(Transaction(tapos, actions=[
+                Action(account, 'transact', 'loginSys', rawData=psio.to_pssz((root,), tuple[str]))], claims=[]), [])
+        def present(packed):
+            return transact.post('/login', headers={'Content-Type': 'application/octet-stream', 'Accept': 'application/json'}, data=packed)
+        once = signed_login('alice', 120)
+        with present(once) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertIn('access_token', reply.json())
+        with present(once) as reply:
+            self.assertEqual(reply.status_code, 400, reply.text)
+            self.assertIn('already used', reply.text)
+        # another login of the same account is another login
+        with present(signed_login('alice', 121)) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+        with present(signed_login('alice', 3600)) as reply:
+            self.assertEqual(reply.status_code, 400, reply.text)
+            self.assertIn('too far ahead', reply.text)
+        # signed before the account exists: refused without being spent, then good once
+        early = signed_login('carol', 300)
+        with present(early) as reply:
+            self.assertEqual(reply.status_code, 404, reply.text)
+        Accounts(a).new_account('carol')
+        a.wait(new_block())
+        with present(early) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+        with present(early) as reply:
+            self.assertEqual(reply.status_code, 400, reply.text)
 
         # The older route that sets a host's cookie (gofractally/psibase#2393): only the supervisor's
         # origin, the supervisor's own pages included; never a page of the app's own origin, another

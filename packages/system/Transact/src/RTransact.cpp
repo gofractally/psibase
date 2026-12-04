@@ -1738,6 +1738,9 @@ namespace
       return std::move(row->key);
    }
 
+   // How far ahead a signed login may expire (see /login).
+   constexpr std::int64_t maxLoginSeconds = 600;
+
    bool checkExp(TimePointSec exp)
    {
       auto now =
@@ -2457,6 +2460,18 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       auto data     = psio::from_pssz<LoginData>(loginAct.rawData());
       if (!checkExp(trx.transaction->tapos().expiration()))
          return make400("Login expired");
+      // A signed login is exchanged once (SpentLoginTable), and the
+      // record of that is kept until it expires: so it may not expire far
+      // ahead. The supervisor signs one for a few seconds; the vault signs
+      // one a few minutes ahead of an account's creation.
+      TimePointSec loginExpAt = trx.transaction->tapos().expiration();
+      std::int64_t loginExp   = loginExpAt.time_since_epoch().count();
+      auto loginNow = std::chrono::duration_cast<std::chrono::seconds>(
+                          std::chrono::system_clock::now().time_since_epoch())
+                          .count();
+      if (loginExp - loginNow > maxLoginSeconds)
+         return make400("Login expires too far ahead");
+      auto loginId = sha256(trx.transaction.data(), trx.transaction.size());
       if (data.rootHost == rootHost(request))
       {
          // verify signatures
@@ -2480,6 +2495,26 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          {
             return make400("Login failed");
          }
+         // Once: after everything else has been checked, so that a login
+         // presented before its account exists (404 above) is not spent.
+         bool spent = false;
+         PSIBASE_SUBJECTIVE_TX
+         {
+            auto table = Subjective{}.open<SpentLoginTable>();
+            spent      = table.get(loginId).has_value();
+            if (!spent)
+            {
+               std::vector<SpentLoginRow> expired;
+               for (auto row : table.getIndex<0>())
+                  if (row.exp < loginNow)
+                     expired.push_back(std::move(row));
+               for (const auto& row : expired)
+                  table.remove(row);
+               table.put(SpentLoginRow{loginId, loginExp});
+            }
+         }
+         if (spent)
+            return make400("Login already used");
          // Construct token
          auto exp = std::chrono::time_point_cast<std::chrono::seconds>(
              std::chrono::system_clock::now() + std::chrono::days(30));

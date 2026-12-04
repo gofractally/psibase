@@ -260,6 +260,20 @@ namespace SystemService
    using RetiredTokenTable = psibase::Table<RetiredTokenRow, &RetiredTokenRow::id>;
    PSIO_REFLECT_TYPENAME(RetiredTokenTable)
 
+   /// A signed login that has been exchanged for a token
+   /// (gofractally/psibase#2390): it is good once. Nothing in what is
+   /// signed tells one use from the next, so until it expires whoever held
+   /// a copy could have exchanged it again. Kept until the login expires.
+   struct SpentLoginRow
+   {
+      // sha256 of the packed login transaction
+      psibase::Checksum256 id;
+      std::int64_t         exp;
+   };
+   PSIO_REFLECT(SpentLoginRow, id, exp)
+   using SpentLoginTable = psibase::Table<SpentLoginRow, &SpentLoginRow::id>;
+   PSIO_REFLECT_TYPENAME(SpentLoginTable)
+
    struct LoginReply
    {
       std::string access_token;
@@ -381,10 +395,12 @@ namespace SystemService
                                                                 ReverifySignaturesTable,
                                                                 SpeculativeTransactionTable,
                                                                 TxStatsTable,
-                                                                // Last: a table's place in
-                                                                // this list is its number
-                                                                // in a node's database.
-                                                                RetiredTokenTable>;
+                                                                // New tables go last: a
+                                                                // table's place in this
+                                                                // list is its number in a
+                                                                // node's database.
+                                                                RetiredTokenTable,
+                                                                SpentLoginTable>;
       using Session                 = psibase::SessionTables<TraceClientTable,
                                                              HeldTransactionTable,
                                                              HeldDataTable,
