@@ -2004,9 +2004,12 @@ namespace
       auto target = req.path();
       if (target != "/config" && target != "/sponsor")
          return std::nullopt;
+      // Before the check: see adminPreflight
+      if (req.method == "OPTIONS")
+         return adminPreflight(req, "GET, PUT, OPTIONS");
       if (auto denied = to<XAdmin>().checkAuth(req, socket))
          return denied;
-      auto headers = allowCors(req, XAdmin::service);
+      auto headers = adminCors(req);
 
       if (target == "/sponsor")
       {

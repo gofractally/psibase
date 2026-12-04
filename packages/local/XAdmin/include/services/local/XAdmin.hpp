@@ -182,4 +182,38 @@ namespace LocalService
                 method(startSession),
                 method(options))
    PSIBASE_REFLECT_TABLES(XAdmin, XAdmin::Subjective, XAdmin::Session)
+
+   /// The CORS headers by which the admin page, and no other, may use a
+   /// local service on that service's own host: empty unless the request's
+   /// Origin is the admin host's. The page presents a token in the
+   /// Authorization header, which `Access-Control-Allow-Headers: *` does
+   /// not cover, so the headers are named. `methods`, if given, is what
+   /// the route takes.
+   inline std::vector<psibase::HttpHeader> adminCors(const psibase::HttpRequest& req,
+                                                     std::string_view            methods = {})
+   {
+      auto headers = psibase::allowCors(req, XAdmin::service);
+      if (headers.empty())
+         return headers;
+      for (auto& h : headers)
+      {
+         if (h.matches("Access-Control-Allow-Headers"))
+            h.value = "Content-Type, Authorization";
+         else if (h.matches("Access-Control-Allow-Methods") && !methods.empty())
+            h.value = std::string{methods};
+      }
+      headers.push_back({"Access-Control-Allow-Credentials", "true"});
+      return headers;
+   }
+
+   /// The answer to a CORS preflight (OPTIONS) of a route that is behind
+   /// x-admin's check. It is given before the check: a preflight carries
+   /// no credentials and changes nothing, and the answer says only that
+   /// the admin page may ask. Any other origin gets no CORS headers, and
+   /// its browser goes no further.
+   inline psibase::HttpReply adminPreflight(const psibase::HttpRequest& req,
+                                            std::string_view            methods)
+   {
+      return psibase::HttpReply{.headers = adminCors(req, methods)};
+   }
 }  // namespace LocalService

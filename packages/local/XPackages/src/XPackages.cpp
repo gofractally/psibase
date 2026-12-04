@@ -35,7 +35,7 @@ namespace
       return HttpReply{.status      = status,
                        .contentType = "application/html",
                        .body        = std::vector(msg.begin(), msg.end()),
-                       .headers     = allowCors(req, XAdmin::service)};
+                       .headers     = adminCors(req)};
    }
 }  // namespace
 
@@ -44,13 +44,12 @@ std::optional<psibase::HttpReply> XPackages::serveSys(psibase::HttpRequest      
 {
    check(getSender() == XHttp::service, "Wrong sender");
 
+   // Before the check: see adminPreflight
+   if (request.method == "OPTIONS")
+      return adminPreflight(request, "GET, POST, OPTIONS");
+
    if (auto reply = to<XAdmin>().checkAuth(request, socket))
       return reply;
-
-   if (request.method == "OPTIONS")
-   {
-      return HttpReply{.headers = allowCors(request, XAdmin::service)};
-   }
    auto target = request.path();
    if (target == "/preinstall" || target == "/prerm")
    {
@@ -80,7 +79,7 @@ std::optional<psibase::HttpReply> XPackages::serveSys(psibase::HttpRequest      
       {
          pendingTable.put(pending);
       }
-      return HttpReply{.headers = allowCors(request, XAdmin::service)};
+      return HttpReply{.headers = adminCors(request)};
    }
    else if (target == "/postinstall" || target == "/postrm")
    {
@@ -104,10 +103,12 @@ std::optional<psibase::HttpReply> XPackages::serveSys(psibase::HttpRequest      
          else
             table.put(package);
       }
-      return HttpReply{.headers = allowCors(request, XAdmin::service)};
+      return HttpReply{.headers = adminCors(request)};
    }
    else if (auto result = serveGraphQL(request, Query{}))
    {
+      for (auto& header : adminCors(request))
+         result->headers.push_back(std::move(header));
       return result;
    }
    return {};

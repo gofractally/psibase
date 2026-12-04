@@ -743,7 +743,10 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
             result.push_back(std::move(row));
          }
       }
-      HttpReply           reply{.status = HttpStatus::ok, .contentType = "application/json"};
+      // Read by the admin page, from its own host
+      HttpReply reply{.status      = HttpStatus::ok,
+                      .contentType = "application/json",
+                      .headers     = allowCorsCredentials(request, XAdmin::service)};
       psio::to_ijson(result, reply.body);
       return reply;
    }
@@ -759,7 +762,10 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
             result.push_back(std::move(row));
          }
       }
-      HttpReply           reply{.status = HttpStatus::ok, .contentType = "application/json"};
+      // Read by the admin page, from its own host
+      HttpReply reply{.status      = HttpStatus::ok,
+                      .contentType = "application/json",
+                      .headers     = allowCorsCredentials(request, XAdmin::service)};
       psio::to_ijson(result, reply.body);
       return reply;
    }

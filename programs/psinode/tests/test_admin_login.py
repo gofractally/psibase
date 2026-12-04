@@ -359,6 +359,28 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(admin.post('/admin_accounts', grant, bearer, origin=False).status_code, 401)
         self.assertEqual(admin.get('/config', bearer).status_code, 401)
 
+        # What a browser does first, on a service that is installed here
+        # for the purpose: the preflight, then the request
+        a.install_local(['XProxy'])
+        ask = {'Origin': admin.origin, 'Access-Control-Request-Method': 'POST',
+               'Access-Control-Request-Headers': 'authorization, content-type'}
+        for (service, path) in [('x-proxy', '/set_origin_server'), ('x-packages', '/preinstall'),
+                                ('x-http', '/register_server'), ('x-signup', '/config'), ('x-peers', '/connect')]:
+            reply = a.request('OPTIONS', path, service=service, headers=dict(REMOTE, **ask))
+            self.assertEqual(reply.status_code // 100, 2, service)
+            self.assertEqual(reply.headers.get('Access-Control-Allow-Origin'), admin.origin, service)
+            self.assertEqual(reply.headers.get('Access-Control-Allow-Headers'), 'Content-Type, Authorization', service)
+            reply = a.request('OPTIONS', path, service=service, headers=dict(REMOTE, **dict(ask, Origin='https://evil.a')))
+            self.assertNotIn('Access-Control-Allow-Origin', reply.headers, service)
+        reply = a.post('/graphql', service='x-proxy', headers=dict(REMOTE, Origin=admin.origin),
+                       json={'query': '{ __typename }'})
+        self.assertEqual(reply.status_code, 401)
+        self.assertEqual(reply.headers.get('Access-Control-Allow-Origin'), admin.origin)
+        reply = a.post('/graphql', service='x-proxy', json={'query': '{ __typename }'},
+                       headers=dict(REMOTE, Origin=admin.origin, Authorization='Bearer padm.' + token))
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.headers.get('Access-Control-Allow-Origin'), admin.origin)
+
         # Signing out leaves nothing usable
         self.assertEqual(admin.post('/admin-login/out', None, session).status_code, 204)
         self.assertEqual(peers(token), 401)

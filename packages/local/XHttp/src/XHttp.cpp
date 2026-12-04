@@ -777,6 +777,17 @@ auto XHttp::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
    // check comes back into x-http, so it is made as a recursive call. Without
    // that a refused request ended in "Cannot reenter service" (a 500, with
    // nothing done) instead of the 401.
+   // The admin page's preflight for this host's routes (/register_server,
+   // /unregister_server, /identity_gate, /transport_policy) is answered
+   // before the check: see adminPreflight. Any other OPTIONS request goes
+   // on as before.
+   if (request.method == "OPTIONS")
+   {
+      auto preflight = adminPreflight(request, "GET, POST, PUT, OPTIONS");
+      if (!preflight.headers.empty())
+         return preflight;
+   }
+
    if (auto reply = recurse().to<XAdmin>().checkAuth(request, socket))
       return reply;
 
