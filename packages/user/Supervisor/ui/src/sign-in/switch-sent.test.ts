@@ -43,3 +43,17 @@ describe("a visit the switching page sent on to the sign-in page", () => {
         expect(takeSent("tokens2", "bob")).toEqual({ confirmed: false });
     });
 });
+
+describe("the note that this page sends itself to log an account in again", () => {
+    it("stands once, for the app and the account it names", async () => {
+        const { noteRelogin, takeRelogin } = await import("./switch-sent");
+        noteRelogin("tokens", "alice-name");
+        expect(takeRelogin("tokens", "alice-name")).toBe(true);
+        expect(takeRelogin("tokens", "alice-name")).toBe(false);
+        noteRelogin("tokens", "alice-name");
+        expect(takeRelogin("tokens", "mallory1")).toBe(false);
+        noteRelogin("tokens", "alice-name");
+        expect(takeRelogin("exchange", "alice-name")).toBe(false);
+        expect(takeRelogin("tokens", "alice-name")).toBe(false);
+    });
+});

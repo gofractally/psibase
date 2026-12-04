@@ -59,6 +59,7 @@ describe("a line of the answer", () => {
     it("an error by its code; a code this page does not know is a refusal", () => {
         expect(readLine('{"error":"That name is taken","code":"name-taken"}', "a")).toEqual({ created: false, code: "name-taken" });
         expect(readLine('{"error":"x","code":"something-new"}', "a")).toEqual({ created: false, code: "refused" });
+        expect(readLine('{"error":"x","code":"other-browser"}', "a")).toEqual({ created: false, code: "other-browser" });
         expect(readLine('{"error":"x"}', "a")).toEqual({ created: false, code: "refused" });
     });
     it("a status, made safe to show; anything else is not read", () => {

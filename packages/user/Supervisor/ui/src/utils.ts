@@ -80,7 +80,29 @@ const getChainId = (): Promise<string> => {
 export const chainIdPromise: Promise<string> = getChainId();
 
 export let networkName: string | undefined;
+/**
+ * Whether this frame is under a page of the node's own (a host named `x-…`, such as the node's admin pages). No
+ * chain account is ever entered there: branding, a chain service behind the identity gate, would refuse the
+ * question, so it is not asked: the frame says at once what the node's refusal used to make it say.
+ */
+const underNodeOwnPage = (): boolean => {
+    try {
+        const above = window.location.ancestorOrigins;
+        const top = above && above.length ? above[above.length - 1] : undefined;
+        return !!top && new URL(top).hostname.split(".")[0].startsWith("x-");
+    } catch {
+        return false;
+    }
+};
+
 const getNetworkName = (): Promise<string> => {
+    if (!networkName && underNodeOwnPage()) {
+        // As when the node refuses the question for lack of a session: the page is told at once that there is no
+        // chain account here, so that what it asked of the supervisor fails now instead of waiting, and nothing more
+        // is loaded for it (no plugin, no query). Without asking the node anything.
+        requestSignIn();
+        return Promise.reject(new Error("sign-in required: no chain account is entered on a page of the node's own"));
+    }
     if (!networkName) {
         const url = siblingUrl(null, "branding", "/graphql");
         return postGraphQLGetJson<{ data: { networkName: string } }>(

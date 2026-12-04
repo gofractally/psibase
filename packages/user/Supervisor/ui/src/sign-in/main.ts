@@ -11,6 +11,7 @@
 // handle for what a passkey unlocked and asks the vault for public keys
 // and signatures (passkey.ts), and is handed one private key, the
 // account's active key, for the supervisor's key store.
+import { noteRelogin, takeRelogin } from "./switch-sent";
 import { settleArrivals } from "../arrived-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
 import {
@@ -1635,6 +1636,7 @@ const start = async () => {
                 // where the vault keeps none (or cannot be asked), the
                 // wording stays neutral.
                 const replaced = (await vaultKeepsKey(missing)) === true;
+                noteRelogin(query.get("app") ?? "", missing);
                 window.location.replace(
                     `${window.location.pathname}?${new URLSearchParams({
                         app: query.get("app") ?? "",
@@ -1804,7 +1806,11 @@ const start = async () => {
 // Sent from the account step: this account's key is not in the
         // vault, and logging in to it with its passkey puts it there.
         const relogin = query.get("relogin");
-        if (relogin && ANY_NAME_RULE.test(relogin) && query.get("why") === "replaced") {
+        // ONLY ON THIS PAGE'S OWN WORD (switch-sent.ts `noteRelogin`), or where the app is entered as that account
+        // already. `relogin` in an address anybody wrote is dropped, and the visit goes on as any other: nothing is
+        // chosen for the app, and no passkey is asked for.
+        const reloginMeant = !!relogin && ANY_NAME_RULE.test(relogin) && (takeRelogin(query.get("app") ?? "", relogin) || accountFor(destination.app) === relogin);
+        if (relogin && reloginMeant && query.get("why") === "replaced") {
             // The account's keys on the chain are no longer the ones this
             // browser has (they were replaced on another device): said,
             // with the account's name filled in and its passkey offered.
@@ -1819,7 +1825,13 @@ const start = async () => {
                 `The keys of ${relogin} were replaced on another device, so this browser can no longer sign as ${relogin}. Log in with ${relogin}'s passkey to use it here again.`;
             return;
         }
-        if (relogin && ANY_NAME_RULE.test(relogin)) {
+        if (relogin && !reloginMeant) {
+            const kept = new URLSearchParams(window.location.search);
+            kept.delete("relogin");
+            kept.delete("again");
+            window.history.replaceState(null, "", `${window.location.pathname}?${kept}`);
+        }
+        if (relogin && reloginMeant) {
             const kept = new URLSearchParams(window.location.search);
             kept.delete("relogin");
             window.history.replaceState(null, "", `${window.location.pathname}?${kept}`);

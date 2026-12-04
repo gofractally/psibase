@@ -65,12 +65,13 @@ export type FinaliseCode =
     | "closed"
     | "no-funds"
     | "not-confirmed"
+    | "other-browser"
     | "unreachable"
     | "refused";
 
 export type Outcome = { created: true } | { created: false; code: FinaliseCode };
 
-const CODES: FinaliseCode[] = ["name-taken", "name-invalid", "ticket-unknown", "ticket-expired", "not-verified", "closed", "no-funds", "not-confirmed"];
+const CODES: FinaliseCode[] = ["name-taken", "name-invalid", "ticket-unknown", "ticket-expired", "not-verified", "closed", "no-funds", "not-confirmed", "other-browser"];
 
 /** What one line of the answer says: a status to show, the result, or nothing this page reads. */
 export const readLine = (line: string, name: string): { status: string } | Outcome | undefined => {
@@ -101,7 +102,9 @@ export const finalise = async (address: string, body: object, name: string, onSt
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
-            credentials: "omit",
+            // (With the sign-up service's own cookie for this ticket: a ticket counts only in the browser it was
+            // issued to, and the service answers this origin, and no other, with credentials.)
+            credentials: "include",
             cache: "no-store",
             referrerPolicy: "no-referrer",
         });

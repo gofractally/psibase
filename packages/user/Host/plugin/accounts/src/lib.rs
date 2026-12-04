@@ -32,7 +32,15 @@ impl API for HostAccounts {
 
 impl ActiveApp for HostAccounts {
     fn login(user: String) -> Result<(), Error> {
-        let app = get_assert_top_level_app("login", &[])?;
+        // NOT FOR AN APP: an app's own page (or its plugin) could otherwise
+        // enter the app as any account it was ever entered as, with no
+        // question: after the visitor logged out of it (logging out keeps
+        // the connection), or in place of the account they chose. Who an
+        // app is entered as changes only by the visitor's word, on the
+        // supervisor's own pages (gofractally/psibase#2390); an app asks
+        // for a switch through the library's `switchTo`.
+        check_caller(&["supervisor", "host"], "login@host:accounts/active-app");
+        let app = Client::get_active_app();
 
         if app != Client::get_receiver()
             && !UserTable::new(&user).get_connected_apps().contains(&app)

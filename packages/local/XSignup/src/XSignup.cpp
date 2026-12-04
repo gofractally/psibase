@@ -884,6 +884,45 @@ namespace
       return differ == 0;
    }
 
+   // The cookie that ties a ticket to the browser it was issued to
+   // (gofractally/psibase#2390). The ticket is in addresses, and so can be
+   // handed to another person; the secret in this cookie cannot. Its name
+   // comes from the ticket, so that sign-ups in two tabs each keep their
+   // own.
+   std::string ticketCookieName(std::string_view ticket)
+   {
+      return "__Host-SIGNUP-T-" + sha256Hex(ticket).substr(0, 8);
+   }
+
+   // Sets the cookie of `row`'s browser for as long as the ticket lives
+   // from now (and so clears it for a ticket that has expired).
+   // Lax, not Strict: the name page is reached by a navigation from the
+   // provider's site, and again from the vault's.
+   HttpHeader ticketCookie(const SignupTicket& row, std::string_view secret)
+   {
+      auto left = std::chrono::duration_cast<std::chrono::seconds>(
+                      row.expires - wallNow() + std::chrono::microseconds(999999))
+                      .count();
+      return {"Set-Cookie", ticketCookieName(row.ticket) + "=" + std::string{secret} +
+                                "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=" +
+                                std::to_string(std::max<std::int64_t>(left, 0))};
+   }
+
+   // The secret of `row`'s cookie as this request shows it, if the request
+   // comes from the browser the ticket was issued to. A ticket with no
+   // browser has no holder.
+   std::optional<std::string> holderSecret(const HttpRequest& req, const SignupTicket& row)
+   {
+      std::string shown;
+      for (auto value : req.getCookie(ticketCookieName(row.ticket)))
+         shown = std::string{value};
+      if (row.browser.empty() || !sameHash(sha256Hex(shown), row.browser))
+         return std::nullopt;
+      return shown;
+   }
+
+   constexpr auto otherBrowserText = "This sign-up was started in another browser. Start again.";
+
    // The provider sends the browser here. For a round trip of the sign-in
    // page nothing is trusted yet: the code is parked, and the sign-in page,
    // holding the secret, must claim it. For one that /begin started there
@@ -1224,18 +1263,28 @@ namespace
       table.put(row);
    }
 
-   SignupTicket issueTicket(const std::optional<SignupLink>& link,
+   // A ticket as it is made. It is issued to the browser that asked: `secret` goes to it in
+   // a cookie with the answer (ticketCookie), and the row keeps its hash.
+   struct IssuedTicket
+   {
+      SignupTicket row;
+      std::string  secret;
+   };
+
+   IssuedTicket issueTicket(const std::optional<SignupLink>& link,
                             std::string_view                 guest,
                             std::string_view                 app  = {},
                             std::string_view                 path = {},
                             std::string                      id   = newTicketId())
    {
-      auto         now = wallNow();
+      auto         now    = wallNow();
+      auto         secret = newTicketId();
       SignupTicket ticket{.ticket  = std::move(id),
                           .guest   = std::string{guest},
                           .expires = now + ticketTtl,
                           .app     = std::string{app},
-                          .path    = std::string{path}};
+                          .path    = std::string{path},
+                          .browser = sha256Hex(secret)};
       if (link)
       {
          ticket.provider = link->provider;
@@ -1301,7 +1350,7 @@ namespace
          }
          table.put(ticket);
       }
-      return ticket;
+      return IssuedTicket{std::move(ticket), std::move(secret)};
    }
 
    std::optional<SignupTicket> readTicket(std::string_view id)
@@ -1418,6 +1467,8 @@ namespace
          text = "This sign-up is not known here. Start again.";
       else if (code == "ticket-expired")
          text = "This sign-up has expired. Start again.";
+      else if (code == "other-browser")
+         text = otherBrowserText;
       else if (code == "not-verified")
          text = "Sign in with a provider before creating an account.";
       else if (code == "closed")
@@ -1522,10 +1573,14 @@ namespace
 
    // The work of POST /finalise, once the request is known to be the
    // vault's and well formed. `owner` and `active` are the keys of `body`
-   // as auth-sig takes them, set when `body` has them.
-   FinaliseOutcome finaliseTicket(const FinaliseRequest&                 body,
+   // as auth-sig takes them, set when `body` has them. `req` is looked at
+   // for the ticket's cookie only; `cookie` is set to what the answer does
+   // with that cookie, when it does anything.
+   FinaliseOutcome finaliseTicket(const HttpRequest&                     req,
+                                  const FinaliseRequest&                 body,
                                   const std::optional<AuthSig::KeySpec>& owner,
-                                  const std::optional<AuthSig::KeySpec>& active)
+                                  const std::optional<AuthSig::KeySpec>& active,
+                                  std::optional<HttpHeader>&             cookie)
    {
       auto answer = [](std::vector<char> line) { return FinaliseOutcome{.line = std::move(line)}; };
       if (!validTicketId(body.ticket))
@@ -1537,9 +1592,19 @@ namespace
       if (!found)
          return answer(errorLine("ticket-unknown"));
       auto row = std::move(*found);
+      // The ticket's text is not enough: it is taken from the browser it
+      // was issued to. Any other changes nothing, and is told nothing of
+      // the ticket.
+      auto secret = holderSecret(req, row);
+      if (!secret)
+         return answer(errorLine("other-browser"));
       if (row.expires <= wallNow())
+      {
+         cookie = ticketCookie(row, {});
          return answer(errorLine("ticket-expired"));
+      }
       touchTicket(row);
+      cookie = ticketCookie(row, *secret);
 
       // A creation that is in progress or done is what this ticket has:
       // whatever name and keys this request brings, it is answered with
@@ -1630,7 +1695,8 @@ namespace
          won = true;
       }
       if (!won)
-         return finaliseTicket(FinaliseRequest{.ticket = body.ticket}, std::nullopt, std::nullopt);
+         return finaliseTicket(req, FinaliseRequest{.ticket = body.ticket}, std::nullopt,
+                               std::nullopt, cookie);
 
       auto trx = to<XKeys>().signTxFor(
           creationActions(config.sponsor, name, *owner, *active, funded), finaliseSeconds);
@@ -1676,9 +1742,13 @@ namespace
       return originOf(req, vault);
    }
 
+   // The vault's page asks with credentials (the ticket's cookie), so the
+   // answer names the vault's origin itself and allows them. `origin` is
+   // always what vaultOrigin gave.
    std::vector<HttpHeader> finaliseHeaders(std::string_view origin)
    {
       return {{"Access-Control-Allow-Origin", std::string{origin}},
+              {"Access-Control-Allow-Credentials", "true"},
               {"Cache-Control", "no-store"},
               {"Vary", "Origin"}};
    }
@@ -1807,10 +1877,24 @@ namespace
       PSIO_REFLECT(TicketReply, attr(ticket, utf8))
    };
 
-   // POST /ticket: a ticket for the calling guest's sign-up.
+   // A reply to the supervisor's page that sets a cookie, or the preflight
+   // of one: the page asks with credentials, which the reply must allow by
+   // name. Only a reply that names the supervisor's origin already does.
+   void allowCredentials(std::vector<HttpHeader>& headers)
+   {
+      if (HttpHeader::get(headers, "Access-Control-Allow-Origin"))
+         headers.push_back({"Access-Control-Allow-Credentials", "true"});
+   }
+
+   // POST /ticket: a ticket for the calling guest's sign-up, issued to the
+   // browser that asks.
    HttpReply serveTicket(const HttpRequest& req, const SessionInfo& session)
    {
-      return json(req, TicketReply{issueTicket(linkOfGuest(session.guest), session.guest).ticket});
+      auto issued = issueTicket(linkOfGuest(session.guest), session.guest);
+      auto reply  = json(req, TicketReply{issued.row.ticket});
+      allowCredentials(reply.headers);
+      reply.headers.push_back(ticketCookie(issued.row, issued.secret));
+      return reply;
    }
 
    // POST /finalise, and its preflight
@@ -1821,6 +1905,7 @@ namespace
          return failNoCors(HttpStatus::forbidden, "Only the vault's pages finalise a sign-up.");
       if (req.method == "OPTIONS")
          return HttpReply{.headers = {{"Access-Control-Allow-Origin", *origin},
+                                      {"Access-Control-Allow-Credentials", "true"},
                                       {"Access-Control-Allow-Methods", "POST"},
                                       {"Access-Control-Allow-Headers", "content-type"},
                                       {"Vary", "Origin"}}};
@@ -1856,8 +1941,9 @@ namespace
             return bad("Unsupported public key.");
       }
 
-      auto              outcome = finaliseTicket(body, owner, active);
-      std::vector<char> lines;
+      std::optional<HttpHeader> cookie;
+      auto                      outcome = finaliseTicket(req, body, owner, active, cookie);
+      std::vector<char>         lines;
       if (outcome.submitted)
          lines = lineOf(StatusLine{waitingText});
       if (outcome.hold)
@@ -1867,7 +1953,10 @@ namespace
          outcome.line = errorLine("not-confirmed");
       }
       lines.insert(lines.end(), outcome.line.begin(), outcome.line.end());
-      return finaliseReply(*origin, std::move(lines));
+      auto reply = finaliseReply(*origin, std::move(lines));
+      if (cookie)
+         reply.headers.push_back(std::move(*cookie));
+      return reply;
    }
 
    // ------------------------------------------------------ the own pages
@@ -2073,8 +2162,8 @@ namespace
    };
 
    // POST /begin: the first request of a sign-up, from the first page. It
-   // needs no session and sets no cookie: the ticket it makes is all the
-   // browser carries from here on.
+   // needs no session. The ticket it makes is issued to this browser: the
+   // answer sets the ticket's cookie, and the ticket counts only with it.
    HttpReply serveBegin(const HttpRequest& req, std::optional<std::int32_t> socket)
    {
       if (auto refused = notOwnRequest(req))
@@ -2099,14 +2188,17 @@ namespace
          auto id   = newTicketId();
          auto link = linkTicket(devProvider, id, "developer");
          check(link.has_value(), "a new ticket has no account");
-         return ownJson(BeginReply{issueTicket(link, {}, body.app, body.path, id).ticket,
-                                   std::nullopt});
+         auto issued = issueTicket(link, {}, body.app, body.path, id);
+         auto reply  = ownJson(BeginReply{issued.row.ticket, std::nullopt});
+         reply.headers.push_back(ticketCookie(issued.row, issued.secret));
+         return reply;
       }
 
       auto provider = findProvider(config, body.provider);
       if (!provider)
          return ownError(HttpStatus::notFound, "Unknown sign-in provider.");
-      auto ticket = issueTicket(std::nullopt, {}, body.app, body.path);
+      auto  issued = issueTicket(std::nullopt, {}, body.app, body.path);
+      auto& ticket = issued.row;
       // The provider's answer is taken only from the browser that began
       // here: it is given a secret in a cookie, and the round trip keeps
       // the secret's hash. Without that, somebody could sign in at the
@@ -2129,6 +2221,7 @@ namespace
                "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=" +
                std::to_string(std::chrono::duration_cast<std::chrono::seconds>(authRequestTtl)
                                   .count())});
+      reply.headers.push_back(ticketCookie(ticket, issued.secret));
       return reply;
    }
 
@@ -2243,8 +2336,20 @@ namespace
          row = readTicket(body.ticket);
       if (!row)
          return ownError(HttpStatus::notFound, "This sign-up is not known here.");
+      // Only the browser the ticket was issued to is told anything of it.
+      auto secret = holderSecret(req, *row);
+      if (!secret)
+      {
+         auto reply   = ownJson(ErrorLine{otherBrowserText, "other-browser"});
+         reply.status = HttpStatus::forbidden;
+         return reply;
+      }
       if (row->expires <= wallNow())
-         return ownError(HttpStatus::gone, "This sign-up has expired.");
+      {
+         auto reply = ownError(HttpStatus::gone, "This sign-up has expired.");
+         reply.headers.push_back(ticketCookie(*row, {}));
+         return reply;
+      }
       touchTicket(*row);
 
       TicketInfo info{.state = "started", .app = row->app, .path = row->path};
@@ -2269,7 +2374,36 @@ namespace
          if (link)
             info.handle = link->handle;
       }
-      return ownJson(info);
+      auto reply = ownJson(info);
+      reply.headers.push_back(ticketCookie(*row, *secret));
+      return reply;
+   }
+
+   // GET /name: the name page. With a ticket that is known it is the page
+   // only in the browser the ticket was issued to; any other is sent to the
+   // first page, as a browser that did not begin is on the way back from
+   // the provider. (A ticket that is not known is the page's to explain.)
+   std::optional<HttpReply> serveNamePage(const HttpRequest& req)
+   {
+      auto page = servePage(req, "/name");
+      if (req.method != "GET")
+         return page;
+      auto                        id = req.query<TicketInfoRequest>().ticket;
+      std::optional<SignupTicket> row;
+      if (validTicketId(id))
+         row = readTicket(id);
+      if (!row)
+         return page;
+      auto secret = holderSecret(req, *row);
+      if (!secret)
+      {
+         if (row->expires <= wallNow())
+            row.reset();
+         return toHow(row, "other-browser");
+      }
+      // For the time the ticket has left: none, for one that has expired.
+      page->headers.push_back(ticketCookie(*row, row->expires <= wallNow() ? "" : *secret));
+      return page;
    }
 
    // ------------------------------------------------------- account lists
@@ -2617,9 +2751,12 @@ auto XSignup::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
       return reply;
 
    auto target = request.path();
-   // The vault's pages only, and no session: the ticket is the credential.
+   // The vault's pages only, and no session: the ticket, from the browser
+   // it was issued to.
    if (target == "/finalise")
       return serveFinalise(request, *socket);
+   if (target == "/name")
+      return serveNamePage(request);
    // This host's own pages, and what they ask before there is any session
    if (auto page = servePage(request, target))
       return page;
@@ -2628,7 +2765,13 @@ auto XSignup::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
    if (request.method != "OPTIONS" && target == "/ticket/info")
       return serveTicketInfo(request);
    if (request.method == "OPTIONS")
-      return HttpReply{.headers = cors(request)};
+   {
+      HttpReply preflight{.headers = cors(request)};
+      // Its answer sets the ticket's cookie (serveTicket).
+      if (target == "/ticket")
+         allowCredentials(preflight.headers);
+      return preflight;
+   }
 
    if (target == "/oauth/callback")
    {

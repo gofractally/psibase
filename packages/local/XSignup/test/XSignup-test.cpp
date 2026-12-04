@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <map>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/testerApi.hpp>
@@ -215,6 +216,16 @@ namespace
       return {};
    }
 
+   // Every cookie a reply sets, as it sets it
+   std::vector<std::string> cookiesOf(const HttpReply& reply)
+   {
+      std::vector<std::string> result;
+      for (auto& h : reply.headers)
+         if (h.matches("set-cookie"))
+            result.push_back(h.value);
+      return result;
+   }
+
    // The lines of a finalise answer. Each ends in a newline.
    std::vector<FinaliseLine> linesOf(const HttpReply& reply)
    {
@@ -369,19 +380,72 @@ namespace
          REQUIRE(!trace.error);
       }
 
-      // A ticket for the guest's sign-up
+      // The browser the fixture is: the ticket cookies this host gave it,
+      // by name. A request about a ticket shows that ticket's cookie (a
+      // browser shows all of them; the service reads that one).
+      std::map<std::string, std::string> jar;
+
+      static std::string ticketCookieName(const std::string& ticket)
+      {
+         auto hash = sha256(ticket.data(), ticket.size());
+         return "__Host-SIGNUP-T-" + hex(std::vector<char>(hash.begin(), hash.end())).substr(0, 8);
+      }
+
+      void keep(const HttpReply& reply)
+      {
+         for (const auto& h : reply.headers)
+            if (h.matches("set-cookie") && h.value.starts_with("__Host-SIGNUP-T-"))
+            {
+               auto pair = h.value.substr(0, h.value.find(';'));
+               auto eq   = pair.find('=');
+               if (eq + 1 == pair.size())
+                  jar.erase(pair.substr(0, eq));
+               else
+                  jar[pair.substr(0, eq)] = pair.substr(eq + 1);
+            }
+      }
+
+      // The cookie ("name=value") this browser holds for a ticket, or nothing
+      std::string cookieOf(const std::string& ticket)
+      {
+         auto name = ticketCookieName(ticket);
+         auto pos  = jar.find(name);
+         return pos == jar.end() ? std::string{} : name + "=" + pos->second;
+      }
+
+      // The same, for the ticket a request's body names
+      std::string cookieFor(const std::string& json)
+      {
+         const std::string key = "\"ticket\":\"";
+         auto              pos = json.find(key);
+         if (pos == std::string::npos)
+            return {};
+         auto start = pos + key.size();
+         return cookieOf(json.substr(start, json.find('"', start) - start));
+      }
+
+      // A ticket for the guest's sign-up, issued to this browser
       std::string ticket(const Guest& guest)
       {
-         return as(guest).post<TicketReply>("/ticket", RawJson{"{}"}).ticket;
+         auto reply = as(guest).post<HttpReply>("/ticket", RawJson{"{}"});
+         REQUIRE(reply.status == HttpStatus::ok);
+         keep(reply);
+         return psio::from_ijson<TicketReply>(std::string(reply.body.begin(), reply.body.end()))
+             .ticket;
       }
 
       // A finalise request as the vault's page sends it, or with another
-      // Origin, or (empty) with none
-      HttpRequest finaliseRequest(const std::string& json, const std::string& origin = vaultOrigin)
+      // Origin, or (empty) with none. It shows the cookie this browser holds
+      // for the ticket, or the one given (empty: none).
+      HttpRequest finaliseRequest(const std::string&                json,
+                                  const std::string&                origin = vaultOrigin,
+                                  const std::optional<std::string>& cookie = std::nullopt)
       {
          HttpRequestBuilder builder{XSignup::service};
          if (!origin.empty())
             builder.header("Origin", origin);
+         if (auto shown = cookie.value_or(cookieFor(json)); !shown.empty())
+            builder.header("Cookie", shown);
          return builder.post("/finalise", RawJson{json});
       }
 
@@ -432,14 +496,19 @@ namespace
 
       // A request of the service's own pages, or one with another Origin,
       // or (empty) with none
-      HttpReply own(const std::string& path,
-                    const std::string& json,
-                    const std::string& origin = ownOrigin)
+      HttpReply own(const std::string&                path,
+                    const std::string&                json,
+                    const std::string&                origin = ownOrigin,
+                    const std::optional<std::string>& cookie = std::nullopt)
       {
          HttpRequestBuilder builder{XSignup::service};
          if (!origin.empty())
             builder.header("Origin", origin);
-         return t.http(builder.post(path, RawJson{json}));
+         if (auto shown = cookie.value_or(cookieFor(json)); !shown.empty())
+            builder.header("Cookie", shown);
+         auto reply = t.http(builder.post(path, RawJson{json}));
+         keep(reply);
+         return reply;
       }
       HttpReply begin(const std::string& provider, const std::string& app, const std::string& path)
       {
@@ -962,7 +1031,8 @@ TEST_CASE("x-signup: the node creates the account of a ticket")
    CHECK(lines[1].account == "finalise1");
    CHECK(headerOf(reply, "access-control-allow-origin") == vaultOrigin);
    CHECK(headerOf(reply, "cache-control") == "no-store");
-   CHECK(headerOf(reply, "access-control-allow-credentials").empty());
+   // The vault's page asks with the ticket's cookie.
+   CHECK(headerOf(reply, "access-control-allow-credentials") == "true");
 
    // The account exists, with the keys that were given. Nobody pushed
    // anything: the node took the transaction from the service.
@@ -1039,6 +1109,7 @@ TEST_CASE("x-signup: finalise answers the vault's pages only")
       auto reply = f.t.http(f.finaliseRequest(body, origin));
       CHECK(reply.status == HttpStatus::forbidden);
       CHECK(headerOf(reply, "access-control-allow-origin").empty());
+      CHECK(headerOf(reply, "access-control-allow-credentials").empty());
 
       HttpRequestBuilder builder{XSignup::service};
       if (!origin.empty())
@@ -1048,6 +1119,7 @@ TEST_CASE("x-signup: finalise answers the vault's pages only")
                                     .request("OPTIONS", "/finalise"));
       CHECK(preflight.status == HttpStatus::forbidden);
       CHECK(headerOf(preflight, "access-control-allow-origin").empty());
+      CHECK(headerOf(preflight, "access-control-allow-credentials").empty());
    }
    CHECK(!f.taken("vaultonly1"));
    CHECK(!f.status(guest).link->pending);
@@ -1064,7 +1136,8 @@ TEST_CASE("x-signup: finalise answers the vault's pages only")
       CHECK(headerOf(preflight, "access-control-allow-origin") == vaultOrigin);
       CHECK(headerOf(preflight, "access-control-allow-methods") == "POST");
       CHECK(headerOf(preflight, "access-control-allow-headers") == "content-type");
-      CHECK(headerOf(preflight, "access-control-allow-credentials").empty());
+      // With credentials: the origin by name, never `*`.
+      CHECK(headerOf(preflight, "access-control-allow-credentials") == "true");
    }
 
    // A body that is not a finalise request is the one thing answered 400.
@@ -1270,11 +1343,11 @@ TEST_CASE("x-signup: a sign-up begun on the service's own page")
    Fixture f;
    Key     owner, active;
 
-   // The first request: no session, no cookie; the development provider
-   // has no page and answers at once.
+   // The first request: no session; the development provider has no page
+   // and answers at once. The ticket is issued to this browser.
    auto reply = f.begin("dev", "homepage", "/welcome?from=menu");
    REQUIRE(reply.status == HttpStatus::ok);
-   CHECK(headerOf(reply, "set-cookie").empty());
+   CHECK(headerOf(reply, "set-cookie").starts_with("__Host-SIGNUP-T-"));
    CHECK(headerOf(reply, "cache-control") == "no-store");
    CHECK(headerOf(reply, "access-control-allow-origin").empty());
    auto begun = psio::from_ijson<BeginReply>(std::string(reply.body.begin(), reply.body.end()));
@@ -1418,8 +1491,17 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
    CHECK(mine.cookie.find('=') == std::string("__Host-SIGNUP-").size() + 8);
    CHECK(mine.cookie.size() == std::string("__Host-SIGNUP-").size() + 8 + 1 + 43);
    CHECK(mine.attributes == "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600");
-   // The development provider has no round trip, and sets none.
-   CHECK(headerOf(f.begin("dev", "homepage", "/"), "set-cookie").empty());
+   // The development provider has no round trip, and sets none: only the
+   // cookie of its ticket.
+   CHECK(cookiesOf(f.begin("dev", "homepage", "/")).size() == 1);
+   CHECK(headerOf(f.begin("dev", "homepage", "/"), "set-cookie").starts_with("__Host-SIGNUP-T-"));
+   // A round trip's answer sets both: its own first, then the ticket's.
+   {
+      auto set = cookiesOf(f.begin("x", "homepage", "/"));
+      REQUIRE(set.size() == 2);
+      CHECK(!set[0].starts_with("__Host-SIGNUP-T-"));
+      CHECK(set[1].starts_with("__Host-SIGNUP-T-"));
+   }
    REQUIRE(begun.url);
    CHECK(begun.url->starts_with("https://x.com/i/oauth2/authorize?"));
    CHECK(begun.url->find("%2F%2Fx-signup.psibase.io%2Foauth%2Fcallback&") != std::string::npos);
@@ -1509,6 +1591,171 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
       CHECK(reply.status == HttpStatus::found);
       CHECK(headerOf(reply, "location").find("sign-in.html?step=account&provider_error=expired") !=
             std::string::npos);
+   }
+}
+
+TEST_CASE("x-signup: a ticket counts only in the browser it was issued to")
+{
+   Fixture f;
+   Key     owner, active;
+   auto    nameOf  = [](const std::string& cookie) { return cookie.substr(0, cookie.find('=')); };
+   auto    valueOf = [](const std::string& cookie) { return cookie.substr(cookie.find('=') + 1); };
+   auto    page    = [&](const std::string& ticket, const std::string& cookie)
+   {
+      auto client = f.t.http(XSignup::service);
+      if (!cookie.empty())
+         client.header("Cookie", cookie);
+      return client.get<HttpReply>("/name?ticket=" + ticket);
+   };
+   const std::string attributes = "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600";
+
+   // The ticket comes with a secret of its own, for this host only, that
+   // no script reads, for as long as the ticket lives. Its name comes from
+   // the ticket; the secret is in the cookie and nowhere else.
+   auto reply = f.begin("dev", "homepage", "/welcome");
+   REQUIRE(reply.status == HttpStatus::ok);
+   auto mine = psio::from_ijson<BeginReply>(std::string(reply.body.begin(), reply.body.end()));
+   auto set  = cookiesOf(reply);
+   REQUIRE(set.size() == 1);
+   auto mineCookie = set[0].substr(0, set[0].find(';'));
+   CHECK(nameOf(mineCookie) == Fixture::ticketCookieName(mine.ticket));
+   CHECK(nameOf(mineCookie).size() == std::string("__Host-SIGNUP-T-").size() + 8);
+   CHECK(valueOf(mineCookie).size() == 43);
+   CHECK(set[0].substr(mineCookie.size()) == attributes);
+   CHECK(std::string(reply.body.begin(), reply.body.end()).find(valueOf(mineCookie)) ==
+         std::string::npos);
+   CHECK(f.cookieOf(mine.ticket) == mineCookie);
+
+   // Somebody else's sign-up, verified as them, whose ticket this browser
+   // is handed in a link: this browser holds its own cookie, not that one.
+   reply       = f.begin("dev", "homepage", "/welcome");
+   auto theirs = psio::from_ijson<BeginReply>(std::string(reply.body.begin(), reply.body.end()));
+   auto theirCookie = f.cookieOf(theirs.ticket);
+   REQUIRE(!theirCookie.empty());
+   CHECK(nameOf(theirCookie) != nameOf(mineCookie));
+   CHECK(valueOf(theirCookie) != valueOf(mineCookie));
+
+   const std::string back = "/?app=homepage&path=%2Fwelcome&provider_error=other-browser";
+   for (const std::string cookie :
+        {std::string{}, mineCookie, nameOf(theirCookie) + "=" + valueOf(mineCookie),
+         nameOf(theirCookie) + "=", nameOf(theirCookie) + "=" + std::string(43, 'A'),
+         nameOf(mineCookie) + "=" + valueOf(theirCookie)})
+   {
+      INFO(cookie);
+      // The name page: the first page instead, which says so.
+      auto shown = page(theirs.ticket, cookie);
+      CHECK(shown.status == HttpStatus::seeOther);
+      CHECK(headerOf(shown, "location") == back);
+      CHECK(cookiesOf(shown).empty());
+      CHECK(shown.body.empty());
+      // What the name page asks: nothing of the ticket.
+      auto told = f.own("/ticket/info", f.finaliseBody(theirs.ticket), ownOrigin, cookie);
+      CHECK(told.status == HttpStatus::forbidden);
+      auto said = psio::from_ijson<FinaliseLine>(std::string(told.body.begin(), told.body.end()));
+      CHECK(said.code == "other-browser");
+      CHECK(said.error.value_or("").find("another browser") != std::string::npos);
+      CHECK(std::string(told.body.begin(), told.body.end()).find("developer") == std::string::npos);
+      CHECK(cookiesOf(told).empty());
+      // The vault's page: no account, and the ticket is not touched.
+      for (const auto& body : {f.finaliseBody(theirs.ticket),
+                               f.finaliseBody(theirs.ticket, "handed001", owner, active)})
+      {
+         auto pending = f.t.asyncHttp(f.finaliseRequest(body, vaultOrigin, cookie));
+         auto answer  = pending.poll();
+         REQUIRE(answer.has_value());
+         auto lines = linesOf(*answer);
+         REQUIRE(lines.size() == 1);
+         CHECK(lines[0].code == "other-browser");
+         CHECK(headerOf(*answer, "access-control-allow-origin") == vaultOrigin);
+         CHECK(headerOf(*answer, "access-control-allow-credentials") == "true");
+         CHECK(cookiesOf(*answer).empty());
+      }
+      CHECK(!f.taken("handed001"));
+   }
+
+   // In the browser it was issued to, each step is taken, and sets the
+   // cookie again, unchanged, for the time the ticket has left.
+   auto shown = page(theirs.ticket, theirCookie);
+   CHECK(shown.status == HttpStatus::ok);
+   CHECK(shown.contentType == "text/html");
+   CHECK(cookiesOf(shown) == std::vector{theirCookie + attributes});
+   CHECK(std::string(shown.body.begin(), shown.body.end()).find(valueOf(theirCookie)) ==
+         std::string::npos);
+   // (Among the cookies of other sign-ups, as a browser sends them.)
+   CHECK(page(theirs.ticket, mineCookie + "; " + theirCookie).status == HttpStatus::ok);
+   auto told = f.info(theirs.ticket);
+   CHECK(told.status == HttpStatus::ok);
+   CHECK(cookiesOf(told) == std::vector{theirCookie + attributes});
+   CHECK(std::string(told.body.begin(), told.body.end()).find(valueOf(theirCookie)) ==
+         std::string::npos);
+   CHECK(f.infoOf(theirs.ticket).state == "verified");
+   {
+      auto pending = f.t.asyncHttp(f.finaliseRequest(f.finaliseBody(theirs.ticket)));
+      auto answer  = pending.poll();
+      REQUIRE(answer.has_value());
+      CHECK(codeOf(*answer) == "not-confirmed");
+      CHECK(cookiesOf(*answer) == std::vector{theirCookie + attributes});
+   }
+   auto lines = linesOf(f.finalise(f.finaliseBody(theirs.ticket, "handed002", owner, active)));
+   CHECK(lines.back().created == true);
+   CHECK(lines.back().account == "handed002");
+   // The cookie is kept when the account exists: asking again is answered.
+   CHECK(f.infoOf(theirs.ticket).state == "created");
+   CHECK(linesOf(f.finalise(f.finaliseBody(theirs.ticket))).back().created == true);
+   CHECK(page(theirs.ticket, theirCookie).status == HttpStatus::ok);
+   CHECK(page(theirs.ticket, "").status == HttpStatus::seeOther);
+
+   // A ticket nobody was given, or no ticket: the page, which says so.
+   CHECK(page(std::string(43, 'A'), "").status == HttpStatus::ok);
+   CHECK(page("abc", "").status == HttpStatus::ok);
+   CHECK(cookiesOf(page(std::string(43, 'A'), mineCookie)).empty());
+
+   // A ticket of the sign-in page's flow is issued to the browser that
+   // asks for it, in the same way: the supervisor's page asks with
+   // credentials, and is answered by name.
+   {
+      auto       guest      = TestGuest::login(f.t);
+      const auto supervisor = std::string{"https://supervisor.psibase.io"};
+      f.link(guest);
+      auto issued =
+          f.as(guest).header("Origin", supervisor).post<HttpReply>("/ticket", RawJson{"{}"});
+      REQUIRE(issued.status == HttpStatus::ok);
+      auto ticket =
+          psio::from_ijson<TicketReply>(std::string(issued.body.begin(), issued.body.end())).ticket;
+      auto given = cookiesOf(issued);
+      REQUIRE(given.size() == 1);
+      auto cookie = given[0].substr(0, given[0].find(';'));
+      CHECK(nameOf(cookie) == Fixture::ticketCookieName(ticket));
+      CHECK(given[0].substr(cookie.size()) == attributes);
+      CHECK(headerOf(issued, "access-control-allow-origin") == supervisor);
+      CHECK(headerOf(issued, "access-control-allow-credentials") == "true");
+      auto preflight = f.t.http(HttpRequestBuilder{XSignup::service}
+                                    .header("Origin", supervisor)
+                                    .header("Access-Control-Request-Method", "POST")
+                                    .header("Access-Control-Request-Headers", "authorization")
+                                    .request("OPTIONS", "/ticket"));
+      CHECK(headerOf(preflight, "access-control-allow-origin") == supervisor);
+      CHECK(headerOf(preflight, "access-control-allow-credentials") == "true");
+      // No other origin is, and no other route of the sign-in page.
+      auto elsewhere =
+          f.as(guest).header("Origin", vaultOrigin).post<HttpReply>("/ticket", RawJson{"{}"});
+      CHECK(headerOf(elsewhere, "access-control-allow-origin").empty());
+      CHECK(headerOf(elsewhere, "access-control-allow-credentials").empty());
+      auto status = f.as(guest).header("Origin", supervisor).get<HttpReply>("/status");
+      CHECK(headerOf(status, "access-control-allow-credentials").empty());
+
+      // Verified already (the guest has a link), and good only with its cookie.
+      for (const std::string shownCookie : {std::string{}, mineCookie})
+      {
+         auto pending = f.t.asyncHttp(f.finaliseRequest(
+             f.finaliseBody(ticket, "handed003", owner, active), vaultOrigin, shownCookie));
+         auto answer  = pending.poll();
+         REQUIRE(answer.has_value());
+         CHECK(codeOf(*answer) == "other-browser");
+      }
+      CHECK(!f.taken("handed003"));
+      CHECK(codeOf(f.t.http(f.finaliseRequest(f.finaliseBody(ticket), vaultOrigin, cookie))) ==
+            "not-confirmed");
    }
 }
 
