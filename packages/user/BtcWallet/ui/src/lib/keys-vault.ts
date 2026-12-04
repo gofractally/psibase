@@ -6,7 +6,7 @@
 // The wallet has one hierarchy, the sub-seed it calls "bitcoin": a 24-word
 // BIP39 phrase's BIP32 master on secp256k1, so the same words restore it in
 // any other wallet.
-import { getSupervisor, siblingUrl } from "@psibase/common-lib";
+import { account, getSupervisor, siblingUrl } from "@psibase/common-lib";
 
 import type { KeysStatus, SignRequest, WalletKeys } from "./keys";
 
@@ -72,30 +72,48 @@ interface VaultStatus {
     page: string;
 }
 
-/** The network's sign-in, which returns the visitor to this app. */
-export const signInUrl = (returnPath = "/") =>
-    `${siblingUrl(null, "supervisor", null)}/sign-in.html?${new URLSearchParams({
-        app: window.location.hostname.split(".")[0],
-        path: returnPath,
-    })}`;
+const pathOf = (address: string) => {
+    const at = new URL(address);
+    return `${at.pathname}${at.search}`;
+};
 
 export const vaultKeys: WalletKeys = {
+    // WHO IS SIGNED IN is the node's word for this app's host (common-lib
+    // `account`), as in every app. What the vault says is about the keys:
+    // whether that account has a vault here, and whether it is open. The
+    // vault answers for whoever the supervisor takes this app to be
+    // entered as; where that is not the account the node names (this
+    // page's frames are behind a switch, or have lost it), no key is
+    // usable as that account, and the way on is to be entered as it again.
     async status(): Promise<KeysStatus> {
+        // (Asked now: this is called again whenever the keys may have changed hands.)
+        const who = await account.refresh();
+        // Nobody is signed in: the vault has nothing to say, and is not asked.
+        if (who === null)
+            return { account: null, unlocked: false, exists: false, unlockUrl: (returnTo) => account.links.signIn(pathOf(returnTo)) };
         const status = await vault<VaultStatus>("status");
-        const signedOut = status.state === "signed-out" || !status.account;
+        // (The node could not be asked: the vault's word stands, as before.)
+        const signedIn = who ?? status.account ?? null;
+        if (!signedIn || status.state === "signed-out" || status.account !== signedIn)
+            return {
+                account: signedIn,
+                unlocked: false,
+                exists: false,
+                unlockUrl: (returnTo) =>
+                    signedIn ? account.links.switchTo(signedIn, pathOf(returnTo)) : account.links.signIn(pathOf(returnTo)),
+            };
         return {
-            account: status.account ?? null,
+            account: signedIn,
             unlocked: status.state === "unlocked",
             exists: status.state === "locked" || status.state === "unlocked",
+            // The account's passkey, on the vault's page (by way of the
+            // sign-in page, which sends the visitor on), and back.
             unlockUrl: (returnTo: string) =>
-                signedOut
-                    ? signInUrl(new URL(returnTo).pathname)
-                    : // The account's passkey, on the network's sign-in page, and back.
-                      `${siblingUrl(null, "supervisor", null)}/sign-in.html?${new URLSearchParams({
-                          step: "vault",
-                          account: status.account!,
-                          return: returnTo,
-                      })}`,
+                `${siblingUrl(null, "supervisor", null)}/sign-in.html?${new URLSearchParams({
+                    step: "vault",
+                    account: signedIn,
+                    return: returnTo,
+                })}`,
         };
     },
 

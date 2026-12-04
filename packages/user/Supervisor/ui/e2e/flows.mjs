@@ -59,6 +59,8 @@ const MODE = SAFARI ? "safari" : "normal";
 const mode = (v) => (Array.isArray(v) ? v[SAFARI ? 1 : 0] : v);
 const home = process.env.HOME_APP ?? "www";
 const WALLET = `${S}://${wallet}.${root}`;
+const btcwallet = process.env.BTC_WALLET ?? "btcwallet";
+const BTC_WALLET = `${S}://${btcwallet}.${root}`;
 const HOME = `${S}://${home}.${root}`;
 const ROOT = `${S}://${root}`;
 const DEEP = "/issuer";
@@ -134,6 +136,9 @@ const FLOWS = [
     { id: "a-after-logout-continue", start: "a", state: "logged out of the app", choice: "\"Continue as\" the account", end: "the wallet, as the account", max: 3, why: "L R A (as Safari too: logging out of the wallet left the account's keys under its pages, and the press is what enters)", passkey: 0, presses: 1, asked: 0 },
     { id: "a-after-logout-not-now", start: "a", state: "logged out of the app", choice: "\"Not now\"", end: ["the home page, entered by itself as the account", "the public home page"], max: 5, why: "the home page, and what g2-home-quiet does from there", passkey: 0, presses: 1, asked: 0 },
     { id: "e4-logout-home", start: "e", state: 4, choice: "none (the home page is public)", end: "the public home page, and it stays so", max: 2, why: "S A", passkey: 0, presses: 0, asked: 0 },
+    // ---- another app on the account library: the Bitcoin wallet (its keys are the vault's; its page shows "Sign in" when the node says nobody is signed in)
+    { id: "w3-btcwallet-sign-in", start: "the Bitcoin wallet's own \"Sign in\" button, on a page of it that was left open", state: "3: the app was entered before and its session is gone", choice: "none: the browser is signed in and the wallet was entered as the account", end: "the Bitcoin wallet, as the account", max: 4, why: "S L R A: the button is common-lib's `account.signIn()`, so the request comes with the visitor from the wallet's page (its policy lets it hold the vault's frame) and the round does not go by the entering page for one; as Safari the wallet's pages hold the account's keys", passkey: 0, presses: 0, asked: 0 },
+    { id: "w4-btcwallet-switch", start: "the Bitcoin wallet's menu: Switch account", state: 4, choice: "another account the Bitcoin wallet was entered as, from the menu's own list; the switching page asks", end: "the Bitcoin wallet, as that account", max: [2, 4], why: ["W A: as d4-switch-listed", "W L R A: as d4-switch-listed"], passkey: 0, presses: 1, asked: 0 },
     // ---- signed out of this browser; the passkey is still on the device
     { id: "a5-login", start: "a", state: 5, choice: "log in by typing the name", end: "the wallet, as the account", max: [7, 8], why: ["E S K S L R A", "E S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
     { id: "c5-login", start: "c", state: 5, choice: "\"Sign in\" on the home page, then the name", end: "the home page, as the account", max: [8, 9], why: ["A, and A once more (begun as the home page on the last visit's word, it loads itself anew as the landing page), S K S L R A", "A A S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
@@ -1339,6 +1344,90 @@ await flow("d4-create-another", async (r) => {
         end: { host: wallet, as: third },
         back: { names: [third] },
     });
+});
+
+// ---- V9: the Bitcoin wallet, an app whose account is common-lib's `account` (gofractally/psibase#2390).
+
+/** A visitor signed up on the way to the Bitcoin wallet, resting on it as their account. */
+const btcWalletMember = async (key) => {
+    let p = V[key];
+    if (!p || p.broken || !p.name) {
+        p = await fresh(key);
+        p.name = newName("fw");
+        await p.page.goto(`${BTC_WALLET}/`);
+        await welcome(p.page);
+        await press(p, PROVIDER);
+        await throughProvider(p, p.name, btcwallet);
+    }
+    await p.page.goto(`${BTC_WALLET}/`);
+    await arrived(p, btcwallet);
+    return p;
+};
+
+await flow("w3-btcwallet-sign-in", async (r) => {
+    const p = await btcWalletMember("nine");
+    const at = await showsAccount(p, p.name);
+    if (at.who !== p.name) throw new Error(`to begin with, the Bitcoin wallet shows ${at.says} and not ${p.name}`);
+    // The session runs out under the page that is open (and the sign-in page's eight seconds of
+    // "sent straight back" pass); the page asks the node who is signed in, as it does when it is
+    // shown again, and offers its own way in.
+    await p.context.clearCookies({ name: "__Host-SESSION", domain: `${btcwallet}.${root.replace(/:\d+$/, "")}` });
+    await p.page.waitForTimeout(8500);
+    await p.page.evaluate(async () => void (await (await import("/common/common-lib.js")).account.refresh()));
+    const button = p.page.locator('a:has-text("Sign in")').first();
+    await button.waitFor({ state: "visible", timeout: T });
+    const link = await button.getAttribute("href");
+    let first;
+    await measure(r, p, {
+        act: async () => {
+            await button.click();
+            await p.page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
+            first = p.page.url();
+            await arrived(p, btcwallet);
+        },
+        end: { host: btcwallet, as: p.name },
+        back: { names: [p.name] },
+    });
+    // The link is the library's address for this app, and the press took the vault's request with it.
+    const to = new URL(first ?? "about:blank");
+    expect(r, link === `${SIGN_IN}?${new URLSearchParams({ app: btcwallet, path: "/" })}`, `the button's link is ${link}`);
+    expect(r, to.pathname === "/sign-in.html" && to.searchParams.get("app") === btcwallet && !!to.searchParams.get("enter"), `the press led to ${label(to.href)}${to.searchParams.get("enter") ? " with" : " WITHOUT"} the vault's request: the round went ${r.route}`);
+    expect(r, !r.route.includes(`${btcwallet}/common/enter >`), `the round went by the Bitcoin wallet's entering page for a request: ${r.route}`);
+});
+
+await flow("w4-btcwallet-switch", async (r) => {
+    const p = await btcWalletMember("nine");
+    if (!p.second) {
+        // A second account, made from the Bitcoin wallet's menu through the provider: the wallet is then entered as it.
+        p.second = newName("fv");
+        await openMenu(p);
+        await menuItem(p, "Switch account").click();
+        const other = menuItem(p, "Another account");
+        if (await other.isVisible({ timeout: 1500 }).catch(() => false)) await other.click();
+        await p.page.waitForSelector('#view-account:not([hidden]) #acct-list button[data-signup="provider"]', { timeout: T });
+        await press(p, '#acct-list button[data-signup="provider"]');
+        await throughProvider(p, p.second, btcwallet);
+    }
+    const from = await sessionAt(p, btcwallet);
+    const to = from === p.name ? p.second : p.name;
+    const shown = await showsAccount(p, from);
+    if (!from || shown.who !== from) throw new Error(`to begin with, the Bitcoin wallet is ${from ?? "nobody"}'s and shows ${shown.says}`);
+    let asked;
+    await measure(r, p, {
+        act: async () => {
+            await switchByMenu(p, to);
+            asked = await switchQuestion(p);
+            await pressSwitch(p);
+            await arrived(p, btcwallet);
+        },
+        end: { host: btcwallet, as: to },
+        back: { names: [to] },
+    });
+    const host = `${btcwallet}.${root.replace(/:\d+$/, "")}`;
+    expect(r, asked?.title === `Switch account on ${host}?` && asked.now === from && asked.to === to, `the switching page asked ${JSON.stringify(asked)}`);
+    // (The box is each app's own: the wallet's, set in the flows above, says nothing here.)
+    expect(r, asked?.ticked === false && (await fastFor(p, btcwallet)) === false, "the Bitcoin wallet switches without asking, and nobody said so for it");
+    expect(r, r.route.startsWith("supervisor/switch.html"), `the route does not begin at the switching page: ${r.route}`);
 });
 
 // ---- V3: signs up from the public home page.

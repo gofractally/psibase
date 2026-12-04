@@ -1,7 +1,7 @@
 import { KeyRound, LockKeyhole, ShieldCheck } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { signInUrl } from "@/slots";
+import { account } from "@psibase/common-lib";
 
 import { useWallet } from "@/hooks/use-wallet";
 
@@ -71,8 +71,20 @@ export const Gate = (): ReactNode => {
                 icon={<ShieldCheck className="size-8" />}
                 title="Your Bitcoin wallet"
                 action={
+                    // A link, so that it can be opened in another tab; a
+                    // press goes by the library, which takes the round
+                    // what it needs on the way (common-lib `account`).
                     <PrimaryButton asChild className="w-full">
-                        <a href={signInUrl()}>Sign in</a>
+                        <a
+                            href={account.links.signIn()}
+                            onClick={(event) => {
+                                if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+                                event.preventDefault();
+                                void account.signIn();
+                            }}
+                        >
+                            Sign in
+                        </a>
                     </PrimaryButton>
                 }
             >

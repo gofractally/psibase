@@ -9,6 +9,9 @@ import {
     useState,
 } from "react";
 
+// (Named apart from the wallet's own "account", a branch of Bitcoin keys.)
+import { account as signedIn } from "@psibase/common-lib";
+
 import {
     type Account,
     type AccountType,
@@ -30,7 +33,7 @@ import {
 import type { ScanResult } from "@/lib/bitcoin/scan";
 import type { Draft, SignedTx } from "@/lib/bitcoin/tx";
 import type { KeysStatus, WalletKeys } from "@/lib/keys";
-import { getKeys } from "@/lib/keys-select";
+import { getKeys, isMock } from "@/lib/keys-select";
 import {
     type Unit,
     loadAccountType,
@@ -149,6 +152,20 @@ export const WalletProvider = ({ children }: { children: ReactNode }) => {
         staleTime: 30_000,
         refetchOnWindowFocus: true,
     });
+    // Signed in, switched or signed out, here or in another tab: the keys
+    // are asked again, as whoever the account is now.
+    // (Not the first word, which is what the keys were asked as. With demo
+    // keys there is no account.)
+    useEffect(() => {
+        if (isMock()) return;
+        let told: { who: string | null } | undefined;
+        const changed = (who: string | null) => {
+            if (told && told.who !== who) void queryClient.invalidateQueries({ queryKey: ["btc", "keys-status"] });
+            told = { who };
+        };
+        signedIn.on("change", changed);
+        return () => signedIn.off("change", changed);
+    }, [queryClient]);
     const status = statusQuery.data;
     const usable = Boolean(status?.account && status.exists && status.unlocked);
 

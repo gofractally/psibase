@@ -15,17 +15,6 @@ import { AccountMenu } from "@shared/components/account-menu";
  */
 export const AccountMenuSlot = () => (isMock() ? null : <AccountMenu />);
 
-/**
- * Where "Sign in" goes: the network's sign-in page, which returns here. A
- * name and a passkey; nobody is asked which account to use unless they
- * have several.
- */
-export const signInUrl = (): string =>
-    `${siblingUrl(null, "supervisor", null)}/sign-in.html?${new URLSearchParams({
-        app: window.location.hostname.split(".")[0],
-        path: window.location.pathname + window.location.search,
-    })}`;
-
 /** The vault's host name as shown in the security notes: vault.<root>. */
 export const vaultHost = (): string => {
     try {
