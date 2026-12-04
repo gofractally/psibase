@@ -406,6 +406,158 @@ fn an_owned_writers_tree_is_stored_in_a_root_list() {
     assert_eq!(get(&r, &roots[1], b"index/1"), b"<missing>");
 }
 
+/// What an exact read answers, case by case (gofractally/psibase#2402): the
+/// read went from a positioned cursor to the store's point read, and nothing
+/// a caller sees may differ. `PsitriDatabaseTests.cpp` has the same cases
+/// ("an exact read answers what it always did").
+#[test]
+fn an_exact_read_answers_what_it_always_did() {
+    let base = Scratch::new("point");
+    let db = Database::open(&base.join("point"), &config(), OpenMode::CreateNew).unwrap();
+    let w = db.start_write_session();
+    let r = db.start_read_session();
+    let large: Vec<u8> = (0..300_000u32).map(|i| (i * 31 % 251) as u8).collect();
+
+    let mut leaf = SharedRoot::null();
+    put(&w, &mut leaf, b"leaf", b"in the list");
+    let mut root = SharedRoot::null();
+    put(&w, &mut root, b"empty", b"");
+    put(&w, &mut root, b"small", b"value");
+    put(&w, &mut root, b"large", &large);
+    put(&w, &mut root, b"key", b"k");
+    put(&w, &mut root, b"\0", b"zero");
+    w.upsert_roots(
+        &mut root,
+        b"list",
+        &[leaf.clone(), SharedRoot::null(), leaf.clone()],
+    )
+    .unwrap();
+    w.upsert_roots(&mut root, b"none", &[]).unwrap();
+
+    // What each kind of caller is given: the answer, the value buffer and
+    // the roots, each of which starts with something in it.
+    let read = |s: &ReadSession, root: &SharedRoot, key: &[u8], value: bool, roots: bool| {
+        let mut v = b"stale".to_vec();
+        let mut l = vec![leaf.clone()];
+        let found = s
+            .get_into(root, key, value.then_some(&mut v), roots.then_some(&mut l))
+            .unwrap();
+        (found, v, l.iter().map(|x| x.is_null()).collect::<Vec<_>>())
+    };
+    let untouched = (b"stale".to_vec(), vec![false]);
+    for s in [&r, &*w] {
+        // bytes: the value replaces what the buffer held; roots are emptied
+        for (key, expect) in [
+            (&b"empty"[..], &b""[..]),
+            (b"small", b"value"),
+            (b"large", &large),
+            (b"key", b"k"),
+            (b"\0", b"zero"),
+        ] {
+            assert_eq!(read(s, &root, key, true, true), (true, expect.to_vec(), vec![]));
+            assert_eq!(read(s, &root, key, true, false), (true, expect.to_vec(), vec![false]));
+            assert_eq!(read(s, &root, key, false, true), (true, b"stale".to_vec(), vec![]));
+            assert_eq!(read(s, &root, key, false, false), (true, b"stale".to_vec(), vec![false]));
+            assert_eq!(s.get(&root, key).unwrap().as_deref(), Some(expect));
+        }
+        // no such key, also beside keys it is a prefix of or that it extends:
+        // nothing the caller passed is touched
+        for key in [
+            &b"missing"[..],
+            b"",
+            b"ke",
+            b"keys",
+            b"key\0",
+            b"smal",
+            b"small\0",
+            b"lis",
+            b"list\0",
+            b"list\0\0\0\0",
+            b"listcount",
+            b"\0\0",
+            b"\xff",
+        ] {
+            for (value, roots) in [(true, true), (true, false), (false, true), (false, false)] {
+                assert_eq!(
+                    read(s, &root, key, value, roots),
+                    (false, untouched.0.clone(), untouched.1.clone()),
+                    "{key:?}"
+                );
+            }
+            assert_eq!(s.get(&root, key).unwrap(), None);
+        }
+        // a null root has no keys
+        assert_eq!(
+            read(s, &SharedRoot::null(), b"small", true, true),
+            (false, untouched.0.clone(), untouched.1.clone())
+        );
+        // a root list: there for every caller; a byte buffer is emptied, the
+        // roots are given to who asks for them, empty entries included
+        assert_eq!(read(s, &root, b"list", true, true), (true, vec![], vec![false, true, false]));
+        assert_eq!(read(s, &root, b"list", false, true), (true, b"stale".to_vec(), vec![false, true, false]));
+        assert_eq!(read(s, &root, b"list", true, false), (true, vec![], vec![false]));
+        assert_eq!(read(s, &root, b"list", false, false), (true, b"stale".to_vec(), vec![false]));
+        assert_eq!(s.get(&root, b"list").unwrap(), Some(vec![]));
+        assert_eq!(read(s, &root, b"none", true, true), (true, vec![], vec![]));
+        assert_eq!(read(s, &root, b"none", true, false), (true, vec![], vec![false]));
+        let mut roots = Vec::new();
+        assert!(s.get_into(&root, b"list", None, Some(&mut roots)).unwrap());
+        assert_eq!(get(s, &roots[0], b"leaf"), b"in the list");
+        assert_eq!(get(s, &roots[2], b"leaf"), b"in the list");
+        // through changes kept aside: a key they do not name is read from
+        // the tree, a root list as a key with no bytes
+        let mut changes = Delta::new();
+        changes.put(b"small", b"pending").unwrap();
+        changes.put(b"new", b"").unwrap();
+        changes.erase(b"large");
+        let through = |key: &[u8]| {
+            let mut v = b"stale".to_vec();
+            let found = s.get_through(&root, &changes, key, Some(&mut v)).unwrap();
+            assert_eq!(found, s.get_through(&root, &changes, key, None).unwrap());
+            (found, v)
+        };
+        assert_eq!(through(b"small"), (true, b"pending".to_vec()));
+        assert_eq!(through(b"new"), (true, vec![]));
+        assert_eq!(through(b"large"), (false, b"stale".to_vec()));
+        assert_eq!(through(b"key"), (true, b"k".to_vec()));
+        assert_eq!(through(b"empty"), (true, vec![]));
+        assert_eq!(through(b"ke"), (false, b"stale".to_vec()));
+        assert_eq!(through(b"list"), (true, vec![]));
+    }
+
+    // Inside a write session, before anything is published: each change is
+    // read back at once, and a root taken before it still reads as it did.
+    let before = root.clone();
+    put(&w, &mut root, b"added", b"1");
+    assert_eq!(read(&w, &root, b"added", true, true), (true, b"1".to_vec(), vec![]));
+    assert_eq!(read(&w, &before, b"added", true, true), (false, untouched.0.clone(), untouched.1.clone()));
+    put(&w, &mut root, b"small", &large);
+    assert_eq!(get(&w, &root, b"small"), large);
+    assert_eq!(get(&w, &before, b"small"), b"value");
+    put(&w, &mut root, b"large", b"");
+    assert_eq!(read(&w, &root, b"large", true, false), (true, vec![], vec![false]));
+    assert_eq!(get(&w, &before, b"large"), large);
+    w.remove(&mut root, b"key").unwrap();
+    assert_eq!(read(&w, &root, b"key", true, true), (false, untouched.0.clone(), untouched.1.clone()));
+    assert_eq!(get(&w, &before, b"key"), b"k");
+    w.remove(&mut root, b"list").unwrap();
+    assert_eq!(read(&w, &root, b"list", true, true), (false, untouched.0.clone(), untouched.1.clone()));
+    assert_eq!(read(&w, &before, b"list", true, true), (true, vec![], vec![false, true, false]));
+    // a root list where bytes were, and bytes where a root list was
+    w.upsert_roots(&mut root, b"empty", &[leaf.clone()]).unwrap();
+    assert_eq!(read(&w, &root, b"empty", true, true), (true, vec![], vec![false]));
+    put(&w, &mut root, b"none", b"bytes now");
+    assert_eq!(read(&w, &root, b"none", true, true), (true, b"bytes now".to_vec(), vec![]));
+    assert!(
+        !w.get_into(&w.get_top_root(), b"added", None, None).unwrap(),
+        "nothing was published"
+    );
+    // the reader that was open all along reads the same unpublished roots
+    assert_eq!(read(&r, &root, b"added", true, true), (true, b"1".to_vec(), vec![]));
+    assert_eq!(read(&r, &root, b"key", true, true), (false, untouched.0.clone(), untouched.1.clone()));
+    assert_eq!(read(&r, &root, b"empty", true, true), (true, vec![], vec![false]));
+}
+
 // ---- identity_io_contract.cpp ------------------------------------------------
 
 fn digest(path: &std::path::Path) -> Vec<String> {

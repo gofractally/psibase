@@ -175,6 +175,157 @@ TEST_CASE("psitri native database preserves complete nested root frames", "[stor
    }
 }
 
+TEST_CASE("an exact read answers what it always did", "[storage][psitri][point]")
+{
+   // What an exact read answers, case by case (gofractally/psibase#2402): the
+   // read went from a positioned cursor to the store's point read, and nothing
+   // a caller sees may differ. The Rust node's storage_contract.rs has the
+   // same cases (an_exact_read_answers_what_it_always_did).
+   namespace st = psibase::storage;
+   using Roots  = std::vector<st::shared_root>;
+   st::database db(directory("point"), config, st::open_mode::create_new);
+   auto         w = db.start_write_session();
+   auto         r = db.start_read_session();
+   std::string  large(300'000, '\0');
+   for (std::size_t i = 0; i < large.size(); ++i)
+      large[i] = char(i * 31 % 251);
+   auto put = [&](st::shared_root& root, std::string_view key, std::string_view v)
+   { w->upsert(root, span(key), span(v)); };
+   auto putRoots = [&](st::shared_root& root, std::string_view key, const Roots& roots)
+   { w->upsert(root, span(key), std::span<const st::shared_root>(roots)); };
+   using namespace std::string_view_literals;
+
+   st::shared_root leaf;
+   put(leaf, "leaf", "in the list");
+   st::shared_root root;
+   put(root, "empty", "");
+   put(root, "small", "value");
+   put(root, "large", large);
+   put(root, "key", "k");
+   put(root, "\0"sv, "zero");
+   putRoots(root, "list", {leaf, nullptr, leaf});
+   putRoots(root, "none", {});
+
+   // What each kind of caller is given: the answer, the value buffer and the
+   // roots, each of which starts with something in it. Null roots read "0".
+   struct Answer
+   {
+      bool        found;
+      std::string value;
+      std::string roots;
+      bool        operator==(const Answer&) const = default;
+   };
+   auto read = [&](st::read_session& s, const st::shared_root& from, std::string_view key,
+                   bool value, bool roots)
+   {
+      std::vector<char> v{'s', 't', 'a', 'l', 'e'};
+      Roots             l{leaf};
+      bool        found = s.get(from, span(key), value ? &v : nullptr, roots ? &l : nullptr);
+      std::string which;
+      for (const auto& x : l)
+         which += x ? '1' : '0';
+      return Answer{found, std::string(v.begin(), v.end()), which};
+   };
+   auto whole = [&](st::read_session& s, const st::shared_root& from, std::string_view key)
+   {
+      auto v = s.get(from, span(key));
+      return v ? std::string(v->begin(), v->end()) : std::string("<missing>");
+   };
+   const Answer untouched{false, "stale", "1"};
+   for (st::read_session* s : {r.get(), static_cast<st::read_session*>(w.get())})
+   {
+      // bytes: the value replaces what the buffer held; roots are emptied
+      for (auto [key, expect] : {std::pair{"empty"sv, ""sv},
+                                 {"small"sv, "value"sv},
+                                 {"large"sv, std::string_view{large}},
+                                 {"key"sv, "k"sv},
+                                 {"\0"sv, "zero"sv}})
+      {
+         CHECK(read(*s, root, key, true, true) == Answer{true, std::string(expect), ""});
+         CHECK(read(*s, root, key, true, false) == Answer{true, std::string(expect), "1"});
+         CHECK(read(*s, root, key, false, true) == Answer{true, "stale", ""});
+         CHECK(read(*s, root, key, false, false) == Answer{true, "stale", "1"});
+         CHECK(whole(*s, root, key) == expect);
+      }
+      // no such key, also beside keys it is a prefix of or that it extends:
+      // nothing the caller passed is touched
+      for (auto key : {"missing"sv, ""sv, "ke"sv, "keys"sv, "key\0"sv, "smal"sv, "small\0"sv,
+                       "lis"sv, "list\0"sv, "list\0\0\0\0"sv, "listcount"sv, "\0\0"sv, "\xff"sv})
+      {
+         INFO(std::string(key));
+         for (auto [value, roots] :
+              {std::pair{true, true}, {true, false}, {false, true}, {false, false}})
+            CHECK(read(*s, root, key, value, roots) == untouched);
+         CHECK(whole(*s, root, key) == "<missing>");
+      }
+      // a null root has no keys
+      CHECK(read(*s, nullptr, "small", true, true) == untouched);
+      // a root list: there for every caller; a byte buffer is emptied, the
+      // roots are given to who asks for them, empty entries included
+      CHECK(read(*s, root, "list", true, true) == Answer{true, "", "101"});
+      CHECK(read(*s, root, "list", false, true) == Answer{true, "stale", "101"});
+      CHECK(read(*s, root, "list", true, false) == Answer{true, "", "1"});
+      CHECK(read(*s, root, "list", false, false) == Answer{true, "stale", "1"});
+      CHECK(whole(*s, root, "list") == "");
+      CHECK(read(*s, root, "none", true, true) == Answer{true, "", ""});
+      CHECK(read(*s, root, "none", true, false) == Answer{true, "", "1"});
+      Roots roots;
+      REQUIRE(s->get(root, span("list"), nullptr, &roots));
+      REQUIRE(roots.size() == 3);
+      CHECK(whole(*s, roots[0], "leaf") == "in the list");
+      CHECK(whole(*s, roots[2], "leaf") == "in the list");
+      // through changes kept aside: a key they do not name is read from the
+      // tree, a root list as a key with no bytes
+      st::delta changes;
+      changes.put(span("small"), span("pending"));
+      changes.put(span("new"), span(""));
+      changes.erase(span("large"));
+      auto through = [&](std::string_view key)
+      {
+         std::vector<char> v{'s', 't', 'a', 'l', 'e'};
+         bool              found = s->get(root, changes, span(key), &v);
+         CHECK(found == s->get(root, changes, span(key), nullptr));
+         return std::pair{found, std::string(v.begin(), v.end())};
+      };
+      CHECK(through("small") == std::pair{true, std::string("pending")});
+      CHECK(through("new") == std::pair{true, std::string()});
+      CHECK(through("large") == std::pair{false, std::string("stale")});
+      CHECK(through("key") == std::pair{true, std::string("k")});
+      CHECK(through("empty") == std::pair{true, std::string()});
+      CHECK(through("ke") == std::pair{false, std::string("stale")});
+      CHECK(through("list") == std::pair{true, std::string()});
+   }
+
+   // Inside a write session, before anything is published: each change is
+   // read back at once, and a root taken before it still reads as it did.
+   const auto before = root;
+   put(root, "added", "1");
+   CHECK(read(*w, root, "added", true, true) == Answer{true, "1", ""});
+   CHECK(read(*w, before, "added", true, true) == untouched);
+   put(root, "small", large);
+   CHECK(whole(*w, root, "small") == large);
+   CHECK(whole(*w, before, "small") == "value");
+   put(root, "large", "");
+   CHECK(read(*w, root, "large", true, false) == Answer{true, "", "1"});
+   CHECK(whole(*w, before, "large") == large);
+   w->remove(root, span("key"));
+   CHECK(read(*w, root, "key", true, true) == untouched);
+   CHECK(whole(*w, before, "key") == "k");
+   w->remove(root, span("list"));
+   CHECK(read(*w, root, "list", true, true) == untouched);
+   CHECK(read(*w, before, "list", true, true) == Answer{true, "", "101"});
+   // a root list where bytes were, and bytes where a root list was
+   putRoots(root, "empty", {leaf});
+   CHECK(read(*w, root, "empty", true, true) == Answer{true, "", "1"});
+   put(root, "none", "bytes now");
+   CHECK(read(*w, root, "none", true, true) == Answer{true, "bytes now", ""});
+   CHECK(!w->get(w->get_top_root(), span("added"), nullptr, nullptr));  // nothing was published
+   // the reader that was open all along reads the same unpublished roots
+   CHECK(read(*r, root, "added", true, true) == Answer{true, "1", ""});
+   CHECK(read(*r, root, "key", true, true) == untouched);
+   CHECK(read(*r, root, "empty", true, true) == Answer{true, "", "1"});
+}
+
 TEST_CASE("psitri write sessions read their own pending changes in every direction",
           "[storage][psitri][pending]")
 {
