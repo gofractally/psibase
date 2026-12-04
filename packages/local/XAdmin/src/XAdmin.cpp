@@ -74,6 +74,16 @@ namespace LocalService
       };
       PSIO_REFLECT(LoginReply, access_token, token_type)
 
+      // The same for an admin session, whose token is short-lived:
+      // `expires` (seconds since 1970) says when to ask again.
+      struct SessionLoginReply
+      {
+         std::string   access_token;
+         std::string   token_type = "bearer";
+         std::uint32_t expires    = 0;
+      };
+      PSIO_REFLECT(SessionLoginReply, access_token, token_type, expires)
+
       // The body of POST /shutdown. Each member may be left out: false.
       struct ShutdownRequest
       {
@@ -766,6 +776,9 @@ namespace LocalService
       // the direct admin's session (see AdminLogin.cpp for its rule).
       if (AdminLogin::authorizes(req))
          return std::nullopt;
+      // And what the admin page presents to the other local services
+      if (AdminLogin::tokenAuthorizes(req))
+         return std::nullopt;
 
       return std::move(authenticator).getError();
    }
@@ -1092,6 +1105,21 @@ namespace LocalService
          }
 
          HttpReply reply{.contentType = "application/json"};
+         if (auto session = AdminLogin::sessionOf(req))
+         {
+            // A request that carries an admin session gets a token that
+            // ends with it: ten minutes at most, and retired when the
+            // session is signed out or reset. (It would otherwise be good
+            // for 30 days whatever became of the session.)
+            auto issued = to<RTransact>().loginFor(to<XHttp>().rootHost(req.host),
+                                                   session->chainTokenSeconds);
+            AdminLogin::rememberChainToken(session->id, issued.id, issued.exp);
+            reply.headers.push_back({"Cache-Control", "no-store"});
+            psio::to_ijson(SessionLoginReply{.access_token = std::move(issued.token),
+                                             .expires = static_cast<std::uint32_t>(issued.exp)},
+                           reply.body);
+            return reply;
+         }
          psio::to_ijson(LoginReply{to<RTransact>().login(to<XHttp>().rootHost(req.host))},
                         reply.body);
          return reply;

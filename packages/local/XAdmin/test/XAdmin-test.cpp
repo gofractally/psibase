@@ -20,7 +20,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <format>
+#include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -186,10 +189,84 @@ namespace
                          type, challenge, origin);
    }
 
+   struct IssuedToken
+   {
+      std::string   token;
+      std::uint32_t expires;
+      PSIO_REFLECT(IssuedToken, token, expires)
+   };
+   struct ChainLogin
+   {
+      std::string                  access_token;
+      std::string                  token_type;
+      std::optional<std::uint32_t> expires;
+      PSIO_REFLECT(ChainLogin, access_token, token_type, expires)
+   };
+
+   std::uint32_t nowSeconds()
+   {
+      return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(
+                                            std::chrono::system_clock::now().time_since_epoch())
+                                            .count());
+   }
+
    struct Fixture
    {
-      TestChain t;
-      Passkey   passkey;
+      std::unique_ptr<TestChain> owned;
+      TestChain&                 t;
+      Passkey                    passkey;
+
+      Fixture() : owned(new TestChain), t(*owned) {}
+      explicit Fixture(TestChain& chain) : t(chain) {}
+
+      // The environment alone, as it would have been when the node started
+      void setPassword(const std::string& enrollPassword)
+      {
+         EnvRow env{"PSIBASE_ADMIN_ENROLL_PASSWORD", enrollPassword};
+         tester::raw::checkoutSubjective(t.nativeHandle());
+         t.kvPut(env.db, env.key(), env);
+         check(tester::raw::commitSubjective(t.nativeHandle()), "Failed to commit changes");
+      }
+
+      // A token for the other local services, asked for by the admin page
+      HttpReply askToken(std::vector<HttpHeader> headers = {})
+      {
+         return post("/admin-login/token", "", std::move(headers));
+      }
+      std::string token(std::vector<HttpHeader> headers = {})
+      {
+         return as<IssuedToken>(askToken(std::move(headers))).token;
+      }
+
+      // A request from elsewhere to another local service, with a token
+      // and an Origin (either may be empty: none)
+      HttpStatus use(const std::string& service,
+                     const std::string& target,
+                     const std::string& tok,
+                     const std::string& origin = ownOrigin,
+                     const std::string& method = "GET")
+      {
+         std::vector<HttpHeader> headers{remote};
+         if (!tok.empty())
+            headers.push_back({"Authorization", "Bearer padm." + tok});
+         if (!origin.empty())
+            headers.push_back({"Origin", origin});
+         return send(method, target, "", std::move(headers), service + ".psibase.io").status;
+      }
+      // x-peers answers /peers to an admin; x-packages has nothing at
+      // /nothing, which an admin is told and anyone else is not
+      bool peers(const std::string& tok, const std::string& origin = ownOrigin)
+      {
+         auto status = use("x-peers", "/peers", tok, origin);
+         CHECK((status == HttpStatus::ok || status == HttpStatus::unauthorized));
+         return status == HttpStatus::ok;
+      }
+      bool packages(const std::string& tok, const std::string& origin = ownOrigin)
+      {
+         auto status = use("x-packages", "/nothing", tok, origin);
+         CHECK((status == HttpStatus::notFound || status == HttpStatus::unauthorized));
+         return status == HttpStatus::notFound;
+      }
 
       // What a start of the node does, with this environment and command line
       void start(const std::string& enrollPassword, bool reset = false)
@@ -901,4 +978,256 @@ TEST_CASE("x-admin login: on a node with a chain")
    CHECK(!state.enrolled);
    CHECK(!state.armed);
    CHECK(state.rootHost == "psibase.io");
+}
+
+TEST_CASE("x-admin login: a token for the node's other local services")
+{
+   Fixture f;
+   f.start(password);
+   auto session = cookieOf(f.enroll());
+   REQUIRE(session.size() == 43);
+
+   // Without a token those services are as they were
+   CHECK(!f.peers(""));
+   CHECK(!f.packages(""));
+   CHECK(f.send("GET", "/peers", "", {}, "x-peers.psibase.io").status == HttpStatus::ok);
+   // ... and the cookie is nothing there
+   CHECK(f.send("GET", "/peers", "", {remote, cookie(session), {"Origin", ownOrigin}},
+                "x-peers.psibase.io")
+             .status == HttpStatus::unauthorized);
+
+   // Who may ask for one: an admin, from the admin host's own page
+   CHECK(f.askToken({remote}).status == HttpStatus::unauthorized);
+   CHECK(f.askToken({remote, cookie(std::string(43, 'A'))}).status == HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/admin-login/token", "", {remote, cookie(session)}).status ==
+         HttpStatus::forbidden);
+   CHECK(f.send("POST", "/admin-login/token", "",
+                {remote, cookie(session), {"Origin", "https://evil.psibase.io"}})
+             .status == HttpStatus::forbidden);
+   CHECK(f.send("POST", "/admin-login/token", "").status == HttpStatus::forbidden);
+   CHECK(f.send("GET", "/admin-login/token", "", {remote, cookie(session)}).status ==
+         HttpStatus::methodNotAllowed);
+   std::string mine;
+   {
+      auto reply = f.askToken({remote, cookie(session)});
+      CHECK(!hasHeader(reply, "access-control-allow-origin"));
+      CHECK(hasHeader(reply, "cache-control"));
+      auto issued = as<IssuedToken>(reply);
+      CHECK(issued.token.size() == 43);
+      auto now = nowSeconds();
+      CHECK(issued.expires > now + 590);
+      CHECK(issued.expires <= now + 600);
+      mine = issued.token;
+      // Kept as a hash
+      for (auto row : XAdmin{}.open<AdminTokenTable>().getIndex<0>())
+      {
+         CHECK(row.id.size() == 64);
+         CHECK(row.id != mine);
+         CHECK(row.session.size() == 64);
+      }
+   }
+   // The local connection is an admin too; its token belongs to no session
+   auto local = f.token();
+
+   // With the admin page's Origin, on two services
+   CHECK(f.peers(mine));
+   CHECK(f.packages(mine));
+   CHECK(f.peers(local));
+   CHECK(f.packages(local));
+   CHECK(f.use("x-packages", "/nothing", mine, ownOrigin, "POST") == HttpStatus::notFound);
+   // From any other page, or none, it is nothing
+   for (std::string origin :
+        {"", "https://evil.psibase.io", "https://x-peers.psibase.io", "https://psibase.io",
+         "http://x-admin.psibase.io", "https://x-admin.psibase.io:8080", "null"})
+   {
+      INFO(origin);
+      CHECK(!f.peers(mine, origin));
+      CHECK(!f.packages(mine, origin));
+   }
+   // What is not a token: 401, as for no credentials
+   CHECK(!f.peers(std::string(43, 'A')));
+   CHECK(!f.peers("short"));
+   CHECK(!f.peers(mine + "A"));
+   CHECK(!f.peers(session));
+   CHECK(f.send("GET", "/peers", "",
+                {remote, {"Authorization", "Bearer " + mine}, {"Origin", ownOrigin}},
+                "x-peers.psibase.io")
+             .status == HttpStatus::unauthorized);
+
+   CHECK(f.send("GET", "/peers", "",
+                {remote, {"Authorization", "Basic padm." + mine}, {"Origin", ownOrigin}},
+                "x-peers.psibase.io")
+             .status == HttpStatus::unauthorized);
+
+   // On the admin host itself a token is nothing, with any Origin or
+   // none: it is no way round the rule for the cookie
+   const std::string grant = R"({"account":"alice","admin":true})";
+   const HttpHeader  bearer{"Authorization", "Bearer padm." + mine};
+   CHECK(f.send("POST", "/admin_accounts", grant, {remote, bearer}).status ==
+         HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/admin_accounts", grant,
+                {remote, bearer, {"Origin", "https://evil.psibase.io"}})
+             .status == HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/admin_accounts", grant, {remote, bearer, {"Origin", ownOrigin}})
+             .status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/config", "", {remote, bearer, {"Origin", ownOrigin}}).status ==
+         HttpStatus::unauthorized);
+   CHECK(f.askToken({remote, bearer}).status == HttpStatus::unauthorized);
+   // ... and with the cookie the cookie's rule stands
+   CHECK(f.send("POST", "/admin_accounts", grant, {remote, bearer, cookie(session)}).status ==
+         HttpStatus::unauthorized);
+   CHECK(as<std::vector<AccountNumber>>(f.send("GET", "/admin_accounts")).empty());
+
+   // At most 8 for a session, and 8 for the callers without one: the oldest gives way
+   {
+      std::string last;
+      for (int i = 0; i < 8; ++i)
+         last = f.token({remote, cookie(session)});
+      CHECK(!f.peers(mine));
+      CHECK(f.peers(last));
+      CHECK(f.peers(local));
+      for (int i = 0; i < 8; ++i)
+         last = f.token();
+      CHECK(!f.peers(local));
+      CHECK(f.peers(last));
+      local = last;
+      std::size_t ofSession = 0, ofNone = 0;
+      for (auto row : XAdmin{}.open<AdminTokenTable>().getIndex<0>())
+         ++(row.session.empty() ? ofNone : ofSession);
+      CHECK(ofSession == 8);
+      CHECK(ofNone == 8);
+      mine = f.token({remote, cookie(session)});
+   }
+
+   // Expired
+   {
+      auto tok   = f.token({remote, cookie(session)});
+      auto table = XAdmin{}.open<AdminTokenTable>();
+      REQUIRE(f.peers(tok));
+      std::vector<AdminTokenRow> rows;
+      for (auto row : table.getIndex<0>())
+         rows.push_back(row);
+      std::ranges::sort(rows, {}, &AdminTokenRow::created);
+      auto newest    = rows.back();
+      newest.expires = 1;
+      table.put(newest);
+      CHECK(!f.peers(tok));
+      CHECK(f.peers(mine));
+   }
+
+   // A restart leaves them
+   f.start(password);
+   CHECK(f.peers(mine));
+   CHECK(f.peers(local));
+
+   // Signing out ends the session's tokens at once, and no others
+   auto second = cookieOf(f.signIn());
+   REQUIRE(second.size() == 43);
+   auto other = f.token({remote, cookie(second)});
+   CHECK(f.post("/admin-login/out", "", {cookie(session)}).status == HttpStatus::noContent);
+   CHECK(!f.peers(mine));
+   CHECK(!f.packages(mine));
+   CHECK(f.peers(other));
+   CHECK(f.peers(local));
+
+   // A session that has expired takes its tokens with it
+   {
+      auto sessions = XAdmin{}.open<AdminSessionTable>();
+      std::vector<AdminSessionRow> rows;
+      for (auto row : sessions.getIndex<0>())
+         rows.push_back(row);
+      REQUIRE(rows.size() == 1);
+      auto saved      = rows[0];
+      rows[0].expires = 1;
+      sessions.put(rows[0]);
+      CHECK(!f.peers(other));
+      CHECK(f.peers(local));
+      sessions.put(saved);
+      CHECK(f.peers(other));
+   }
+
+   // The reset forgets every token
+   f.start(password, true);
+   CHECK(!f.peers(other));
+   CHECK(!f.peers(local));
+   std::size_t left = 0;
+   for (auto row : XAdmin{}.open<AdminTokenTable>().getIndex<0>())
+      ++left;
+   CHECK(left == 0);
+}
+
+TEST_CASE("x-admin login: tokens and the chain's own tokens on a node with a chain")
+{
+   DefaultTestChain chain;
+   Fixture          f(chain);
+   f.setPassword(password);
+   auto session = cookieOf(f.enroll());
+   REQUIRE(session.size() == 43);
+
+   // The chain's admin routes take a chain token for the account x-admin
+   auto stats = [&](const std::string& chainToken)
+   {
+      std::vector<HttpHeader> headers{remote};
+      if (!chainToken.empty())
+         headers.push_back({"Authorization", "Bearer " + chainToken});
+      auto status = f.send("GET", "/stats", "", std::move(headers), "transact.psibase.io").status;
+      CHECK((status == HttpStatus::ok || status == HttpStatus::unauthorized));
+      return status == HttpStatus::ok;
+   };
+   CHECK(!stats(""));
+
+   // As before for a caller without an admin session: a token of 30 days
+   auto standing = as<ChainLogin>(f.send("GET", "/admin_login"));
+   CHECK(standing.token_type == "bearer");
+   CHECK(!standing.expires.has_value());
+   CHECK(stats(standing.access_token));
+   CHECK(f.send("GET", "/admin_login", "", {remote}).status == HttpStatus::unauthorized);
+
+   // For an admin session: ten minutes at most
+   auto now   = nowSeconds();
+   auto first = as<ChainLogin>(f.send("GET", "/admin_login", "", {remote, cookie(session)}));
+   REQUIRE(first.expires.has_value());
+   CHECK(*first.expires > now + 590);
+   CHECK(*first.expires <= now + 601);
+   CHECK(stats(first.access_token));
+   auto second = as<ChainLogin>(f.send("GET", "/admin_login", "", {remote, cookie(session)}));
+   CHECK(second.access_token != first.access_token);
+   CHECK(stats(second.access_token));
+
+   // A padm token does its work here too, and is nobody to the chain
+   auto tok = f.token({remote, cookie(session)});
+   CHECK(f.peers(tok));
+   CHECK(!f.peers(""));
+   CHECK(!stats("padm." + tok));
+
+   // An appointed account's own token is what it was, with or without one
+   auto alice = chain.addAccount("alice");
+   REQUIRE(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":true})").status ==
+           HttpStatus::ok);
+   auto aliceToken = chain.login(alice, SystemService::Accounts::service);
+   const HttpHeader asAlice{"Authorization", "Bearer " + aliceToken};
+   CHECK(f.send("GET", "/config", "", {remote, asAlice}).status == HttpStatus::ok);
+   CHECK(f.send("GET", "/peers", "", {remote, asAlice}, "x-peers.psibase.io").status ==
+         HttpStatus::ok);
+   CHECK(f.send("GET", "/peers", "", {remote, asAlice, {"Origin", ownOrigin}},
+                "x-peers.psibase.io")
+             .status == HttpStatus::ok);
+   // An account that is not appointed is refused as before: known, not allowed
+   auto bob      = chain.addAccount("bob");
+   auto bobToken = chain.login(bob, SystemService::Accounts::service);
+   CHECK(f.send("GET", "/config", "", {remote, {"Authorization", "Bearer " + bobToken}}).status ==
+         HttpStatus::forbidden);
+   CHECK(f.send("GET", "/config", "", {remote, {"Authorization", "Bearer padm." + tok}}).status ==
+         HttpStatus::unauthorized);
+
+   // Signing out leaves nothing of the session usable
+   CHECK(f.post("/admin-login/out", "", {cookie(session)}).status == HttpStatus::noContent);
+   CHECK(!stats(first.access_token));
+   CHECK(!stats(second.access_token));
+   CHECK(!f.peers(tok));
+   CHECK(f.send("GET", "/admin_login", "", {remote, cookie(session)}).status ==
+         HttpStatus::unauthorized);
+   // ... and what was not the session's is as it was
+   CHECK(stats(standing.access_token));
+   CHECK(f.send("GET", "/config", "", {remote, asAlice}).status == HttpStatus::ok);
 }

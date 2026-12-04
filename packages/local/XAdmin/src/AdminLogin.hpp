@@ -30,6 +30,27 @@ namespace LocalService::AdminLogin
    /// upgrade, or any request whose Origin is the admin host's own origin.
    bool authorizes(const psibase::HttpRequest& req);
 
+   /// True if the request carries a live `Bearer padm.<token>` and may act
+   /// on it: it is for a host of the node other than the admin host, and
+   /// its Origin is the admin host's own origin. On the admin host a token
+   /// is nothing.
+   bool tokenAuthorizes(const psibase::HttpRequest& req);
+
+   /// The admin session a request carries, if it is a live one
+   struct Session
+   {
+      std::string id;
+      /// How long a chain token given to it may last: ten minutes, or
+      /// less if the session ends sooner
+      std::uint32_t chainTokenSeconds = 0;
+   };
+   std::optional<Session> sessionOf(const psibase::HttpRequest& req);
+
+   /// Records a chain login token (r-transact's loginFor) that was given
+   /// to a session: it is retired when the session is signed out, gives
+   /// way to a newer one, or is forgotten by a reset.
+   void rememberChainToken(const std::string& session, const std::string& id, std::int64_t exp);
+
    /// The routes under /admin-login/. `authorized` says whether the request
    /// passes x-admin's admin check; it is asked only by the state route.
    std::optional<psibase::HttpReply> serve(const psibase::HttpRequest&  req,

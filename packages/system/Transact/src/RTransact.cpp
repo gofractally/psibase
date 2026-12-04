@@ -9,6 +9,7 @@
 #include <services/system/Transact.hpp>
 #include <services/system/VirtualServer.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <functional>
 #include <psibase/HttpHeaders.hpp>
@@ -2006,6 +2007,45 @@ std::string RTransact::login(std::string rootHost)
                                                 .aud = std::move(rootHost),
                                                 .exp = exp.time_since_epoch().count(),
                                                 .jti = newTokenId()});
+}
+
+IssuedLogin RTransact::loginFor(std::string rootHost, std::uint32_t seconds)
+{
+   auto          sender = getSender();
+   std::uint32_t most   = 30 * 24 * 60 * 60;
+   auto exp = std::chrono::time_point_cast<std::chrono::seconds>(
+       std::chrono::system_clock::now() + std::chrono::seconds(std::min(seconds, most)));
+   IssuedLogin result{.id = newTokenId(), .exp = exp.time_since_epoch().count()};
+   result.token = encodeJWT(getJWTKey(), LoginTokenData{.sub = sender,
+                                                        .aud = std::move(rootHost),
+                                                        .exp = result.exp,
+                                                        .jti = result.id});
+   return result;
+}
+
+void RTransact::retireLogin(std::string id, std::int64_t exp)
+{
+   auto sender = getSender();
+   check(sender == LocalService::XAdmin::service, "Wrong sender");
+   auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                  std::chrono::system_clock::now().time_since_epoch())
+                  .count();
+   // What retiredKey gives for a token of the sender with this id
+   RetiredTokenRow retired{sender.str() + "/" + id, exp};
+   if (id.empty() || exp < now)
+      return;
+   PSIBASE_SUBJECTIVE_TX
+   {
+      auto table = Subjective{}.open<RetiredTokenTable>();
+      // Those whose tokens have expired by themselves go.
+      std::vector<RetiredTokenRow> expired;
+      for (auto row : table.getIndex<0>())
+         if (row.exp < now)
+            expired.push_back(std::move(row));
+      for (const auto& row : expired)
+         table.remove(row);
+      table.put(retired);
+   }
 }
 
 namespace

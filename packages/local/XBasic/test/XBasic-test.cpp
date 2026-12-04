@@ -5,6 +5,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <string>
+#include <string_view>
+
 using namespace psibase;
 using namespace LocalService;
 
@@ -15,6 +19,36 @@ TEST_CASE("header parsing")
       REQUIRE(auth.has_value());
       CHECK(auth->username() == "Aladdin");
       CHECK(auth->password() == "open sesame");
+   }
+   {
+      // The scheme in any case, and a password with a colon in it
+      auto auth = parseBasicAuth("bAsIc   dXNlcjphOmI=");
+      REQUIRE(auth.has_value());
+      CHECK(auth->username() == "user");
+      CHECK(auth->password() == "a:b");
+   }
+   // What is not a Basic header is no credentials, never an abort
+   for (std::string_view header : {
+            "",                                       // empty
+            "Basic",                                  // nothing after the scheme
+            "Basic ",                                 // only a space
+            "BasicQWxhZGRpbjpvcGVuIHNlc2FtZQ==",      // no space
+            "Basi QWxhZGRpbjpvcGVuIHNlc2FtZQ==",      // the scheme misspelt
+            "Basics QWxhZGRpbjpvcGVuIHNlc2FtZQ==",
+            "Bearer QWxhZGRpbjpvcGVuIHNlc2FtZQ==",    // another scheme
+            "Basic padm.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",  // not base64
+            "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ",       // padding left off
+            "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ== ",    // a space after it
+            "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==x",    // a byte after it
+            "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==, x",
+            "Basic QWxh ZGRpbjpvcGVuIHNlc2FtZQ==",    // a space inside
+            "Basic Q===",                             // too much padding
+            "Basic QWxhZGRpbg==",                     // "Aladdin": no colon
+            "Basic ====",
+        })
+   {
+      INFO(header);
+      CHECK(!parseBasicAuth(header).has_value());
    }
 }
 
@@ -48,6 +82,21 @@ TEST_CASE("Basic auth")
       {
          auto reply = t.http(req);
          CHECK(reply.status == HttpStatus::unauthorized);
+      }
+   }
+   SECTION("a header that is not well formed is no credentials")
+   {
+      // As when there is no header: 401 with the challenge, not an abort
+      for (std::string value : {"Basic padm.AAAA", "Basic QWxhZGRpbg==", "Basic ====", "Basic",
+                                "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==x"})
+      {
+         INFO(value);
+         auto bad = req;
+         bad.headers.push_back({"Authorization", value});
+         auto reply = t.http(bad);
+         CHECK(reply.status == HttpStatus::unauthorized);
+         CHECK(std::ranges::any_of(reply.headers,
+                                   [](const auto& h) { return h.matches("www-authenticate"); }));
       }
    }
    SECTION("wrong password")
