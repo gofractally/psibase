@@ -865,7 +865,15 @@ namespace LocalService
       if (AdminLogin::tokenAuthorizes(req))
          return std::nullopt;
 
-      return std::move(authenticator).getError();
+      auto refusal = std::move(authenticator).getError();
+      // The admin page, on another local service's host, has to be able
+      // to read the refusal to know that its token must be renewed.
+      if (refusal && !req.host.starts_with(XAdmin::service.str() + "."))
+      {
+         for (auto& header : adminCors(req))
+            refusal->headers.push_back(std::move(header));
+      }
+      return refusal;
    }
 
    bool XAdmin::isAdmin(std::optional<AccountNumber>          account,

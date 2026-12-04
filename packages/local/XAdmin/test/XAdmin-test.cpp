@@ -1373,3 +1373,111 @@ TEST_CASE("x-admin login: a node that listens on TCP starts only with a passkey 
    CHECK(!f.state().enrolled);
    CHECK(f.state().armed);
 }
+
+TEST_CASE("x-admin login: the admin page's browser can use the other local services")
+{
+   // What a browser does for a request that carries the token: first a
+   // preflight (OPTIONS, with no credentials), then the request. It lets
+   // the page read an answer, a refusal included, only if the answer
+   // names the page's origin.
+   Fixture f;
+   f.start(password);
+   auto session = cookieOf(f.enroll());
+   REQUIRE(session.size() == 43);
+   auto tok = f.token({remote, cookie(session)});
+
+   auto header = [](const HttpReply& reply, std::string_view name) -> std::string
+   {
+      for (const auto& h : reply.headers)
+         if (h.matches(name))
+            return h.value;
+      return {};
+   };
+
+   struct Route
+   {
+      std::string service;
+      std::string method;
+      std::string target;
+      // What an admin gets
+      HttpStatus  status;
+   };
+   for (const auto& route : {
+            Route{"x-peers", "GET", "/peers", HttpStatus::ok},
+            Route{"x-packages", "POST", "/nothing", HttpStatus::notFound},
+            Route{"x-http", "GET", "/identity_gate", HttpStatus::ok},
+            Route{"x-http", "GET", "/transport_policy", HttpStatus::ok},
+            Route{"x-signup", "GET", "/config", HttpStatus::ok},
+            Route{"x-sites", "PUT", "/admin-page-test.txt", HttpStatus::ok},
+            Route{"x-sites", "DELETE", "/admin-page-test.txt", HttpStatus::ok},
+        })
+   {
+      INFO(route.service << " " << route.method << " " << route.target);
+      auto host = route.service + ".psibase.io";
+      auto body = route.method == "PUT" ? std::string("text") : std::string();
+
+      // The preflight, from the admin page
+      {
+         auto reply = f.send("OPTIONS", route.target, "",
+                             {remote,
+                              {"Origin", ownOrigin},
+                              {"Access-Control-Request-Method", route.method},
+                              {"Access-Control-Request-Headers", "authorization, content-type"}},
+                             host);
+         CHECK(static_cast<int>(reply.status) / 100 == 2);
+         CHECK(header(reply, "access-control-allow-origin") == ownOrigin);
+         CHECK(header(reply, "access-control-allow-headers") == "Content-Type, Authorization");
+         CHECK(header(reply, "access-control-allow-methods").find(route.method) !=
+               std::string::npos);
+         CHECK(header(reply, "access-control-allow-credentials") == "true");
+      }
+      // ... and from any other page
+      for (std::string origin : {"https://evil.psibase.io", "https://psibase.io"})
+      {
+         auto reply = f.send("OPTIONS", route.target, "",
+                             {remote,
+                              {"Origin", origin},
+                              {"Access-Control-Request-Method", route.method},
+                              {"Access-Control-Request-Headers", "authorization, content-type"}},
+                             host);
+         CHECK(header(reply, "access-control-allow-origin") == "");
+      }
+      // The request without a token: refused, and the page can read that
+      {
+         auto reply = f.send(route.method, route.target, body, {remote, {"Origin", ownOrigin}}, host);
+         CHECK(reply.status == HttpStatus::unauthorized);
+         CHECK(header(reply, "access-control-allow-origin") == ownOrigin);
+         CHECK(header(reply, "access-control-allow-headers") == "Content-Type, Authorization");
+         // Nobody else can
+         reply = f.send(route.method, route.target, body,
+                        {remote, {"Origin", "https://evil.psibase.io"}}, host);
+         CHECK(reply.status == HttpStatus::unauthorized);
+         CHECK(header(reply, "access-control-allow-origin") == "");
+         reply = f.send(route.method, route.target, body, {remote}, host);
+         CHECK(reply.status == HttpStatus::unauthorized);
+         CHECK(header(reply, "access-control-allow-origin") == "");
+      }
+      // With the token
+      {
+         auto reply = f.send(route.method, route.target, body,
+                             {remote,
+                              {"Origin", ownOrigin},
+                              {"Authorization", "Bearer padm." + tok}},
+                             host);
+         CHECK(reply.status == route.status);
+         if (route.status == HttpStatus::ok)
+            CHECK(header(reply, "access-control-allow-origin") == ownOrigin);
+      }
+   }
+
+   // On the admin host itself the page is same-origin: a refusal there names no origin
+   {
+      auto reply = f.send("GET", "/config", "", {remote, {"Origin", ownOrigin}});
+      CHECK(reply.status == HttpStatus::unauthorized);
+      CHECK(header(reply, "access-control-allow-origin") == "");
+   }
+   // A caller that is no browser is answered as before
+   CHECK(f.send("GET", "/identity_gate", "", {}, "x-http.psibase.io").status == HttpStatus::ok);
+   CHECK(f.send("OPTIONS", "/identity_gate", "", {remote}, "x-http.psibase.io").status ==
+         HttpStatus::unauthorized);
+}

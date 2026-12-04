@@ -81,11 +81,19 @@ std::optional<HttpReply> XProxy::serveSys(HttpRequest request, std::optional<std
 
    if (subdomain == getReceiver())
    {
+      // Before the check: see adminPreflight
+      if (request.method == "OPTIONS")
+         return adminPreflight(request, "GET, POST, OPTIONS");
+
       if (auto reply = to<XAdmin>().checkAuth(request, socket))
          return reply;
 
       if (auto result = serveGraphQL(request, Query{}))
+      {
+         for (auto& header : adminCors(request))
+            result->headers.push_back(std::move(header));
          return result;
+      }
 
       if (target == "/set_origin_server")
       {

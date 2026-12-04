@@ -20,7 +20,7 @@ std::optional<HttpReply> XSites::serveSys(HttpRequest req, std::optional<std::in
    auto table = open<ContentTable>();
    if (req.method == "OPTIONS")
    {
-      return HttpReply{.headers = allowCors(req, XAdmin::service)};
+      return adminPreflight(req, "GET, PUT, DELETE, OPTIONS");
    }
    else if (req.method == "PUT")
    {
