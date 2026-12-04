@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- How this node lets a new visitor in (src/how.js). -->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <link rel="icon" href="data:," />
+        <title>Create an account</title>
+        <link rel="stylesheet" href="/signup.css" />
+        <script type="module" src="/how.js"></script>
+    </head>
+    <body>
+        <main>
+            <ol class="steps">
+                <li class="now">Verify</li>
+                <li>Username</li>
+                <li>Passkey</li>
+            </ol>
+            <h1 id="title">Create an account</h1>
+            <p class="host" id="host"></p>
+            <p id="lede"></p>
+            <p class="notice" id="notice" role="alert" hidden></p>
+            <div id="providers"></div>
+            <p><a id="leave" href="/">Not now</a></p>
+        </main>
+    </body>
+</html>

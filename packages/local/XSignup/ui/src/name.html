@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- The name of the new account (src/name.js). -->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <link rel="icon" href="data:," />
+        <title>Choose your username</title>
+        <link rel="stylesheet" href="/signup.css" />
+        <script type="module" src="/name.js"></script>
+    </head>
+    <body>
+        <main>
+            <ol class="steps">
+                <li>Verify</li>
+                <li class="now">Username</li>
+                <li>Passkey</li>
+            </ol>
+            <h1>Choose your username</h1>
+            <p class="host" id="host"></p>
+            <p id="lede"></p>
+            <p class="notice" id="notice" role="alert" hidden></p>
+            <form id="form" hidden>
+                <label for="name">Username</label>
+                <input id="name" name="username" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="10" />
+                <p class="hint" id="hint"></p>
+                <button class="primary" id="create" type="submit" disabled>Create account</button>
+            </form>
+            <p><a id="leave" href="/">Not now</a></p>
+        </main>
+    </body>
+</html>
