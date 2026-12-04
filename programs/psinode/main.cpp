@@ -25,6 +25,7 @@
 #include <psio/json_value.hpp>
 #include <psio/untagged.hpp>
 
+#include "MachPerf.hpp"
 #include "psinode.hpp"
 
 #include <boost/algorithm/string/replace.hpp>
@@ -1139,6 +1140,13 @@ struct RegionInfo
    std::vector<Region> regions;
 };
 
+#ifdef __APPLE__
+// The thread the node runs on: the first of the process, which is the one
+// that initializes this. (On Linux it is the thread whose id is the
+// process's.)
+const std::uint64_t chainThreadId = psibase::mach_perf::currentThreadId();
+#endif
+
 std::optional<MemStats> getMemStats(const SharedState& state)
 {
    RegionInfo regions;
@@ -1153,6 +1161,49 @@ std::optional<MemStats> getMemStats(const SharedState& state)
    }
    regions.prepare();
    MemStats result = {};
+#ifdef __APPLE__
+   // MachPerf.hpp; the algorithm is described in
+   // rust/node/psinode-http/src/perf.rs. The kernel looks at every page of
+   // the regions it counts, so a measurement is kept and reused until 100
+   // times the time it took has passed: at most 1% of one core.
+   namespace mp = psibase::mach_perf;
+   using clock  = std::chrono::steady_clock;
+   struct Cached
+   {
+      clock::time_point         at;
+      clock::duration           cost;
+      std::optional<mp::Memory> value;
+   };
+   static std::mutex            cacheMutex;
+   static std::optional<Cached> cache;
+   std::optional<mp::Memory>    memory;
+   {
+      std::lock_guard lock{cacheMutex};
+      if (!cache || clock::now() - cache->at >= cache->cost * 100)
+      {
+         std::vector<mp::Range> ranges;
+         for (const auto& r : regions.regions)
+            ranges.push_back({r.begin, r.end,
+                              r.group == RegionGroup::wasmCode ? mp::Group::wasmCode
+                                                                : mp::Group::wasmMemory});
+         const auto start = clock::now();
+         auto       value = mp::measureMemory(ranges, directory);
+         const auto end   = clock::now();
+         cache            = Cached{end, end - start, std::move(value)};
+      }
+      memory = cache->value;
+   }
+   if (!memory)
+      return std::nullopt;
+   result.database = memory->database;
+   if (memory->database)
+      result.databaseAttribution = "file-backed";
+   result.code         = memory->code;
+   result.data         = memory->data;
+   result.wasmMemory   = memory->wasmMemory;
+   result.wasmCode     = memory->wasmCode;
+   result.unclassified = memory->unclassified;
+#else
    {
       std::ifstream in("/proc/self/smaps");
       if (!in)
@@ -1197,12 +1248,12 @@ std::optional<MemStats> getMemStats(const SharedState& state)
          }
       }
    }
+#endif
    return result;
 }
 
 Perf get_perf(const SharedState& state)
 {
-   long clk_tck = ::sysconf(_SC_CLK_TCK);
    Perf result;
    result.timestamp = std::chrono::duration_cast<std::chrono::microseconds>(
                           std::chrono::steady_clock::now().time_since_epoch())
@@ -1234,6 +1285,26 @@ Perf get_perf(const SharedState& state)
           .indexEndWaitMicros  = read(c.indexEndWaitMicros),
       };
    }
+#ifdef __APPLE__
+   if (auto threads = psibase::mach_perf::threads())
+   {
+      result.tasks.emplace();
+      for (const auto& thread : *threads)
+      {
+         // The id is the system's thread id, as debuggers show it, reduced
+         // to the 31 bits a pid_t holds. macOS counts major faults and
+         // bytes read and written for the process, not per thread: they
+         // stay 0 (there is no value for "unknown").
+         ThreadInfo info = {};
+         info.id         = static_cast<pid_t>(thread.id & 0x7fffffff);
+         info.group = psibase::mach_perf::threadGroup(thread.id == chainThreadId, thread.name);
+         info.user  = thread.user;
+         info.system = thread.system;
+         result.tasks->push_back(std::move(info));
+      }
+   }
+#else
+   long                                clk_tck = ::sysconf(_SC_CLK_TCK);
    std::error_code                     error;
    std::filesystem::directory_iterator tasks("/proc/self/task", error);
    if (!error)
@@ -1242,6 +1313,7 @@ Perf get_perf(const SharedState& state)
       for (const auto& entry : tasks)
          result.tasks->push_back(getThreadInfo(entry, clk_tck));
    }
+#endif
    return result;
 }
 
