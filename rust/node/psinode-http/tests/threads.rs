@@ -141,12 +141,15 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
     // No hint: cut off at the inline budget, run again on the worker, and
     // answered as if nothing had happened. (The first query on the service
     // thread loads the modules there, which is not the query's time: it
-    // may complete. So: until restarts are seen, and every reply right.)
+    // may complete, as may any query the clock looks at late. So: until
+    // restarts are seen, every reply right, and no query run again twice.)
     let mut restarted = 0;
-    for _ in 0..200 {
+    for _ in 0..5000 {
         let reply = query(&node);
         assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER));
-        restarted = service(status, |s| &s.restarts);
+        let now = service(status, |s| &s.restarts);
+        assert!(now - restarted <= 1, "one query, {} restarts; {}", now - restarted, status.json());
+        restarted = now;
         if restarted >= 20 {
             break;
         }
@@ -166,20 +169,29 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
     // A hint at or under the inline budget: run inline, cut off at the
     // hint, and that is the answer. The connection serves the next
     // request.
+    //
+    // The clock is a thread that looks every 50 microseconds: on a machine
+    // that is busy it looks late, and a query that has answered by then
+    // has its answer. So: at least 50 queries, and on until 25 were cut
+    // off; every reply is one of the two, and the node counts as a
+    // timeout exactly the queries it answered with the timeout.
     let mut stream = node.connect();
     let mut timed_out = 0;
-    for _ in 0..50 {
+    let mut sent = 0;
+    while sent < 50 || (timed_out < 25 && sent < 5000) {
+        sent += 1;
         stream.write_all(&with_budget(QUERY, "0.001")).unwrap();
         let reply = read_reply(&mut stream).unwrap();
         if reply.status == 500 {
             assert_eq!(reply.text(), "transaction timed out");
             timed_out += 1;
         } else {
-            // It finished before the clock looked.
+            // It answered before the clock looked.
             assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER));
         }
+        assert_eq!(service(status, |s| &s.timeouts), timed_out, "after {sent}; {}", status.json());
     }
-    assert!(timed_out >= 25, "{timed_out} of 50; {}", status.json());
+    assert!(timed_out >= 25, "{timed_out} of {sent}; {}", status.json());
     assert_eq!(service(status, |s| &s.timeouts), timed_out);
     assert_eq!(service(status, |s| &s.restarts), restarted, "a query with a hint is not run again");
 
@@ -187,7 +199,9 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
     // the timeout, from the worker.
     let worker_timeouts = workers(status, |s| &s.timeouts);
     let mut timed_out_there = 0;
-    for _ in 0..50 {
+    let mut sent = 0;
+    while sent < 50 || (timed_out_there < 25 && sent < 5000) {
+        sent += 1;
         stream.write_all(&with_budget(QUERY, "0.002")).unwrap();
         let reply = read_reply(&mut stream).unwrap();
         if reply.status == 500 {
@@ -196,9 +210,19 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
         } else {
             assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER));
         }
+        assert_eq!(
+            workers(status, |s| &s.timeouts) - worker_timeouts,
+            timed_out_there,
+            "after {sent}; {}",
+            status.json()
+        );
     }
-    assert!(timed_out_there >= 25, "{timed_out_there} of 50; {}", status.json());
+    assert!(timed_out_there >= 25, "{timed_out_there} of {sent}; {}", status.json());
     assert_eq!(workers(status, |s| &s.timeouts) - worker_timeouts, timed_out_there);
+    // The service thread counts those too, when it sends the answer, and
+    // ran none of them again.
+    assert_eq!(service(status, |s| &s.timeouts), timed_out + timed_out_there);
+    assert_eq!(service(status, |s| &s.restarts), restarted);
     // The threads go on serving.
     let reply = node.exchange(&with_budget(QUERY, "60000")).unwrap();
     assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER));

@@ -1100,6 +1100,7 @@ fn is_private_header(name: &str) -> bool {
 /// back and looks at `needs_node()` afterwards: see `threads.rs`.
 pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) {
     node.requests.set(node.requests.get() + 1);
+    node.serve_timed_out.set(false);
     let builder = HttpReplyBuilder::new(node, &req, peer.secure);
     let reply = Rc::new(Cell::new(Some(reply)));
     let send_now = {
@@ -1195,6 +1196,12 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
             };
             if let Err(e) = tc.exec_serve(action) {
                 tc.set_failed();
+                // Stopped at its limit before it answered. (One that had
+                // sent its reply has answered: on the node thread the
+                // reply is on its way by then, as in the C++.)
+                if matches!(e, Error::Timeout) && !socket.reply_sent() {
+                    node.serve_timed_out.set(true);
+                }
                 *socket.error.borrow_mut() = Some(e.what());
             }
         }

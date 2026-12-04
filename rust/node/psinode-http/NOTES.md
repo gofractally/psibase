@@ -1440,7 +1440,17 @@ instances of a thread; a tick of every engine);
    Above it: straight to a worker, cut off at min(hint, `http-timeout`).
    No hint: the inline budget; a run cut off there runs again on a worker
    (a restart, counted) with `http-timeout` as its limit (no limit if the
-   node has none: `http-timeout` unset). **Over a WebSocket** nothing is
+   node has none: `http-timeout` unset). **Cut off means stopped before it
+   answered**: the clock raises the thread's flag when the limit has
+   passed, whatever the thread is doing then, and a run counts as cut off
+   only if `serve` failed with the timeout and the service had not sent
+   its reply. A query that answered in the instants before the clock
+   looked has its answer (`200`), is not counted as a timeout and is not
+   run again. (As first built, the flag alone decided: under load a
+   finished query's `200` was sent as "the timeout" and counted as one,
+   and without a hint a finished query was run a second time on a worker.
+   That was the failure of `tests/threads.rs` on a busy machine,
+   gofractally/psibase#2389.) **Over a WebSocket** nothing is
    possible without changing services: a message is opaque bytes for
    `x-http::recv`, which is the node thread's in this phase; a budget
    would have to be a field of the services' own message format. (What

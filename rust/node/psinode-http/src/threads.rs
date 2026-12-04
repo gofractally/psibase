@@ -32,9 +32,12 @@
 //! * [`Ran::NeedsNode`]: nothing of the run is visible anywhere; the
 //!   request is given to the node thread whole, which runs it from the
 //!   start as it always has;
-//! * [`Ran::TimedOut`]: cut off at its limit; likewise nothing of it is
-//!   visible. Without a hint from the client it is run again on a worker
-//!   (a restart, counted); otherwise the client gets the timeout.
+//! * [`Ran::TimedOut`]: cut off at its limit (stopped before it answered:
+//!   a run that sent its reply is `Reply`, even if the limit passed in its
+//!   last instants);
+//!   likewise nothing of it is visible. Without a hint from the client it
+//!   is run again on a worker (a restart, counted); otherwise the client
+//!   gets the timeout.
 //!
 //! # Per-thread counters
 //!
@@ -435,7 +438,19 @@ impl LocalExec {
                 move |outcome| held.set(Some(outcome))
             }),
         );
-        let cut_off = self.budget.end();
+        // The clock raises the thread's flag when the limit has passed,
+        // whatever the thread is doing then: also after the service has
+        // sent its reply, and after `serve` has returned and before this
+        // line. A run is cut off only if it was stopped before it
+        // answered: `serve` failed with the timeout and no reply had been
+        // sent. One that answered has its answer, as a run the C++
+        // watchdog fires on too late has (a reply that was sent is sent;
+        // `catch (...) { if (timedOut) throw TimeoutException{}; }`: only
+        // a failure becomes a timeout). Without this a query that had
+        // answered was counted as a timeout and its 200 sent as "the
+        // timeout", or, with no hint, run a second time on a worker.
+        let fired = self.budget.end();
+        let cut_off = fired && self.node.serve_timed_out.get();
         let needs_node = db.needs_node();
         let elsewhere = self.node.system.wasm_cache.take_deferred();
         // Nothing of an abandoned run stays: its socket (if its context

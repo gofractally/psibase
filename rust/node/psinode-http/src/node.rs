@@ -127,6 +127,12 @@ pub struct Node {
     /// Rust only: how many requests this thread has executed
     /// (`handle_request`), for the measurements of plan T32.
     pub requests: Cell<u64>,
+    /// Rust only: whether the last request this thread executed
+    /// (`handle_request`) was stopped at its limit before it answered: the
+    /// call of `serve` failed with `Error::Timeout` and the service had not
+    /// sent its reply. A run whose limit passes after the reply was sent,
+    /// or after `serve` has returned, is not one (`LocalExec::run`).
+    pub serve_timed_out: Cell<bool>,
     /// The node is stopping: no outgoing connection is started any more
     /// (C++ `Sockets::add` fails with "Shutting down" from the moment the
     /// socket set is shut down, which is before the peers are closed: a
@@ -241,6 +247,7 @@ impl Node {
             shutdown: RefCell::new(None),
             stop: Cell::new(false),
             requests: Cell::new(0),
+            serve_timed_out: Cell::new(false),
             closing: Cell::new(false),
             next_timer: Cell::new(Some(std::time::Instant::now())),
             websockets: RefCell::new(HashMap::new()),
@@ -330,6 +337,7 @@ impl Node {
             shutdown: RefCell::new(None),
             stop: Cell::new(false),
             requests: Cell::new(0),
+            serve_timed_out: Cell::new(false),
             closing: Cell::new(false),
             next_timer: Cell::new(None),
             websockets: RefCell::new(HashMap::new()),
