@@ -51,6 +51,10 @@ namespace
    std::vector<HttpHeader> allowCorsCredentials(const HttpRequest& req, AccountNumber account)
    {
       auto result = allowCors(req, account);
+      // Nothing is allowed to an origin that is not named: no header at all
+      // then, as before the admin page's routes were opened to it.
+      if (result.empty())
+         return result;
       result.push_back({"Access-Control-Allow-Credentials", "true"});
       for (auto& h : result)
       {

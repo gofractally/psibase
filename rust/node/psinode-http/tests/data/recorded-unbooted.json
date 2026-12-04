@@ -5713,10 +5713,6 @@
 "status": 200,
 "headers": [
 [
-"access-control-allow-credentials",
-"true"
-],
-[
 "content-length",
 "1255"
 ],
@@ -5736,10 +5732,6 @@
 "request": "504f5354202f6772617068716c20485454502f312e310d0a486f73743a20782d70656572732e707369626173652e6c6f63616c686f73740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6772617068716c0d0a436f6e74656e742d4c656e6774683a2031340d0a0d0a7b205f5f747970656e616d65207d",
 "status": 200,
 "headers": [
-[
-"access-control-allow-credentials",
-"true"
-],
 [
 "content-length",
 "31"
@@ -7497,10 +7489,6 @@
 "status": 200,
 "headers": [
 [
-"access-control-allow-credentials",
-"true"
-],
-[
 "content-length",
 "31"
 ],
@@ -7520,10 +7508,6 @@
 "request": "504f5354202f6772617068716c20485454502f312e310d0a486f73743a20782d70656572732e707369626173652e6c6f63616c686f73740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6772617068716c0d0a436f6e74656e742d4c656e6774683a2031340d0a0d0a7b205f5f747970656e616d65207d",
 "status": 200,
 "headers": [
-[
-"access-control-allow-credentials",
-"true"
-],
 [
 "content-length",
 "31"
@@ -7545,10 +7529,6 @@
 "status": 200,
 "headers": [
 [
-"access-control-allow-credentials",
-"true"
-],
-[
 "content-length",
 "130"
 ],
@@ -7568,10 +7548,6 @@
 "request": "504f5354202f6772617068716c20485454502f312e310d0a486f73743a20782d70656572732e707369626173652e6c6f63616c686f73740d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6772617068716c0d0a436f6e74656e742d4c656e6774683a2031360d0a0d0a7b207065657273207b206964207d207d",
 "status": 200,
 "headers": [
-[
-"access-control-allow-credentials",
-"true"
-],
 [
 "content-length",
 "130"

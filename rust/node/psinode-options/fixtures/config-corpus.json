@@ -4480,7 +4480,7 @@
    "env": {},
    "cpp": {
     "outcome": "reject",
-    "message": "option '--h' is ambiguous and matches '--help', and '--http-timeout'",
+    "message": "option '--h' is ambiguous and matches '--health-recorder', '--health-span', '--help', and '--http-timeout'",
     "message_differs": null
    }
   },
