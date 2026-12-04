@@ -59,3 +59,16 @@ describe("the address of the vault's own page", () => {
         expect(address.searchParams.has("owner")).toBe(false);
     });
 });
+
+describe("what is taken from an address", () => {
+    it("a grant's text only in a grant's form", async () => {
+        const { grantText } = await import("./enter");
+        expect(grantText("AbC-_09.s1")).toBe("AbC-_09.s1");
+        for (const bad of [null, undefined, "", "a b", "a#b", "a&mode=switch", "a%20", "<x>", "x".repeat(16385)]) expect(grantText(bad)).toBeUndefined();
+    });
+    it("a log-out only from a page of the app itself", async () => {
+        const { sentByApp } = await import("./enter");
+        expect(sentByApp("https://tokens.net.example/issuer", "https://tokens.net.example")).toBe(true);
+        for (const from of ["", "https://evil.test/", "https://other.net.example/", "http://tokens.net.example/", "https://tokens.net.example.evil.test/", "not a url"]) expect(sentByApp(from, "https://tokens.net.example")).toBe(false);
+    });
+});

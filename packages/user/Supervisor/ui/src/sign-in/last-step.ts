@@ -1,3 +1,4 @@
+import { grantText } from "./enter";
 // The last step of a sign-in round, made so that it leaves no entry in the
 // tab's history.
 //
@@ -80,7 +81,7 @@ const fromVaultPage = (): boolean => {
     const kept = raw ? (JSON.parse(raw) as HandOver) : undefined;
     if (!kept || typeof kept.action !== "string" || typeof kept.back !== "string" || typeof kept.token !== "string") return false;
     if (!(Date.now() - kept.at < 10 * 60 * 1000)) return false;
-    const sealed = new URLSearchParams(here.hash.slice(1)).get("vg");
+    const sealed = grantText(new URLSearchParams(here.hash.slice(1)).get("vg"));
     here.searchParams.delete("vg");
     here.hash = "";
     if (here.href !== kept.back) return false;

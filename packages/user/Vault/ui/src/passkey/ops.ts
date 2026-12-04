@@ -14,7 +14,7 @@ import { dropGrant } from "../enter/kept";
 import { digestOf, encodeStatement, statedBytes, transitOf } from "../enter/statement";
 import { decodeRequest, encodeRequest, newRequestKey, openWith as openWith_, saysHeld } from "../enter/transport";
 import { type TerminalRecord, deleteRecord, getRecord, putRecord, seesOwnPage, terminalNoteId } from "../store";
-import { put as put_, take as take_ } from "../transit";
+import { peekOtk, put as put_, take as take_ } from "../transit";
 import { noteIntent } from "./intent";
 import {
     accountNumber,
@@ -280,6 +280,8 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             return {};
         case "pk/place":
             return { shared: await seesOwnPage() };
+        case "pk/otk-waits":
+            return { waits: (await peekOtk(String(request.app))) !== undefined };
         case "pk/chosen":
             await noteChosen(String(request.app), String(request.account));
             return {};

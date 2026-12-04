@@ -131,6 +131,16 @@ export const vaultSharesStorage = (): Promise<boolean> =>
  * called from such a press: the vault's own page takes it as the visitor's
  * choice and does not ask again (gofractally/psibase#2334, section 2a).
  */
+/**
+ * Whether the vault's frame in `app`'s entering page has left its one-time key with the node (gofractally/
+ * psibase#2390): asked of the vault's frame here, which reads the vault's own slot. False where it cannot be asked.
+ */
+export const vaultHoldsRequestFor = (app: string): Promise<boolean> =>
+    ask<{ waits?: boolean }>({ op: "pk/otk-waits", app }).then(
+        (said) => said.waits === true,
+        () => false,
+    );
+
 export const tellVaultChosen = (app: string, account: string): Promise<void> =>
     ask<unknown>({ op: "pk/chosen", app, account }).then(
         () => undefined,

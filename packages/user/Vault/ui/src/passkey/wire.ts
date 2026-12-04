@@ -100,6 +100,8 @@ export type PasskeyOp =
      * the vault notes it for its own page, once and for two minutes
      * (enter/chosen.ts). Never sent for an entry the page makes by itself.
      */
+    /** Whether a one-time key waits with the node for `app` (transit.ts `otk`): left by the vault's frame in that app's entering page. Says nothing of it but that. */
+    | { op: "pk/otk-waits"; app: string }
     | { op: "pk/chosen"; app: string; account: string }
     /**
      * On the way into `app` as `account`, with the request of the vault's

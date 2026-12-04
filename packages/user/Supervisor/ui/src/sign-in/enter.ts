@@ -24,6 +24,23 @@ export const enterParams = (): Record<string, string> => {
  */
 export const viaEnteringPage = (): boolean => query.get("via") === "enter" && query.has("enter");
 
+/** Whether a navigation that names `referrer` as where it came from was sent by a page of the app at `appOrigin`. */
+export const sentByApp = (referrer: string, appOrigin: string): boolean => {
+    try {
+        return referrer !== "" && new URL(referrer).origin === new URL(appOrigin).origin;
+    } catch {
+        return false;
+    }
+};
+
+/**
+ * What came back from the vault's page in an address fragment, if it is of the form a sealed grant or a statement
+ * has (the base64url alphabet and dots, at most 16,384 characters): only that is ever put in the last step's
+ * address. Anything else is nothing.
+ */
+export const grantText = (value: string | null | undefined): string | undefined =>
+    typeof value === "string" && /^[A-Za-z0-9._-]{1,16384}$/.test(value) ? value : undefined;
+
 /** Whether this page was opened from an app's entering page. */
 export const fromEnteringPage = (): boolean => query.has("enter");
 /** And for the second time. */

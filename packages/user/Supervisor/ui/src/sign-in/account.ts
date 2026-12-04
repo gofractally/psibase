@@ -913,7 +913,12 @@ export const runAccountStep = async (ctx: PageContext) => {
         } else if (switchTo && !intent && (await mayEnterAs(switchTo))) {
             const now = accountFor(ctx.app);
             const sent = takeSent(ctx.app, switchTo);
-            if (!now || now === switchTo || sent?.confirmed) await enter(switchTo);
+            // Entered only where the app IS entered as that account already, or the visitor said so on the switching
+            // page a moment ago. An app nobody is entered in (never chosen, or LOGGED OUT of: `now` is then "") is
+            // not entered on an address's word, which the app itself or any page can write: the visitor is asked,
+            // as on any first visit.
+            if (now === switchTo || sent?.confirmed) await enter(switchTo);
+            else if (!now) await refresh();
             else if (sent) await refresh();
             else {
                 const n = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");

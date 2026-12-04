@@ -128,6 +128,9 @@ const FLOWS = [
     { id: "a1-other-browser", start: "a", state: 1, choice: "sign up; the provider's page is finished in ANOTHER browser, which the sign-up service refuses; then in this one", end: "the wallet, as the new account; the other browser is on the sign-up service's first page, told why", max: 8, why: "as a1-signup", passkey: 1, presses: 4, asked: 0 },
     { id: "y4-host-learns-only-the-chosen", start: "the Bitcoin wallet, never entered on this browser", state: 4, choice: "of two accounts on this browser, the one that is NOT whose session the sign-in pages act under", end: "the Bitcoin wallet, as the chosen account; its host was sent nothing that names the other", max: [5, 8], why: ["E S L R A", "E S K S G S R A at most: the keys have to be fetched"], passkey: [0, 1], presses: [1, 2], asked: [0, 1] },
     { id: "s4-passkey-not-replaced-by-a-link", start: "an address of the vault's passkey page, reached by a bare navigation (any page can send a visitor there)", state: 4, choice: "none: the browser's passkey dialog would be the only question", end: "the account's passkey is the one it was; no passkey was made; the page says why", max: 2, why: "the vault's page, each time", passkey: 0, presses: 0, asked: 0 },
+    { id: "e4-logged-out-is-not-re-entered-by-an-address", start: "the sign-in page's address that switches an app to an account, written by anyone (the app itself can)", state: "3: the visitor logged out of the wallet", choice: "none is made: the visitor is asked", end: "the accounts to choose from; the wallet has no session", max: 1, why: "the sign-in page, which asks", passkey: 0, presses: 0, asked: 0 },
+    { id: "e4-not-logged-out-by-an-address", only: "when the sign-in page can tell the app's own navigation (it cannot yet: the apps' pages send no referrer, and the node marks only the switching page)", start: "the sign-in page's address that logs an app out, reached from another site", state: 4, choice: "none", end: "the wallet is still the account's", max: 5, why: "the other site's page, then the sign-in page, which enters the wallet as ever: S L R A", passkey: 0, presses: 0, asked: 0 },
+    { id: "s1-forged-via-comes-to-rest", start: "the sign-in page's address with `via=enter` and a request, written by anyone: no entering page sent the visitor", state: 1, choice: "\"Create an account\"", end: "the sign-up service's first page, by the wallet's entering page, once", max: 3, why: "S (the forged address), E (once, for the one-time key), H", passkey: 0, presses: 1, asked: 0 },
     { id: "b1-signin-button", start: "b", state: 1, choice: "\"Sign in\", then sign up through the provider", end: "the home page, as the new account", max: 8, why: "S H P N K E A: the home page asks the vault's frame for the request as its button is pressed", passkey: 1, presses: 4, asked: 0 },
     { id: "c1-create-button", start: "c", state: 1, choice: "\"Create your account\", then sign up through the provider", end: "the home page, as the new account", max: 9, why: "the home page itself, then as b1-signin-button", passkey: 1, presses: 4, asked: 0 },
     // ---- signed in on this browser
@@ -2293,6 +2296,64 @@ await flow("y4-host-learns-only-the-chosen", async (r) => {
     expect(r, sent.length === 0, `the Bitcoin wallet's host was sent ${other}, who was not chosen for it, in: ${[...new Set(sent)].join(", ")}`);
     expect(r, named.has(chosen), `the Bitcoin wallet's host was never sent ${chosen}; it was sent ${[...named].join(", ") || "nobody"}`);
     await visitorIsNoAccount(r, p, [chosen, other]);
+});
+
+// ---- Logged out of an app means out until the visitor says otherwise: an address does not enter it again.
+
+await flow("e4-logged-out-is-not-re-entered-by-an-address", async (r) => {
+    const p = await loggedOutOfWallet("out");
+    expect(r, !(await sessionAt(p, wallet)), `to begin with the wallet's session is ${await sessionAt(p, wallet)}`);
+    await measure(r, p, {
+        act: async () => {
+            // As the wallet's own page could send them (or any page): "switch the wallet to <the account>".
+            await p.page.goto(`${SIGN_IN}?${new URLSearchParams({ step: "account", switch: p.name, app: wallet, path: "/" })}`).catch(() => undefined);
+            await settle(p, 3000);
+        },
+        end: { signIn: "chooser", host: wallet },
+        back: false,
+    });
+});
+
+await flow("e4-not-logged-out-by-an-address", async (r) => {
+    const p = await walletMember("link");
+    await p.page.goto(`${WALLET}/`);
+    await arrived(p, wallet);
+    await measure(r, p, {
+        act: async () => {
+            // A page of another site sends the visitor to the address that logs the wallet out.
+            await p.page.goto(OUTSIDE).catch(() => undefined);
+            await p.page.evaluate((to) => window.location.assign(to), `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", intent: "guest" })}`).catch(() => undefined);
+            await settle(p, 3000);
+        },
+        end: { host: wallet, as: p.name },
+        back: false,
+    });
+});
+
+// ---- `via=enter` is only a word in an address: the round it starts is bounded whoever wrote it.
+
+await flow("s1-forged-via-comes-to-rest", async (r) => {
+    const p = await fresh("forged");
+    r.p = p;
+    await begin(p);
+    // No entering page sent this visitor: nothing waits with the node for the wallet, whatever the address says.
+    await p.page.goto(`${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", via: "enter", enter: "A".repeat(140) })}`);
+    await welcome(p.page);
+    await press(p, PROVIDER);
+    await showsKind(p, "signup-how", 30000);
+    await settle(p, 3000);
+    const at = await where(p);
+    r.loads = p.nav.filter((n) => !n.redirect).length;
+    r.route = routeOf(p.nav);
+    r.passkey = passkeyAsked(p);
+    r.presses = p.presses;
+    expect(r, at.kind === "signup-how", `the visitor rests on ${at.says}`);
+    expect(r, r.loads <= 3, `${r.loads} loads before the visitor came to rest: ${r.route}`);
+    expect(r, p.nav.filter((n) => new URL(n.url).pathname === "/common/enter").length === 1, `the round went by the wallet's entering page ${p.nav.filter((n) => new URL(n.url).pathname === "/common/enter").length} time(s), not once: ${r.route}`);
+    // And it stays there: nothing sends the visitor round again.
+    const loads = p.nav.length;
+    await p.page.waitForTimeout(4000);
+    expect(r, p.nav.length === loads, `the visitor was sent on by itself: ${routeOf(p.nav)}`);
 });
 
 // ---- A passkey is the account: no address that anyone can write makes or replaces one.

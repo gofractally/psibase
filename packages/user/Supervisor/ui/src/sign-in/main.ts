@@ -79,6 +79,7 @@ import {
     warmSupervisor,
     readPasskey,
     tellVaultChosen,
+    vaultHoldsRequestFor,
     vaultEnterAs,
 } from "./passkey";
 
@@ -332,7 +333,10 @@ const providerButtonLabel = (provider: SignupProvider) => provider.label;
 const startSignup = async (_provider: SignupProvider, _beside: boolean) => {
     working("One moment");
     const to = new URLSearchParams({ app: servedAt, path: destination.path });
-    const direct = viaEnteringPage() || !destination.explicit || window.top !== window;
+    // (`via=enter` is a word in an address, which anyone can write: it is believed only where the one-time key IS
+    // with the node for the app. Otherwise the visitor goes by the entering page, ONCE: that page sends them on to
+    // the sign-up service and never back here, so no address can make a round that does not end.)
+    const direct = !destination.explicit || window.top !== window || (viaEnteringPage() && (await vaultHoldsRequestFor(servedAt)));
     // (In place of this page, as every hop of the round.)
     window.location.replace(
         direct ? `${siblingOrigin("x-signup")}/?${to}` : `${await resolveAppOrigin(destination.app)}/common/enter?${new URLSearchParams({ path: destination.path, signup: "1" })}`,
@@ -1773,6 +1777,10 @@ const start = async () => {
     // signed in (the network's front page) shows them its own page; any
     // other has the node send them here again, where they are asked which
     // account to use, as on a first visit.
+    // NOT YET GUARDED (e4-not-logged-out-by-an-address is not walked for it): any page can send a visitor to this
+    // address and log them out of the app unasked. Telling the app's own navigation by where it came from was
+    // tried (`sentByApp`, enter.ts) and broke every app's own "Log out": the apps' pages send no referrer. It needs
+    // the node's mark on the navigation, as the switching page has, or a question.
     if (query.get("intent") === "guest") {
         working("Signing out", `of ${servedAt}.${rootName}`);
         await logoutFor(destination.app).catch((e) => console.warn(e));
