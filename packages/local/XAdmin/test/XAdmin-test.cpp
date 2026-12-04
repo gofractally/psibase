@@ -222,7 +222,11 @@ namespace
       // The environment alone, as it would have been when the node started
       void setPassword(const std::string& enrollPassword)
       {
-         EnvRow env{"PSIBASE_ADMIN_ENROLL_PASSWORD", enrollPassword};
+         setEnv("PSIBASE_ADMIN_ENROLL_PASSWORD", enrollPassword);
+      }
+      void setEnv(const std::string& name, const std::string& value)
+      {
+         EnvRow env{name, value};
          tester::raw::checkoutSubjective(t.nativeHandle());
          t.kvPut(env.db, env.key(), env);
          check(tester::raw::commitSubjective(t.nativeHandle()), "Failed to commit changes");
@@ -1230,4 +1234,44 @@ TEST_CASE("x-admin login: tokens and the chain's own tokens on a node with a cha
    // ... and what was not the session's is as it was
    CHECK(stats(standing.access_token));
    CHECK(f.send("GET", "/config", "", {remote, asAlice}).status == HttpStatus::ok);
+}
+
+TEST_CASE("x-admin login: on a node administered by passkey only the socket is an admin by itself")
+{
+   // The tester's connection is the node's UNIX socket. What a TCP
+   // connection gets is tested against a real node (test_admin_login.py);
+   // here: the socket stays an admin, and the header by which a proxy
+   // names a user stops making one.
+   Fixture f;
+   f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
+   const HttpHeader named{"X-Remote-User", "somebody"};
+
+   // No passkey and no password variable: as it always was
+   CHECK(f.send("GET", "/config").status == HttpStatus::ok);
+   CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::ok);
+   CHECK(f.state({remote, named}).authorized);
+
+   // The variable is there, armed or not
+   for (std::string value : {password, std::string("short"), std::string()})
+   {
+      INFO(value);
+      f.start(value);
+      CHECK(f.send("GET", "/config").status == HttpStatus::ok);
+      CHECK(f.state().authorized);
+      CHECK(f.send("GET", "/peers", "", {}, "x-peers.psibase.io").status == HttpStatus::ok);
+      CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
+      CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::unauthorized);
+      CHECK(!f.state({remote, named}).authorized);
+      CHECK(f.send("GET", "/peers", "", {remote, named}, "x-peers.psibase.io").status ==
+            HttpStatus::unauthorized);
+   }
+
+   // Locked out by wrong tries: no more open than before
+   f.start(password);
+   for (int i = 0; i < 5; ++i)
+      CHECK(f.enrollBegin("correct horse batterx").status == HttpStatus::forbidden);
+   CHECK(!f.state().armed);
+   CHECK(f.send("GET", "/config", "", {remote, named}).status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/config").status == HttpStatus::ok);
 }

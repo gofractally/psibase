@@ -1119,6 +1119,12 @@ namespace LocalService::AdminLogin
       return std::pair{severity, std::move(message)};
    }
 
+   bool inUse()
+   {
+      return getEnv(passwordVariable).has_value() ||
+             XAdmin{}.open<AdminPasskeyTable>().get({}).has_value();
+   }
+
    bool authorizes(const HttpRequest& req)
    {
       // The cookie belongs to the admin host: it means nothing elsewhere

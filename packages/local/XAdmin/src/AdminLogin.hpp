@@ -25,6 +25,13 @@ namespace LocalService::AdminLogin
    /// derived from it is in the message.
    std::optional<std::pair<psibase::LogMessage::Severity, std::string>> onStart(bool reset);
 
+   /// Whether the node is administered by passkey: one is enrolled, or the
+   /// enrolment password's variable is in the environment at all (armed or
+   /// not: a password that is spent, too short or locked out by wrong
+   /// tries is still the operator saying that a passkey is the way in).
+   /// On such a node only the UNIX socket is an admin by its connection.
+   bool inUse();
+
    /// True if the request carries a valid `__Host-ADMIN` session for the
    /// admin host and may act on it: a GET or HEAD that is not a protocol
    /// upgrade, or any request whose Origin is the admin host's own origin.

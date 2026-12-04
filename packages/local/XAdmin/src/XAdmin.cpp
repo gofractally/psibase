@@ -188,6 +188,21 @@ namespace LocalService
          return std::move(*info.endpoint);
       }
 
+      // Whether a connection from this endpoint may be an admin's by where
+      // it comes from. On a node administered by passkey
+      // (AdminLogin::inUse) that is the node's UNIX socket alone: loopback
+      // TCP and the addresses of PSIBASE_ADMIN_IP would each be a way
+      // round the passkey (behind a reverse proxy on the same machine
+      // every outside request arrives over loopback).
+      bool isAdminEndpoint(const SocketEndpoint&     endpoint,
+                           const IPAddressPrefixSet& prefixes,
+                           bool                      passkeyAdmin)
+      {
+         if (passkeyAdmin)
+            return std::holds_alternative<LocalEndpoint>(endpoint);
+         return isLoopback(endpoint) || prefixes.contains(endpoint);
+      }
+
       bool isAdminSocket(std::optional<std::int32_t>                  socket,
                          const std::vector<std::optional<IPAddress>>& forwarded)
       {
@@ -197,7 +212,7 @@ namespace LocalService
             IPAddressPrefixSet prefixes;
             prefixes.addEnv("PSIBASE_ADMIN_IP");
 
-            if (!isLoopback(endpoint) && !prefixes.contains(endpoint))
+            if (!isAdminEndpoint(endpoint, prefixes, AdminLogin::inUse()))
                return false;
             for (const auto& addr : forwarded)
             {
@@ -216,14 +231,20 @@ namespace LocalService
             auto               endpoint = getEndpoint(*socket);
             IPAddressPrefixSet prefixes;
             prefixes.addEnv("PSIBASE_ADMIN_IP");
+            bool passkeyAdmin = AdminLogin::inUse();
 
-            if (!isLoopback(endpoint) && !prefixes.contains(endpoint))
+            if (!isAdminEndpoint(endpoint, prefixes, passkeyAdmin))
                return false;
 
-            if (auto env = getEnv("PSIBASE_USERNAME_FIELD"))
+            // A header a proxy sets to name the user. Not on a node
+            // administered by passkey, where it would be another way in.
+            if (!passkeyAdmin)
             {
-               if (req.getHeader(*env))
-                  return true;
+               if (auto env = getEnv("PSIBASE_USERNAME_FIELD"))
+               {
+                  if (req.getHeader(*env))
+                     return true;
+               }
             }
 
             for (const auto& addr : forwardedFor(req))

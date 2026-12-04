@@ -12,8 +12,14 @@
 import base64
 import hashlib
 import json
+import os
+import shutil
+import socket
+import subprocess
 import time
 import unittest
+
+import requests
 
 import testutil
 
@@ -87,6 +93,42 @@ class Admin:
             'clientDataJSON': b64(client),
             'authenticatorData': b64(auth),
             'signature': b64(passkey.sign(auth, client))})
+
+class TcpAdmin(Admin):
+    '''The same over loopback TCP, with no forwarding header: a browser or
+    a script on the node's own machine. The host is a localhost name, where
+    plain http is this host's own origin.'''
+    def __init__(self, node, port):
+        self.node = node
+        self.port = port
+        self.host = 'x-admin.psibase.localhost'
+        self.origin = 'http://%s:%d' % (self.host, port)
+    def request(self, method, path, service='x-admin', headers={}, **kw):
+        headers = dict(headers)
+        headers['Host'] = '%s.psibase.localhost:%d' % (service, self.port)
+        return requests.request(method, 'http://127.0.0.1:%d%s' % (self.port, path), headers=headers,
+                                allow_redirects=False, timeout=10, **kw)
+    def get(self, path, headers={}, service='x-admin'):
+        return self.request('GET', path, service, headers)
+    def post(self, path, body=None, headers={}, origin=True):
+        headers = dict(headers)
+        if origin is True:
+            headers['Origin'] = self.origin
+        elif origin:
+            headers['Origin'] = origin
+        return self.request('POST', path, 'x-admin', headers, json=body)
+    def admin_routes(self, headers={}):
+        '''The status of a route of each kind: x-admin's own, the node's native
+        one, and another local service's through x-admin's check'''
+        return [self.get('/config', headers).status_code,
+                self.get('/native/admin/status', headers).status_code,
+                self.get('/peers', headers, 'x-peers').status_code,
+                self.get('/identity_gate', headers, 'x-http').status_code]
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
 
 def session_of(reply):
     '''The session cookie a reply sets, as a Cookie header'''
@@ -332,6 +374,85 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(stats(chain_token), 401)
         self.assertEqual(stats(standing['access_token']), 200)
         self.assertFalse(admin.state()['enrolled'])
+
+    @testutil.psinode_test
+    def test_loopback_is_not_an_admin_when_a_passkey_is(self, cluster):
+        # On a node administered by passkey (one is enrolled, or the
+        # password's variable is in the environment) a loopback TCP
+        # connection is an ordinary one. The UNIX socket stays an admin.
+        port = free_port()
+        (a,) = cluster.complete('a', env={VARIABLE: None}, listen=['127.0.0.1:%d' % port])
+        tcp = TcpAdmin(a, port)
+        sock = Admin(a)
+
+        # Neither: loopback is an admin, as it always was
+        self.assertEqual(tcp.admin_routes(), [200, 200, 200, 200])
+        self.assertTrue(tcp.state()['authorized'])
+
+        # The variable is there
+        restart(a, PASSWORD)
+        self.assertEqual(tcp.admin_routes(), [401, 401, 401, 401])
+        state = tcp.state()
+        self.assertEqual((state['armed'], state['authorized'], state['signedIn']), (True, False, False))
+        self.assertEqual(tcp.post('/admin-login/token').status_code, 401)
+        self.assertEqual(tcp.request('PUT', '/identity_gate', 'x-http', json={'required': True}).status_code, 401)
+        # ... and the socket is what it was
+        self.assertTrue(sock.state()['authorized'])
+        self.assertEqual(sock.get('/config').status_code, 200)
+        self.assertEqual(a.get('/peers', service='x-peers').status_code, 200)
+
+        # What a script on the machine uses instead: the socket, by curl
+        curl = shutil.which('curl')
+        if curl is not None:
+            def gate(required):
+                done = subprocess.run([curl, '-sS', '-o', os.devnull, '-w', '%{http_code}', '--unix-socket', a.socketpath,
+                                       '-X', 'PUT', 'http://x-http.a/identity_gate',
+                                       '-H', 'Content-Type: application/json', '-d', json.dumps({'required': required})],
+                                      capture_output=True, text=True, timeout=20)
+                self.assertEqual(done.stdout, '200', done.stderr)
+            gate(True)
+            self.assertEqual(a.get('/identity_gate', service='x-http').json(), {'required': True})
+            gate(False)
+            self.assertEqual(a.get('/identity_gate', service='x-http').json(), {'required': False})
+
+        # Locked out by wrong tries: no more open than before
+        for i in range(5):
+            self.assertEqual(tcp.post('/admin-login/enroll/begin', {'password': PASSWORD + '!'}).status_code, 403)
+        self.assertFalse(tcp.state()['armed'])
+        self.assertEqual(tcp.admin_routes(), [401, 401, 401, 401])
+
+        # A too short password does not arm enrolment, and does not open loopback
+        restart(a, 'tooshort-pw-1')
+        self.assertFalse(tcp.state()['armed'])
+        self.assertEqual(tcp.admin_routes(), [401, 401, 401, 401])
+
+        # Enrolled over loopback: the session and its token are what make an admin there
+        restart(a, PASSWORD)
+        passkey = Passkey()
+        reply = tcp.enroll(passkey)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        session = session_of(reply)
+        self.assertEqual(tcp.admin_routes(session), [200, 200, 401, 401])
+        self.assertTrue(tcp.state(session)['authorized'])
+        reply = tcp.post('/admin-login/token', None, session)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        token = {'Authorization': 'Bearer padm.' + reply.json()['token'], 'Origin': tcp.origin}
+        self.assertEqual(tcp.get('/peers', token, 'x-peers').status_code, 200)
+        self.assertEqual(tcp.get('/identity_gate', token, 'x-http').status_code, 200)
+        self.assertEqual(tcp.admin_routes(), [401, 401, 401, 401])
+
+        # Enrolled, and the variable gone: still not by loopback
+        restart(a, None)
+        self.assertEqual(tcp.state()['enrolled'], True)
+        self.assertEqual(tcp.admin_routes(), [401, 401, 401, 401])
+        self.assertEqual(tcp.admin_routes(session), [200, 200, 401, 401])
+        self.assertEqual(sock.get('/config').status_code, 200)
+
+        # The passkey forgotten and no variable: loopback is an admin again
+        restart(a, None, ['--admin-reset-passkey'])
+        self.assertEqual(tcp.state()['enrolled'], False)
+        self.assertEqual(tcp.admin_routes(), [200, 200, 200, 200])
+        self.assertTrue(tcp.state()['authorized'])
 
 if __name__ == '__main__':
     testutil.main()
