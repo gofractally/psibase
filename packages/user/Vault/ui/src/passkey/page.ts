@@ -58,6 +58,7 @@ import { readRecord } from "../cli-login/chain-record";
 import { grantFor } from "../enter/make-grant";
 import { noteChosen } from "../enter/chosen";
 import { decodeRequest, sealFor } from "../enter/transport";
+import { takeIntent } from "./intent";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { peekOtk, put, putFor, putOwnLogin, takeFor } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
@@ -318,7 +319,17 @@ const withGesture = async <T>(label: string, request: () => Promise<T>, askFirst
 
 // ----------------------------------------------------------------- flows
 
+/** "This browser already holds <account>": no passkey is made for a name whose vault or signing key is here and is an account's. */
+const heldHere = async (): Promise<boolean> => {
+    const record = await store.load(await idOf(account)).catch(() => undefined);
+    if (record && !record.provisional) return true;
+    return !record && (await keepsAccountKey(account).catch(() => false));
+};
+
 const create = async () => {
+    // A PASSKEY IS MADE ONLY ON THE SIGN-IN PAGE'S WORD (intent.ts): an address alone, which any page can send a
+    // visitor to, makes none. The note is taken first, whatever comes of it.
+    if (!(await takeIntent("create", account))) return screen("Nothing to do here", "This page is reached from signing in, when a passkey is to be made.");
     const isNew = query.get("new") === "1";
     screen("Creating your passkey", "Follow the prompt from your device.", true);
     $("who").textContent = `For ${account} on ${rootName}`;
@@ -457,6 +468,16 @@ const signUp = async () => {
     const appEntry = (arrived: boolean) =>
         `${location.protocol}//${app}.${rootHost()}/common/enter?${new URLSearchParams({ path, ...(arrived ? { arrived: "1" } : {}) })}`;
     $("who").textContent = `For ${account} on ${rootName}`;
+
+    // NO PASSKEY ON AN ADDRESS ALONE. A passkey made for a name takes the place of the one a passkey manager keeps
+    // for that name, so before any is made: this browser must not already hold the account (its vault or its
+    // signing key is here), and the sign-up service must know the ticket as a sign-up that is under way.
+    if (await heldHere()) return screen("You already have this account", `${account} is in this browser. Log in with its passkey; a new one is not made for it here.`);
+    const standing = await finalise(tell, { ticket }, account, () => undefined);
+    if (standing.created || (standing.code !== "not-confirmed" && standing.code !== "name-taken" && standing.code !== "name-invalid")) {
+        screen("Nothing to do here", standing.created ? `${account} was created already. Log in with its passkey.` : "This sign-up is not one the network knows. Start again from the app.");
+        return;
+    }
 
     // The one-time key of the vault's frame under the app's page: where
     // that frame left it (it stays there until the account exists), or, in

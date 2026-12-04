@@ -119,7 +119,8 @@ export type PasskeyOp =
      * the passkey unlocks to be carried back sealed to this frame
      * (`request`, to be passed on unread as `to`); `{}` where it is shared.
      */
-    | { op: "pk/hop-begin" }
+    /** `intent`: the visitor is about to be sent to the vault's own page to have a passkey made for `account` (intent.ts). */
+    | { op: "pk/hop-begin"; intent?: { do: string; account: string } }
     /** Back from the passkey page with what it sealed for this frame (the address fragment's `pkg`): it is kept here under `handle`. */
     | { op: "pk/hop-finish"; handle: string; sealed: string }
     | { op: "pk/relabel"; userId: string; label: PasskeyLabel }

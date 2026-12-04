@@ -19,7 +19,7 @@
 // one-time key of a grant, what a passkey unlocked) or is not secret (the
 // note that an account was chosen for an app).
 
-export type Slot = "key" | "chosen" | "pk";
+export type Slot = "key" | "chosen" | "pk" | "intent";
 
 export const MAX_VALUE = 2048;
 const VALUE = /^[A-Za-z0-9._-]+$/;

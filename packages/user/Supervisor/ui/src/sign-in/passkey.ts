@@ -320,7 +320,10 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume, grant
     // the vault's own page (a browser that keeps a framed origin's storage
     // apart), what the passkey unlocks there is carried back sealed to the
     // frame: it gives a one-time request to pass on, unread (`to`).
-    const carry = await ask<{ request?: string }>({ op: "pk/hop-begin" }).catch(() => ({}) as { request?: string });
+    // (And the vault's own page is told, by its frame here, what the visitor is sent for: it makes a passkey on that
+    // word and never on an address alone. Vault passkey/intent.ts.)
+    const intent = params.do === "create" && params.account ? { intent: { do: params.do, account: params.account } } : {};
+    const carry = await ask<{ request?: string }>({ op: "pk/hop-begin", ...intent }).catch(() => ({}) as { request?: string });
     if (typeof carry.request === "string") params = { ...params, to: carry.request };
     const state = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
     window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state, resume, ...(grantFor ? { grantFor } : {}) } satisfies Hop));

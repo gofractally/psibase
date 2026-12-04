@@ -127,6 +127,7 @@ const FLOWS = [
     { id: "a1-not-now", start: "a", state: 1, choice: "through the provider, then \"Not now\" at the username", end: "the sign-in page's first screen, on the way back into the wallet; nobody is signed in", max: 6, why: "H P N, and the wallet again, which asks who the visitor is: E S", passkey: 0, presses: 4, asked: 0 },
     { id: "a1-other-browser", start: "a", state: 1, choice: "sign up; the provider's page is finished in ANOTHER browser, which the sign-up service refuses; then in this one", end: "the wallet, as the new account; the other browser is on the sign-up service's first page, told why", max: 8, why: "as a1-signup", passkey: 1, presses: 4, asked: 0 },
     { id: "y4-host-learns-only-the-chosen", start: "the Bitcoin wallet, never entered on this browser", state: 4, choice: "of two accounts on this browser, the one that is NOT whose session the sign-in pages act under", end: "the Bitcoin wallet, as the chosen account; its host was sent nothing that names the other", max: [5, 8], why: ["E S L R A", "E S K S G S R A at most: the keys have to be fetched"], passkey: [0, 1], presses: [1, 2], asked: [0, 1] },
+    { id: "s4-passkey-not-replaced-by-a-link", start: "an address of the vault's passkey page, reached by a bare navigation (any page can send a visitor there)", state: 4, choice: "none: the browser's passkey dialog would be the only question", end: "the account's passkey is the one it was; no passkey was made; the page says why", max: 2, why: "the vault's page, each time", passkey: 0, presses: 0, asked: 0 },
     { id: "b1-signin-button", start: "b", state: 1, choice: "\"Sign in\", then sign up through the provider", end: "the home page, as the new account", max: 8, why: "S H P N K E A: the home page asks the vault's frame for the request as its button is pressed", passkey: 1, presses: 4, asked: 0 },
     { id: "c1-create-button", start: "c", state: 1, choice: "\"Create your account\", then sign up through the provider", end: "the home page, as the new account", max: 9, why: "the home page itself, then as b1-signin-button", passkey: 1, presses: 4, asked: 0 },
     // ---- signed in on this browser
@@ -2292,6 +2293,39 @@ await flow("y4-host-learns-only-the-chosen", async (r) => {
     expect(r, sent.length === 0, `the Bitcoin wallet's host was sent ${other}, who was not chosen for it, in: ${[...new Set(sent)].join(", ")}`);
     expect(r, named.has(chosen), `the Bitcoin wallet's host was never sent ${chosen}; it was sent ${[...named].join(", ") || "nobody"}`);
     await visitorIsNoAccount(r, p, [chosen, other]);
+});
+
+// ---- A passkey is the account: no address that anyone can write makes or replaces one.
+
+await flow("s4-passkey-not-replaced-by-a-link", async (r) => {
+    const p = await walletMember("link");
+    r.p = p;
+    const credentials = async () => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials.map((c) => c.credentialId).sort();
+    const before = await credentials();
+    expect(r, before.length === 1, `to begin with the device has ${before.length} passkeys`);
+    const ticket = "A".repeat(43);
+    // The two addresses that make a passkey, as any page could write them for a name it knows: the account's own.
+    const addresses = {
+        create: { do: "create", account: p.name, new: "1", return: `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/" })}` },
+        signup: { do: "signup", account: p.name, app: wallet, path: "/", ticket, tell: `${S}://x-signup.${root}/finalise`, return: `${S}://x-signup.${root}/name?${new URLSearchParams({ ticket })}` },
+    };
+    await begin(p);
+    for (const [what, query] of Object.entries(addresses)) {
+        const prompts = passkeyAsked(p);
+        await p.page.goto(`${S}://vault.${root}/passkey.html?${new URLSearchParams(query)}`).catch(() => undefined);
+        await settle(p, 2500).catch(() => undefined);
+        const now = await credentials();
+        expect(r, passkeyAsked(p) === prompts, `do=${what}: the browser's passkey dialog was put up for ${p.name}, by an address alone`);
+        expect(r, JSON.stringify(now) === JSON.stringify(before), `do=${what}: the device's passkeys were ${JSON.stringify(before)} and are ${JSON.stringify(now)}: ${p.name}'s passkey was replaced`);
+    }
+    r.loads = p.nav.filter((n) => !n.redirect).length;
+    r.route = routeOf(p.nav);
+    r.passkey = passkeyAsked(p);
+    r.presses = p.presses;
+    // And the account's own passkey still signs it in: the wallet, opened again.
+    await p.page.goto(`${WALLET}/`);
+    const at = await showsAccount(p, p.name);
+    expect(r, at.who === p.name, `afterwards the wallet shows ${at.says}`);
 });
 
 // ---- A sign-up belongs to the browser that began it: the provider's answer is taken only from that one.

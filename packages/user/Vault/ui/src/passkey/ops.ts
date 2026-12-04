@@ -15,6 +15,7 @@ import { digestOf, encodeStatement, statedBytes, transitOf } from "../enter/stat
 import { decodeRequest, encodeRequest, newRequestKey, openWith as openWith_, saysHeld } from "../enter/transport";
 import { type TerminalRecord, deleteRecord, getRecord, putRecord, seesOwnPage, terminalNoteId } from "../store";
 import { put as put_, take as take_ } from "../transit";
+import { noteIntent } from "./intent";
 import {
     accountNumber,
     activeSecret,
@@ -311,6 +312,8 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             return { statement };
         }
         case "pk/hop-begin": {
+            // (Said before the visitor is sent: the vault's own page makes a passkey for nothing else. intent.ts.)
+            if (request.intent) await noteIntent(request.intent.do, request.intent.account).catch((e) => console.warn("The vault's page was not told what is asked:", e));
             if (await seesOwnPage()) return {};
             const made = await newRequestKey();
             await putRecord({ id: "pk-key", ...made, at: Date.now() });
