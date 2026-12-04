@@ -191,6 +191,12 @@ fn run() -> i32 {
             t.actions_compared,
             t.subjective_calls
         );
+        if t.later_head != 0 {
+            println!(
+                "  {} of the equal ones ran on a head later than the one the transaction was pushed at",
+                t.later_head
+            );
+        }
         for skipped in &t.skipped {
             println!("trace not compared: {skipped}");
         }

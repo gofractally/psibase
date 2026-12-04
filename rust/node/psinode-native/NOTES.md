@@ -445,7 +445,19 @@ answer is the trace of its speculative run (`transact::execTrx` posted by
 `r-transact`, run by `BlockContext::callRun`), which the replay reproduces
 on the state of the head the C++ node had (`psinode-replay`'s
 `speculative_run`: a producing block context, `transaction` mode, an empty
-abandoned section). The failures: an action on a missing service; an
+abandoned section). Which head that is: the run is posted, and a thread of
+the run queue executes it on the head the node has when it takes the run
+(`RunQueue.cpp`, `WasmThreadPool::Impl::run`; here
+`run_queue::RunQueue::run_one`), which can be a block after the head the
+capture read before it pushed. Every such trace holds the block it ran in
+(`virtual-server::useNetSys` → `diff-adj::getQDiff` →
+`transact::currentBlock`), so one block's difference is a trace difference.
+The capture records the head before the push and after the answer; the
+replay compares on the first and, if that differs, on each later one up to
+the second, and reports how many were equal on a later head (first seen on
+Linux with the C++ of the same commit: 1 of 90, gofractally/psibase#2389;
+`tests/replay.rs` `a_failed_push_is_compared_on_the_heads_the_node_had`).
+The failures: an action on a missing service; an
 insufficient balance and an existing account (aborts in a service called by
 `transact`); an abort in a service called by a service called by `transact`;
 a bad signature (`service 'verify-k1' aborted with message: signature

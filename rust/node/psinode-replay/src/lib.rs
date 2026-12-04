@@ -367,6 +367,10 @@ pub struct TraceReport {
     /// `r-transact`): the text is compared with the error here.
     pub refused: u64,
     pub refused_equal: u64,
+    /// Of the equal ones that were not applied: those the C++ node ran on a
+    /// head later than the one it had when the transaction was pushed (see
+    /// [`replay`]).
+    pub later_head: u64,
     /// Not compared, each with the reason.
     pub skipped: Vec<String>,
     pub actions_compared: u64,
@@ -736,6 +740,36 @@ fn describe(trx: &psibase::SignedTransaction) -> String {
     }
 }
 
+/// A recorded transaction that is in no block, until it is compared.
+struct Pending<'a> {
+    recorded: &'a traces::Recorded,
+    trx: psibase::SignedTransaction,
+    /// The head the capture read before it pushed.
+    first: BlockNum,
+    /// The last head the run can have been on.
+    last: BlockNum,
+    /// What differed on `first`.
+    difference: Option<String>,
+}
+
+/// A transaction that was not applied and is equal on none of the heads the
+/// C++ node had while it held it: counted, and reported with what differed
+/// on the first (the head it was pushed at).
+fn unequal(tr: &mut TraceReport, pending: &Pending<'_>, last_tried: BlockNum) {
+    match pending.recorded.trace {
+        Some(_) => tr.failed += 1,
+        None => tr.refused += 1,
+    }
+    let mut difference = pending.difference.clone().unwrap_or_default();
+    if last_tried > pending.first {
+        difference.push_str(&format!(
+            " (the C++ node's head went from {} to {} before it answered; run here on each of them up to {last_tried}, equal on none)",
+            pending.first, pending.last
+        ));
+    }
+    tr.differences.push(difference);
+}
+
 /// Executes the blocks of `chain` from block 2, comparing as it goes.
 pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
     let mut replayer = Replayer::new(options)?;
@@ -751,9 +785,25 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
         .values()
         .flat_map(|b| b.block.transactions.iter().map(psibase::transaction_id))
         .collect();
+    //
+    // **Which head a transaction that was not applied ran on.** The capture
+    // reads the node's head, pushes, and reads the head again when it has
+    // the answer (`head`, `headAfter`). The node does not run the
+    // transaction when it is pushed: `transact+1` posts the run
+    // (`RTransact.cpp` `scheduleSpeculative`) and a thread of the run queue
+    // executes it on the head the node has when that thread takes it
+    // (`RunQueue.cpp`, `WasmThreadPool::Impl::run`: `getHead()`, then
+    // `callRun`), as `run_queue::RunQueue::run_one` does here. A block that
+    // becomes the head between the capture's first read and that moment is
+    // the state the run sees, and every such trace holds the block it ran
+    // in (`virtual-server::useNetSys` asks `transact::currentBlock`). So the
+    // run is on one of the heads from `head` to `headAfter`, and that is
+    // what is compared: the trace made here on `head` and, only if it
+    // differs, on each later head up to `headAfter`. Equal on one of them
+    // is equal (counted in `later_head` when it is not the first); equal on
+    // none is reported with the difference at `head`.
     let mut applied_by_id: BTreeMap<Checksum256, &traces::Recorded> = BTreeMap::new();
-    let mut not_applied: BTreeMap<BlockNum, Vec<(&traces::Recorded, psibase::SignedTransaction)>> =
-        BTreeMap::new();
+    let mut not_applied: BTreeMap<BlockNum, Vec<Pending>> = BTreeMap::new();
     for recorded in &options.recorded {
         let trx = match psio::from_pssz::<psibase::SignedTransaction>(&recorded.packed) {
             Ok(trx) => trx,
@@ -780,7 +830,13 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
         }
         report.trace_report.recorded += 1;
         match recorded.head.or(recorded.head_after) {
-            Some(head) => not_applied.entry(head).or_default().push((recorded, trx)),
+            Some(head) => not_applied.entry(head).or_default().push(Pending {
+                recorded,
+                trx,
+                first: head,
+                last: recorded.head_after.unwrap_or(head).max(head),
+                difference: None,
+            }),
             None => report
                 .trace_report
                 .skipped
@@ -960,9 +1016,11 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                 }
             );
         }
-        // The transactions the C++ node was given at this head and did not
-        // put in a block.
-        for (recorded, trx) in &not_applied.remove(&num).unwrap_or_default() {
+        // The transactions the C++ node was given at this head (or at an
+        // earlier one, and may have run at this one) and did not put in a
+        // block.
+        for mut pending in not_applied.remove(&num).unwrap_or_default() {
+            let (recorded, trx) = (pending.recorded, &pending.trx);
             let next = chain.blocks.get(&(num + 1)).map(|b| &b.block.header);
             let tr = &mut report.trace_report;
             // A trace whose root is an action (`transact::execTrx`) is of
@@ -980,32 +1038,49 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                     continue;
                 }
             };
-            match &recorded.trace {
-                Some(cpp) => {
-                    tr.failed += 1;
-                    match traces::compare(cpp, &here) {
-                        Ok(compared) => {
-                            tr.failed_equal += 1;
-                            tr.actions_compared += compared.actions;
-                            tr.subjective_calls += compared.subjective_calls;
-                        }
-                        Err(difference) => tr.differences.push(format!(
-                            "after block {num}, transaction {} (not applied): {difference}",
-                            describe(trx)
-                        )),
+            let difference = match &recorded.trace {
+                Some(cpp) => match traces::compare(cpp, &here) {
+                    Ok(compared) => {
+                        tr.failed += 1;
+                        tr.failed_equal += 1;
+                        tr.actions_compared += compared.actions;
+                        tr.subjective_calls += compared.subjective_calls;
+                        None
                     }
-                }
+                    Err(difference) => Some(format!(
+                        "after block {num}, transaction {} (not applied): {difference}",
+                        describe(trx)
+                    )),
+                },
                 None => {
-                    tr.refused += 1;
                     let cpp = recorded.text.clone().unwrap_or_default();
                     let error = here.error_text().unwrap_or_default();
                     if cpp == error {
+                        tr.refused += 1;
                         tr.refused_equal += 1;
+                        None
                     } else {
-                        tr.differences.push(format!(
+                        Some(format!(
                             "after block {num}, transaction {} (refused): C++ answered {cpp:?}; the error here is {error:?}",
                             describe(trx)
-                        ));
+                        ))
+                    }
+                }
+            };
+            match difference {
+                None => {
+                    if num != pending.first {
+                        tr.later_head += 1;
+                    }
+                }
+                Some(difference) => {
+                    pending.difference.get_or_insert(difference);
+                    if num < pending.last {
+                        // The node had a later head before it answered:
+                        // the run may have been on that one.
+                        not_applied.entry(num + 1).or_default().push(pending);
+                    } else {
+                        unequal(tr, &pending, num);
                     }
                 }
             }
@@ -1013,11 +1088,16 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
         num += 1;
     }
     for (head, left) in not_applied {
-        for (_, trx) in &left {
-            report.trace_report.skipped.push(format!(
-                "{}: given to the C++ node at block {head}, which was not replayed",
-                describe(trx)
-            ));
+        for pending in &left {
+            if pending.difference.is_some() {
+                // Compared on the heads that were replayed, equal on none.
+                unequal(&mut report.trace_report, pending, head - 1);
+            } else {
+                report.trace_report.skipped.push(format!(
+                    "{}: given to the C++ node at block {head}, which was not replayed",
+                    describe(&pending.trx)
+                ));
+            }
         }
     }
     Ok(report)

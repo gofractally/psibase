@@ -191,18 +191,29 @@ fn single_chain_with_traces() {
         t.recorded, t.applied_equal, t.applied, t.failed_equal, t.failed, t.refused_equal, t.refused,
         t.actions_compared, t.subjective_calls, t.skipped.len()
     );
+    if t.later_head != 0 {
+        println!(
+            "  {} of the equal ones ran on a head later than the one the transaction was pushed at",
+            t.later_head
+        );
+    }
     for skipped in &t.skipped {
         println!("  not compared: {skipped}");
     }
     for difference in &t.differences {
-        println!("  TRACE DIFFERS: {difference}");
+        if difference.contains(" (refused): ") {
+            // Allowed, below: not a failure of this test.
+            println!("  refusal differs (transact+1's HTTP handler is not replayed): {difference}");
+        } else {
+            println!("  TRACE DIFFERS: {difference}");
+        }
     }
     assert!(t.applied > 50 && t.failed > 50, "the capture has few traces");
     assert_eq!(t.applied, t.applied_equal);
     assert_eq!(t.failed, t.failed_equal);
     assert!(t.skipped.is_empty());
     // A transaction the C++ node refused without running it is answered by
-    // `r-transact` (its HTTP handler), which a replay does not run: the
+    // `transact+1` (`RTransact`, its HTTP handler), which a replay does not run: the
     // only differences allowed are among those, and they are printed.
     // NOTES.md of psinode-native has the one known case.
     assert_eq!(
@@ -212,6 +223,65 @@ fn single_chain_with_traces() {
         t.differences.join("\n")
     );
     assert!(t.refused_equal >= 1);
+}
+
+/// A transaction that fails is run by the C++ node on the head it has when
+/// a thread of its run queue takes the run, which can be a block after the
+/// head the capture read before it pushed. The capture records both ends
+/// (`head`, `headAfter`); the trace is compared on each head between them
+/// and must be equal on one. Shown on the capture's own traces: with every
+/// `head` moved a block back they are all still equal, each on the later
+/// head; with `headAfter` moved back as well, so that the head the node ran
+/// on is not offered, they differ.
+#[test]
+fn a_failed_push_is_compared_on_the_heads_the_node_had() {
+    let Some(dir) = dir("PSINODE_REPLAY_CAPTURE") else {
+        return;
+    };
+    let paths = files(&dir, &["a.snapshot", "tap-a.p2pcap"]);
+    let not_applied = |r: &traces::Recorded| r.trace.as_ref().is_none_or(|t| !t["error"].is_null());
+    let read = |change: &dyn Fn(&mut traces::Recorded)| {
+        let mut recorded = traces::read_recorded(&dir.join("traces.jsonl")).unwrap();
+        for r in recorded.iter_mut().filter(|r| not_applied(r)) {
+            change(r);
+        }
+        recorded
+    };
+
+    let (_, as_recorded) = run("heads-recorded", &paths, read(&|_| {}));
+    let base = &as_recorded.trace_report;
+    assert!(base.failed > 50, "the capture has few traces of failed transactions");
+
+    // The head read a block early: equal, on the later head.
+    let early = read(&|r| r.head = r.head.map(|h| h - 1));
+    let (_, report) = run("heads-early", &paths, early);
+    let t = &report.trace_report;
+    assert_eq!((t.failed, t.refused), (base.failed, base.refused));
+    assert_eq!(t.failed_equal, base.failed_equal, "{}", t.differences.join("\n"));
+    assert_eq!(t.refused_equal, base.refused_equal);
+    // (Not all: a refusal whose text does not depend on the block is equal
+    // on the first head already.)
+    assert!(t.later_head * 10 > t.failed_equal * 9, "{} of {}", t.later_head, t.failed_equal);
+    assert!(t.later_head <= t.failed_equal + t.refused_equal);
+    assert_eq!(t.differences.len(), base.differences.len());
+    assert!(t.skipped.is_empty());
+
+    // The head the node ran on is not among those offered: not equal. (A
+    // trace holds the block it ran in, so nearly none is; one whose run
+    // fails before anything reads the block may be.)
+    let wrong = read(&|r| {
+        r.head = r.head.map(|h| h - 1);
+        r.head_after = r.head;
+    });
+    let (_, report) = run("heads-wrong", &paths, wrong);
+    let t = &report.trace_report;
+    assert_eq!((t.failed, t.refused), (base.failed, base.refused));
+    assert!(t.failed_equal * 10 < t.failed, "{} of {} equal on a head the node did not run on", t.failed_equal, t.failed);
+    assert_eq!(t.later_head, 0);
+    assert_eq!(
+        t.differences.len() as u64,
+        (t.failed - t.failed_equal) + (t.refused - t.refused_equal)
+    );
 }
 
 /// The trace comparison itself: a changed error, return value, argument or
