@@ -130,9 +130,19 @@ TEST_CASE("Test login")
       CHECK(user == std::optional{alice});
    }
 
-   // The same as JSON
+   // A signed login is exchanged once (gofractally/psibase#2390): the
+   // same bytes again are refused.
    {
       SignedTransaction strx{psio::shared_pssz<Transaction>{trx}};
+      auto reply = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+      CHECK(static_cast<int>(reply.status) == 400);
+   }
+
+   // The same as JSON: another login (it expires a second later)
+   {
+      Transaction second = trx;
+      second.tapos.expiration += std::chrono::seconds(1);
+      SignedTransaction strx{psio::shared_pssz<Transaction>{second}};
 
       auto token = t.post<LoginReply>(Transact::service, "/login", JsonBody{std::move(strx)})
                        .access_token;
