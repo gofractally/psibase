@@ -75,19 +75,22 @@ export const guestBearerFor = (url: string): string | undefined => {
     const session = loadGuestSession();
     if (!session) return undefined;
     // A passkey's own session names no account, and goes with any request within the network. A session that is
-    // AN ACCOUNT'S (what these pages hold after a sign-up on the vault's page: arrived-list.ts) is this origin's own:
-    // it goes to this origin and to the network's own services that the supervisor itself asks, and never to an
-    // app's host, which would be answered as that account whatever account the visitor chose for the app.
-    return session.guest || ownService(url) ? session.token : undefined;
+    // AN ACCOUNT'S (what these pages hold after a sign-up on the vault's page: arrived-list.ts) is never the bearer
+    // of a request that sets a host's session (`sessionRoute`): there a host would take it for who is asking.
+    //
+    // NOT YET RIGHT, and y4-host-learns-only-the-chosen fails for it: the supervisor's other requests to an app's
+    // host (loading its plugins, its queries) still carry this session, because the node answers nothing without an
+    // identity and these pages have no identity that is not an account (a passkey's guest session is made only
+    // where the passkey is used, and a sign-up on the vault's page passes none of these pages). Limiting it to the
+    // supervisor's own services was tried and stopped apps' plugins from loading for a visitor logged out of the
+    // app (dyn-ld and the services' own hosts answer 401). It needs an identity that names no account.
+    return session.guest || !sessionRoute(url) ? session.token : undefined;
 };
 
-/** The hosts the supervisor's own code asks on its own behalf: itself and the network's sign-in services. Never an app's. */
-const OWN_SERVICES = ["supervisor", "transact", "auth-sig", "accounts", "branding", "x-signup"];
-export const ownService = (url: string): boolean => {
+/** The routes of any host that set its session or its cookies: never asked under an account's session of this origin's. */
+export const sessionRoute = (url: string): boolean => {
     try {
-        const host = new URL(url, window.location.href).host;
-        const root = rootHost();
-        return host.endsWith("." + root) && OWN_SERVICES.includes(host.slice(0, host.length - root.length - 1));
+        return ["/common/set-host-cookie", "/common/enter", "/common/accept-session"].includes(new URL(url, window.location.href).pathname);
     } catch {
         return false;
     }
