@@ -45,6 +45,7 @@
 
 #include <catch2/catch_all.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -647,7 +648,7 @@ TEST_CASE("peer vectors: every vector has a known kind and its own name", "[vect
       CHECK(kinds.contains(text(v, "kind")));
       CHECK(names.insert(text(v, "name")).second);
    }
-   CHECK(names.size() >= 36);
+   CHECK(names.size() >= 37);
 }
 
 TEST_CASE("peer vectors: frames decode, encode back and print as logged", "[vectors]")
@@ -821,7 +822,7 @@ TEST_CASE("peer vectors: irreversibility proof", "[vectors]")
 
 // An irreversibility proof by one aggregated signature
 // (gofractally/psibase#2399): a bitmap over the producers in ascending order
-// of their names, and the sum of the signatures that the producers named each
+// of their account numbers (the value, not the text of the name), and the sum of the signatures that the producers named each
 // made, with their finality keys, of the SHA-256 of AggregateCommitInfo: the
 // same bytes for every producer.
 //
@@ -870,6 +871,16 @@ TEST_CASE("peer vectors: irreversibility proof by one aggregated signature", "[v
          // The bitmap: ceil(n / 8) bytes, producer i at bit (i % 8) of byte
          // (i / 8), nothing set past the last producer.
          REQUIRE(confirm->signers.size() == (producers->size() + 7) / 8);
+         if (text(v, "name") == "bft-proof-aggregate-ten")
+         {
+            // Two bytes of bitmap, and producers whose order as account
+            // numbers (which the bitmap goes by) is not their order as text
+            CHECK(producers->size() == 10);
+            std::vector<std::string> names;
+            for (const auto& item : *producers)
+               names.push_back(text(item, "producer"));
+            CHECK(!std::ranges::is_sorted(names));
+         }
          AccountNumber prevAccount{};
          for (std::size_t i = 0; i < confirm->signers.size() * 8; ++i)
          {
@@ -900,7 +911,7 @@ TEST_CASE("peer vectors: irreversibility proof by one aggregated signature", "[v
       CHECK((proof.aggregate || proof.nextAggregate));
       ++seen;
    }
-   CHECK(seen == 2);
+   CHECK(seen == 3);
 }
 
 // A proof in the form of one signature of each producer has the bytes it

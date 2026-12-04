@@ -32,9 +32,24 @@ pub fn sign(sk: &SecretKey, hash: &[u8]) -> [u8; SIGNATURE_SIZE] {
     sk.sign(hash, SIGNATURE_TAG, &[]).compress()
 }
 
-/// A key's proof of possession: its signature of its own 48 bytes, under
-/// the tag of proofs.
-pub fn possession(sk: &SecretKey) -> [u8; SIGNATURE_SIZE] {
+/// The bytes a proof of possession signs (C++
+/// `VerifyBls::possessionMessage`): the account's number, 8 bytes, least
+/// significant first, then the 48 bytes of the key.
+pub fn possession_message(account: psibase::AccountNumber, key: &[u8]) -> Vec<u8> {
+    let mut message = account.value.to_le_bytes().to_vec();
+    message.extend_from_slice(key);
+    message
+}
+
+/// A key's proof of possession for one account: its signature of
+/// `possession_message`, under the tag of proofs.
+pub fn possession(sk: &SecretKey, account: psibase::AccountNumber) -> [u8; SIGNATURE_SIZE] {
+    sk.sign(&possession_message(account, &public(sk)), POSSESSION_TAG, &[]).compress()
+}
+
+/// The IETF scheme's own PopProve: over the key alone, for no account. Not
+/// what `verify-bls` takes; here for the case that says so.
+pub fn possession_of_no_account(sk: &SecretKey) -> [u8; SIGNATURE_SIZE] {
     sk.sign(&public(sk), POSSESSION_TAG, &[]).compress()
 }
 
@@ -97,11 +112,12 @@ pub fn verify_aggregate(keys: &[Vec<u8>], hash: &[u8], proof: &[u8]) -> bool {
 }
 
 /// `VerifyBls::verifyPop`
-pub fn verify_possession(key_: &[u8], proof: &[u8]) -> bool {
+pub fn verify_possession(account: psibase::AccountNumber, key_: &[u8], proof: &[u8]) -> bool {
     let (Some(pk), Some(sig)) = (key(key_), signature(proof)) else {
         return false;
     };
-    sig.verify(false, key_, POSSESSION_TAG, &[], &pk, false) == BLST_ERROR::BLST_SUCCESS
+    sig.verify(false, &possession_message(account, key_), POSSESSION_TAG, &[], &pk, false)
+        == BLST_ERROR::BLST_SUCCESS
 }
 
 /// The bitmap of an aggregated proof (C++ `AggregateConfirm::signers`):

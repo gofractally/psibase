@@ -122,8 +122,9 @@ namespace psibase::net
    // consensus says so (Consensus::aggregateFinality).
    //
    // `signers` is a bitmap over the producers in ascending order of their
-   // names (the order of ProducerSet, which is also the order a leader is
-   // chosen by): producer i signed if bit (i % 8) of byte (i / 8) is set,
+   // account numbers: the value of the AccountNumber, not the text of the
+   // name (they differ for sub-accounts: prod+9 is before prod+10). It is the order of ProducerSet, which is
+   // also the order a leader is chosen by. Producer i signed if bit (i % 8) of byte (i / 8) is set,
    // the least significant bit of a byte first. It has exactly
    // ceil(n / 8) bytes for n producers, and the bits past the last
    // producer are zero, so a set of signers has one encoding.
