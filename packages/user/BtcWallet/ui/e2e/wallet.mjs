@@ -8,9 +8,37 @@
 // (/blocks, /block-height/N) and for each address's history by the hash of
 // its script (/scripthash/H/txs); those are the routes played below.
 //
-//   cd packages/user/BtcWallet/ui
-//   NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> \
-//     yarn node e2e/wallet.mjs <port> [name]
+// HOW IT IS LAID OUT TO RUN. The way into the wallet (the sign-in page's
+// first screen, the provider, the username, the passkey) is walked by the
+// helpers every sign-in suite uses, Supervisor/ui/e2e/signin-lib.mjs, which
+// this file imports by its place beside this package:
+// `../../../Supervisor/ui/e2e/signin-lib.mjs`. So it runs from the
+// repository as it is, or from a copy that keeps the two directories as
+// they are under one root, with a `node_modules` holding `playwright-core`
+// at or above that root:
+//
+//   <root>/BtcWallet/ui/e2e/wallet.mjs
+//   <root>/Supervisor/ui/e2e/signin-lib.mjs
+//   <root>/node_modules/playwright-core
+//
+// The Bitcoin libraries it checks signatures with (@scure/btc-signer,
+// @scure/base, @noble/curves) are the wallet's own, and the repository
+// keeps its packages by yarn's own table (no `node_modules` of theirs to
+// point at). So it is run by `yarn node` FROM THE WALLET'S `ui` DIRECTORY
+// in the repository, which is also named in WALLET_MODULES when the file
+// that runs is a copy elsewhere:
+//
+//   cd <repo>/packages/user/BtcWallet/ui
+//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<ca.pem> WALLET_MODULES=$PWD \
+//     yarn node <root>/BtcWallet/ui/e2e/wallet.mjs <port> [name]
+//
+//   as Safari (every framed origin's storage kept apart under each site):
+//     VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 ... yarn node --import <root>/partitioned.mjs <root>/BtcWallet/ui/e2e/wallet.mjs <port>
+//     (Vault/e2e/partitioned.mjs, beside the same `node_modules`. Without
+//     VAULT_APPROVE: nothing on the way asks on the vault's own page.)
+//
+// It needs a sign-in provider with a page of its own (#login, #approve:
+// demo/local-node/oauth-stub.py), as those suites do.
 //
 // What it holds the wallet to:
 //   - a new account's vault is made by its passkey at sign-up, and the
@@ -25,66 +53,24 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
-import os from "node:os";
 import path from "node:path";
 
-const require = createRequire(import.meta.url);
-const { chromium } = createRequire(
-    path.join(process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load"), "package.json"),
-)("playwright-core");
+import { PROVIDER, browser, carryOn, person, rand, root, welcome } from "../../../Supervisor/ui/e2e/signin-lib.mjs";
+
+const require = createRequire(process.env.WALLET_MODULES ? path.join(process.env.WALLET_MODULES, "package.json") : import.meta.url);
 const btc = require("@scure/btc-signer");
 const { hex } = require("@scure/base");
 const { secp256k1, schnorr } = require("@noble/curves/secp256k1");
 
 const S = "https";
-const rand = () =>
-    Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-const port = process.argv[2] ?? "8443";
 const A = process.argv[3] ?? `bw${rand()}1`;
-// The network's host name: each test network has its own (PSIBASE_HOST).
-const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const WALLET = `${S}://btcwallet.${root}`;
 const VAULT = `${S}://vault.${root}`;
 const shots = process.env.SHOTS ?? "/tmp/btcwallet-shots";
 fs.mkdirSync(shots, { recursive: true });
-const exe =
-    process.env.CHROME ??
-    path.join(
-        os.homedir(),
-        "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
-        "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-    );
-const browser = await chromium.launch({ executablePath: exe, headless: true });
-const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: "dark" });
-await context.addInitScript(() => {
-    if (!navigator.credentials) return;
-    for (const m of ["get", "create"]) {
-        const orig = navigator.credentials[m].bind(navigator.credentials);
-        navigator.credentials[m] = (o) => {
-            if (o && o.publicKey && o.uiMode !== "immediate") console.log(`PASSKEY_PROMPT ${m} ${location.host}`);
-            return orig(o);
-        };
-    }
-});
-const page = await context.newPage();
-const log = [];
-page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
-page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
-const cdp = await context.newCDPSession(page);
-await cdp.send("WebAuthn.enable");
-await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: {
-        protocol: "ctap2",
-        ctap2Version: "ctap2_1",
-        transport: "internal",
-        hasResidentKey: true,
-        hasUserVerification: true,
-        isUserVerified: true,
-        hasPrf: true,
-        hasLargeBlob: true,
-        automaticPresenceSimulation: true,
-    },
-});
+// A visitor with a passkey device of their own (signin-lib.mjs `person`): what the page says is in `log`.
+const visitor = await person("wallet", true);
+const { context, page, log } = visitor;
 
 // ------------------------------------------------- the Bitcoin network
 // Testnet4 as Esplora tells it: coins this script says exist, and what
@@ -279,42 +265,18 @@ const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false
 const prompts = (host) => log.filter((l) => l.includes("PASSKEY_PROMPT") && (!host || l.includes(host))).length;
 const shot = (name) => page.screenshot({ path: `${shots}/${name}.png`, fullPage: true });
 
-/** Through the sign-in page to the wallet, doing each thing a visitor would once. */
+/**
+ * Signs up on the way to the wallet, as a visitor does: the wallet's page
+ * leads to the sign-in page's first screen; the provider's button under
+ * "New here?"; the provider's own page; the username; its passkey; and in
+ * (signin-lib.mjs `carryOn`).
+ */
 const enter = async (name) => {
     await page.goto(`${WALLET}/`);
-    const host = new URL(WALLET).host;
-    const did = [];
-    const once = async (what, run) => {
-        if (did.includes(what)) return;
-        did.push(what);
-        await run();
-    };
-    const end = Date.now() + 90000;
-    for (;;) {
-        if (Date.now() > end) throw new Error(`did not reach the wallet; did: ${did.join(", ") || "nothing"}`);
-        if (new URL(page.url()).host === host && !(await visible("#signin"))) return;
-        if ((await visible("#view-welcome:not([hidden]) #start-name")) && !did.includes("start")) {
-            await once("start", async () => {
-                await page.fill("#start-name", name);
-                await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
-            });
-        } else if (await visible(`#acct-list button:has-text("${name}")`)) {
-            await once("choose", () => page.click(`#acct-list button:has-text("${name}")`));
-        } else if (await visible('#view-welcome:not([hidden]) #notice:has-text("There is no account called")')) {
-            // Not an account yet: a first account is signed up for with the
-            // provider's button under "New here?", then the username the
-            // provider's handle proposes, then its passkey.
-            await once("provider", () => page.click("#start-providers button >> nth=0"));
-        } else if (await visible("#login")) {
-            await once("provider-page", async () => {
-                await page.fill("#login", name);
-                await page.click("#approve");
-            });
-        } else if (await visible("#acct-name-form:not([hidden]) #acct-create:not([disabled])")) {
-            await once("create", () => page.click("#acct-create"));
-        }
-        await page.waitForTimeout(300);
-    }
+    await welcome(page);
+    await page.click(PROVIDER);
+    visitor.handle = name;
+    return carryOn(visitor, name, { host: new URL(WALLET).host });
 };
 
 const receiveAddress = async () => {
