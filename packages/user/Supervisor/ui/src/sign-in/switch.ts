@@ -105,6 +105,7 @@ import { serviceFromOrigin } from "../host/origin";
 import { ACCOUNT_NAME, readDestination, resolveAppOrigin } from "./destination";
 import { accountFor, connectedAccounts, heldAccounts, loginFor, rememberChoice, tokenFor } from "./device";
 import { isFast, setFast } from "./fast-switch";
+import { noteSent } from "./switch-sent";
 import { vaultEnterAs, vaultSharesStorage } from "./passkey";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -125,11 +126,16 @@ const show = (view: "ask" | "working") => {
  * enters the app as the account if it may and shows the accounts if not.
  * The request the app's page fetched is carried on as it came.
  */
-const toSignIn = (): Promise<never> => {
+const toSignIn = (confirmed = false): Promise<never> => {
     // In a window of its own nothing is carried on here: the page that
     // opened it makes the round in its own window.
     if (by) return finish("fallback");
     const enter = query.get("enter");
+    // The sign-in page is told, where no page of an app can write (this
+    // tab's storage for this origin), that the visit comes from here and
+    // whether the visitor has said yes: it then neither sends the visitor
+    // back here nor asks a second time (switch-sent.ts).
+    if (ACCOUNT_NAME.test(wanted) && destination.explicit) noteSent(destination.app, wanted, confirmed);
     const to = new URLSearchParams({
         step: "account",
         ...(ACCOUNT_NAME.test(wanted) ? { switch: wanted } : {}),
@@ -371,7 +377,7 @@ const proceed = async (appOrigin: string, said: Promise<unknown>): Promise<void>
         // The app was entered as this account before, by the supervisor's
         // own record of it: an app is never made an account the visitor
         // has not chosen for it (as the sign-in page's `switch` checks).
-        if (!(await connectedAccounts(app)).includes(wanted)) return await toSignIn();
+        if (!(await connectedAccounts(app)).includes(wanted)) return await toSignIn(true);
         const shared = await vaultSharesStorage();
         if (by) return await proceedHere(by, appOrigin, shared, said);
         const request = query.get("enter");
@@ -379,7 +385,7 @@ const proceed = async (appOrigin: string, said: Promise<unknown>): Promise<void>
         // Kept apart: the statement answers the request, and the entering
         // page is posted to as the sign-in page posts (the browser's own
         // session, for the identity usage is counted under).
-        if (!shared && (!request || !guest)) return await toSignIn();
+        if (!shared && (!request || !guest)) return await toSignIn(true);
         await loginFor(app, wanted);
         rememberChoice(app, wanted);
         if (!shared && request && guest) {
@@ -387,7 +393,7 @@ const proceed = async (appOrigin: string, said: Promise<unknown>): Promise<void>
             // Nothing to state (the keys under the app's pages are gone or
             // no longer stand): they have to be fetched, by the vault's
             // own page, which the sign-in page's round goes by.
-            if (!statement) return await toSignIn();
+            if (!statement) return await toSignIn(true);
             await said;
             leaveBy(`${appOrigin}/common/enter#grant=${statement}`, {
                 token: guest.token,
@@ -399,7 +405,7 @@ const proceed = async (appOrigin: string, said: Promise<unknown>): Promise<void>
         }
         const token = await tokenFor(app, wanted);
         const life = token ? lifeOf(token) : undefined;
-        if (!token || life === undefined) return await toSignIn();
+        if (!token || life === undefined) return await toSignIn(true);
         // The node's switch: the form the entering route takes with
         // `mode=switch`, posted from this origin (the browser writes the
         // Origin, and the route takes it from no other) to the app named
@@ -428,7 +434,7 @@ const proceed = async (appOrigin: string, said: Promise<unknown>): Promise<void>
         // vault is locked, the network refused): the sign-in page says
         // what is wrong and what can be done.
         console.warn(e);
-        await toSignIn();
+        await toSignIn(true);
     }
 };
 

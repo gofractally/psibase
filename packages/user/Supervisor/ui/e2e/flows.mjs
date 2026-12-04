@@ -134,6 +134,7 @@ const FLOWS = [
     { id: "d4-switch-listed", start: "d", state: 4, choice: "another account, from the menu's own list; the switching page opens in a window of its own and asks, the visitor ticks \"Don't ask again\" and presses \"Switch to\"", end: "the wallet's page, never loaded again, as that account; a transfer sent then is that account's", max: 0, window: 1, why: "no load of the wallet: the switching page is in a window of its own (was W A, and W L R A as Safari), and tells the frames under the wallet's page itself", passkey: 0, presses: 1, asked: 0 },
     { id: "d4-switch-fast", start: "d", state: 4, choice: "the other account from the menu's list, with \"Don't ask again\" set for the wallet", end: "the wallet's page, never loaded again, as that account, with no question: the window says \"Switching to ...\" and closes", max: 0, window: 1, why: "as d4-switch-listed, and the window goes on by itself", passkey: 0, presses: 0, asked: 0 },
     { id: "d4-switch-blocked", start: "d", state: 4, choice: "the same, in a browser that gives the wallet's page no window (`window.open` answers nothing)", end: "the wallet, as that account, by the switching page in the tab itself", max: [2, 4], window: 0, why: ["W A", "W L R A: the entering page hands the statement to the vault's frame"], passkey: 0, presses: 0, asked: 0 },
+    { id: "d4-switch-old-address", start: "d", state: 4, choice: "the wallet's own script navigates to the sign-in page's address for a switch (`sign-in.html?step=account&switch=<name>`), with \"Don't ask again\" set; the visitor presses \"Switch to\"", end: "the switching page's question, where the sign-in page used to switch with none; then the wallet, as that account", max: [3, 8], why: ["S W A", "S W, then S E S L R A: an address written by hand carries no request of the vault's frame, so the round goes by the wallet's entering page for one (the library's own visits carry it: S W L R A)"], passkey: 0, presses: 1, asked: 0 },
     { id: "d4-switch-by-script", start: "d", state: 4, choice: "the wallet's own script navigates to the switching page (nobody pressed), with \"Don't ask again\" set; the visitor presses \"Stay as\"", end: "the question, although the box is set; then the wallet, as before, and the same address asks again", max: 2, why: "W, and the wallet again", passkey: 0, presses: 1, asked: 0 },
     { id: "m4-fast-switching", start: "m", state: 4, choice: "\"Fast account switching\" on the accounts' page: the wallet is listed; \"Turn off\"; back, and another account from the menu's list", end: "the question again, in the switching page's window; then the wallet, as that account", max: 2, window: 1, why: "S A, then the switching page in a window of its own", passkey: 0, presses: 3, asked: 0 },
     { id: "d4-switch-closed", start: "d", state: 4, choice: "another account from the menu's list; the visitor closes the window that asks, and then switches after all", end: "nothing changed by the window that was closed; then the wallet's page, never loaded again, as that account", max: 0, window: 2, why: "two windows, one load each; the wallet loads nothing", passkey: 0, presses: 1, asked: 0 },
@@ -1220,6 +1221,35 @@ await flow("d4-switch-blocked", async (r) => {
     expect(r, p.windows.every((w) => w.isClosed()), "a window was opened although the browser gave none");
     expect(r, !said.includes("asked"), `the switching page asked, with "Don't ask again" set and the visitor's own press: it showed ${said.join(" | ")}`);
     if (took !== undefined) r.took = `${took} ms from the press in the menu, by the switching page in the tab itself (of which it shows "Switching to ..." for 1500 ms)`;
+});
+
+// THE SIGN-IN PAGE'S OWN ADDRESS FOR A SWITCH used to enter the app as the account it named with no
+// question, whoever navigated there. It now sends the visit to the switching page, which asks.
+await flow("d4-switch-old-address", async (r) => {
+    const p = await pairMember("two");
+    const from = await sessionAt(p, wallet);
+    const to = from === p.name ? p.second : p.name;
+    if (!from || !(await fastFor(p, wallet))) throw new Error(`to begin with, the wallet is ${from ?? "nobody"}'s and "Don't ask again" is not set`);
+    const address = `${SIGN_IN}?${new URLSearchParams({ step: "account", switch: to, app: wallet, path: "/" })}`;
+    let asked;
+    await measure(r, p, {
+        act: async () => {
+            // The page's own script, with no press (after seven seconds left alone: see d4-switch-by-script).
+            await p.page.evaluate((go) => void setTimeout(() => window.location.assign(go), 7000), address);
+            await new Promise((later) => setTimeout(later, 8000));
+            asked = await switchQuestion(p).catch(() => undefined);
+            if (!asked) return;
+            asked.session = await sessionAt(p, wallet);
+            await pressSwitch(p);
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: to },
+        back: { names: [to] },
+    });
+    expect(r, !!asked, `the sign-in page's address for a switch did not lead to the question: the wallet's session is ${await sessionAt(p, wallet)}'s and the tab is at ${label(p.page.url())}`);
+    if (!asked) return;
+    expect(r, asked.now === from && asked.to === to && asked.session === from, `it asked to switch ${asked.now} to ${asked.to}, with the session ${asked.session}'s`);
+    expect(r, r.route.startsWith("supervisor/sign-in.html > supervisor/switch.html"), `the route is ${r.route}`);
 });
 
 await flow("d4-switch-by-script", async (r) => {

@@ -14,6 +14,7 @@
 //
 // A new account's active key then goes into the supervisor's key store.
 import { enterParams } from "./enter";
+import { takeSent } from "./switch-sent";
 import { tellVaultChosen } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { publicKeyPem, sha256Hex } from "./key-format";
@@ -27,6 +28,7 @@ import {
 } from "./context";
 import {
     type ChainRecord,
+    accountFor,
     adoptFor,
     adoptFromVault,
     connectedAccounts,
@@ -1122,11 +1124,23 @@ export const runAccountStep = async (ctx: PageContext) => {
         const state = params.get("state");
         const providerError = params.get("provider_error");
         if (state) await finishProvider(state);
-        // "switch": the app's own menu asks for one of the accounts the app
-        // has been entered as before (the list it showed is that record).
-        // It is entered as it without the chooser. For any other name the
-        // chooser is shown: an app is never made an account the visitor
-        // has not chosen for it. Said once: a reload shows the chooser.
+        // "switch": an address asks for one of the accounts the app has
+        // been entered as before. For any other name the chooser is shown:
+        // an app is never made an account the visitor has not chosen for
+        // it. Said once: a reload shows the chooser.
+        //
+        // AN ADDRESS IS NOT THE VISITOR'S WISH: an app's page can navigate
+        // here as easily as a press can. So where the app is entered as
+        // ANOTHER account now, this page does not switch it: the visit is
+        // sent to the supervisor's switching page (switch.ts), in this
+        // page's place, which asks ("Stay as" / "Switch to") unless the
+        // visitor set its box for the app and the browser says their own
+        // action started the navigation it is loaded by. Two visits are
+        // entered here without that: one the switching page itself sent on
+        // after the visitor said yes there (switch-sent.ts; a visit it
+        // sent on without a yes is shown the accounts), and one for the
+        // account the app is entered as already, or for an app that is
+        // entered as nobody, which switches nothing.
         const switchTo = params.get("switch");
         if (switchTo) {
             const kept = new URLSearchParams(window.location.search);
@@ -1140,7 +1154,15 @@ export const runAccountStep = async (ctx: PageContext) => {
             // Sent here for one account: no need to ask its name again.
             await recover(subject, !!state);
         } else if (switchTo && !intent && (await mayEnterAs(switchTo))) {
-            await enter(switchTo);
+            const now = accountFor(ctx.app);
+            const sent = takeSent(ctx.app, switchTo);
+            if (!now || now === switchTo || sent?.confirmed) await enter(switchTo);
+            else if (sent) await refresh();
+            else {
+                const n = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+                window.location.replace(`/switch.html?${new URLSearchParams({ app: ctx.app, account: switchTo, path: ctx.path, n, ...enterParams() })}`);
+                return;
+            }
         } else {
             await refresh();
         }
