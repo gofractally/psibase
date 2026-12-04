@@ -101,6 +101,10 @@ pub fn reconcile() {
     let Some(config) = BillingConfig::get_enabled() else {
         return;
     };
+    // The token is read once, here, and used for every payer below, across
+    // the transfers made for the payers before it (the configuration used to
+    // be read again for each uncovered payer). It cannot differ: the token
+    // is written by `init_billing` alone, which refuses a second call.
     let token = config.token;
 
     // 1. Each payer's net, in one movement.

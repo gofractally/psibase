@@ -237,6 +237,14 @@ impl CapacityPricing {
     /// Writes the row back. The row was read by the caller (`get`,
     /// `get_assert`) and is changed in place, so that a change costs one
     /// read and one write, and the caller is left holding the row as written.
+    ///
+    /// WARNING: between the caller's read and this write, nothing may change
+    /// the row in the database, because this writes the whole row as the
+    /// caller holds it. So in that span: no call to another service that
+    /// could come back into this one and update the row, and no database
+    /// write of this service's whose size changes (the node reports such a
+    /// write through `useDiskSys`, which updates pricing rows: that nested
+    /// update would be overwritten here).
     fn save(&self) {
         crate::db::write::<CapacityPricingTable, _>().put(self).unwrap();
     }
@@ -279,6 +287,15 @@ impl CapacityPricing {
 
         assert!(fee_ppm <= PPM as u32, "fee_ppm must be <= 1,000,000");
         check_curve_params(max_reserve, max_capacity, curve_d);
+
+        // Settlement settles the resources listed in `CAPACITY_LIMITED`, by
+        // key: one that is priced here and not listed there would never be
+        // settled.
+        assert!(
+            ResourceType::CAPACITY_LIMITED.contains(&resource),
+            "{} is not listed as a capacity-limited resource",
+            resource.name(),
+        );
 
         let id = resource.as_id();
         let table = crate::db::write::<CapacityPricingTable, _>();

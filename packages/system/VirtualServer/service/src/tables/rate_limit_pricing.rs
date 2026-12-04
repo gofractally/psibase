@@ -127,6 +127,16 @@ impl RateLimitPricing {
     /// Writes the row back. The row was read by the caller (`get`,
     /// `get_assert`) and is changed in place, so that a change costs one
     /// read and one write, not a second read of the same row.
+    ///
+    /// WARNING: between the caller's read and this write, nothing may change
+    /// the row in the database, because this writes the whole row as the
+    /// caller holds it. So in that span: no call to another service that
+    /// could come back into this one and update the row, and no database
+    /// write of this service's whose size changes (the node reports such a
+    /// write through `useDiskSys`, which updates pricing rows: that nested
+    /// update would be overwritten here).
+    /// `consume` and `new_block` call `diff-adj` in that span, as `update`
+    /// did between its own read and write: `diff-adj` does not call back.
     fn save(&self) {
         crate::db::write::<RateLimitPricingTable, _>().put(self).unwrap();
     }

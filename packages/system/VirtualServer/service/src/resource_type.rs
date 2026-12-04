@@ -10,6 +10,8 @@ pub enum ResourceType {
 impl ResourceType {
     /// The resources priced by capacity (`CapacityPricing`), in the order of
     /// their ids: the only rows the capacity pricing table can hold.
+    /// `CapacityPricing::initialize` refuses any other, and settlement
+    /// (`billing::reconcile`) settles exactly these.
     pub const CAPACITY_LIMITED: [ResourceType; 1] = [ResourceType::Disk];
 
     pub const fn as_id(self) -> u8 {

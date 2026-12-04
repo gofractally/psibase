@@ -413,6 +413,12 @@ mod service {
             "cannot delete a sub-account that has pending billing this transaction",
         );
 
+        // `config` was read at the top and is used again after the transfer
+        // below (for the CPU limit), where it used to be read anew. That is
+        // sound while a `tokens2` transfer calls nobody who could change the
+        // billing configuration: `tokens2` has no receiver hooks, and
+        // `init_billing` / `enable_billing` take this service itself as the
+        // sender. A hook on transfers would make that worth checking again.
         let sub = Some(sub_account);
         let balance = fuel::balance(config.token, fuel::fuel(sender, &sub));
         if balance != 0 {
