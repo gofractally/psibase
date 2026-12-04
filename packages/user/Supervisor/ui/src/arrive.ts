@@ -31,7 +31,7 @@
 import { siblingUrl } from "@psibase/common-lib";
 
 import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
-import { noteArrival, takeUpArrivals } from "./arrived-list";
+import { noteArrival, recordArrival } from "./arrived-list";
 import { markSigned } from "./signed-mark";
 import { vaultRequest } from "./vault-client";
 
@@ -73,32 +73,31 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
         body: new URLSearchParams({ token: session.access_token, maxAge: String(30 * 24 * 3600), path: "/" }),
     });
 
-    // The supervisor's own session for the account, from the sign-in the vault's page made to the
-    // supervisor itself; and the account, for the sign-in pages (arrived-list.ts).
-    let own: { token: string; exp: number } | undefined;
-    try {
-        const said = arrived as { own?: unknown };
-        if (typeof said.own === "string" && said.own) {
-            const mine = await fetch(siblingUrl(null, "transact", "/login"), {
-                method: "POST",
-                headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
-                body: new Blob([fromB64Url(said.own).buffer as ArrayBuffer]),
-            });
-            const made = mine.ok ? ((await mine.json()) as { access_token?: unknown }) : {};
-            if (typeof made.access_token === "string" && made.access_token) own = { token: made.access_token, exp: Math.floor(Date.now() / 1000) + 30 * 24 * 3600 - 60 };
-        }
-    } catch (e) {
-        console.warn(`arrive: the supervisor's own session was not made (${(e as Error)?.message ?? e})`);
-    }
-    const credentialId = typeof (arrived as { credentialId?: unknown }).credentialId === "string" ? ((arrived as { credentialId: string }).credentialId) : "";
-    noteArrival({ app, account, credentialId, ...own });
-
-    // Who the app is entered as, for the plugins; and this browser knows an account.
+    // Who the app is entered as, for the plugins; and the account, for the sign-in pages (arrived-list.ts), with the
+    // sign-in the vault's page made to the supervisor itself.
+    const own = typeof (arrived as { own?: unknown }).own === "string" ? (arrived as { own: string }).own : undefined;
+    const credentialId = typeof (arrived as { credentialId?: unknown }).credentialId === "string" ? (arrived as { credentialId: string }).credentialId : "";
     try {
         const held = await vaultRequest("host", "host", { op: "ks/held", app });
         const apart = held.ok && (held.value as { partition?: boolean }).partition === true;
-        // (Where this frame's storage is the sign-in pages' own, it is theirs at once.)
-        if (!apart) takeUpArrivals();
+        if (apart) {
+            // This frame's storage is the app's partition: the sign-in goes on UNEXCHANGED, for a sign-in page to
+            // exchange where it will keep the session. No token is put where it travels.
+            noteArrival({ app, account, credentialId, ...(own ? { login: own, until: Date.now() + 240_000 } : {}) });
+        } else {
+            // This frame's storage IS the sign-in pages': the session is made and kept here, as they keep theirs.
+            let made: { token: string; exp: number } | undefined;
+            if (own) {
+                const mine = await fetch(siblingUrl(null, "transact", "/login"), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
+                    body: new Blob([fromB64Url(own).buffer as ArrayBuffer]),
+                }).catch(() => undefined);
+                const said = mine?.ok ? ((await mine.json()) as { access_token?: unknown }) : {};
+                if (typeof said.access_token === "string" && said.access_token) made = { token: said.access_token, exp: Math.floor(Date.now() / 1000) + 30 * 24 * 3600 - 60 };
+            }
+            recordArrival({ app, account, credentialId }, made);
+        }
         markSigned(true);
         const { startLegacySupervisor } = await import("./legacy-start");
         await (await startLegacySupervisor()).arrivedAs(appOrigin, account);

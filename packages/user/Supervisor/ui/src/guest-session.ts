@@ -72,7 +72,25 @@ export const isNetworkUrl = (url: string): boolean => {
  */
 export const guestBearerFor = (url: string): string | undefined => {
     if (!isNetworkUrl(url)) return undefined;
-    return loadGuestSession()?.token;
+    const session = loadGuestSession();
+    if (!session) return undefined;
+    // A passkey's own session names no account, and goes with any request within the network. A session that is
+    // AN ACCOUNT'S (what these pages hold after a sign-up on the vault's page: arrived-list.ts) is this origin's own:
+    // it goes to this origin and to the network's own services that the supervisor itself asks, and never to an
+    // app's host, which would be answered as that account whatever account the visitor chose for the app.
+    return session.guest || ownService(url) ? session.token : undefined;
+};
+
+/** The hosts the supervisor's own code asks on its own behalf: itself and the network's sign-in services. Never an app's. */
+const OWN_SERVICES = ["supervisor", "transact", "auth-sig", "accounts", "branding", "x-signup"];
+export const ownService = (url: string): boolean => {
+    try {
+        const host = new URL(url, window.location.href).host;
+        const root = rootHost();
+        return host.endsWith("." + root) && OWN_SERVICES.includes(host.slice(0, host.length - root.length - 1));
+    } catch {
+        return false;
+    }
 };
 
 /**

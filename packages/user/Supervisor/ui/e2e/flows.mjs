@@ -126,6 +126,7 @@ const FLOWS = [
     { id: "a1-provider-has-account", start: "a", state: 1, choice: "the provider identity already has an account", end: "the sign-up service's first page, which says so; nobody is signed in", max: 5, why: "E S H P, and H again: the sign-up service's first page says so", passkey: 0, presses: 3, asked: 0 },
     { id: "a1-not-now", start: "a", state: 1, choice: "through the provider, then \"Not now\" at the username", end: "the sign-in page's first screen, on the way back into the wallet; nobody is signed in", max: 6, why: "H P N, and the wallet again, which asks who the visitor is: E S", passkey: 0, presses: 4, asked: 0 },
     { id: "a1-other-browser", start: "a", state: 1, choice: "sign up; the provider's page is finished in ANOTHER browser, which the sign-up service refuses; then in this one", end: "the wallet, as the new account; the other browser is on the sign-up service's first page, told why", max: 8, why: "as a1-signup", passkey: 1, presses: 4, asked: 0 },
+    { id: "y4-host-learns-only-the-chosen", start: "the Bitcoin wallet, never entered on this browser", state: 4, choice: "of two accounts on this browser, the one that is NOT whose session the sign-in pages act under", end: "the Bitcoin wallet, as the chosen account; its host was sent nothing that names the other", max: [5, 8], why: ["E S L R A", "E S K S G S R A at most: the keys have to be fetched"], passkey: [0, 1], presses: [1, 2], asked: [0, 1] },
     { id: "b1-signin-button", start: "b", state: 1, choice: "\"Sign in\", then sign up through the provider", end: "the home page, as the new account", max: 8, why: "S H P N K E A: the home page asks the vault's frame for the request as its button is pressed", passkey: 1, presses: 4, asked: 0 },
     { id: "c1-create-button", start: "c", state: 1, choice: "\"Create your account\", then sign up through the provider", end: "the home page, as the new account", max: 9, why: "the home page itself, then as b1-signin-button", passkey: 1, presses: 4, asked: 0 },
     // ---- signed in on this browser
@@ -2230,6 +2231,50 @@ await flow("a1-not-now", async (r) => {
     await p.page.goto(`${WALLET}/`);
     const at = await showsKind(p, "first-screen");
     expect(r, at.kind === "first-screen", `the wallet, opened after "Not now", leads to ${at.says}`);
+});
+
+// ---- An app's host learns of an account only when the one chosen for it arrives (#2390).
+
+await flow("y4-host-learns-only-the-chosen", async (r) => {
+    // Two accounts on this browser, both made on the way into the wallet. The sign-in pages act under a session of the
+    // first one's (the supervisor's own, from its sign-up); the second is chosen for an app neither has entered.
+    const p = await pairMember("pair");
+    const other = p.name;
+    const chosen = p.second;
+    const host = `${btcwallet}.${root}`;
+    // Everything this browser sends the Bitcoin wallet's host: addresses, bodies and headers, cookies among them.
+    const named = new Set();
+    const sent = [];
+    const watch = async (request) => {
+        try {
+            if (new URL(request.url()).host !== host) return;
+            const all = `${request.url()}\n${request.postData() ?? ""}\n${Object.entries(await request.allHeaders()).map(([k, v]) => `${k}: ${v}`).join("\n")}`;
+            for (const token of all.match(/eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g) ?? []) {
+                const sub = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).sub;
+                if (typeof sub === "string") named.add(sub);
+                if (sub === other) sent.push(`${request.method()} ${new URL(request.url()).pathname}`);
+            }
+        } catch {
+            // A request that ended before it could be read.
+        }
+    };
+    p.context.on("request", watch);
+    try {
+        await measure(r, p, {
+            act: async () => {
+                await p.page.goto(`${BTC_WALLET}/`);
+                await p.page.waitForSelector(`#acct-list button:has-text("Continue as ${chosen}")`, { timeout: T });
+                await continueAs(p, chosen);
+                await arrived(p, btcwallet);
+            },
+            end: { host: btcwallet, as: chosen },
+            back: { names: [chosen] },
+        });
+    } finally {
+        p.context.off("request", watch);
+    }
+    expect(r, sent.length === 0, `the Bitcoin wallet's host was sent ${other}, who was not chosen for it, in: ${[...new Set(sent)].join(", ")}`);
+    expect(r, named.has(chosen), `the Bitcoin wallet's host was never sent ${chosen}; it was sent ${[...named].join(", ") || "nobody"}`);
 });
 
 // ---- A sign-up belongs to the browser that began it: the provider's answer is taken only from that one.

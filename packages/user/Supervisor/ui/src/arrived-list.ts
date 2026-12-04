@@ -10,13 +10,16 @@
 // sign-in pages').
 //
 // WHAT IS NOTED: the account, the app it was made on the way into, which
-// passkey made it, and THE SUPERVISOR'S OWN SESSION for the account: the
-// vault's page signed a sign-in to the supervisor itself beside the app's,
-// and the arriving frame exchanged it. That session is this origin's, as
-// what the sign-in pages keep in their storage is; it is never an app's
-// (each sign-in is for one service). The cookie is this host's only
-// (`__Host-`, SameSite=Strict), is written and read by this origin's
-// script, and is cleared when taken up.
+// passkey made it, and THE SIGN-IN TO THE SUPERVISOR ITSELF that the vault's
+// page signed beside the app's, UNEXCHANGED: it is good once, for five
+// minutes from its signing, and for nothing but a session of this origin's
+// own. A sign-in page that is opened in that time exchanges it
+// (`settleArrivals`); after that it is worth nothing. NO SESSION TOKEN IS
+// EVER PUT IN THIS COOKIE: where the arriving frame's storage is the
+// sign-in pages' own it exchanges the sign-in itself and keeps the session
+// where they keep theirs (`recordArrival`), and writes no cookie at all.
+// The cookie is this host's only (`__Host-`, SameSite=Strict), lasts five
+// minutes, and is removed when it is first taken up.
 import { markSigned } from "./signed-mark";
 
 const secure = window.location.protocol === "https:";
@@ -32,9 +35,15 @@ export interface Arrival {
     account: string;
     /** Base64url id of the passkey that made the account; "" if it was not said. */
     credentialId: string;
-    /** The supervisor's own session for the account, and when it ends (seconds); absent if none was made. */
-    token?: string;
-    exp?: number;
+    /** The account's signed sign-in to the supervisor itself (packed, base64url), not exchanged; and until when it may still be good (ms). */
+    login?: string;
+    until?: number;
+}
+
+/** A session of this origin's own, as the sign-in pages keep one (guest-session.ts). */
+export interface OwnSession {
+    token: string;
+    exp: number;
 }
 
 const b64 = (text: string) => btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -58,7 +67,7 @@ const read = (): Arrival[] => {
 
 const write = (list: Arrival[]) => {
     try {
-        document.cookie = `${NAME}=${list.length ? b64(JSON.stringify(list)) : ""}; ${attributes}; Max-Age=${list.length ? 30 * 24 * 3600 : 0}`;
+        document.cookie = `${NAME}=${list.length ? b64(JSON.stringify(list)) : ""}; ${attributes}; Max-Age=${list.length ? 300 : 0}`;
     } catch {
         // No cookies here: the sign-in pages ask who this is, and the passkey answers.
     }
@@ -70,52 +79,95 @@ export const noteArrival = (arrival: Arrival): void => {
     write([...read().filter((a) => !(a.app === arrival.app && a.account === arrival.account)), arrival].slice(-MOST));
 };
 
+/** The accounts become the sign-in pages' own: listed with their passkey, chosen for their app, the last one current; and `session`, where the pages hold none that is still good. */
+const record = (arrived: Arrival[], session?: OwnSession): void => {
+    const device = JSON.parse(window.localStorage.getItem(DEVICE_KEY) ?? "{}") as {
+        accounts?: { name: string; credentialId?: string }[];
+        apps?: Record<string, string>;
+        current?: string;
+        pendingName?: string;
+        pendingMade?: string;
+    };
+    let accounts = Array.isArray(device.accounts) ? device.accounts : [];
+    const apps = { ...device.apps };
+    let current = device.current;
+    for (const a of arrived) {
+        // (A new account's keys are the first of each kind.)
+        const entry = { name: a.account, ownerSeq: "0", activeSeq: "0", held: true, ...(a.credentialId ? { credentialId: a.credentialId } : {}) };
+        accounts = [...accounts.filter((each) => each.name !== a.account), entry];
+        apps[a.app] = a.account;
+        current = a.account;
+        if (device.pendingName === a.account) {
+            delete device.pendingName;
+            delete device.pendingMade;
+        }
+    }
+    window.localStorage.setItem(DEVICE_KEY, JSON.stringify({ ...device, accounts, apps, current }));
+    // (Which passkey this browser last used: the sign-in page asks for that one. sign-in/main.ts `HAS_PASSKEY_KEY`.)
+    const passkey = [...arrived].reverse().find((a) => a.credentialId)?.credentialId;
+    if (passkey) window.localStorage.setItem("psibase.has-passkey.v1", passkey);
+    if (session) {
+        const held = JSON.parse(window.localStorage.getItem(SESSION_KEY) ?? "null") as { exp?: number } | null;
+        if (!held || typeof held.exp !== "number" || held.exp <= Date.now() / 1000 + 60)
+            window.localStorage.setItem(SESSION_KEY, JSON.stringify({ token: session.token, guest: "", exp: session.exp, publicKey: "", credentialId: passkey ?? "" }));
+    }
+    markSigned(true);
+};
+
+/** For the arriving frame WHERE ITS STORAGE IS THE SIGN-IN PAGES' OWN: recorded at once, with the session it exchanged. No cookie. */
+export const recordArrival = (arrival: Arrival, session?: OwnSession): void => {
+    try {
+        record([arrival], session);
+    } catch {
+        // No storage: the passkey says who this is.
+    }
+};
+
 /**
- * What was noted becomes the sign-in pages' own, once: each account is
- * listed as this browser's with its passkey, chosen for its app and made
- * the current one, as a sign-up on these pages left it; and the session the
- * pages act under is the last arrival's, where they hold none that is still
- * good. ONLY WHERE THIS STORAGE IS THE SIGN-IN PAGES': a sign-in page calls
- * it, and the arriving frame does where it is not kept apart.
+ * For a sign-in page, in passing (its record of accounts is read in many
+ * places): what was noted WITH NO SIGN-IN STILL TO EXCHANGE is taken up.
+ * An arrival whose sign-in may still be good is left for `settleArrivals`.
  */
 export const takeUpArrivals = (): void => {
     const arrived = read();
-    if (!arrived.length) return;
+    const waiting = arrived.filter((a) => a.login && (a.until ?? 0) > Date.now());
+    const done = arrived.filter((a) => !waiting.includes(a));
+    if (!done.length) return;
     try {
-        const device = JSON.parse(window.localStorage.getItem(DEVICE_KEY) ?? "{}") as {
-            accounts?: { name: string; credentialId?: string }[];
-            apps?: Record<string, string>;
-            current?: string;
-            pendingName?: string;
-            pendingMade?: string;
-        };
-        let accounts = Array.isArray(device.accounts) ? device.accounts : [];
-        const apps = { ...device.apps };
-        let current = device.current;
-        for (const a of arrived) {
-            // (A new account's keys are the first of each kind.)
-            const entry = { name: a.account, ownerSeq: "0", activeSeq: "0", held: true, ...(a.credentialId ? { credentialId: a.credentialId } : {}) };
-            accounts = [...accounts.filter((each) => each.name !== a.account), entry];
-            apps[a.app] = a.account;
-            current = a.account;
-            if (device.pendingName === a.account) {
-                delete device.pendingName;
-                delete device.pendingMade;
-            }
-        }
-        window.localStorage.setItem(DEVICE_KEY, JSON.stringify({ ...device, accounts, apps, current }));
-        const last = [...arrived].reverse().find((a) => a.token && typeof a.exp === "number");
-        if (last) {
-            const held = JSON.parse(window.localStorage.getItem(SESSION_KEY) ?? "null") as { exp?: number } | null;
-            if (!held || typeof held.exp !== "number" || held.exp <= Date.now() / 1000 + 60)
-                window.localStorage.setItem(SESSION_KEY, JSON.stringify({ token: last.token, guest: "", exp: last.exp, publicKey: "", credentialId: last.credentialId }));
-        }
-        // (Which passkey this browser last used: the sign-in page asks for that one. sign-in/main.ts `HAS_PASSKEY_KEY`.)
-        const passkey = [...arrived].reverse().find((a) => a.credentialId)?.credentialId;
-        if (passkey) window.localStorage.setItem("psibase.has-passkey.v1", passkey);
-        markSigned(true);
-        write([]);
+        record(done);
+        write(waiting);
     } catch {
-        // No storage: nothing is taken up, and the passkey says who this is.
+        // No storage: nothing is taken up.
+    }
+};
+
+/**
+ * For a sign-in page, as it starts: everything that was noted is taken up,
+ * and the last arrival's sign-in to the supervisor, if it may still be
+ * good, is exchanged for this origin's session HERE, by the page that will
+ * keep it. `login`: this network's sign-in address. The cookie is removed
+ * first: whatever comes of the exchange, the sign-in is not left in it.
+ */
+export const settleArrivals = async (login: string): Promise<void> => {
+    const arrived = read();
+    if (!arrived.length) return;
+    write([]);
+    let session: OwnSession | undefined;
+    const last = [...arrived].reverse().find((a) => a.login && (a.until ?? 0) > Date.now());
+    if (last?.login) {
+        try {
+            const b64 = last.login.replace(/-/g, "+").replace(/_/g, "/");
+            const packed = Uint8Array.from(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
+            const reply = await fetch(login, { method: "POST", headers: { "Content-Type": "application/octet-stream", Accept: "application/json" }, body: new Blob([packed.buffer as ArrayBuffer]) });
+            const made = reply.ok ? ((await reply.json()) as { access_token?: unknown }) : {};
+            if (typeof made.access_token === "string" && made.access_token) session = { token: made.access_token, exp: Math.floor(Date.now() / 1000) + 30 * 24 * 3600 - 60 };
+        } catch {
+            // Not exchanged: the pages have no session, and the passkey makes one.
+        }
+    }
+    try {
+        record(arrived, session);
+    } catch {
+        // No storage: nothing is taken up.
     }
 };

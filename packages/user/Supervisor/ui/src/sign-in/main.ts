@@ -11,6 +11,7 @@
 // handle for what a passkey unlocked and asks the vault for public keys
 // and signatures (passkey.ts), and is handed one private key, the
 // account's active key, for the supervisor's key store.
+import { settleArrivals } from "../arrived-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
 import {
     type GuestSession,
@@ -51,6 +52,7 @@ import {
     setCurrent,
     loadDevice,
     loginFor,
+    tokenFor,
 } from "./device";
 import {
     Cancelled,
@@ -526,7 +528,27 @@ const signOutEverywhere = async () => {
  * network-wide identity that usage is counted under is set, and the app's
  * own session is left as it is.
  */
-const submitSession = async (session: GuestSession, visitorOnly = false, account?: string, grant?: SealedGrant) => {
+/**
+ * WHAT AN APP'S HOST IS GIVEN. A passkey's own session names no account, and
+ * goes as it is. The session these pages hold after a sign-up on the vault's
+ * page is AN ACCOUNT'S (arrived-list.ts): it is this origin's own and is
+ * never sent to an app's host, which would be answered as that account
+ * whatever account the visitor chose for the app. In its place goes the
+ * session the CHOSEN account has for THIS app (`loginFor` made it a moment
+ * ago), so an app's host first learns of an account when the one chosen for
+ * it arrives. With no account chosen, or no session of its own to give, the
+ * visitor goes to the app with nothing posted.
+ */
+const forAppHost = async (session: GuestSession, account?: string): Promise<GuestSession> => {
+    if (session.guest) return session;
+    const own = account ? await tokenFor(destination.app, account).catch(() => undefined) : undefined;
+    if (own) return { ...session, token: own, exp: Math.floor(Date.now() / 1000) + 30 * 24 * 3600 - 60 };
+    window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
+    return new Promise<never>(() => undefined);
+};
+
+const submitSession = async (given: GuestSession, visitorOnly = false, account?: string, grant?: SealedGrant) => {
+    const session = await forAppHost(given, account);
     // THROUGH THE VAULT'S OWN PAGE FIRST, in a browser where the vault's
     // frame in this page does not see the vault's own storage (it keeps a
     // framed origin's storage apart per site: gofractally/psibase#2376).
@@ -1522,6 +1544,8 @@ const verifyRemembered = async () => {
 };
 
 const start = async () => {
+    // An account made on the vault's own page, which came by none of these pages: taken up, and its sign-in to the supervisor exchanged here (arrived-list.ts).
+    if (window.top === window) await settleArrivals(`${siblingOrigin("transact")}/login`);
     // This load is the round's last step and has already left for the app (last-step.ts).
     if (submitting) return;
     // (Noted now: the round may leave this page before anything asks. See `isQuiet`.)

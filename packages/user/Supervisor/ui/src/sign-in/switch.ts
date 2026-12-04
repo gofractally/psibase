@@ -98,11 +98,12 @@
 // NOT IN A FRAME. A frame cannot tell that it is not covered, and a press
 // here changes who an app acts as: the page does nothing when it is framed
 // (and its content policy refuses to be).
+import { settleArrivals } from "../arrived-list";
 import { ENTERED, ENTERED_DONE } from "../entered-message";
 import { leaveBy, submitting } from "./last-step";
 import { loadGuestSession, rootHost } from "../guest-session";
 import { serviceFromOrigin } from "../host/origin";
-import { ACCOUNT_NAME, readDestination, resolveAppOrigin } from "./destination";
+import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
 import { accountFor, connectedAccounts, heldAccounts, loginFor, rememberChoice, tokenFor } from "./device";
 import { isFast, setFast } from "./fast-switch";
 import { noteSent } from "./switch-sent";
@@ -395,8 +396,11 @@ const proceed = async (appOrigin: string, said: Promise<unknown>): Promise<void>
             // own page, which the sign-in page's round goes by.
             if (!statement) return await toSignIn(true);
             await said;
+            // (Never this origin's own session for an account, to an app's host: the wanted account's session for this app. main.ts `forAppHost`.)
+            const forHost = guest.guest ? guest.token : ((await tokenFor(app, wanted).catch(() => undefined)) ?? "");
+            if (!forHost) return await toSignIn(true);
             leaveBy(`${appOrigin}/common/enter#grant=${statement}`, {
-                token: guest.token,
+                token: forHost,
                 path,
                 maxAge: String(Math.max(0, guest.exp - Math.floor(Date.now() / 1000))),
                 visitorOnly: "1",
@@ -541,6 +545,8 @@ const ask = (now: string, appOrigin: string) => {
 // ------------------------------------------------------------------ start
 
 const start = async () => {
+    // An account made on the vault's own page, which came by none of these pages: taken up, and its sign-in to the supervisor exchanged here (arrived-list.ts).
+    if (window.top === window) await settleArrivals(`${siblingOrigin("transact")}/login`);
     // This load is the round's last step and has already left for the app (last-step.ts).
     if (submitting) return;
     if (window.top !== window) return;
