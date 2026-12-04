@@ -728,53 +728,45 @@ const g = await person("G", true);
 const G = `fh${rand()}1`;
 g.handle = `person-${rand()}`;
 
-await step(g, `${G} is created on the chain but the page is cut off before it finishes: coming back, the passkey is asked whose ${G} is, ${G} is signed in, and the passkey is kept`, async (page) => {
+await step(g, `${G} is created on the chain but the vault's page is closed before it hears so: coming back, the app asks who this is, the name and the passkey that was made sign ${G} in, and no second passkey is made`, async (page) => {
     await toFirstScreen(page);
     await toNameScreen(g, g.handle);
     await page.fill("#name", G);
     await page.waitForSelector("#create:not([disabled])", { timeout: T });
-    // From here the page cannot read accounts, so it submits its account
-    // and never learns that it landed.
-    const records = `${S}://auth-sig.${root}/graphql`;
-    await page.route(records, (route) => route.abort());
+    // The sign-up service creates the account, and its answer never reaches the vault's page.
+    const finalise = `${S}://x-signup.${root}/finalise`;
+    await page.route(finalise, async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        await route.fetch().catch(() => undefined);
+        // (Never answered: the page is closed while it waits.)
+    });
     await page.click("#create");
     for (const end = Date.now() + 60000; ; ) {
         if (Date.now() > end) throw new Error(`${G} was not created`);
-        // (Read as somebody who is signed in: a stranger's request for a
-        // record is not answered.)
+        // (Read as somebody who is signed in: a stranger's request for a record is not answered.)
         if (await record(d, G).catch(() => undefined)) break;
         await page.waitForTimeout(300);
     }
-    // The tab is closed. The account exists; this browser was not signed
-    // in to it and still has the name down as one it is about to create.
+    check(new URL(page.url()).host === `vault.${root}`, `while the account is made the visitor is at ${page.url()}`);
+    // The tab is closed. The account exists; nothing was left for the app, and this browser is signed in nowhere.
     await page.goto("about:blank");
-    await page.unroute(records);
+    await page.unroute(finalise);
     check((await sessionSub(g)) === undefined, `the app's session is ${await sessionSub(g)}`);
     check((await passkeys(g)).length === 1, `the device has ${(await passkeys(g)).length} passkeys`);
-    // The sign-up service has not noticed yet that the account landed, so
-    // all the page is told is that the name is taken.
-    const status = `${S}://x-signup.${root}/status`;
-    let asked = 0;
-    await page.route(status, async (route) => {
-        const response = await route.fetch();
-        const body = await response.json();
-        if (body.link) body.link.account = body.link.pending = null;
-        body.accounts = [];
-        asked++;
-        await route.fulfill({ response, json: body });
-    });
     g.log.length = 0;
+    // Coming back: the app asks who this is, from the start. The name, and the passkey made for it.
     await toFirstScreenOrStep(page);
+    await welcome(page);
+    await page.fill("#start-name", G);
+    await buttonSays(page, "Log in");
+    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await carryOn(g, G);
-    await page.unroute(status);
-    check(asked > 0, "the sign-up service was not asked");
     check((await sessionSub(g)) === G, `the app's session is ${await sessionSub(g)}`);
-    const keys = await passkeys(g);
-    check(keys.length === 1 && keys[0].says === says(G), `the device's passkeys say ${keys.map((k) => k.says).join(", ") || "nothing"}`);
     const made = prompts(g);
-    check(made.create === 0 && made.get === 1 && made.narrowed === 1, `prompts: ${JSON.stringify(made)}`);
-    check((await signUpKept(g)) === null, "the sign-up's own session is still kept");
-    return `signed in as ${G}; its passkey is still on the device; prompts: ${JSON.stringify(made)}`;
+    check(made.create === 0 && made.get >= 1, `prompts: ${JSON.stringify(made)}`);
+    const keys = await passkeys(g);
+    check(keys.length === 1 && keys[0].says === says(G), `the device's passkeys say ${keys.map((k) => k.says)}`);
+    return `created while the vault's page was closed; then logged in by name with ${JSON.stringify(made)}; one passkey, ${keys[0].says}`;
 });
 
 // ====================== a passkey that does not open the account it was made for

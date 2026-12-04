@@ -17,7 +17,7 @@
 // goes there itself. The ticket is the service's own name for this sign-up:
 // it is in the address of this host's pages and the vault's page only, and
 // the pages send no referrer.
-import { $, api, appAddress, appName, localPath, notice, rootName } from "./common.js";
+import { $, api, appAddress, appName, beginErrorWords, localPath, notice, providerErrorWords, root, rootName } from "./common.js";
 
 const query = new URLSearchParams(location.search);
 const app = appName(query.get("app"));
@@ -25,17 +25,21 @@ const path = localPath(query.get("path"));
 
 const start = async () => {
     $("host").textContent = `${location.hostname} · the sign-up service of ${rootName}`;
+    // Why the provider sent the visitor back, if it did: said whether or not the address still names an app (a
+    // callback the service could not place names none).
+    const providerError = query.get("provider_error");
+    if (providerError !== null) {
+        history.replaceState(null, "", app ? `/?${new URLSearchParams({ app, path })}` : "/");
+        notice(providerErrorWords(providerError));
+    }
     if (!app) {
-        $("lede").textContent = "This page is reached from an app, when you choose to create an account.";
-        $("leave").hidden = true;
+        $("lede").textContent = providerError !== null ? `Start again from the app you were signing up for, or from ${rootName}.` : "This page is reached from an app, when you choose to create an account.";
+        $("leave").textContent = `Go to ${rootName}`;
+        $("leave").href = `${location.protocol}//${root}/`;
+        $("leave").hidden = providerError === null;
         return;
     }
     $("leave").href = appAddress(app, path);
-    const providerError = query.get("provider_error");
-    if (providerError) {
-        history.replaceState(null, "", `/?${new URLSearchParams({ app, path })}`);
-        notice(providerError === "cancelled" ? "The sign-in was cancelled." : providerError === "has-account" ? "That sign-in has an account already. Log in with its username. If its passkey is gone, enter the username and choose \"Recover it\"." : "That sign-in took too long. Try again.");
-    }
     let status;
     try {
         status = await api("/status");
@@ -63,7 +67,7 @@ const start = async () => {
                 location.replace(typeof begun.url === "string" && begun.url ? begun.url : `/name?${new URLSearchParams({ ticket: begun.ticket })}`);
             } catch (e) {
                 for (const each of $("providers").querySelectorAll("button")) each.disabled = false;
-                notice(e.message);
+                notice(beginErrorWords(e.status, e.message, rootName));
             }
         };
         $("providers").append(button);

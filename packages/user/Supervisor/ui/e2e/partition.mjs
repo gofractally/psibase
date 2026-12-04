@@ -277,21 +277,31 @@ await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet; 
     return `by way of ${route(a)}`;
 });
 
-await step(a, "WHAT THE NODE WAS SENT: never the sealed grant (it travels in address fragments only), and of the one-time key only its sealed form, once, to the vault's own host; the frame took it once", async () => {
+await step(a, "WHAT THE NODE WAS SENT at the sign-up: the keys for the wallet's pages, sealed, with their sealed one-time key, left once for this app and taken once by the frame; never in an address; and the two sign-ins, each once", async () => {
+    // (A sign-up ends on the vault's own page, which leaves what it made with the node for the app: gofractally/psibase#2390.)
     const sealed = a.sealedAtFirst;
-    check(sealed.length === 1 && sealed[0].length >= 200, `sealed grants seen in addresses: ${sealed.map((s) => s.length)}`);
-    const carrying = a.requests.filter((r) => r.url.split("#")[0].includes(sealed[0]) || r.body.includes(sealed[0]));
-    check(carrying.length === 0, `the sealed grant was in a request: ${carrying.map((r) => r.method + " " + r.url.slice(0, 80))}`);
-    const puts = transit(a, "key").filter((r) => r.method === "PUT");
-    const takes = transit(a, "key/take").filter((r) => r.method === "POST");
-    check(puts.length === 1 && takes.length === 1, `the sealed key was put ${puts.length} time(s) and taken ${takes.length}`);
+    check(sealed.length === 0, `sealed grants seen in addresses: ${sealed.map((s) => s.length)}`);
+    const once = (slot) => {
+        const puts = transit(a, slot).filter((r) => r.method === "PUT");
+        const takes = transit(a, `${slot}/take`).filter((r) => r.method === "POST");
+        check(puts.length === 1 && takes.length === 1, `${slot} was put ${puts.length} time(s) and taken ${takes.length}`);
+        check(a.requests.indexOf(puts[0]) < a.requests.indexOf(takes[0]), `${slot} was taken before it was put`);
+        return puts[0].body;
+    };
+    const [grant, key, more] = once(`keys/${wallet}`).split(".");
     // HPKE: 65 bytes of the sender's point, the 32-byte key, a 16-byte tag: 113 bytes, 151 characters.
-    check(/^[A-Za-z0-9_-]{151}$/.test(puts[0].body), `what was put is ${puts[0].body.length} characters`);
-    check(a.requests.indexOf(puts[0]) < a.requests.indexOf(takes[0]), "it was taken before it was put");
+    check(more === undefined && /^[A-Za-z0-9_-]{200,}$/.test(grant ?? "") && /^[A-Za-z0-9_-]{151}$/.test(key ?? ""), `what was left for the wallet's pages is ${(grant ?? "").length} and ${(key ?? "").length} characters`);
+    const carrying = a.requests.filter((r) => r.url.split("#")[0].includes(grant) || (r.body.includes(grant) && !new URL(r.url).pathname.startsWith("/common/transit/keys/")));
+    check(carrying.length === 0, `the sealed keys were in another request: ${carrying.map((r) => r.method + " " + r.url.slice(0, 80))}`);
+    // The account's sign-in to the wallet, and its sign-in to the supervisor itself: each left once and taken once, each named for its own.
+    check(once(`login/${wallet}`).startsWith(`${A}.`) && once("login/supervisor").startsWith(`${A}.`), "a sign-in was left under another name than the account's");
+    // The sign-up service was told the ticket, the name and two public keys, and nothing of the rest.
+    const told = a.requests.filter((r) => new URL(r.url).host === `x-signup.${root}` && r.method === "POST");
+    check(told.every((r) => !r.body.includes(grant) && !r.body.includes(key)), "the sign-up service was sent what was sealed for the wallet's pages");
     // The frame's request (its public half) went to the sign-in page and the vault's own pages in addresses, and nowhere else.
     const withRequest = a.requests.filter((r) => /[?&]enter=/.test(r.url)).map((r) => new URL(r.url).host.split(".")[0] + new URL(r.url).pathname);
     check(withRequest.every((w) => w === "supervisor/sign-in.html" || w === "vault/passkey.html" || w === "vault/grant.html"), `the request was sent to ${[...new Set(withRequest)]}`);
-    return `sealed grant ${sealed[0].length} characters, in no request; sealed key 151 characters, put once and taken once`;
+    return `sealed keys ${grant.length} characters with their sealed key of 151, left once and taken once, in no address; two sign-ins, each once`;
 });
 
 let before = [];

@@ -478,8 +478,19 @@ export const adoptFromVault = async (
     await adopting(() => callPlugin(accountsAdmin("adoptVaultAccountFor", app, account)));
 };
 
-export const loginFor = (app: string, account: string) =>
-    callPlugin(accountsAdmin("loginFor", app, account));
+export const loginFor = async (app: string, account: string) => {
+    try {
+        return await callPlugin(accountsAdmin("loginFor", app, account));
+    } catch (e) {
+        // An account this browser lists that the plugins HERE have not met: it was made on the
+        // vault's own page and came by none of these pages (arrived-list.ts), so only the frame
+        // under the app it was made for told its plugins. They are told now, as a sign-up on these
+        // pages told them; the sign-in is signed in the vault, which asks for the passkey where this
+        // page's frame of it holds no key for the account.
+        if (!/not known to this device/i.test(String((e as Error)?.message ?? e))) throw e;
+        return await adopting(() => callPlugin(accountsAdmin("adoptVaultAccountFor", app, account)));
+    }
+};
 /**
  * The session `account` has for `app` on this browser, as `loginFor` left
  * it (host:auth keeps it, and gives it to the supervisor's own pages and

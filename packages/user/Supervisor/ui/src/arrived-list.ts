@@ -110,6 +110,9 @@ export const takeUpArrivals = (): void => {
             if (!held || typeof held.exp !== "number" || held.exp <= Date.now() / 1000 + 60)
                 window.localStorage.setItem(SESSION_KEY, JSON.stringify({ token: last.token, guest: "", exp: last.exp, publicKey: "", credentialId: last.credentialId }));
         }
+        // (Which passkey this browser last used: the sign-in page asks for that one. sign-in/main.ts `HAS_PASSKEY_KEY`.)
+        const passkey = [...arrived].reverse().find((a) => a.credentialId)?.credentialId;
+        if (passkey) window.localStorage.setItem("psibase.has-passkey.v1", passkey);
         markSigned(true);
         write([]);
     } catch {
