@@ -8,7 +8,7 @@ import fs from "node:fs";
 import test from "node:test";
 
 import { NEVER, SCENARIOS, encode, frame, healthStandIn, infoBody, layout, range, refusal, ring } from "../e2e/health-standin.mjs";
-import { FLAG, decodeFrame, decodeRecord } from "../src/health/record.ts";
+import { FLAG, decodeFrame, decodeRange, decodeRecord } from "../src/health/record.ts";
 import { NEVER_PERFORMED } from "../src/health/series.ts";
 import { ASSUMED, isCompactable } from "../src/health/store-rules.ts";
 
@@ -151,4 +151,49 @@ test("a node with no chain: head 1, irreversible 1, no head time, and the flag",
 
 test("the info route's answers, byte for byte", () => {
     for (const c of json("info.json").cases) assert.equal(infoBody(c), c.body, c.note);
+});
+
+test("a reader stuck for 45 seconds in every ten minutes: the lag climbs to 45 and is gone, and a range's greatest shows what its mean does not", () => {
+    const now = 1900000000;
+    const node = healthStandIn({ now: () => now, history: 1000, scenario: "stuck" });
+    const started = now - 1000;
+    const lag = (n) => decodeRecord(node.recordOf(started + n)).oldest_reader_lag;
+    assert.deepEqual([lag(60), lag(61), lag(82), lag(104), lag(105)], [1, 2, 23, 45, 0]);
+    assert.ok([10, 59, 106, 250, 400].every((n) => lag(n) <= 2), "the usual, outside the stall");
+    // The interval of 288 seconds that holds the stall.
+    const answer = decodeRange(range({ fields, recordOf: node.recordOf, capacity: 604800, from: started, to: started + 288, points: 1 }));
+    assert.equal(answer.buckets[0].max.oldest_reader_lag, 45);
+    assert.ok(answer.buckets[0].mean.oldest_reader_lag < 5, `the mean: ${answer.buckets[0].mean.oldest_reader_lag}`);
+    // No other scenario has a stall.
+    const usual = healthStandIn({ now: () => now, history: 1000, scenario: "cpp" });
+    assert.ok(decodeRecord(usual.recordOf(started + 104)).oldest_reader_lag <= 2);
+});
+
+test("a record that is off: the info says so, a range has no record, the backfill is empty, and records are still made", () => {
+    const now = 1900000000;
+    const node = healthStandIn({ now: () => now, history: 1000, scenario: "off" });
+    assert.equal(JSON.parse(node.info()).enabled, false);
+    const answer = decodeRange(node.range(now - 3600, now, 300));
+    assert.equal(answer.buckets.length, 300);
+    assert.ok(answer.buckets.every((b) => b.count === 0));
+    assert.deepEqual(node.backfill(now), []);
+    // The stream's record of the second: the sampler runs whether or not a file is kept.
+    assert.equal(decodeRecord(node.recordOf(now)).time, now);
+    // The other scenarios keep their record.
+    const usual = healthStandIn({ now: () => now, history: 1000, scenario: "cpp" });
+    assert.equal(JSON.parse(usual.info()).enabled, true);
+    assert.ok(decodeRange(usual.range(now - 3600, now, 300)).buckets.some((b) => b.count > 0));
+    assert.ok(usual.backfill(now).length > 250);
+});
+
+test("a ring of 60 seconds: the info says 60, and the backfill and a range hold no more than the ring does", () => {
+    const now = 1900000000;
+    const node = healthStandIn({ now: () => now, history: 1000, scenario: "minute" });
+    assert.equal(JSON.parse(node.info()).capacity, 60);
+    const sent = node.backfill(now).map((bytes) => decodeRecord(bytes).time);
+    assert.equal(sent.length, 60);
+    assert.deepEqual([sent[0], sent[59]], [now - 59, now]);
+    // An hour asked of a ring of a minute is clipped to its last 60 seconds.
+    const answer = decodeRange(node.range(now - 3600, now, 300));
+    assert.deepEqual([answer.start, answer.bucketSeconds, answer.buckets.length], [now - 60, 1, 60]);
 });

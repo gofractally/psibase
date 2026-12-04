@@ -69,9 +69,11 @@ export interface TimeChartProps {
     testId: string;
     /** A reload is under way: the last drawing stays, dimmed. */
     stale?: boolean;
+    /** The lines are not all an interval's mean (one is its greatest): the readout names the interval and leaves the kind to each line's name. */
+    mixed?: boolean;
 }
 
-export const TimeChart = ({ title, note, unit, lines, times, seconds, from, to, colors, testId, stale }: TimeChartProps) => {
+export const TimeChart = ({ title, note, unit, lines, times, seconds, from, to, colors, testId, stale, mixed }: TimeChartProps) => {
     const [ref, width] = useWidth();
     const [picked, setPicked] = useState<number>();
     const [table, setTable] = useState(false);
@@ -151,7 +153,7 @@ export const TimeChart = ({ title, note, unit, lines, times, seconds, from, to, 
     const pointX = (i: number) => x(times[i] + (seconds > 1 ? seconds / 2 : 0));
     const moment = (i: number) =>
         seconds > 1
-            ? `${timeLabel(times[i], span, seconds)} to ${timeLabel(times[i] + seconds, span, seconds)}, mean of ${formatSeconds(seconds)}`
+            ? `${timeLabel(times[i], span, seconds)} to ${timeLabel(times[i] + seconds, span, seconds)}, ${mixed ? "" : "mean of "}${formatSeconds(seconds)}`
             : clock(times[i], true);
     const has = times.length > 0 && lines.some((l) => l.values.some((v) => v !== undefined));
 

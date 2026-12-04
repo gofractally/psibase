@@ -7,7 +7,7 @@ import fs from "node:fs";
 import test from "node:test";
 
 import { NotUnderstood } from "../src/lib/node-answers.ts";
-import { ASSUMED_CAPACITY, assumedInfo, infoOf, reach, timeChoices } from "../src/health/info.ts";
+import { ASSUMED_CAPACITY, assumedInfo, infoOf, liveSeconds, reach, timeChoices } from "../src/health/info.ts";
 import { ASSUMED } from "../src/health/store-rules.ts";
 
 const cases = JSON.parse(fs.readFileSync(new URL("./fixtures/health/info.json", import.meta.url), "utf8")).cases;
@@ -16,7 +16,7 @@ test("every example answer: the capacity and the store's sizes are the node's, n
     for (const c of cases) {
         assert.deepEqual(
             infoOf(JSON.parse(c.body)),
-            { known: true, capacity: c.capacity, rules: { segmentSize: c.segmentSize, compactAtFreed: c.compactThreshold, compactAtFreedPinned: c.compactThresholdPinned, assumed: false }, assumed: false },
+            { known: true, capacity: c.capacity, rules: { segmentSize: c.segmentSize, compactAtFreed: c.compactThreshold, compactAtFreedPinned: c.compactThresholdPinned, assumed: false }, assumed: false, enabled: c.enabled },
             c.note,
         );
     }
@@ -33,7 +33,7 @@ test("another version, or another record size: a record this page does not read"
 });
 
 test("where the node gives no word the sizes are assumed, and marked", () => {
-    assert.deepEqual(assumedInfo("why"), { known: true, capacity: ASSUMED_CAPACITY, rules: ASSUMED, assumed: true, why: "why" });
+    assert.deepEqual(assumedInfo("why"), { known: true, capacity: ASSUMED_CAPACITY, rules: ASSUMED, assumed: true, enabled: true, why: "why" });
     assert.equal(ASSUMED.assumed, true);
 });
 
@@ -51,4 +51,25 @@ test("the times offered are the ones the ring holds whole", () => {
 
 test("how far back the record goes, in words", () => {
     assert.deepEqual([604800, 86400, 172800, 43200, 3600, 5400, 600, 16].map(reach), ["7 days", "1 day", "2 days", "12 hours", "1.0 hours", "1.5 hours", "10 minutes", "16 seconds"]);
+});
+
+test("a record that is off: only the live view is offered, whatever the capacity says", () => {
+    const body = JSON.parse(cases[0].body);
+    const off = infoOf({ ...body, enabled: false });
+    assert.equal(off.enabled, false);
+    assert.deepEqual(timeChoices(off.capacity, off.enabled), [{ key: "5m", label: "5 minutes", span: undefined }]);
+    assert.deepEqual(timeChoices(0, false), [{ key: "5m", label: "5 minutes", span: undefined }]);
+    // With no record the live view is what the stream sends while the page is open: five minutes of it.
+    assert.equal(liveSeconds(0, false), 300);
+    assert.equal(liveSeconds(60, false), 300);
+});
+
+test("a record shorter than five minutes: the live view is what the ring holds, and is named for it", () => {
+    assert.equal(liveSeconds(60, true), 60);
+    assert.equal(liveSeconds(299, true), 299);
+    assert.equal(liveSeconds(300, true), 300);
+    assert.equal(liveSeconds(604800, true), 300);
+    assert.deepEqual(timeChoices(60, true), [{ key: "5m", label: "60 seconds", span: undefined }]);
+    assert.deepEqual(timeChoices(180, true), [{ key: "5m", label: "3 minutes", span: undefined }]);
+    assert.deepEqual(timeChoices(300, true)[0], { key: "5m", label: "5 minutes", span: undefined });
 });

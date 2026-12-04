@@ -12,7 +12,11 @@
 // freed space the compactor will take, that a state has one colour in the
 // chart and in the map, and that all of it holds in the light and the dark
 // theme. Once, in the light theme: stores of 3,200 and of 200,000 segments
-// (the map draws groups), a Rust node's figures, and a node with no chain.
+// (the map draws groups), a Rust node's figures, a node with no chain, a
+// reader that is stuck (the lag chart's greatest shows it), a node whose
+// record is off, and one that keeps a minute of records. And, since the
+// stand-in's visitor has no chain account: that the sidebar names the node's
+// host, with no placeholder.
 //
 //   PLAYWRIGHT_CORE=<…/playwright-core/index.mjs> node health.mjs [<directory for screenshots>]
 //
@@ -131,6 +135,11 @@ for (const theme of ["light", "dark"]) {
         same(await page.evaluate(() => document.documentElement.classList.contains("dark")), theme === "dark", "the theme");
         // Made-up figures say that they are.
         same(await text("health-sample"), "Sample data. These figures are made up by a stand-in for a node; they are not a node's.", "the badge over a stand-in's figures");
+    });
+
+    await step(`${theme}: the sidebar's heading, for an admin with no chain account: the node's host, and no placeholder`, async () => {
+        const heading = (await page.locator('[data-sidebar="header"], [data-slot="sidebar-header"]').first().innerText({ timeout: T })).replace(/\s+/g, " ").trim();
+        same(heading, "psibase.localhost", "the sidebar's heading");
     });
 
     await step(`${theme}: the tiles show the figures of the last record sent`, async () => {
@@ -536,6 +545,89 @@ for (const theme of ["light", "dark"]) {
             await open();
             expect((await text("health-unknown-version")).includes("version 1 with records of 512 bytes"), await text("health-unknown-version"));
             node.setInfo(undefined);
+        });
+
+        await step("a reader that is stuck: the lag's tile is the latest record's, and over a day the chart's main line is each interval's greatest", async () => {
+            node.setScenario("stuck");
+            node.setCross(false);
+            await open();
+            await until("records", async () => (await text("health-footer")).startsWith("Latest record"));
+            const chart = page.locator('[data-testid="chart-reader-lag"]');
+            expect((await chart.innerText()).includes("Space the store cannot reuse because a reader is still looking at it; 0 means no reader is behind."), `the chart's note: ${await chart.innerText()}`);
+            // Now: the latest record's figure, beside the store's tiles.
+            node.pause(true);
+            await page.waitForTimeout(1300);
+            const r = node.last();
+            await until("the last record on the page", async () => (await text("health-footer")).includes(`number ${r.seq.toLocaleString("en-US")} since`));
+            same(await text("tile-reader-lag-value"), r.oldest_reader_lag.toLocaleString("en-US"), "the tile");
+            same(await page.locator('[data-testid="tile-reclaimable"] + [data-testid="tile-reader-lag"]').count(), 1, "the tile is beside the store's");
+            // Live: one line, the value of each second.
+            same(await chart.locator("ul li").count(), 0, "a legend over the live line");
+            node.pause(false);
+            // A day: 288 seconds to a point. A stall of 45 seconds is lost in such a mean and stands in the greatest.
+            await page.locator('[data-testid="health-time-24h"]').click();
+            await until("the day's note", async () => (await text("health-time-note")).includes("each point is the mean of 5 min"));
+            await until("the two lines", async () => (await chart.locator("ul li").allInnerTexts()).join() === "Greatest,Mean");
+            const tops = await chart.locator("svg path[stroke]").evaluateAll((paths) =>
+                paths.map((p) => ({ stroke: getComputedStyle(p).stroke, width: getComputedStyle(p).strokeWidth, top: Math.min(...[...p.getAttribute("d").matchAll(/,(-?[\d.]+)/g)].map((m) => Number(m[1]))) })),
+            );
+            const keys = await chart.locator("ul li .viz-key").evaluateAll((all) => all.map((e) => getComputedStyle(e).backgroundColor));
+            const top = (color) => Math.min(...tops.filter((p) => p.stroke === color).map((p) => p.top));
+            expect(top(keys[0]) < top(keys[1]) - 20, `the greatest's line peaks at y ${top(keys[0])}, the mean's at ${top(keys[1])}`);
+            // The axis reaches the stall's 45, which the mean alone would not need.
+            const axis = (await chart.locator("svg text").allTextContents()).map(Number).filter((n) => !Number.isNaN(n));
+            expect(Math.max(...axis) >= 45, `the axis: ${axis}`);
+            await chart.locator('button:has-text("Table")').click();
+            const rows = (await chart.locator("tbody tr").allInnerTexts()).map((row) => row.split("\t").slice(1).map(Number));
+            same(Math.max(...rows.map(([greatest]) => greatest)), 45, "the greatest of the day");
+            expect(rows.some(([greatest, mean]) => greatest === 45 && mean < 5), `no interval with a greatest of 45 and a small mean: ${JSON.stringify(rows.slice(0, 6))}`);
+            await chart.locator('button:has-text("Chart")').click();
+            await page.locator('[data-testid="health-time-5m"]').click();
+            node.setCross(undefined);
+        });
+
+        await step("a record that is off: said in one line, the live view drawn from the stream, no longer time offered, and the switch off", async () => {
+            node.setScenario("off");
+            const before = asked.length;
+            await open();
+            await page.locator('[data-testid="health-page"]').waitFor({ timeout: T });
+            same(await text("health-record-off"), "The record is off: only what arrives while this page is open is shown", "what the page says");
+            same((await page.locator('[data-testid^="health-time-"]:is(button)').allInnerTexts()).join(), "5 minutes", "the times offered");
+            same(await page.locator('[data-testid="health-recorder"]').getAttribute("aria-checked"), "false", "the switch");
+            // The node is sampling: the page does not say that it is not, nor how far back a record goes that is not kept.
+            same(await count('[data-testid="health-recorder-off"], [data-testid="health-reach"]'), 0, "what is said of a record that is kept");
+            // What arrives is shown: the tiles, and a chart that grows from nothing.
+            await until("records", async () => (await text("health-footer")).startsWith("Latest record"));
+            same(await text("tile-store-value"), "704 MiB", "the store's tile");
+            const chart = page.locator('[data-testid="chart-store-size"]');
+            await chart.locator('button:has-text("Table")').click();
+            await until("three records in the table", async () => (await chart.locator("tbody tr").count()) >= 3);
+            const rows = await chart.locator("tbody tr").count();
+            expect(rows < 30, `the table has ${rows} rows a few seconds after the page opened`);
+            await chart.locator('button:has-text("Chart")').click();
+            same(asked.slice(before).filter((a) => a.path.endsWith("/range")).length, 0, "ranges asked of a node that keeps no record");
+        });
+
+        await step("a record of 60 seconds: the live view is what the ring holds, and is named for it", async () => {
+            node.setScenario("minute");
+            await open();
+            await page.locator('[data-testid="health-page"]').waitFor({ timeout: T });
+            await until("the minute's choice", async () => (await page.locator('[data-testid^="health-time-"]:is(button)').allInnerTexts()).join() === "60 seconds");
+            same(await text("health-reach"), "The record goes back 60 seconds.", "how far back");
+            same(await count('[data-testid="health-record-off"]'), 0, "\"the record is off\" of a record that is kept");
+            await until("records", async () => (await text("health-footer")).startsWith("Latest record"));
+            const chart = page.locator('[data-testid="chart-store-size"]');
+            await chart.locator('button:has-text("Table")').click();
+            // Sixty seconds, less the stand-in's hole of twenty if it falls within them; and no more as records go on arriving.
+            const first = await chart.locator("tbody tr").count();
+            expect(first >= 38 && first <= 60, `the table has ${first} rows`);
+            const stopped = await text("health-footer");
+            await until("three more records", async () => (await text("health-footer")) !== stopped, T);
+            await page.waitForTimeout(3000);
+            const later = await chart.locator("tbody tr").count();
+            expect(later >= 38 && later <= 60, `the table has ${later} rows after more records came`);
+            await chart.locator('button:has-text("Chart")').click();
+            node.setScenario("cpp");
         });
 
         await step("the dashboard: memory from the node's answer whether its figures are numbers or strings; an answer that is not understood is said to be", async () => {

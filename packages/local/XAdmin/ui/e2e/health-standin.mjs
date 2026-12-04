@@ -14,7 +14,7 @@
 //   GET  /native/admin/health/stream          the WebSocket: backfill, segments, a notice, then a record a second
 //   GET  /native/admin/health/range           a range, reduced as the format says
 //   GET, PUT /native/admin/health/recorder    the setting
-//   GET  /native/admin/health/info            the ring's capacity and the store's sizes (404, 503 and a ring of a day by scenario)
+//   GET  /native/admin/health/info            the ring's capacity and the store's sizes (404, 503, a ring of a day or of a minute, and a record that is off, by scenario)
 //   GET  /native/admin/status, /keys, /keys/devices   []
 //   GET  /native/admin/perf                   a C++ node's own answer, its 64-bit figures as numbers or as strings
 //
@@ -35,6 +35,13 @@
 //          a little wasm memory.
 //   day, nostore, old   the C++ node's figures from a node that keeps 24 hours of records, from one that had no
 //          store open when it started (503 for its sizes), and from one without the route that says them (404).
+//   stuck  the C++ node's figures with a reader that is stuck for 45 seconds
+//          in every ten minutes: the oldest reader's lag climbs by one a
+//          second to 45 and is then gone.
+//   off    a node whose record is off (it keeps no file): its info says
+//          `"enabled":false`, a range has no record, the backfill is empty,
+//          and the stream sends a record a second all the same.
+//   minute a node that keeps 60 seconds of records.
 //   large  a store of 100 GiB: 3,200 segments, which the map draws in groups.
 //   huge   200,000 segments (6.1 TiB). The segments of these two do not
 //          change, so they are sent once to each subscriber.
@@ -242,11 +249,17 @@ const OPERATIONS = {
 OPERATIONS.day = OPERATIONS.cpp;
 OPERATIONS.nostore = OPERATIONS.cpp;
 OPERATIONS.old = OPERATIONS.cpp;
+// And three more: a reader that is stuck now and then, a node whose record is off, and one that keeps a minute of records.
+OPERATIONS.stuck = OPERATIONS.cpp;
+OPERATIONS.off = OPERATIONS.cpp;
+OPERATIONS.minute = OPERATIONS.cpp;
 OPERATIONS.large = Object.fromEntries(Object.entries(OPERATIONS.cpp).map(([kind, rate]) => [kind, rate * 20]));
 OPERATIONS.huge = Object.fromEntries(Object.entries(OPERATIONS.cpp).map(([kind, rate]) => [kind, rate * 60]));
 export const SCENARIOS = Object.keys(OPERATIONS);
 /** Segments of the two large stores: 100 GiB, and 6.1 TiB. */
 const LARGE = { large: 3200, huge: 200000 };
+/** The `stuck` scenario's reader: stuck from second 60 of every 600 for this many seconds. */
+const STALL = { at: 60, seconds: 45 };
 
 /** A number from 0 up to 1 that is the same for the same second and purpose. */
 const chance = (t, purpose) => {
@@ -296,6 +309,10 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
     };
 
     const hole = (t) => (t - started) % 600 >= 300 && (t - started) % 600 < 320;
+    /** Whether the `stuck` scenario's reader is stuck in second `n` since the start. */
+    const stalled = (n) => s.scenario === "stuck" && ((n % 600) + 600) % 600 >= STALL.at && ((n % 600) + 600) % 600 < STALL.at + STALL.seconds;
+    /** Whether a record is kept (a file): not in the `off` scenario, where the sampler runs and nothing is written. */
+    const kept = () => s.scenario !== "off";
 
     /**
      * The store's segments at second `t`, in the file's order. In the C++
@@ -431,7 +448,8 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
             segments_pinned: 0,
             segments_compactable: store.compactable,
             reclaimable: store.reclaimable,
-            oldest_reader_lag: chance(t, 19) > 0.85 ? 1 + Math.floor(chance(t, 20) * 2) : 0,
+            // A reader that is stuck holds back one position more each second, until it lets go.
+            oldest_reader_lag: stalled(n) ? (((n % 600) + 600) % 600) - STALL.at + 1 : chance(t, 19) > 0.85 ? 1 + Math.floor(chance(t, 20) * 2) : 0,
             compactor_heartbeat_age_ms: near(40, t, 21, 0.9),
             store_written: near(500 * 1024, t, 22, 0.2),
             mlock_failures: 0,
@@ -494,11 +512,7 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
             }
         });
         const t = now();
-        const records = [];
-        for (let at = t - 299; at <= t; ++at) {
-            const record = recordOf(at);
-            if (record) records.push(Buffer.from(record));
-        }
+        const records = backfill(t);
         send(socket, frame.backfill(records));
         // The newest of them may be newer than the last record sent live (the timer has not yet come to this second).
         const newest = records.length ? fieldsOf(records[records.length - 1]) : undefined;
@@ -508,6 +522,16 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         s.clients.add(socket);
     };
     const all = (payload) => s.clients.forEach((socket) => send(socket, payload));
+    /** The records of a backfill at second `t`: those the ring holds of the 300 seconds up to it (none where no record is kept). */
+    const backfill = (t) => {
+        const records = [];
+        if (!kept()) return records;
+        for (let at = t - Math.min(300, capacity()) + 1; at <= t; ++at) {
+            const record = recordOf(at);
+            if (record) records.push(Buffer.from(record));
+        }
+        return records;
+    };
 
     /** One second's work: called by the timer of `listen`, or by a test. */
     const tick = () => {
@@ -529,8 +553,14 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         }
     };
 
-    /** Records the ring holds: a day's in the `day` scenario, seven days' otherwise; a test's `setInfo({ capacity })` over both. */
-    const capacity = () => s.info?.capacity ?? (s.scenario === "day" ? 86400 : 604800);
+    /** Records the ring holds: a day's in the `day` scenario, a minute's in `minute`, seven days' otherwise; a test's `setInfo({ capacity })` over all. */
+    const capacity = () => s.info?.capacity ?? (s.scenario === "day" ? 86400 : s.scenario === "minute" ? 60 : 604800);
+    /** The recorder's setting as the node gives it: off where no record is kept. */
+    const setting = () => s.enabled && kept();
+    /** The body of the info route for the scenario, with a test's members over it. */
+    const info = (members = {}) => infoBody({ capacity: capacity(), enabled: setting(), ...members });
+    /** A range's answer: from what the ring holds, which is nothing where no record is kept. */
+    const rangeOf = (from, to, points) => range({ fields, recordOf: kept() ? recordOf : () => undefined, capacity: capacity(), from, to, points, seconds: { from: started, to: now() + 1 } });
 
     const answer = (request, response, dist) => {
         const url = new URL(request.url, "http://x");
@@ -571,28 +601,20 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
                 const why = refusal(url.search.slice(1));
                 if (why) return reply(400, why);
                 const q = url.searchParams;
-                const body = range({
-                    fields,
-                    recordOf,
-                    capacity: capacity(),
-                    from: Number(q.get("from")),
-                    to: Number(q.get("to")),
-                    points: Number(q.get("points")),
-                    seconds: { from: started, to: now() + 1 },
-                });
+                const body = rangeOf(Number(q.get("from")), Number(q.get("to")), Number(q.get("points")));
                 return reply(200, Buffer.from(body), "application/octet-stream");
             }
             if (url.pathname === "/native/admin/health/info") {
                 // What the node says of its record and its store. `old`: a node from before this route (404).
                 // `nostore`: one that had no store open when it started (503). `day`: a ring of 24 hours.
-                const info = s.info === undefined ? (s.scenario === "old" ? null : {}) : s.info;
-                if (!info) return reply(404, "Not found");
+                const members = s.info === undefined ? (s.scenario === "old" ? null : {}) : s.info;
+                if (!members) return reply(404, "Not found");
                 if (request.method !== "GET") return reply(405, "Method not allowed");
                 if (s.scenario === "nostore" && s.info === undefined) return reply(503, "The store's sizes are not known");
-                return reply(200, infoBody({ capacity: capacity(), enabled: s.enabled, ...info }), "application/json");
+                return reply(200, info(members), "application/json");
             }
             if (url.pathname === "/native/admin/health/recorder") {
-                if (request.method === "GET") return reply(200, JSON.stringify({ enabled: s.enabled }), "application/json");
+                if (request.method === "GET") return reply(200, JSON.stringify({ enabled: setting() }), "application/json");
                 if (request.method !== "PUT") return reply(405, "Method not allowed");
                 if (!(request.headers["content-type"] ?? "").startsWith("application/json")) return reply(415, "Unsupported media type");
                 let text = "";
@@ -606,8 +628,9 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
                     }
                     if (!body || typeof body !== "object" || Object.keys(body).join() !== "enabled" || typeof body.enabled !== "boolean")
                         return reply(400, "The body is {\"enabled\": true} or {\"enabled\": false}");
-                    api.setRecorder(body.enabled);
-                    reply(200, JSON.stringify({ enabled: s.enabled }), "application/json");
+                    // (A record that is off by the node's own setting stays off: the page's switch does not make a file.)
+                    if (kept()) api.setRecorder(body.enabled);
+                    reply(200, JSON.stringify({ enabled: setting() }), "application/json");
                 });
                 return;
             }
@@ -635,8 +658,12 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         fieldsOf,
         segments,
         valuesOf,
+        /** The info route's body, a range's answer and a backfill's records, as the routes give them. */
+        info: () => info(s.info ?? {}),
+        range: rangeOf,
+        backfill,
         scenario: () => s.scenario,
-        /** `cpp` or `rust`: what its figures look like from now on (its history changes with it). */
+        /** One of `SCENARIOS`: what its figures look like from now on (its history changes with it). */
         setScenario: (name) => {
             if (!SCENARIOS.includes(name)) throw new Error(`no scenario ${name}`);
             s.scenario = name;

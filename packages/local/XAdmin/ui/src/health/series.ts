@@ -246,6 +246,21 @@ export const lineOf = (metric: Metric, points: Point[]): Line => {
     };
 };
 
+/**
+ * A figure whose trouble is its peak (the oldest reader's lag: a reader
+ * that is stuck for a few seconds is lost in an interval's mean). Over a
+ * range: each interval's greatest first, as the main line, and the mean
+ * second. Live, a point is one record: the one line, the value of each
+ * second. The lines carry no least-to-greatest of their own; they are it.
+ */
+export const peakLinesOf = (metric: Metric, points: Point[]): Line[] =>
+    points.some((p) => p.count > 1)
+        ? [
+              { key: `${metric.key}-max`, label: "Greatest", values: points.map((p) => metric.of(p.max)) },
+              { key: `${metric.key}-mean`, label: "Mean", values: points.map((p) => metric.of(p.mean)) },
+          ]
+        : [{ key: metric.key, label: metric.label, values: points.map((p) => metric.of(p.mean)) }];
+
 /** Round steps for an axis from 0 up to at least `most`: the step, and the top. */
 export const axisSteps = (most: number, unit: Unit, wanted = 4): { step: number; top: number } => {
     if (!(most > 0)) return { step: 1, top: unit === "percent" ? 100 : 1 };

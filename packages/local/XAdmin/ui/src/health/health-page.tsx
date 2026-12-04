@@ -3,7 +3,9 @@
 // second (doc/node-files/health-ring.md).
 //
 // The last five minutes are live, over the node's stream; an hour, a day or
-// seven days are asked of the node, which reduces them to intervals. The
+// seven days are asked of the node, which reduces them to intervals (the
+// times offered are the ones the node's record holds; a node that keeps no
+// record has the live view alone, filled while the page is open). The
 // time chosen in the one row above scopes every chart below it. The tiles and
 // the segment map are always the latest the stream gave.
 //
@@ -27,6 +29,7 @@ import {
     DISK,
     LARGEST_BLOCK,
     MEMORY,
+    type Line,
     type Metric,
     OPERATIONS,
     PAGE_FAULTS,
@@ -42,16 +45,16 @@ import {
     lineOf,
     memoryTotal,
     operationKinds,
+    peakLinesOf,
     pointsOfBuckets,
     pointsOfRecords,
 } from "./series";
-import { ASSUMED_CAPACITY, VERSION, reach, timeChoices } from "./info";
+import { ASSUMED_CAPACITY, VERSION, liveSeconds, reach, timeChoices } from "./info";
 import { RECORD_SIZE } from "./record";
 import { ASSUMED, reclaimOf } from "./store-rules";
 import { RECORDER_OFF } from "./stream";
 import { useHealthInfo, useHealthRange, useHealthStream, useRecorder, useSetRecorder } from "./use-health";
 
-const LIVE = 300;
 const LIMIT_KIND = ["", "the size it is configured for", "the disk's space"];
 
 const Notice = ({ testId, children }: { testId: string; children: React.ReactNode }) => (
@@ -77,8 +80,11 @@ export const HealthPage = () => {
     const stream = useHealthStream(present && info.data !== undefined && readable);
     const rules = info.data?.known ? info.data.rules : ASSUMED;
     const capacity = info.data?.known ? info.data.capacity : ASSUMED_CAPACITY;
-    // The times offered are the ones the ring holds whole.
-    const TIMES = useMemo(() => timeChoices(capacity), [capacity]);
+    // The node keeps no record (no file): only the stream has anything, and only while the page is open.
+    const recordOff = info.data?.known === true && !info.data.enabled;
+    // The times offered are the ones the ring holds whole; the live view is five minutes, or the ring's reach where that is less.
+    const TIMES = useMemo(() => timeChoices(capacity, !recordOff), [capacity, recordOff]);
+    const live = liveSeconds(capacity, !recordOff);
     const [chosen, setTime] = useState("5m");
     const time = TIMES.some((t) => t.key === chosen) ? chosen : "5m";
     const span = TIMES.find((t) => t.key === time)!.span;
@@ -91,8 +97,8 @@ export const HealthPage = () => {
     const view = useMemo(() => {
         if (span === undefined) {
             const to = latest ? latest.time + 1 : Math.floor(Date.now() / 1000);
-            const points = pointsOfRecords(stream.records.filter((r) => r.time >= to - LIVE));
-            return { points, seconds: 1, from: to - LIVE, to };
+            const points = pointsOfRecords(stream.records.filter((r) => r.time >= to - live));
+            return { points, seconds: 1, from: to - live, to };
         }
         if (!range.data) return { points: [], seconds: 1, from: 0, to: 1 };
         return {
@@ -101,24 +107,27 @@ export const HealthPage = () => {
             from: range.data.start,
             to: range.data.start + range.data.buckets.length * range.data.bucketSeconds,
         };
-    }, [span, stream.records, latest, range.data]);
+    }, [span, live, stream.records, latest, range.data]);
 
     const times = useMemo(() => view.points.map((p) => p.time), [view.points]);
-    const chart = (testId: string, title: string, metrics: Metric[], note?: string, colors?: (number | string)[]) => (
+    const drawn = (testId: string, title: string, unit: Metric["unit"], lines: Line[], note?: string, colors?: (number | string)[], mixed?: boolean) => (
         <TimeChart
             testId={testId}
             title={title}
             note={note}
-            unit={metrics[0].unit}
-            lines={metrics.map((m) => lineOf(m, view.points))}
+            unit={unit}
+            lines={lines}
             times={times}
             seconds={view.seconds}
             from={view.from}
             to={view.to}
             colors={colors}
             stale={span !== undefined && range.isFetching}
+            mixed={mixed}
         />
     );
+    const chart = (testId: string, title: string, metrics: Metric[], note?: string, colors?: (number | string)[]) =>
+        drawn(testId, title, metrics[0].unit, metrics.map((m) => lineOf(m, view.points)), note, colors);
     const kinds = useMemo(() => operationKinds(view.points), [view.points]);
     const reclaim = useMemo(() => (stream.segments ? reclaimOf(stream.segments.segments, rules) : undefined), [stream.segments, rules]);
 
@@ -157,9 +166,11 @@ export const HealthPage = () => {
         );
 
     const enabled = recorder.data?.absent === false && recorder.data.enabled;
-    const off = stream.notice === RECORDER_OFF || !enabled;
+    // "Not sampling" is the node's word on the stream, or the setting's where a record is kept; a node that keeps no record samples all the same.
+    const off = stream.notice === RECORDER_OFF || (!enabled && !recordOff);
     const memory = latest ? memoryTotal(latest) : undefined;
     const store = latest && !(latest.flags & FLAG.noStore) ? latest : undefined;
+    const lag = store ? store.oldest_reader_lag : undefined;
     const machine = latest && !(latest.flags & FLAG.noMachine) ? latest : undefined;
     const parts: Part[] = latest ? MEMORY.map((m, i) => ({ key: m.key, label: m.label, value: m.of(latest) ?? 0, color: i + 1 })) : [];
     // A segment's size: the node's word; where it does not say, the store's size over its segments.
@@ -210,6 +221,7 @@ export const HealthPage = () => {
                         The live stream is lost. It is being opened again; the figures below are the last received.
                     </Notice>
                 ) : null}
+                {recordOff ? <Notice testId="health-record-off">The record is off: only what arrives while this page is open is shown</Notice> : null}
                 {off ? (
                     <Notice testId="health-recorder-off">
                         The recorder is off: the node is not sampling. What it recorded before can still be read.
@@ -259,6 +271,12 @@ export const HealthPage = () => {
                         }
                     />
                     <Tile
+                        testId="tile-reader-lag"
+                        label="Oldest reader lag"
+                        value={lag !== undefined ? formatCount(lag) : undefined}
+                        detail={lag === 0 ? "no reader is behind" : "positions of the recycle queue a reader holds back"}
+                    />
+                    <Tile
                         testId="tile-memory"
                         label="Process memory"
                         value={memory !== undefined ? formatBytes(memory) : undefined}
@@ -294,10 +312,12 @@ export const HealthPage = () => {
                         {t.label}
                     </button>
                 ))}
-                <span className="text-muted-foreground text-xs" data-testid="health-reach">
-                    The record goes back {reach(capacity)}
-                    {info.data?.known && info.data.assumed ? " (assumed)" : ""}.
-                </span>
+                {recordOff ? null : (
+                    <span className="text-muted-foreground text-xs" data-testid="health-reach">
+                        The record goes back {reach(capacity)}
+                        {info.data?.known && info.data.assumed ? " (assumed)" : ""}.
+                    </span>
+                )}
                 <span className="text-muted-foreground text-xs" data-testid="health-time-note">
                     {span === undefined
                         ? "live, one record a second"
@@ -325,7 +345,16 @@ export const HealthPage = () => {
                         "Prepared segments are empty ones the store keeps ready for its writers. Compactable ones are read-only segments freed down to the compactor's line.",
                         SEGMENT_LINES.map((line) => line.color),
                     )}
-                    {chart("chart-reader-lag", "Oldest reader lag", [READER_LAG], "How far the oldest reader is behind the end of the recycle queue; 0: none is behind.")}
+                    {/* A long pause, or a query that holds memory back, is a peak: over a range the main line is each interval's greatest, the mean beside it. */}
+                    {drawn(
+                        "chart-reader-lag",
+                        "Oldest reader lag",
+                        READER_LAG.unit,
+                        peakLinesOf(READER_LAG, view.points),
+                        "Space the store cannot reuse because a reader is still looking at it; 0 means no reader is behind.",
+                        [1, "var(--viz-ink-2)"],
+                        true,
+                    )}
                 </div>
                 {stream.segments ? (
                     <SegmentMap testId="segment-map" segments={stream.segments.segments} segmentSize={segmentSize} rules={rules} why={why} time={stream.segments.time} />
