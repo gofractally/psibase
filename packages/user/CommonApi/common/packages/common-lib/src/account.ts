@@ -7,6 +7,7 @@
 //
 //     await account.ready;                  // the first answer
 //     account.current                       // "alice" or null
+//     account.accounts                      // ["alice", "bob"]: this app's, to switch among
 //     account.on("change", (who) => draw(who));
 //     button.onclick = () => account.signIn();
 //
@@ -18,6 +19,9 @@
 //   - it talks to two frames by the messages they already answer: the
 //     vault's (`/enter.html`, for the request a round needs) and the
 //     supervisor's (`/signed-in.html`, a yes or no);
+//   - it asks the supervisor's frame which accounts THIS app has been
+//     entered as in this browser (`accounts`, below): names, for the
+//     page's own list of accounts to switch to;
 //   - it calls this app's client plugin, by the library's one path for it
 //     (`account.call`), AS THE ACCOUNT IT REPORTED: see below;
 //   - it navigates. Signing in, switching, connecting and signing out are
@@ -42,8 +46,21 @@
 // one account is then never sent as another, whatever this module has
 // learnt since.
 //
+// THE ACCOUNTS TO SWITCH AMONG. `account.accounts` is the accounts this app
+// has been entered as in this browser, and no others: never the accounts
+// the browser knows (an app learns of an account by being entered as it).
+// The supervisor's frame answers it for the app of this page's origin
+// (`clientPlugin().accounts()`, the `accounts` request), from its own
+// record of the accounts connected to the app or, in a browser that keeps
+// a framed origin's storage apart (Safari), from the vault's frame under
+// this app's pages. Where neither can say it is empty, and
+// `account.switchTo()` with no name (the accounts, on the sign-in page) is
+// the way to another account. A name in it is only a name: switching to it
+// is `switchTo(name)`, a visit the visitor presses for.
+//
 // Nothing happens when this is imported. The node is asked at the first use
-// of `current`, `ready` or `on`.
+// of `current`, `ready` or `on`; the supervisor's frame at the first use of
+// `accounts` or `call`.
 //
 // This file imports nothing as it loads, so that a static page can have it
 // without the rest of the library (it is also served by itself, as
@@ -101,12 +118,25 @@ export interface Account {
      * concluded from it). It never rejects.
      */
     readonly ready: Promise<string | null | undefined>;
+    /**
+     * The accounts this app has been entered as in this browser: what a
+     * page lists to switch to (`switchTo(name)`). Only this app's, never
+     * the browser's other accounts; `current` is among them when it is
+     * known to the source. As last answered: empty until the supervisor's
+     * frame has answered (it is asked when this is first read), and where
+     * it cannot say. `change` listeners are told when the list becomes
+     * known or changes, as when the account does, and may read it then.
+     * A copy: changing it changes nothing.
+     */
+    readonly accounts: string[];
     /** Asks the node again, now. The answer as `ready` gives it. */
     refresh(): Promise<string | null | undefined>;
     /**
      * `fn` is called when the account becomes known, when it changes and
-     * when it ends. While somebody listens, the node is asked again each
-     * time the page is shown again (another tab may have changed it).
+     * when it ends; and, for a page that reads `accounts`, when that list
+     * becomes known or changes (with the account as it is). While somebody
+     * listens, the node is asked again each time the page is shown again
+     * (another tab may have changed it).
      */
     on(event: "change", fn: AccountListener): void;
     off(event: "change", fn: AccountListener): void;
@@ -246,6 +276,17 @@ let asking: Promise<Answer> | undefined;
 let asked = 0;
 const listeners = new Set<AccountListener>();
 
+/** Tells the listeners who is signed in (now, or still). */
+const tell = () => {
+    for (const fn of [...listeners]) {
+        try {
+            fn(current);
+        } catch (e) {
+            console.error("account: a listener threw:", e);
+        }
+    }
+};
+
 const take = (answer: Answer): Answer => {
     if (answer === undefined) return answer;
     const changed = !known || answer !== current;
@@ -253,15 +294,57 @@ const take = (answer: Answer): Answer => {
     current = answer;
     // Somebody is signed in here: a later sign-out of this tab starts afresh.
     if (answer) forget(ENTERED_KEY);
-    if (changed)
-        for (const fn of [...listeners]) {
-            try {
-                fn(answer);
-            } catch (e) {
-                console.error("account: a listener threw:", e);
+    if (changed) {
+        tell();
+        // Another account: the app may have been entered as one it never was before.
+        if (listed) void list();
+    }
+    return answer;
+};
+
+// ---------------------------------------------------------------------
+// The accounts this app has been entered as in this browser: what the
+// supervisor's frame answers, and nothing else. Asked when a page first
+// reads `accounts` (a page that never does is not attached to the frame
+// for it), and again when the account changes or the frame says the list
+// may have.
+
+let accounts: readonly string[] = [];
+/** Whether a page has read `accounts`: only then is the frame asked. */
+let listed = false;
+let listing: Promise<void> | undefined;
+let again = false;
+
+const list = (): Promise<void> => {
+    // One question at a time; one that comes while it is out is asked after it.
+    if (listing) {
+        again = true;
+        return listing;
+    }
+    return (listing = (async () => {
+        try {
+            const { clientPlugin } = await import("./client-plugin");
+            const plugin = clientPlugin();
+            if (!listed) {
+                listed = true;
+                plugin.onSessionChanged(() => void list());
+                plugin.onSession(() => void list());
+            }
+            const now = (await plugin.accounts()).filter((name) => typeof name === "string");
+            if (now.length !== accounts.length || now.some((name, i) => name !== accounts[i])) {
+                accounts = now;
+                if (known) tell();
+            }
+        } catch {
+            // No answer: the list is as it was.
+        } finally {
+            listing = undefined;
+            if (again) {
+                again = false;
+                void list();
             }
         }
-    return answer;
+    })());
 };
 
 /** One question at a time: whoever asks while one is out gets its answer. */
@@ -505,6 +588,10 @@ export const account: Account = {
     },
     get ready() {
         return start();
+    },
+    get accounts() {
+        if (!listed && !listing) void list();
+        return [...accounts];
     },
     refresh: () => (first ? ask() : start()),
     on(event, fn) {

@@ -625,3 +625,98 @@ test("a view that names the account it was drawn for is called as that one, what
     // Its own app's plugin only, as `call`.
     await assert.rejects(p.account.callAs("bob", "tokens", "credit", {}), /its own app's client plugin \(tokens2\)/);
 });
+
+// ---------------------------------------------------------------------
+// The accounts to switch among.
+
+/** The frame is reached through a part of the library that is loaded when first needed: a moment for it. */
+const rest = () => new Promise((done) => setTimeout(done, 25));
+
+/** The supervisor's frame, as it answers which accounts this app has been entered as. */
+const frame = (answers) => {
+    const asked = [];
+    const changed = [];
+    globalThis.__plugin = {
+        accounts: async () => {
+            asked.push(1);
+            const next = answers.length > 1 ? answers.shift() : answers[0];
+            if (next instanceof Error) throw next;
+            return next;
+        },
+        onSessionChanged: (fn) => void changed.push(fn),
+        onSession: (fn) => void changed.push(fn),
+    };
+    return { asked, changed };
+};
+
+test("the accounts are what the supervisor's frame answers for this app, asked for when first read", async () => {
+    const p = await page({ whoami: [{ account: "alice" }] });
+    const f = frame([["alice", "bob"]]);
+    const told = [];
+    p.account.on("change", (who) => told.push([who, p.account.accounts]));
+    await rest();
+    // (The listener read it when it was told who is signed in: that is when the frame was asked, once.)
+    assert.equal(f.asked.length, 1);
+    assert.deepEqual(p.account.accounts, ["alice", "bob"]);
+    // The listeners were told when the account became known, and again when the list did: they can read it then.
+    assert.deepEqual(told, [["alice", []], ["alice", ["alice", "bob"]]]);
+    // Read again: what was answered, with nobody asked again; and a copy, not the module's own list.
+    p.account.accounts.push("mallory");
+    assert.deepEqual(p.account.accounts, ["alice", "bob"]);
+    assert.equal(f.asked.length, 1);
+    // Nothing the page could set is in it (the page's own storage names mallory).
+    assert.equal(p.account.accounts.includes("mallory"), false);
+});
+
+test("a page that never reads the accounts is not attached to the supervisor's frame for them", async () => {
+    const p = await page({ whoami: [{ account: "alice" }, { account: "bob" }] });
+    const f = frame([["alice"]]);
+    p.account.on("change", () => undefined);
+    await p.account.ready;
+    await p.account.refresh();
+    await rest();
+    assert.equal(f.asked.length, 0);
+    assert.equal(f.changed.length, 0);
+});
+
+test("the accounts are asked for again when the account changes and when the frame says they may have", async () => {
+    const p = await page({ whoami: [{ account: "alice" }, { account: "carol" }] });
+    const f = frame([["alice"], ["alice", "carol"], ["alice", "carol", "dave"], ["alice", "carol", "dave"]]);
+    await p.account.ready;
+    assert.deepEqual(p.account.accounts, []);
+    await rest();
+    assert.deepEqual(p.account.accounts, ["alice"]);
+    const told = [];
+    p.account.on("change", (who) => told.push([who, p.account.accounts.join()]));
+    await rest();
+    // The app was entered as carol in another tab: the node says so, and the list is asked for again.
+    await p.account.refresh();
+    await rest();
+    assert.deepEqual(p.account.accounts, ["alice", "carol"]);
+    // The frame says the list may have changed while the account did not.
+    f.changed[0]();
+    await rest();
+    assert.deepEqual(p.account.accounts, ["alice", "carol", "dave"]);
+    // Asked again with the same answer: nobody is told.
+    const before = told.length;
+    f.changed[1]();
+    await rest();
+    assert.equal(told.length, before);
+    assert.deepEqual(told.at(-1), ["carol", "alice,carol,dave"]);
+});
+
+test("a frame that cannot say leaves no accounts, and the list as it was", async () => {
+    const none = await page({ whoami: [{ account: "alice" }] });
+    frame([[]]);
+    assert.deepEqual(none.account.accounts, []);
+    await rest();
+    assert.deepEqual(none.account.accounts, []);
+
+    const p = await page({ whoami: [{ account: "alice" }] });
+    const f = frame([["alice", "bob"], new Error("the supervisor could not be reached")]);
+    void p.account.accounts;
+    await rest();
+    f.changed[0]();
+    await rest();
+    assert.deepEqual(p.account.accounts, ["alice", "bob"]);
+});

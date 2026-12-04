@@ -55,6 +55,7 @@ import { accountFor } from "../sign-in/device";
 import type { ConsentStores, HostTransaction } from "./consent";
 import { enteredAs } from "./entered-as";
 import { failure } from "./failure";
+import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
 import { freshFloor, recordFloor } from "./floor-record";
 import { serviceFromOrigin } from "./origin";
@@ -83,6 +84,13 @@ export type Legacy = {
     submit(origin: string, user: string, transaction: HostTransaction): Promise<{ block: number; floor: number }>;
     /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
     seed?(origin: string): Promise<void>;
+    /**
+     * Where this frame's storage is kept apart from the sign-in pages'
+     * (Safari): what the vault's frame beside it answers to `ks/held` for
+     * `app`, as it came. Undefined where this frame is not kept apart, or
+     * the vault's frame did not answer (./accounts-of.ts). Optional.
+     */
+    held?(app: string): Promise<unknown>;
 };
 
 type Page = {
@@ -410,6 +418,21 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 return post({ kind: "session", id: request.id, unavailable: true });
             }
             return post({ kind: "session", id: request.id, user: read.session.user, accounts: read.session.accounts });
+        }
+        if (request.action === "accounts") {
+            // THE FRAME'S OWN ANSWER, read now, for the app of the origin
+            // that posted (nothing in the message names one): the accounts
+            // that app has been entered as in this browser, from this
+            // origin's record or, where this frame is kept apart, from the
+            // vault's frame under the same app's pages (./accounts-of.ts).
+            // Names only; never the accounts the browser knows.
+            await seeded(event.origin);
+            const accounts = await accountsOf(app, {
+                held: async (of) => legacy.held?.(of),
+                session: sessionOf,
+            });
+            if (page.closed) return;
+            return post({ kind: "accounts", id: request.id, accounts });
         }
         await entering.get(key);
         if (request.action === "network-name") {

@@ -43,7 +43,7 @@ export const CLIENT_HOST_PAGE = "/host.html" as const;
  * answers for it: "unavailable"), so a newer page works with an older
  * frame and the other way round.
  */
-export const CLIENT_HOST_ANSWERS = ["session", "network-name"] as const;
+export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts"] as const;
 export type ClientHostAnswer = (typeof CLIENT_HOST_ANSWERS)[number];
 
 export const isClientHostReady = (
@@ -67,8 +67,13 @@ export const isClientHostReady = (
  *   it, read NOW from the device's key store by the frame; answered by a
  *   `session` with the same `id`;
  * - `network-name`: the network's name; answered by a `network-name` with
- *   the same `id`.
- * The last two are sent only to a frame that said it answers them.
+ *   the same `id`;
+ * - `accounts`: the accounts THIS app has been entered as in this browser
+ *   (names only, never the browser's other accounts), for the page's own
+ *   list of accounts to switch to; answered by an `accounts` with the same
+ *   `id`. It names no app: the frame answers for the app of the origin of
+ *   the window that posted, and only to the page it is the frame of.
+ * The last three are sent only to a frame that said it answers them.
  */
 export type ClientPluginRequest = {
     type: typeof CLIENT_PLUGIN_REQUEST;
@@ -79,6 +84,7 @@ export type ClientPluginRequest = {
     | { action: "close" }
     | { action: "session"; id: number }
     | { action: "network-name"; id: number }
+    | { action: "accounts"; id: number }
 );
 
 /** Supervisor to page. `json` is JSON text. */
@@ -109,7 +115,9 @@ export type ClientPluginPayload =
     | { kind: "session-changed" }
     /** The answer to `network-name`: the name as of `block` (0: the node did not say which). */
     | { kind: "network-name"; id: number; ok: true; name: string; block: number }
-    | { kind: "network-name"; id: number; ok: false; message: string };
+    | { kind: "network-name"; id: number; ok: false; message: string }
+    /** The answer to `accounts`: the accounts this app has been entered as in this browser; none where the frame cannot say. */
+    | { kind: "accounts"; id: number; accounts: string[] };
 
 export interface ClientPluginMessage {
     type: typeof CLIENT_PLUGIN_MESSAGE;
@@ -123,7 +131,9 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
     typeof data.channel === "string" &&
     (data.action === "open" ||
         data.action === "close" ||
-        ((data.action === "session" || data.action === "network-name") &&
+        ((data.action === "session" ||
+            data.action === "network-name" ||
+            data.action === "accounts") &&
             typeof data.id === "number") ||
         (data.action === "call" &&
             typeof data.id === "number" &&

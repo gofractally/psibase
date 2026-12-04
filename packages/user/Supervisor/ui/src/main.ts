@@ -23,8 +23,10 @@ import { MainPage } from "./main-page";
 import { registerOwnEvents } from "./own-events";
 import { ofThisNetwork } from "./host/origin";
 import { chainMoved } from "./plugin/plugin-host";
+import { signedButApart } from "./signed-mark";
 import { Supervisor } from "./supervisor";
 import { chainIdPromise, isEmbedded } from "./utils";
+import { vaultRequest } from "./vault-client";
 import {
     CallHandler,
     addCallHandler,
@@ -114,6 +116,12 @@ callHandlers.push({
                 {
                     identity: (origin) => (supervisor as Supervisor).hostIdentity(origin),
                     submit: (origin, user, transaction) => (supervisor as Supervisor).hostSubmit(origin, user, transaction),
+                    // As the host-only frame's (host-entry.ts `held`): asked only where this frame is kept apart.
+                    held: async (app) => {
+                        if (!signedButApart()) return undefined;
+                        const answer = await vaultRequest("host", "host", { op: "ks/held", app });
+                        return answer.ok ? answer.value : undefined;
+                    },
                 },
                 chainIdPromise,
             ),

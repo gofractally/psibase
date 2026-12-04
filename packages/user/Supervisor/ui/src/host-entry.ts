@@ -58,6 +58,21 @@ const legacySupervisor = () =>
         throw e;
     }));
 
+/**
+ * Where this frame is kept apart from the sign-in pages while the browser
+ * is signed in (signed-mark.ts): which accounts the vault's frame beside it
+ * holds grants of for `app` (`ks/held`, as it is; the vault names only
+ * accounts whose keys its own page placed for that app). Asked as
+ * Supervisor's own `host`, which is what this frame is. Elsewhere nothing
+ * is asked and the vault's frame is not loaded for it.
+ */
+const held = async (app: string): Promise<unknown> => {
+    if (!signedButApart()) return undefined;
+    const { vaultRequest } = await import("./vault-client");
+    const answer = await vaultRequest("host", "host", { op: "ks/held", app });
+    return answer.ok ? answer.value : undefined;
+};
+
 const host = createClientPluginHost(
     {
         identity: async (origin, expected) => {
@@ -77,6 +92,7 @@ const host = createClientPluginHost(
         seed: async (origin) => {
             if (signedButApart()) await (await legacySupervisor()).seedFor(origin);
         },
+        held,
     },
     chainId,
 );

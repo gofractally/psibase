@@ -58,6 +58,8 @@ export type Payload =
     /** The frame's own answers (frame.ts): who the app is entered as and the accounts connected to it, read now. */
     | { kind: "session"; id: number; user: string | null; accounts: string[] }
     | { kind: "session"; id: number; unavailable: true }
+    /** The frame's own answer (frame.ts, accounts-of.ts): the accounts the page's app has been entered as in this browser. */
+    | { kind: "accounts"; id: number; accounts: string[] }
     | { kind: "session-changed" }
     /** The network's name as of `block` (0: the node did not say which). */
     | { kind: "network-name"; id: number; ok: true; name: string; block: number }

@@ -121,6 +121,7 @@ const FLOWS = [
     { id: "d4-switch-back", start: "d", state: 4, choice: "back again: \"Continue as\" the other account on the sign-in page", end: "the wallet, as the other account", max: 4, why: ["S L R A", "S L R A: as d4-switch-listed"], passkey: 0, presses: 1, asked: 0 },
     { id: "x4-stale-tab-call", start: "x", state: 4, choice: "the tab left open calls the app's plugin as the account it was shown (`account.call`)", end: "refused, and nothing done: the tab is told who is signed in now", max: 0, why: "no load: the call is refused where it is made, by the supervisor's frame", passkey: 0, presses: 0, asked: 0 },
     { id: "x4-stale-tab-send", start: "x", state: 4, choice: "the tab left open, showing the first account and a transfer filled in, presses Send", end: "nothing is sent by either account; the tab says who is signed in now and shows the wallet as that account", max: 0, why: "no load: the wallet's page is refused the transfer and draws itself again as the account it is now", passkey: 0, presses: 0, asked: 0 },
+    { id: "x4-accounts-listed", start: "x", state: 4, choice: "the wallet's page reads the accounts it may list to switch to (`account.accounts`), in a browser that also has an account the wallet was never entered as", end: "exactly the accounts the wallet has been entered as; not the one that only entered the home page", max: 0, why: "no load: the supervisor's frame under the wallet's page answers, from its own record of the wallet's accounts or (as Safari) from the vault's frame beside it", passkey: 0, presses: 0, asked: 0 },
     { id: "d4-create-another", start: "d", state: 4, choice: "\"Create another account from one of yours\"", end: "the wallet, as the further account", max: [8, 9], why: ["S S K S S L R A (the name; its passkey; which account creates it)", "S S K S S G S R A: the request came with the visitor from the wallet's page, so only the vault's page is left before R A"], passkey: 1, presses: 3, asked: 0 },
     { id: "m4-accounts-and-keys", start: "m", state: 4, choice: "\"Return to\" the app", end: "the wallet, as before", max: 2, why: "S A", passkey: 0, presses: 1, asked: 0 },
     { id: "f3-open-deep", start: "f", state: 3, choice: "none", end: "the page that was asked for, as the account", max: 5, why: "E S L R A (as Safari too: the wallet's pages hold the account's keys, and the vault's page is not visited)", passkey: 0, presses: 0, asked: 0 },
@@ -1055,6 +1056,48 @@ await flow("x4-stale-tab-send", async (r) => {
         // The visitor's own tab is the one in front again (a passkey is only made in a tab that is).
         await p.page.bringToFront().catch(() => undefined);
     }
+});
+
+// THE ACCOUNTS A PAGE MAY LIST TO SWITCH TO (gofractally/psibase#2390): `account.accounts` on the
+// wallet's page is the accounts the WALLET has been entered as in this browser, and no others. The
+// visitor has two such; a third account is made here from the home page's side, so the browser
+// knows it and the wallet was never entered as it: the wallet's page must not be told its name.
+await flow("x4-accounts-listed", async (r) => {
+    // (A visitor of this flow's own: the third account and the visit to the home page are not left
+    // in the browser and the history of the visitor the flows around this one walk on with.)
+    const p = await pairMember("eight");
+    r.p = p;
+    const entered = [p.name, p.second];
+    const elsewhere = newName("fx");
+    await p.page.goto(`${SIGN_IN}?step=account&app=${home}&path=/`);
+    await p.page.waitForSelector('#view-account:not([hidden]) #acct-list button[data-signup="provider"]', { timeout: T });
+    await p.page.click('#acct-list button[data-signup="provider"]');
+    await throughProvider(p, elsewhere, home);
+    const there = await showsAccount(p, elsewhere);
+    if (there.who !== elsewhere) throw new Error(`the home page was not entered as the new account: it shows ${there.says}`);
+    await p.page.goto(`${WALLET}/`);
+    await arrived(p, wallet);
+    const read = await p.page.evaluate(async () => {
+        const { account } = await import("/common/common-lib.js");
+        const told = [];
+        account.on("change", (who) => told.push([who, account.accounts]));
+        const current = await account.ready;
+        // The list is asked for when it is first read, and comes a moment later.
+        const end = Date.now() + 15000;
+        while (!account.accounts.length && Date.now() < end) await new Promise((done) => setTimeout(done, 200));
+        await new Promise((done) => setTimeout(done, 1000));
+        return { current, accounts: account.accounts, told };
+    });
+    r.loads = 0;
+    r.passkey = 0;
+    r.presses = 0;
+    r.route = `the wallet as ${read.current}; account.accounts: ${JSON.stringify(read.accounts)}; in the browser besides: ${elsewhere} (the home page's)`;
+    expect(r, entered.includes(read.current), `the wallet is ${read.current}'s, which is neither of its two accounts`);
+    expect(r, read.accounts.length === entered.length && entered.every((name) => read.accounts.includes(name)), `account.accounts is ${JSON.stringify(read.accounts)}, and the wallet has been entered as ${JSON.stringify(entered)}`);
+    expect(r, !read.accounts.includes(elsewhere), `account.accounts names ${elsewhere}, which the wallet was never entered as`);
+    expect(r, JSON.stringify(read.told.at(-1)) === JSON.stringify([read.current, read.accounts]), `the listeners were last told ${JSON.stringify(read.told.at(-1))}, not the account with its list`);
+    r.end = r.fails.length ? "FAIL" : "ok";
+    p.broken = true;
 });
 
 await flow("d4-create-another", async (r) => {

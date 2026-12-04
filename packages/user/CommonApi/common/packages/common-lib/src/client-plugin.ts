@@ -132,6 +132,16 @@
 //   disconnected from this app, in any tab): ask `session()` again. It
 //   carries nothing. (A change of the user is `onSession`, above.)
 //
+//   `accounts()` resolves with the accounts THIS APP has been entered as
+//   in this browser: what a page lists to switch to. Names only, and only
+//   this app's: the frame answers for the app of the page's origin, from
+//   its own record of the accounts connected to the app, or, in a browser
+//   that keeps a framed origin's storage apart (Safari), from the vault's
+//   frame under this app's pages, which holds a standing grant for each
+//   account that entered the app (the one entered last first). Never the
+//   list of accounts the browser knows. Empty where neither can say. It
+//   never rejects. The page's module for it is `account.accounts`.
+//
 //   `networkName()` resolves with `{ name, block }`: the network's name
 //   as the branding service has it, as of `block` (0: the node did not say
 //   which). The host asks once and keeps the answer until its connection
@@ -272,6 +282,11 @@ export interface ClientPlugin<
     onSessionChanged(handler: () => void): () => void;
     /** The network's name, as of `block` (0: the node did not say which). */
     networkName(): Promise<{ name: string; block: number }>;
+    /**
+     * The accounts this app has been entered as in this browser; empty
+     * where the frame cannot say. Never rejects. See WHO IS SIGNED IN.
+     */
+    accounts(): Promise<string[]>;
 }
 
 export type ClientPluginSession =
@@ -327,8 +342,8 @@ const connect = (): ClientPlugin => {
     const presentHandlers = new Set<(asked: ClientPluginPresent) => void>();
     const sessionChangedHandlers = new Set<() => void>();
     /**
-     * What was asked besides calls, by id: `session` of the frame itself,
-     * `network-name` of the host behind it.
+     * What was asked besides calls, by id: `session` and `accounts` of the
+     * frame itself, `network-name` of the host behind it.
      */
     const asked = new Map<
         number,
@@ -416,7 +431,8 @@ const connect = (): ClientPlugin => {
             );
         } else if (
             payload.kind === "session" ||
-            payload.kind === "network-name"
+            payload.kind === "network-name" ||
+            payload.kind === "accounts"
         ) {
             const a = asked.get(payload.id);
             if (a?.of !== payload.kind) return;
@@ -442,10 +458,14 @@ const connect = (): ClientPlugin => {
                     throw new Error("the supervisor's frame is gone");
                 // The legacy frame is not asked for `session` or
                 // `network-name`: a page that has it asks it directly.
+                // It is asked for `accounts`: it is the same host's frame
+                // code that answers (Supervisor host/frame.ts), and the
+                // legacy supervisor has no call that is held to the
+                // accounts of this one app in both kinds of browser.
                 return {
                     frame,
                     origin: new URL(element.src).origin,
-                    answers: [],
+                    answers: ["accounts"],
                 };
             });
 
@@ -534,7 +554,8 @@ const connect = (): ClientPlugin => {
             | { action: "close" }
             | { action: "call"; id: number; method: string; args: string; as?: string }
             | { action: "session"; id: number }
-            | { action: "network-name"; id: number },
+            | { action: "network-name"; id: number }
+            | { action: "accounts"; id: number },
     ) =>
         target!.frame.postMessage(
             { type: CLIENT_PLUGIN_REQUEST, channel, ...request },
@@ -623,6 +644,11 @@ const connect = (): ClientPlugin => {
             return { user: answer.user, accounts: [...answer.accounts] };
         },
         onSessionChanged: (handler) => listen(sessionChangedHandlers, handler),
+        accounts: async () => {
+            const answer = await ask<{ accounts: unknown }>("accounts");
+            const names = Array.isArray(answer?.accounts) ? answer.accounts : [];
+            return names.filter((name): name is string => typeof name === "string");
+        },
         networkName: async () => {
             const answer = await ask<
                 | { ok: true; name: string; block: number }
