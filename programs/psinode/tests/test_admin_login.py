@@ -139,8 +139,11 @@ def session_of(reply):
     return {'Cookie': value.split(';')[0]}
 
 def log_of(node):
-    with node.log() as f:
-        return f.read()
+    try:
+        with node.log() as f:
+            return f.read()
+    except FileNotFoundError:
+        return ''
 
 def restart(node, password=PASSWORD, extra_args=[]):
     node.shutdown()
@@ -380,17 +383,14 @@ class TestAdminLogin(unittest.TestCase):
         # On a node administered by passkey (one is enrolled, or the
         # password's variable is in the environment) a loopback TCP
         # connection is an ordinary one. The UNIX socket stays an admin.
+        # (A node with a TCP listener is always such a node: it does not
+        # start otherwise. See test_start_rule.)
         port = free_port()
-        (a,) = cluster.complete('a', env={VARIABLE: None}, listen=['127.0.0.1:%d' % port])
+        (a,) = cluster.complete('a', env={VARIABLE: PASSWORD}, listen=['127.0.0.1:%d' % port])
         tcp = TcpAdmin(a, port)
         sock = Admin(a)
 
-        # Neither: loopback is an admin, as it always was
-        self.assertEqual(tcp.admin_routes(), [200, 200, 200, 200])
-        self.assertTrue(tcp.state()['authorized'])
-
         # The variable is there
-        restart(a, PASSWORD)
         self.assertEqual(tcp.admin_routes(), [401, 401, 401, 401])
         state = tcp.state()
         self.assertEqual((state['armed'], state['authorized'], state['signedIn']), (True, False, False))
@@ -421,11 +421,6 @@ class TestAdminLogin(unittest.TestCase):
         self.assertFalse(tcp.state()['armed'])
         self.assertEqual(tcp.admin_routes(), [401, 401, 401, 401])
 
-        # A too short password does not arm enrolment, and does not open loopback
-        restart(a, 'tooshort-pw-1')
-        self.assertFalse(tcp.state()['armed'])
-        self.assertEqual(tcp.admin_routes(), [401, 401, 401, 401])
-
         # Enrolled over loopback: the session and its token are what make an admin there
         restart(a, PASSWORD)
         passkey = Passkey()
@@ -448,11 +443,74 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(tcp.admin_routes(session), [200, 200, 401, 401])
         self.assertEqual(sock.get('/config').status_code, 200)
 
-        # The passkey forgotten and no variable: loopback is an admin again
-        restart(a, None, ['--admin-reset-passkey'])
-        self.assertEqual(tcp.state()['enrolled'], False)
-        self.assertEqual(tcp.admin_routes(), [200, 200, 200, 200])
-        self.assertTrue(tcp.state()['authorized'])
+    @testutil.psinode_test
+    def test_start_rule(self, cluster):
+        # A node that listens on a TCP address starts only with a passkey
+        # or with a one-time password that can enrol one. Otherwise it
+        # stops with a message that says what to do.
+        port = free_port()
+        a = cluster.make_node('a', listen=['127.0.0.1:%d' % port], env={VARIABLE: None}, start=False)
+        admin = Admin(a)
+
+        def start(password, extra_args=[]):
+            if hasattr(a, 'child') and a.child.poll() is None:
+                a.shutdown()
+            a.env[VARIABLE] = password
+            a.extra_args = list(extra_args)
+            a.start()
+        def refused(password, extra_args=[]):
+            '''Starts the node, which must stop by itself; returns what it wrote'''
+            before = len(log_of(a))
+            with self.assertRaises(Exception):
+                start(password, extra_args)
+            self.assertIsNotNone(a.child.poll())
+            self.assertNotEqual(a.child.returncode, 0)
+            self.assertGreater(a.child.returncode, 0)
+            text = log_of(a)[before:]
+            for part in ['no admin passkey', VARIABLE, 'at least 16 characters',
+                         'https://x-admin.a/', '--admin-reset-passkey', 'UNIX socket']:
+                self.assertIn(part, text)
+            if password:
+                self.assertNotIn(password, text)
+            return text
+
+        self.assertIn(VARIABLE + ' is not set', refused(None))
+        self.assertIn('is too short', refused('tooshort-pw-1'))
+        self.assertIn('is too long', refused('x' * 257))
+
+        # A password that can enrol: the node runs
+        start(PASSWORD)
+        state = admin.state()
+        self.assertEqual((state['enrolled'], state['armed']), (False, True))
+        passkey = Passkey()
+        self.assertEqual(admin.enroll(passkey).status_code, 200)
+
+        # Enrolled: it runs without the variable, and with the spent password
+        start(None)
+        self.assertTrue(admin.state()['enrolled'])
+        start(PASSWORD)
+        self.assertTrue(admin.state()['enrolled'])
+
+        # The reset without a password: the passkey is forgotten, and the node stops
+        text = refused(None, ['--admin-reset-passkey'])
+        self.assertIn('is not set', text)
+        self.assertIn('forgot the passkey', text)
+        # ... and it stays forgotten: the next start needs a password, and gets to enrol
+        self.assertIn('is not set', refused(None))
+        start(PASSWORD)
+        state = admin.state()
+        self.assertEqual((state['enrolled'], state['armed']), (False, True))
+        self.assertNotIn(PASSWORD, log_of(a))
+
+        # The harness gives a node with a TCP listener a password of its own
+        b = cluster.make_node('b', listen=['127.0.0.1:%d' % free_port()])
+        self.assertTrue(Admin(b).state()['armed'])
+
+        # A node on its UNIX socket alone needs neither, and the socket is its administrator
+        c = cluster.make_node('c', env={VARIABLE: None})
+        state = Admin(c).state()
+        self.assertEqual((state['enrolled'], state['armed'], state['authorized']), (False, False, True))
+        self.assertEqual(Admin(c).get('/config').status_code, 200)
 
 if __name__ == '__main__':
     testutil.main()

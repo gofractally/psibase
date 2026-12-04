@@ -1119,6 +1119,49 @@ namespace LocalService::AdminLogin
       return std::pair{severity, std::move(message)};
    }
 
+   std::optional<std::string> startRefusal(bool reset, const std::string& adminUrl)
+   {
+      std::string variable{passwordVariable};
+      std::string option{resetOption};
+      std::string why;
+      switch (enrolment().state)
+      {
+         case Arming::armed:
+         case Arming::enrolled:
+         // Tries are counted from the start, so not at a start
+         case Arming::triesUsed:
+            return {};
+         case Arming::unset:
+            why = variable + " is not set";
+            break;
+         case Arming::tooShort:
+            why = variable + " is too short: it is shorter than 16 characters";
+            break;
+         case Arming::tooLong:
+            why = variable + " is too long: it is longer than 256 characters";
+            break;
+         case Arming::spent:
+            why = "the password in " + variable + " was already used";
+            break;
+      }
+      std::string message = "This node has no admin passkey and cannot enrol one: " + why + ".\n";
+      if (reset)
+         message += "(" + option + " forgot the passkey that was enrolled. A reset needs a new " +
+                    "one-time password with it.)\n";
+      message +=
+          "A node that listens on a TCP address is administered with a passkey, so it does not "
+          "start without a way to get one. To set it up:\n"
+          "  1. Set " + variable + " to a one-time password of at least 16 characters.\n"
+          "  2. Start the node.\n"
+          "  3. Open " + adminUrl + " and enter the password to enrol a passkey. "
+          "The password is spent by that.\n"
+          "After that the node starts without the variable: the passkey is kept. To replace "
+          "it, start the node once with " + option + " and a new one-time password.\n"
+          "A node that listens only on a UNIX socket needs neither: the socket is its "
+          "administrator.";
+      return message;
+   }
+
    bool inUse()
    {
       return getEnv(passwordVariable).has_value() ||

@@ -25,6 +25,15 @@ namespace LocalService::AdminLogin
    /// derived from it is in the message.
    std::optional<std::pair<psibase::LogMessage::Severity, std::string>> onStart(bool reset);
 
+   /// For a node that listens on a TCP address, asked after onStart: why
+   /// it must not start, as a message for the operator, or nothing if it
+   /// may. It may if a passkey is enrolled, or if the environment holds a
+   /// one-time password that can enrol one (16 to 256 characters, not
+   /// used already). `adminUrl` is where the admin page is; `reset` says
+   /// that the passkey was just forgotten. The password is not in the
+   /// message.
+   std::optional<std::string> startRefusal(bool reset, const std::string& adminUrl);
+
    /// Whether the node is administered by passkey: one is enrolled, or the
    /// enrolment password's variable is in the environment at all (armed or
    /// not: a password that is spent, too short or locked out by wrong

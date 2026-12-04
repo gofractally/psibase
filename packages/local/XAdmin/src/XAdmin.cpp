@@ -460,6 +460,55 @@ namespace LocalService
             return proto + "://" + std::move(host) + ':' + std::to_string(port);
       }
 
+      // What the admin login needs to know of the node's listeners
+      struct Listeners
+      {
+         // An http or https listener, on any address
+         bool tcp = false;
+         // The port of the first https listener
+         std::optional<std::uint32_t> httpsPort;
+      };
+
+      Listeners listeners(const psio::json_value& listen)
+      {
+         Listeners result;
+         if (auto* l = listen.as_array())
+         {
+            for (const auto& item : *l)
+            {
+               auto* protocol = item.find("protocol");
+               if (!protocol)
+                  continue;
+               auto name = parseOption(*protocol, std::string());
+               if (name != "http" && name != "https")
+                  continue;
+               result.tcp = true;
+               if (name == "https" && !result.httpsPort)
+               {
+                  std::uint32_t port = 443;
+                  if (auto* p = item.find("port"))
+                     port = parseOption(*p, port);
+                  result.httpsPort = port ? port : 443;
+               }
+            }
+         }
+         return result;
+      }
+
+      // Where the admin page is, for a message to the operator
+      std::string adminUrl(const Listeners& listen, const std::vector<std::string>& hosts)
+      {
+         std::string url = "https://" + XAdmin::service.str() + ".";
+         url += hosts.empty() ? std::string("<the node's host name>") : hosts.front();
+         if (listen.httpsPort && *listen.httpsPort != 443)
+            url += ":" + std::to_string(*listen.httpsPort);
+         url += "/";
+         if (!listen.httpsPort)
+            url += " (this node has no https listener of its own: through whatever serves "
+                   "TLS for it)";
+         return url;
+      }
+
       // The configuration document in HostConfigRow::config. psinode
       // defines its content; this service passes it through, any JSON.
       struct PsinodeConfig
@@ -674,7 +723,9 @@ namespace LocalService
       std::optional<std::string> setupMessage;
       // Forget the direct admin's passkey: only ever from the command line,
       // so that it shows in how the node was started.
-      bool resetPasskey = false;
+      bool        resetPasskey = false;
+      Listeners   listen;
+      std::string adminPage;
       PSIBASE_SUBJECTIVE_TX
       {
          resetPasskey = false;
@@ -753,9 +804,22 @@ namespace LocalService
          {
             setupMessage.reset();
          }
+         listen = Listeners{};
+         if (auto* option = json.hostOption("listen"))
+            listen = listeners(*option);
+         adminPage = adminUrl(listen, adminOpts.hosts);
          open<AdminOptionsTable>().put(adminOpts);
       }
       auto loginMessage = AdminLogin::onStart(resetPasskey);
+      // A node that can be reached over TCP has a passkey or the means to
+      // enrol one, or it does not start. The reset comes first: with no
+      // password it ends here. (On a UNIX socket alone there is no admin
+      // page that anyone can reach, and the socket is the administrator.)
+      if (listen.tcp)
+      {
+         if (auto help = AdminLogin::startRefusal(resetPasskey, adminPage))
+            abortMessage(*help);
+      }
       to<XBasic>().startSession();
       recurse().to<XPeers>().onConfig();
       if (loginMessage)
