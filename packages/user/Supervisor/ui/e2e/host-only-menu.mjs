@@ -253,6 +253,9 @@ const carryOn = async (p, name, { password, host = `${app}.${root}`, creator } =
                 await page.fill("#fb-input", password ?? p.password ?? "");
                 await page.click('#fb-form button[type="submit"]');
             });
+        } else if (new URL(page.url()).pathname === "/switch.html" && (await visible(page, "#ask-switch:not([disabled])"))) {
+            // The supervisor's switching page asks before an app is switched to another of its accounts (gofractally/psibase#2390).
+            await once("switch", () => page.click("#ask-switch"));
         } else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible(page, "#providers button"))) {
             // The sign-up service's own first page: the ways it offers (gofractally/psibase#2390).
             await once("how", () => page.click("#providers button >> nth=0"));
@@ -496,6 +499,11 @@ await step(a, "with nothing held back, the page that uses only the host shows th
 });
 
 await step(a, `its Switch account lists ${B}, the other account connected to the wallet`, async (page) => {
+    // (The page learns which accounts the app has been entered as from the supervisor's frame, a moment after it
+    // loads: until then its "Switch account" is the way to the accounts on the sign-in page, and lists nothing.)
+    await until(`the page knows ${B} is connected`, () =>
+        page.evaluate(async (b) => (await import("/common/common-lib.js")).account.accounts.includes(b), B).catch(() => false),
+    );
     await openMenu(page);
     await page.click('[role="menuitem"]:has-text("Switch account")');
     const list = page.locator('[data-testid="switch-account"]');
@@ -506,19 +514,26 @@ await step(a, `its Switch account lists ${B}, the other account connected to the
     return offered;
 });
 
-await step(a, `choosing ${B} is a visit to the sign-in page, and the wallet comes back as ${B}`, async (page) => {
-    await page.click(`[data-testid="switch-account"] [role="menuitem"]:has-text("${B}")`);
-    await until("the sign-in page is visited", () => a.visited.some((u) => u.startsWith(SIGN_IN)));
-    const way = a.visited.find((u) => u.startsWith(SIGN_IN));
-    check(way.includes(`switch=${B}`) && way.includes(`app=${app}`), "the visit does not ask for the switch: " + way);
-    const did = await carryOn(a, B);
-    check(did.length === 0, `the visitor had to: ${did.join(", ")}`);
+await step(a, `choosing ${B} asks on the switching page, in a window of its own, and the wallet follows as ${B}`, async (page) => {
+    // Choosing an account the menu lists opens the supervisor's switching page in a window of its own, which asks
+    // (gofractally/psibase#2390); the visitor presses "Switch to", the window closes, and the wallet's tab follows
+    // without loading again.
+    const [asked] = await Promise.all([
+        page.context().waitForEvent("page", { timeout: T }),
+        page.click(`[data-testid="switch-account"] [role="menuitem"]:has-text("${B}")`),
+    ]);
+    await asked.waitForURL((u) => u.pathname === "/switch.html", { timeout: T });
+    check(new URL(asked.url()).searchParams.get("account") === B && new URL(asked.url()).searchParams.get("app") === app, "the switching page was not asked for this switch: " + asked.url());
+    await asked.waitForSelector("#ask-switch:not([disabled])", { timeout: T });
+    await asked.click("#ask-switch");
+    await until("the switching page's window is closed", () => asked.isClosed());
+    await until(`the wallet's session is ${B}'s`, async () => (await sessionSub(a)) === B);
     check((await sessionSub(a)) === B, `the wallet's session is ${await sessionSub(a)}`);
     await toWallet(page);
     await menuNames(page, B);
     const now = await frames(page);
     check(now.says === "host-only", `the page that names ${B} is not the one that uses only the host: ${JSON.stringify(now)}`);
-    return `by way of ${way.slice(SIGN_IN.length, SIGN_IN.length + 70)}`;
+    return "by the switching page, in a window of its own";
 });
 
 // ============================================== a second tab follows
@@ -541,7 +556,8 @@ const switchSayingNothing = async (p, to) => {
     }, walletHost);
     await other.page.goto(`${SIGN_IN}?step=account&switch=${to}&app=${app}&path=/`).catch(() => {});
     const did = await carryOn(other, to);
-    check(did.length === 0, `to switch, the visitor had to: ${did.join(", ")}`);
+    // (One press: the switching page asks before it switches.)
+    check(did.join() === "switch", `to switch, the visitor had to: ${did.join(", ")}`);
     check((await sessionSub(p)) === to, `the wallet's session is ${await sessionSub(p)}`);
     const said = await other.page.evaluate(() => window.localStorage.getItem("psibase.account-shown.v1"));
     await other.page.close();
@@ -627,9 +643,9 @@ await step(w, `${C} signs up in a browser that says it is Safari`, async (page) 
     await declare(w, false);
     await hold(w, false);
     await toFirstScreen(page);
-    await page.fill("#start-name", C);
-    await buttonSays(page, "Sign up");
-    await page.click("#btn-create");
+    // (The first screen only logs in; an account is made by "Create an account", on the sign-up service's own pages.)
+    w.handle = C;
+    await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
     const did = await carryOn(w, C);
     check((await sessionSub(w)) === C, `the wallet's session is ${await sessionSub(w)}`);
     return `did: ${did.join(", ")}`;

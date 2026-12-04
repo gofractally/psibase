@@ -1886,6 +1886,11 @@ await step(`another account (${B}) is made and entered in ANOTHER tab: this tab'
 await step(`switched back to ${A} in the other tab, by account.links.switchTo: the page follows, and session() says so`, async () => {
     await other.evaluate(() => (window.sessions.length = 0));
     await page.goto(await other.evaluate((a) => window.lib.account.links.switchTo(a, "/"), A));
+    // The address leads to the supervisor's switching page, which ASKS (gofractally/psibase#2390: an app is not
+    // switched to another of its accounts on an address's word): the visitor presses "Switch to".
+    await page.waitForURL((u) => u.pathname === "/switch.html", { timeout: 60000 });
+    await page.waitForSelector("#ask-switch:not([disabled])", { timeout: 30000 });
+    await page.click("#ask-switch");
     await onTokens2(page);
     await enteredAs(A, other);
     const session = await sessionOf(other);

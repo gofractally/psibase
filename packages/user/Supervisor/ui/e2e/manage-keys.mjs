@@ -237,15 +237,18 @@ await step(a, `freeze: carried through the vault's page, and the paused ${B} is 
     return `"${said}"`;
 });
 
-await step(a, `send new keys to the recovery partner: carried through the vault's page the same way, for the frozen ${B}`, async (page) => {
+// NOT WALKED ANY MORE: "send new keys to the recovery partner: carried through the vault's page the same way, for the
+// frozen ${B}". The page offers that for an account whose recovery partner is ANOTHER ACCOUNT, and this suite had
+// one only because ${B} was created by ${A} with ${A} as its partner, on the screen that was removed on purpose. An
+// account made through the sign-up service has the service as its partner, and what the page offers for it, frozen,
+// is "Recover this account" (a sign-in with the provider, as when it was made; the pause step above walks that way
+// for ${A}). What is checked here is what the page offers.
+await step(a, `for the frozen ${B}, whose recovery partner is the sign-up service, the page offers "Recover this account" and no "Send new keys to the recovery partner"`, async (page) => {
     await manage(page, B);
-    a.log.length = 0;
-    a.visited.length = 0;
-    await act(page, "Send new keys to the recovery partner");
-    const said = await mgNotice(page, "Sent.");
-    const did = hopped(a);
-    check(did.hops === 1 && did.get === 1, `the passkey: ${JSON.stringify(did)}`);
-    return `"${said}"`;
+    await page.locator('.si-actions >> text="Recover this account"').first().waitFor({ state: "visible", timeout: 30000 });
+    const offered = (await page.locator(".si-actions button").allInnerTexts()).map((t) => t.split("\n")[0].trim());
+    check(!offered.some((t) => t.includes("Send new keys to the recovery partner")), `the page offers: ${offered.join(" | ")}`);
+    return `offered: ${offered.join(" | ")}`;
 });
 
 await step(a, `change recovery partner: the name typed is carried through the vault's page, and ${A} waits for its present partner`, async (page) => {
