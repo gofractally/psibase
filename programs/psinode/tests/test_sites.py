@@ -369,7 +369,13 @@ class TestSites(unittest.TestCase):
             self.assertEqual(reply.status_code, 200, reply.text)
             self.assertEqual(reply.headers['Server-Timing'], 'psibase-visitor')
             self.assertEqual(reply.headers['Cache-Control'], 'no-store')
-        for headers in [{k: v for k, v in pressed.items() if k != 'Sec-Fetch-User'}, dict(pressed, **{'Sec-Fetch-User': '?0'}),
+        with a.get('/switch.html?app=foo', 'supervisor', headers=dict(pressed, **{'Sec-Fetch-Site': 'same-origin'})) as reply:
+            self.assertEqual(reply.headers['Server-Timing'], 'psibase-visitor')
+        # ... and only from a page of this network: a pressed link on another website, an address
+        # typed or a bookmark is not the visitor choosing an account here
+        for headers in [dict(pressed, **{'Sec-Fetch-Site': 'cross-site'}), dict(pressed, **{'Sec-Fetch-Site': 'none'}),
+                        {k: v for k, v in pressed.items() if k != 'Sec-Fetch-Site'},
+                        {k: v for k, v in pressed.items() if k != 'Sec-Fetch-User'}, dict(pressed, **{'Sec-Fetch-User': '?0'}),
                         dict(pressed, **{'Sec-Fetch-Dest': 'iframe'}), dict(pressed, **{'Sec-Fetch-Dest': 'empty'}), {}]:
             with a.get('/switch.html?app=foo', 'supervisor', headers=headers) as reply:
                 self.assertEqual(reply.status_code, 200, headers)
@@ -381,6 +387,36 @@ class TestSites(unittest.TestCase):
         with a.get('/switch.html', 'foo', headers=dict(pressed, Cookie='__Host-SESSION=' + alice)) as reply:
             self.assertEqual(reply.text, 'an app page')
             self.assertNotIn('Server-Timing', reply.headers)
+
+        # The older route that sets a host's cookie (gofractally/psibase#2393): only the supervisor's
+        # origin, the supervisor's own pages included; never a page of the app's own origin, another
+        # app's, another site's, or a request that names no origin
+        def cookie(body, who=origin('supervisor'), app='foo'):
+            headers = {} if who is None else {'Origin': who}
+            return a.post('/common/set-host-cookie', app, json=body, headers=headers)
+        session = lambda value, age=600: {'name': 'SESSION', 'value': value, 'maxAge': age, 'httpOnly': True}
+        for app in ['foo', 'supervisor']:
+            with cookie(session(alice), app=app) as reply:
+                self.assertEqual(reply.status_code, 200, reply.text)
+                self.assertIn('__Host-SESSION=' + alice, reply.headers['Set-Cookie'])
+                self.assertIn('HttpOnly', reply.headers['Set-Cookie'])
+        for who in [None, origin('foo'), origin('bar'), 'http://evil.example', 'http://supervisor.example']:
+            with cookie(session(alice), who=who) as reply:
+                self.assertEqual(reply.status_code, 403, who)
+                self.assertNotIn('Set-Cookie', reply.headers)
+        # The session is set only to a live session of this network; removing it needs none; a
+        # cookie of another name is not a session and is set as before
+        for value in ['abc.def.ghi', alice[:-4] + 'AAAA', 'x']:
+            with cookie(session(value)) as reply:
+                self.assertEqual(reply.status_code, 403, value)
+                self.assertNotIn('Set-Cookie', reply.headers)
+        with cookie(session('', 0)) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertIn('__Host-SESSION=', reply.headers['Set-Cookie'])
+            self.assertIn('Max-Age=0', reply.headers['Set-Cookie'])
+        with cookie({'name': 'HOSTDB-KEY', 'value': 'anything', 'maxAge': 600, 'httpOnly': False}) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertIn('__Host-HOSTDB-KEY=anything', reply.headers['Set-Cookie'])
 
         # Without the mode it is the entering page, as before
         with switch(data={k: v for k, v in form.items() if k != 'mode'}) as reply:

@@ -880,6 +880,20 @@ namespace SystemService
             if (auto result = requireJson())
                return result;
 
+            // Only the supervisor's origin sets a cookie of a host
+            // (gofractally/psibase#2393). A page of the app's own origin
+            // may not: through this route it could replace the host's
+            // HttpOnly session, which its script cannot do. A request
+            // that names no origin is refused with the rest.
+            if (allowCorsFrom(request, "supervisor"_a).empty())
+            {
+               std::string_view msg = "Only the supervisor sets a host's cookies";
+               return HttpReply{.status      = HttpStatus::forbidden,
+                                .contentType = "text/plain",
+                                .body        = {msg.begin(), msg.end()},
+                                .headers     = {{"Cache-Control", "no-store"}}};
+            }
+
             auto headers = allowCredentialedCorsFrom(request, "supervisor"_a);
 
             auto data = extractData<CookieData>(request);
@@ -891,6 +905,27 @@ namespace SystemService
                                 .contentType = "text/plain",
                                 .body        = {},
                                 .headers     = headers};
+            }
+
+            // The session is set only to a live session of this network,
+            // an account's or a guest's, as the transaction service reads
+            // any request's token. Removing it (maxAge 0) needs none.
+            if (data.name == "SESSION" && data.maxAge > 0)
+            {
+               auto session = to<SystemService::RTransact>().getSession(
+                   HttpRequest{.host    = request.host,
+                               .method  = "GET",
+                               .target  = "/",
+                               .headers = {{"Authorization", "Bearer " + data.value}}});
+               if (!session.user && session.guest.empty())
+               {
+                  std::string_view msg = "Not a session of this network";
+                  headers.push_back({"Cache-Control", "no-store"});
+                  return HttpReply{.status      = HttpStatus::forbidden,
+                                   .contentType = "text/plain",
+                                   .body        = {msg.begin(), msg.end()},
+                                   .headers     = headers};
+               }
             }
 
             headers.push_back(setCookieHeader(data.name, data.value, data.maxAge, data.httpOnly));
