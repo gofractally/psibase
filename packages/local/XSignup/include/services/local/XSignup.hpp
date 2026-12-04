@@ -265,8 +265,17 @@ namespace LocalService
    PSIO_REFLECT_TYPENAME(SignupPendingRequestTable)
 
    /// One sign-up in progress, named by its ticket: 32 random bytes as
-   /// base64url without padding (43 characters). Whoever holds the ticket is
-   /// that sign-up; the browser carries nothing else.
+   /// base64url without padding (43 characters). The ticket names the
+   /// sign-up; it is not the authority for it. The browser the ticket was
+   /// issued to is: with the ticket it is given a secret in a cookie,
+   /// `__Host-SIGNUP-T-<8 hex digits from the ticket>`, and `browser` keeps
+   /// the secret's hash. `/name`, `/ticket/info` and `/finalise` take a
+   /// ticket only from a browser that shows its secret. Without that,
+   /// somebody could complete the provider step as themselves and hand the
+   /// ticket to another person, whose account would then be tied to the
+   /// first one's identity. Every ticket is issued to a browser (`/begin`,
+   /// `/ticket`), so every ticket is bound when it is made; none is bound
+   /// later.
    ///
    /// A ticket belongs to a provider identity (a SignupLink, by `provider`
    /// and `subject`) once the provider step is complete. Until then both
@@ -312,6 +321,9 @@ namespace LocalService
       /// `/begin` was given them. Empty for a ticket made by `/ticket`.
       std::string app;
       std::string path;
+      /// SHA-256 (hex) of the secret in the cookie of the browser the
+      /// ticket was issued to. The secret itself is not kept.
+      std::string browser;
       using ByExpires = psibase::CompositeKey<&SignupTicket::expires, &SignupTicket::ticket>;
       /// The tickets of one guest session, to bound how many it keeps
       using ByGuest = psibase::CompositeKey<&SignupTicket::guest, &SignupTicket::ticket>;
@@ -333,7 +345,8 @@ namespace LocalService
                    attr(code, utf8),
                    expires,
                    attr(app, utf8),
-                   attr(path, utf8))
+                   attr(path, utf8),
+                   attr(browser, utf8))
    };
    using SignupTicketTable = psibase::Table<SignupTicket,
                                             &SignupTicket::ticket,
@@ -434,12 +447,20 @@ namespace LocalService
    ///   of its code. They ask only this host. The pages come with
    ///   `Referrer-Policy: no-referrer` and a content policy that allows
    ///   nothing but this host's own scripts, styles and requests.
+   ///   `GET /name?ticket=<ticket>` for a ticket that is known, from a
+   ///   browser that does not show the ticket's cookie, is not the page: it
+   ///   redirects (303) to `/?app=<app>&path=<path>&provider_error=
+   ///   other-browser`. From the browser that holds it, the cookie is set
+   ///   again for the time the ticket has left.
    /// - `POST /begin {provider, app, path}`, from this host's own pages
    ///   only (Origin), with no session: the first request of a sign-up.
    ///   `{ticket, url}`: a new ticket that keeps `app` and `path`, and the
    ///   provider's page to send the browser to, or null for a provider
    ///   that has none (the development provider: the ticket is verified
-   ///   already). With a provider's page it also sets a cookie,
+   ///   already). It sets the ticket's cookie,
+   ///   `__Host-SIGNUP-T-<8 hex digits from the ticket>=<secret>; Path=/;
+   ///   Secure; HttpOnly; SameSite=Lax; Max-Age=<the seconds the ticket has
+   ///   left>`. With a provider's page it also sets a cookie,
    ///   `__Host-SIGNUP-<8 hex digits from the state>`, for the ten
    ///   minutes the round trip may take. The provider sends the browser
    ///   back to `/oauth/callback`, which takes the provider's answer for
@@ -451,28 +472,42 @@ namespace LocalService
    /// - `POST /ticket/info {ticket}`, from this host's own pages only:
    ///   `{state: "started"|"verified"|"created", handle, provider (its
    ///   label), app, path, account (when created)}`; 404 for a ticket
-   ///   that is not known, 410 for one that has expired.
+   ///   that is not known, 410 for one that has expired (its cookie is
+   ///   cleared), and 403 `{"error": text, "code": "other-browser"}` for
+   ///   one whose cookie the request does not show. An answer about the
+   ///   ticket sets its cookie again for the time the ticket has left.
    /// - `POST /ticket` (a guest session, as `/create`): `{ticket}`, a new
    ///   ticket for the calling guest's sign-up (SignupTicket). It is
    ///   verified at once if the guest has a provider link, and otherwise
-   ///   when it gets one.
+   ///   when it gets one. It sets the ticket's cookie as `/begin` does, and
+   ///   so its answer (and its preflight) to the supervisor's pages carries
+   ///   `Access-Control-Allow-Credentials: true`: a page that asks without
+   ///   credentials gets a ticket that nothing accepts.
    /// - `POST /finalise {ticket, name, owner: {key, seq}, active: {key,
    ///   seq}}`: creates the ticket's account. Readable by the vault's pages
    ///   only: the Origin must be `vault.<root>` on the port of the request,
-   ///   and anything else is 403. No cookie is read; the ticket is the
-   ///   credential. This service has the sponsor sign the creation
+   ///   and anything else is 403. The request must show the ticket's
+   ///   cookie, so the vault's page asks with credentials, and the answer
+   ///   and the preflight carry `Access-Control-Allow-Credentials: true`
+   ///   beside `Access-Control-Allow-Origin: <the vault's origin>` (never
+   ///   `*`). This service has the sponsor sign the creation
    ///   transaction and hands it to the node itself (RTransact::submit).
    ///   The answer is 200 `application/x-ndjson`, one JSON object to a
    ///   line, sent when the account exists or after 30 seconds. The last
    ///   line is `{"created":true,"account":name}` or `{"error":text,
    ///   "code":code}` with a code of: `name-taken`, `name-invalid`,
    ///   `ticket-unknown`, `ticket-expired`, `not-verified`, `closed`,
-   ///   `no-funds`, `not-confirmed`. A line `{"status":text}` comes first
+   ///   `no-funds`, `not-confirmed`, `other-browser` (the request does not
+   ///   show the ticket's cookie; nothing is changed). A line `{"status":text}` comes first
    ///   when a transaction was handed in: words for the visitor to read
    ///   while waiting. 400 is for a body that is
    ///   not the JSON above. Asking again with the same ticket, with or
    ///   without `name`, `owner` and `active`, is answered with where that
-   ///   sign-up stands; a ticket creates one account at most.
+   ///   sign-up stands; a ticket creates one account at most. An answer
+   ///   that is not held sets the ticket's cookie again for the time the
+   ///   ticket has left; `ticket-expired` clears it. The cookie is kept
+   ///   when the account is created, so that asking again is answered, and
+   ///   lapses with the ticket.
    /// - `GET|PUT /config`, `GET /sponsor`: node administrators only.
    struct XSignup : psibase::Service
    {

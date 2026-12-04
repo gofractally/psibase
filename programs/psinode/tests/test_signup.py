@@ -11,6 +11,7 @@ import testutil
 import unittest
 import base64
 import json
+import re
 import threading
 import time
 from hashlib import sha256
@@ -72,10 +73,36 @@ def lines_of(reply):
     assert reply.text.endswith('\n'), reply.text
     return [json.loads(line) for line in reply.text.splitlines()]
 
+# The cookie of a ticket, as the service sets it for the browser the ticket is issued to
+TICKET_COOKIE = r'^__Host-SIGNUP-T-[0-9a-f]{8}=[A-Za-z0-9_-]{43}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=(3600|3599)$'
+
+def cookies_of(reply):
+    '''Every cookie a reply sets, as it sets it'''
+    return reply.raw.headers.getlist('Set-Cookie')
+
+class Browser:
+    '''The cookies of tickets one browser was given: these tests send none unless they say so'''
+    def __init__(self):
+        self.held = {}
+    def keep(self, ticket, reply):
+        '''Takes the cookie the reply sets for the ticket, and returns it as it was set'''
+        given = [c for c in cookies_of(reply) if c.startswith('__Host-SIGNUP-T-')]
+        assert len(given) == 1, cookies_of(reply)
+        assert re.match(TICKET_COOKIE, given[0]), given[0]
+        assert given[0].startswith('__Host-SIGNUP-T-' + sha256(ticket.encode()).hexdigest()[:8] + '='), given[0]
+        self.held[ticket] = given[0].split(';')[0]
+        return given[0]
+    def shows(self, ticket, headers):
+        '''The headers, with the cookie held for the ticket'''
+        if ticket in self.held:
+            return dict(headers, Cookie=self.held[ticket])
+        return dict(headers)
+
 class Guest:
     '''A passkey guest: a key, and the session transact gives for it'''
-    def __init__(self, node):
+    def __init__(self, node, browser=None):
         self.node = node
+        self.browser = browser
         key = PrivateKey()
         exp = int(time.time()) + 60
         message = ('psibase guest login\n%s\n%d' % (node.hostname, exp)).encode()
@@ -92,7 +119,10 @@ class Guest:
     def ticket(self):
         with self.post('/ticket', {}) as reply:
             reply.raise_for_status()
-            return reply.json()['ticket']
+            ticket = reply.json()['ticket']
+            if self.browser is not None:
+                self.browser.keep(ticket, reply)
+            return ticket
     def accounts(self):
         with self.node.get('/status', 'x-signup', headers=self.auth) as reply:
             reply.raise_for_status()
@@ -103,9 +133,10 @@ class TestSignup(unittest.TestCase):
     def test_finalise(self, cluster):
         a = cluster.complete(*testutil.generate_names(1))[0]
         vault = {'Origin': 'https://vault.%s' % a.hostname}
+        browser = Browser()
 
-        def finalise(body, timeout=60, headers=vault):
-            return a.post('/finalise', 'x-signup', json=body, headers=headers, timeout=timeout)
+        def finalise(body, timeout=60, headers=vault, browser=browser):
+            return a.post('/finalise', 'x-signup', json=body, headers=browser.shows(body['ticket'], headers), timeout=timeout)
         def keys():
             return {'owner': {'key': PrivateKey().spki_der().hex(), 'seq': 1},
                     'active': {'key': PrivateKey().spki_der().hex(), 'seq': 2}}
@@ -132,7 +163,7 @@ class TestSignup(unittest.TestCase):
         a.wait(sponsor_ready)
 
         # Only the vault's origin, on the port of the request
-        guest = Guest(a)
+        guest = Guest(a, browser)
         guest.link()
         ticket = guest.ticket()
         self.assertEqual(len(ticket), 43)
@@ -143,17 +174,20 @@ class TestSignup(unittest.TestCase):
             with finalise(body, headers=headers) as reply:
                 self.assertEqual(reply.status_code, 403, origin)
                 self.assertNotIn('Access-Control-Allow-Origin', reply.headers)
+                self.assertNotIn('Access-Control-Allow-Credentials', reply.headers)
             asking = dict(headers, **{'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type'})
             with a.request('OPTIONS', '/finalise', 'x-signup', headers=asking) as reply:
                 self.assertEqual(reply.status_code, 403, origin)
                 self.assertNotIn('Access-Control-Allow-Origin', reply.headers)
+                self.assertNotIn('Access-Control-Allow-Credentials', reply.headers)
         asking = dict(vault, **{'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type'})
         with a.request('OPTIONS', '/finalise', 'x-signup', headers=asking) as reply:
             self.assertEqual(reply.status_code, 200, reply.text)
             self.assertEqual(reply.headers['Access-Control-Allow-Origin'], vault['Origin'])
             self.assertEqual(reply.headers['Access-Control-Allow-Methods'], 'POST')
             self.assertEqual(reply.headers['Access-Control-Allow-Headers'].lower(), 'content-type')
-            self.assertNotIn('Access-Control-Allow-Credentials', reply.headers)
+            # The vault's page asks with the ticket's cookie: the origin by name, and credentials
+            self.assertEqual(reply.headers['Access-Control-Allow-Credentials'], 'true')
         ported = {'Host': 'x-signup.%s:8651' % a.hostname}
         with a.request('OPTIONS', '/finalise', 'x-signup', headers=dict(ported, Origin='https://vault.%s:8651' % a.hostname)) as reply:
             self.assertEqual(reply.status_code, 200, reply.text)
@@ -163,6 +197,22 @@ class TestSignup(unittest.TestCase):
         with a.post('/finalise', 'x-signup', data='nonsense', headers=dict(vault, **{'Content-Type': 'application/json'})) as reply:
             self.assertEqual(reply.status_code, 400)
             self.assertEqual(reply.headers['Access-Control-Allow-Origin'], vault['Origin'])
+
+        # The ticket counts only in the browser it was issued to: without its cookie, or with
+        # another ticket's, nothing is created and nothing is said of it
+        other = Guest(a, browser)
+        other.link()
+        other_ticket = other.ticket()
+        for cookie in [None, browser.held[other_ticket], browser.held[ticket].split('=')[0] + '=' + browser.held[other_ticket].split('=')[1]]:
+            headers = dict(vault) if cookie is None else dict(vault, Cookie=cookie)
+            for asked in [body, {'ticket': ticket}]:
+                with finalise(asked, headers=headers, browser=Browser()) as reply:
+                    self.assertEqual([line['code'] for line in lines_of(reply)], ['other-browser'], cookie)
+                    self.assertEqual(reply.headers['Access-Control-Allow-Origin'], vault['Origin'])
+                    self.assertEqual(reply.headers['Access-Control-Allow-Credentials'], 'true')
+                    self.assertEqual(cookies_of(reply), [])
+        with a.get('/check_name?name=arrival001', 'x-signup') as reply:
+            self.assertFalse(reply.json()['taken'])
 
         # The account is created by the node: nothing is pushed from here.
         # The request is held until the account exists, which takes a block or two.
@@ -174,7 +224,7 @@ class TestSignup(unittest.TestCase):
             self.assertEqual(lines, [{'status': WAITING}, {'created': True, 'account': 'arrival001'}])
             self.assertEqual(reply.headers['Access-Control-Allow-Origin'], vault['Origin'])
             self.assertEqual(reply.headers['Cache-Control'], 'no-store')
-            self.assertNotIn('Access-Control-Allow-Credentials', reply.headers)
+            self.assertEqual(reply.headers['Access-Control-Allow-Credentials'], 'true')
             self.assertLess(elapsed, 15)
         self.assertEqual(guest.accounts(), ['arrival001'])
         # Asking again, with the same body, the ticket alone, or another name: the same result
@@ -185,7 +235,7 @@ class TestSignup(unittest.TestCase):
             self.assertFalse(reply.json()['taken'])
 
         # Several requests for one ticket at once wait together and are all answered
-        guest = Guest(a)
+        guest = Guest(a, browser)
         guest.link()
         ticket = guest.ticket()
         body = dict(keys(), ticket=ticket, name='arrival003')
@@ -213,7 +263,7 @@ class TestSignup(unittest.TestCase):
         # its request is held for the whole wait, well past the node's idle
         # timeout (4 s in these tests), and then answered not-confirmed. (If
         # it came late enough to see the account, it is told name-taken at once.)
-        rivals = [Guest(a), Guest(a)]
+        rivals = [Guest(a, browser), Guest(a, browser)]
         results = [None, None]
         for rival in rivals:
             rival.link()
@@ -242,7 +292,7 @@ class TestSignup(unittest.TestCase):
         self.assertEqual(rivals[winners[0]].accounts(), ['contested1'])
 
         # A client that goes away while its request is held costs the node nothing it notices
-        guest = Guest(a)
+        guest = Guest(a, browser)
         guest.link()
         ticket = guest.ticket()
         try:
@@ -263,6 +313,7 @@ class TestSignup(unittest.TestCase):
         a = cluster.complete(*testutil.generate_names(1))[0]
         own = {'Origin': 'https://x-signup.%s' % a.hostname}
         vault = {'Origin': 'https://vault.%s' % a.hostname}
+        browser = Browser()
         def pages():
             for path in ['/', '/name', '/?app=homepage&path=%2F', '/name?ticket=abc']:
                 with a.get(path, 'x-signup') as reply:
@@ -282,14 +333,17 @@ class TestSignup(unittest.TestCase):
                     self.assertGreater(len(reply.content), 100)
         def begin(provider, app='homepage', path='/welcome?from=menu', headers=own):
             return a.post('/begin', 'x-signup', json={'provider': provider, 'app': app, 'path': path}, headers=headers)
-        def info(ticket, headers=own):
-            return a.post('/ticket/info', 'x-signup', json={'ticket': ticket}, headers=headers)
-        def finalise(ticket, name):
+        def info(ticket, headers=own, browser=browser):
+            return a.post('/ticket/info', 'x-signup', json={'ticket': ticket}, headers=browser.shows(ticket, headers))
+        def finalise(ticket, name, browser=browser):
             body = {'ticket': ticket, 'name': name,
                     'owner': {'key': PrivateKey().spki_der().hex(), 'seq': 1},
                     'active': {'key': PrivateKey().spki_der().hex(), 'seq': 2}}
-            with a.post('/finalise', 'x-signup', json=body, headers=vault, timeout=60) as reply:
+            with a.post('/finalise', 'x-signup', json=body, headers=browser.shows(ticket, vault), timeout=60) as reply:
                 return lines_of(reply)
+        def name_page(ticket, cookie=None):
+            headers = {} if cookie is None else {'Cookie': cookie}
+            return a.get('/name?ticket=' + ticket, 'x-signup', headers=headers, allow_redirects=False)
 
         # The pages are the service's own: a node has them before it has a chain
         pages()
@@ -322,9 +376,11 @@ class TestSignup(unittest.TestCase):
         # The development provider: begun, verified at once, named, finalised by the vault's page
         with begin('dev') as reply:
             self.assertEqual(reply.status_code, 200, reply.text)
-            self.assertNotIn('Set-Cookie', reply.headers)
             begun = reply.json()
             self.assertIsNone(begun['url'])
+            # The ticket is issued to this browser: its cookie, and no other
+            self.assertEqual(cookies_of(reply), [browser.keep(begun['ticket'], reply)])
+            self.assertNotIn(browser.held[begun['ticket']].split('=')[1], reply.text)
         ticket = begun['ticket']
         with info(ticket) as reply:
             self.assertEqual(reply.status_code, 200, reply.text)
@@ -356,7 +412,9 @@ class TestSignup(unittest.TestCase):
             with begin('standin') as reply:
                 self.assertEqual(reply.status_code, 200, reply.text)
                 begun = reply.json()
-                given = reply.headers['Set-Cookie']
+                # Two cookies: the round trip's, and the ticket's
+                (given, issued) = cookies_of(reply)
+                self.assertEqual(issued, browser.keep(begun['ticket'], reply))
             self.assertTrue(begun['url'].startswith(provider.url + '/authorize?'), begun['url'])
             self.assertNotIn(begun['ticket'], begun['url'])
             state = begun['url'].split('&state=')[1].split('&')[0]
@@ -384,6 +442,42 @@ class TestSignup(unittest.TestCase):
         (ticket, location) = round_trip('visitor7')
         self.assertEqual(location, '/name?ticket=' + ticket)
         self.assertEqual(provider.asked[-1]['code'], ['visitor7'])
+        # The ticket is in the address; what makes it count is not. A browser that is handed the
+        # address (with no cookie, or with the cookie of a sign-up of its own) is sent to the
+        # first page, is told nothing, and creates nothing.
+        held = browser.held[ticket]
+        self.assertNotIn(held.split('=')[1], location)
+        with begin('dev') as reply:
+            mine = reply.json()['ticket']
+            browser.keep(mine, reply)
+        stranger = Browser()
+        for cookie in [None, browser.held[mine], held.split('=')[0] + '=' + browser.held[mine].split('=')[1]]:
+            with name_page(ticket, cookie) as reply:
+                self.assertEqual(reply.status_code, 303, cookie)
+                self.assertEqual(reply.headers['Location'], back + 'other-browser')
+                self.assertEqual(cookies_of(reply), [])
+            headers = {} if cookie is None else {'Cookie': cookie}
+            with info(ticket, headers=dict(own, **headers), browser=stranger) as reply:
+                self.assertEqual(reply.status_code, 403, cookie)
+                self.assertEqual(reply.json()['code'], 'other-browser')
+                self.assertNotIn('octo-visitor7', reply.text)
+                self.assertEqual(cookies_of(reply), [])
+            with a.post('/finalise', 'x-signup', json={'ticket': ticket, 'name': 'handed0001',
+                        'owner': {'key': PrivateKey().spki_der().hex(), 'seq': 1},
+                        'active': {'key': PrivateKey().spki_der().hex(), 'seq': 2}}, headers=dict(vault, **headers)) as reply:
+                self.assertEqual([line['code'] for line in lines_of(reply)], ['other-browser'], cookie)
+                self.assertEqual(reply.headers['Access-Control-Allow-Origin'], vault['Origin'])
+                self.assertEqual(reply.headers['Access-Control-Allow-Credentials'], 'true')
+        with a.get('/check_name?name=handed0001', 'x-signup') as reply:
+            self.assertFalse(reply.json()['taken'])
+        # In the browser that began it is the page, and the cookie is set again as it was
+        with name_page(ticket, held) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertIn('/name.js', reply.text)
+            self.assertNotIn(held.split('=')[1], reply.text)
+            (again,) = cookies_of(reply)
+            self.assertRegex(again, TICKET_COOKIE)
+            self.assertEqual(again.split(';')[0], held)
         with info(ticket) as reply:
             self.assertEqual(reply.json(), {'state': 'verified', 'handle': 'octo-visitor7', 'provider': 'Stand-in',
                                             'app': 'homepage', 'path': '/welcome?from=menu', 'account': None})
