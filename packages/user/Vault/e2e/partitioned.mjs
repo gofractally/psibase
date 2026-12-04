@@ -37,6 +37,10 @@
 //   port, and the vault's frame's document, which the node refuses a page
 //   of an app's host.
 //
+// - VAULT_PARTITIONED=1 or FRAMES_PARTITIONED=1: the browser is told to free
+//   what its pages no longer use after every few page loads: see
+//   `collectingGarbage`, below, for why a Chromium that plays Safari needs it.
+//
 // It has to be beside a `node_modules` that holds the same `playwright-core`
 // the suite uses.
 import { chromium } from "playwright-core";
@@ -104,6 +108,64 @@ const storagePerTopLevelPage = () => {
         const whole = (name) => typeof name === "string" && name.startsWith("psibase-client-host-frame:");
         L.request = function (name, ...rest) { return request.call(this, whole(name) ? name : mark + name, ...rest); };
     }
+};
+
+/**
+ * CHROMIUM PLAYING SAFARI RUNS OUT OF ROOM FOR COMPILED CODE, and a tab dies:
+ * "Page crashed", and in the browser's log `V8 javascript OOM
+ * (CALL_AND_RETRY_LAST)` from a script engine 0.7 s old with half a megabyte
+ * of heap. flows.mjs's x4-stale-tab-send ended so in three full runs of five;
+ * switching the wallet's account over and over in one tab ends so at the 49th
+ * switch, every time. What was measured (Chromium 1255, arm64):
+ *
+ * - Every page a tab leaves is garbage its process keeps until the page's
+ *   script engine next collects: for one switch of account, 23 MB of heap,
+ *   15 MB of buffers and about 10 MB of COMPILED CODE. Nothing is leaked: one
+ *   collection takes 540 MB of heap back to 34 MB.
+ * - A tab's pages and frames are all of one site (the network's root), so one
+ *   process and one engine serve every page the tab loads, and the engine
+ *   collects by itself only when its heap passes about 520 MB.
+ * - In Chromium the engines of a process (the page's, and each worker's)
+ *   share ONE region for compiled code, which holds about 250 MB here (a page
+ *   that does nothing but make code stops at 252 MB). At 20 switches the
+ *   page's engine holds 198 MB of code: the region fills at about the time
+ *   the heap reaches its own limit.
+ * - The page's engine, finding either full, collects and goes on (the 23rd
+ *   switch). A WORKER that starts when the region is full cannot be given
+ *   room for code, has nothing of its own to collect, and the browser ends
+ *   the whole process. That is the browser's, with nothing of psibase loaded:
+ *   a page holding 252 MB of code that starts a worker which calls into a
+ *   wasm module dies at once (`V8 process OOM
+ *   (WasmTurboshaftWrapperCompilationJob::FinalizeJobImpl)`).
+ * - Where a framed origin's storage is kept apart, every page of an app has
+ *   the vault's frame, and that frame starts a worker: a new engine in the
+ *   tab's process with every load. As any browser (storage shared) an app's
+ *   page has no vault frame and no worker, and the same ninety switches
+ *   pass, the page's engine collecting by itself three times on the way.
+ *
+ * So it is this file's making: Chromium, with what the product does only in a
+ * browser that is not Chromium. What is done about it: after every few loads
+ * of a tab, that tab's engine is told to collect. With it the ninety switches
+ * pass with the heap at 38 MB and 7 MB of code throughout. The pages are not
+ * touched, and nothing is tried twice.
+ *
+ * NOT SHOWN BY THIS: that Safari itself keeps a tab alive through as many
+ * loads (that needs Safari), and that no Chromium-based browser ever takes
+ * the product's kept-apart path, where a tab would die as above after about a
+ * hundred page loads without a collection.
+ */
+const COLLECT_EVERY = 6;
+const collectingGarbage = (context) => (page) => {
+    let session;
+    let loads = 0;
+    page.on("framenavigated", (frame) => {
+        if (frame !== page.mainFrame() || !frame.url().startsWith("https://")) return;
+        if (++loads % COLLECT_EVERY) return;
+        // (One session for the page's life, never detached: a session that is detached takes a
+        // suite's passkey device with it.)
+        session ??= context.newCDPSession(page);
+        void session.then((cdp) => cdp.send("HeapProfiler.collectGarbage")).catch(() => undefined);
+    });
 };
 
 const prepare = async (context) => {
@@ -289,6 +351,11 @@ chromium.launch = async (...args) => {
     browser.newContext = async (...options) => {
         const context = await newContext(...options);
         await prepare(context);
+        if (on("VAULT_PARTITIONED") || on("FRAMES_PARTITIONED")) {
+            const collect = collectingGarbage(context);
+            context.pages().forEach(collect);
+            context.on("page", collect);
+        }
         return context;
     };
     return browser;
