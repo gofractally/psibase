@@ -1032,6 +1032,16 @@
                 </div>
 
                 <!-- Signed in, but the app did not take the sign-in -->
+                <!-- An app's log-out, reached by an address: asked, never done unasked (main.ts `intent=guest`) -->
+                <div id="view-leave" class="si-view" hidden>
+                    <h1 id="leave-title"></h1>
+                    <p class="si-lede" id="leave-detail"></p>
+                    <button class="si-btn si-primary" id="leave-go" type="button">Log out</button>
+                    <p class="si-below">
+                        <button class="si-link" id="leave-stay" type="button">Stay signed in</button>
+                    </p>
+                </div>
+
                 <div id="view-refused" class="si-view" hidden>
                     <h1 id="refused-title"></h1>
                     <p class="si-lede" id="refused-detail"></p>

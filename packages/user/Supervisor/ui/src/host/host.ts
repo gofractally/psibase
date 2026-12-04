@@ -60,6 +60,8 @@ export type Payload =
     | { kind: "session"; id: number; unavailable: true }
     /** The frame's own answer (frame.ts, accounts-of.ts): the accounts the page's app has been entered as in this browser. */
     | { kind: "accounts"; id: number; accounts: string[] }
+    /** The frame's own answer (frame.ts, sign-out.ts): whether the page's app was logged out here. */
+    | { kind: "sign-out"; id: number; done: boolean }
     | { kind: "session-changed" }
     /** The network's name as of `block` (0: the node did not say which). */
     | { kind: "network-name"; id: number; ok: true; name: string; block: number }

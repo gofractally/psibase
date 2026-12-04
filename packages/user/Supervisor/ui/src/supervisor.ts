@@ -1032,6 +1032,32 @@ export class Supervisor implements AppInterface {
         return next;
     }
 
+    // For host/sign-out.ts only: the app of the calling page is logged out, as
+    // the sign-in page has it done for an app (`host:accounts` logout: the
+    // user's token for the app is retired, the app's host is told to drop its
+    // session cookie, the record of who the app is entered as is removed).
+    // The app is the calling page's own, by its origin: this takes no name.
+    // It takes its turn as `hostIdentity` does.
+    hostSignOut(callerOrigin: string): Promise<void> {
+        const run = async () => {
+            // (Where this frame is kept apart, what it knows of the app's sign-in is taken up first: there is
+            // nothing to retire otherwise.)
+            await this.seedFromVault(callerOrigin).catch(() => undefined);
+            try {
+                await networkNamePromise;
+                this.setParentOrigination(callerOrigin);
+                await this.preload([pluginId("host", "auth"), pluginId("host", "accounts")]);
+                this.supervisorCall(getCallArgs("host", "accounts", "active-app", "logout", []));
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
     // The client plugin's transaction being signed, if one is: what the check
     // allowed, and how many transactions have left for it (one may).
     // `seen`: pushes that reached the door; `passed`: those let through.

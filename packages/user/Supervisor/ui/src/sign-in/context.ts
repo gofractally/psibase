@@ -10,7 +10,8 @@ export type View =
     | "working"
     | "done"
     | "refused"
-    | "unsupported";
+    | "unsupported"
+    | "leave";
 
 export interface PageContext {
     session: GuestSession;

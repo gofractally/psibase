@@ -325,11 +325,30 @@ test("an answer that is not a request, a policy that refuses the frame, a framed
     assert.deepEqual(framed.went, [["assign", `${SIGN_IN}?step=account&app=tokens2&path=${back}`]]);
 });
 
-test("signing out and the accounts' page leave at once; a second press is the same round", async () => {
-    const out = await page();
-    await out.account.signOut();
-    assert.equal(out.frames.length, 0);
-    assert.deepEqual(out.went, [["assign", `${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`]]);
+test("signing out asks the supervisor's frame, and visits no address for it; where the frame cannot, the sign-in page, which asks", async () => {
+    // Done by the frame: to the app's first page, and the sign-in page's address is not visited.
+    const asked = [];
+    globalThis.__plugin = { signOut: async () => (asked.push("sign-out"), true) };
+    const done = await page();
+    void done.account.signOut();
+    void done.account.signOut(); // (a second press is the same round)
+    for (let i = 0; i < 200 && !done.went.length; ++i) await new Promise((later) => setTimeout(later, 5));
+    assert.deepEqual(asked, ["sign-out"]);
+    assert.deepEqual(done.went, [["assign", "/"]]);
+    assert.equal(done.frames.length, 0);
+
+    // The frame says it was not done, does not answer it, or there is none: the address, where the visitor is asked.
+    for (const plugin of [{ signOut: async () => false }, { signOut: () => Promise.reject(new Error("no frame")) }, undefined]) {
+        globalThis.__plugin = plugin;
+        const out = await page();
+        await out.account.signOut();
+        assert.equal(out.frames.length, 0);
+        assert.deepEqual(out.went, [["assign", `${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`]]);
+    }
+    globalThis.__plugin = undefined;
+});
+
+test("the accounts' page leaves at once", async () => {
 
     const keys = await page();
     await keys.account.manage();

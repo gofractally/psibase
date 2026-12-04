@@ -43,7 +43,7 @@ export const CLIENT_HOST_PAGE = "/host.html" as const;
  * answers for it: "unavailable"), so a newer page works with an older
  * frame and the other way round.
  */
-export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts"] as const;
+export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out"] as const;
 export type ClientHostAnswer = (typeof CLIENT_HOST_ANSWERS)[number];
 
 export const isClientHostReady = (
@@ -72,8 +72,14 @@ export const isClientHostReady = (
  *   (names only, never the browser's other accounts), for the page's own
  *   list of accounts to switch to; answered by an `accounts` with the same
  *   `id`. It names no app: the frame answers for the app of the origin of
- *   the window that posted, and only to the page it is the frame of.
- * The last three are sent only to a frame that said it answers them.
+ *   the window that posted, and only to the page it is the frame of;
+ * - `sign-out`: THIS app's account leaves this app, now, done by the frame
+ *   itself (the app's session and token are ended and the supervisor's
+ *   record that the visitor left this app is made); answered by a
+ *   `sign-out` with the same `id` and whether it was done. It names no
+ *   app: the frame acts for the app of the origin of the window that
+ *   posted, and for no other. Nothing is navigated.
+ * The last four are sent only to a frame that said it answers them.
  */
 export type ClientPluginRequest = {
     type: typeof CLIENT_PLUGIN_REQUEST;
@@ -85,6 +91,7 @@ export type ClientPluginRequest = {
     | { action: "session"; id: number }
     | { action: "network-name"; id: number }
     | { action: "accounts"; id: number }
+    | { action: "sign-out"; id: number }
 );
 
 /** Supervisor to page. `json` is JSON text. */
@@ -117,7 +124,9 @@ export type ClientPluginPayload =
     | { kind: "network-name"; id: number; ok: true; name: string; block: number }
     | { kind: "network-name"; id: number; ok: false; message: string }
     /** The answer to `accounts`: the accounts this app has been entered as in this browser; none where the frame cannot say. */
-    | { kind: "accounts"; id: number; accounts: string[] };
+    | { kind: "accounts"; id: number; accounts: string[] }
+    /** The answer to `sign-out`: whether the frame ended this app's session itself. Not done: the page visits the sign-in page, which asks. */
+    | { kind: "sign-out"; id: number; done: boolean };
 
 export interface ClientPluginMessage {
     type: typeof CLIENT_PLUGIN_MESSAGE;
@@ -133,7 +142,8 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
         data.action === "close" ||
         ((data.action === "session" ||
             data.action === "network-name" ||
-            data.action === "accounts") &&
+            data.action === "accounts" ||
+            data.action === "sign-out") &&
             typeof data.id === "number") ||
         (data.action === "call" &&
             typeof data.id === "number" &&

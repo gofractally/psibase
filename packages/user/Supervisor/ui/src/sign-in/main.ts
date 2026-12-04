@@ -13,6 +13,7 @@
 // account's active key, for the supervisor's key store.
 import { noteRelogin, takeRelogin } from "./switch-sent";
 import { settleArrivals } from "../arrived-list";
+import { takeLeft } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
 import {
     type GuestSession,
@@ -131,6 +132,7 @@ const views: View[] = [
     "done",
     "refused",
     "unsupported",
+    "leave",
 ];
 
 const show = (view: View) => {
@@ -1535,6 +1537,14 @@ const start = async () => {
     if (window.top === window) await settleArrivals(`${siblingOrigin("transact")}/guest-login`);
     // This load is the round's last step and has already left for the app (last-step.ts).
     if (submitting) return;
+    // Apps the visitor logged out of on the app's own page, where the supervisor's frame there could not write this
+    // page's records (a browser that keeps a framed origin's storage apart: left-list.ts): taken up before anything
+    // is decided for an app, so that none of them is entered again by itself.
+    if (window.top === window)
+        for (const app of takeLeft()) {
+            rememberChoice(app, undefined);
+            await logoutFor(app).catch((e) => console.warn(e));
+        }
     // (Noted now: the round may leave this page before anything asks. See `isQuiet`.)
     isQuiet();
     $("network").textContent = rootName;
@@ -1779,15 +1789,30 @@ const start = async () => {
     // signed in (the network's front page) shows them its own page; any
     // other has the node send them here again, where they are asked which
     // account to use, as on a first visit.
-    // NOT YET GUARDED (e4-not-logged-out-by-an-address is not walked for it): any page can send a visitor to this
-    // address and log them out of the app unasked. Telling the app's own navigation by where it came from was
-    // tried (`sentByApp`, enter.ts) and broke every app's own "Log out": the apps' pages send no referrer. It needs
-    // the node's mark on the navigation, as the switching page has, or a question.
+    // ASKED, NEVER DONE ON THE ADDRESS ALONE (e4-not-logged-out-by-an-address): any page of any site can send a
+    // visitor to this address, and what it names is theirs to write. An app's own "Log out" does not come this way:
+    // its page asks the supervisor's frame under it, which knows which app's page asks (host/sign-out.ts; common-lib
+    // `account.signOut()`). What arrives here is a link, a page that frame could not serve, or somebody else's
+    // doing: the visitor is asked, and only their press on this page logs the app out. Telling the app's own
+    // navigation by where it came from was tried (`sentByApp`, enter.ts) and broke every app's "Log out": the apps'
+    // pages send no referrer.
     if (query.get("intent") === "guest") {
-        working("Signing out", `of ${servedAt}.${rootName}`);
-        await logoutFor(destination.app).catch((e) => console.warn(e));
-        rememberChoice(destination.app, undefined);
-        window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
+        const appOrigin = await resolveAppOrigin(destination.app);
+        const who = accountFor(destination.app);
+        $("leave-title").textContent = `Log out of ${servedAt}.${rootName}?`;
+        $("leave-detail").textContent = who
+            ? `${servedAt}.${rootName} is open as ${who} in this browser. Logging out ends that; your account stays on this browser, and other apps are not affected.`
+            : `Logging out ends what ${servedAt}.${rootName} holds of your account in this browser. Other apps are not affected.`;
+        const go = $<HTMLButtonElement>("leave-go");
+        go.onclick = async () => {
+            go.disabled = true;
+            working("Signing out", `of ${servedAt}.${rootName}`);
+            await logoutFor(destination.app).catch((e) => console.warn(e));
+            rememberChoice(destination.app, undefined);
+            window.location.replace(`${appOrigin}${destination.path}`);
+        };
+        $("leave-stay").onclick = () => window.location.replace(`${appOrigin}${destination.path}`);
+        show("leave");
         return;
     }
 

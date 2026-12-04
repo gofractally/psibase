@@ -24,7 +24,10 @@
 //     page's own list of accounts to switch to;
 //   - it calls this app's client plugin, by the library's one path for it
 //     (`account.call`), AS THE ACCOUNT IT REPORTED: see below;
-//   - it navigates. Signing in, switching, connecting and signing out are
+//   - it asks the supervisor's frame to log THIS app out (`signOut`): the
+//     frame does it for the app of this page's origin, and no address
+//     logs anyone out (the sign-in page asks, at the one that used to);
+//   - it navigates. Signing in, switching and connecting are
 //     VISITS to the supervisor's sign-in page, not calls from this page:
 //     the device's records, the user's token and the app's session cookie
 //     are written there. That page brings the visitor back;
@@ -167,7 +170,12 @@ export interface Account {
      * named account only on the visitor's own press.
      */
     switchTo(name?: string, round?: AccountRound): Promise<void>;
-    /** Leaves this app's account. The visitor comes back to the app's first page, as nobody. */
+    /**
+     * Leaves this app's account: the supervisor's frame under this page
+     * ends the app's session, and the page goes to the app's first page,
+     * as nobody. Where that frame cannot, by a visit to the sign-in page,
+     * which asks first.
+     */
     signOut(): Promise<void>;
     /** The accounts on this browser, their keys, recovery and security. */
     manage(round?: AccountRound): Promise<void>;
@@ -259,8 +267,9 @@ const links: Account["links"] = {
     switchTo: (name, path) =>
         signInPage(name ? { step: "account", switch: name } : { step: "account" }, path),
     // `/sign-in.html?step=account&intent=guest&app=<this app>&path=/`
-    // To the app's FIRST page, not to where they were: that page may be one
-    // a guest cannot see.
+    // The sign-in page ASKS there ("Log out of <app>?"): an address logs
+    // nobody out by itself. Then to the app's FIRST page, not to where
+    // they were: that page may be one a guest cannot see.
     signOut: () => signInPage({ step: "account", intent: "guest" }, "/"),
     // `/sign-in.html?step=manage&app=<this app>&path=<path>`
     manage: (path) => signInPage({ step: "manage" }, path),
@@ -656,6 +665,10 @@ const forget = (key: string) => {
     }
 };
 
+/** How long the supervisor's frame is given to log this app out before the sign-in page is visited for it. */
+const SIGN_OUT_WAIT_MS = 20_000;
+let signingOut: Promise<void> | undefined;
+
 const enterIfSignedIn = () => {
     try {
         if (window.sessionStorage.getItem(ENTERED_KEY)) return;
@@ -810,7 +823,31 @@ export const account: Account = {
         } catch {
             // Not kept.
         }
-        return leave(links.signOut(), { request: false });
+        // BY THE SUPERVISOR'S FRAME UNDER THIS PAGE, which knows which
+        // app's page asks (it reads this page's origin), with no visit:
+        // an ADDRESS that logs out is any site's to send a visitor to, so
+        // the sign-in page only asks at it. Done: to this app's FIRST
+        // page, not to where they were (that page may be one a guest
+        // cannot see). Not done (a frame that does not answer it, or could
+        // not, or took too long): the sign-in page, which asks the visitor
+        // and does it on their press. One at a time, as `leave` has it.
+        return (signingOut ??= (async () => {
+            let done = false;
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+                const { clientPlugin } = await import("./client-plugin");
+                done = await Promise.race([clientPlugin().signOut(), new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), SIGN_OUT_WAIT_MS)))]);
+            } catch {
+                done = false;
+            } finally {
+                clearTimeout(timer);
+            }
+            signingOut = undefined;
+            if (!done) return leave(links.signOut(), { request: false });
+            window.location.assign("/");
+            // (As `leave`: nothing more happens on this page.)
+            return new Promise<void>(() => undefined);
+        })());
     },
     manage: (round) => leave(links.manage(round?.path), { request: false }),
     enterQuietly: () =>
