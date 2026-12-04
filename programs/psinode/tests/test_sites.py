@@ -769,6 +769,120 @@ class TestSites(unittest.TestCase):
             with a.get(path, 'tokens') as reply:
                 reply.raise_for_status()
 
+    # What a site's configuration row does to a file as served: single-page
+    # routing, the site-wide policy, the caching switch and the proxy, alone
+    # and together. Content reached through a proxy is served under the
+    # configuration of the site it is stored on (gofractally/psibase#2402).
+    @testutil.psinode_test
+    def test_site_configuration_as_served(self, cluster):
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites'])
+
+        apps = TestPackage('Apps', '1.0.0').depends('Sites')
+        apps.service('foo', data={'index.html': 'foo home', 'app.js': 'foo script', 'docs/index.html': 'foo docs'})
+        apps.service('bar', data={'about.html': 'bar about', 'app.js': 'bar script'})
+        apps.service('baz', data={'deep.html': 'baz deep'})
+        apps.service('qux')
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [apps])
+            a.install(['Apps'], sources=[dir])
+        a.wait(new_block())
+
+        def served(path, account, headers=NAVIGATE):
+            with a.get(path, account, headers=headers) as reply:
+                return (reply.status_code, reply.text, reply.headers.get('Content-Security-Policy'),
+                        reply.headers.get('Cache-Control'), reply.headers.get('ETag'))
+
+        def act(sender, method, data):
+            a.push_action(sender, 'sites', method, data)
+            a.wait(new_block())
+
+        (status, text, default_policy, cache, etag) = served('/app.js', 'foo')
+        self.assertEqual((status, text, cache), (200, 'foo script', 'no-cache'))
+        (_, _, _, _, bar_etag) = served('/app.js', 'bar')
+
+        # No configuration row: a directory serves its index, a route is missing, files are cached
+        self.assertEqual(served('/docs', 'foo')[:2], (200, 'foo docs'))
+        self.assertEqual(served('/docs/', 'foo')[:2], (200, 'foo docs'))
+        self.assertPlainNotFound(a.get('/a/route', 'foo', headers=NAVIGATE), '/a/route')
+        self.assertEqual(served('/app.js', 'foo', {'If-None-Match': etag})[0], 304)
+
+        # Single-page routing: every route is the index, a static asset is itself
+        act('foo', 'enableSpa', {'enable': True})
+        self.assertEqual(served('/a/route', 'foo')[:2], (200, 'foo home'))
+        self.assertEqual(served('/docs', 'foo')[:2], (200, 'foo home'))
+        self.assertEqual(served('/app.js', 'foo')[:2], (200, 'foo script'))
+        self.assertEqual(served('/missing.js', 'foo')[0], 404)
+        act('foo', 'enableSpa', {'enable': False})
+        self.assertPlainNotFound(a.get('/a/route', 'foo', headers=NAVIGATE), '/a/route')
+
+        # The site-wide policy applies to every file without one of its own
+        site = "default-src 'self'; frame-ancestors 'none'"
+        path = "default-src 'none'"
+        act('foo', 'setCsp', {'path': '*', 'csp': site})
+        act('foo', 'setCsp', {'path': '/app.js', 'csp': path})
+        self.assertEqual(served('/', 'foo')[1:3], ('foo home', site))
+        self.assertEqual(served('/docs/', 'foo')[1:3], ('foo docs', site))
+        self.assertEqual(served('/app.js', 'foo')[1:3], ('foo script', path))
+        # ... and so does it with single-page routing on
+        act('foo', 'enableSpa', {'enable': True})
+        self.assertEqual(served('/a/route', 'foo')[1:3], ('foo home', site))
+        act('foo', 'enableSpa', {'enable': False})
+        # ... and not to another site
+        self.assertEqual(served('/about.html', 'bar')[1:3], ('bar about', default_policy))
+
+        # With caching off, a held version is not recognised
+        act('foo', 'enableCache', {'enable': False})
+        self.assertEqual(served('/app.js', 'foo', {'If-None-Match': etag})[:2], (200, 'foo script'))
+        self.assertEqual(served('/app.js?v=' + etag[1:-1], 'foo')[3], 'no-cache')
+        self.assertEqual(served('/app.js', 'bar', {'If-None-Match': bar_etag})[0], 304)
+        act('foo', 'enableCache', {'enable': True})
+        self.assertEqual(served('/app.js', 'foo', {'If-None-Match': etag})[0], 304)
+
+        # A proxy: the site's own files first, then the proxy's, then the proxy's proxy's
+        act('qux', 'setProxy', {'proxy': 'foo'})
+        act('foo', 'setProxy', {'proxy': 'bar'})
+        act('bar', 'setProxy', {'proxy': 'baz'})
+        self.assertEqual(served('/', 'qux')[:3], (200, 'foo home', site))
+        self.assertEqual(served('/app.js', 'qux')[:3], (200, 'foo script', path))
+        self.assertEqual(served('/about.html', 'qux')[:3], (200, 'bar about', default_policy))
+        self.assertEqual(served('/about.html', 'foo')[:3], (200, 'bar about', default_policy))
+        self.assertEqual(served('/deep.html', 'qux')[:3], (200, 'baz deep', default_policy))
+        self.assertPlainNotFound(a.get('/nowhere.html', 'qux', headers=NAVIGATE), '/nowhere.html')
+        self.assertPlainNotFound(a.get('/nowhere.html', 'baz'), '/nowhere.html')
+
+        # What is found through a proxy is served as the site it is stored on serves it:
+        # that site's policy and caching, and its single-page routing
+        strict = "default-src 'none'; frame-ancestors 'none'"
+        act('bar', 'setCsp', {'path': '*', 'csp': strict})
+        act('bar', 'enableCache', {'enable': False})
+        self.assertEqual(served('/about.html', 'qux')[:3], (200, 'bar about', strict))
+        self.assertEqual(served('/', 'qux')[:3], (200, 'foo home', site))
+        self.assertEqual(served('/app.js', 'qux', {'If-None-Match': etag})[0], 304)
+        self.assertEqual(served('/about.html', 'bar')[:3], (200, 'bar about', strict))
+        (_, _, _, _, about_etag) = served('/about.html', 'bar')
+        self.assertEqual(served('/about.html', 'qux', {'If-None-Match': about_etag})[:2], (200, 'bar about'))
+        act('bar', 'enableCache', {'enable': True})
+        self.assertEqual(served('/about.html', 'qux', {'If-None-Match': about_etag})[0], 304)
+        # A route no site in the chain has is missing ...
+        self.assertPlainNotFound(a.get('/a/route', 'qux', headers=NAVIGATE), '/a/route')
+        # ... until one of them routes as a single page: its index is served, and a
+        # file it lacks is still looked for further along
+        act('foo', 'enableSpa', {'enable': True})
+        self.assertEqual(served('/a/route', 'qux')[:3], (200, 'foo home', site))
+        self.assertEqual(served('/about.html', 'qux')[:3], (200, 'bar about', strict))
+        self.assertEqual(served('/app.js', 'qux')[:3], (200, 'foo script', path))
+        # qux has no files: routing as a single page, its index is missing, and the proxy's is served
+        act('qux', 'enableSpa', {'enable': True})
+        self.assertEqual(served('/a/route', 'qux')[:3], (200, 'foo home', site))
+        self.assertEqual(served('/deep.html', 'qux')[:3], (200, 'baz deep', default_policy))
+
+        # Without the proxy the site is on its own again
+        act('qux', 'enableSpa', {'enable': False})
+        act('qux', 'clearProxy', {})
+        self.assertPlainNotFound(a.get('/about.html', 'qux'), '/about.html')
+        self.assertDefaultPage(a.get('/', 'qux', headers=NAVIGATE))
+
     def assertResponse(self, response, expected):
         response.raise_for_status()
         self.assertEqual(response.text, expected)
