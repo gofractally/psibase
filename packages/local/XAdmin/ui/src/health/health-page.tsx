@@ -1,0 +1,342 @@
+// DATABASE HEALTH (gofractally/psibase#2396): what the node's store, its
+// process and its machine are doing, from the record the node takes once a
+// second (doc/node-files/health-ring.md).
+//
+// The last five minutes are live, over the node's stream; an hour, a day or
+// seven days are asked of the node, which reduces them to intervals. The
+// time chosen in the one row above scopes every chart below it. The tiles and
+// the segment map are always the latest the stream gave.
+//
+// THE PAGE JUDGES NOTHING YET. It shows values; which of them are healthy
+// has not been decided (src/health/thresholds.ts is where that will go).
+import { useMemo, useState } from "react";
+
+import { PageHeading } from "@/components/page-heading";
+
+import { Card, CardContent, CardHeader, CardTitle } from "@shared/shadcn/ui/card";
+import { Label } from "@shared/shadcn/ui/label";
+import { Switch } from "@shared/shadcn/ui/switch";
+
+import { TimeChart } from "./chart";
+import "./health.css";
+import { KindBars, type Part, SegmentMap, SplitBar, Tile } from "./parts";
+import { FLAG, type HealthRecord } from "./record";
+import {
+    BLOCKS,
+    CPU,
+    DISK,
+    LARGEST_BLOCK,
+    MEMORY,
+    type Metric,
+    NEVER_PERFORMED,
+    OPERATIONS,
+    OPERATION_LABELS,
+    PAGE_FAULTS,
+    READER_LAG,
+    RECLAIMABLE,
+    SEGMENT_COUNTS,
+    STORE_SIZE,
+    TRANSACTIONS,
+    WORST_BLOCK,
+    formatBytes,
+    formatCount,
+    formatSeconds,
+    lineOf,
+    memoryTotal,
+    operationRates,
+    pointsOfBuckets,
+    pointsOfRecords,
+} from "./series";
+import { RECORDER_OFF } from "./stream";
+import { useHealthRange, useHealthStream, useRecorder, useSetRecorder } from "./use-health";
+
+const LIVE = 300;
+const TIMES = [
+    { key: "5m", label: "5 minutes", span: undefined },
+    { key: "1h", label: "1 hour", span: 3600 },
+    { key: "24h", label: "24 hours", span: 86400 },
+    { key: "7d", label: "7 days", span: 604800 },
+] as const;
+
+const LIMIT_KIND = ["", "the size it is configured for", "the disk's space"];
+
+const Notice = ({ testId, children }: { testId: string; children: React.ReactNode }) => (
+    <p className="bg-muted/50 rounded-lg border px-3 py-2 text-sm" role="status" data-testid={testId}>
+        {children}
+    </p>
+);
+
+const Section = ({ title, children }: { title: string; children: React.ReactNode }) => (
+    <section className="space-y-3">
+        <h3 className="text-muted-foreground text-xs font-medium uppercase tracking-wide">{title}</h3>
+        {children}
+    </section>
+);
+
+export const HealthPage = () => {
+    const recorder = useRecorder();
+    const setRecorder = useSetRecorder();
+    const present = recorder.data !== undefined && !recorder.data.absent;
+    const stream = useHealthStream(present);
+    const [time, setTime] = useState<(typeof TIMES)[number]["key"]>("5m");
+    const span = TIMES.find((t) => t.key === time)!.span;
+
+    const latest: HealthRecord | undefined = stream.records[stream.records.length - 1];
+    // The node's clock where it is known: the axis ends at the node's "now".
+    const nodeNow = () => (latest ? latest.time + 1 : Math.floor(Date.now() / 1000));
+    const range = useHealthRange(present ? span : undefined, nodeNow);
+
+    const view = useMemo(() => {
+        if (span === undefined) {
+            const to = latest ? latest.time + 1 : Math.floor(Date.now() / 1000);
+            const points = pointsOfRecords(stream.records.filter((r) => r.time >= to - LIVE));
+            return { points, seconds: 1, from: to - LIVE, to };
+        }
+        if (!range.data) return { points: [], seconds: 1, from: 0, to: 1 };
+        return {
+            points: pointsOfBuckets(range.data.buckets, range.data.bucketSeconds),
+            seconds: range.data.bucketSeconds,
+            from: range.data.start,
+            to: range.data.start + range.data.buckets.length * range.data.bucketSeconds,
+        };
+    }, [span, stream.records, latest, range.data]);
+
+    const times = useMemo(() => view.points.map((p) => p.time), [view.points]);
+    const chart = (testId: string, title: string, metrics: Metric[], note?: string, colors?: number[]) => (
+        <TimeChart
+            testId={testId}
+            title={title}
+            note={note}
+            unit={metrics[0].unit}
+            lines={metrics.map((m) => lineOf(m, view.points))}
+            times={times}
+            seconds={view.seconds}
+            from={view.from}
+            to={view.to}
+            colors={colors}
+            stale={span !== undefined && range.isFetching}
+        />
+    );
+    const kinds = useMemo(() => operationRates(view.points), [view.points]);
+    const never = NEVER_PERFORMED.filter((kind) => !kinds.some((k) => k.kind === kind)).map((kind) => OPERATION_LABELS[kind].toLowerCase());
+
+    if (recorder.isLoading) return null;
+    if (recorder.isError)
+        return (
+            <>
+                <PageHeading title="Database health" />
+                <Notice testId="health-error">The node did not answer: {(recorder.error as Error).message}</Notice>
+            </>
+        );
+    if (recorder.data?.absent)
+        return (
+            <>
+                <PageHeading title="Database health" />
+                <Notice testId="health-absent">This node does not record health.</Notice>
+            </>
+        );
+
+    const enabled = recorder.data?.absent === false && recorder.data.enabled;
+    const off = stream.notice === RECORDER_OFF || !enabled;
+    const memory = latest ? memoryTotal(latest) : undefined;
+    const store = latest && !(latest.flags & FLAG.noStore) ? latest : undefined;
+    const machine = latest && !(latest.flags & FLAG.noMachine) ? latest : undefined;
+    const parts: Part[] = latest ? MEMORY.map((m, i) => ({ key: m.key, label: m.label, value: m.of(latest) ?? 0, color: i + 1 })) : [];
+    const segmentSize = store && store.segments > 0 ? store.store_size / store.segments : undefined;
+
+    return (
+        <div className="health-viz space-y-6" data-testid="health-page">
+            <PageHeading
+                title="Database health"
+                description="What the node's store, its process and its machine are doing, sampled once a second."
+                actions={
+                    <div className="flex items-center gap-2">
+                        <Switch
+                            id="health-recorder"
+                            data-testid="health-recorder"
+                            checked={enabled}
+                            disabled={setRecorder.isPending}
+                            onCheckedChange={(now) => setRecorder.mutate(now)}
+                        />
+                        <Label htmlFor="health-recorder" className="text-sm">
+                            Recorder
+                        </Label>
+                    </div>
+                }
+            />
+
+            <div className="space-y-2">
+                {setRecorder.isError ? (
+                    <Notice testId="health-recorder-error">The recorder was not changed: {(setRecorder.error as Error).message}</Notice>
+                ) : null}
+                {stream.status === "too-slow" ? (
+                    <Notice testId="health-stream-lost">
+                        The node closed the live stream because this page did not keep up with it. It is being opened again; the figures
+                        below are the last received.
+                    </Notice>
+                ) : stream.status === "lost" ? (
+                    <Notice testId="health-stream-lost">
+                        The live stream is lost. It is being opened again; the figures below are the last received.
+                    </Notice>
+                ) : null}
+                {off ? (
+                    <Notice testId="health-recorder-off">
+                        The recorder is off: the node is not sampling. What it recorded before can still be read.
+                    </Notice>
+                ) : null}
+                {stream.notice && stream.notice !== RECORDER_OFF ? (
+                    <Notice testId="health-notice">The node says: {stream.notice}</Notice>
+                ) : null}
+                {!off && stream.status === "live" && stream.records.length === 0 ? (
+                    <Notice testId="health-empty">No records yet. The first arrives within a second.</Notice>
+                ) : null}
+            </div>
+
+            <Section title="Now">
+                <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+                    <Tile
+                        testId="tile-head"
+                        label="Head block"
+                        value={latest ? (latest.flags & FLAG.noChain ? "no chain" : latest.head_block.toLocaleString("en-US")) : undefined}
+                        detail={latest && !(latest.flags & FLAG.noChain) ? `irreversible ${latest.irreversible_block.toLocaleString("en-US")}` : undefined}
+                    />
+                    <Tile
+                        testId="tile-store"
+                        label="Store size"
+                        value={store ? formatBytes(store.store_size) : undefined}
+                        share={store && store.store_limit > 0 ? store.store_size / store.store_limit : undefined}
+                        detail={
+                            store
+                                ? store.store_limit > 0
+                                    ? `of ${formatBytes(store.store_limit)}, ${LIMIT_KIND[store.limit_kind] ?? "its limit"}${store.cannot_grow ? "; it could not grow" : ""}`
+                                    : "no limit known"
+                                : undefined
+                        }
+                    />
+                    <Tile
+                        testId="tile-reclaimable"
+                        label="Reclaimable"
+                        value={store ? formatBytes(store.reclaimable) : undefined}
+                        detail={store ? `${store.segments_compactable} of ${store.segments} segments compactable` : undefined}
+                    />
+                    <Tile
+                        testId="tile-memory"
+                        label="Process memory"
+                        value={memory !== undefined ? formatBytes(memory) : undefined}
+                        detail={latest ? `${latest.threads} threads` : undefined}
+                    />
+                    <Tile
+                        testId="tile-disk"
+                        label="Disk free"
+                        value={machine ? formatBytes(machine.volume_free) : undefined}
+                        share={machine && machine.volume_size > 0 ? 1 - machine.volume_free / machine.volume_size : undefined}
+                        detail={machine ? `of ${formatBytes(machine.volume_size)}; the bar is the part used` : undefined}
+                    />
+                    <Tile
+                        testId="tile-machine"
+                        label="Machine memory free"
+                        value={machine ? formatBytes(machine.machine_memory_free_mib * 1048576) : undefined}
+                        detail={machine ? `of ${formatBytes(machine.machine_memory_mib * 1048576)}; load ${(machine.load_x100 / 100).toFixed(2)} on ${machine.cpus} processors` : undefined}
+                    />
+                </div>
+            </Section>
+
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="The time the charts show">
+                <span className="text-muted-foreground text-xs">Charts show the last</span>
+                {TIMES.map((t) => (
+                    <button
+                        key={t.key}
+                        type="button"
+                        data-testid={`health-time-${t.key}`}
+                        aria-pressed={time === t.key}
+                        onClick={() => setTime(t.key)}
+                        className={`rounded-md border px-2.5 py-1 text-xs ${time === t.key ? "bg-primary text-primary-foreground border-transparent font-medium" : "hover:bg-muted"}`}
+                    >
+                        {t.label}
+                    </button>
+                ))}
+                <span className="text-muted-foreground text-xs" data-testid="health-time-note">
+                    {span === undefined
+                        ? "live, one record a second"
+                        : range.isError
+                          ? `The node did not give the range: ${(range.error as Error).message}`
+                          : range.data
+                            ? `each point is the mean of ${formatSeconds(range.data.bucketSeconds)}; the shading is the least to the greatest`
+                            : "asking the node"}
+                </span>
+            </div>
+
+            <Section title="Store">
+                <div className="grid gap-3 lg:grid-cols-2">
+                    {chart("chart-store-size", "Store size", [STORE_SIZE], "The segment file as mapped.")}
+                    {chart("chart-reclaimable", "Reclaimable", [RECLAIMABLE], "Bytes freed in segments that are not free: what compaction would give back.")}
+                    {chart("chart-segments", "Segments", SEGMENT_COUNTS, "Compactable segments are read-only ones with enough freed to be worth compacting.")}
+                    {chart("chart-reader-lag", "Oldest reader lag", [READER_LAG], "How far the oldest reader is behind the end of the recycle queue; 0: none is behind.")}
+                </div>
+                {stream.segments ? (
+                    <SegmentMap testId="segment-map" segments={stream.segments.segments} segmentSize={segmentSize} time={stream.segments.time} />
+                ) : null}
+            </Section>
+
+            <Section title="Activity">
+                <div className="grid gap-3 lg:grid-cols-2">
+                    {chart("chart-operations", "Store operations", [OPERATIONS], "All kinds, by all sessions.")}
+                    <Card className="gap-2 py-4" data-testid="activity-kinds">
+                        <CardHeader className="px-4">
+                            <CardTitle className="text-sm font-medium">Operations by kind</CardTitle>
+                            <p className="text-muted-foreground mt-0.5 text-xs">A second, over the time shown; and the most in one {view.seconds > 1 ? "interval" : "second"}.</p>
+                        </CardHeader>
+                        <CardContent className="px-4">
+                            <KindBars testId="kind-bars" kinds={kinds} />
+                            {never.length ? (
+                                <p className="text-muted-foreground mt-2 text-xs" data-testid="kinds-never">
+                                    Not shown, because this node's engine never performs them: {never.join(", ")}.
+                                </p>
+                            ) : null}
+                        </CardContent>
+                    </Card>
+                </div>
+            </Section>
+
+            <Section title="Process">
+                <Card className="gap-2 py-4">
+                    <CardHeader className="px-4">
+                        <CardTitle className="text-sm font-medium">Process memory now</CardTitle>
+                        <p className="text-muted-foreground mt-0.5 text-xs">
+                            Resident memory by what it holds{memory !== undefined ? `: ${formatBytes(memory)} in all` : ""}.
+                        </p>
+                    </CardHeader>
+                    <CardContent className="px-4">
+                        {memory !== undefined ? (
+                            <SplitBar testId="memory-split" parts={parts} total={memory} />
+                        ) : (
+                            <p className="text-muted-foreground text-xs">Not measured.</p>
+                        )}
+                    </CardContent>
+                </Card>
+                <div className="grid gap-3 lg:grid-cols-2">
+                    {chart("chart-memory", "Process memory", MEMORY)}
+                    {chart("chart-cpu", "Processor time", CPU, "100% is one processor busy for the whole second.")}
+                    {chart("chart-disk", "Disk", DISK, "Bytes the process read from and wrote to storage, and bytes the store synced.")}
+                    {chart("chart-page-faults", "Major page faults", [PAGE_FAULTS])}
+                </div>
+            </Section>
+
+            <Section title="Chain">
+                <div className="grid gap-3 lg:grid-cols-2">
+                    {chart("chart-blocks", "Blocks applied", [BLOCKS])}
+                    {chart("chart-transactions", "Transactions applied", [TRANSACTIONS])}
+                    {chart("chart-worst-block", "Slowest block", [WORST_BLOCK], "The longest time to apply one block in the second.")}
+                    {chart("chart-largest-block", "Largest block", [LARGEST_BLOCK], "The largest block applied in the second.")}
+                </div>
+            </Section>
+
+            <p className="text-muted-foreground text-xs" data-testid="health-footer">
+                {latest
+                    ? `Latest record: ${new Date(latest.time * 1000).toLocaleTimeString()}, number ${formatCount(latest.seq)} since the node started.`
+                    : "No record received."}
+                {stream.dropped ? ` ${stream.dropped} frames or records could not be read.` : ""}
+            </p>
+        </div>
+    );
+};
