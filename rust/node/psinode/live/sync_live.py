@@ -2444,9 +2444,12 @@ class Live(cc.Capture):
                 wrong = [line for line in p2p if 'Wrong message type' in line]
                 # A peer that was killed with SIGKILL while this node was
                 # writing to it: "Broken pipe", once per kill at most.
-                broken = [line for line in p2p if line.rstrip().endswith('Broken pipe')]
+                # (On Linux the same moment reads "Connection reset by peer":
+                # the killed process's socket still had unread data.)
+                broken = [line for line in p2p
+                          if line.rstrip().endswith(('Broken pipe', 'Connection reset by peer', 'End of file'))]
                 if broken:
-                    self.note('%s: %d "Broken pipe" (%d producers were killed with SIGKILL or by a crash point)'
+                    self.note('%s: %d "Broken pipe" or "Connection reset by peer" (%d producers were killed with SIGKILL or by a crash point)'
                               % (n.hostname, len(broken), len(kills) + len(crashes)))
                 other_lines = [line for line in p2p if 'Wrong message type' not in line
                                and not (line in broken and len(broken) <= len(kills) + len(crashes))]
