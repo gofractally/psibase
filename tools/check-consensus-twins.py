@@ -8,6 +8,10 @@ are consensus and on which side.
 A commit passes if it touches no consensus path, touches both sides, or
 says why it has no twin on a line `Consensus-twin: none, <why>`. Exits 1
 if any commit does not pass. Run before a push to the integration line.
+
+A commit that reached the integration line without its reason (the line is
+not rewritten) has it recorded afterwards in doc/consensus/reasons.txt:
+`<full hash> <why>`.
 """
 import subprocess
 import sys
@@ -32,6 +36,19 @@ def load_paths():
     return rules
 
 
+def load_reasons():
+    reasons = {}
+    path = ROOT / 'doc' / 'consensus' / 'reasons.txt'
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.split('#')[0].strip()
+            if line:
+                commit, why = line.split(None, 1)
+                assert len(commit) == 40, line
+                reasons[commit] = why
+    return reasons
+
+
 def side_of(path, rules):
     best = None
     for prefix, side in rules:
@@ -45,6 +62,7 @@ def main():
         print(__doc__)
         sys.exit(2)
     rules = load_paths()
+    recorded = load_reasons()
     failed = 0
     for commit in git('rev-list', '--reverse', '--no-merges', sys.argv[1]).split():
         files = git('show', '--name-only', '--format=', commit).split('\n')
@@ -57,6 +75,8 @@ def main():
         message = git('show', '-s', '--format=%B', commit)
         reason = [l for l in message.splitlines() if l.lower().startswith('consensus-twin:')]
         subject = git('show', '-s', '--format=%h %s', commit).strip()
+        if not reason and commit in recorded:
+            reason = ['recorded afterwards: ' + recorded[commit]]
         if reason:
             print('one side, with a reason: %s\n    %s' % (subject, reason[0]))
             continue

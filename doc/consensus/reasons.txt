@@ -1,0 +1,5 @@
+# Reasons recorded afterwards for commits on the integration line that change
+# consensus paths in one language and did not say why in their message
+# (tools/check-consensus-twins.py). `<full hash> <why>`. The message is the
+# place for it; this file is for the ones that got past.
+8396160f80c01ff9b0b2f95fa6062fea6fcb7550 none, the level of a log line only: the Rust node writes no per-transaction line to lower
