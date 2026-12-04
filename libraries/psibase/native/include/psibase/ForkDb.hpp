@@ -7,6 +7,7 @@
 #include <psibase/UiEvents.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/BlockContext.hpp>
+#include <psibase/HealthCounters.hpp>
 #include <psibase/KvMerkle.hpp>
 #include <psibase/Prover.hpp>
 #include <psibase/Socket.hpp>
@@ -1134,6 +1135,7 @@ namespace psibase
                {
                   head = new_head;
                   assert(!!head->revision);
+                  publishHealthHead(head);
                   return true;
                }
                else
@@ -1228,6 +1230,15 @@ namespace psibase
                // TODO: diff header fields
                check(id == state->blockId(), "blockId does not match");
                state->revision = newRevision;
+               // Node-local statistics (gofractally/psibase#2396): this
+               // thread's own block of counters. No lock, nothing another
+               // thread writes, no allocation.
+               health::blockApplied(
+                   state->blockNum(),
+                   static_cast<std::uint64_t>(
+                       std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - t0)
+                           .count()),
+                   blockPtr.size(), ctx.current.transactions.size());
                // For execute_fork, which makes the block the head
                executedUiEvents = ctx.takeUiEvents(id);
 
@@ -1270,11 +1281,26 @@ namespace psibase
                   return false;
                }
                systemContext->sharedDatabase.setHead(*writer, nextState->revision);
+               publishHealthHead(nextState);
                publishUiEvents(nextState);
                prev = nextState;
             }
          }
          return true;
+      }
+      // Node-local statistics (gofractally/psibase#2396): the head and the
+      // irreversible block for the health sampler, written to the chain
+      // thread's own gauges, each only if it changed. A few loads of a
+      // line this thread owns when nothing did.
+      void publishHealthHead(const BlockHeaderState* state)
+      {
+         auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
+                            state->info.header.time.time_since_epoch())
+                            .count();
+         health::Counters::global().setHead(
+             state->blockId() != Checksum256{}, state->blockNum(),
+             static_cast<std::uint32_t>(std::clamp<std::int64_t>(seconds, 0, 0xffffffffll)),
+             commitIndex);
       }
       // UI events (gofractally/psibase#2311). A block's events are given
       // to the node's hub once the block is the head, so that state read
@@ -1449,6 +1475,7 @@ namespace psibase
          // Do not call commit(). It tries to step forward over blocks that
          // we don't have.
          commitIndex = head->blockNum();
+         publishHealthHead(head);
          byBlocknumIndex.clear();
          byBlocknumIndex.insert({head->blockNum(), head->blockId()});
          // Record the snapshot
@@ -1575,6 +1602,8 @@ namespace psibase
             set_subtree(get_state(get_block_id(newCommitIndex)), "commitIndex");
          }
          commitIndex = newCommitIndex;
+         // Node-local statistics: the irreversible block, if it changed
+         health::Counters::global().setIrreversible(commitIndex);
          return result;
       }
 
@@ -2003,6 +2032,9 @@ namespace psibase
          }
          try
          {
+            // (for the health record: the time to finish the block; its
+            // transactions ran as they arrived)
+            const auto finishStarted = std::chrono::steady_clock::now();
             auto claim = head->getNextProducerClaim(blockContext->current.header.producer);
             // If we're not a valid producer for the next block, then
             // we shouldn't have started block production.
@@ -2031,7 +2063,18 @@ namespace psibase
             assert(!!head->revision);
             byBlocknumIndex.insert({head->blockNum(), head->blockId()});
             auto proof = getBlockProof(revision, blockContext->current.header.blockNum);
-            blocks.try_emplace(id, SignedBlock{blockContext->current, proof, makeData(head)});
+            auto stored =
+                blocks.try_emplace(id, SignedBlock{blockContext->current, proof, makeData(head)})
+                    .first;
+            // Node-local statistics (gofractally/psibase#2396): this
+            // thread's own block of counters, as in execute_block
+            health::blockApplied(
+                head->blockNum(),
+                static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                               std::chrono::steady_clock::now() - finishStarted)
+                                               .count()),
+                stored->second.size(), blockContext->current.transactions.size());
+            publishHealthHead(head);
             PSIBASE_LOG_CONTEXT_BLOCK(blockLogger, blockContext->current.header, id);
             PSIBASE_LOG(blockLogger, info) << "Produced block";
             blockContext.reset();
@@ -2313,6 +2356,7 @@ namespace psibase
          }
 
          systemContext->sharedDatabase.setCallbacks(&dbCallbacks);
+         publishHealthHead(head);
       }
       ~ForkDb() { systemContext->sharedDatabase.setCallbacks(nullptr); }
 

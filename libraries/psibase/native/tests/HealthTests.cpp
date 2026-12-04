@@ -4,19 +4,26 @@
 // is the proof that the two nodes agree: it fails if a field offset, the
 // check, a rule of the record or a rule of the reduction differs.
 
+#include <psibase/HealthCounters.hpp>
 #include <psibase/HealthRecord.hpp>
 #include <psibase/HealthReduce.hpp>
 #include <psibase/HealthRing.hpp>
 #include <psibase/HealthSample.hpp>
+#include <psibase/HealthSampler.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <rapidjson/document.h>
 
 #include <unistd.h>
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <mutex>
+#include <thread>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -776,4 +783,789 @@ TEST_CASE("health recorder: the first record, the clock, the recorder off, group
    CHECK(g.peers == 0xffff);
    CHECK(g.http_connections == 0xffff);
    CHECK(g.threads == 0xffff);
+}
+
+// ---- the per-thread counters ----
+
+TEST_CASE("health counters: no two writers share a line")
+{
+   Counters counters;
+   auto*    a = counters.attach();
+   auto*    b = counters.attach();
+   auto     address = [](const void* p) { return reinterpret_cast<std::uintptr_t>(p); };
+   for (auto p : {address(a), address(b), address(counters.chainAddress()),
+                  address(counters.samplerAddress())})
+      CHECK(p % 128 == 0);
+   auto apart = [&](const void* x, const void* y)
+   {
+      auto d = address(x) > address(y) ? address(x) - address(y) : address(y) - address(x);
+      return d >= 128;
+   };
+   CHECK(apart(a, b));
+   CHECK(apart(a, counters.chainAddress()));
+   CHECK(apart(a, counters.samplerAddress()));
+   CHECK(apart(counters.chainAddress(), counters.samplerAddress()));
+   CHECK(sizeof(ThreadSlot) == 128);
+   CHECK(sizeof(ChainGauges) == 128);
+   CHECK(sizeof(SamplerLine) == 128);
+   counters.detach(a);
+   counters.detach(b);
+}
+
+TEST_CASE("health counters: totals are exact and the worst block belongs to its window")
+{
+   Counters counters;
+   auto&    slot = *counters.attach();
+   // before the first sample: counted, but no window's worst
+   counters.blockApplied(slot, 5, 900, 100, 2);
+   auto t = counters.sample().node;
+   CHECK(t.blocksApplied == 1);
+   CHECK(t.transactionsApplied == 2);
+   CHECK(t.worstBlockUs == 0);
+   CHECK(t.worstBlockNumber == 0);
+   CHECK(t.largestBlockBytes == 0);
+   // a window with three blocks
+   counters.blockApplied(slot, 6, 300, 4000, 1);
+   counters.blockApplied(slot, 7, 700, 200, 0);
+   counters.blockApplied(slot, 8, 100, 300, 5);
+   counters.setHead(true, 8, 1'800'000'000, 6);
+   counters.setPeers(3);
+   ThreadSlot::add(slot.websocketsOpened, 5);
+   ThreadSlot::add(slot.websocketsClosed, 3);
+   ThreadSlot::add(slot.connectionsOpened, 9);
+   ThreadSlot::add(slot.connectionsClosed, 2);
+   ThreadSlot::add(slot.requests, 11);
+   ThreadSlot::add(slot.requestTimeUs, 1234);
+   auto all = counters.sample();
+   t        = all.node;
+   CHECK(t.hasChain);
+   CHECK(t.headBlock == 8);
+   CHECK(t.headBlockTime == 1'800'000'000);
+   CHECK(t.irreversibleBlock == 6);
+   CHECK(t.blocksApplied == 4);
+   CHECK(t.transactionsApplied == 8);
+   CHECK(t.worstBlockUs == 700);
+   CHECK(t.worstBlockNumber == 7);
+   CHECK(t.largestBlockBytes == 4000);
+   CHECK(t.peers == 3);
+   CHECK(t.websockets == 2);
+   CHECK(all.http.connections == 7);
+   CHECK(all.http.requests == 11);
+   CHECK(all.http.requestTimeUs == 1234);
+   // a window without a block
+   t = counters.sample().node;
+   CHECK(t.blocksApplied == 4);
+   CHECK(t.worstBlockUs == 0);
+   CHECK(t.worstBlockNumber == 0);
+   CHECK(t.largestBlockBytes == 0);
+   // sizes and times past 32 bits saturate
+   counters.blockApplied(slot, 9, ~std::uint64_t{0}, ~std::uint64_t{0}, 0);
+   t = counters.sample().node;
+   CHECK(t.worstBlockUs == 0xffffffffu);
+   CHECK(t.worstBlockNumber == 9);
+   CHECK(t.largestBlockBytes == 0xffffffffu);
+   // the irreversible block alone
+   counters.setIrreversible(7);
+   CHECK(counters.sample().node.irreversibleBlock == 7);
+   counters.detach(&slot);
+}
+
+TEST_CASE("health counters: every thread has its own block and a thread that ends keeps its totals")
+{
+   Counters                 counters;
+   std::vector<std::thread> threads;
+   std::atomic<int>         ready{0};
+   std::atomic<bool>        go{false};
+   // two threads apply blocks in the same window; four answer requests
+   for (int i = 0; i < 6; ++i)
+      threads.emplace_back(
+          [&, i]
+          {
+             auto* slot = counters.attach();
+             ++ready;
+             while (!go)
+                std::this_thread::yield();
+             for (std::uint32_t n = 1; n <= 50'000; ++n)
+             {
+                if (i < 2)
+                   counters.blockApplied(*slot, n, n % 1000 + i, 100 + i, 3);
+                else
+                {
+                   ThreadSlot::add(slot->requests, 1);
+                   ThreadSlot::add(slot->requestTimeUs, 7);
+                   ThreadSlot::add(slot->connectionsOpened, 1);
+                   ThreadSlot::add(slot->connectionsClosed, 1);
+                }
+             }
+             counters.detach(slot);
+          });
+   while (ready != 6)
+      std::this_thread::yield();
+   CHECK(counters.threads() == 6);
+   (void)counters.sample();  // window 1 begins
+   go = true;
+   // a sampler reading while the threads write: totals never go back, and
+   // the connections open never wrap below zero
+   std::uint64_t lastBlocks = 0, lastRequests = 0;
+   for (int i = 0; i < 2000; ++i)
+   {
+      auto t = counters.sample();
+      REQUIRE(t.node.blocksApplied >= lastBlocks);
+      REQUIRE(t.http.requests >= lastRequests);
+      // (what began after the ends were read is counted, so it can be
+      // more than the four that are open at once; it is never below none)
+      REQUIRE(t.http.connections <= 200'000);
+      REQUIRE(t.node.worstBlockUs <= 1000);
+      lastBlocks   = t.node.blocksApplied;
+      lastRequests = t.http.requests;
+   }
+   for (auto& thread : threads)
+      thread.join();
+   CHECK(counters.threads() == 0);
+   auto t = counters.sample();
+   CHECK(t.node.blocksApplied == 100'000);
+   CHECK(t.node.transactionsApplied == 300'000);
+   CHECK(t.http.requests == 200'000);
+   CHECK(t.http.requestTimeUs == 1'400'000);
+   CHECK(t.http.connections == 0);
+}
+
+TEST_CASE("health counters: the process's counters give each thread a block once")
+{
+   auto&       global = Counters::global();
+   ThreadSlot* mine   = &threadSlot();
+   CHECK(mine == &threadSlot());
+   auto        before = global.sample();
+   ThreadSlot* other  = nullptr;
+   std::thread(
+       [&]
+       {
+          other = &threadSlot();
+          psibase::health::requestAnswered(40);
+          psibase::health::connectionOpened();
+          psibase::health::blockApplied(3, 10, 20, 2);
+       })
+       .join();
+   CHECK(other != mine);
+   psibase::health::requestAnswered(2);
+   psibase::health::connectionClosed();
+   auto after = global.sample();
+   CHECK(after.http.requests - before.http.requests == 2);
+   CHECK(after.http.requestTimeUs - before.http.requestTimeUs == 42);
+   CHECK(after.http.connections == before.http.connections);
+   CHECK(after.node.blocksApplied - before.node.blocksApplied == 1);
+   CHECK(after.node.transactionsApplied - before.node.transactionsApplied == 2);
+}
+
+// ---- the stream's queue ----
+
+TEST_CASE("health stream: a client that does not keep up is refused")
+{
+   auto frameOf = [](std::size_t size)
+   { return std::make_shared<const std::vector<char>>(size, 'x'); };
+   {
+      // nothing written for 5 seconds while frames wait
+      StreamQueue queue;
+      CHECK(queue.offer(frameOf(385), 1000));
+      CHECK(queue.offer(frameOf(385), 2000));
+      CHECK(queue.offer(frameOf(385), 5999));
+      CHECK(!queue.offer(frameOf(385), 6000));
+      CHECK(queue.size() == 3);
+      queue.clear();
+      CHECK(queue.bytes() == 0);
+      CHECK(queue.front() == nullptr);
+   }
+   {
+      // a client that reads: however long, as long as each write is recent
+      StreamQueue queue;
+      for (std::uint64_t now = 0; now < 100'000; now += 1000)
+      {
+         REQUIRE(queue.offer(frameOf(385), now));
+         REQUIRE(queue.front());
+         queue.written(now + 1);
+         REQUIRE(queue.bytes() == 0);
+      }
+      // an empty queue takes a frame whatever the time since the last write
+      CHECK(queue.offer(frameOf(385), 1'000'000));
+      // a write that completes moves the time: frames may wait as long as
+      // something is written every 5 seconds
+      CHECK(queue.offer(frameOf(385), 1'004'000));
+      queue.written(1'004'500);
+      CHECK(queue.offer(frameOf(385), 1'009'000));
+      CHECK(!queue.offer(frameOf(385), 1'009'500));
+   }
+   {
+      // more than 4 MiB waiting
+      StreamQueue queue;
+      CHECK(queue.offer(frameOf(5 << 20), 0));  // the first frame is taken whatever its size
+      CHECK(!queue.offer(frameOf(1), 1));
+      StreamQueue other;
+      CHECK(other.offer(frameOf(2 << 20), 0));
+      CHECK(other.offer(frameOf(2 << 20), 1));  // exactly 4 MiB
+      CHECK(!other.offer(frameOf(1), 2));
+      other.written(3);
+      CHECK(other.offer(frameOf(1), 4));
+   }
+}
+
+// ---- the sampler thread, with its sources and its clock given by the test ----
+
+namespace
+{
+   Sample fullSample()
+   {
+      Sample s;
+      s.node = NodeTotals{.hasChain            = true,
+                          .headBlock           = 500,
+                          .headBlockTime       = 1'800'000'000,
+                          .irreversibleBlock   = 498,
+                          .blocksApplied       = 10'000,
+                          .transactionsApplied = 20'000,
+                          .worstBlockUs        = 1500,
+                          .worstBlockNumber    = 500,
+                          .largestBlockBytes   = 4096,
+                          .peers               = 3,
+                          .websockets          = 4};
+      s.http = HttpTotals{.connections = 12, .requests = 1'000'000, .requestTimeUs = 5'000'000};
+      s.process.memory = std::array<std::uint64_t, 6>{1 << 30, 2 << 20, 3 << 20,
+                                                      4 << 20, 5 << 20, 6 << 20};
+      s.process.cpuUserUs       = 60'000'000;
+      s.process.cpuSystemUs     = 10'000'000;
+      s.process.threads         = 14;
+      s.process.majorPageFaults = 77;
+      s.process.io        = std::pair{std::uint64_t{1} << 40, std::uint64_t{2} << 40};
+      s.machine.volume    = std::pair{std::uint64_t{1} << 40, std::uint64_t{1} << 39};
+      s.machine.memoryMib = std::pair{std::uint32_t{65536}, std::uint32_t{20000}};
+      s.machine.loadX100  = 250;
+      s.machine.cpus      = 12;
+      StoreTotals store;
+      store.storeSize    = 64 << 20;
+      store.storeLimit   = 1 << 30;
+      store.limitKind    = 1;
+      store.compactor    = true;
+      store.segments     = 2;
+      store.bytesWritten = std::uint64_t{1} << 33;
+      s.store            = store;
+      return s;
+   }
+
+   struct TestClock : Clock
+   {
+      std::atomic<std::uint64_t> ms;
+      explicit TestClock(std::uint64_t start) : ms(start) {}
+      std::uint64_t unixMs() const override { return ms.load(); }
+      // The test moves the clock: look again soon
+      std::chrono::microseconds waitFor(std::uint64_t) const override
+      {
+         return std::chrono::microseconds(0);
+      }
+   };
+
+   struct TestState
+   {
+      std::mutex                                 mutex;
+      Sample                                     sample = fullSample();
+      std::optional<std::vector<frame::Segment>> segments =
+          std::vector<frame::Segment>{{.flags = 1, .freed = 640, .vageMs = 940'000},
+                                      {.flags = 4, .freed = 0, .vageMs = 999'000}};
+      std::atomic<std::uint64_t> samplesTaken{0};
+   };
+   struct TestSources : Sources
+   {
+      std::shared_ptr<TestState> state;
+      explicit TestSources(std::shared_ptr<TestState> state) : state(std::move(state)) {}
+      Sample sample() override
+      {
+         ++state->samplesTaken;
+         std::lock_guard l{state->mutex};
+         return state->sample;
+      }
+      std::optional<std::uint64_t> segments(std::vector<frame::Segment>& out) override
+      {
+         out.clear();
+         std::lock_guard l{state->mutex};
+         if (!state->segments)
+            return std::nullopt;
+         out = *state->segments;
+         return 1'000'000;
+      }
+   };
+
+   struct TestSink : Sink
+   {
+      mutable std::mutex             mutex;
+      std::vector<std::vector<char>> frames;
+      std::atomic<bool>              refuse{false};
+      std::optional<std::string>     closed;
+      std::atomic<bool>              gone{false};
+      bool frame(const Frame& data) override
+      {
+         if (refuse)
+            return false;
+         std::lock_guard l{mutex};
+         frames.push_back(*data);
+         return true;
+      }
+      void close(const char* reason) override
+      {
+         std::lock_guard l{mutex};
+         closed = reason;
+      }
+      bool alive() const override { return !gone; }
+      std::vector<std::uint8_t> types() const
+      {
+         std::lock_guard           l{mutex};
+         std::vector<std::uint8_t> result;
+         for (const auto& f : frames)
+            result.push_back(static_cast<std::uint8_t>(f[0]));
+         return result;
+      }
+      std::vector<std::uint8_t> frameAt(std::size_t i) const
+      {
+         std::lock_guard l{mutex};
+         return {frames[i].begin(), frames[i].end()};
+      }
+      std::size_t count() const
+      {
+         std::lock_guard l{mutex};
+         return frames.size();
+      }
+      std::optional<std::string> closedWith() const
+      {
+         std::lock_guard l{mutex};
+         return closed;
+      }
+   };
+
+   void until(const char* what, auto&& done)
+   {
+      auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while (!done())
+      {
+         INFO("timed out waiting for " << what);
+         REQUIRE(std::chrono::steady_clock::now() < deadline);
+         std::this_thread::sleep_for(std::chrono::microseconds(100));
+      }
+   }
+
+   struct Harness
+   {
+      TempDirectory              dir;
+      std::shared_ptr<TestClock> clock;
+      std::shared_ptr<TestState> state = std::make_shared<TestState>();
+      std::unique_ptr<Service>   service;
+      Ring::OpenResult           opened;
+
+      explicit Harness(std::uint64_t startMs) : clock(std::make_shared<TestClock>(startMs))
+      {
+         start();
+      }
+      std::filesystem::path path() const { return dir.path / std::string(Ring::fileName); }
+      void                  start()
+      {
+         service = std::make_unique<Service>(path(), 600, std::make_unique<TestSources>(state),
+                                             clock, &opened);
+      }
+      void stop() { service.reset(); }
+      // Moves the clock to `ms` and waits for the record that makes due
+      void tick(std::uint64_t ms)
+      {
+         auto before = service->stats().records;
+         clock->ms   = ms;
+         until("a record", [&] { return service->stats().records > before; });
+      }
+      // Gives the sampler time to do something it must not do
+      void settle() { std::this_thread::sleep_for(std::chrono::milliseconds(30)); }
+      std::optional<Record> record(std::uint64_t second)
+      {
+         auto bytes = service->ring().read(second);
+         if (!bytes)
+            return std::nullopt;
+         return Record::decode(*bytes);
+      }
+      std::shared_ptr<TestSink> subscribe()
+      {
+         auto sink = std::make_shared<TestSink>();
+         service->subscribe(sink);
+         until("the backfill", [&] { return sink->count() != 0 || sink->closedWith(); });
+         return sink;
+      }
+   };
+   std::vector<std::uint8_t> le32(std::uint32_t v)
+   {
+      return {static_cast<std::uint8_t>(v), static_cast<std::uint8_t>(v >> 8),
+              static_cast<std::uint8_t>(v >> 16), static_cast<std::uint8_t>(v >> 24)};
+   }
+   std::vector<std::uint8_t> slice(const std::vector<std::uint8_t>& v, std::size_t from,
+                                   std::size_t to)
+   {
+      return {v.begin() + from, v.begin() + to};
+   }
+}  // namespace
+
+TEST_CASE("health sampler: a record on each second, into the slot of that second")
+{
+   // started 300 ms into second 1'800'000'000
+   Harness h(1'800'000'000'300);
+   CHECK(h.opened.what == Ring::Opened::created);
+   CHECK(h.service->enabled());
+   h.settle();
+   CHECK(h.service->stats().records == 0);  // nothing before the first whole second
+   h.clock->ms = 1'800'000'000'999;
+   h.settle();
+   CHECK(h.service->stats().records == 0);
+   h.tick(1'800'000'001'000);
+   auto first = h.record(1'800'000'001);
+   REQUIRE(first);
+   CHECK(first->seq == 0);
+   CHECK(first->flags == flags::first);
+   CHECK(first->time == 1'800'000'001);
+   CHECK(first->websockets == 4);
+
+   // within the same second nothing more
+   h.clock->ms = 1'800'000'001'900;
+   h.settle();
+   CHECK(h.service->stats().records == 1);
+
+   {
+      std::lock_guard l{h.state->mutex};
+      h.state->sample.http.requests += 42;
+   }
+   h.tick(1'800'000'002'004);
+   auto second = h.record(1'800'000'002);
+   REQUIRE(second);
+   CHECK(second->seq == 1);
+   CHECK(second->flags == 0);
+   CHECK(second->requests == 42);
+
+   // the sampler was held up for three seconds: one record, at the second
+   // it woke in, with the whole gap's differences
+   {
+      std::lock_guard l{h.state->mutex};
+      h.state->sample.http.requests += 300;
+   }
+   h.tick(1'800'000'005'250);
+   CHECK(!h.record(1'800'000'003));
+   CHECK(!h.record(1'800'000'004));
+   auto late = h.record(1'800'000'005);
+   REQUIRE(late);
+   CHECK(late->seq == 2);
+   CHECK(late->flags == 0);
+   CHECK(late->requests == 300);
+
+   // the bytes in the file are where the format says
+   auto file = readFile(h.path());
+   REQUIRE(file.size() == 4096 + 600 * recordSize);
+   auto at      = 4096 + (1'800'000'005ull % 600) * recordSize;
+   auto encoded = late->encode();
+   CHECK(std::equal(encoded.begin(), encoded.end(), file.begin() + at));
+
+   // the clock steps back 100 seconds: the next record is at the next
+   // whole second of the new time and says so
+   h.clock->ms = 1'799'999'905'500;
+   h.settle();
+   CHECK(h.service->stats().records == 3);
+   h.tick(1'799'999'906'000);
+   auto back = h.record(1'799'999'906);
+   REQUIRE(back);
+   CHECK(back->seq == 3);
+   CHECK(back->flags == flags::clockBack);
+   // a step back of less than a second is seen too: the second comes
+   // twice, and its slot has the later record
+   h.clock->ms = 1'799'999'905'700;
+   h.settle();
+   h.tick(1'799'999'906'000);
+   auto again = h.record(1'799'999'906);
+   REQUIRE(again);
+   CHECK(again->seq == 4);
+   CHECK(again->flags == flags::clockBack);
+   h.tick(1'799'999'907'000);
+   CHECK(h.record(1'799'999'907)->flags == 0);
+   CHECK(h.state->samplesTaken == 6);  // one sample per record
+   auto stats = h.service->stats();
+   CHECK(stats.records == 6);
+   CHECK(stats.busyNs >= stats.worstNs);
+   CHECK(stats.worstNs > 0);
+}
+
+TEST_CASE("health sampler: a subscriber gets the backfill, the segments, then a record each second")
+{
+   Harness h(1'800'000'000'000);
+   // 400 seconds of history
+   for (std::uint64_t second = 1; second <= 400; ++second)
+      h.tick((1'800'000'000 + second) * 1000);
+   // seconds 150 and 151 are spoiled in the file: one zeroed, one with a wrong check
+   {
+      Ring ring(h.path(), 600, 0);
+      auto bad = *ring.read(1'800'000'151);
+      bad[300] ^= 1;
+      ring.write(bad);
+      std::fstream file(h.path(), std::ios::in | std::ios::out | std::ios::binary);
+      file.seekp(static_cast<std::streamoff>(4096 + (1'800'000'150ull % 600) * recordSize));
+      std::vector<char> zeros(recordSize, 0);
+      file.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
+      REQUIRE(file);
+   }
+   auto sink = h.subscribe();
+   until("backfill and segments", [&] { return sink->count() == 2; });
+   CHECK(sink->types() == std::vector<std::uint8_t>{frame::backfill, frame::segments});
+   auto backfill = sink->frameAt(0);
+   auto count    = readLe(backfill, 1, 4);
+   // the last 300 seconds are 101..=400, less the two spoiled ones
+   CHECK(count == 298);
+   REQUIRE(backfill.size() == 5 + count * recordSize);
+   std::vector<std::uint64_t> times, expected;
+   for (std::size_t i = 0; i < count; ++i)
+      times.push_back(readLe(backfill, 5 + i * recordSize, 8) - 1'800'000'000);
+   for (std::uint64_t s = 101; s <= 400; ++s)
+      if (s != 150 && s != 151)
+         expected.push_back(s);
+   CHECK(times == expected);  // oldest first, the spoiled slots skipped
+   // the segments, as the format packs them
+   auto segments = sink->frameAt(1);
+   CHECK(slice(segments, 1, 5) == le32(1'800'000'400));
+   CHECK(slice(segments, 5, 9) == le32(2));
+   CHECK(slice(segments, 9, 13) == le32(1u | 10 << 6));
+   CHECK(slice(segments, 13, 17) == le32(60));
+   CHECK(slice(segments, 17, 25) == std::vector<std::uint8_t>{4, 0, 0, 0, 1, 0, 0, 0});
+   CHECK(h.service->stats().subscribers == 1);
+
+   // each second: a record; the subscriber is counted among the WebSockets
+   h.tick(1'800'000'401'000);
+   until("the record", [&] { return sink->count() >= 3; });
+   auto record = sink->frameAt(2);
+   CHECK(record[0] == frame::record);
+   REQUIRE(record.size() == 1 + recordSize);
+   RecordBytes bytes;
+   std::copy(record.begin() + 1, record.end(), bytes.begin());
+   auto decoded = Record::decode(bytes);
+   CHECK(decoded.time == 1'800'000'401);
+   CHECK(decoded.websockets == 5);
+   CHECK(h.record(1'800'000'401) == decoded);  // what is sent is what is written
+   // the first sample after a subscriber came sends the segments to everyone once
+   until("the segments", [&] { return sink->count() == 4; });
+   CHECK(sink->types()[3] == frame::segments);
+
+   // unchanged segments are not sent again, however long
+   for (std::uint64_t second = 402; second <= 425; ++second)
+      h.tick((1'800'000'000 + second) * 1000);
+   until("the records", [&] { return sink->count() == 4 + 24; });
+   auto types = sink->types();
+   CHECK(std::all_of(types.begin() + 4, types.end(), [](auto t) { return t == frame::record; }));
+   // a change is sent, but not before 10 seconds have passed since the last frame
+   {
+      std::lock_guard l{h.state->mutex};
+      (*h.state->segments)[1].freed = 6400;
+   }
+   h.tick(1'800'000'426'000);
+   until("record and segments", [&] { return sink->count() == 4 + 24 + 2; });
+   CHECK(slice(sink->types(), 28, 30) == std::vector<std::uint8_t>{frame::record, frame::segments});
+   {
+      std::lock_guard l{h.state->mutex};
+      (*h.state->segments)[1].freed = 12800;
+   }
+   for (std::uint64_t second = 427; second <= 435; ++second)
+      h.tick((1'800'000'000 + second) * 1000);
+   until("nine records", [&] { return sink->count() == 30 + 9; });
+   types = sink->types();
+   CHECK(std::all_of(types.begin() + 30, types.end(), [](auto t) { return t == frame::record; }));
+   h.tick(1'800'000'436'000);
+   until("record and segments", [&] { return sink->count() == 39 + 2; });
+   CHECK(slice(sink->types(), 39, 41) == std::vector<std::uint8_t>{frame::record, frame::segments});
+   CHECK(slice(sink->frameAt(40), 17, 21) == le32(4u | 200 << 6));
+
+   // a second subscriber, and one that is gone
+   auto other = h.subscribe();
+   until("its segments", [&] { return other->count() == 2; });
+   CHECK(h.service->stats().subscribers == 2);
+   sink->gone = true;
+   h.tick(1'800'000'437'000);
+   until("its record", [&] { return other->count() == 3; });
+   CHECK(h.service->stats().subscribers == 1);
+   CHECK(sink->count() == 41);  // nothing is sent to a connection that ended
+
+   // the store's figures are not available: no segments for one who connects
+   {
+      std::lock_guard l{h.state->mutex};
+      h.state->segments.reset();
+   }
+   auto third = h.subscribe();
+   h.tick(1'800'000'438'000);
+   until("its record", [&] { return third->count() == 2; });
+   CHECK(third->types() == std::vector<std::uint8_t>{frame::backfill, frame::record});
+}
+
+TEST_CASE("health sampler: a subscriber that does not keep up is closed and the sampler goes on")
+{
+   Harness h(1'800'000'000'000);
+   h.tick(1'800'000'001'000);
+   auto slow    = h.subscribe();
+   auto fine    = h.subscribe();
+   slow->refuse = true;
+   auto started = std::chrono::steady_clock::now();
+   h.tick(1'800'000'002'000);
+   until("the close", [&] { return slow->closedWith().has_value(); });
+   CHECK(slow->closedWith() == "too slow");
+   CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(2));  // nobody waited
+   h.tick(1'800'000'003'000);
+   until("the other's records",
+         [&]
+         {
+            auto types = fine->types();
+            return std::count(types.begin(), types.end(), frame::record) == 2;
+         });
+   CHECK(h.service->stats().subscribers == 1);
+   CHECK(!fine->closedWith());
+   // one that cannot even take the backfill is closed at once
+   auto never    = std::make_shared<TestSink>();
+   never->refuse = true;
+   h.service->subscribe(never);
+   until("the close", [&] { return never->closedWith().has_value(); });
+   CHECK(h.service->stats().subscribers == 1);
+}
+
+TEST_CASE("health sampler: the recorder setting is the file's; turning it off stops the sampling")
+{
+   Harness h(1'800'000'000'000);
+   h.tick(1'800'000'001'000);
+   h.tick(1'800'000'002'000);
+   auto sink = h.subscribe();
+   until("backfill and segments", [&] { return sink->count() == 2; });
+   auto enabledInFile = [&] { return Ring(h.path(), 600, 0).enabled(); };
+
+   h.service->setEnabled(false);
+   until("the notice", [&] { return sink->count() == 3; });
+   CHECK(sink->frameAt(2) == unhex("047265636f72646572206f6666"));
+   CHECK(!h.service->enabled());
+   until("the byte", [&] { return !enabledInFile(); });
+   auto taken  = h.state->samplesTaken.load();
+   h.clock->ms = 1'800'000'010'000;
+   h.settle();
+   CHECK(h.service->stats().records == 2);  // off: nothing is written
+   CHECK(h.state->samplesTaken == taken);   // and nothing is sampled
+   CHECK(!h.record(1'800'000'010));
+   // a client that connects while it is off: the history, then the notice
+   auto late = h.subscribe();
+   until("backfill and notice", [&] { return late->count() == 2; });
+   CHECK(late->types() == std::vector<std::uint8_t>{frame::backfill, frame::notice});
+   CHECK(readLe(late->frameAt(0), 1, 4) == 2);
+   // ranges still answer from what the ring holds
+   RangePlan plan;
+   REQUIRE(planRange(1'800'000'000, 1'800'000'004, 1, 600, plan) == nullptr);
+   CHECK(readLe(bytesOf(h.service->range(plan)), rangeHeaderSize, 4) == 2);
+
+   // a restart of the node: still off, and no sampler turn writes
+   h.stop();
+   h.start();
+   CHECK(h.opened.what == Ring::Opened::existing);
+   CHECK(!h.service->enabled());
+   h.clock->ms = 1'800'000'020'000;
+   h.settle();
+   CHECK(h.service->stats().records == 0);
+
+   // on again, without a restart
+   h.service->setEnabled(true);
+   until("the byte", enabledInFile);
+   h.tick(1'800'000'021'000);
+   auto first = h.record(1'800'000'021);
+   REQUIRE(first);
+   CHECK(first->seq == 0);
+   CHECK(first->flags == (flags::first | flags::wasOff));
+   h.service->setEnabled(false);
+   until("the byte", [&] { return !enabledInFile(); });
+   h.service->setEnabled(true);
+   until("the byte", enabledInFile);
+   h.tick(1'800'000'022'000);
+   CHECK(h.record(1'800'000'022)->flags == flags::wasOff);
+   h.tick(1'800'000'023'000);
+   CHECK(h.record(1'800'000'023)->flags == 0);
+   // and on after a restart
+   h.stop();
+   h.start();
+   CHECK(h.service->enabled());
+   h.tick(1'800'000'024'000);
+   CHECK(h.record(1'800'000'024)->flags == flags::first);
+}
+
+TEST_CASE("health sampler: a file that is not a ring is put aside when the service starts")
+{
+   Harness h(1'800'000'000'000);
+   h.stop();
+   std::vector<std::uint8_t> other = {'n', 'o', 't', ' ', 'a', ' ', 'r', 'i', 'n', 'g'};
+   writeFile(h.path(), other);
+   h.start();
+   auto aside = h.dir.path / "health.ring.bad-1800000000";
+   CHECK(h.opened.what == Ring::Opened::replaced);
+   CHECK(std::string(h.opened.why) == "shorter than a header");
+   CHECK(h.opened.aside == aside);
+   CHECK(readFile(aside) == other);
+   h.tick(1'800'000'001'000);
+   CHECK(h.record(1'800'000'001));
+}
+
+TEST_CASE("health sampler: a range is answered from the ring while the sampler runs")
+{
+   Harness h(1'800'000'000'000);
+   for (std::uint64_t second = 1; second <= 20; ++second)
+   {
+      {
+         std::lock_guard l{h.state->mutex};
+         h.state->sample.http.requests += second;
+      }
+      h.tick((1'800'000'000 + second) * 1000);
+   }
+   RangePlan plan;
+   REQUIRE(planRange(1'800'000'001, 1'800'000'021, 4, 600, plan) == nullptr);
+   auto answer = bytesOf(h.service->range(plan));
+   REQUIRE(answer.size() == 16 + 4 * bucketSize);
+   // the second bucket: seconds 6..=10, whose requests were 6, 7, 8, 9, 10
+   auto at = 16 + bucketSize;
+   CHECK(readLe(answer, at, 4) == 5);
+   RecordBytes mean;
+   std::copy(answer.begin() + at + 8 + 2 * recordSize, answer.begin() + at + 8 + 3 * recordSize,
+             mean.begin());
+   CHECK(Record::decode(mean).time == 1'800'000'006);
+   CHECK(Record::decode(mean).requests == 8);
+}
+
+TEST_CASE("health sources: the system's figures are there on this platform")
+{
+   auto process = sys::process();
+   CHECK(process.cpuUserUs + process.cpuSystemUs > 0);
+   CHECK(process.threads >= 1);
+   CHECK(process.io.has_value());
+   auto machine = sys::machine();
+   REQUIRE(machine.memoryMib);
+   CHECK(machine.memoryMib->first >= machine.memoryMib->second);
+   CHECK(machine.memoryMib->first > 0);
+   CHECK(machine.loadX100.has_value());
+   auto volume = sys::volume(std::filesystem::temp_directory_path());
+   REQUIRE(volume);
+   CHECK(volume->first >= volume->second);
+   CHECK(volume->first > 0);
+   CHECK(!sys::volume("/nonexistent-health-test-directory"));
+   CHECK(sys::cpus() >= 1);
+   CHECK(sys::storeClockMs() > 0);
+
+   // The memory measurement is reused for 100 times what it cost
+   int           measured = 0;
+   SystemSources sources(std::nullopt, std::filesystem::temp_directory_path(),
+                         [&]() -> std::optional<std::array<std::uint64_t, 6>>
+                         {
+                            ++measured;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                            return std::array<std::uint64_t, 6>{1, 2, 3, 4, 5, 6};
+                         });
+   auto          a = sources.sample();
+   auto          b = sources.sample();
+   REQUIRE(a.process.memory);
+   CHECK((*a.process.memory)[5] == 6);
+   CHECK(b.process.memory == a.process.memory);
+   CHECK(measured == 1);
+   CHECK(!a.store);  // no store: the record says so
+   std::this_thread::sleep_for(std::chrono::milliseconds(260));
+   (void)sources.sample();
+   CHECK(measured == 2);
+   std::vector<frame::Segment> segments;
+   CHECK(!sources.segments(segments));
 }

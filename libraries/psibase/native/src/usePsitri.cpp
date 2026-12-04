@@ -548,6 +548,17 @@ namespace psibase
       return impl->trie->usage();
    }
 
+   storage::health_info SharedDatabase::storageHealth() const noexcept
+   {
+      return impl->trie->health();
+   }
+
+   std::uint32_t SharedDatabase::storageHealthSegments(storage::health_segment* out,
+                                                       std::uint32_t capacity) const
+   {
+      return impl->trie->health_segments(out, capacity);
+   }
+
    void SharedDatabase::onStorageFull(std::function<void(const storage::full_info&)> f)
    {
       impl->trie->on_full(std::move(f));

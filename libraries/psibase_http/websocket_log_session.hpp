@@ -14,6 +14,7 @@ namespace psibase::http
    {
      public:
       explicit websocket_log_session(StreamType&& stream);
+      ~websocket_log_session();
       static void write(std::shared_ptr<websocket_log_session>&& self);
       static void read(std::shared_ptr<websocket_log_session>&& self);
       static void run(std::shared_ptr<websocket_log_session>&& self);

@@ -88,6 +88,13 @@ namespace psibase::http
      public:
       bool pause_read = false;
 
+      // Node-local statistics (gofractally/psibase#2396): when the request
+      // being handled had been read whole. Its reply (or its hand-over to
+      // a WebSocket) is counted, with the time since, on the thread that
+      // makes it, in that thread's own block of counters.
+      std::chrono::steady_clock::time_point request_read;
+      void                                  count_reply();
+
       // Usage metering (gofractally/psibase#2270).
       //
       // The meter (kept so that a request does not copy a shared pointer

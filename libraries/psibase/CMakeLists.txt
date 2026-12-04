@@ -222,6 +222,7 @@ function(add suffix)
             native/src/HealthRecord.cpp
             native/src/HealthRing.cpp
             native/src/HealthSample.cpp
+            native/src/HealthSampler.cpp
             native/src/NativeFunctions.cpp
             native/src/PsizamPolicy.cpp
             native/src/NativeAotCache.cpp

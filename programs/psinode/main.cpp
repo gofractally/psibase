@@ -7,6 +7,7 @@
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/RunQueue.hpp>
 #include <psibase/EventIndexer.hpp>
+#include <psibase/HealthSampler.hpp>
 #include <psibase/Secrets.hpp>
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UsageMeter.hpp>
@@ -1147,7 +1148,10 @@ struct RegionInfo
 const std::uint64_t chainThreadId = psibase::mach_perf::currentThreadId();
 #endif
 
-std::optional<MemStats> getMemStats(const SharedState& state)
+// `cached` false: for the health sampler, which keeps its own measurement
+// for 100 times what it cost and must not wait for the lock a request holds
+// while it measures.
+std::optional<MemStats> getMemStats(const SharedState& state, bool cached = true)
 {
    RegionInfo regions;
    const auto directory = std::filesystem::weakly_canonical(state.databaseDirectory());
@@ -1177,6 +1181,16 @@ std::optional<MemStats> getMemStats(const SharedState& state)
    static std::mutex            cacheMutex;
    static std::optional<Cached> cache;
    std::optional<mp::Memory>    memory;
+   if (!cached)
+   {
+      std::vector<mp::Range> ranges;
+      for (const auto& r : regions.regions)
+         ranges.push_back({r.begin, r.end,
+                           r.group == RegionGroup::wasmCode ? mp::Group::wasmCode
+                                                             : mp::Group::wasmMemory});
+      memory = mp::measureMemory(ranges, directory);
+   }
+   else
    {
       std::lock_guard lock{cacheMutex};
       if (!cache || clock::now() - cache->at >= cache->cost * 100)
@@ -2181,6 +2195,61 @@ void run(const std::string&              db_path,
                         if (boost::asio::has_service<http::server_service>(ectx))
                            boost::asio::use_service<http::server_service>(ectx).stop();
                      }};
+
+   // Database health (gofractally/psibase#2396): a record of the node's
+   // figures once a second in <node directory>/health.ring, from a thread
+   // of its own. Node-local; the routes are under /native/admin/health/.
+   // Without the file the node runs as before and the routes are not there.
+   try
+   {
+      namespace health = psibase::health;
+      auto ringPath = std::filesystem::path(db_path) / std::string(health::Ring::fileName);
+      auto sources  = std::make_unique<health::SystemSources>(
+          system->sharedDatabase, std::filesystem::weakly_canonical(sharedState->databaseDirectory()),
+          // The six kinds of memory, as /native/admin/perf reports them.
+          // The sampler keeps a measurement for 100 times what it cost
+          // (SystemSources::memory).
+          [sharedState]() -> std::optional<std::array<std::uint64_t, 6>>
+          {
+             auto m = getMemStats(*sharedState, false);
+             if (!m)
+                return std::nullopt;
+             return std::array<std::uint64_t, 6>{m->database.value_or(0), m->code,     m->data,
+                                                 m->wasmMemory,           m->wasmCode, m->unclassified};
+          });
+      health::Ring::OpenResult opened;
+      http_config->health = std::make_shared<health::Service>(
+          ringPath, health::Ring::fullCapacity, std::move(sources),
+          std::make_shared<health::SystemClock>(), &opened);
+      if (opened.what == health::Ring::Opened::created)
+         PSIBASE_LOG(psibase::loggers::generic::get(), info)
+             << "health: made " << ringPath.string();
+      else if (opened.what == health::Ring::Opened::replaced)
+         PSIBASE_LOG(psibase::loggers::generic::get(), warning)
+             << "health: " << ringPath.string() << " was not a health ring (" << opened.why
+             << "); it is now " << opened.aside.string() << " and a new file was made";
+   }
+   catch (std::exception& e)
+   {
+      PSIBASE_LOG(psibase::loggers::generic::get(), warning)
+          << "health: not recording: " << e.what();
+   }
+   // Stops the sampler thread before the HTTP server's threads and before
+   // the node's state goes. What it did is said once, in the log.
+   auto stopHealth = psibase::finally{
+       [&http_config]
+       {
+          if (auto& health = http_config->health)
+          {
+             health->stop();
+             auto stats = health->stats();
+             PSIBASE_LOG(psibase::loggers::generic::get(), info)
+                 << "health: sampler stopped after " << stats.records << " records; it worked "
+                 << stats.busyNs / 1000 << " us in all ("
+                 << (stats.records ? stats.busyNs / stats.records / 1000 : 0)
+                 << " us a record), " << stats.worstNs / 1000 << " us at most in one turn";
+          }
+       }};
 
    if (!listen.empty())
    {

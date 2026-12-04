@@ -1,6 +1,8 @@
 #include "http_session_base.hpp"
 
+#include <algorithm>
 #include <cassert>
+#include <psibase/HealthCounters.hpp>
 #include <psibase/UsageMeter.hpp>
 
 namespace beast = boost::beast;
@@ -47,6 +49,9 @@ namespace psibase::http
 
    http_session_base::~http_session_base()
    {
+      // (A connection that became a WebSocket is counted again by what
+      // holds it from then on.)
+      health::connectionClosed();
       if (!_moved)
       {
          PSIBASE_LOG(logger, debug) << "Connection closed";
@@ -54,6 +59,9 @@ namespace psibase::http
    }
    http_session_base::http_session_base(server_state& server) : server(server)
    {
+      // Node-local statistics (gofractally/psibase#2396): this thread's
+      // own block of counters. One load and one store, no lock.
+      health::connectionOpened();
       static_assert(limit > 0, "queue limit must be positive");
       items.reserve(limit);
    }
@@ -127,6 +135,7 @@ namespace psibase::http
       }
 
       // Send the response
+      request_read = steady_clock::now();
       handle_request(server, parser->release(), *this);
 
       // The queue being empty means that we're waiting for the
@@ -218,9 +227,23 @@ namespace psibase::http
       }
    }
 
+   // Node-local statistics (gofractally/psibase#2396): a request answered
+   // and how long that took, from the request being read whole to its
+   // reply being ready, wherever it ran. Written to the block of counters
+   // of the thread this runs on: two loads and two stores, no lock, no
+   // allocation.
+   void http_session_base::count_reply()
+   {
+      auto elapsed = steady_clock::now() - request_read;
+      health::requestAnswered(static_cast<std::uint64_t>(
+          std::max<std::int64_t>(
+              std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count(), 0)));
+   }
+
    // Called by the HTTP handler to send a response.
    void http_session_base::operator()(message_type&& msg)
    {
+      count_reply();
       // This holds a work item
       struct work_impl : work
       {
@@ -257,6 +280,7 @@ namespace psibase::http
 
    void http_session_base::operator()(file_message_type&& msg)
    {
+      count_reply();
       // This holds a work item
       struct work_impl : work
       {
@@ -296,6 +320,7 @@ namespace psibase::http
                                       accept_p2p_websocket_t                            f,
                                       boost::beast::websocket::stream_base::decorator&& decorator)
    {
+      count_reply();
       struct work_impl : work
       {
          http_session_base&                              self;
