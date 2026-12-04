@@ -357,7 +357,11 @@ namespace SystemService
 
   // To the sign-in page. `request` is the vault's and is carried unread.
   const leave = (request, again) => {
-    const to = new URLSearchParams({ app: d.app, path: d.path });
+    // (`via`: the sign-in page is told that it was this page that sent the
+    // visitor, and so that the vault's frame HERE has left its one-time
+    // key for this app with the node; a page of the app's own that sends a
+    // visitor to sign in has not.)
+    const to = new URLSearchParams({ app: d.app, path: d.path, via: "enter" });
     if (typeof request === "string" && request.length <= 512 && /^[A-Za-z0-9._~-]+$/.test(request)) to.set("enter", request);
     if (again) to.set("enterAgain", "1");
     location.replace(signIn + "?" + to);

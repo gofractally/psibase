@@ -72,28 +72,9 @@ export const isNetworkUrl = (url: string): boolean => {
  */
 export const guestBearerFor = (url: string): string | undefined => {
     if (!isNetworkUrl(url)) return undefined;
-    const session = loadGuestSession();
-    if (!session) return undefined;
-    // A passkey's own session names no account, and goes with any request within the network. A session that is
-    // AN ACCOUNT'S (what these pages hold after a sign-up on the vault's page: arrived-list.ts) is never the bearer
-    // of a request that sets a host's session (`sessionRoute`): there a host would take it for who is asking.
-    //
-    // NOT YET RIGHT, and y4-host-learns-only-the-chosen fails for it: the supervisor's other requests to an app's
-    // host (loading its plugins, its queries) still carry this session, because the node answers nothing without an
-    // identity and these pages have no identity that is not an account (a passkey's guest session is made only
-    // where the passkey is used, and a sign-up on the vault's page passes none of these pages). Limiting it to the
-    // supervisor's own services was tried and stopped apps' plugins from loading for a visitor logged out of the
-    // app (dyn-ld and the services' own hosts answer 401). It needs an identity that names no account.
-    return session.guest || !sessionRoute(url) ? session.token : undefined;
-};
-
-/** The routes of any host that set its session or its cookies: never asked under an account's session of this origin's. */
-export const sessionRoute = (url: string): boolean => {
-    try {
-        return ["/common/set-host-cookie", "/common/enter", "/common/accept-session"].includes(new URL(url, window.location.href).pathname);
-    } catch {
-        return false;
-    }
+    // (The guest's: it names no account. After a sign-up on the vault's page it is the same passkey's guest, whose
+    // login that page signed for the supervisor: arrived-list.ts.)
+    return loadGuestSession()?.token;
 };
 
 /**

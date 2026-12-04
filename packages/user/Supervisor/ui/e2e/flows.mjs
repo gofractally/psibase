@@ -529,6 +529,20 @@ const byProviderAs = async (p, handle, to = `${NAME_FORM} #name`) => {
     }
     await p.page.waitForSelector(to, { timeout: T });
 };
+/** What the network-wide visitor cookie says of who this browser is: the token's own words (its payload), or nothing where there is none. */
+const visitorCookie = async (p) => {
+    const cookie = (await p.context.cookies()).find((c) => c.name === "__Secure-VISITOR");
+    try {
+        return cookie ? JSON.parse(Buffer.from(cookie.value.split(".")[1], "base64url").toString()) : undefined;
+    } catch {
+        return { unreadable: true };
+    }
+};
+/** The visitor cookie names no account: it is the passkey's guest (#2390). */
+const visitorIsNoAccount = async (r, p, accounts) => {
+    const says = await visitorCookie(p);
+    expect(r, !!says && !says.unreadable && !accounts.includes(says.sub), `the network-wide visitor cookie says ${JSON.stringify(says)}, and this browser's accounts are ${accounts.join(", ")}`);
+};
 const signUpAtWallet = async (p, name, path = "/") => {
     await p.page.goto(`${WALLET}${path}`);
     await welcome(p.page);
@@ -1032,6 +1046,8 @@ await flow("a1-signup-at-vault", async (r) => {
     const vaultAt = pages.findIndex((u) => u.pathname === "/passkey.html" && u.searchParams.get("do") === "signup");
     expect(r, vaultAt >= 0, "the sign-up did not go by the vault's page for signing up");
     expect(r, vaultAt >= 0 && !pages.slice(vaultAt + 1).some((u) => u.host.startsWith("supervisor.")), `a page of the supervisor was visited after the vault's: ${r.route}`);
+    // The identity every host of the network counts this browser under is the passkey's guest, never the new account.
+    await visitorIsNoAccount(r, p, [p.name]);
     // Nothing of the round is left in the addresses the visitor ends on.
     expect(r, !/ticket=|arrived=/.test(p.page.url()), `the visitor rests on ${p.page.url()}`);
 });
@@ -2275,6 +2291,7 @@ await flow("y4-host-learns-only-the-chosen", async (r) => {
     }
     expect(r, sent.length === 0, `the Bitcoin wallet's host was sent ${other}, who was not chosen for it, in: ${[...new Set(sent)].join(", ")}`);
     expect(r, named.has(chosen), `the Bitcoin wallet's host was never sent ${chosen}; it was sent ${[...named].join(", ") || "nobody"}`);
+    await visitorIsNoAccount(r, p, [chosen, other]);
 });
 
 // ---- A sign-up belongs to the browser that began it: the provider's answer is taken only from that one.

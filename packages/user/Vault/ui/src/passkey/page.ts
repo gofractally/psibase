@@ -49,7 +49,7 @@
 import { rootHost } from "../session";
 import * as store from "../store";
 import { idOf } from "../session";
-import { bytesToHex } from "./account-keys";
+import { bytesToHex, signText } from "./account-keys";
 import { looksLikeWif, wifDecode } from "./common-lib";
 import { fromB64Url, accountOfUserId, userIdFor } from "./labels";
 import { exportedKeyPem } from "./account-keys";
@@ -483,8 +483,11 @@ const signUp = async () => {
     const unlocked = await unlockWith(prf);
     let sealed: { message: string; key: string } | undefined;
     let login: string;
-    let ownLogin: string;
     const credentialId = unlocked.credentialId;
+    // The passkey's GUEST key (what a sign-in page's passkey step logs in with: an identity of this passkey that names
+    // no account). Kept until the account exists, to sign one guest login for the supervisor; wiped then.
+    const guestKey = unlocked.guest.publicKey;
+    const guestSecret = unlocked.guest.secret.slice();
     let keys: ReturnType<typeof publicKeys>;
     try {
         keys = publicKeys(unlocked, account, 0n, 0n);
@@ -506,10 +509,6 @@ const signUp = async () => {
         const active = activeKeyOf(unlocked, account, 0n, 0n);
         try {
             login = await signedLogin(account, app, keys.active.key, active);
-            // And one to the supervisor itself: the session its own pages act under for
-            // this account, since the visitor passes none of them on the way (never the
-            // app's: each sign-in is for one service).
-            ownLogin = await signedLogin(account, "supervisor", keys.active.key, active);
         } finally {
             active.fill(0);
         }
@@ -570,8 +569,20 @@ const signUp = async () => {
     const keysLeft = !sealed || (await putFor("keys", app, `${sealed.message}.${sealed.key}`));
     const fresh = Date.now() - signedAt < (LOGIN_SECONDS - 20) * 1000;
     const loginLeft = fresh && (await putFor("login", app, `${account}.${login}`));
-    // (With which passkey made the account, for the supervisor's record of it. Not secret.)
-    if (fresh) await putOwnLogin(`${account}.${ownLogin}.${credentialId}`);
+    // FOR THE SUPERVISOR: a guest login signed by the passkey's guest key, as its sign-in pages make one where the
+    // passkey is used: public material and one signature, good for two minutes (the node takes none that ends
+    // later). The supervisor's frame at the app exchanges it for the guest's session, which names no account: its
+    // own requests and the network-wide visitor identity go under that, never under an account. With which
+    // passkey made the account, for the supervisor's record of it.
+    try {
+        const exp = Math.floor(Date.now() / 1000) + 110;
+        const named: unknown = await fetch("/common/rootdomain", { cache: "no-store" }).then((r) => (r.ok ? r.json() : undefined));
+        if (typeof named === "string" && named) await putOwnLogin([account, guestKey, exp, signText(`psibase guest login\n${named}\n${exp}`, guestSecret), credentialId].join("."));
+    } catch (e) {
+        console.warn("The guest login was not left for the supervisor:", e);
+    } finally {
+        guestSecret.fill(0);
+    }
     location.replace(appEntry(keysLeft && loginLeft));
 };
 

@@ -20,7 +20,6 @@ const supervisor = `${location.protocol}//supervisor.${location.host.slice(locat
 import type { PasskeyOps } from "./passkey/ops-entry";
 import { epochs } from "./enter/epoch";
 import { here } from "./place";
-import { isAppName, putFor } from "./transit";
 
 const PASSKEY_OPS = "/passkey-ops.js";
 
@@ -35,32 +34,8 @@ const core = new Worker(new URL("./worker.ts", import.meta.url), { type: "module
 // Where this frame is, as far as storage goes (place.ts): the worker cannot look.
 core.postMessage({ place: here() });
 
-/** The app whose page is at the top of this frame, where the browser says and it is an app's of this network. */
-const appAbove = (): string | undefined => {
-    const above = location.ancestorOrigins;
-    const top = above && above.length ? above[above.length - 1] : undefined;
-    if (!top) return undefined;
-    try {
-        const url = new URL(top);
-        const root = location.host.slice(location.host.indexOf(".") + 1);
-        if (url.protocol !== location.protocol || !url.host.endsWith(`.${root}`)) return undefined;
-        const app = url.host.slice(0, url.host.length - root.length - 1);
-        return isAppName(app) ? app : undefined;
-    } catch {
-        return undefined;
-    }
-};
-
-core.onmessage = (event: MessageEvent<{ id: string; detail?: { request?: unknown } }>) => {
-    // A "no key here" answer carries this partition's one-time request (enter/request.ts). It is
-    // left with the node for the app as well, as the entering frame leaves its own (transit.ts
-    // `otk`): if the visitor goes on to make an account, the vault's own page finds it there,
-    // whatever pages of other hosts they pass on the way (gofractally/psibase#2390).
-    const request = event.data?.detail?.request;
-    const app = typeof request === "string" ? appAbove() : undefined;
-    if (app) void putFor("otk", app, request as string);
+core.onmessage = (event: MessageEvent<{ id: string }>) =>
     window.parent.postMessage({ type: "vault-reply", ...event.data }, supervisor);
-};
 
 window.addEventListener("message", (event: MessageEvent) => {
     // Only Supervisor, and only as this frame's own parent.

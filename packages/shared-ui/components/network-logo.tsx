@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import { proxyUrl } from "@psibase/common-lib";
 
-import { useBranding } from "@shared/hooks/use-branding";
+import { brandingNotAsked, useBranding } from "@shared/hooks/use-branding";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 interface Props extends React.ComponentProps<"div"> {
@@ -49,7 +49,8 @@ export const NetworkLogo = ({
         asked ?? (enableBranding && !isLoading ? fallbackName : undefined);
     const [failedSrc, setFailedSrc] = useState<string>();
 
-    const logoSrc = enableBranding && (!quiet || isSuccess)
+    // (Where branding was not asked for the name, no chain account being entered, its logo is not asked for either.)
+    const logoSrc = enableBranding && (!quiet || isSuccess) && !(isSuccess && brandingNotAsked())
         ? proxyUrl(
               "branding",
               logoHash ? `/network_logo?v=${logoHash}` : "/network_logo",

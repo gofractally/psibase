@@ -396,11 +396,8 @@ const proceed = async (appOrigin: string, said: Promise<unknown>): Promise<void>
             // own page, which the sign-in page's round goes by.
             if (!statement) return await toSignIn(true);
             await said;
-            // (Never this origin's own session for an account, to an app's host: the wanted account's session for this app. main.ts `forAppHost`.)
-            const forHost = guest.guest ? guest.token : ((await tokenFor(app, wanted).catch(() => undefined)) ?? "");
-            if (!forHost) return await toSignIn(true);
             leaveBy(`${appOrigin}/common/enter#grant=${statement}`, {
-                token: forHost,
+                token: guest.token,
                 path,
                 maxAge: String(Math.max(0, guest.exp - Math.floor(Date.now() / 1000))),
                 visitorOnly: "1",
@@ -545,8 +542,8 @@ const ask = (now: string, appOrigin: string) => {
 // ------------------------------------------------------------------ start
 
 const start = async () => {
-    // An account made on the vault's own page, which came by none of these pages: taken up, and its sign-in to the supervisor exchanged here (arrived-list.ts).
-    if (window.top === window) await settleArrivals(`${siblingOrigin("transact")}/login`);
+    // An account made on the vault's own page, which came by none of these pages: taken up, and the passkey's guest login exchanged here (arrived-list.ts).
+    if (window.top === window) await settleArrivals(`${siblingOrigin("transact")}/guest-login`);
     // This load is the round's last step and has already left for the app (last-step.ts).
     if (submitting) return;
     if (window.top !== window) return;

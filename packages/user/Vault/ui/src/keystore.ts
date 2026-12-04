@@ -374,9 +374,10 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const dot = waiting?.indexOf(".") ?? -1;
             if (!waiting || dot < 1) return {};
             const account = waiting.slice(0, dot);
-            // The sign-in to the supervisor itself, made with it: taken with it, and only for the same account.
-            const [whose, own, credentialId] = ((await takeOwnLogin()) ?? "").split(".");
-            return { account, login: waiting.slice(dot + 1), ...(whose === account && own ? { own, credentialId: credentialId ?? "" } : {}) };
+            // The passkey's guest login for the supervisor, left with it: taken with it, and only for the same account.
+            const [whose, key, exp, sig, credentialId] = ((await takeOwnLogin()) ?? "").split(".");
+            const guest = whose === account && /^[0-9a-f]{40,400}$/.test(key ?? "") && /^\d{9,12}$/.test(exp ?? "") && /^[0-9a-f]{128}$/.test(sig ?? "") ? { key, exp: Number(exp), sig } : undefined;
+            return { account, login: waiting.slice(dot + 1), ...(guest ? { guest, credentialId: credentialId ?? "" } : {}) };
         }
         case "ks/settings-key": {
             const chain = await chainId();

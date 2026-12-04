@@ -75,7 +75,7 @@ const APP = /^[a-z][a-z0-9-]{0,17}$/;
 
 /**
  * Whether `name` may name an APP's slot. Never the supervisor's or the
- * vault's own host: the slot named for the supervisor holds the sign-in to
+ * vault's own host: the slot named for the supervisor holds what is for
  * the supervisor itself (below), and nothing that takes its app's name from
  * the page above it, or from a request, may reach that slot by saying
  * "supervisor". It is reached by `putOwnLogin` and `takeOwnLogin`, whose
@@ -119,10 +119,11 @@ const read = async (kind: Kind, app: string, how: "take" | "peek" | "own"): Prom
 /** What was left under `kind` for `app`, once. */
 export const takeFor = (kind: Kind, app: string) => read(kind, app, "take");
 /**
- * THE SIGN-IN TO THE SUPERVISOR ITSELF, which the vault's page signs beside
- * an app's when an account is made (passkey/page.ts): left by that page,
- * and taken, once, by the vault's frame under the supervisor's arriving
- * frame (keystore.ts `ks/arrived`). The path is fixed here.
+ * FOR THE SUPERVISOR ITSELF: the guest login that the vault's page signs
+ * with the passkey's guest key when an account is made (passkey/page.ts):
+ * left by that page, and taken, once, by the vault's frame under the
+ * supervisor's arriving frame (keystore.ts `ks/arrived`). It names no
+ * account's session. The path is fixed here.
  */
 export const putOwnLogin = (value: string): Promise<boolean> => putAt("login", OWN, value);
 export const takeOwnLogin = (): Promise<string | undefined> => read("login", OWN, "own");

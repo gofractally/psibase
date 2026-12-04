@@ -12,7 +12,9 @@
 //      for this app. The vault's frame under this one takes it (`ks/arrived`)
 //      and hands it here; it is exchanged for the session (`/login`), and
 //      the node sets it as the app host's cookie by a request from this
-//      origin (`/common/accept-session`, which takes it from no other).
+//      origin (`/common/set-host-cookie`, which takes it from no other).
+//      The network-wide visitor identity is the passkey's GUEST, whose
+//      login the vault's page signed for the supervisor: never an account.
 //   2. WHO THE APP IS ENTERED AS, for the supervisor's plugins: told as a
 //      sign-in page tells them (`adopt-vault-account-for`), so that the
 //      app's pages find the account signed in when they load.
@@ -31,7 +33,7 @@
 import { siblingUrl } from "@psibase/common-lib";
 
 import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
-import { noteArrival, recordArrival } from "./arrived-list";
+import { type GuestProof, noteArrival, recordArrival, redeem } from "./arrived-list";
 import { markSigned } from "./signed-mark";
 import { vaultRequest } from "./vault-client";
 
@@ -59,44 +61,46 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
     const session = (await reply.json()) as { access_token?: unknown };
     if (typeof session.access_token !== "string" || !session.access_token) return "nothing";
 
-    // The app host's session, and with it the identity the network's other hosts count this
-    // browser's requests under: set by the node, by the step every sign-in ends with
-    // (`/common/accept-session`), which takes it from this origin and no other. A sign-in page
-    // makes that step by sending the visitor; here it is a request, since the visitor is on the
-    // app's host already. Its answer is a page for a visitor and is not read: if the host was not
-    // given its session, the node sends the visitor to sign in when the entering page goes on.
-    await fetch(`${appOrigin}/common/accept-session`, {
+    // THE APP HOST'S SESSION, set by the node on this origin's request and no other's.
+    const set = await fetch(`${appOrigin}/common/set-host-cookie`, {
         method: "POST",
-        mode: "no-cors",
         credentials: "include",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ token: session.access_token, maxAge: String(30 * 24 * 3600), path: "/" }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "SESSION", value: session.access_token, maxAge: 30 * 24 * 3600, httpOnly: true }),
     });
+    if (!set.ok) return "nothing";
 
-    // Who the app is entered as, for the plugins; and the account, for the sign-in pages (arrived-list.ts), with the
-    // sign-in the vault's page made to the supervisor itself.
-    const own = typeof (arrived as { own?: unknown }).own === "string" ? (arrived as { own: string }).own : undefined;
-    const credentialId = typeof (arrived as { credentialId?: unknown }).credentialId === "string" ? (arrived as { credentialId: string }).credentialId : "";
+    // THE GUEST: the passkey's guest login, which the vault's page signed for the supervisor, exchanged here for a
+    // session that names no account. The network-wide visitor identity is set from IT and never from an account's
+    // session (`visitorOnly`: the step every sign-in ends with, made as a request, sets that one cookie and leaves
+    // the host's session alone); the supervisor's own requests go under it.
+    const said = arrived as { guest?: GuestProof; credentialId?: unknown };
+    const proof = said.guest && typeof said.guest.key === "string" && typeof said.guest.sig === "string" && typeof said.guest.exp === "number" ? said.guest : undefined;
+    const credentialId = typeof said.credentialId === "string" ? said.credentialId : "";
+    const guest = proof ? await redeem(siblingUrl(null, "transact", "/guest-login"), proof) : undefined;
+    if (guest) {
+        await fetch(`${appOrigin}/common/accept-session`, {
+            method: "POST",
+            mode: "no-cors",
+            credentials: "include",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ token: guest.token, maxAge: String(Math.max(0, guest.exp - Math.floor(Date.now() / 1000))), path: "/", visitorOnly: "1" }),
+        }).catch(() => undefined);
+    }
+
+    // Who the app is entered as, for the plugins; and the account, for the sign-in pages (arrived-list.ts).
     try {
         const held = await vaultRequest("host", "host", { op: "ks/held", app });
         const apart = held.ok && (held.value as { partition?: boolean }).partition === true;
         if (apart) {
-            // This frame's storage is the app's partition: the sign-in goes on UNEXCHANGED, for a sign-in page to
-            // exchange where it will keep the session. No token is put where it travels.
-            noteArrival({ app, account, credentialId, ...(own ? { login: own, until: Date.now() + 240_000 } : {}) });
+            // This frame's storage is the app's partition. For the sign-in pages the guest login goes on UNEXCHANGED
+            // (no token is put where it travels); this frame keeps the guest's session for its own requests, as a
+            // frame of this origin keeps one, and nothing that says which accounts the browser has.
+            noteArrival({ app, account, credentialId, ...(proof ? { proof } : {}) });
+            if (guest) window.localStorage.setItem("psibase.guest-session.v1", JSON.stringify({ ...guest, credentialId }));
         } else {
-            // This frame's storage IS the sign-in pages': the session is made and kept here, as they keep theirs.
-            let made: { token: string; exp: number } | undefined;
-            if (own) {
-                const mine = await fetch(siblingUrl(null, "transact", "/login"), {
-                    method: "POST",
-                    headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
-                    body: new Blob([fromB64Url(own).buffer as ArrayBuffer]),
-                }).catch(() => undefined);
-                const said = mine?.ok ? ((await mine.json()) as { access_token?: unknown }) : {};
-                if (typeof said.access_token === "string" && said.access_token) made = { token: said.access_token, exp: Math.floor(Date.now() / 1000) + 30 * 24 * 3600 - 60 };
-            }
-            recordArrival({ app, account, credentialId }, made);
+            // This frame's storage IS the sign-in pages': recorded at once, with the guest's session.
+            recordArrival({ app, account, credentialId }, guest);
         }
         markSigned(true);
         const { startLegacySupervisor } = await import("./legacy-start");

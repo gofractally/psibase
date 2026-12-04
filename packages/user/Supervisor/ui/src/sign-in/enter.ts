@@ -14,8 +14,15 @@ const query = new URLSearchParams(window.location.search);
 export const enterParams = (): Record<string, string> => {
     const enter = query.get("enter");
     if (!enter) return {};
-    return { enter, ...(query.get("enterAgain") === "1" ? { enterAgain: "1" } : {}) };
+    return { enter, ...(query.get("enterAgain") === "1" ? { enterAgain: "1" } : {}), ...(viaEnteringPage() ? { via: "enter" } : {}) };
 };
+
+/**
+ * Whether it was the app's ENTERING PAGE ITSELF that sent the visitor (it says so: `via`), and not a page of the
+ * app's own that asked the vault's frame for a request and came with it. Only the entering page's frame is known
+ * to have left its one-time key with the node for the app (gofractally/psibase#2390).
+ */
+export const viaEnteringPage = (): boolean => query.get("via") === "enter" && query.has("enter");
 
 /** Whether this page was opened from an app's entering page. */
 export const fromEnteringPage = (): boolean => query.has("enter");

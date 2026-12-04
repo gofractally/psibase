@@ -10,16 +10,16 @@
 // sign-in pages').
 //
 // WHAT IS NOTED: the account, the app it was made on the way into, which
-// passkey made it, and THE SIGN-IN TO THE SUPERVISOR ITSELF that the vault's
-// page signed beside the app's, UNEXCHANGED: it is good once, for five
-// minutes from its signing, and for nothing but a session of this origin's
-// own. A sign-in page that is opened in that time exchanges it
-// (`settleArrivals`); after that it is worth nothing. NO SESSION TOKEN IS
-// EVER PUT IN THIS COOKIE: where the arriving frame's storage is the
-// sign-in pages' own it exchanges the sign-in itself and keeps the session
-// where they keep theirs (`recordArrival`), and writes no cookie at all.
-// The cookie is this host's only (`__Host-`, SameSite=Strict), lasts five
-// minutes, and is removed when it is first taken up.
+// passkey made it, and THE PASSKEY'S GUEST LOGIN that the vault's page
+// signed for the supervisor, UNEXCHANGED: a public key, a time and one
+// signature, good for two minutes, for a session that names no account (the
+// same guest a sign-in page's passkey step logs in). A sign-in page that is
+// opened in that time exchanges it (`settleArrivals`); after that it is
+// worth nothing. NO SESSION TOKEN IS EVER PUT IN THIS COOKIE: where the
+// arriving frame's storage is the sign-in pages' own, the session it
+// exchanged is kept where they keep theirs (`recordArrival`), and no cookie
+// is written. The cookie is this host's only (`__Host-`, SameSite=Strict),
+// lasts five minutes, and is removed when it is first taken up.
 import { markSigned } from "./signed-mark";
 
 const secure = window.location.protocol === "https:";
@@ -35,16 +35,37 @@ export interface Arrival {
     account: string;
     /** Base64url id of the passkey that made the account; "" if it was not said. */
     credentialId: string;
-    /** The account's signed sign-in to the supervisor itself (packed, base64url), not exchanged; and until when it may still be good (ms). */
-    login?: string;
-    until?: number;
+    /** The passkey's guest login for the supervisor, not exchanged. */
+    proof?: GuestProof;
 }
 
-/** A session of this origin's own, as the sign-in pages keep one (guest-session.ts). */
+/** A guest login as the node takes it: the key (hex DER), when it ends (seconds), the signature (hex r || s). */
+export interface GuestProof {
+    key: string;
+    exp: number;
+    sig: string;
+}
+
+/** The guest's session, as the sign-in pages keep it (guest-session.ts). */
 export interface OwnSession {
     token: string;
+    guest: string;
     exp: number;
+    publicKey: string;
 }
+
+/** Exchanges a guest login for the guest's session, at `address` (the transaction service's `/guest-login`). Nothing if it is not taken. */
+export const redeem = async (address: string, proof: GuestProof): Promise<OwnSession | undefined> => {
+    try {
+        if (proof.exp <= Date.now() / 1000 + 2) return undefined;
+        const reply = await fetch(address, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(proof) });
+        const made = reply.ok ? ((await reply.json()) as { access_token?: unknown; guest?: unknown; exp?: unknown }) : {};
+        if (typeof made.access_token !== "string" || !made.access_token || typeof made.guest !== "string" || typeof made.exp !== "number") return undefined;
+        return { token: made.access_token, guest: made.guest, exp: made.exp, publicKey: proof.key };
+    } catch {
+        return undefined;
+    }
+};
 
 const b64 = (text: string) => btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unb64 = (value: string) => atob(value.replace(/-/g, "+").replace(/_/g, "/"));
@@ -79,7 +100,7 @@ export const noteArrival = (arrival: Arrival): void => {
     write([...read().filter((a) => !(a.app === arrival.app && a.account === arrival.account)), arrival].slice(-MOST));
 };
 
-/** The accounts become the sign-in pages' own: listed with their passkey, chosen for their app, the last one current; and `session`, where the pages hold none that is still good. */
+/** The accounts become the sign-in pages' own: listed with their passkey, chosen for their app, the last one current; and the guest's `session`, where the pages hold none that is still good. */
 const record = (arrived: Arrival[], session?: OwnSession): void => {
     const device = JSON.parse(window.localStorage.getItem(DEVICE_KEY) ?? "{}") as {
         accounts?: { name: string; credentialId?: string }[];
@@ -109,7 +130,7 @@ const record = (arrived: Arrival[], session?: OwnSession): void => {
     if (session) {
         const held = JSON.parse(window.localStorage.getItem(SESSION_KEY) ?? "null") as { exp?: number } | null;
         if (!held || typeof held.exp !== "number" || held.exp <= Date.now() / 1000 + 60)
-            window.localStorage.setItem(SESSION_KEY, JSON.stringify({ token: session.token, guest: "", exp: session.exp, publicKey: "", credentialId: passkey ?? "" }));
+            window.localStorage.setItem(SESSION_KEY, JSON.stringify({ ...session, credentialId: passkey ?? "" }));
     }
     markSigned(true);
 };
@@ -130,7 +151,7 @@ export const recordArrival = (arrival: Arrival, session?: OwnSession): void => {
  */
 export const takeUpArrivals = (): void => {
     const arrived = read();
-    const waiting = arrived.filter((a) => a.login && (a.until ?? 0) > Date.now());
+    const waiting = arrived.filter((a) => a.proof && a.proof.exp > Date.now() / 1000);
     const done = arrived.filter((a) => !waiting.includes(a));
     if (!done.length) return;
     try {
@@ -143,28 +164,17 @@ export const takeUpArrivals = (): void => {
 
 /**
  * For a sign-in page, as it starts: everything that was noted is taken up,
- * and the last arrival's sign-in to the supervisor, if it may still be
- * good, is exchanged for this origin's session HERE, by the page that will
- * keep it. `login`: this network's sign-in address. The cookie is removed
- * first: whatever comes of the exchange, the sign-in is not left in it.
+ * and the last arrival's guest login, if it may still be good, is exchanged
+ * for the guest's session HERE, by the page that will keep it. `address`:
+ * this network's guest-login address. The cookie is removed first: whatever
+ * comes of the exchange, nothing is left in it.
  */
-export const settleArrivals = async (login: string): Promise<void> => {
+export const settleArrivals = async (address: string): Promise<void> => {
     const arrived = read();
     if (!arrived.length) return;
     write([]);
-    let session: OwnSession | undefined;
-    const last = [...arrived].reverse().find((a) => a.login && (a.until ?? 0) > Date.now());
-    if (last?.login) {
-        try {
-            const b64 = last.login.replace(/-/g, "+").replace(/_/g, "/");
-            const packed = Uint8Array.from(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
-            const reply = await fetch(login, { method: "POST", headers: { "Content-Type": "application/octet-stream", Accept: "application/json" }, body: new Blob([packed.buffer as ArrayBuffer]) });
-            const made = reply.ok ? ((await reply.json()) as { access_token?: unknown }) : {};
-            if (typeof made.access_token === "string" && made.access_token) session = { token: made.access_token, exp: Math.floor(Date.now() / 1000) + 30 * 24 * 3600 - 60 };
-        } catch {
-            // Not exchanged: the pages have no session, and the passkey makes one.
-        }
-    }
+    const last = [...arrived].reverse().find((a) => a.proof);
+    const session = last?.proof ? await redeem(address, last.proof) : undefined;
     try {
         record(arrived, session);
     } catch {
