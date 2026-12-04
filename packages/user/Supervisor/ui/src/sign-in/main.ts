@@ -241,8 +241,28 @@ const forgetPasskeyHint = () => {
 // them the button says what it will do with the name as typed, "Log in"
 // for a name that is an account, "Sign up" for one that is free, and both
 // while that is not known.
-const mayCreateAnother = () => heldAccounts().length > 0;
+//
+// "LOG IN TO ANOTHER ACCOUNT" (`step=account&intent=login`, from the
+// accounts' own button): the same form and the same `signIn`, for an
+// account that exists and that this browser does not list. Its name is
+// typed and its passkey signs in. Nothing is created from that screen: a
+// name that is not an account greys the button out and is said to be none,
+// as for a stranger, and the ways to make an account are the accounts' two
+// other buttons.
+const logInScreen = step === "account" && query.get("intent") === "login" && !query.get("name");
+const mayCreateAnother = () => !logInScreen && heldAccounts().length > 0;
 const neutralButton = () => (mayCreateAnother() ? "Sign up or log in" : "Log in");
+/** What is said of a name that is no account, where one cannot be made from it. */
+const noSuchAccount = async (name: string) => {
+    if (logInScreen) return `There is no account called ${name}. Check the spelling.`;
+    const providers = await signupProviders();
+    return (
+        `There is no account called ${name}. ` +
+        (providers.length
+            ? `New here? Use ${providers.length === 1 ? `"${providerButtonLabel(providers[0])}"` : "one of the buttons"} below to make an account.`
+            : "Check the spelling.")
+    );
+};
 let labelSeq = 0;
 let labelTimer: number | undefined;
 
@@ -311,14 +331,9 @@ const labelButtonForName = async (delay = 0) => {
     button.disabled = !usable;
     labelled = `${loginOnly}:${name}`;
     if (missing) {
-        const providers = await signupProviders();
+        const said = await noSuchAccount(name);
         if (seq !== labelSeq || $("view-welcome").hidden) return;
-        setNotice(
-            `There is no account called ${name}. ` +
-                (providers.length
-                    ? `New here? Use ${providers.length === 1 ? `"${providerButtonLabel(providers[0])}"` : "one of the buttons"} below to make an account.`
-                    : "Check the spelling."),
-        );
+        setNotice(said);
     } else if (loginOnly && /^There is no account called /.test($("notice").textContent ?? "")) {
         setNotice();
     }
@@ -486,7 +501,8 @@ const resumeSignupFirst = async (): Promise<boolean> => {
 const renderProviders = async () => {
     const section = $("start-new");
     const list = $("start-providers");
-    const providers = mayCreateAnother() ? [] : await signupProviders();
+    // (Nor on "Log in to another account": that screen makes no account.)
+    const providers = logInScreen || mayCreateAnother() ? [] : await signupProviders();
     list.textContent = "";
     for (const provider of providers) {
         const button = document.createElement("button");
@@ -519,7 +535,7 @@ const renderWelcome = () => {
         : "Enter your username, and your passkey signs you in.";
     void renderProviders();
     const name = $<HTMLInputElement>("start-name");
-    if (!name.value && holder.name) name.value = holder.name;
+    if (!logInScreen && !name.value && holder.name) name.value = holder.name;
     setButton(neutralButton());
     void labelButtonForName();
     if (accountStep) {
@@ -546,6 +562,12 @@ const renderWelcome = () => {
         });
     } else {
         setBelow("");
+    }
+    if (logInScreen) {
+        $("headline").textContent = "Log in to another account";
+        $("lede").textContent = "Enter its username. Its passkey signs you in.";
+        // (To the accounts: the step before this one is not an entry of its own to go back to.)
+        setBelow("", { label: "Back", run: () => go("account") });
     }
 
     if (destination.explicit) {
@@ -1251,13 +1273,7 @@ const readStart = async (): Promise<{ name: string; exists: boolean } | undefine
         // is never turned into a sign-up here: a first account starts with
         // the buttons under "New here?".
         renderWelcome();
-        const providers = await signupProviders();
-        setNotice(
-            `There is no account called ${name}. ` +
-                (providers.length
-                    ? `New here? Use ${providers.length === 1 ? `"${providerButtonLabel(providers[0])}"` : "one of the buttons"} below to make an account.`
-                    : "Check the spelling."),
-        );
+        setNotice(await noSuchAccount(name));
         return undefined;
     }
     if (!found.exists && (found.problem || !NAME_RULE.test(name) || name.endsWith("-"))) {
@@ -1380,7 +1396,7 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
             // signed in to it.
             setCurrent(name);
             const intent = query.get("intent");
-            if (step === "manage" || (accountStep && intent && intent !== "new")) {
+            if (step === "manage" || (accountStep && intent && intent !== "new" && intent !== "login")) {
                 const kept = new URLSearchParams(window.location.search);
                 kept.delete("failed");
                 window.location.replace(`${window.location.pathname}?${kept}`);
@@ -2039,6 +2055,13 @@ const start = async () => {
         // A new account always starts the same way, signed in or not: a
         // name on the first screen, then a passkey of its own. Asking for
         // "another account" without a name is asking for that screen.
+        // "Log in to another account", from the accounts: the first
+        // screen's form, for an account that exists (see `logInScreen`).
+        if (logInScreen) {
+            $<HTMLInputElement>("start-name").value = "";
+            renderWelcome();
+            return;
+        }
         if (query.get("intent") === "new" && !query.get("name")) {
             renderWelcome();
             $<HTMLInputElement>("start-name").value = "";

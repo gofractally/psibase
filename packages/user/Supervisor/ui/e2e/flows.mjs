@@ -134,6 +134,7 @@ const FLOWS = [
     { id: "a5-login", start: "a", state: 5, choice: "log in by typing the name", end: "the wallet, as the account", max: [7, 8], why: ["E S K S L R A", "E S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
     { id: "c5-login", start: "c", state: 5, choice: "\"Sign in\" on the home page, then the name", end: "the home page, as the account", max: [8, 9], why: ["A, and A once more (begun as the home page on the last visit's word, it loads itself anew as the landing page), S K S L R A", "A A S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
     { id: "a5-login-cancelled", start: "a", state: 5, choice: "log in by name; the passkey prompt is cancelled once, then used", end: "the first screen, which says no passkey was used, and then the wallet", max: [9, 10], why: "as a5-login, and K S once more for the prompt that was cancelled", passkey: 2, presses: 2, asked: 0 },
+    { id: "d5-login-another", start: "d", state: "4, and the visitor has another account that this browser does not list (its passkey is on the device)", choice: "the accounts' \"Log in to another account\", then that account's name", end: "the wallet, as the account that was typed; the accounts then list both", max: [7, 8], why: ["S S K S L R A: the accounts, the log-in screen in their place, the passkey on the vault's page, and the round's end as for any typed log-in", "S S K S G S R A: the wallet's pages do not hold that account's keys, so the vault's page gives them; the request came with the visitor from the wallet's page"], passkey: 1, presses: 2, asked: 0 },
 ];
 
 // ------------------------------------------------------------- the targets
@@ -1276,6 +1277,87 @@ await flow("a5-login-cancelled", async (r) => {
         end: { host: wallet, as: p.name },
         back: { names: [p.name] },
     });
+});
+
+// LOG IN TO ANOTHER ACCOUNT (the accounts' own button): a visitor with two accounts, of which this
+// browser lists one. The other was signed up here first and then signed out of the browser, so its
+// passkey is on the device and nothing else of it is. From the wallet's menu to the accounts; the
+// button; the other account's name; its passkey; the wallet as that account. The screen makes no
+// account: it offers no way to, and a name that is no account cannot be sent.
+await flow("d5-login-another", async (r) => {
+    const p = await fresh("seven");
+    const other = newName("fq");
+    await signUpAtWallet(p, other);
+    await signOutOfBrowser(p);
+    const credentials = async () => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials.map((c) => c.credentialId);
+    const kept = await credentials();
+    p.name = newName("fr");
+    await signUpAtWallet(p, p.name);
+    // A device asked for a passkey of this site shows those it has, and the visitor picks the one
+    // named for the account they typed. The virtual device has nobody to pick and hands over
+    // either: so only the first account's passkey is left on it for the log-in. (The second
+    // account stays signed in on the browser; its passkey is not needed again in this flow.)
+    for (const credentialId of await credentials()) if (!kept.includes(credentialId)) await p.cdp.send("WebAuthn.removeCredential", { authenticatorId: p.authenticatorId, credentialId });
+    const first = await showsAccount(p, p.name);
+    if (first.who !== p.name) throw new Error(`to begin with, the wallet shows ${first.says} and not ${p.name}`);
+    const offered = async () => (await p.page.locator("#acct-list button").allInnerTexts()).map((t) => t.trim());
+    let before = [];
+    let screen = {};
+    await measure(r, p, {
+        act: async () => {
+            await toChooser(p);
+            await p.page.waitForSelector('#acct-list button[data-signup="provider"]', { timeout: T });
+            before = await offered();
+            await press(p, '#acct-list button:has-text("Log in to another account")');
+            await welcome(p.page);
+            await p.page.waitForFunction(() => document.getElementById("headline")?.textContent === "Log in to another account", null, { timeout: T });
+            // A name that is no account: the button stays off, and the page says so.
+            const nobody = newName("fz");
+            await p.page.fill("#start-name", nobody);
+            await p.page.waitForFunction((name) => (document.getElementById("notice")?.textContent ?? "").includes(`There is no account called ${name}`), nobody, { timeout: T });
+            screen = await p.page.evaluate(() => {
+                const shown = (el) => !!el && !el.hidden && el.getClientRects().length > 0;
+                return {
+                    headline: document.getElementById("headline")?.textContent ?? "",
+                    lede: document.getElementById("lede")?.textContent ?? "",
+                    button: document.getElementById("btn-create-label")?.textContent?.trim() ?? "",
+                    disabled: document.getElementById("btn-create")?.disabled === true,
+                    notice: document.getElementById("notice")?.textContent ?? "",
+                    // Every control the screen shows, by what it says.
+                    controls: [...document.querySelectorAll("#view-welcome button, #view-welcome a")].filter(shown).map((el) => el.textContent.replace(/\s+/g, " ").trim()),
+                    providers: shown(document.getElementById("start-new")),
+                };
+            });
+            // Enter in the field sends the form as the button would: nothing leaves this screen.
+            await p.page.press("#start-name", "Enter");
+            await p.page.waitForTimeout(1500);
+            screen.stayed = (await visible(p, "#view-welcome:not([hidden])")) && passkeyAsked(p) === 0;
+            await p.page.fill("#start-name", other);
+            await p.page.waitForSelector("#btn-create:not([disabled])", { timeout: T });
+            await press(p, "#btn-create");
+            await arrived(p, wallet);
+        },
+        end: { host: wallet, as: other },
+        back: { names: [other] },
+    });
+    const prompts = p.log.filter((l) => l.includes("PASSKEY_PROMPT"));
+    expect(r, before.includes(`Continue as ${p.name}`) && !before.some((t) => t.includes(other)), `before, the accounts offered: ${before.join(" | ")}`);
+    const at = (text) => before.findIndex((t) => t.startsWith(text));
+    expect(r, at("Log in to another account") > at("Continue as") && at("Log in to another account") < at("New account:") && at("New account:") < at("Create another account"), `the accounts' buttons are in another order: ${before.join(" | ")}`);
+    expect(r, screen.headline === "Log in to another account" && screen.lede === "Enter its username. Its passkey signs you in.", `the screen says "${screen.headline}" / "${screen.lede}"`);
+    expect(r, screen.button === "Log in" && screen.disabled, `for a name that is no account the button says "${screen.button}" and is ${screen.disabled ? "off" : "ON"}`);
+    expect(r, /^There is no account called \S+\. Check the spelling\.$/.test(screen.notice), `for a name that is no account the screen says "${screen.notice}"`);
+    expect(r, !screen.providers && !screen.controls.some((t) => /sign up|create|new account|continue with/i.test(t)), `the screen offers to make an account: ${screen.controls.join(" | ")}`);
+    expect(r, screen.controls.includes("Back"), `the screen has no way back to the accounts: ${screen.controls.join(" | ")}`);
+    expect(r, screen.stayed, "a name that is no account was sent");
+    expect(r, prompts.length === 1 && prompts[0].includes("PASSKEY_PROMPT get"), `the passkey prompts were: ${prompts.join(" | ") || "none"}`);
+    // The accounts now list both.
+    await p.page.goto(`${WALLET}/`);
+    await arrived(p, wallet);
+    await toChooser(p);
+    const after = await offered();
+    expect(r, after.includes(`Continue as ${p.name}`) && after.includes(`Continue as ${other}`), `afterwards, the accounts offered: ${after.join(" | ")}`);
+    p.broken = true;
 });
 
 // ---- V5: a taken name at sign-up; then the public home page, signed in elsewhere.

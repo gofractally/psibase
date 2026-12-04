@@ -184,6 +184,18 @@ export const runAccountStep = async (ctx: PageContext) => {
             button.addEventListener("click", () => void enter(account.name, true));
             list.append(button);
         });
+        // An account that exists and is not listed here (it was made on
+        // another device, or signed out of this browser): its name is
+        // typed and its passkey signs in, on the first screen's own form
+        // (main.ts `logInScreen`). After the listed accounts and before
+        // the ways to make a new one.
+        const another = document.createElement("button");
+        another.type = "button";
+        another.className = "si-btn si-provider";
+        another.dataset.login = "another";
+        another.textContent = "Log in to another account";
+        another.addEventListener("click", () => ctx.go("account", { intent: "login" }));
+        list.append(another);
         const fresh = document.createElement("button");
         fresh.type = "button";
         fresh.className = "si-btn si-provider";
