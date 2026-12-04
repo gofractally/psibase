@@ -128,11 +128,14 @@ const FLOWS = [
     { id: "a1-other-browser", start: "a", state: 1, choice: "sign up; the provider's page is finished in ANOTHER browser, which the sign-up service refuses; then in this one", end: "the wallet, as the new account; the other browser is on the sign-up service's first page, told why", max: 8, why: "as a1-signup", passkey: 1, presses: 4, asked: 0 },
     { id: "a1-ticket-moved-to-another-browser", start: "a", state: 1, choice: "sign up as far as the name; the vault's address for that sign-up is opened in ANOTHER browser", end: "the other browser makes no passkey and no account, and is told why; this one finishes: the wallet, as the new account", max: 8, why: "as a1-signup", passkey: 1, presses: 4, asked: 0 },
     { id: "y4-host-learns-only-the-chosen", start: "the Bitcoin wallet, never entered on this browser", state: 4, choice: "of two accounts on this browser, the one that is NOT whose session the sign-in pages act under", end: "the Bitcoin wallet, as the chosen account; its host was sent nothing that names the other", max: [5, 8], why: ["E S L R A", "E S K S G S R A at most: the keys have to be fetched"], passkey: [0, 1], presses: [1, 2], asked: [0, 1] },
-    { id: "s4-passkey-not-replaced-by-a-link", start: "an address of the vault's passkey page, reached by a bare navigation (any page can send a visitor there)", state: 4, choice: "none: the browser's passkey dialog would be the only question", end: "the account's passkey is the one it was; no passkey was made; the page says why", max: 2, why: "the vault's page, each time", passkey: 0, presses: 0, asked: 0 },
+    { id: "s4-passkey-not-replaced-by-a-link", start: "an address of the vault's passkey page, reached by a bare navigation (any page can send a visitor there): to make a passkey, to use one, and to show the signing key", state: 4, choice: "none: the browser's passkey dialog would be the only question", end: "the account's passkey is the one it was; no passkey was made or used; no key is shown and no handle goes back to the sign-in page; the page says why", max: 4, why: "the vault's page, each time", passkey: 0, presses: 0, asked: 0 },
+    { id: "s5-passkey-address-swapped", start: "a", state: 5, choice: "log in by typing the name; on the way to the vault's passkey page the address is swapped for one that differs in a flag (its way back names another app)", end: "the vault's page uses no passkey for the swapped address and says why; nobody is signed in to either app", max: 3, why: "E S, and the vault's page, which rests", passkey: 0, presses: 1, asked: 0 },
+    { id: "f4-sign-in-pages-not-framed", start: "the wallet's own page, which frames the supervisor's sign-in, switching and prompt pages as any app's page could", state: 4, choice: "none", end: "none of them is shown in a frame; the frames an app's page needs (the host frame) still are", max: 0, why: "nothing loads in the tab", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-logged-out-is-not-re-entered-by-an-address", start: "the sign-in page's address that switches an app to an account, written by anyone (the app itself can)", state: "3: the visitor logged out of the wallet", choice: "none is made: the visitor is asked", end: "the accounts to choose from; the wallet has no session", max: 1, why: "the sign-in page, which asks", passkey: 0, presses: 0, asked: 0 },
     { id: "x4-app-does-not-enter-itself-by-a-plugin-call", start: "the wallet's own page, calling the supervisor's plugins as any app's page can", state: 4, choice: "none: host:accounts activeApp.login(<another account the wallet was entered as>)", end: "the wallet is still entered as the account it was; the call is refused", max: 0, why: "nothing loads", passkey: 0, presses: 0, asked: 0 },
     { id: "x4-relogin-address-chooses-nothing", start: "the sign-in page's address with `relogin=<another of this browser's accounts>`, written by anyone", state: 4, choice: "none", end: "the wallet is still entered as the account it was; no passkey was asked for", max: 4, why: "S L R A at most: the sign-in page goes on as for any visit", passkey: 0, presses: 0, asked: 0 },
-    { id: "e4-not-logged-out-by-an-address", only: "when the sign-in page can tell the app's own navigation (it cannot yet: the apps' pages send no referrer, and the node marks only the switching page)", start: "the sign-in page's address that logs an app out, reached from another site", state: 4, choice: "none", end: "the wallet is still the account's", max: 5, why: "the other site's page, then the sign-in page, which enters the wallet as ever: S L R A", passkey: 0, presses: 0, asked: 0 },
+    { id: "e4-not-logged-out-by-an-address", start: "the sign-in page's address that logs an app out, reached from another site", state: 4, choice: "none; then \"Log out\" on the question", end: "the sign-in page asks \"Log out of <the wallet>?\" and the wallet is still the account's; on the press, nobody is signed in to the wallet", max: 2, why: "the other site's page, then the sign-in page, which asks", passkey: 0, presses: 0, asked: 0 },
+    { id: "e4-logout-stays-in-the-app", start: "e", state: 4, choice: "none", end: "nobody is signed in to the wallet, and the sign-in page's address that logs out was never visited: the wallet's page asked the supervisor's frame under it", max: 2, why: "the wallet's own answer to its first page (E), S", passkey: 0, presses: 0, asked: 0 },
     { id: "s1-forged-via-comes-to-rest", start: "the sign-in page's address with `via=enter` and a request, written by anyone: no entering page sent the visitor", state: 1, choice: "\"Create an account\"", end: "the sign-up service's first page, by the wallet's entering page, once", max: 3, why: "S (the forged address), E (once, for the one-time key), H", passkey: 0, presses: 1, asked: 0 },
     { id: "b1-signin-button", start: "b", state: 1, choice: "\"Sign in\", then sign up through the provider", end: "the home page, as the new account", max: 8, why: "S H P N K E A: the home page asks the vault's frame for the request as its button is pressed", passkey: 1, presses: 4, asked: 0 },
     { id: "c1-create-button", start: "c", state: 1, choice: "\"Create your account\", then sign up through the provider", end: "the home page, as the new account", max: 9, why: "the home page itself, then as b1-signin-button", passkey: 1, presses: 4, asked: 0 },
@@ -161,14 +164,15 @@ const FLOWS = [
     { id: "x4-window-hostile", start: "x", state: 4, choice: "pages that open the switching page's window by themselves, with \"Don't ask again\" set for the wallet: a page of another app, and a page that is not on this network, each for the wallet; and the wallet's own page, for an account it was never entered as", end: "refused each time: no question, nothing switched", max: 0, why: "no load of the wallet, and no switch", passkey: 0, presses: 1, asked: 0 },
     { id: "m4-accounts-and-keys", start: "m", state: 4, choice: "\"Return to\" the app", end: "the wallet, as before", max: 2, why: "S A", passkey: 0, presses: 1, asked: 0 },
     { id: "f3-open-deep", start: "f", state: 3, choice: "none", end: "the page that was asked for, as the account", max: 5, why: "E S L R A (as Safari too: the wallet's pages hold the account's keys, and the vault's page is not visited)", passkey: 0, presses: 0, asked: 0 },
-    { id: "e4-logout", start: "e", state: 4, choice: "none", end: "the accounts, to choose again; nobody is signed in to the wallet", max: 3, why: "S, the wallet's own answer (E), S", passkey: 0, presses: 0, asked: 0 },
+    { id: "e4-logout", start: "e", state: 4, choice: "none", end: "the accounts, to choose again; nobody is signed in to the wallet", max: 2, why: "the wallet's own answer to its first page (E), S: the supervisor's frame under the wallet's page logs out, with no visit", passkey: 0, presses: 0, asked: 0 },
     { id: "a-after-logout-open", start: "a", state: "logged out of the app", choice: "none", end: "the accounts again: not signed back in", max: 2, why: "E S", passkey: 0, presses: 0, asked: 0 },
     { id: "a-after-logout-continue", start: "a", state: "logged out of the app", choice: "\"Continue as\" the account", end: "the wallet, as the account", max: 3, why: "L R A (as Safari too: logging out of the wallet left the account's keys under its pages, and the press is what enters)", passkey: 0, presses: 1, asked: 0 },
     { id: "a-after-logout-not-now", start: "a", state: "logged out of the app", choice: "\"Not now\"", end: ["the home page, entered by itself as the account", "the public home page"], max: 5, why: "the home page, and what g2-home-quiet does from there", passkey: 0, presses: 1, asked: 0 },
-    { id: "e4-logout-home", start: "e", state: 4, choice: "none (the home page is public)", end: "the public home page, and it stays so", max: 2, why: "S A", passkey: 0, presses: 0, asked: 0 },
+    { id: "e4-logout-home", start: "e", state: 4, choice: "none (the home page is public)", end: "the public home page, and it stays so", max: 1, why: "A: the supervisor's frame under the home page logs out, with no visit", passkey: 0, presses: 0, asked: 0 },
     // ---- another app on the account library: the Bitcoin wallet (its keys are the vault's; its page shows "Sign in" when the node says nobody is signed in)
     { id: "w3-btcwallet-sign-in", start: "the Bitcoin wallet's own \"Sign in\" button, on a page of it that was left open", state: "3: the app was entered before and its session is gone", choice: "none: the browser is signed in and the wallet was entered as the account", end: "the Bitcoin wallet, as the account", max: 4, why: "S L R A: the button is common-lib's `account.signIn()`, so the request comes with the visitor from the wallet's page (its policy lets it hold the vault's frame) and the round does not go by the entering page for one; as Safari the wallet's pages hold the account's keys", passkey: 0, presses: 0, asked: 0 },
     { id: "w4-btcwallet-switch", start: "the Bitcoin wallet's menu: Switch account", state: 4, choice: "another account the Bitcoin wallet was entered as, from the menu's own list; the switching page asks, in a window of its own", end: "the Bitcoin wallet, as that account", max: 1, window: 1, why: "as d4-switch-listed; the Bitcoin wallet's page may load itself again when its account changes (lib/keys-vault.ts), which is its own doing", passkey: 0, presses: 1, asked: 0 },
+    { id: "w4-btcwallet-logout", start: "the Bitcoin wallet's menu: Log out", state: 4, choice: "none", end: "nobody is signed in to the Bitcoin wallet; the sign-in page's address that logs out was never visited", max: 2, why: "the Bitcoin wallet's own answer to its first page (E), S", passkey: 0, presses: 0, asked: 0 },
     // ---- signed out of this browser; the passkey is still on the device
     { id: "a5-login", start: "a", state: 5, choice: "log in by typing the name", end: "the wallet, as the account", max: [7, 8], why: ["E S K S L R A", "E S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
     { id: "c5-login", start: "c", state: 5, choice: "\"Sign in\" on the home page, then the name", end: "the home page, as the account", max: [8, 9], why: ["A, and A once more (begun as the home page on the last visit's word, it loads itself anew as the landing page), S K S L R A", "A A S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
@@ -2256,6 +2260,33 @@ await flow("a1-not-now", async (r) => {
     expect(r, at.kind === "first-screen", `the wallet, opened after "Not now", leads to ${at.says}`);
 });
 
+// ---- Every app's own "Log out" is the account library's: the Bitcoin wallet's too.
+
+await flow("w4-btcwallet-logout", async (r) => {
+    const p = await btcWalletMember("nine");
+    r.p = p;
+    const was = await sessionAt(p, btcwallet);
+    expect(r, !!was, "to begin with nobody is signed in to the Bitcoin wallet");
+    await begin(p);
+    await logOutByMenu(p);
+    for (const end = Date.now() + T; Date.now() < end && (await sessionAt(p, btcwallet)); ) await p.page.waitForTimeout(300);
+    await settle(p);
+    r.loads = p.nav.filter((n) => !n.redirect).length;
+    r.route = routeOf(p.nav);
+    r.passkey = passkeyAsked(p);
+    r.presses = p.presses;
+    expect(r, r.loads <= mode(r.def.max), `${r.loads} loads, and the design needs ${mode(r.def.max)} (${mode(r.def.why)})`);
+    expect(r, !(await sessionAt(p, btcwallet)), `after "Log out" the Bitcoin wallet's session is ${await sessionAt(p, btcwallet)}`);
+    const visited = p.nav.map((n) => n.url).filter((u) => u.startsWith(SIGN_IN) && /[?&]intent=guest/.test(u));
+    expect(r, visited.length === 0, `the Bitcoin wallet's "Log out" visited ${visited.map(label).join(", ")}`);
+    await p.page.reload().catch(() => undefined);
+    await settle(p);
+    expect(r, !(await sessionAt(p, btcwallet)), `after a reload the Bitcoin wallet's session is ${await sessionAt(p, btcwallet)}`);
+    r.end = r.fails.length ? "WRONG" : "ok";
+    // (This visitor is not as the next flow that asks for one expects: it makes its own.)
+    p.broken = true;
+});
+
 // ---- An app's host learns of an account only when the one chosen for it arrives (#2390).
 
 await flow("y4-host-learns-only-the-chosen", async (r) => {
@@ -2318,19 +2349,63 @@ await flow("e4-logged-out-is-not-re-entered-by-an-address", async (r) => {
 });
 
 await flow("e4-not-logged-out-by-an-address", async (r) => {
-    const p = await walletMember("link");
+    const p = await walletMember("leave");
+    r.p = p;
     await p.page.goto(`${WALLET}/`);
     await arrived(p, wallet);
+    await begin(p);
+    // A page of another site sends the visitor to the address that logs the wallet out.
+    await p.page.goto(OUTSIDE).catch(() => undefined);
+    await p.page.evaluate((to) => window.location.assign(to), `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", intent: "guest" })}`).catch(() => undefined);
+    await settle(p, 3000);
+    r.loads = p.nav.filter((n) => !n.redirect).length;
+    r.route = routeOf(p.nav);
+    r.passkey = passkeyAsked(p);
+    r.presses = p.presses;
+    expect(r, r.loads <= mode(r.def.max), `${r.loads} loads, and the design needs ${mode(r.def.max)} (${mode(r.def.why)})`);
+    // Nothing was done: the wallet is still the account's. The sign-in page asks.
+    expect(r, (await sessionAt(p, wallet)) === p.name, `after the address alone, the wallet's session is ${(await sessionAt(p, wallet)) ?? "nobody's"}, not ${p.name}'s`);
+    const asks = await visible(p, "#view-leave:not([hidden])");
+    const title = asks ? (await p.page.locator("#leave-title").innerText().catch(() => "")).trim() : "";
+    expect(r, asks && title === `Log out of ${wallet}.${root.replace(/:\d+$/, "")}?`, `the sign-in page ${asks ? `asks "${title}"` : `shows "${await textOf(p, 120)}"`}, not "Log out of ${wallet}.${root.replace(/:\d+$/, "")}?"`);
+    // A reload asks again and does nothing either.
+    await p.page.reload().catch(() => undefined);
+    await settle(p, 2000);
+    expect(r, (await sessionAt(p, wallet)) === p.name, `after a reload of the question, the wallet's session is ${(await sessionAt(p, wallet)) ?? "nobody's"}`);
+    expect(r, await visible(p, "#view-leave:not([hidden])"), `after a reload the sign-in page shows "${await textOf(p, 120)}"`);
+    r.end = r.fails.length ? "WRONG" : "ok";
+    // "Stay signed in" goes back to the wallet, as the account.
+    await press(p, "#leave-stay");
+    await arrived(p, wallet);
+    const stayed = await showsAccount(p, p.name);
+    expect(r, stayed.who === p.name, `after "Stay signed in" the wallet shows ${stayed.says}`);
+    // And the press on "Log out" is what logs out.
+    await p.page.goto(`${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", intent: "guest" })}`).catch(() => undefined);
+    await p.page.waitForSelector("#view-leave:not([hidden])", { timeout: T });
+    await press(p, "#leave-go");
+    await p.page.waitForSelector('#view-account:not([hidden]) #acct-list button:has-text("Continue as")', { timeout: T });
+    expect(r, !(await sessionAt(p, wallet)), `after "Log out" was pressed, the wallet's session is ${await sessionAt(p, wallet)}`);
+    r.presses = 0;
+    // (This visitor is not as the next flow that asks for one expects: it makes its own.)
+    p.broken = true;
+});
+
+// ---- An app's own "Log out" asks the supervisor's frame under the app's page; the address that logs out is not visited.
+
+await flow("e4-logout-stays-in-the-app", async (r) => {
+    const p = await walletMember("stays");
     await measure(r, p, {
         act: async () => {
-            // A page of another site sends the visitor to the address that logs the wallet out.
-            await p.page.goto(OUTSIDE).catch(() => undefined);
-            await p.page.evaluate((to) => window.location.assign(to), `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", intent: "guest" })}`).catch(() => undefined);
-            await settle(p, 3000);
+            await logOutByMenu(p);
+            await p.page.waitForSelector('#view-account:not([hidden]) #acct-list button:has-text("Continue as")', { timeout: T });
         },
-        end: { host: wallet, as: p.name },
+        end: { signIn: "chooser", host: wallet },
         back: false,
     });
+    const visited = p.nav.map((n) => n.url).filter((u) => u.startsWith(SIGN_IN) && /[?&]intent=guest/.test(u));
+    expect(r, visited.length === 0, `the wallet's "Log out" visited ${visited.map(label).join(", ")}`);
+    // (This visitor is not as the next flow that asks for one expects: it makes its own.)
+    p.broken = true;
 });
 
 // ---- `via=enter` is only a word in an address: the round it starts is bounded whoever wrote it.
@@ -2410,19 +2485,31 @@ await flow("s4-passkey-not-replaced-by-a-link", async (r) => {
     const before = await credentials();
     expect(r, before.length === 1, `to begin with the device has ${before.length} passkeys`);
     const ticket = "A".repeat(43);
-    // The two addresses that make a passkey, as any page could write them for a name it knows: the account's own.
+    // The addresses that make a passkey, use one and show the signing key, as any page could write them for a name it
+    // knows: the account's own.
+    const signIn = `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/" })}`;
     const addresses = {
-        create: { do: "create", account: p.name, new: "1", return: `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/" })}` },
+        create: { do: "create", account: p.name, new: "1", return: signIn },
         signup: { do: "signup", account: p.name, app: wallet, path: "/", ticket, tell: `${S}://x-signup.${root}/finalise`, return: `${S}://x-signup.${root}/name?${new URLSearchParams({ ticket })}` },
+        get: { do: "get", return: signIn },
+        export: { do: "export", account: p.name, owner: "0", active: "0", return: `${SIGN_IN}?${new URLSearchParams({ step: "manage", app: wallet, path: "/" })}` },
     };
     await begin(p);
     for (const [what, query] of Object.entries(addresses)) {
         const prompts = passkeyAsked(p);
+        const loadsBefore = p.nav.length;
         await p.page.goto(`${S}://vault.${root}/passkey.html?${new URLSearchParams(query)}`).catch(() => undefined);
         await settle(p, 2500).catch(() => undefined);
         const now = await credentials();
         expect(r, passkeyAsked(p) === prompts, `do=${what}: the browser's passkey dialog was put up for ${p.name}, by an address alone`);
         expect(r, JSON.stringify(now) === JSON.stringify(before), `do=${what}: the device's passkeys were ${JSON.stringify(before)} and are ${JSON.stringify(now)}: ${p.name}'s passkey was replaced`);
+        // No handle of what a passkey unlocked goes to the sign-in page, in any address on the way; and no key is on the screen.
+        const carried = p.nav.slice(loadsBefore).map((n) => n.url).concat(p.page.url()).filter((u) => /[?&]pk=/.test(u));
+        expect(r, carried.length === 0, `do=${what}: a handle was sent to ${carried.map(label).join(", ")}`);
+        const shown = await p.page.evaluate(() => { const e = document.getElementById("export"); return e && !e.hidden ? (document.getElementById("export-wif")?.textContent ?? "") : ""; }).catch(() => "");
+        expect(r, !shown, `do=${what}: the page shows a signing key (${shown.length} characters), by an address alone`);
+        const at = new URL(p.page.url());
+        expect(r, at.host === `vault.${root}` && /Nothing to do here|already have this account/.test(await textOf(p, 300)), `do=${what}: the tab rests on ${label(p.page.url())}, which shows "${await textOf(p, 120)}"`);
     }
     r.loads = p.nav.filter((n) => !n.redirect).length;
     r.route = routeOf(p.nav);
@@ -2432,6 +2519,105 @@ await flow("s4-passkey-not-replaced-by-a-link", async (r) => {
     await p.page.goto(`${WALLET}/`);
     const at = await showsAccount(p, p.name);
     expect(r, at.who === p.name, `afterwards the wallet shows ${at.says}`);
+});
+
+// ---- The vault's passkey page does what the sign-in page's note says, for the very address the note was made of: an
+// address that differs in anything (here: where the visitor goes back to) is not what was asked.
+
+await flow("s5-passkey-address-swapped", async (r) => {
+    const p = await signedOutMember("four");
+    r.p = p;
+    let swapped = "";
+    const swap = async (route) => {
+        const asked = new URL(route.request().url());
+        if (swapped || !route.request().isNavigationRequest() || asked.searchParams.get("do") !== "get") return route.continue();
+        // As a page that got between would: the same address, but back to the sign-in page FOR ANOTHER APP.
+        const back = new URL(asked.searchParams.get("return") ?? "");
+        back.searchParams.set("app", btcwallet);
+        asked.searchParams.set("return", back.href);
+        swapped = asked.href;
+        return route.fulfill({ status: 302, headers: { location: swapped, "cache-control": "no-store" }, body: "" });
+    };
+    await p.page.route(`${S}://vault.${root}/passkey.html*`, swap);
+    try {
+        await begin(p);
+        await p.page.goto(`${WALLET}/`);
+        await typeAndLogIn(p, p.name);
+        await p.page.waitForURL((u) => u.host === `vault.${root}`, { timeout: T }).catch(() => undefined);
+        await settle(p, 3000).catch(() => undefined);
+        expect(r, !!swapped, "the sign-in page did not send the visitor to the vault's passkey page: nothing was swapped");
+        expect(r, passkeyAsked(p) === 0, `the passkey was asked for ${passkeyAsked(p)} time(s), for an address the sign-in page did not write`);
+        const at = new URL(p.page.url());
+        expect(r, at.host === `vault.${root}` && /Nothing to do here/.test(await textOf(p, 300)), `the tab rests on ${label(p.page.url())}, which shows "${await textOf(p, 120)}"`);
+        for (const host of [wallet, btcwallet]) expect(r, !(await sessionAt(p, host)), `${host}'s session is ${await sessionAt(p, host)}`);
+        r.loads = p.nav.filter((n) => !n.redirect).length;
+        r.route = routeOf(p.nav);
+        r.passkey = passkeyAsked(p);
+        r.presses = p.presses;
+        expect(r, r.loads <= mode(r.def.max), `${r.loads} loads, and the design needs ${mode(r.def.max)}`);
+    } finally {
+        await p.page.unroute(`${S}://vault.${root}/passkey.html*`, swap).catch(() => undefined);
+    }
+    // And the visitor's own log-in, by the address the sign-in page writes, still works.
+    await p.page.goto(`${WALLET}/`);
+    await typeAndLogIn(p, p.name);
+    await arrived(p, wallet);
+    const shows = await showsAccount(p, p.name);
+    expect(r, shows.who === p.name, `afterwards the wallet shows ${shows.says}`);
+});
+
+// ---- The supervisor's pages that ask the visitor something are never shown inside another page (clickjacking): an
+// app's page may hold the supervisor's unseen frames, and none of its pages.
+
+await flow("f4-sign-in-pages-not-framed", async (r) => {
+    const p = await walletMember("link");
+    r.p = p;
+    await p.page.goto(`${WALLET}/`);
+    await arrived(p, wallet);
+    await begin(p);
+    const SUP = `${S}://supervisor.${root}`;
+    const pages = {
+        "sign-in.html": `${SUP}/sign-in.html?${new URLSearchParams({ app: wallet, path: "/", step: "account" })}`,
+        "switch.html": `${SUP}/switch.html?${new URLSearchParams({ app: wallet, account: p.name, path: "/" })}`,
+        "prompt.html": `${SUP}/prompt.html?returnPath=%2F`,
+        "cli-login.html": `${SUP}/cli-login.html`,
+    };
+    // What is shown in a frame of the wallet's page: the framed document's own address and whether it has anything in it.
+    const framed = async (address) => {
+        const id = `f${rand()}`;
+        await p.page.evaluate(([src, id]) => {
+            const f = document.createElement("iframe");
+            f.id = id;
+            f.src = src;
+            f.style.cssText = "position:fixed;left:0;top:0;width:400px;height:300px";
+            document.body.append(f);
+        }, [address, id]);
+        await p.page.waitForTimeout(3500);
+        const handle = await p.page.$(`#${id}`);
+        const frame = await handle?.contentFrame();
+        const url = frame?.url() ?? "";
+        const drawn = url.startsWith(SUP) ? await frame.evaluate(() => document.body?.childElementCount ?? 0).catch(() => 0) : 0;
+        await p.page.evaluate((id) => document.getElementById(id)?.remove(), id);
+        return { url, drawn, shown: url.startsWith(SUP) && drawn > 0 };
+    };
+    for (const [name, address] of Object.entries(pages)) {
+        const got = await framed(address);
+        expect(r, !got.shown, `${name} is shown in a frame of the wallet's page (${got.drawn} elements at ${label(got.url)})`);
+    }
+    // What an app's page does hold still loads there: the supervisor's own frame, which the wallet's page has, the
+    // host of client plugins, the frame a sign-up arrives by, and the yes-or-no of whether the browser is signed in.
+    const held = p.page.frames().find((f) => [`${SUP}/`, `${SUP}/host.html`].includes(f.url().split("?")[0]));
+    expect(r, !!held, `the wallet's page holds no frame of the supervisor's: its frames are ${p.page.frames().map((f) => label(f.url())).join(", ")}`);
+    for (const name of ["", "host.html", "arrive.html", "signed-in.html"]) {
+        const got = await framed(`${SUP}/${name}`);
+        expect(r, got.url.startsWith(`${SUP}/${name}`), `${name || "the supervisor's first page"} is not loaded in a frame of the wallet's page (${got.url ? label(got.url) : "nothing"})`);
+    }
+    r.loads = p.nav.filter((n) => !n.redirect).length;
+    r.route = routeOf(p.nav);
+    r.passkey = passkeyAsked(p);
+    r.presses = p.presses;
+    const who = await showsAccount(p, p.name);
+    expect(r, who.who === p.name, `afterwards the wallet shows ${who.says}`);
 });
 
 // ---- A sign-up belongs to the browser that began it: the provider's answer is taken only from that one.

@@ -36,6 +36,9 @@
 //        Shows the account's signing (active) key to its holder, as a key
 //        file for the command line or a bot, after the passkey is used
 //        anew. The key is derived and shown here; it goes to no other page.
+//   `create`, `get` and `export` are done only where whoever sent the
+//   visitor left a note made of this very address (intent.ts): never on an
+//   address alone, and not for one that differs from it in anything.
 //   ?do=vault&account=<name>[&fresh=1][&again=1]&return=<a page of this network>
 //        Opens the account's vault with its passkey, for the vault's own
 //        page or an app that found it locked. `fresh`: the passkey is used
@@ -58,7 +61,7 @@ import { readRecord } from "../cli-login/chain-record";
 import { grantFor } from "../enter/make-grant";
 import { noteChosen } from "../enter/chosen";
 import { decodeRequest, sealFor } from "../enter/transport";
-import { takeIntent } from "./intent";
+import { NOTED, takeIntent } from "./intent";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { peekOtk, put, putFor, putOwnLogin, takeFor } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
@@ -329,9 +332,7 @@ const heldHere = async (): Promise<boolean> => {
 };
 
 const create = async () => {
-    // A PASSKEY IS MADE ONLY ON THE SIGN-IN PAGE'S WORD (intent.ts): an address alone, which any page can send a
-    // visitor to, makes none. The note is taken first, whatever comes of it.
-    if (!(await takeIntent("create", account))) return screen("Nothing to do here", "This page is reached from signing in, when a passkey is to be made.");
+    // (Only on the sign-in page's word for this very address: `start`.)
     const isNew = query.get("new") === "1";
     screen("Creating your passkey", "Follow the prompt from your device.", true);
     $("who").textContent = `For ${account} on ${rootName}`;
@@ -797,6 +798,12 @@ const start = async () => {
     }
     if (what === "vault") return ACCOUNT_NAME.test(account) ? openVault() : nothing();
     if (!back) return nothing();
+    // A PASSKEY IS MADE, USED FOR ANOTHER PAGE, OR A KEY SHOWN ONLY ON THE WORD OF WHOEVER SENT THE VISITOR, AND ONLY
+    // FOR THIS VERY ADDRESS (intent.ts): an address alone, which any page can send a visitor to, does none of it, and
+    // neither does one that differs in any parameter from the one the note was made of. The note is taken first,
+    // whatever comes of it. (A sign-up has its own word: the sign-up service's ticket, `signUp`.)
+    if (what !== null && NOTED.has(what) && !(await takeIntent(query)))
+        return screen("Nothing to do here", "This page is reached from signing in, when a passkey is to be made or used. Go back to where you were and try again.");
     try {
         if (what === "create" && ACCOUNT_NAME.test(account)) await create();
         else if (what === "signup" && ACCOUNT_NAME.test(account)) await signUp();

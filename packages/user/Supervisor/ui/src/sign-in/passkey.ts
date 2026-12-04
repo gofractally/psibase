@@ -330,20 +330,19 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume, grant
     // the vault's own page (a browser that keeps a framed origin's storage
     // apart), what the passkey unlocks there is carried back sealed to the
     // frame: it gives a one-time request to pass on, unread (`to`).
-    // (And the vault's own page is told, by its frame here, what the visitor is sent for: it makes a passkey on that
-    // word and never on an address alone. Vault passkey/intent.ts.)
-    const intent = params.do === "create" && params.account ? { intent: { do: params.do, account: params.account } } : {};
-    const carry = await ask<{ request?: string }>({ op: "pk/hop-begin", ...intent }).catch(() => ({}) as { request?: string });
-    if (typeof carry.request === "string") params = { ...params, to: carry.request };
     const state = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-    window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state, resume, ...(grantFor ? { grantFor } : {}) } satisfies Hop));
     const back = new URL(window.location.href);
     for (const name of ["pk", "pk_error", "pk_message"]) back.searchParams.delete(name);
     back.searchParams.set("pk_state", state);
+    params = { ...params, return: back.href };
+    // (And the vault's own page is told, by its frame here, the very address the visitor is sent to, every parameter
+    // of it: it makes or uses a passkey for that address and never on an address alone, nor for one that differs
+    // from it in anything. Vault passkey/intent.ts. The frame adds `to` to what it notes, as it is added here.)
+    const carry = await ask<{ request?: string }>({ op: "pk/hop-begin", intent: { params } }).catch(() => ({}) as { request?: string });
+    if (typeof carry.request === "string") params = { ...params, to: carry.request };
+    window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state, resume, ...(grantFor ? { grantFor } : {}) } satisfies Hop));
     // (In place of this page: the vault's page has its own way back, and Back from the app is not to land here.)
-    window.location.replace(
-        `${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams({ ...params, return: back.href })}`,
-    );
+    window.location.replace(`${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams(params)}`);
     return new Promise<never>(() => undefined);
 };
 
@@ -363,9 +362,10 @@ export interface Returned {
 export const takeReturn = async (): Promise<Returned | undefined> => {
     const here = new URL(window.location.href);
     const state = here.searchParams.get("pk_state");
-    if (!state) return undefined;
     const handle = here.searchParams.get("pk");
     const error = here.searchParams.get("pk_error");
+    // (An address with none of the vault's marks is left as it is.)
+    if (!state && !handle && error === null && !here.searchParams.has("pk_message")) return undefined;
     const message = here.searchParams.get("pk_message") ?? "";
     for (const name of ["pk", "pk_error", "pk_message", "pk_state"]) here.searchParams.delete(name);
     // What the vault's page sealed for the vault's frame in this page, if
@@ -378,6 +378,13 @@ export const takeReturn = async (): Promise<Returned | undefined> => {
     const sealedGrant = fragment.get("vg");
     here.hash = "";
     window.history.replaceState(window.history.state, "", here.href);
+    if (!state) {
+        // NOT SOMETHING THIS TAB ASKED FOR, and said with no state at all (the vault's page was reached by an address
+        // this page did not write): the marks are out of the address, and what the handle names is given up now, not
+        // when the vault's ten minutes have passed. What this tab did ask for, if anything, stays as it was.
+        if (handle) void releaseHandle(handle);
+        return undefined;
+    }
     let hop: Hop | undefined;
     try {
         hop = JSON.parse(window.sessionStorage.getItem(HOP_KEY) ?? "null") as Hop;
@@ -576,18 +583,19 @@ export const adoptInVault = (
     });
 
 /**
- * The vault's page that shows an account's signing key to its holder, after
- * the passkey is used anew (Vault passkey/page.ts `do=export`). The key is
- * derived and shown there, and the visitor comes back to `back`.
+ * To the vault's page that shows an account's signing key to its holder,
+ * after the passkey is used anew (Vault passkey/page.ts `do=export`). The
+ * key is derived and shown there, and the visitor comes back to `back`.
+ * The vault's frame here leaves the page its note first: that page shows a
+ * key for the very address it is sent here, and for no address alone
+ * (Vault passkey/intent.ts). Never returns.
  */
-export const exportKeyPage = (name: string, ownerSeq: bigint | string, activeSeq: bigint | string, back: string) =>
-    `${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams({
-        do: "export",
-        account: name,
-        owner: ownerSeq.toString(),
-        active: activeSeq.toString(),
-        return: back,
-    })}`;
+export const toExportKeyPage = async (name: string, ownerSeq: bigint | string, activeSeq: bigint | string, back: string): Promise<never> => {
+    const params = { do: "export", account: name, owner: ownerSeq.toString(), active: activeSeq.toString(), return: back };
+    await ask<unknown>({ op: "pk/intend", params });
+    window.location.assign(`${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams(params)}`);
+    return new Promise<never>(() => undefined);
+};
 
 // ---------------------------------------------- the passkey's account list
 
