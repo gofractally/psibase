@@ -639,6 +639,53 @@ fn usage_settings(options: &Options) -> Result<psinode_native::usage_meter::Usag
     })
 }
 
+/// See [`Embedding::forward_to_producers`].
+#[derive(Clone)]
+pub struct Forwarder(pub std::sync::Arc<dyn Fn(Vec<u8>) + Send + Sync>);
+
+/// What a program that links the node as a library may ask of it and
+/// `psinode` cannot be asked for: there is no option, no line of the config
+/// file and no admin route for either, they are not in [`Settings`], and
+/// [`run`] (what `psinode`'s `main` calls) runs with neither. Both are for
+/// a node that follows a chain for one user and never signs a block, and
+/// [`run_embedded`] refuses them to a node that has a producer's name or a
+/// key to sign with.
+#[derive(Clone, Default)]
+pub struct Embedding {
+    /// The node takes the producers' word for the proofs of the
+    /// transactions in the blocks it receives
+    /// (`SystemContext::verify_transaction_proofs`, off). It still requires
+    /// the producers' signatures on every block and still executes every
+    /// block.
+    pub trust_producers_for_transaction_proofs: bool,
+    /// What the node does, while it is not a producer, with each message
+    /// its services send to the producers (the packed `Action` that
+    /// `x-http::sendProds` was given: `recv` with a transaction to
+    /// forward). `None`: dropped, as in the C++. Called on the node's
+    /// thread; it must not wait. It is never called on a producer: there
+    /// the message goes to the producers, signed, as it always has.
+    pub forward_to_producers: Option<Forwarder>,
+}
+
+impl Embedding {
+    /// Whether this asks for anything `psinode` does not do.
+    pub fn is_default(&self) -> bool {
+        !self.trust_producers_for_transaction_proofs && self.forward_to_producers.is_none()
+    }
+
+    /// `Err` for a node that may sign blocks: what an [`Embedding`] can ask
+    /// for is not for it.
+    pub fn check(&self, options: &Options, settings: &Settings) -> Result<(), String> {
+        if self.is_default() {
+            return Ok(());
+        }
+        if settings.producer != psibase::AccountNumber::default() || !options.key_claims().is_empty() {
+            return Err("a node that has a producer's name or a signing key verifies every proof and forwards as a producer does: it cannot be run as an embedded follower".to_string());
+        }
+        Ok(())
+    }
+}
+
 /// Runs the node until a signal. The process exit code: 0 after a signal,
 /// 1 after a consensus failure (as the C++).
 pub fn run(
@@ -648,6 +695,20 @@ pub fn run(
     config_template: &Path,
     subsystems: Vec<Box<dyn Subsystem>>,
 ) -> Result<i32, String> {
+    run_embedded(options, startup, settings, config_template, subsystems, Embedding::default())
+}
+
+/// [`run`] for a program that links the node, with what only such a
+/// program may ask for ([`Embedding`]).
+pub fn run_embedded(
+    options: &Options,
+    startup: &psinode_options::startup::Startup,
+    settings: &Settings,
+    config_template: &Path,
+    subsystems: Vec<Box<dyn Subsystem>>,
+    embedding: Embedding,
+) -> Result<i32, String> {
+    embedding.check(options, settings)?;
     for option in &settings.not_implemented {
         log::warn!(target: "psinode", "{NOT_IMPLEMENTED}: {option}");
     }
@@ -656,6 +717,10 @@ pub fn run(
         log::info!(target: "psinode", "Checked {keys} keys");
     }
     let (system_context, shared) = open_database(settings)?;
+    if embedding.trust_producers_for_transaction_proofs {
+        system_context.trust_producers_for_transaction_proofs();
+        log::warn!(target: "psinode", "Light mode: the proofs of the transactions in received blocks are not verified; the producers' signatures on the blocks are");
+    }
     create_config_file(&settings.database, config_template);
     // UI events (`ui-events`, on by default): the hub the fork database
     // hands each block's events to, and its dispatch thread. Off, the node
@@ -751,6 +816,7 @@ pub fn run(
     )
     .map_err(|e| e.to_string())?;
     node.production.transactions_available = hooks.transactions_available.clone();
+    node.production.forward_when_not_producing = embedding.forward_to_producers.clone();
     node.production.key_update = hooks.key_update.clone();
     // The loop (and with it the node and every block's execution) runs on
     // this thread, inside `block_on`. Everything that is spawned (the

@@ -571,7 +571,8 @@ pub fn validate_block_signature(
 
 /// C++ `ForkDb::validateTransactionSignatures`: every proof of every
 /// transaction of the block, against the state at the start of the block.
-/// Returns the traces of the verifications that ran.
+/// Returns the traces of the verifications that ran: none in a node that
+/// does not verify them (`SystemContext::verify_transaction_proofs`).
 // TODO (C++): this can run concurrently.
 pub fn validate_transaction_signatures(
     system_context: &Rc<SystemContext>,
@@ -593,6 +594,12 @@ pub fn validate_transaction_signatures(
             trx.proofs.len() == claims,
             "proofs and claims must have same size",
         )?;
+        // Rust only: a node that takes the producers' word for the proofs
+        // (`SystemContext::verify_transaction_proofs`). The count above is
+        // still checked: execution relies on it.
+        if !system_context.verifies_transaction_proofs() {
+            continue;
+        }
         if !trx.proofs.is_empty() {
             let verify_tokens = bc.call_preverify(trx)?;
             let shared: Rc<SignedTransaction> = Rc::new(trx.clone());

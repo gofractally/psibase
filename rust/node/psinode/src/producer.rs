@@ -130,6 +130,13 @@ pub struct ProductionState {
     pub key_update: Rc<Cell<bool>>,
     /// Socket 0 of the services.
     pub producer_outbox: ProducerOutbox,
+    /// Rust only: what a node that is not a producer does with what its
+    /// services send to the producers (a transaction `r-transact`
+    /// forwards). `None`, as in the C++ and in `psinode-rs`: it is dropped,
+    /// so a transaction pushed to such a node is never applied. A program
+    /// that links the node may take them instead
+    /// (`run::Embedding::forward_to_producers`).
+    pub forward_when_not_producing: Option<crate::run::Forwarder>,
     /// Counters for the status report.
     pub blocks_produced: u64,
     pub transactions_pushed: u64,
@@ -151,6 +158,7 @@ impl Default for ProductionState {
             prover: None,
             key_update: Rc::new(Cell::new(false)),
             producer_outbox: Rc::new(RefCell::new(VecDeque::new())),
+            forward_when_not_producing: None,
             blocks_produced: 0,
             transactions_pushed: 0,
             state_signatures_made: 0,
@@ -739,6 +747,9 @@ impl Node {
                 self.state,
                 ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate
             ) {
+                if let Some(forward) = &self.production.forward_when_not_producing {
+                    (forward.0)(data);
+                }
                 continue;
             }
             for key in self.for_each_key() {
