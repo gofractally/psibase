@@ -3,6 +3,8 @@
 // node's session token and public identifiers; never a private key or
 // passkey secret.
 
+import { takeUpArrivals } from "./arrived-list";
+
 const STORAGE_KEY = "psibase.guest-session.v1";
 
 export interface GuestSession {
@@ -21,6 +23,8 @@ export interface GuestSession {
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 export const loadGuestSession = (): GuestSession | undefined => {
+    // (An account that signed up on the vault's page and came by no sign-in page: its session for these pages, arrived-list.ts.)
+    if (window.top === window) takeUpArrivals();
     try {
         const raw = window.localStorage.getItem(STORAGE_KEY);
         if (!raw) return undefined;

@@ -31,45 +31,16 @@
 import { siblingUrl } from "@psibase/common-lib";
 
 import { ofThisNetwork, serviceFromOrigin } from "./host/origin";
-import { noteArrival } from "./arrived-list";
+import { noteArrival, takeUpArrivals } from "./arrived-list";
 import { markSigned } from "./signed-mark";
 import { vaultRequest } from "./vault-client";
 
 const APP = /^[a-z][a-z0-9-]{0,17}$/;
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
-const DEVICE_KEY = "psibase.accounts.v1";
 
 const fromB64Url = (value: string): Uint8Array => {
     const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
     return Uint8Array.from(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
-};
-
-/**
- * Where this frame's storage is the sign-in pages' own (a browser that does
- * not keep a framed origin's storage apart), the account is listed as this
- * browser's and chosen for the app, as the sign-in page lists it. Where the
- * frame is kept apart nothing is written: a record here would be this one
- * app's, and its absence is how a frame knows it is apart (signed-mark.ts).
- */
-const listOnDevice = (app: string, account: string) => {
-    try {
-        const device = JSON.parse(window.localStorage.getItem(DEVICE_KEY) ?? "{}") as {
-            accounts?: { name: string }[];
-            current?: string;
-            apps?: Record<string, string>;
-            pendingName?: string;
-            pendingMade?: string;
-        };
-        const accounts = (Array.isArray(device.accounts) ? device.accounts : []).filter((a) => a.name !== account);
-        accounts.push({ name: account, ownerSeq: "0", activeSeq: "0", held: true } as { name: string });
-        if (device.pendingName === account) {
-            delete device.pendingName;
-            delete device.pendingMade;
-        }
-        window.localStorage.setItem(DEVICE_KEY, JSON.stringify({ ...device, accounts, current: account, apps: { ...device.apps, [app]: account } }));
-    } catch {
-        // No storage: the sign-in pages will ask who this is, and the passkey answers.
-    }
 };
 
 const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing"> => {
@@ -102,13 +73,32 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
         body: new URLSearchParams({ token: session.access_token, maxAge: String(30 * 24 * 3600), path: "/" }),
     });
 
+    // The supervisor's own session for the account, from the sign-in the vault's page made to the
+    // supervisor itself; and the account, for the sign-in pages (arrived-list.ts).
+    let own: { token: string; exp: number } | undefined;
+    try {
+        const said = arrived as { own?: unknown };
+        if (typeof said.own === "string" && said.own) {
+            const mine = await fetch(siblingUrl(null, "transact", "/login"), {
+                method: "POST",
+                headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
+                body: new Blob([fromB64Url(said.own).buffer as ArrayBuffer]),
+            });
+            const made = mine.ok ? ((await mine.json()) as { access_token?: unknown }) : {};
+            if (typeof made.access_token === "string" && made.access_token) own = { token: made.access_token, exp: Math.floor(Date.now() / 1000) + 30 * 24 * 3600 - 60 };
+        }
+    } catch (e) {
+        console.warn(`arrive: the supervisor's own session was not made (${(e as Error)?.message ?? e})`);
+    }
+    const credentialId = typeof (arrived as { credentialId?: unknown }).credentialId === "string" ? ((arrived as { credentialId: string }).credentialId) : "";
+    noteArrival({ app, account, credentialId, ...own });
+
     // Who the app is entered as, for the plugins; and this browser knows an account.
     try {
         const held = await vaultRequest("host", "host", { op: "ks/held", app });
         const apart = held.ok && (held.value as { partition?: boolean }).partition === true;
-        if (!apart) listOnDevice(app, account);
-        // (And where the sign-in pages find it, whichever storage this frame has: arrived-list.ts.)
-        else noteArrival(app, account);
+        // (Where this frame's storage is the sign-in pages' own, it is theirs at once.)
+        if (!apart) takeUpArrivals();
         markSigned(true);
         const { startLegacySupervisor } = await import("./legacy-start");
         await (await startLegacySupervisor()).arrivedAs(appOrigin, account);

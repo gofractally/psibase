@@ -73,9 +73,22 @@ export type Kind = "otk" | "keys" | "login";
 export const KIND_MAX: Record<Kind, number> = { otk: 256, keys: 1024, login: 1024 };
 const APP = /^[a-z][a-z0-9-]{0,17}$/;
 
+/**
+ * Whether `name` may name an APP's slot. Never the supervisor's or the
+ * vault's own host: the slot named for the supervisor holds the sign-in to
+ * the supervisor itself (below), and nothing that takes its app's name from
+ * the page above it, or from a request, may reach that slot by saying
+ * "supervisor". It is reached by `putOwnLogin` and `takeOwnLogin`, whose
+ * path is fixed, and by nothing else.
+ */
+export const isAppName = (name: unknown): name is string => typeof name === "string" && APP.test(name) && name !== OWN && name !== "vault";
+const OWN = "supervisor";
+
 /** Leaves `value` under `kind` for `app`. False if it is not a value that fits, or the node did not keep it. */
-export const putFor = async (kind: Kind, app: string, value: string): Promise<boolean> => {
-    if (!APP.test(app) || value.length === 0 || value.length > KIND_MAX[kind] || !VALUE.test(value)) return false;
+export const putFor = (kind: Kind, app: string, value: string): Promise<boolean> => (isAppName(app) ? putAt(kind, app, value) : Promise.resolve(false));
+
+const putAt = async (kind: Kind, app: string, value: string): Promise<boolean> => {
+    if (value.length === 0 || value.length > KIND_MAX[kind] || !VALUE.test(value)) return false;
     try {
         const reply = await fetch(`/common/transit/${kind}/${app}`, {
             method: "PUT",
@@ -90,8 +103,9 @@ export const putFor = async (kind: Kind, app: string, value: string): Promise<bo
     }
 };
 
-const read = async (kind: Kind, app: string, how: "take" | "peek"): Promise<string | undefined> => {
-    if (!APP.test(app)) return undefined;
+const read = async (kind: Kind, app: string, how: "take" | "peek" | "own"): Promise<string | undefined> => {
+    if (how !== "own" && !isAppName(app)) return undefined;
+    if (how === "own") how = "take";
     try {
         const reply = await fetch(`/common/transit/${kind}/${app}/${how}`, { method: "POST", credentials: "same-origin", cache: "no-store" });
         if (reply.status !== 200) return undefined;
@@ -104,5 +118,14 @@ const read = async (kind: Kind, app: string, how: "take" | "peek"): Promise<stri
 
 /** What was left under `kind` for `app`, once. */
 export const takeFor = (kind: Kind, app: string) => read(kind, app, "take");
+/**
+ * THE SIGN-IN TO THE SUPERVISOR ITSELF, which the vault's page signs beside
+ * an app's when an account is made (passkey/page.ts): left by that page,
+ * and taken, once, by the vault's frame under the supervisor's arriving
+ * frame (keystore.ts `ks/arrived`). The path is fixed here.
+ */
+export const putOwnLogin = (value: string): Promise<boolean> => putAt("login", OWN, value);
+export const takeOwnLogin = (): Promise<string | undefined> => read("login", OWN, "own");
+
 /** The one-time public key left for `app`, which stays where it is. */
 export const peekOtk = (app: string) => read("otk", app, "peek");

@@ -24,7 +24,7 @@
 // Both sit in this origin's IndexedDB. Only requests the Supervisor's own
 // `host` service forwards reach them (answer.ts); an app's requests for
 // its own keys have no operation that names one of these.
-import { takeFor } from "./transit";
+import { isAppName, takeFor, takeOwnLogin } from "./transit";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { VaultError } from "./core";
@@ -368,10 +368,15 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             return { believed: ok, partition: true };
         }
         case "ks/arrived": {
-            const waiting = await takeFor("login", String(request.app));
+            // (An app's, by the app's name: never the supervisor's own, whatever is asked.)
+            if (!isAppName(request.app)) return {};
+            const waiting = await takeFor("login", request.app);
             const dot = waiting?.indexOf(".") ?? -1;
             if (!waiting || dot < 1) return {};
-            return { account: waiting.slice(0, dot), login: waiting.slice(dot + 1) };
+            const account = waiting.slice(0, dot);
+            // The sign-in to the supervisor itself, made with it: taken with it, and only for the same account.
+            const [whose, own, credentialId] = ((await takeOwnLogin()) ?? "").split(".");
+            return { account, login: waiting.slice(dot + 1), ...(whose === account && own ? { own, credentialId: credentialId ?? "" } : {}) };
         }
         case "ks/settings-key": {
             const chain = await chainId();

@@ -36,7 +36,7 @@ export const finaliseAddress = (value: string | null, root: string, protocol: st
 /** A ticket is the service's own: 16 to 128 characters of the base64url alphabet. */
 export const isTicket = (value: string | null): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(value);
 
-export const MAX_SAID = 160;
+export const MAX_SAID = 120;
 
 /**
  * A line another host gave for the visitor to read: ONE line of plain

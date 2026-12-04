@@ -59,7 +59,7 @@ import { grantFor } from "../enter/make-grant";
 import { noteChosen } from "../enter/chosen";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
-import { peekOtk, put, putFor, takeFor } from "../transit";
+import { peekOtk, put, putFor, putOwnLogin, takeFor } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
 import { LOGIN_SECONDS, type FinaliseCode, finalise, finaliseAddress, isTicket, sanitiseSaid, signedLogin } from "./signup";
 import { carried } from "./held";
@@ -484,6 +484,8 @@ const signUp = async () => {
     const unlocked = await unlockWith(prf);
     let sealed: { message: string; key: string } | undefined;
     let login: string;
+    let ownLogin: string;
+    const credentialId = unlocked.credentialId;
     let keys: ReturnType<typeof publicKeys>;
     try {
         keys = publicKeys(unlocked, account, 0n, 0n);
@@ -505,6 +507,10 @@ const signUp = async () => {
         const active = activeKeyOf(unlocked, account, 0n, 0n);
         try {
             login = await signedLogin(account, app, keys.active.key, active);
+            // And one to the supervisor itself: the session its own pages act under for
+            // this account, since the visitor passes none of them on the way (never the
+            // app's: each sign-in is for one service).
+            ownLogin = await signedLogin(account, "supervisor", keys.active.key, active);
         } finally {
             active.fill(0);
         }
@@ -562,7 +568,10 @@ const signUp = async () => {
     // (Making an account on the way into an app is the visitor's choice of it for that app: enter/chosen.ts.)
     await noteChosen(app, account).catch(() => undefined);
     const keysLeft = !sealed || (await putFor("keys", app, `${sealed.message}.${sealed.key}`));
-    const loginLeft = Date.now() - signedAt < (LOGIN_SECONDS - 20) * 1000 && (await putFor("login", app, `${account}.${login}`));
+    const fresh = Date.now() - signedAt < (LOGIN_SECONDS - 20) * 1000;
+    const loginLeft = fresh && (await putFor("login", app, `${account}.${login}`));
+    // (With which passkey made the account, for the supervisor's record of it. Not secret.)
+    if (fresh) await putOwnLogin(`${account}.${ownLogin}.${credentialId}`);
     location.replace(appEntry(keysLeft && loginLeft));
 };
 

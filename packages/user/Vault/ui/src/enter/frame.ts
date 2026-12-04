@@ -42,7 +42,7 @@
 // nothing and shows nothing; what it keeps, it keeps in this origin's
 // storage, which no app's script reads.
 import * as store from "../store";
-import { putFor, take, takeFor } from "../transit";
+import { isAppName, putFor, take, takeFor } from "../transit";
 import { decodeGrant } from "./grant";
 import { epochs } from "./epoch";
 import { dropPending, newRequest, pendingRequest } from "./request";
@@ -51,7 +51,6 @@ import { isStatement } from "./statement";
 import { openWith } from "./transport";
 
 const root = location.host.slice(location.host.indexOf(".") + 1);
-const APP = /^[a-z][a-z0-9-]{0,17}$/;
 
 /** The app whose host `origin` is, if it is an app host of this network. */
 const appOf = (origin: string): string | undefined => {
@@ -64,7 +63,8 @@ const appOf = (origin: string): string | undefined => {
     if (url.protocol !== location.protocol || url.origin !== origin) return undefined;
     if (!url.host.endsWith(`.${root}`)) return undefined;
     const app = url.host.slice(0, url.host.length - root.length - 1);
-    return APP.test(app) && app !== "vault" ? app : undefined;
+    // (Not the supervisor's host either: its name is no app's, transit.ts.)
+    return isAppName(app) ? app : undefined;
 };
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");

@@ -991,7 +991,7 @@ await flow("a1-signup-at-vault", async (r) => {
     expect(r, first.title === `Creating ${p.name}`, `the vault's page waited under "${first.title}"`);
     expect(r, first.by === `x-signup.${root.replace(/:\d+$/, "")} says:`, `what the sign-up service says is marked "${first.by}"`);
     expect(r, waits.every((w) => w.saidMarkup === 0), "what the sign-up service says was put on the vault's page as markup");
-    expect(r, !!said[0]?.includes(p.name) && said.every((l) => l.length <= 160), `the line given with the request is shown as ${JSON.stringify(said)}`);
+    expect(r, !!said[0]?.includes(p.name) && said.every((l) => l.length <= 120), `the line given with the request is shown as ${JSON.stringify(said)}`);
     expect(r, first.own === 3 && first.keys && first.backup, `the vault's own words while it waits: ${JSON.stringify(first)}`);
     // The app's entering page said what it was doing while the two frames collected.
     expect(r, lines("ENTERING_STATUS").some((l) => l.startsWith("Finishing sign-in")), `the entering page showed ${JSON.stringify(lines("ENTERING_STATUS"))}`);
