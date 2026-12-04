@@ -553,6 +553,11 @@ namespace psibase
       return impl->trie->health();
    }
 
+   storage::store_sizes SharedDatabase::storageSizes() const
+   {
+      return impl->trie->sizes();
+   }
+
    std::uint32_t SharedDatabase::storageHealthSegments(storage::health_segment* out,
                                                        std::uint32_t capacity) const
    {

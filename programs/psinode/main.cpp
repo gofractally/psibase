@@ -2221,6 +2221,8 @@ void run(const std::string&              db_path,
       http_config->health = std::make_shared<health::Service>(
           ringPath, health::Ring::fullCapacity, std::move(sources),
           std::make_shared<health::SystemClock>(), &opened);
+      // For /native/admin/health/info: the store's own sizes
+      http_config->health->setStoreSizes(system->sharedDatabase.storageSizes());
       if (opened.what == health::Ring::Opened::created)
          PSIBASE_LOG(psibase::loggers::generic::get(), info)
              << "health: made " << ringPath.string();

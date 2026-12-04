@@ -69,7 +69,8 @@ fn start_with(
                     let threads: ThreadsCell = Arc::new(OnceLock::new());
                     let sources =
                         SystemSources::new(database.health_reader(), &database.directory(), threads.clone());
-                    Health::start_with(&ring_path, CAPACITY, Box::new(sources), clock, threads).unwrap()
+                    Health::start_with(&ring_path, CAPACITY, Box::new(sources), clock, threads, database.store_sizes())
+                        .unwrap()
                 })
             }),
             ..Setup::default()
@@ -406,6 +407,38 @@ fn a_range_is_reduced_from_the_ring_and_bad_requests_say_why() {
     }
     assert_eq!(h.admin("POST", "/native/admin/health/range?from=1&to=2&points=1", Some("{}")).status, 405);
     assert_eq!(h.admin("GET", "/native/admin/health/nothing", None).status, 404);
+}
+
+#[test]
+fn info_gives_the_constants_the_stores_sizes_and_the_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(h) = start("health-info", dir.path(), 1) else {
+        return;
+    };
+    // The store's own sizes, asked of the store the node opened: psitri's
+    // segment is 32 MiB and its thresholds are 16 and 4 MiB at 207d27eb.
+    let sizes = h.node.on_node(|node| node.system.shared_database.store_sizes()).expect("an open store");
+    assert_eq!(
+        (sizes.segment_size, sizes.compact_threshold, sizes.compact_threshold_pinned),
+        (32 << 20, 16 << 20, 4 << 20)
+    );
+    let body = |enabled: bool| {
+        format!(
+            "{{\"version\":1,\"recordSize\":384,\"capacity\":{CAPACITY},\"segmentSize\":33554432,\
+             \"compactThreshold\":16777216,\"compactThresholdPinned\":4194304,\"enabled\":{enabled}}}"
+        )
+    };
+    let get = h.admin("GET", "/native/admin/health/info", None);
+    assert_eq!((get.status, get.text()), (200, body(true)));
+    assert_eq!(get.header("content-type"), Some("application/json"));
+    // `enabled` is the recorder's setting, as /health/recorder gives it
+    h.admin("PUT", "/native/admin/health/recorder", Some(r#"{"enabled":false}"#));
+    assert_eq!(h.admin("GET", "/native/admin/health/info", None).text(), body(false));
+    // (a query is not part of the name)
+    assert_eq!(h.admin("GET", "/native/admin/health/info?x=1", None).text(), body(false));
+    for method in ["POST", "PUT", "DELETE"] {
+        assert_eq!(h.admin(method, "/native/admin/health/info", Some("{}")).status, 405, "{method}");
+    }
 }
 
 #[test]

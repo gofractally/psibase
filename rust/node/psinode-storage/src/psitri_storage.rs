@@ -169,6 +169,22 @@ pub struct UsageInfo {
     pub blocks_reserved: bool,
 }
 
+/// The store's fixed sizes for the node's health page
+/// (gofractally/psibase#2396, `GET /native/admin/health/info`), in bytes,
+/// as the engine holds them. C++ `store_sizes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreSizes {
+    /// The size of a segment (psitri `sal::SEGMENT_SIZE`, as the engine's
+    /// `usage()` reports it in `segment_bytes`).
+    pub segment_size: u64,
+    /// Freed space from which the compactor takes a segment that is not
+    /// pinned (`RuntimeConfig::compact_unpinned_unused_threshold_mb`).
+    pub compact_threshold: u64,
+    /// The same for a pinned segment
+    /// (`RuntimeConfig::compact_pinned_unused_threshold_mb`).
+    pub compact_threshold_pinned: u64,
+}
+
 /// Whether the store at `path` (the engine's directory, `<database>/state`
 /// for a node) exists and was not closed by its last writer: the next
 /// read-write open recovers it. Not in the C++ interface (the C++ node
@@ -1559,6 +1575,21 @@ impl Database {
     /// samples are `None`. `None` here: the store is closed already.
     pub fn health_reader(&self) -> Option<HealthReader> {
         self.view.state.engine.as_ref().and_then(|db| db.health_reader().ok())
+    }
+    /// The segment size and the compactor's thresholds as the open store
+    /// holds them (its runtime configuration). Asks the filesystem (the
+    /// engine's `usage()`): for once at start, not for a sampler. `None`:
+    /// the store is closed.
+    pub fn store_sizes(&self) -> Option<StoreSizes> {
+        let db = self.view.state.engine.as_ref()?;
+        let segment_size = db.usage().ok()?.segment_bytes;
+        let cfg = db.runtime_config().ok()?;
+        const MIB: u64 = 1 << 20;
+        Some(StoreSizes {
+            segment_size,
+            compact_threshold: cfg.compact_unpinned_unused_threshold_mb as u64 * MIB,
+            compact_threshold_pinned: cfg.compact_pinned_unused_threshold_mb as u64 * MIB,
+        })
     }
     /// Called each time a write is refused for lack of room. Set once, before
     /// the database is shared.

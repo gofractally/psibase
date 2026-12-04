@@ -1508,6 +1508,16 @@ namespace psibase::storage
          out[i] = {buffer[i].vage, buffer[i].freed, buffer[i].flags};
       return count;
    }
+   store_sizes database::sizes() const
+   {
+      // Nothing here calls set_runtime_config after the open, so the copy
+      // needs no serializing with it.
+      const auto          cfg = view->state->engine->underlying_allocator().get_runtime_config();
+      constexpr std::uint64_t mib = 1024 * 1024;
+      return {.segment_size             = sal::segment_size,
+              .compact_threshold        = cfg.compact_unpinned_unused_threshold_mb * mib,
+              .compact_threshold_pinned = cfg.compact_pinned_unused_threshold_mb * mib};
+   }
    void database::on_full(std::function<void(const full_info&)> f)
    {
       view->state->access.onFull = std::move(f);

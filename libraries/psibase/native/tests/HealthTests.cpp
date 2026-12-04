@@ -609,6 +609,34 @@ TEST_CASE("health vectors: frames.json")
    CHECK(frame::segmentAge({.vageMs = 1'000'000 - 90'900}, 1'000'000) == 90);
 }
 
+TEST_CASE("health vectors: info.json")
+{
+   auto info = readJson("info.json");
+   REQUIRE(info["cases"].Size() >= 3);
+   for (const auto& entry : info["cases"].GetArray())
+   {
+      INFO(entry["note"].GetString());
+      psibase::storage::store_sizes sizes{
+          .segment_size             = entry["segmentSize"].GetUint64(),
+          .compact_threshold        = entry["compactThreshold"].GetUint64(),
+          .compact_threshold_pinned = entry["compactThresholdPinned"].GetUint64()};
+      auto body = infoBody(entry["capacity"].GetUint(), sizes, entry["enabled"].GetBool());
+      CHECK(std::string(body.begin(), body.end()) == entry["body"].GetString());
+      // and the body is JSON whose members are those numbers
+      rapidjson::Document parsed;
+      parsed.Parse(body.data(), body.size());
+      REQUIRE((!parsed.HasParseError() && parsed.IsObject()));
+      CHECK(parsed.MemberCount() == 7);
+      CHECK(parsed["version"].GetUint() == Ring::version);
+      CHECK(parsed["recordSize"].GetUint() == recordSize);
+      CHECK(parsed["capacity"].GetUint() == entry["capacity"].GetUint());
+      CHECK(parsed["segmentSize"].GetUint64() == sizes.segment_size);
+      CHECK(parsed["compactThreshold"].GetUint64() == sizes.compact_threshold);
+      CHECK(parsed["compactThresholdPinned"].GetUint64() == sizes.compact_threshold_pinned);
+      CHECK(parsed["enabled"].GetBool() == entry["enabled"].GetBool());
+   }
+}
+
 TEST_CASE("health ring: a new file has the header and the full length and opens again")
 {
    TempDirectory dir;
@@ -1489,6 +1517,25 @@ TEST_CASE("health sampler: the recorder setting is the file's; turning it off st
    CHECK(h.service->enabled());
    h.tick(1'800'000'024'000);
    CHECK(h.record(1'800'000'024)->flags == flags::first);
+}
+
+TEST_CASE("health sampler: info is there once the store's sizes are set, with the setting")
+{
+   Harness h(1'800'000'000'000);
+   CHECK(!h.service->info());
+   h.service->setStoreSizes({.segment_size             = 32u << 20,
+                             .compact_threshold        = 16u << 20,
+                             .compact_threshold_pinned = 4u << 20});
+   auto text = [&]
+   {
+      auto body = h.service->info();
+      REQUIRE(body);
+      return std::string(body->begin(), body->end());
+   };
+   CHECK(text() == R"({"version":1,"recordSize":384,"capacity":600,"segmentSize":33554432,)"
+                   R"("compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":true})");
+   h.service->setEnabled(false);
+   CHECK(text().ends_with(R"("enabled":false})"));
 }
 
 TEST_CASE("health sampler: a file that is not a ring is put aside when the service starts")

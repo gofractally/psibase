@@ -37,6 +37,7 @@
 use crate::node::Executor;
 use crate::threads::ThreadsStatus;
 use psinode_native::health::frame::Segment;
+use psinode_native::health::info::StoreSizes;
 use psinode_native::health::sampler::{
     MachineTotals, ProcessTotals, Sample, Service, Sources, StoreTotals, SystemClock,
 };
@@ -136,6 +137,10 @@ pub struct Health {
     threads: ThreadsCell,
     executor: OnceLock<Arc<dyn Executor>>,
     capacity: u32,
+    /// The store's segment size and compactor thresholds, read from the
+    /// store once at start (its configuration does not change while the
+    /// node runs). `None`: there was no open store to ask.
+    store_sizes: Option<StoreSizes>,
     /// How long a subscriber of the stream may go without a write while
     /// frames wait, milliseconds.
     stream_idle_ms: std::sync::atomic::AtomicU64,
@@ -151,16 +156,25 @@ impl Health {
     ) -> std::io::Result<Health> {
         let threads: ThreadsCell = Arc::new(OnceLock::new());
         let sources = SystemSources::new(database.health_reader(), &database.directory(), threads.clone());
-        Self::start_with(&directory.join(ring::FILE_NAME), ring::CAPACITY, Box::new(sources), Arc::new(SystemClock), threads)
+        Self::start_with(
+            &directory.join(ring::FILE_NAME),
+            ring::CAPACITY,
+            Box::new(sources),
+            Arc::new(SystemClock),
+            threads,
+            database.store_sizes(),
+        )
     }
 
-    /// The same with the sources, the clock and the capacity given (tests).
+    /// The same with the sources, the clock, the capacity and the store's
+    /// sizes given (tests).
     pub fn start_with(
         path: &Path,
         capacity: u32,
         sources: Box<dyn Sources>,
         clock: Arc<dyn psinode_native::health::Clock>,
         threads: ThreadsCell,
+        store_sizes: Option<StoreSizes>,
     ) -> std::io::Result<Health> {
         let (service, opened) = Service::start(path, capacity, sources, clock)?;
         match opened {
@@ -175,6 +189,7 @@ impl Health {
             threads,
             executor: OnceLock::new(),
             capacity,
+            store_sizes,
             stream_idle_ms: std::sync::atomic::AtomicU64::new(crate::websocket::MAX_HEALTH_PENDING_MS),
         })
     }
@@ -182,6 +197,12 @@ impl Health {
     /// Records the ring holds.
     pub fn capacity(&self) -> u32 {
         self.capacity
+    }
+    /// The body of `GET /native/admin/health/info`, or `None` when the
+    /// store's sizes are not known.
+    pub fn info(&self) -> Option<String> {
+        let sizes = self.store_sizes.as_ref()?;
+        Some(psinode_native::health::info::body(self.capacity, sizes, self.service.enabled()))
     }
     pub fn stream_idle_ms(&self) -> u64 {
         self.stream_idle_ms.load(std::sync::atomic::Ordering::Relaxed)

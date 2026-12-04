@@ -93,6 +93,20 @@ namespace psibase::storage
       // Operations by kind, in the order of the store's session_ops.bin
       std::array<std::uint64_t, 25> operations{};
    };
+   // The store's fixed sizes for the node's health page
+   // (gofractally/psibase#2396, GET /native/admin/health/info), in bytes,
+   // as the engine holds them.
+   struct store_sizes
+   {
+      // The size of a segment (sal::segment_size)
+      std::uint64_t segment_size = 0;
+      // Freed space from which the compactor takes a segment that is not
+      // pinned (sal::runtime_config::compact_unpinned_unused_threshold_mb)
+      std::uint64_t compact_threshold = 0;
+      // The same for a pinned segment
+      // (sal::runtime_config::compact_pinned_unused_threshold_mb)
+      std::uint64_t compact_threshold_pinned = 0;
+   };
    // One segment of the segment map: its meta as the store keeps it
    struct health_segment
    {
@@ -331,6 +345,10 @@ namespace psibase::storage
       // into `out`. Returns how many were written. Takes no lock either; it
       // allocates a buffer of `capacity` entries for the call.
       std::uint32_t health_segments(health_segment* out, std::uint32_t capacity) const;
+      // The segment size and the compactor's thresholds as the open store
+      // holds them (its runtime configuration, which this node sets at
+      // open and never changes).
+      store_sizes sizes() const;
       // Called, on the thread that made the write, each time a write is
       // refused for lack of room. Set once, before the database is shared.
       void on_full(std::function<void(const full_info&)>);

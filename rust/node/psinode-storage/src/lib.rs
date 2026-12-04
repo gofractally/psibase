@@ -45,7 +45,7 @@ mod psitri_storage;
 pub use psitri_storage::{
     needs_recovery, prefix_end, CacheRoot, Database, DatabaseConfig, Delta, Durability, Error, FullInfo,
     HealthLimitKind, HealthReader, Mark, PriorShutdown, SegmentHealth, StoreHealth,
-    OpenMode, OwnedWriter, ReadSession, Result, SharedRoot, UsageInfo, WriteSession,
+    OpenMode, OwnedWriter, ReadSession, Result, SharedRoot, StoreSizes, UsageInfo, WriteSession,
     CACHE_ROOT_INDEX, COUNT_KEY, FORMAT_FILE, IDENTITY, IDENTITY_KEY, INIT_FILE, LOCAL_ROOT_INDEX,
     MAX_ROOT_LIST, OWNED_ROOT_INDEX, TOP_ROOT_INDEX,
 };

@@ -11,10 +11,12 @@
 //! * [`record`]: the 384 bytes, field by field, and the check;
 //! * [`ring`]: the file;
 //! * [`reduce`]: a range reduced to buckets, and the stream's frames;
+//! * [`info`]: the answer of `GET /native/admin/health/info`;
 //! * [`counters`]: what the node thread publishes for the sampler;
 //! * [`sampler`]: the thread that takes the samples and serves the stream.
 
 pub mod counters;
+pub mod info;
 pub mod record;
 pub mod reduce;
 pub mod ring;

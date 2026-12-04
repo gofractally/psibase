@@ -163,6 +163,9 @@ namespace psibase
       storage::health_info storageHealth() const noexcept;
       std::uint32_t        storageHealthSegments(storage::health_segment* out,
                                                  std::uint32_t            capacity) const;
+      // The store's segment size and compactor thresholds
+      // (storage::database::sizes), for GET /native/admin/health/info.
+      storage::store_sizes storageSizes() const;
       // Called each time a write finds the store full (storage::database::on_full).
       void onStorageFull(std::function<void(const storage::full_info&)>);
       std::filesystem::path             directory() const;

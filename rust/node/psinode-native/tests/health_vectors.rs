@@ -5,7 +5,8 @@
 //! * `ring-small.bin`: a ring file of 16 records;
 //! * `records.json`: what lies in each of its slots, as numbers and as hex;
 //! * `range.json`: range requests on that ring and their answers;
-//! * `frames.json`: one frame of each type of the stream.
+//! * `frames.json`: one frame of each type of the stream;
+//! * `info.json`: answers of `GET /native/admin/health/info`.
 //!
 //! This test fails when a file is not what the code here gives. Run it with
 //! `PSIBASE_WRITE_HEALTH_VECTORS=1` to rewrite them; a rewrite is a change
@@ -285,6 +286,46 @@ fn frames_json() -> Value {
     })
 }
 
+fn info_json() -> Value {
+    use psinode_native::health::info::{body, StoreSizes};
+    // (capacity, segment size, threshold, pinned threshold, enabled)
+    let cases: [(u32, u64, u64, u64, bool, &str); 3] = [
+        (ring::CAPACITY, 32 << 20, 16 << 20, 4 << 20, true, "a node with psitri's sizes at 207d27eb, the recorder on"),
+        (ring::CAPACITY, 32 << 20, 16 << 20, 4 << 20, false, "the same, the recorder off"),
+        (ring::TEST_CAPACITY, 1 << 26, 255 << 20, 0, true, "other sizes: every member is what the node holds, none is fixed text"),
+    ];
+    json!({
+        "about": "GET /native/admin/health/info. `body` is the whole answer (application/json): these members in this order, no spaces. `capacity` is the ring's, the three sizes are the store's (bytes), `enabled` is the recorder's setting.",
+        "cases": cases.iter().map(|(capacity, segment, threshold, pinned, enabled, note)| {
+            let sizes = StoreSizes { segment_size: *segment, compact_threshold: *threshold, compact_threshold_pinned: *pinned };
+            json!({
+                "note": note,
+                "capacity": capacity, "segmentSize": segment, "compactThreshold": threshold,
+                "compactThresholdPinned": pinned, "enabled": enabled,
+                "body": body(*capacity, &sizes, *enabled),
+            })
+        }).collect::<Vec<_>>(),
+    })
+}
+
+#[test]
+fn the_info_body_is_json_with_the_members_in_order() {
+    use psinode_native::health::info::{body, StoreSizes};
+    let sizes = StoreSizes { segment_size: 32 << 20, compact_threshold: 16 << 20, compact_threshold_pinned: 4 << 20 };
+    let text = body(ring::CAPACITY, &sizes, true);
+    assert_eq!(
+        text,
+        r#"{"version":1,"recordSize":384,"capacity":604800,"segmentSize":33554432,"compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":true}"#
+    );
+    let parsed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        parsed,
+        json!({"version": 1, "recordSize": RECORD_SIZE, "capacity": 604800, "segmentSize": 33554432u64,
+               "compactThreshold": 16777216, "compactThresholdPinned": 4194304, "enabled": true})
+    );
+    assert!(body(16, &sizes, false).ends_with(r#""enabled":false}"#));
+}
+
 fn pretty(value: &Value) -> Vec<u8> {
     let mut text = serde_json::to_string_pretty(value).unwrap();
     text.push('\n');
@@ -309,6 +350,7 @@ fn the_example_files_are_what_the_code_gives() {
         ("records.json", pretty(&records_json())),
         ("range.json", pretty(&range_json(&ring))),
         ("frames.json", pretty(&frames_json())),
+        ("info.json", pretty(&info_json())),
     ];
     drop(ring);
     std::fs::remove_dir_all(&scratch).unwrap();

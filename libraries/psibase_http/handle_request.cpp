@@ -1044,6 +1044,18 @@ namespace psibase::http
                   send(builder.methodNotAllowed(req.target(), req.method_string(), "GET, PUT"));
                }
             }
+            else if (name == "info")
+            {
+               // The constants of the format and the store's sizes
+               // (psibase::health::infoBody)
+               if (req.method() != bhttp::verb::get)
+                  return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+               if (auto body = health->info())
+                  send(builder.ok(std::move(*body), "application/json"));
+               else
+                  send(builder.error(bhttp::status::service_unavailable,
+                                     "The store's sizes are not known"));
+            }
             else
             {
                send(builder.notFound(req.target()));
