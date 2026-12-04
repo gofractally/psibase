@@ -130,6 +130,14 @@ pub struct ProductionState {
     pub key_update: Rc<Cell<bool>>,
     /// Socket 0 of the services.
     pub producer_outbox: ProducerOutbox,
+    /// Rust only: what a node that is not a producer does with what its
+    /// services send to the producers (a transaction `r-transact`
+    /// forwards). `None`, as in the C++ and in `psinode-rs`: it is dropped,
+    /// so a transaction pushed to such a node is never applied. A program
+    /// that links the node may take them instead
+    /// (`run::Embedding::forward_to_producers`).
+    #[cfg(feature = "embedding")]
+    pub forward_when_not_producing: Option<crate::run::Forwarder>,
     /// Counters for the status report.
     pub blocks_produced: u64,
     pub transactions_pushed: u64,
@@ -151,6 +159,8 @@ impl Default for ProductionState {
             prover: None,
             key_update: Rc::new(Cell::new(false)),
             producer_outbox: Rc::new(RefCell::new(VecDeque::new())),
+            #[cfg(feature = "embedding")]
+            forward_when_not_producing: None,
             blocks_produced: 0,
             transactions_pushed: 0,
             state_signatures_made: 0,
@@ -234,6 +244,9 @@ impl Node {
 
     /// C++ `blocknet::set_producer_id`.
     pub fn set_producer_id(&mut self, prod: AccountNumber) -> ForkResult<()> {
+        if self.embedded_follower && prod != AccountNumber::default() {
+            return Err(psinode_native::fork_db::ForkError::Other(psinode_native::Error::msg(EMBEDDED_FOLLOWER)));
+        }
         if self.self_ != prod {
             self.self_ = prod;
             self.chain.set_me(prod);
@@ -301,6 +314,9 @@ impl Node {
     /// C++ `sign_message`: the message with this node's signature over
     /// `[type] ‖ pssz(message)`, by the key of the message's `signer`.
     pub(crate) fn sign_message<T: NeedsSignature>(&self, msg: &T) -> Result<SignedMessage<T>, psinode_native::Error> {
+        if self.embedded_follower {
+            return Err(psinode_native::Error::msg(EMBEDDED_FOLLOWER));
+        }
         let raw = psinode_net::signature_preimage(msg);
         let signature = self.chain.sign(&raw, msg.signer())?;
         Ok(SignedMessage::new(msg, signature))
@@ -739,6 +755,10 @@ impl Node {
                 self.state,
                 ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate
             ) {
+                #[cfg(feature = "embedding")]
+                if let Some(forward) = &self.production.forward_when_not_producing {
+                    (forward.0)(data);
+                }
                 continue;
             }
             for key in self.for_each_key() {
@@ -918,6 +938,31 @@ pub struct HttpHooks {
     pub transactions_available: Rc<Cell<bool>>,
     /// `<database>/config`: rewritten when a key is added.
     pub config_path: std::path::PathBuf,
+    /// The node is an embedded follower (`run::Embedding`): it takes no key
+    /// and boots no chain, so neither endpoint is installed. False in
+    /// `psinode`.
+    pub follower_only: bool,
+}
+
+/// What an embedded follower says to whatever would make a producer of it.
+pub const EMBEDDED_FOLLOWER: &str =
+    "this node follows a chain for a program that links it: it takes no producer's name, key or state";
+
+impl crate::node::Node {
+    /// Whether this node is an embedded follower that has come to be in a
+    /// producer's state all the same: nothing leads there (it has no name,
+    /// no key and no way to get either), so this is a fault, and the run
+    /// loop stops the node on it.
+    /// Makes an embedded follower of this node, for good. For
+    /// `run::run_embedded` (and the tests of what such a node refuses).
+    #[cfg(feature = "embedding")]
+    pub fn follow_only(&mut self) {
+        self.embedded_follower = true;
+    }
+
+    pub fn embedded_follower_became_producer(&self) -> bool {
+        self.embedded_follower && matches!(self.state, ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate)
+    }
 }
 
 /// C++ `NewKeyRequest`.
@@ -934,6 +979,21 @@ struct NewKeyRequest {
 /// produces: `push_boot`, `GET` and `POST /native/admin/keys`. (The PKCS #11
 /// endpoints stay those of a node without a module.)
 pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpConfig, hooks: &HttpHooks) {
+    if hooks.follower_only {
+        // An embedded follower: reading the (empty) key list is all there is.
+        let prover = hooks.prover.clone();
+        http.get_keys = Some(Box::new(move |_| {
+            use psinode_prover::Prover;
+            let mut claims = Vec::new();
+            prover.get_claims(&mut claims);
+            psio::to_ijson(&claims).into_bytes()
+        }));
+        // Not there at all (the server answers 404): no key is added to
+        // this node and it boots no chain.
+        http.push_boot = None;
+        http.new_key = None;
+        return;
+    }
     // main.cpp:2101-2123
     let loan = hooks.loan.clone();
     http.push_boot = Some(Box::new(move |_, packed| {

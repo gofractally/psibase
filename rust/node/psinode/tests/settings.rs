@@ -263,3 +263,124 @@ fn with_local_services_the_http_options_are_acted_on() {
         }
     );
 }
+
+/// `psinode` cannot be made to skip the proofs of received blocks or to
+/// hand its transactions to anybody: the code for either is compiled only
+/// with the feature `embedding`, which nothing in the node workspace turns
+/// on (this test is built as the node is, and fails if that changes).
+#[cfg(not(feature = "embedding"))]
+#[test]
+fn psinode_cannot_be_made_to_skip_proofs_or_hand_its_transactions_away() {
+    // The feature is off in this build of the workspace, and belongs to no
+    // default set.
+    let manifest = include_str!("../Cargo.toml");
+    assert!(manifest.contains("\nembedding = [\"psinode-native/embedding\"]\n"));
+    assert!(!manifest.contains("default = ["));
+    // Everything an embedder reaches is behind it: each of these is
+    // declared right under the feature's `cfg`.
+    let gated = |source: &str, declaration: &str| {
+        let at = source.find(declaration).unwrap_or_else(|| panic!("{declaration} is declared"));
+        assert_eq!(source.matches(declaration).count(), 1, "{declaration}: once");
+        let before = source[..at].trim_end();
+        let before = before.strip_suffix("#[derive(Clone, Default)]").or(before.strip_suffix("#[derive(Clone)]")).unwrap_or(before);
+        assert!(before.trim_end().ends_with("#[cfg(feature = \"embedding\")]"), "{declaration} is behind the feature");
+    };
+    let run = include_str!("../src/run.rs");
+    for declaration in ["pub struct Forwarder", "pub struct Embedding {", "impl Embedding {", "pub fn run_embedded("] {
+        gated(run, declaration);
+    }
+    gated(include_str!("../src/producer.rs"), "pub forward_when_not_producing:");
+    // The node's main calls `run`, which has no embedding to give.
+    let main = include_str!("../src/main.rs");
+    assert!(main.contains("psinode::run::run("));
+    assert!(!main.contains("run_embedded") && !main.contains("Embedding"));
+    // And nothing options, the config file or an admin route reach
+    // (`Settings`) names any of it.
+    let settings_source = include_str!("../src/settings.rs");
+    for word in ["verify_transaction_proofs", "trust_producers", "forward_to_producers", "Forwarder", "Embedding"] {
+        assert!(!settings_source.contains(word), "{word} is not a setting");
+    }
+    let help = format!("{}{}", options::help_text(), options::rust_only_help()).to_lowercase();
+    for word in ["proof-verif", "skip-proof", "trust-producer", "light", "forward-to"] {
+        assert!(!help.contains(word), "an option named like {word}");
+    }
+}
+
+/// A database that was followed without verifying transaction proofs is
+/// marked, and a node that may sign does not run on it.
+#[test]
+fn a_node_that_may_sign_does_not_open_a_database_that_was_followed_without_proofs() {
+    use psinode::run::{refuse_unverified_database, UNVERIFIED_MARKER};
+    let scratch = Scratch::new("marker");
+    let follower = read(&scratch, &["db"]);
+    let producer = read(&scratch, &["db", "--producer", "prod"]);
+    let settings = |(options, startup): &(Box<options::Options>, Startup)| Settings::new(options, startup, None).unwrap();
+    // Not marked: anybody.
+    assert!(refuse_unverified_database(&follower.0, &settings(&follower)).is_ok());
+    assert!(refuse_unverified_database(&producer.0, &settings(&producer)).is_ok());
+    // Marked: a follower still, a node with a producer's name not, and
+    // `run` says so before it opens anything.
+    std::fs::write(scratch.0.join("db").join(UNVERIFIED_MARKER), "").unwrap();
+    assert!(refuse_unverified_database(&follower.0, &settings(&follower)).is_ok());
+    let refused = refuse_unverified_database(&producer.0, &settings(&producer)).unwrap_err();
+    assert!(refused.contains(UNVERIFIED_MARKER) && refused.contains("without verifying"), "{refused}");
+    let run = psinode::run::run(&producer.0, &producer.1, &settings(&producer), &scratch.0.join("no-template"), Vec::new());
+    assert!(run.is_err_and(|e| e.contains(UNVERIFIED_MARKER)));
+    assert!(!scratch.0.join("db").join("state").exists(), "nothing was opened");
+}
+
+/// An embedded follower gets no endpoint that adds a key or boots a chain.
+#[test]
+fn an_embedded_follower_has_no_endpoint_that_makes_a_producer_of_it() {
+    use psinode::producer::{install_native_endpoints, HttpHooks, EMBEDDED_FOLLOWER};
+    let hooks = |follower_only| HttpHooks {
+        loan: Default::default(),
+        prover: Default::default(),
+        key_update: Default::default(),
+        transactions_available: Default::default(),
+        config_path: PathBuf::from("/nonexistent/config"),
+        follower_only,
+    };
+    // A node: both are installed.
+    let mut http = psinode_http::handle_request::HttpConfig::new(0, None);
+    install_native_endpoints(&mut http, &hooks(false));
+    assert!(http.new_key.is_some() && http.push_boot.is_some() && http.get_keys.is_some());
+    // An embedded follower: neither (the server answers 404), whatever was
+    // there before; the key list can still be read.
+    install_native_endpoints(&mut http, &hooks(true));
+    assert!(http.new_key.is_none(), "no endpoint adds a key");
+    assert!(http.push_boot.is_none(), "no endpoint boots a chain");
+    assert!(http.get_keys.is_some());
+    assert!(EMBEDDED_FOLLOWER.contains("no producer's name, key or state"));
+}
+
+/// What an embedding program may ask of the node is refused to a node that
+/// may sign. (Built with `--features embedding`, as an embedder builds.)
+#[cfg(feature = "embedding")]
+#[test]
+fn an_embedding_is_refused_to_a_node_that_may_sign() {
+    use psinode::run::{Embedding, Forwarder};
+    let default = Embedding::default();
+    assert!(default.is_default());
+    let light = Embedding { trust_producers_for_transaction_proofs: true, forward_to_producers: None };
+    let forwarding = Embedding {
+        trust_producers_for_transaction_proofs: false,
+        forward_to_producers: Some(Forwarder(std::sync::Arc::new(|_| {}))),
+    };
+    let scratch = Scratch::new("embedding");
+    let (options, startup) = read(&scratch, &["db"]);
+    let settings = Settings::new(&options, &startup, None).unwrap();
+    assert!(light.check(&options, &settings).is_ok());
+    assert!(forwarding.check(&options, &settings).is_ok());
+    let (options, startup) = read(&scratch, &["db", "--producer", "prod"]);
+    let settings = Settings::new(&options, &startup, None).unwrap();
+    assert!(default.check(&options, &settings).is_ok());
+    for embedding in [&light, &forwarding] {
+        assert!(embedding.check(&options, &settings).is_err());
+        let refused =
+            psinode::run::run_embedded(&options, &startup, &settings, &scratch.0.join("no-template"), Vec::new(), embedding.clone());
+        assert!(refused.is_err_and(|e| e.contains("cannot be run as an embedded follower")));
+        assert!(!scratch.0.join("db").join("state").exists(), "nothing was opened");
+        assert!(!scratch.0.join("db").join(psinode::run::UNVERIFIED_MARKER).exists(), "nothing was marked");
+    }
+}

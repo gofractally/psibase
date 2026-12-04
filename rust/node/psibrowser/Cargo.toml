@@ -1,0 +1,61 @@
+[package]
+name = "psibrowser"
+version = "0.29.0"
+rust-version = "1.97"
+repository = "https://github.com/gofractally/psibase"
+homepage = "https://psibase.io"
+edition = "2021"
+publish = false
+description = "A full node with a window: one executable that syncs a psibase network into its own state and shows the network's apps from that state in the operating system's web view"
+license = "MIT"
+
+# A workspace of its own, with its own Cargo.lock (see ../Cargo.toml,
+# `exclude`). The lock started as a copy of the node's, so the crates the
+# two share are at the node's versions.
+[workspace]
+
+# As in ../Cargo.toml: a patch only applies from the root in use.
+[patch.crates-io.psibase-rust-workspace-hack]
+path = "../../rust-workspace-hack"
+
+# As the node builds its dependencies: optimized in every profile.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[[bin]]
+name = "psibrowser"
+path = "src/main.rs"
+
+[dependencies]
+psibase = { path = "../../psibase" }
+# `embedding`: what only a program that links the node may ask of it
+# (light mode, the transactions it is given). The node is built without it.
+psinode = { path = "../psinode", features = ["embedding"] }
+psio = { path = "../../../external/psio/rust/psio" }
+log = "0.4"
+libc = "0.2"
+tao = "0.38"
+wry = "0.58"
+muda = "0.22"
+# The storage monitor (src/monitor.rs)
+softbuffer = { version = "0.4", default-features = false, features = ["kms", "x11", "wayland"] }
+psinode-storage = { path = "../psinode-storage" }
+fontdue = "0.9"
+# The passkeys this program keeps (src/passkeys.rs)
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+base64 = "0.22"
+sha2 = "0.10"
+hmac = "0.12"
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "sha256", "std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+# The certificate of the loopback listener (src/tls.rs)
+rcgen = "0.14"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSData"] }
+objc2-local-authentication = { version = "0.3", features = ["LAContext", "block2"] }
+block2 = "0.6"

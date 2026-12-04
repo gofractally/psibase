@@ -40,6 +40,15 @@ pub struct SystemContext {
     /// Rust only: whether a block context keeps the events its transactions
     /// emit (tools that print them). Counting them is unconditional.
     pub keep_events: bool,
+    /// Rust only: whether the proofs of the transactions of a block that
+    /// was received are verified (`fork_db::validate_transaction_signatures`).
+    /// On in a node, as in the C++. Off: this node takes the producers'
+    /// word for them. A block is still only accepted with the producers'
+    /// signature and is still executed, so the state it leads to is still
+    /// computed here; what is not checked is that each transaction was
+    /// signed by whom it says. (The proofs of transactions this node is
+    /// given directly are always verified.)
+    verify_transaction_proofs: Cell<bool>,
     /// C++ `watchdogManager`. `None`: no run has a time limit.
     pub watchdog_manager: RefCell<Option<Arc<WatchdogManager>>>,
     /// Not in the C++ (plan T32): the time budget of the thread this
@@ -84,6 +93,7 @@ impl SystemContext {
             trace: true,
             return_aborts: false,
             keep_events: false,
+            verify_transaction_proofs: Cell::new(true),
             watchdog_manager: RefCell::new(None),
             thread_budget: RefCell::new(None),
             sockets: RefCell::new(None),
@@ -94,6 +104,24 @@ impl SystemContext {
             usage_cache: RefCell::default(),
             indexer_port: RefCell::new(None),
         }
+    }
+
+    /// Whether the proofs of the transactions of a received block are
+    /// verified here (see the field).
+    pub fn verifies_transaction_proofs(&self) -> bool {
+        self.verify_transaction_proofs.get()
+    }
+
+    /// Gives up the verification of the proofs of the transactions in
+    /// received blocks, for as long as this context lives: there is no way
+    /// back. Compiled only with the feature `embedding`, which no crate of
+    /// the node workspace enables: a node does not have this function. One
+    /// caller, before the node starts: `psinode::run::run_embedded`, for a program that links the node and
+    /// asked for it (`run::Embedding`); `psinode` never does
+    /// (`psinode/tests/settings.rs` holds both to that).
+    #[cfg(feature = "embedding")]
+    pub fn trust_producers_for_transaction_proofs(&self) {
+        self.verify_transaction_proofs.set(false);
     }
 
     /// The socket set, if the node has one.

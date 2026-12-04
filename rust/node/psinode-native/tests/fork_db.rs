@@ -390,3 +390,78 @@ fn commit_from_the_accept_callback_is_clamped_to_the_old_head() {
     }
     assert_eq!(commits, vec![1, 2, 3, 4]);
 }
+
+/// Rust only (`SystemContext::verify_transaction_proofs`): a node that
+/// takes the producers' word does not verify the proofs of a received
+/// block's transactions; every other node does. That a transaction has as
+/// many proofs as claims is checked by both.
+#[cfg(feature = "embedding")]
+#[test]
+fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
+    use psibase::{Claim, SignedTransaction, Transaction};
+    use psinode_native::block_context::BlockContext;
+    use psinode_native::fork_db::validate_transaction_signatures;
+
+    let c = chain("trusts-producers");
+    let system_context = c.db.system_context().clone();
+    let revision = c
+        .db
+        .get_head_state()
+        .revision
+        .clone()
+        .expect("the state before genesis");
+    let bc = BlockContext::new(&system_context, revision.clone(), c.db.writer().clone(), false).unwrap();
+    let signed = |claims: usize, proofs: usize| SignedTransaction {
+        transaction: psio::pssz::Nested::new(&Transaction {
+            claims: vec![
+                Claim {
+                    // No such service: nothing can verify this claim.
+                    service: AccountNumber::new(7),
+                    rawData: vec![1],
+                };
+                claims
+            ],
+            ..Default::default()
+        })
+        .unwrap(),
+        proofs: vec![vec![2]; proofs],
+        subjectiveData: None,
+    };
+    let block_of = |trx: SignedTransaction| Block {
+        transactions: vec![trx],
+        ..Default::default()
+    };
+    let validate = |block: &Block| validate_transaction_signatures(&system_context, &bc, block, &revision);
+
+    let refuses_a_missing_proof = || {
+        let error = validate(&block_of(signed(1, 0))).err().expect("refused");
+        assert!(error.to_string().contains("proofs and claims must have same size"), "{error}");
+    };
+    // A full node: the proof is verified, and cannot be.
+    assert!(system_context.verifies_transaction_proofs());
+    assert!(validate(&block_of(signed(1, 1))).is_err());
+    refuses_a_missing_proof();
+    // A node that trusts the producers (there is no way back): not looked at.
+    system_context.trust_producers_for_transaction_proofs();
+    assert!(!system_context.verifies_transaction_proofs());
+    assert_eq!(validate(&block_of(signed(1, 1))).unwrap().len(), 0);
+    // Still: a proof for every claim.
+    refuses_a_missing_proof();
+}
+
+/// A node, as it is built (without the feature `embedding`), verifies the
+/// proofs of received blocks and has no way not to.
+#[cfg(not(feature = "embedding"))]
+#[test]
+fn a_node_verifies_transaction_proofs_and_cannot_be_told_not_to() {
+    let c = chain("verifies");
+    assert!(c.db.system_context().verifies_transaction_proofs());
+    // The setter is not compiled: its only mention in this build of the
+    // crate is behind the feature.
+    let source = include_str!("../src/system_context.rs");
+    let at = source.find("pub fn trust_producers_for_transaction_proofs").expect("the setter's source");
+    assert!(source[..at].trim_end().ends_with("#[cfg(feature = \"embedding\")]"));
+    let manifest = include_str!("../Cargo.toml");
+    assert!(manifest.contains("\nembedding = []\n"), "the feature enables nothing by itself");
+    assert!(!manifest.contains("default = ["), "and is in no default set");
+}

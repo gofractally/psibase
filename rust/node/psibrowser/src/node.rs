@@ -1,0 +1,259 @@
+//! The node inside the browser: `psinode::run` on a thread of its own.
+//!
+//! The window needs the main thread (macOS), and the node's loop owns the
+//! thread it runs on, so the node gets its own. Everything the node is
+//! made of is created on that thread and never leaves it; the window
+//! reaches it only through the [`NodeHandle`] the node hands out once it
+//! runs, and stops it the way an operator stops `psinode`: with SIGTERM,
+//! which the node's loop takes as its orderly end.
+
+use psinode::options::{self, Environment, Outcome};
+use psinode::run::{NodeHandle, Running, Subsystem};
+use psinode::settings::Settings;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
+
+/// What the node of a browser is started with.
+#[derive(Debug, Clone)]
+pub struct NodeConfig {
+    /// The database directory
+    pub database: PathBuf,
+    /// The installation (`share/psibase/packages` under it has the
+    /// node-local services). `None`: what the executable embeds, written
+    /// under the data directory; failing that, where the executable is.
+    pub prefix: Option<PathBuf>,
+    /// The name the node serves the network under: apps are at
+    /// `<app>.<host>`
+    pub host: String,
+    /// The name the window shows the network under (its own domain),
+    /// through the proxy of this program; the node answers to it as well
+    /// as to `host`. `None`: the window uses `host`.
+    pub name: Option<String>,
+    /// The loopback port the node serves on, over plain HTTP
+    pub port: u16,
+    /// The loopback port it serves on over TLS, with the certificate of
+    /// the data directory (tls.rs); `None`: not at all
+    pub tls_port: Option<u16>,
+    /// The peers to sync from
+    pub peers: Vec<String>,
+    /// Light: the node takes the producers' word for the proofs of the
+    /// transactions in the blocks it receives. It still requires the
+    /// producers' signature on every block and still executes every block.
+    pub light: bool,
+    /// More options of `psinode`, as they would be on its command line
+    pub extra: Vec<String>,
+}
+
+/// What the node thread tells whoever started it.
+pub enum NodeEvent {
+    /// The node runs: the way to it.
+    Started(NodeHandle),
+    /// The node's thread has ended: its exit code, or why it did not run.
+    Ended(Result<i32, String>),
+}
+
+/// What the window shows of the node.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub head: u32,
+    pub irreversible: u32,
+    pub peers: usize,
+    /// The head block's time, in seconds since the Unix epoch; 0 with no chain
+    pub head_time: i64,
+}
+
+/// The passive reader of the node's store (monitor.rs).
+pub fn health_reader(node: &psinode::node::Node) -> Option<psinode_storage::HealthReader> {
+    node.chain.system_context().shared_database.health_reader()
+}
+
+impl Progress {
+    pub fn of(node: &psinode::node::Node) -> Progress {
+        let head = node.chain.get_head();
+        let status = psinode::status::Status::of(node);
+        Progress {
+            head: status.head_num,
+            irreversible: status.irreversible_num,
+            peers: status.ready_peers,
+            head_time: if status.head_num == 0 { 0 } else { head.time.ticks() / 1_000_000 },
+        }
+    }
+
+    /// Whether the head is recent enough to be the network's: the pages of
+    /// a chain that is still being replayed are pages of the past.
+    pub fn caught_up(&self, now: i64, within: i64) -> bool {
+        self.head > 1 && now - self.head_time <= within
+    }
+}
+
+/// The subsystem through which the node hands out its handle.
+struct Link(Box<dyn Fn(NodeEvent) + Send>);
+
+struct Linked;
+
+impl Subsystem for Link {
+    fn name(&self) -> &'static str {
+        "browser"
+    }
+    fn start(self: Box<Self>, node: NodeHandle) -> Result<Box<dyn Running>, String> {
+        (self.0)(NodeEvent::Started(node));
+        Ok(Box::new(Linked))
+    }
+}
+
+impl Running for Linked {
+    fn stop(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// Whether the executable carries the node-local services.
+pub fn has_embedded_installation() -> bool {
+    !FILES.is_empty()
+}
+
+/// Writes the embedded installation under `dir` (files that are already
+/// there with the same bytes are left alone) and returns `dir`.
+fn write_embedded(dir: &Path) -> Result<PathBuf, String> {
+    for (name, bytes) in FILES {
+        let path = dir.join(name);
+        if std::fs::read(&path).is_ok_and(|have| have == *bytes) {
+            continue;
+        }
+        let parent = path.parent().expect("a file under the directory");
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(dir.to_path_buf())
+}
+
+/// The installation the node uses: the one named, else the embedded one
+/// (written beside the database), else where the executable is.
+pub fn installation(config: &NodeConfig) -> Result<PathBuf, String> {
+    if let Some(prefix) = &config.prefix {
+        return Ok(prefix.clone());
+    }
+    if has_embedded_installation() {
+        let beside = config.database.parent().unwrap_or(Path::new(".")).join("installation");
+        return write_embedded(&beside);
+    }
+    let env = Environment::of_process().map_err(|e| e.to_string())?;
+    Ok(env.prefix)
+}
+
+/// The command line of the `psinode` this is.
+pub fn node_arguments(config: &NodeConfig, tls: Option<&crate::tls::Identity>) -> Vec<String> {
+    let mut args = vec![
+        config.database.to_string_lossy().into_owned(),
+        // Loopback only, both families: `<app>.localhost` resolves to
+        // either, and a browser tries the first it is given.
+        "--listen".to_string(),
+        format!("127.0.0.1:{}", config.port),
+        "--listen".to_string(),
+        format!("[::1]:{}", config.port),
+        "--host".to_string(),
+        config.host.clone(),
+        "--status-interval".to_string(),
+        "0".to_string(),
+    ];
+    if let Some(name) = &config.name {
+        args.push("--host".to_string());
+        args.push(name.clone());
+    }
+    // The window's listener: TLS, with the certificate of the data
+    // directory (tls.rs).
+    if let (Some(port), Some(identity)) = (config.tls_port, tls) {
+        for address in ["127.0.0.1", "[::1]"] {
+            args.push("--listen".to_string());
+            args.push(format!("https://{address}:{port}"));
+        }
+        args.push("--tls-cert".to_string());
+        args.push(identity.certificate_file.to_string_lossy().into_owned());
+        args.push("--tls-key".to_string());
+        args.push(identity.key_file.to_string_lossy().into_owned());
+    }
+    for peer in &config.peers {
+        args.push("--peer".to_string());
+        args.push(peer.clone());
+    }
+    args.extend(config.extra.iter().cloned());
+    args
+}
+
+fn run(config: &NodeConfig, tell: Box<dyn Fn(NodeEvent) + Send>) -> Result<i32, String> {
+    let prefix = installation(config)?;
+    let env = Environment {
+        current_dir: std::env::current_dir().map_err(|e| e.to_string())?,
+        prefix,
+        passphrase: None,
+    };
+    let packages = Some(env.package_path()).filter(|p| p.is_dir()).ok_or_else(|| {
+        format!(
+            "no node-local services: {} is not a directory (name an installation with --prefix, or build with PSIBROWSER_EMBED_PREFIX)",
+            env.package_path().display()
+        )
+    })?;
+    // As `psinode-rs`'s main: the config file may use these.
+    std::env::set_var("PREFIX", &env.prefix);
+    std::env::set_var("PSIBASE_DATADIR", env.prefix.join("share").join("psibase"));
+    let identity = match config.tls_port {
+        Some(_) => {
+            let place = config.database.parent().unwrap_or(&config.database);
+            Some(crate::tls::identity(place, config.name.as_deref().unwrap_or(&config.host))?)
+        }
+        None => None,
+    };
+    let options = match options::parse(&node_arguments(config, identity.as_ref()), &env) {
+        Outcome::Run(options) => options,
+        Outcome::Error(message) => return Err(message),
+        Outcome::Help | Outcome::Version => return Err("--help and --version are not options of the node here".to_string()),
+    };
+    let startup = psinode::startup::prepare(&options, &env.current_dir, None, None)?;
+    psinode::logging::configure(&startup.config.host.loggers, &startup.root).map_err(|e| e.0)?;
+    let settings = Settings::new(&options, &startup, Some(packages))?;
+    // What only a program that links the node may ask of it: light mode,
+    // and, since this node never produces, that what it is given to
+    // forward goes to its peers (forward.rs).
+    let embedding = psinode::run::Embedding {
+        trust_producers_for_transaction_proofs: config.light,
+        forward_to_producers: crate::forward::to_peers(&config.peers),
+    };
+    let subsystems: Vec<Box<dyn Subsystem>> = vec![Box::new(Link(tell))];
+    let result = psinode::run::run_embedded(&options, &startup, &settings, &env.config_template_path(), subsystems, embedding);
+    if let Err(message) = &result {
+        log::error!(target: "psinode", "{message}");
+    }
+    psinode::logging::shutdown();
+    result
+}
+
+/// Starts the node on its own thread. `tell` is called on that thread:
+/// once with [`NodeEvent::Started`] when the node runs, and last with
+/// [`NodeEvent::Ended`].
+pub fn spawn<F>(config: NodeConfig, tell: F) -> std::io::Result<std::thread::JoinHandle<()>>
+where
+    F: Fn(NodeEvent) + Send + Clone + 'static,
+{
+    std::thread::Builder::new().name("psibrowser-node".to_string()).spawn(move || {
+        let result = run(&config, Box::new(tell.clone()));
+        tell(NodeEvent::Ended(result));
+    })
+}
+
+/// Asks the node to stop, as SIGTERM asks `psinode`. The node's loop has
+/// the handler; before the loop runs there is none, and the default
+/// action ends the process, which is also what was asked for.
+pub fn request_stop() {
+    // SAFETY: a signal to this process.
+    unsafe {
+        libc::kill(libc::getpid(), libc::SIGTERM);
+    }
+}
+
+/// A free loopback port (a moment ago).
+pub fn free_port() -> std::io::Result<u16> {
+    Ok(std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
+}

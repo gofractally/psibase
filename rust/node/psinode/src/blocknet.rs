@@ -328,6 +328,12 @@ impl Node {
     }
 
     pub fn is_producer(&self, account: AccountNumber) -> bool {
+        // The null account is the name of a node that has none: it is not
+        // a producer whatever a producer set says (Rust only: the C++
+        // looks the name up as any other; no chain's set names it).
+        if account == AccountNumber::default() {
+            return false;
+        }
         self.active_producers[0]
             .as_ref()
             .is_some_and(|p| p.is_producer(account))
