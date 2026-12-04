@@ -130,6 +130,10 @@ if(Python_Interpreter_FOUND)
     add_psinode_test(test_tokens2_live)
     add_psinode_test(test_timer)
     add_psinode_test(test_usage)
+    # Database health (gofractally/psibase#2396): the recorder, a range and
+    # the stream of a running node. It waits for real seconds.
+    add_psinode_test(test_health)
+    set_tests_properties(psinode_test_health PROPERTIES TIMEOUT 180)
     set_tests_properties(psinode_test_usage PROPERTIES PROCESSORS 4)
 endif()
 

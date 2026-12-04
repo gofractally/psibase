@@ -333,6 +333,9 @@ request that is refused gets 400 and one of these texts as the body:
 `from, to and points are required`, `<name> must be a whole number`,
 `<name> is given twice`, `Unknown parameter <name>`.
 
+The stream and a range are `GET` only (405 for another method), and
+another name under `/native/admin/health/` gets 404.
+
 A range wider than the ring is clipped to its last `capacity` seconds:
 from = to - capacity. Then:
 

@@ -14,6 +14,7 @@ add_library(psibase_http
     tls_http_session.cpp
     unix_http_session.cpp
     websocket_log_session.cpp
+    websocket_health_session.cpp
     send_request.cpp
     websocket.cpp)
 target_include_directories(psibase_http PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

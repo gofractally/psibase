@@ -1176,6 +1176,10 @@ namespace
       }
       // Gives the sampler time to do something it must not do
       void settle() { std::this_thread::sleep_for(std::chrono::milliseconds(30)); }
+      // Gives the sampler time to look at the clock where the test depends
+      // on it having seen a time before the next one is set (it looks every
+      // 200 microseconds; the wait is long for a machine that is busy)
+      void seen() { std::this_thread::sleep_for(std::chrono::milliseconds(300)); }
       std::optional<Record> record(std::uint64_t second)
       {
          auto bytes = service->ring().read(second);
@@ -1263,7 +1267,7 @@ TEST_CASE("health sampler: a record on each second, into the slot of that second
    // the clock steps back 100 seconds: the next record is at the next
    // whole second of the new time and says so
    h.clock->ms = 1'799'999'905'500;
-   h.settle();
+   h.seen();
    CHECK(h.service->stats().records == 3);
    h.tick(1'799'999'906'000);
    auto back = h.record(1'799'999'906);
@@ -1273,7 +1277,7 @@ TEST_CASE("health sampler: a record on each second, into the slot of that second
    // a step back of less than a second is seen too: the second comes
    // twice, and its slot has the later record
    h.clock->ms = 1'799'999'905'700;
-   h.settle();
+   h.seen();
    h.tick(1'799'999'906'000);
    auto again = h.record(1'799'999'906);
    REQUIRE(again);

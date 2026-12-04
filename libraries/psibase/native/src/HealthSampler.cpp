@@ -268,8 +268,10 @@ namespace psibase::health
             auto wanted = shared->enabled.load(std::memory_order_relaxed);
             if (wanted != enabled)
             {
-               applyEnabled(wanted);
+               // (the next whole second from now, fixed before the change
+               // can be seen in the file)
                targetMs = (clock->unixMs() / 1000 + 1) * 1000;
+               applyEnabled(wanted);
             }
             if (stop)
             {
