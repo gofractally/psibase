@@ -193,6 +193,7 @@ export default defineConfig((config) => ({
                 "sign-in": path.resolve(appDirectory, "sign-in.html"),
                 // Switching an app to another of its accounts: the page in between (gofractally/psibase#2390).
                 switch: path.resolve(appDirectory, "switch.html"),
+                arrive: path.resolve(appDirectory, "arrive.html"),
                 // Framed by the network's front page to ask whether this browser is signed in.
                 "signed-in": path.resolve(appDirectory, "signed-in.html"),
                 // Signs a terminal in: the link a terminal client shows names this file.

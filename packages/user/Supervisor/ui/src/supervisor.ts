@@ -962,6 +962,30 @@ export class Supervisor implements AppInterface {
         if ((await read())?.user === latest) note();
     }
 
+    /**
+     * For the frame in an app's entering page (arrive.ts): a new account, made on the vault's own
+     * page, has just been given the session of the app at `callerOrigin`. The plugins are told the
+     * app is entered as it, as a sign-in page tells them, in this frame's turn.
+     */
+    arrivedAs(callerOrigin: string, account: string): Promise<void> {
+        const run = async () => {
+            await networkNamePromise;
+            // (The app as the plugins know it: `setParentOrigination`, which the call below sets for this origin itself.)
+            const service = serviceFromOrigin(callerOrigin);
+            const app = service === networkName ? "homepage" : service;
+            if (!app) throw new Error("not an app's page");
+            await this.lockedEntry(
+                window.origin,
+                `${OWN_CALL}${window.crypto.randomUUID()}`,
+                getCallArgs("host", "accounts", "admin", "adopt-vault-account-for", [app, account]),
+                performance.now(),
+            );
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
     /** `seedFromVault` in its turn: for the host-only frame, before it reads the session itself. */
     seedFor(callerOrigin: string, again = false): Promise<void> {
         const run = () => {

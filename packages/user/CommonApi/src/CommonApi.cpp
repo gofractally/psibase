@@ -259,7 +259,11 @@ namespace SystemService
          headers.push_back({"Cache-Control", "no-store"});
          // (No connect-src: the page makes no request of its own.)
          headers.push_back({"Content-Security-Policy",
+                            // (The supervisor's frame is held only for a visitor who
+                            // arrives with a new account from the vault's own page:
+                            // gofractally/psibase#2390.)
                             "default-src 'none'; script-src 'self'; frame-src vault." + e.root +
+                                " supervisor." + e.root +
                                 "; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"});
          headers.push_back({"X-Content-Type-Options", "nosniff"});
          return HttpReply{.status      = HttpStatus::ok,
@@ -286,11 +290,16 @@ namespace SystemService
   const grant = fragment.get("grant");
 
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-  const frame = document.createElement("iframe");
-  frame.hidden = true;
-  const loaded = new Promise((done) => frame.addEventListener("load", done, { once: true }));
-  frame.src = vault + "/enter.html";
-  document.body.append(frame);
+  // A hidden frame of another origin of this network, and when it has loaded.
+  const hold = (origin, path) => {
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    const loaded = new Promise((done) => frame.addEventListener("load", done, { once: true }));
+    frame.src = origin + path;
+    document.body.append(frame);
+    return { origin, frame, loaded };
+  };
+  const vaultFrame = hold(vault, "/enter.html");
 
   // One question, one answer; no answer is a failure. Two waits: for the
   // frame to be THERE (a name to look up, a connection, a page and its
@@ -298,8 +307,9 @@ namespace SystemService
   // answer, counted from the frame's load event, after which the work is
   // local. A vault that is down still lets the visitor through, late.
   const FRAME_MS = 10000;
-  const ask = (message, ms) =>
+  const ask = (message, ms, to = vaultFrame) =>
     new Promise((resolve) => {
+      const { origin, frame, loaded } = to;
       let over = false;
       let timer = 0;
       const end = (answer) => {
@@ -310,7 +320,7 @@ namespace SystemService
         resolve(answer);
       };
       const hear = (e) => {
-        if (e.origin !== vault || e.source !== frame.contentWindow) return;
+        if (e.origin !== origin || e.source !== frame.contentWindow) return;
         const a = e.data;
         if (!a || a.v !== 1 || a.id !== id || typeof a.type !== "string") return;
         end(a);
@@ -321,7 +331,7 @@ namespace SystemService
         if (over) return;
         clearTimeout(timer);
         timer = setTimeout(() => end({ type: "enter/failed", reason: "timeout" }), ms);
-        frame.contentWindow.postMessage({ v: 1, id, ...message }, vault);
+        frame.contentWindow.postMessage({ v: 1, id, ...message }, origin);
       });
     });
 
@@ -353,7 +363,34 @@ namespace SystemService
     location.replace(signIn + "?" + to);
   };
 
+  // ARRIVING WITH A NEW ACCOUNT (gofractally/psibase#2390): the vault's own
+  // page made the account and sent the visitor here, with no sign-in page
+  // on the way. What it left with the node for this app is collected by
+  // the two frames, and by nothing of this page: the vault's frame takes
+  // the keys for this app's pages, and the supervisor's frame takes the
+  // account's signed sign-in, exchanges it and has the node set this
+  // host's session. This page is told only that it was done. `arrived` is
+  // anybody's to write in an address: it only makes the page ask, and
+  // where nothing waits the visitor signs in as ever.
+  const arrive = async () => {
+    history.replaceState(null, "", location.pathname + "?path=" + encodeURIComponent(d.path));
+    clearTimeout(slow);
+    status.textContent = "Finishing sign-in\u2026";
+    const kept = await ask({ type: "enter/collect" }, 10000);
+    if (kept.type !== "enter/collected" && kept.type !== "enter/direct") return false;
+    const done = await ask({ type: "arrive/finish" }, 30000, hold(scheme + "supervisor." + d.root, "/arrive.html"));
+    return done.type === "arrive/done";
+  };
+
   (async () => {
+    if (!returning && new URLSearchParams(location.search).get("arrived") === "1") {
+      if (await arrive()) {
+        // The path was checked by the node before it was put in this page.
+        location.replace(d.path);
+        return;
+      }
+      status.textContent = "Signing in\u2026";
+    }
     if (!returning) {
       // Making a key pair is local work: a frame that is loaded and has
       // not answered in 3 s is not going to, and the visitor signs in
