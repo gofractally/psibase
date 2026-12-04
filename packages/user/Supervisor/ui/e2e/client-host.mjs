@@ -1855,11 +1855,19 @@ await step(`another account (${B}) is made and entered in ANOTHER tab: this tab'
     const before = await other.evaluate(() => window.plugin.state());
     // A passkey is only asked for in the tab that is in front.
     await page.bringToFront();
-    await page.goto(`${SIGN_IN}?step=account&intent=new&app=tokens2&path=/`);
-    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 60000 });
-    await page.fill("#start-name", B);
-    await page.click("#btn-create");
-    await page.click(`button:has-text("Create ${B} with")`, { timeout: 60000 });
+    // (A second account of the same visitor, made through the sign-up service as every account is: an account is no
+    // longer made BY another. The accounts' "Create an account", then the service's pages, then the vault's.)
+    await page.goto(`${SIGN_IN}?step=account&app=tokens2&path=/`);
+    await page.click('#acct-list button[data-signup="provider"]', { timeout: 60000 });
+    await page.waitForSelector("#providers button", { timeout: 60000 });
+    await page.click("#providers button >> nth=0");
+    await page.waitForSelector("#login", { timeout: 30000 });
+    await page.fill("#login", B);
+    await page.click("#approve");
+    await page.waitForSelector("#form:not([hidden]) #name", { timeout: 60000 });
+    if ((await page.inputValue("#name")) !== B) await page.fill("#name", B);
+    await page.waitForSelector("#create:not([disabled])", { timeout: 30000 });
+    await page.click("#create");
     await onTokens2(page);
     await enteredAs(B, other);
     const state = await other.evaluate(() => window.plugin.state());

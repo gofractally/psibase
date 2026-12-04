@@ -198,14 +198,18 @@ await step(a, `pause, and the sign-up service, ${A}'s recovery partner, ends it 
     return `did: ${did.join(", ")}`;
 });
 
-await step(a, `${B} is created by ${A}, to have an account with a recovery partner of the visitor's own`, async (page) => {
-    await page.goto(`${SIGN_IN}?step=account&intent=new&app=${app}&path=/`);
-    await welcome(page);
-    await page.fill("#start-name", B);
-    await buttonSays(page, "Sign up");
-    await page.click("#btn-create");
-    await carryOn(a, B, { creator: A });
-    check((await record(a, B))?.partner === A, `${B}'s partner is ${(await record(a, B))?.partner}`);
+// NOT WALKED ANY MORE, because what it tested was removed on purpose: "${B} is created BY ${A}, to have an account
+// with a recovery partner of the visitor's own" (the supervisor's create-from-account screen: an account is not made
+// from another account). What stands in its place: a second account of the same visitor, made through the sign-up
+// service as every account is, with its own passkey and the service as its recovery partner.
+await step(a, `${B} is a second account of the same visitor, made through the sign-up service as every account is: it has its own record, and ${A} is not its recovery partner`, async (page) => {
+    await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
+    await page.click('#acct-list button[data-signup="provider"]', { timeout: 30000 });
+    a.handle = B;
+    await carryOn(a, B);
+    const made = await record(a, B);
+    check(!!made && made.partner !== A, `${B}'s record is ${JSON.stringify(made)}`);
+    return `${B}'s recovery partner is ${made?.partner}`;
 });
 
 await step(a, `pause: chosen and confirmed once, the passkey used on the vault's page, and ${B} is paused when the visitor is back`, async (page) => {

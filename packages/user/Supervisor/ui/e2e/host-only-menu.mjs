@@ -420,21 +420,21 @@ await arrange(a.context);
 
 await step(a, `${A} signs up on the way to the wallet`, async (page) => {
     await toFirstScreen(page);
-    await page.fill("#start-name", A);
-    await buttonSays(page, "Sign up");
-    await page.click("#btn-create");
+    // (The first screen only logs in; an account is made by "Create an account", on the sign-up service's own pages.)
+    a.handle = A;
+    await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
     const did = await carryOn(a, A);
     check((await sessionSub(a)) === A, `the wallet's session is ${await sessionSub(a)}`);
     return `did: ${did.join(", ")}`;
 });
 
-await step(a, `${B} is made by ${A}, and the wallet is then switched back to ${A}: both are connected to it`, async (page) => {
-    await page.goto(`${SIGN_IN}?step=account&intent=new&app=${app}&path=/`);
-    await welcome(page);
-    await page.fill("#start-name", B);
-    await buttonSays(page, "Sign up");
-    await page.click("#btn-create");
-    await carryOn(a, B, { creator: A });
+await step(a, `${B} is a second account of the same visitor (made through the sign-up service, as every account is), and the wallet is then switched back to ${A}: both are connected to it`, async (page) => {
+    // (An account is no longer made BY another: the accounts' "Create an account" goes to the sign-up service, which
+    // makes an account of its own, with its own passkey.)
+    await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
+    await page.click('#acct-list button[data-signup="provider"]', { timeout: 30000 });
+    a.handle = B;
+    await carryOn(a, B);
     check((await sessionSub(a)) === B, `the wallet's session is ${await sessionSub(a)}`);
     await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
     await page.click(`text=Continue as ${A}`);
