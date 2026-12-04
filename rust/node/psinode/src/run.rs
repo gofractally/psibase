@@ -341,6 +341,7 @@ async fn event_loop(
     // state lives on this thread (it executes services), so it is not a
     // `Subsystem`: the loop runs its jobs and gives it a turn after every
     // event.
+    publish_health(node);
     if let Some(http) = &mut http {
         // The status report exists before the first request can ask for
         // it (plan T32: a request no longer waits for the loop's first
@@ -472,6 +473,7 @@ async fn event_loop(
             // else that is ready (C++: other work goes between two runs).
             _ = async { match http_wake { Some(at) => tokio::time::sleep_until(at.into()).await, None => std::future::pending().await } } => Ok(None),
         };
+        publish_health(node);
         if let Some(http) = &http {
             http.set_status(Status::of(node).json());
             http_wake = http.turn();
@@ -781,4 +783,20 @@ pub fn run(
         log::info!(target: "psinode", "Shutdown");
     }
     Ok(code)
+}
+
+/// The head, the irreversible block and the number of peers, for the health
+/// sampler (gofractally/psibase#2396): written to the node thread's own
+/// block of counters after every turn of the loop, each only if it changed.
+/// Four loads of a line this thread owns when nothing did.
+fn publish_health(node: &Node) {
+    let head = node.chain.get_head_state();
+    let counters = psinode_native::health::counters::node();
+    counters.set_head(
+        *head.block_id() != psibase::Checksum256::default(),
+        head.block_num(),
+        (head.info.header.time.ticks() / 1_000_000).clamp(0, u32::MAX as i64) as u32,
+        node.chain.commit_index(),
+    );
+    counters.set_peers(node.peers.len());
 }

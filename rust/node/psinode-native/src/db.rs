@@ -1001,6 +1001,11 @@ impl SharedDatabase {
     pub fn directory(&self) -> PathBuf {
         self.imp.trie.directory().to_path_buf()
     }
+    /// The store's passive health reader (gofractally/psibase#2396): for
+    /// the node's sampler thread. Node-local; reads nothing of the chain.
+    pub fn health_reader(&self) -> Option<storage::HealthReader> {
+        self.imp.trie.health_reader()
+    }
     /// The sync level the store was opened with (`database-sync`).
     pub fn sync(&self) -> storage::Durability {
         self.imp.trie.sync()

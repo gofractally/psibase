@@ -1456,6 +1456,14 @@ impl ForkDb {
                 }
                 self.states.get_mut(id).expect("state").revision = executed.revision.clone();
                 self.blocks_executed += 1;
+                // Node-local: the health sampler's counters (this thread's
+                // own block of them; no lock, nothing shared is written).
+                crate::health::counters::node().block_applied(
+                    executed.block_num(),
+                    started.elapsed().as_micros() as u64,
+                    stored.packed.len() as u64,
+                    transactions as u64,
+                );
                 match on_accept_block(self, &executed) {
                     Ok(()) => {}
                     Err(ForkError::ConsensusFailure) => return Err(ForkError::ConsensusFailure),
@@ -2125,6 +2133,7 @@ impl ForkDb {
         if bc.need_genesis_action.get() {
             return None;
         }
+        let finish_started = std::time::Instant::now();
         let result = (|| -> Result<BlockHeaderState> {
             let head = self.head_state().clone();
             let producer = bc.current.borrow().header.producer;
@@ -2174,14 +2183,22 @@ impl ForkDb {
                     .unwrap_or_default()
             };
             let text = block_text(&block.header, &id);
-            self.blocks.insert(
-                id,
-                StoredBlock::from_block(SignedBlock {
-                    block,
-                    signature: proof,
-                    auxConsensusData: None,
-                }),
+            let (number, transactions) = (block.header.blockNum, block.transactions.len());
+            let stored = StoredBlock::from_block(SignedBlock {
+                block,
+                signature: proof,
+                auxConsensusData: None,
+            });
+            // Node-local: the health sampler's counters. For a block this
+            // node produced the time is that of finishing it; its
+            // transactions ran as they arrived.
+            crate::health::counters::node().block_applied(
+                number,
+                finish_started.elapsed().as_micros() as u64,
+                stored.packed.len() as u64,
+                transactions as u64,
             );
+            self.blocks.insert(id, stored);
             self.blocks_produced += 1;
             log::info!(target: "block", "{text}: Produced block");
             Ok(state)

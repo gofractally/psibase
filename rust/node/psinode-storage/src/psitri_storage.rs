@@ -2,6 +2,7 @@
 
 use crate::accounting;
 use psitri::big as engine;
+pub use psitri::big::{HealthLimitKind, HealthReader, PriorShutdown, SegmentHealth, StoreHealth};
 use psitri::prelude::*;
 use psitri::{EmptyCursor, MergedCursor, PooledDeltaStore};
 use std::path::{Path, PathBuf};
@@ -1531,6 +1532,14 @@ impl Database {
             disk_bound: false,
             blocks_reserved: true,
         }
+    }
+    /// Not in the C++ adapter: the store's passive health reader
+    /// (gofractally/psibase#2396), for a thread that samples the store's
+    /// figures without being a session. It takes no lock a writer takes
+    /// and does not keep the store open: once the store is closed its
+    /// samples are `None`. `None` here: the store is closed already.
+    pub fn health_reader(&self) -> Option<HealthReader> {
+        self.view.state.engine.as_ref().and_then(|db| db.health_reader().ok())
     }
     /// Called each time a write is refused for lack of room. Set once, before
     /// the database is shared.

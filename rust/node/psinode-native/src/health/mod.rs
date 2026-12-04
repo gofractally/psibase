@@ -10,12 +10,17 @@
 //!
 //! * [`record`]: the 384 bytes, field by field, and the check;
 //! * [`ring`]: the file;
-//! * [`reduce`]: a range reduced to buckets, and the stream's frames.
+//! * [`reduce`]: a range reduced to buckets, and the stream's frames;
+//! * [`counters`]: what the node thread publishes for the sampler;
+//! * [`sampler`]: the thread that takes the samples and serves the stream.
 
+pub mod counters;
 pub mod record;
 pub mod reduce;
 pub mod ring;
+pub mod sampler;
 
 pub use record::{Record, RECORD_SIZE};
 pub use reduce::frame;
 pub use ring::Ring;
+pub use sampler::{Clock, Sample, Service, Sink, Sources, SystemClock};

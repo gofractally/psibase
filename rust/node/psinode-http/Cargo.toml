@@ -42,6 +42,11 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 # dependency, at the version in the lock file.
 socket2 = "0.6"
 serde_json = "1.0"
+# The health sampler's system figures (src/health.rs): getrusage, statvfs,
+# getloadavg, and on macOS proc_pidinfo, proc_pid_rusage and
+# host_statistics64. Its log lines. Both are in the lock file already.
+libc = "0.2"
+log = "0.4"
 # TLS for the listeners (src/tls.rs): rustls with the ring provider, no
 # OpenSSL. Both crates, and ring, are in the lock file already (reqwest, in
 # psibase, uses rustls) and are pinned to those versions; the one change to

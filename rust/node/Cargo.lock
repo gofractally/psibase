@@ -2712,6 +2712,8 @@ version = "0.29.0"
 dependencies = [
  "futures-util",
  "httparse",
+ "libc",
+ "log",
  "psibase",
  "psinode-native",
  "psinode-options",

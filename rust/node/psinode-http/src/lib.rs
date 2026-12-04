@@ -20,6 +20,7 @@
 //! owns the database. `NOTES.md` has the rest.
 
 pub mod handle_request;
+pub mod health;
 pub mod init;
 pub mod message;
 pub mod node;

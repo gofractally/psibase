@@ -170,6 +170,13 @@ pub struct ThreadStats {
     pub requests: AtomicU64,
     pub refused: AtomicU64,
     pub idle_closed: AtomicU64,
+    /// Requests whose outcome was ready (a reply, or the hand-over to a
+    /// WebSocket), and the time from the request being read to that,
+    /// microseconds, wherever the request ran: the health record's
+    /// "requests" and "request time" are the sums of these over the
+    /// service threads.
+    pub answered: AtomicU64,
+    pub answer_us: AtomicU64,
     /// Runs executed on this thread, and their time.
     pub executed: AtomicU64,
     pub exec_ns: AtomicU64,
@@ -317,6 +324,18 @@ pub struct ThreadsStatus {
 }
 
 impl ThreadsStatus {
+    /// What the health sampler takes of the HTTP threads: open
+    /// connections, requests answered and their time, each the sum of
+    /// every service thread's own counter (relaxed loads; no thread is
+    /// stopped or asked).
+    pub fn health(&self) -> psinode_native::health::sampler::HttpTotals {
+        psinode_native::health::sampler::HttpTotals {
+            connections: self.sum(|s| &s.open),
+            requests: self.sum(|s| &s.answered),
+            request_time_us: self.sum(|s| &s.answer_us),
+        }
+    }
+
     pub fn sum(&self, field: impl Fn(&ThreadStats) -> &AtomicU64) -> u64 {
         self.service
             .iter()

@@ -671,6 +671,11 @@ impl Node {
     /// nothing else happens first: now (a posted run is ready, and other
     /// work may go before it), at a time (the run queue's timer), or never.
     pub fn turn(&self) -> Option<std::time::Instant> {
+        if !self.thread {
+            // For the health record: this thread's own counter, written
+            // when the number changed.
+            psinode_native::health::counters::node().set_websockets(self.websockets.borrow().len());
+        }
         self.drain_local();
         self.handle_changes();
         let now = std::time::Instant::now();

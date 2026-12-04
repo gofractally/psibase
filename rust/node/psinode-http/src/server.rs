@@ -1491,6 +1491,10 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, mut peer: Peer) {
         // Serve it. The idle timer does not run meanwhile.
         svc.set_deadline(id, 0);
         // What the log says of the request (C++ "Handled HTTP request").
+        // When the request was read: for the log's response time and for
+        // the health record's request time. (One value for both: the
+        // connection's task is not made larger by the second use.)
+        let served = std::time::Instant::now();
         let logged = crate::request_logger().map(|logger| {
             let target = String::from_utf8_lossy(&request.target);
             (
@@ -1499,14 +1503,20 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, mut peer: Peer) {
                 request.headers.text("host").to_string(),
                 crate::loggable_target(&target),
                 target.starts_with("/native/"),
-                std::time::Instant::now(),
             )
         });
         let Some(outcome) = svc.serve(id, request, &peer).await else {
             // The node dropped the request (it is stopping).
             return;
         };
-        if let Some((logger, method, host, target, native, started)) = logged {
+        // For the health record: a request answered and how long that
+        // took, in this thread's own block of counters.
+        {
+            let stats = svc.stats();
+            bump(&stats.answered, 1);
+            bump(&stats.answer_us, served.elapsed().as_micros() as u64);
+        }
+        if let Some((logger, method, host, target, native)) = logged {
             let (status, bytes) = match &outcome {
                 Outcome::Response(response) => (response.status, Some(response.body.len() as u64)),
                 Outcome::Upgrade { response, .. } => (response.status, None),
@@ -1518,7 +1528,7 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, mut peer: Peer) {
                 target: &target,
                 status,
                 bytes,
-                micros: (!native).then(|| started.elapsed().as_micros() as u64),
+                micros: (!native).then(|| served.elapsed().as_micros() as u64),
                 endpoint: &endpoint,
             });
         }
