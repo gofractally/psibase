@@ -978,14 +978,38 @@ namespace SystemService
             // Signing out: the supervisor asks this host to drop its session
             // and the network-wide billing identity, which only a host can
             // do because scripts cannot see either cookie. No body, so no
-            // preflight; only the supervisor's page may ask.
-            auto        headers = allowCredentialedCorsFrom(request, "supervisor"_a);
-            std::string root{to<XHttp>().rootHost(request.host)};
-            root = root.substr(0, root.find(':'));
+            // preflight, and so the check is made here: a reply's cookies
+            // are taken whether or not the asking page may read the reply.
+            // Asked by the supervisor's page, or by a page of this very
+            // host for this host's own cookies (the vault's page ends what
+            // is in transit on the vault's host). Refused from anywhere
+            // else, and where no origin is named: any app's page could
+            // otherwise sign a visitor out of any host with a request it
+            // cannot read (`no-cors`, cookies sent within the site), and
+            // any site at all with a form; aimed at the vault's host that
+            // removed a sign-in's values in transit, which the transit
+            // routes refuse to everyone but the host itself.
+            bool bySupervisor = !allowCorsFrom(request, "supervisor"_a).empty();
+            if (request.method != "POST" || (!bySupervisor && !fromOwnHost(request)))
+            {
+               std::string_view msg = "Only the supervisor or this host's own page ends its session";
+               return HttpReply{.status      = HttpStatus::forbidden,
+                                .contentType = "text/plain",
+                                .body        = {msg.begin(), msg.end()},
+                                .headers     = {{"Cache-Control", "no-store"}}};
+            }
+            auto headers = allowCredentialedCorsFrom(request, "supervisor"_a);
             headers.push_back(setCookieHeader("SESSION", "", 0, true));
-            headers.push_back({"Set-Cookie", "__Secure-VISITOR=; Domain=" + root +
-                                                 "; Path=/; SameSite=Lax; Secure; HttpOnly; "
-                                                 "Max-Age=0"});
+            // The network-wide identity is not one host's to drop: an app's
+            // own page ends its own host's session and nothing wider.
+            if (bySupervisor)
+            {
+               std::string root{to<XHttp>().rootHost(request.host)};
+               root = root.substr(0, root.find(':'));
+               headers.push_back({"Set-Cookie", "__Secure-VISITOR=; Domain=" + root +
+                                                    "; Path=/; SameSite=Lax; Secure; HttpOnly; "
+                                                    "Max-Age=0"});
+            }
             // ... and whatever of a sign-in was in transit on this host:
             // signing out leaves nothing of a sign-in in flight.
             for (const auto& name : transitCookies(request))

@@ -5,6 +5,8 @@ use bindings::*;
 mod helpers;
 use helpers::*;
 
+mod endpoint;
+
 mod types;
 
 use bindings::host::auth::api as HostAuth;
@@ -109,6 +111,13 @@ impl Api for HostHttp {
 
     fn post(request: PostRequest) -> Result<BodyTypes, Error> {
         let endpoint = normalize_endpoint(request.endpoint);
+        // (endpoint.rs: the node's cookie-setting routes believe the
+        // supervisor's origin, which is where this request goes out from.)
+        if endpoint::refused_post(&endpoint) {
+            return Err(make_error(
+                "A plugin does not post to this endpoint: the node's common routes are the supervisor's",
+            ));
+        }
         let res = do_post(CallContext::get_sender(), endpoint, request.body)?;
 
         // TODO: post should return Option<BodyTypes> because not all posts return a body

@@ -721,6 +721,27 @@ class TestSites(unittest.TestCase):
                 self.assertIn(name, cleared)
             self.assertNotIn('__Host-OTHER', cleared)
 
+        # ... and only for the supervisor's page or a page of that very host: not another app's page (whose
+        # request the browser sends with the cookies, within the site), not another site's form, not a
+        # request that names no origin, and not by a GET
+        held = '__Host-TRANSIT-key=abc; __Host-SESSION=x'
+        for who in [None, origin('foo'), origin('bar'), 'https://evil.example', 'null']:
+            headers = {'Cookie': held} if who is None else {'Origin': who, 'Cookie': held}
+            with a.post('/common/end-session', 'vault', headers=headers) as reply:
+                self.assertEqual(reply.status_code, 403, who)
+                self.assertNotIn('Set-Cookie', reply.headers, who)
+        with a.get('/common/end-session', 'vault', headers={'Origin': origin('supervisor'), 'Cookie': held}) as reply:
+            self.assertNotIn('Set-Cookie', reply.headers)
+        # The host's own page ends the host's own session and what is in transit there, and nothing wider
+        with a.post('/common/end-session', 'vault', headers={'Origin': origin('vault'), 'Cookie': held}) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            cleared = reply.headers['Set-Cookie']
+            self.assertIn('__Host-TRANSIT-key=;', cleared)
+            self.assertIn('__Host-SESSION=;', cleared)
+            self.assertNotIn('VISITOR', cleared)
+        with a.post('/common/end-session', 'vault', headers={'Origin': origin('supervisor'), 'Cookie': held}) as reply:
+            self.assertIn('__Secure-VISITOR=;', reply.headers['Set-Cookie'])
+
         # A session is set for the sign-in page and nobody else: not another app, and not the app's own page
         # (an app's origin is not trusted to say who its visitor is)
         for who in [None, origin('foo'), origin('bar'), origin('vault'), 'http://evil.example']:
