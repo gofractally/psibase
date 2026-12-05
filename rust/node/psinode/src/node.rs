@@ -68,6 +68,10 @@ pub struct Node {
     /// Catch-up: the fork database's `blocks_executed` and `execute_time`
     /// before the last run, from which the pace of that run is taken.
     pub(crate) catch_up_pace: (u64, std::time::Duration),
+    /// Catch-up: blocks that were inserted on their hash links, in order;
+    /// their signatures are settled before they are executed
+    /// (`blocknet::execute_what_waits`).
+    pub(crate) catch_up_unsettled: Vec<psibase::Checksum256>,
 
     // shortest_path_routing
     pub routing: RoutingState,
@@ -161,6 +165,7 @@ impl Node {
             connected: Vec::new(),
             catch_up_waiting: None,
             catch_up_pace: (0, std::time::Duration::ZERO),
+            catch_up_unsettled: Vec::new(),
             routing: RoutingState::new(),
             self_: AccountNumber::default(),
             active_producers: [None, None],
