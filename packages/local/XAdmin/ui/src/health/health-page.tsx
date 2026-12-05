@@ -449,7 +449,7 @@ export const HealthPage = () => {
                 <div className="grid gap-3 lg:grid-cols-2">
                     {chart("chart-memory", "Process memory", MEMORY)}
                     {chart("chart-cpu", "Processor time", CPU, "100% is one processor busy for the whole second.")}
-                    {chart("chart-disk", "Disk", DISK, "Bytes the process read from and wrote to storage, and bytes the store synced.")}
+                    {chart("chart-disk", "Disk", DISK, "Bytes the process read from and wrote to storage, bytes the store synced, and bytes the compactor copied.")}
                     {chart("chart-page-faults", "Major page faults", [PAGE_FAULTS])}
                 </div>
             </Section>
