@@ -75,6 +75,9 @@ pub mod tables {
         pub seller: AccountNumber,
         pub agent: AccountNumber,
         pub expires: u32,
+        /// The seller's time to collect, from `released_at` (0: nothing released yet).
+        pub window: u32,
+        pub released_at: u32,
         pub disputed: bool,
         pub proposer: AccountNumber,
         pub to_seller: u64,
@@ -144,13 +147,6 @@ pub mod service {
         }
     }
 
-    /// Makes a token usable here: the escrow accepts it and offers its
-    /// two kinds of address in the token service. Anyone; repeatable.
-    #[action]
-    fn enable(token_id: u32) {
-        run(Action::Enable { token: token_id });
-    }
-
     /// The sender becomes an agent buyers may name. `description`: at
     /// most 80 bytes.
     #[action]
@@ -163,18 +159,21 @@ pub mod service {
         run(Action::Unregister);
     }
 
-    /// The sender, a buyer, records a deal with `seller` under `agent`.
-    /// It moves nothing: the buyer's own transfer into `{escrow, seller,
-    /// 16, ticket}` follows in the same transaction, stating the terms 5.
-    /// The ticket's id is the first 16 bytes of sha256(agent, buyer,
-    /// seller, token, nonce), little-endian. `expires_in`: seconds until
-    /// the seller may claim; 0 for 14 days.
+    /// The sender, a buyer, opens a deal with `seller` under `agent`:
+    /// the escrow pulls `amount` out of `{sender, escrow, 16, ticket}`,
+    /// which the sender funded by its own transfer (in the same
+    /// transaction), into `{escrow, seller, 16, ticket}`, which only the
+    /// escrow withdraws. `ticket`: 32 hex digits the buyer's client drew
+    /// at random; refused if taken. `term`: seconds until the seller may
+    /// claim what is held, and the time the seller has to collect what is
+    /// released to it; 0 for 14 days.
     #[action]
-    fn open(agent: AccountNumber, seller: AccountNumber, token_id: u32, nonce: u64, expires_in: u32, memo: Memo, data: Vec<u8>) {
-        run(Action::Open { agent: agent.value, seller: seller.value, token: token_id, nonce, expires_in, memo: memo.to_string(), data });
+    fn open(ticket: String, agent: AccountNumber, seller: AccountNumber, token_id: u32, amount: Quantity, term: u32, memo: Memo, data: Vec<u8>) {
+        run(Action::Open { id: id(&ticket), agent: agent.value, seller: seller.value, token: token_id, amount: amount.value, term, memo: memo.to_string(), data });
     }
 
-    /// The buyer pays the seller `amount` of what is held; 0 for all.
+    /// The buyer releases `amount` of what is held to the seller (into
+    /// `{escrow, seller, 17, ticket}`, which the seller collects); 0 for all.
     #[action]
     fn release(ticket: String, amount: Quantity, memo: Memo, data: Vec<u8>) {
         run(Action::Release { ticket: id(&ticket), amount: amount.value, memo: memo.to_string(), data });
@@ -228,16 +227,23 @@ pub mod service {
         run(Action::Abandon { ticket: id(&ticket), memo: memo.to_string(), data });
     }
 
-    /// Pays what is at `{escrow, beneficiary, 16, tag}` and no ticket
-    /// covers to `{escrow, beneficiary, 17, tag}`. Anyone.
+    /// The buyer takes back what was released to the seller and the
+    /// seller has not collected within the ticket's term since the last
+    /// release. The only way the escrow ever takes from a released row.
     #[action]
-    fn sweepStray(token_id: u32, beneficiary: AccountNumber, tag: String) {
-        run(Action::SweepStray { token: token_id, beneficiary: beneficiary.value, tag: id_value(&tag).unwrap_or(0) });
+    fn reclaim(ticket: String, memo: Memo, data: Vec<u8>) {
+        run(Action::Reclaim { ticket: id(&ticket), memo: memo.to_string(), data });
     }
 
-    /// THE HISTORY EVENT OF A STEP THAT MOVED NOTHING (opening, a
-    /// dispute, a proposal, its withdrawal, abandoning, a closing with
-    /// nothing held). The ticket's fields are the ticket after the step.
+    /// Removes a ticket of which nothing is held and nothing released to
+    /// the seller is uncollected. Anyone.
+    #[action]
+    fn finish(ticket: String) {
+        run(Action::Finish { ticket: id(&ticket) });
+    }
+
+    /// THE HISTORY EVENT OF A STEP THAT MOVED NOTHING (a dispute, a
+    /// proposal, its withdrawal, finishing, abandoning). The ticket's fields are the ticket after the step.
     /// A step that moves funds has no event here: its record is the token
     /// service's transfer, with the escrow's envelope in its data.
     #[event(history)]

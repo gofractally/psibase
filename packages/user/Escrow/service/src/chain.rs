@@ -3,11 +3,11 @@
 
 use crate::tables::*;
 use crate::{id_text, ui};
-use escrow_core::{Account, Addr, Amount, Chain, Event, Result, Ticket, Tid, TokenState};
+use escrow_core::{Account, Addr, Amount, Chain, Event, Result, Ticket, Tid, TokenFacts};
 use event_wire::{Audience, Kind};
 use psibase::services::tokens2::{Address, Wrapper as Tokens};
 use psibase::services::transact::Wrapper as Transact;
-use psibase::{AccountNumber, Table};
+use psibase::{AccountNumber, ServiceWrapper, Table};
 
 pub struct OnChain;
 
@@ -28,6 +28,8 @@ fn row(t: &Ticket) -> TicketRow {
         seller: n(t.seller),
         agent: n(t.agent),
         expires: t.expires,
+        window: t.window,
+        released_at: t.released_at,
         disputed: t.disputed,
         proposer: n(t.proposer),
         to_seller: t.to_seller,
@@ -43,6 +45,8 @@ pub fn ticket(r: &TicketRow) -> Ticket {
         seller: r.seller.value,
         agent: r.agent.value,
         expires: r.expires,
+        window: r.window,
+        released_at: r.released_at,
         disputed: r.disputed,
         proposer: r.proposer.value,
         to_seller: r.to_seller,
@@ -72,12 +76,6 @@ impl Chain for OnChain {
         let time = psio::PsszView::<psibase::BlockHeader>::trusted(&header).time();
         let micros = i64::from_le_bytes(time.bytes()[..8].try_into().unwrap());
         (micros / 1_000_000) as u32
-    }
-    fn sha256(&self, bytes: &[u8]) -> [u8; 32] {
-        let hash = psibase::sha256(bytes);
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&hash[..32]);
-        out
     }
     fn ticket(&self, id: u128) -> Option<Ticket> {
         TicketTable::new().get_index_pk().get(&((id >> 64) as u64, id as u64)).map(|r| ticket(&r))
@@ -153,12 +151,22 @@ impl Chain for OnChain {
 
     // The token service, as the escrow. A refusal there aborts the
     // transaction with the token service's own message.
+    fn token(&mut self, token: Tid) -> Option<TokenFacts> {
+        Tokens::call().getToken(token).map(|t| TokenFacts {
+            cancelled: t.cancelled != 0,
+            set_up_proxied: t.may_proxy & psibase::services::tokens2::PROXY_SET_UP != 0,
+        })
+    }
     fn accept(&mut self, token: Tid) -> Result<()> {
         Tokens::call().accept(token);
         Ok(())
     }
-    fn set_offer(&mut self, token: Tid, kind: u8, terms: u8) -> Result<()> {
-        Tokens::call().setOffer(token, kind, Some(terms));
+    fn set_up(&mut self, token: Tid, addr: &Addr, terms: u8) -> Result<()> {
+        Tokens::call().setOrder(token, address(addr), true, Some(terms));
+        Ok(())
+    }
+    fn drop_order(&mut self, token: Tid, addr: &Addr) -> Result<()> {
+        Tokens::call().setOrder(token, address(addr), false, None);
         Ok(())
     }
     fn held(&mut self, token: Tid, addr: &Addr) -> Result<Amount> {
@@ -168,11 +176,5 @@ impl Chain for OnChain {
         let memo = psibase::Memo::new(memo.to_string()).unwrap();
         Tokens::call().transfer(token, address(from), address(to), amount.into(), memo, data.to_vec(), 0, 0);
         Ok(())
-    }
-    fn token_state(&mut self, token: Tid) -> TokenState {
-        match Tokens::call().getToken(token) {
-            Some(t) if t.cancelled == 0 => TokenState::Live,
-            _ => TokenState::Dead,
-        }
     }
 }

@@ -837,6 +837,13 @@ cargo_psibase_package(
     DEPENDS ${Tokens2_js_DEP} ClientPlugins
 )
 
+# The escrow demo over tokens2 (gofractally/psibase#2410).
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Escrow.psi
+    PATH packages/user/Escrow
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
 # Example and test issuer services for tokens2's issuer overrides (proxied
 # tokens): in the package index, so that a test chain can install them
 # (`psibase install T2Issuers`); in no default set and not installed.
@@ -1920,6 +1927,7 @@ install(
           ${SERVICE_DIR}/Explorer.psi
           ${SERVICE_DIR}/FaucetTok.psi
           ${SERVICE_DIR}/Tokens2.psi
+          ${SERVICE_DIR}/Escrow.psi
           ${SERVICE_DIR}/Fractals.psi
           ${SERVICE_DIR}/Guilds.psi
           ${SERVICE_DIR}/FractalCore.psi
