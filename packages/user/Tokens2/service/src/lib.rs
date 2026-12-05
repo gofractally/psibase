@@ -212,10 +212,17 @@ pub mod service {
     /// Sets or clears the sender's own standing order for merkle events
     /// on an address it is the trustee or the beneficiary of: while it
     /// is set, every transfer out of that address emits a merkle event,
-    /// whoever makes it. The address must have a row. Not a transfer.
+    /// whoever makes it. Not a transfer; it changes no amount.
+    ///
+    /// It is also how an escrow is SET UP BEFORE IT IS FUNDED: where the
+    /// address has no row, its trustee's `setOrder(.., true, terms)`
+    /// opens it, empty, with `terms` (or, with none given, the terms the
+    /// trustee offers for the kind, or the default). Only the trustee
+    /// creates an escrow in its namespace; an account opens its own
+    /// balance. On a row that exists, `terms` is left out.
     #[action]
-    fn setOrder(token_id: u32, address: Address, on: bool) {
-        run(Action::SetOrder { token: token_id, addr: addr(&address), on });
+    fn setOrder(token_id: u32, address: Address, on: bool, terms: Option<u8>) {
+        run(Action::SetOrder { token: token_id, addr: addr(&address), on, terms });
     }
 
     /// The token's issuer freezes or unfreezes an address: frozen, it

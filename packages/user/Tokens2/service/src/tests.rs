@@ -71,7 +71,7 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
             data,
             flags,
         )),
-        Action::SetOrder { token, addr, on } => done(w.setOrder(token, Address::of(&addr), on)),
+        Action::SetOrder { token, addr, on, terms } => done(w.setOrder(token, Address::of(&addr), on, terms)),
         Action::Freeze { token, addr, frozen } => done(w.freeze(token, Address::of(&addr), frozen)),
         Action::SetState { token, state } => done(w.setState(token, state as u8)),
         Action::SetOffer { token, kind, terms } => done(w.setOffer(token, kind, terms)),
@@ -1366,7 +1366,7 @@ fn a_transfer_is_proven_by_a_merkle_event_when_its_flags_or_the_row_it_leaves_sa
     let waiting = pending_rows(&chain);
     assert_eq!(waiting.len(), 2);
     let escrow_of = |row: &AddressRow| Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(whole(row.tag_hi, row.tag_lo)) };
-    a.setOrder(token, escrow_of(&waiting[0]), true).get()?;
+    a.setOrder(token, escrow_of(&waiting[0]), true, None).get()?;
     let rows = pending_rows(&chain);
     assert_eq!((rows[0].orders, rows[1].orders), (orders::TRUSTEE_PROVES, 0));
     // Bob accepts, asking for nothing: proven, by alice's order.
@@ -1375,12 +1375,12 @@ fn a_transfer_is_proven_by_a_merkle_event_when_its_flags_or_the_row_it_leaves_sa
     assert_eq!(proven(b.transfer(token, escrow_of(&waiting[1]), Address::own(bob), 10.into(), memo(""), vec![], 0)), 0);
     // An order on a balance covers every transfer out of it, until it is
     // withdrawn. Nobody but a party sets one.
-    let refused = a.setOrder(token, Address::own(bob), true);
+    let refused = a.setOrder(token, Address::own(bob), true, None);
     assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")));
-    b.setOrder(token, Address::own(bob), true).get()?;
+    b.setOrder(token, Address::own(bob), true, None).get()?;
     let back = |flags: u8| b.transfer(token, Address::own(bob), Address::own(alice), 1.into(), memo(""), vec![], flags);
     assert_eq!(proven(back(0)), 1);
-    b.setOrder(token, Address::own(bob), false).get()?;
+    b.setOrder(token, Address::own(bob), false, None).get()?;
     assert_eq!(proven(back(0)), 0);
     // Flags that are none are refused.
     let bad = to_bob(4);

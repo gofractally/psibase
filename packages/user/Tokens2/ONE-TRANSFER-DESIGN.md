@@ -78,8 +78,9 @@ with one difference: an own balance has somebody to ask, so "does not land" ther
 | 0x02 | `BENEFICIARY_PROVES` | the beneficiary: likewise (**owner**) |
 | 0x04 | `FROZEN` | the token's issuer only (**owner:** "issuer control bit", "can be unfrozen") |
 
-A row is removed when it is empty: amount 0, no `KEEP_ZERO`, not `FROZEN`, and (own
-balance) ask. A standing order does not keep an empty row; it goes with the row.
+A row is removed when it is empty: amount 0, no `KEEP_ZERO`, not `FROZEN`, no standing
+order, and (own balance) ask. The temporary escrow of a transfer that waits is removed when
+it is taken, whatever its orders.
 
 Unissued and retired have fixed terms and no orders: unissued is `TRUSTEE_WITHDRAWS`;
 retired is `ANYONE_DEPOSITS` with both withdraw bits 0. The temporary escrow of a transfer
@@ -90,6 +91,47 @@ confirmed**): accepting, refusing and cancelling each take the whole of it.
 
 One rule, in two halves that do not know of each other: may the funds LEAVE `from`, and what
 happens when they ARRIVE at `to`. `S` is the sender of the action.
+
+### Who creates a row
+
+**owner:** "the principle, in general, only the trustee can create new escrows in their
+namespace", and of an account's own balance: "no, the first payment to you is as a
+beneficiary under someone else's trustee." So a row comes into existence only by an act of
+its trustee, with no exception for own balances:
+
+- **By the trustee's own transfer** into it, or by **its `setOrder`** (section (c)).
+- **Under the trustee's standing offer** for the kind: the offer is the trustee's prior act
+  ("rows of this kind may be opened in my namespace on these terms"), so a beneficiary's
+  deposit, or a stranger's where the offer takes strangers' deposits, opens the row with the
+  offer's terms. With no offer, nobody but the trustee opens it.
+- **An account's own balance `{a, a}` is made by a's own act**: accepting the token
+  (`setState`, which opens the balance to deposits before anyone pays), claiming funds held
+  for it (a transfer out of `{sender, a, ...}` into `{a, a}`), `setOrder` on it, or a mint
+  for the issuer. A deposit never makes it. **The first payment of a token to an account is
+  therefore an ordinary transfer that waits:** the funds are held at `{sender, receiver,
+  waiting, tag}`, in the sender's namespace, made by the sender's act, on the waiting terms
+  (the sender may take it back until it is claimed; all or nothing), and the receiver takes
+  them by its own transfer, which makes its balance. It is not a special case: "accept"
+  only ever meant that the receiver had already opened its balance to strangers' deposits.
+- **Where an account's accept / ask / reject lives when it has no row** (to confirm):
+  nowhere. No row is ask. There is no per-account default across tokens: accepting a token
+  is the act that opens the balance for it.
+- Two acts of somebody else that do make an own-balance row, both **to confirm**: funds
+  that leave an address whose trustee is X and go back to X's own balance (a receiver
+  refusing a transfer returns it to its sender, whose balance may have been emptied by
+  that very transfer) make X's balance if it is not there; and the issuer freezing an
+  account's balance that has no row makes the row, frozen and empty. The alternative for
+  the first is that a refusal fails and only the sender can cancel; for the second, that
+  an unopened balance cannot be frozen (nothing can arrive at it but by its account's own
+  claim, which the issuer could not then stop).
+
+What follows for callers: every first payment of a token costs the receiver one claiming
+transfer (two transfers, two memos, decision 9); a wallet shows held payments prominently
+and claims on the user's press; a service that pays many new accounts (an airdrop, a
+sponsor funding a sign-up, a refund) leaves rows in ITS namespace until each is claimed,
+pays their storage as the writer of the rows, and can take any of them back (it is their
+trustee) for as long as they are unclaimed. A service that wants its payments to land has
+the receiver accept the token first, or pays into an escrow under its own offer.
 
 ### Leaving `from`
 
@@ -118,14 +160,14 @@ Checked in this order; the first that fails names the error.
 | own balance of X | X itself, or funds leaving an address whose trustee is X | **lands** (accepting, taking back, a release: nobody to ask) |
 | own balance of X, `REFUSES` | anyone else | **refused** |
 | own balance of X, `ANYONE_DEPOSITS`, transfer flag `WAIT` clear | anyone else | **lands** |
-| own balance of X otherwise (ask, or `WAIT` set) | anyone else | **waits**: the funds go to `{S, X, waiting, tag}` |
+| own balance of X otherwise (ask, which is also what X has while it has no row; or `WAIT` set) | anyone else | **waits**: the funds go to `{S, X, waiting, tag}`, which S's act makes; X's row is not made |
 | waiting (kind 1) | anyone | **refused**: made only by a transfer that waits |
 | unissued (kind 2) | anyone | **refused**: nothing is un-issued (chosen, to confirm) |
 | retired `{issuer, issuer, 3}` | anyone who may take from `from` | **lands**; `issuer` must be the token's issuer |
 | an escrow that exists | its trustee or its beneficiary | **lands** |
 | an escrow that exists | the token's issuer, by its right | **lands**, whatever the third-party bit says |
 | an escrow that exists | anyone else | **lands** if `ANYONE_DEPOSITS`, else refused; refused also if the beneficiary could withdraw it and its own balance `REFUSES` the token |
-| an escrow that does not exist, of a kind its trustee offers | as the three rows above, by the offer's terms | **opens** with the trustee's terms, never the depositor's, and lands |
+| an escrow that does not exist, of a kind its trustee offers | as the three rows above, by the offer's terms | **opens under the trustee's offer**, with the trustee's terms, never the depositor's, and lands |
 | an escrow that does not exist and is not offered | its trustee | **opens** with `TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS` (any part may leave), and lands |
 | an escrow, with `WAIT` | anyone | **refused**: an escrow cannot acknowledge |
 | anything else | | **refused** |
@@ -184,7 +226,7 @@ holder may rely on one without the other):
 | `getBalance(token, account)` | alias: `getEscrow(token, own balance of account)` |
 | `setState(token, state)` | **not a transfer**: sets the arrival bits of S's own balance |
 | `setOffer(token, kind, terms)` | **not a transfer**: the terms S offers as a trustee |
-| (new) `clearOrder(token, address)` | **not a transfer**: clears S's own standing order on the row (**owner:** "a separate independent action") |
+| (new) `setOrder(token, address, on, terms?)` | **not a transfer**: sets or clears S's own standing order on the row, and is how its trustee sets an escrow up before it is funded (**owner**) |
 | (new) `freeze(token, address, frozen)` | **not a transfer**: the issuer sets or clears `FROZEN` |
 | `create`, `setTokenConf`, `setIcon`, `removeIcon`, `setSymbol`, `nftMoved`, `init`, `getToken`, `getOffer` | not transfers; unchanged in what they do |
 
@@ -196,48 +238,62 @@ holder may rely on one without the other):
 | transfer of a token that does not exist, from an escrow the sender is a party of | "token not found" | "insufficient balance" |
 | transfer from an address the sender is no party of, token missing or not | "token not found", else "insufficient balance" (escrow absent), else "not authorized" | "not authorized", unless the sender is the issuer (the token row is read only for this) |
 | a party without its withdraw bit | "only the trustee may move these funds" | "the sender may not take from this address" |
-| flags with an unknown bit, or set and clear together | n/a | "no such transfer flags" |
+| flags with an unknown bit | n/a | "no such transfer flags" |
 | either address frozen, sender not the issuer | n/a | "this address is frozen" |
 | retired or unissued named with an account that is not the issuer | n/a | "not an address" |
 | `mint`, `burn`, `setState`, `setOffer`, `freeze`, `setTokenConf`, icons, `setSymbol` on a missing token | "token not found" | the same: these read the token row (one get), since `setState` and `setOffer` would otherwise make rows for a token that is not there |
 | `recall` | its own errors | no such action |
 
-## (c) The flags byte of a transfer, and the row's bits
+## (c) The flags byte of a transfer, the row's orders, and setting an escrow up
 
 | flag | name | meaning |
 |---|---|---|
 | 0x01 | `PROVE` | **owner:** a merkle event for this transfer only |
-| 0x02 | `SET_ORDER` | **owner:** set the sender's standing order on the escrow row |
-| 0x04 | `CLEAR_ORDER` | **owner:** clear it |
-| 0x08 | `WAIT` | the transfer waits for acknowledgement even where it would land (today's `requireAck`; chosen, to confirm that it lives here) |
+| 0x02 | `WAIT` | the transfer waits for acknowledgement even where it would land (today's `requireAck`; chosen, to confirm that it lives here) |
 
-Other bits, and `SET_ORDER` with `CLEAR_ORDER`, are refused.
+Other bits are refused.
 
 - **owner:** the row keeps the trustee's standing order and the beneficiary's; the standing
-  order covers transfers FROM the escrow, whoever makes them; a separate action also clears
-  one. Each party changes only its own bit (a sender who is both sets or clears both).
-- **A transfer emits a merkle event when any of these is set** (**owner:** "OR all the
+  order covers transfers FROM the escrow, whoever makes them.
+- **A transfer emits a merkle event when any of three bits is set** (**owner:** "OR all the
   bits"): its own `PROVE`; `TRUSTEE_PROVES` on the row it leaves; `BENEFICIARY_PROVES` on
-  the row it leaves. And one more, which is this document's reading of the open question:
-  its own `SET_ORDER` (below).
-- **Which row `SET_ORDER` and `CLEAR_ORDER` act on: the row the funds arrive at** (chosen,
-  to confirm), if the sender is a party of it; otherwise they change no row. That is the
-  address the sender is putting funds into and wants followed from then on: the temporary
-  escrow of its own waiting transfer (the sender is its trustee, so its acceptance, its
-  refusal and its cancellation are then all proven, which is the proof of receipt the flag
-  was first asked for), or a long-lived escrow on a deposit. The row a transfer leaves is
-  not changed by the transfer's flags, so "the bits of the row it leaves" above has one
-  meaning.
-- **Is the transfer that sets a standing order itself proven: yes** (chosen, to confirm,
-  the literal reading: the bit's new value applies to the transfer that carries it). So
-  `SET_ORDER` implies a merkle event for its own transfer, also where the sender is no
-  party of the destination and no bit is set (a transfer that landed in somebody's own
-  balance: the proof is the one event).
-- **The transfer that clears one is the first not proven** (chosen, to confirm, the same
-  reading): `CLEAR_ORDER` adds no event; that transfer is proven only by its own `PROVE` or
-  by the orders on the row it leaves.
-- A party that cannot deposit into a row sets no standing order on it by a transfer. Whether
-  the separate action should also set is in (g).
+  the row it leaves.
+- **owner:** "lets have a dedicated action for setting standing order bits."
+  `setOrder(token, address, on, terms?)`: a party of an address sets or clears ITS OWN bit
+  on that row (the trustee the trustee's, the beneficiary the beneficiary's; an account
+  that is both, both), without moving funds. It never changes an amount or the freeze bit.
+  1 get, 1 put; the token row is not read where the row exists.
+- **A transfer's flags change no row** (to confirm: the reading under which the dedicated
+  action replaces the two flags that set and cleared an order; so there is no question of
+  which row a flag acts on, nor whether a setting or clearing transfer is itself proven).
+- **owner:** "a row that doesn't exist is created and sets the bits. This is how you would
+  setup a new escrow account before funding it." Where the address has no row,
+  `setOrder(.., true, ..)` OPENS it, at amount zero, with the caller's bit. By the creation
+  principle of section (b) the caller must be the address's trustee (an account, for its
+  own balance); a beneficiary is refused there, and on a row that exists sets or clears
+  only its own bit.
+- **The terms such a row opens with** (to confirm): the `terms` the trustee gives in the
+  action; with none given, the terms the trustee offers for that kind; with no offer,
+  both withdraw bits. So the action is the general "set an escrow up" action, and an
+  escrow set up this way and one opened by a first deposit under the same offer are the
+  same row. On a row that exists `terms` is left out (or equal): terms are fixed at
+  opening. An own balance takes none: it opens as ask. The offer table is still needed: it
+  is the trustee's standing terms for rows that OTHERS' deposits open.
+- **A row with a standing order is kept at zero** (to confirm): that is what keeps an
+  escrow that was set up and not yet funded, and what lets an order on a balance or an
+  escrow survive the balance touching zero. Withdrawing the order removes an empty row
+  again (unless its terms keep it at zero): that is how an unfunded escrow is taken down.
+  One exception: the temporary escrow of a transfer that waits goes when it is taken,
+  whatever order it had; it is taken whole, once, and never read again.
+- **The sender of a transfer that waits who wants its acceptance proven** sends two actions
+  in one transaction: the transfer, then `setOrder` for the temporary escrow's address, of
+  which it is the trustee. The acceptance, a refusal and a cancellation are then all
+  proven, without the receiver asking. (Recommended over setting the escrow up first: the
+  temporary escrow's tag is made from the transaction and the transfer's particulars, so
+  its address is known only once the transfer has run, and `setOrder` does not open an
+  address of the waiting kind. Either order would give the same events.)
+- **The issuer has no standing-order bit.** It is not a party; it uses `PROVE` on its own
+  transfers. Unissued and retired carry no orders.
 
 ## (d) Events
 
@@ -265,8 +321,8 @@ Other bits, and `SET_ORDER` with `CLEAR_ORDER`, are refused.
   destination tag, so a page finds the sending event of a waiting row, and with it the
   sender's memo, by one indexed read. (Two transfers alike in every one of those within one
   transaction share the escrow, as today: two sending events, one row of the sum.)
-- Settings changes outside a transfer keep their UI events (`StateSet`, `OfferSet`, and a
-  new `OrdersSet` to the row's parties when `freeze` or `clearOrder` changes a row).
+- Settings changes keep their UI events (`StateSet`, `OfferSet`, and a new `OrdersSet`, with
+  the row's terms, to the row's parties when `freeze` or `setOrder` changes or opens a row).
 
 ## (e) Totals
 
@@ -355,15 +411,16 @@ All **chosen, to confirm**.
    proof says where the funds went, and the issuer's later transfer is itself a transfer
    with its own events (and a merkle event where a standing order asks). A reader of a
    proof checks the token's setting. *Why:* the proof is of a movement, not of a balance.
-4. **The setting transfer is itself proven; the clearing one is the first not proven.** The
-   literal reading, section (c).
-5. **`SET_ORDER` / `CLEAR_ORDER` act on the row the funds arrive at.** *Why:* it is the only
-   reading under which the sender of a waiting transfer gets the acceptance proven with the
-   one flag, without also ordering proof of everything it ever sends from its own balance.
-6. **Should the separate action also set a standing order.** Built as clear only, as
-   decided. Recommended: let it set too (`setOrder(token, address, on)`), since a party that
-   cannot deposit into a row (the fee receiver of billing's fees escrow) otherwise cannot
-   order proof of what leaves it.
+4. **A transfer's flags change no row's orders**; only `setOrder` does (section (c)). *Why:*
+   one way to change a bit, and no question of which row.
+5. **`setOrder` opens an absent row with the terms given, else the trustee's offer, else
+   both withdraw bits**, and is refused for the waiting kind. *Why:* one action sets an
+   escrow up whole; the same row results as from a first deposit under the offer.
+6. **A standing order keeps its row at zero, except on a waiting transfer's temporary
+   escrow.** *Why:* an escrow set up before funding must stay, an order should outlive an
+   empty balance, and a taken transfer should leave nothing. **No row is ask**; there is no
+   per-account default. **A refusal makes the sender's balance row if it is gone; the
+   issuer's freeze makes an unopened balance's row** (section (b), "Who creates a row").
 7. **What links the two events of a waiting transfer:** the temporary escrow's address.
    *Why:* it is already in both events and unique; an id would be a second name for it.
 8. **Accept is `ANYONE_DEPOSITS` on an own balance; reject is `REFUSES`**, which needs a bit
@@ -392,7 +449,7 @@ All **chosen, to confirm**.
 ## (h) What changes for callers
 
 - **Declarations** (`rust/psibase/src/services/tokens2.rs`, `include/services/user/Tokens2.hpp`):
-  `transfer` takes `flags` for `requireAck`; `recall` goes; `clearOrder` and `freeze` come;
+  `transfer` takes `flags` for `requireAck`; `recall` goes; `setOrder` and `freeze` come;
   the settings constants become the terms bits; `TokenRow.burned` is `retired`; a reader of
   one address row by key, for a trustee that needs its own holding without entering the
   service.
@@ -449,7 +506,8 @@ Time is the block's, in seconds. Nothing happens at the release moment: no timer
    account"). A longer delay takes effect at once. A shorter one, or none, is written as
    `next_delay` with `next_at` = now + the delay in force, and takes effect then: a thief
    with the key cannot remove the delay faster than the delay itself.
-2. **A transfer out of a row that `DELAYS`**, whatever its destination, does not arrive. The
+2. **A transfer out of a row that `DELAYS`**, whatever its destination, does not arrive (the
+   escrow it goes to is made by its trustee's own transfer, as the creation principle asks). The
    funds go to a temporary escrow `{sender, receiver, waiting, tag}` that is `TIMED`:
    `release_at` = now + the delay in force, origin = the row they left. The receiver is the
    account that would have controlled the funds at the destination: the account of an own
@@ -498,9 +556,8 @@ today, and its `release_at` is the later of the two (they are equal).
   would make a delayed transfer complete without the receiver acting, at the price of one
   more line in the rule.
 - **Proof of irreversibility** for a delayed transfer is the merkle event of the CLAIMING
-  transfer, never the passing of the time (the sender's `SET_ORDER` on the send puts its
-  standing order on the temporary escrow, so the claim is proven without the receiver
-  asking).
+  transfer, never the passing of the time (the sender's `setOrder` on the temporary escrow, in
+  the transaction of the send, has the claim proven without the receiver asking).
 
 ### Cost
 

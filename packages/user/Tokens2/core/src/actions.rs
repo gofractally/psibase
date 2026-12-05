@@ -51,8 +51,12 @@ pub enum Action {
     SetOffer { token: Tid, kind: u8, terms: Option<u8> },
     /// Not a transfer. Sets or clears the sender's own standing order
     /// for merkle events on the row at `addr`: the trustee the
-    /// trustee's, the beneficiary the beneficiary's.
-    SetOrder { token: Tid, addr: Addr, on: bool },
+    /// trustee's, the beneficiary the beneficiary's. Where there is no
+    /// row and the sender is the address's trustee, setting the order
+    /// OPENS the row, empty: this is how an escrow is set up before it
+    /// is funded. `terms`: the terms it opens with, if the trustee
+    /// gives them.
+    SetOrder { token: Tid, addr: Addr, on: bool, terms: Option<u8> },
     /// Not a transfer. The issuer sets or clears the freeze bit of the
     /// row at `addr`.
     Freeze { token: Tid, addr: Addr, frozen: bool },
@@ -87,7 +91,7 @@ pub fn execute<L: Ledger>(l: &mut L, service: Account, sender: Account, action: 
         Action::NftMoved { nft, what, from, to } => nft_moved(l, sender, *nft, *what, *from, *to),
         Action::SetState { token, state } => set_state(l, sender, *token, *state),
         Action::SetOffer { token, kind, terms } => set_offer(l, sender, *token, *kind, *terms),
-        Action::SetOrder { token, addr, on } => set_order(l, sender, *token, addr, *on),
+        Action::SetOrder { token, addr, on, terms } => set_order(l, sender, *token, addr, *on, *terms),
         Action::Freeze { token, addr, frozen } => freeze(l, sender, *token, addr, *frozen),
         Action::SetTokenConf { token, index, enabled } => set_token_conf(l, sender, *token, *index, *enabled),
         Action::SetIcon { token, hash, kind } => set_icon(l, sender, *token, hash, *kind),
@@ -452,11 +456,14 @@ fn arrive<L: Ledger>(
             if sender != to.beneficiary {
                 require(w.known(to.beneficiary), Error::NoSuchAccount)?;
             }
+            // ONLY THE TRUSTEE CREATES AN ESCROW IN ITS NAMESPACE. A row
+            // that somebody else's deposit opens rests on the trustee's
+            // prior act: its standing offer for the kind.
             match w.l.offer(to.trustee, w.token, to.kind) {
-                // The trustee's standing offer opens it, on the trustee's
+                // Opened under the trustee's offer, on the trustee's
                 // terms, never the depositor's.
                 Some(offered) => offered,
-                // No offer: only its trustee opens it.
+                // No offer: only its trustee opens it, by its own act.
                 None => {
                     require(sender == to.trustee, Error::NotOpen)?;
                     terms::DEFAULT
@@ -598,10 +605,7 @@ fn set_offer<L: Ledger>(l: &mut L, sender: Account, token: Tid, kind_: u8, offer
     get_token(l, token)?;
     require(!matches!(kind_, kind::PENDING | kind::UNISSUED | kind::RETIRED), Error::ReservedType)?;
     if let Some(offered) = offered {
-        require(offered & !terms::OFFERABLE == 0, Error::BadSettings)?;
-        // Funds nobody could take out would be retired funds the token's
-        // totals do not count: only the retired address has neither bit.
-        require(offered & terms::DEFAULT != 0, Error::BadSettings)?;
+        check_terms(offered)?;
     }
     if l.offer(sender, token, kind_) != offered {
         l.set_offer(sender, token, kind_, offered);
@@ -610,15 +614,43 @@ fn set_offer<L: Ledger>(l: &mut L, sender: Account, token: Tid, kind_: u8, offer
     Ok(None)
 }
 
+/// What a trustee may offer, or open an escrow with.
+fn check_terms(offered: u8) -> Result<()> {
+    require(offered & !terms::OFFERABLE == 0, Error::BadSettings)?;
+    // Funds nobody could take out would be retired funds the token's
+    // totals do not count: only the retired address has neither bit.
+    require(offered & terms::DEFAULT != 0, Error::BadSettings)
+}
+
 /// THE STANDING ORDERS are set and cleared here and nowhere else: a
 /// party of an address sets or clears ITS OWN bit on that row (the
 /// trustee `TRUSTEE_PROVES`, the beneficiary `BENEFICIARY_PROVES`; an
 /// account that is both, both), without moving funds. Anybody else is
 /// refused, the issuer too: it has no bit, and uses `PROVE` on its own
-/// transfers. The row is the state: an order cannot be set where there
-/// is no row (clearing there is nothing). One get, one put; the token
-/// row is not read.
-fn set_order<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, on: bool) -> Result<Option<Tid>> {
+/// transfers. It never changes an amount or the freeze bit. One get,
+/// one put; the token row is read only to open a row.
+///
+/// SETTING UP AN ESCROW BEFORE IT IS FUNDED. Where the address has no
+/// row, setting the order opens one, empty, with the sender's bit (the
+/// order keeps it at zero; clearing the order removes it again unless
+/// its terms keep it). ONLY THE TRUSTEE CREATES AN ESCROW IN ITS
+/// NAMESPACE: for an address whose trustee is not its beneficiary the
+/// sender must be the trustee, and the row opens with `given` terms,
+/// else with the terms the trustee offers for that kind, else with
+/// `terms::DEFAULT`. A beneficiary is refused there. An account opens
+/// its own balance. The temporary escrow of a transfer that waits is
+/// made only by that transfer.
+///
+/// On a row that exists `given` must be absent or the row's own terms:
+/// terms are fixed at opening.
+fn set_order<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    addr: &Addr,
+    on: bool,
+    given: Option<u8>,
+) -> Result<Option<Tid>> {
     check_addr(addr)?;
     require(addr.has(sender), Error::Unauthorized)?;
     require(!addr.is_of_token(), Error::BadAddress)?;
@@ -626,14 +658,43 @@ fn set_order<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, on:
         | if addr.beneficiary == sender { orders::BENEFICIARY_PROVES } else { 0 };
     let mut w = Work::new(l, token, None);
     let i = w.slot(addr);
-    let Some(row) = w.rows[i].now.as_mut() else {
-        return require(!on, Error::NotOpen).map(|_| None);
+    let mut row = match w.rows[i].now {
+        Some(row) => {
+            require(given.is_none_or(|given| given == row.terms), Error::BadSettings)?;
+            row
+        }
+        // Clearing where there is no row is nothing.
+        None if !on => return Ok(None),
+        None => {
+            require(!addr.is_pending(), Error::ReservedType)?;
+            // (No row is made for a token that does not exist.)
+            w.tok()?;
+            let opens_with = if addr.is_own() {
+                require(given.is_none(), Error::BadSettings)?;
+                terms::OWN
+            } else {
+                require(sender == addr.trustee, Error::NotOpen)?;
+                require(w.known(addr.beneficiary), Error::NoSuchAccount)?;
+                match given {
+                    Some(given) => {
+                        check_terms(given)?;
+                        given
+                    }
+                    None => w.l.offer(addr.trustee, token, addr.kind).unwrap_or(terms::DEFAULT),
+                }
+            };
+            Row { amount: 0, terms: opens_with, orders: 0 }
+        }
     };
     let orders = if on { row.orders | mine } else { row.orders & !mine };
     if orders != row.orders {
         row.orders = orders;
+        w.rows[i].now = Some(row);
         w.finish();
-        l.emit(readers(&[addr]), Event::OrdersSet { token, addr: *addr, orders });
+        l.emit(
+            readers(&[addr]),
+            Event::OrdersSet { token, addr: *addr, terms: if addr.is_own() { 0 } else { row.terms }, orders },
+        );
     }
     Ok(None)
 }
@@ -663,7 +724,10 @@ fn freeze<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, frozen
         row.orders = if frozen { row.orders | orders::FROZEN } else { row.orders & !orders::FROZEN };
         w.rows[i].now = Some(row);
         w.finish();
-        l.emit(readers(&[addr]), Event::OrdersSet { token, addr: *addr, orders: row.orders });
+        l.emit(
+            readers(&[addr]),
+            Event::OrdersSet { token, addr: *addr, terms: if addr.is_own() { 0 } else { row.terms }, orders: row.orders },
+        );
     }
     Ok(None)
 }

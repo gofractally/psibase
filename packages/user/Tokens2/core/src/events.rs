@@ -74,7 +74,9 @@ pub enum Event {
     /// The orders of the row at `addr` are these from now on, changed
     /// (a transfer never changes them): the issuer froze or unfroze it,
     /// or a party set or cleared its standing order.
-    OrdersSet { token: Tid, addr: Addr, orders: u8 },
+    /// `terms` are the row's terms (0 for an own balance): the row may
+    /// have been opened by this very act, so a reader may not have it.
+    OrdersSet { token: Tid, addr: Addr, terms: u8, orders: u8 },
 }
 
 /// How many kinds of event there are. A service may have at most 56.
@@ -159,10 +161,10 @@ impl Event {
             Event::OwnedSet { account, token, held } => {
                 w.u64(*account).u32(*token).u8(*held);
             }
-            Event::OrdersSet { token, addr, orders } => {
+            Event::OrdersSet { token, addr, terms, orders } => {
                 w.u32(*token);
                 put_addr(&mut w, addr);
-                w.u8(*orders);
+                w.u8(*terms).u8(*orders);
             }
         }
         w.0
@@ -218,7 +220,7 @@ impl Event {
                     _ => return None,
                 },
             },
-            10 => Event::OrdersSet { token: r.u32()?, addr: get_addr(&mut r)?, orders: r.u8()? },
+            10 => Event::OrdersSet { token: r.u32()?, addr: get_addr(&mut r)?, terms: r.u8()?, orders: r.u8()? },
             _ => return None,
         };
         r.end()?;

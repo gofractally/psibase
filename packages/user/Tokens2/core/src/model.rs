@@ -461,7 +461,12 @@ pub mod fuzz {
             1 | 2 => Action::Mint { token, amount: amount(r), memo: memo(r) },
             3 => Action::Burn { token, amount: amount(r), memo: memo(r) },
             4 => Action::Freeze { token, addr: address(r, c), frozen: r.below(3) != 0 },
-            5 => Action::SetOrder { token, addr: address(r, c), on: r.below(2) == 0 },
+            5 => Action::SetOrder {
+                token,
+                addr: address(r, c),
+                on: r.below(2) == 0,
+                terms: (r.below(4) == 0).then(|| r.below(128) as u8),
+            },
             6 => Action::SetState { token, state: r.pick(&[State::Ask, State::Accept, State::Reject]) },
             7 => Action::SetOffer {
                 token,
@@ -599,7 +604,7 @@ pub mod fuzz {
                 let (addr, row) = r.pick(&rows);
                 let sender = if r.below(2) == 0 { addr.trustee } else { addr.beneficiary };
                 let has = row.orders & orders::PROVES != 0;
-                Some((sender, Action::SetOrder { token, addr, on: !has || r.below(3) == 0 }))
+                Some((sender, Action::SetOrder { token, addr, on: !has || r.below(3) == 0, terms: None }))
             }
         }
     }

@@ -394,10 +394,10 @@ impl View {
                     });
                 }
             }
-            Event::OrdersSet { token, addr, orders } => {
-                // (Only an own balance is frozen where it has no row.)
-                let absent = addr.is_own().then_some(Row::own());
-                self.change(*token, addr, absent, |row| row.orders = *orders);
+            Event::OrdersSet { token, addr, terms, orders } => {
+                // (The row may have been opened by this act.)
+                let absent = if addr.is_own() { Row::own() } else { Row { amount: 0, terms: *terms, orders: 0 } };
+                self.change(*token, addr, Some(absent), |row| row.orders = *orders);
             }
         }
         ok
