@@ -563,7 +563,7 @@ class TestSites(unittest.TestCase):
         with a.get('/about.html', 'foo', allow_redirects=False) as reply:
             self.assertEqual(reply.status_code, 401)
 
-        policy = ("default-src 'none'; script-src 'self'; frame-src vault.%s supervisor.%s; "
+        policy = ("default-src 'none'; script-src 'self'; style-src 'self'; frame-src vault.%s supervisor.%s; "
                   "frame-ancestors 'none'; base-uri 'none'; form-action 'none'") % (a.hostname, a.hostname)
         # The app's own policy does not reach the page
         with a.get('/common/enter?path=%2Fabout.html%3Fx%3D1', 'foo', headers=visit) as reply:
