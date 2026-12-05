@@ -16,6 +16,7 @@ mod session;
 mod passkeys;
 mod shell;
 mod tls;
+mod trace;
 mod webcrypto;
 
 use node::NodeConfig;
@@ -46,6 +47,10 @@ Usage: psibrowser [options] [-- <psinode options>]
   --light            Trust the producers: blocks need their signatures and
                      are executed here, but the proofs of the transactions
                      in them are not verified (default: verify everything)
+  --record-segments <file>
+                     Record the store's segments four times a second to
+                     this file (for segment-sim, which replays compaction
+                     policies over it)
   --headless         No window: the node only; prints where it serves
   --no-wait          Show the network's pages at once, not when the head
                      block is recent
@@ -54,6 +59,7 @@ Usage: psibrowser [options] [-- <psinode options>]
 
 struct Args {
     config: NodeConfig,
+    record: Option<PathBuf>,
     headless: bool,
     no_wait: bool,
 }
@@ -74,6 +80,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
     let (mut data, mut prefix, mut port, mut tls_port) = (None, None, None, None);
     let mut host = "psibase.localhost".to_string();
     let mut name = None;
+    let mut record = None;
     let (mut headless, mut no_wait, mut light) = (false, false, false);
     while let Some(arg) = argv.next() {
         let mut value = |name: &str| argv.next().ok_or(format!("{name} needs a value"));
@@ -87,6 +94,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             "--port" => port = Some(value("--port")?.parse::<u16>().map_err(|e| format!("--port: {e}"))?),
             "--light" => light = true,
             "--tls-port" => tls_port = Some(value("--tls-port")?.parse::<u16>().map_err(|e| format!("--tls-port: {e}"))?),
+            "--record-segments" => record = Some(PathBuf::from(value("--record-segments")?)),
             "--headless" => headless = true,
             "--no-wait" => no_wait = true,
             "--" => {
@@ -117,6 +125,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
         (false, None) => Some(node::free_port().map_err(|e| format!("no free loopback port: {e}"))?),
     };
     Ok(Some(Args {
+        record,
         config: NodeConfig { database: data.join("db"), prefix, host, name, port, tls_port, peers, light, extra },
         headless,
         no_wait,
@@ -139,9 +148,9 @@ fn main() -> ExitCode {
         eprintln!("psibrowser: no --name: under a local name the web view keeps each app apart from the supervisor, and signed-in apps do not work");
     }
     let code = if args.headless {
-        shell::headless(args.config)
+        shell::headless(args.config, args.record)
     } else {
-        shell::window(args.config, args.no_wait)
+        shell::window(args.config, args.no_wait, args.record)
     };
     ExitCode::from(code)
 }
