@@ -204,7 +204,7 @@ fn transfer(token: TID, from: AccountNumber, to: Address, amount: u64) -> psibas
         amount.into(),
         "".into(),
         vec![],
-        false,
+        0,
     )
 }
 
@@ -262,7 +262,7 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     did(
         "fund a reserve",
         Tokens2::push_from(chain, PRODUCER_ACCOUNT)
-            .transfer(token, Address::own(PRODUCER_ACCOUNT), games, 500_0000u64.into(), "".into(), vec![], false)
+            .transfer(token, Address::own(PRODUCER_ACCOUNT), games, 500_0000u64.into(), "".into(), vec![], 0)
             .trace,
         None,
     );
@@ -291,7 +291,7 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     did(
         "refund a reserve",
         Tokens2::push_from(chain, PRODUCER_ACCOUNT)
-            .transfer(token, Address::own(PRODUCER_ACCOUNT), fuel_address(alice, Some("games")), 500_0000u64.into(), "".into(), vec![], false)
+            .transfer(token, Address::own(PRODUCER_ACCOUNT), fuel_address(alice, Some("games")), 500_0000u64.into(), "".into(), vec![], 0)
             .trace,
         None,
     );

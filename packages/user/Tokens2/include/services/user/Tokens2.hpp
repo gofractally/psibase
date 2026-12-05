@@ -10,19 +10,22 @@
 
 #include <services/user/tokenTypes.hpp>
 
-// The token service of gofractally/psibase#2325, `tokens2`, as C++ code calls
+// The token service of gofractally/psibase#2404, `tokens2`, as C++ code calls
 // it. The service is written in Rust (packages/user/Tokens2/service); this is
 // its declaration only, and Tokens2-test fails if the two stop agreeing.
 //
-// One concept, the escrow: funds are at an address
-// `trustee.beneficiary[.kind[.tag]]`, and one action, `transfer`, moves them
-// between addresses. An account's own balance is the address with the account
-// as both parties, kind 0 and no tag (Tokens2Address::own).
+// Every amount of a token is at one address `{trustee, beneficiary, kind,
+// tag}`, and one action, `transfer`, moves funds between addresses. An
+// account's own balance is the address with the account as both parties, kind
+// 0 and no tag (Tokens2Address::own). Mint and burn are that transfer from the
+// issuer's unissued address and to its retired address. The service knows no
+// caller: a service that holds funds for others does so in escrows of kinds of
+// its own, from Kind::firstFree up, on terms it offers (setOffer).
 //
 // Amounts are Quantity, a token's decimal places a Precision (at most 8) and a
-// memo a psibase::Memo (at most 80 bytes), as in the service it replaces.
-// There is no token of the network's here: a service that takes payment names
-// the token it takes in its own settings.
+// memo a psibase::Memo (at most 80 bytes). There is no token of the network's
+// here: a service that takes payment names the token it takes in its own
+// settings.
 
 namespace UserService
 {
@@ -59,49 +62,60 @@ namespace UserService
       std::uint8_t  precision  = 0;
       std::uint8_t  flags      = 0;
       std::uint32_t nft        = 0;
+      /// The token's issuer: the account that holds `nft`; no account for nobody.
+      psibase::AccountNumber issuer;
+      /// Issued, retired (destroyed) and authorized.
       std::uint64_t issued     = 0;
-      std::uint64_t burned     = 0;
+      std::uint64_t retired    = 0;
       std::uint64_t max_issued = 0;
       /// The symbol the symbol service has put on the token; the account
       /// number 0 for none.
       psibase::AccountNumber symbol;
    };
-   PSIO_REFLECT(Tokens2Token, id, precision, flags, nft, issued, burned, max_issued, symbol)
+   PSIO_REFLECT(Tokens2Token, id, precision, flags, nft, issuer, issued, retired, max_issued, symbol)
 
    class Tokens2 : public psibase::Service
    {
      public:
       static constexpr auto service = psibase::AccountNumber("tokens2");
 
-      /// An escrow's type (Tokens2Address::kind).
+      /// An address's kind (Tokens2Address::kind). Below firstFree are only
+      /// the kinds the token rule itself needs.
       struct Kind
       {
          static constexpr std::uint8_t none = 0;
-         /// A transfer that waits for its receiver to accept it.
+         /// The temporary escrow of a transfer that waits.
          static constexpr std::uint8_t pending = 1;
-         /// Fuel: spendable only on resources.
-         static constexpr std::uint8_t fuel = 2;
-         /// The first type a trustee may give a meaning of its own.
+         /// `{issuer, issuer, unissued}`: what may still be issued.
+         static constexpr std::uint8_t unissued = 2;
+         /// `{issuer, issuer, retired}`: what was destroyed.
+         static constexpr std::uint8_t retired = 3;
+         /// From here up a trustee gives the kinds its own meaning.
          static constexpr std::uint8_t firstFree = 16;
       };
 
-      /// An escrow's settings (setOffer), as bits.
-      struct Settings
+      /// The terms of an escrow (setOffer, setOrder).
+      struct Terms
       {
-         /// The beneficiary may not withdraw; only the trustee moves funds out.
-         static constexpr std::uint8_t oneWay = 1;
-         /// A deposit lands without waiting for anybody.
-         static constexpr std::uint8_t autoDeposit = 2;
-         /// Anyone may deposit for the beneficiary.
-         static constexpr std::uint8_t thirdParty = 4;
-         /// The escrow stays when it is empty.
-         static constexpr std::uint8_t keepZero = 8;
-         /// It may be drawn on in part.
-         static constexpr std::uint8_t partial = 16;
+         static constexpr std::uint8_t trusteeWithdraws     = 0x01;
+         static constexpr std::uint8_t beneficiaryWithdraws = 0x02;
+         /// Somebody other than the trustee and the beneficiary may deposit.
+         static constexpr std::uint8_t anyoneDeposits = 0x04;
+         static constexpr std::uint8_t keepZero       = 0x20;
+         /// Funds leave it only as the whole amount.
+         static constexpr std::uint8_t allOrNothing = 0x40;
       };
 
-      /// What an account does with deposits of a token to its balance
-      /// (setState).
+      /// A transfer's flags.
+      struct Flag
+      {
+         /// A merkle event for this transfer.
+         static constexpr std::uint8_t prove = 0x01;
+         /// Wait for the receiver's acknowledgement.
+         static constexpr std::uint8_t wait = 0x02;
+      };
+
+      /// What an account does with deposits of a token to its balance.
       struct State
       {
          static constexpr std::uint8_t ask    = 0;
@@ -113,31 +127,36 @@ namespace UserService
 
       /// Creates a token owned by the sender and gives its number.
       std::uint32_t create(Precision precision, Quantity max_issued);
-      /// The owner makes `amount` new tokens, into its own balance.
+      /// The same as `transfer` from `{sender, sender, unissued}` to the
+      /// sender's own balance: only the token's issuer can.
       void mint(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
-      /// Destroys `amount` of the sender's own balance.
+      /// The same as `transfer` from the sender's own balance to `{issuer,
+      /// issuer, retired}`, which nothing leaves.
       void burn(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
-      /// The token's owner destroys `amount` at an address.
-      void recall(std::uint32_t  token_id,
-                  Tokens2Address from,
-                  Quantity       amount,
-                  psibase::Memo  memo);
-      /// Moves `amount` from one address to another. `memo` is text for
-      /// people; `data` at most 256 bytes for the services involved. With `requireAck` a transfer to a balance waits for its
-      /// receiver even if the receiver accepts the token automatically.
+      /// Moves `amount` of a token from one address to another: the one rule
+      /// by which funds move. `flags` are Flag bits.
       void transfer(std::uint32_t             token_id,
                     Tokens2Address            from,
                     Tokens2Address            to,
                     Quantity                  amount,
                     psibase::Memo             memo,
                     std::vector<std::uint8_t> data,
-                    bool                      requireAck);
+                    std::uint8_t              flags);
+      /// Sets or clears the sender's own standing order for merkle events on
+      /// an address it is a party of; where the address has no row, its
+      /// trustee's call opens it, empty, with `terms`.
+      void setOrder(std::uint32_t               token_id,
+                    Tokens2Address              address,
+                    bool                        on,
+                    std::optional<std::uint8_t> terms);
+      /// The token's issuer freezes or unfreezes an address.
+      void freeze(std::uint32_t token_id, Tokens2Address address, bool frozen);
       /// What the sender does with deposits of this token to its balance from
       /// now on: one of State.
       void setState(std::uint32_t token_id, std::uint8_t state);
-      /// The settings the sender, as trustee, offers for escrows of `kind`;
+      /// The terms the sender, as trustee, offers for escrows of `kind`;
       /// nothing withdraws the offer.
-      void setOffer(std::uint32_t token_id, std::uint8_t kind, std::optional<std::uint8_t> settings);
+      void setOffer(std::uint32_t token_id, std::uint8_t kind, std::optional<std::uint8_t> terms);
       void setTokenConf(std::uint32_t token_id, std::uint8_t index, bool enabled);
       /// The token's icon: the hash of a file kept by `sites`.
       void setIcon(std::uint32_t token_id, psibase::Checksum256 hash, std::uint8_t kind);
@@ -170,13 +189,24 @@ namespace UserService
          using Account = psibase::AccountNumber;
          struct History
          {
-            void activity(std::uint32_t token_id, std::uint8_t kind,
-                          Account a, Account b, Account c, Account d,
-                          std::uint8_t from_kind, std::uint8_t to_kind,
-                          std::string from_tag, std::string to_tag,
-                          std::uint64_t amount, std::string memo) {}
+            void transferred(std::uint32_t token_id,
+                             Account a, Account b, Account c, Account d,
+                             std::uint8_t from_kind, std::uint8_t to_kind,
+                             std::string from_tag, std::string to_tag,
+                             std::uint64_t amount, std::uint8_t flags,
+                             std::string memo, std::vector<std::uint8_t> data,
+                             Account by) {}
             void tokenLog(std::uint32_t token_id, std::uint8_t kind,
                           std::uint64_t value, Account account) {}
+         };
+         struct Merkle
+         {
+            void proven(std::uint32_t token_id,
+                        Account a, Account b, Account c, Account d,
+                        std::uint8_t from_kind, std::uint8_t to_kind,
+                        std::string from_tag, std::string to_tag,
+                        std::uint64_t amount,
+                        std::string memo, std::vector<std::uint8_t> data) {}
          };
       };
       // clang-format on
@@ -188,10 +218,11 @@ namespace UserService
       method(create, precision, max_issued),
       method(mint, token_id, amount, memo),
       method(burn, token_id, amount, memo),
-      method(recall, token_id, from, amount, memo),
-      method(transfer, token_id, from, to, amount, memo, data, requireAck),
+      method(transfer, token_id, from, to, amount, memo, data, flags),
+      method(setOrder, token_id, address, on, terms),
+      method(freeze, token_id, address, frozen),
       method(setState, token_id, state),
-      method(setOffer, token_id, kind, settings),
+      method(setOffer, token_id, kind, terms),
       method(setTokenConf, token_id, index, enabled),
       method(setIcon, token_id, hash, kind),
       method(removeIcon, token_id),
@@ -203,8 +234,11 @@ namespace UserService
       method(nftMoved, nft_id, what, from, to),
    );
    PSIBASE_REFLECT_HISTORY_EVENTS(Tokens2,
-      method(activity, token_id, kind, a, b, c, d, from_kind, to_kind, attr(from_tag, utf8), attr(to_tag, utf8), amount, attr(memo, utf8)),
+      method(transferred, token_id, a, b, c, d, from_kind, to_kind, attr(from_tag, utf8), attr(to_tag, utf8), amount, flags, attr(memo, utf8), data, by),
       method(tokenLog, token_id, kind, value, account),
+   );
+   PSIBASE_REFLECT_MERKLE_EVENTS(Tokens2,
+      method(proven, token_id, a, b, c, d, from_kind, to_kind, attr(from_tag, utf8), attr(to_tag, utf8), amount, attr(memo, utf8), data),
    );
    // clang-format on
 

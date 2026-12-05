@@ -87,7 +87,7 @@ pub mod tables {
                     price.into(),
                     "symbol purchase".into(),
                     Vec::new(),
-                    false,
+                    0,
                 );
             }
             price
@@ -627,10 +627,17 @@ pub mod service {
     /// `PAYMENT` that anyone may open for themselves, deposit into, and
     /// take back from in part; `false` withdraws the offer.
     fn offer_payment(token: u32, open: bool) {
-        // tokens2's escrow settings: 2 deposits land, 16 may leave in part.
-        const AUTO_DEPOSIT: u8 = 2;
-        const PARTIAL: u8 = 16;
-        tokens2::Wrapper::call().setOffer(token, crate::PAYMENT, open.then_some(AUTO_DEPOSIT | PARTIAL));
+        // tokens2's escrow terms: 1 the trustee may withdraw (this
+        // service takes the price), 2 the beneficiary may withdraw (the
+        // buyer takes back what is not spent). The beneficiary always
+        // deposits, and any part may leave: neither needs a bit.
+        const TRUSTEE_WITHDRAWS: u8 = 1;
+        const BENEFICIARY_WITHDRAWS: u8 = 2;
+        tokens2::Wrapper::call().setOffer(
+            token,
+            crate::PAYMENT,
+            open.then_some(TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS),
+        );
     }
 
     /// Names the token of the `tokens2` service that symbols are sold

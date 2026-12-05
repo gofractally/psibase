@@ -203,6 +203,10 @@ namespace SystemService
       /// The fees collected for `receiver` and not yet paid into its escrow.
       UserService::Quantity get_fees_owed(psibase::AccountNumber receiver);
 
+      /// The escrow kind, of this service's own, of an account's fuel: what
+      /// it has prepaid for resources. (The token service knows nothing of
+      /// fuel: this is a trustee's kind like any other.)
+      static constexpr std::uint8_t kindFuel = UserService::Tokens2::Kind::firstFree + 15;
       /// The escrow type of a named reserve of fuel. Unlike an account's main
       /// fuel, a reserve is not kept when it is empty.
       static constexpr std::uint8_t kindReserve = UserService::Tokens2::Kind::firstFree + 16;
@@ -216,8 +220,7 @@ namespace SystemService
                                                      std::string_view       subAccount = {})
       {
          if (subAccount.empty())
-            return UserService::Tokens2Address::held(service, account,
-                                                     UserService::Tokens2::Kind::fuel);
+            return UserService::Tokens2Address::held(service, account, kindFuel);
          auto address = UserService::Tokens2Address::held(service, account, kindReserve);
          auto hash    = psibase::sha256(subAccount.data(), subAccount.size());
          // The token service reads an all-zero tag as "no tag".

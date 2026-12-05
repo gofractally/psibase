@@ -1,7 +1,7 @@
 //! Where the funds this service bills are, in the `tokens2` service, and
 //! the two calls that read and move them.
 //!
-//! * An account's fuel is the escrow `vserver.<account>.fuel`; a named
+//! * An account's fuel is the escrow `vserver.<account>.<KIND_FUEL>`; a named
 //!   reserve of it ("sub-account") is `vserver.<account>.<reserve>.<tag>`,
 //!   the tag derived from the name. Each opens on this service's offer for
 //!   its type, with whatever anybody transfers into it: buying fuel is a
@@ -16,33 +16,30 @@
 
 use psibase::services::token_types::Quantity;
 use psibase::services::tokens2::{
-    Address, Wrapper as Tokens2, AUTO_DEPOSIT, KEEP_ZERO, ONE_WAY, PARTIAL,
-    THIRD_PARTY,
+    self, Address, Wrapper as Tokens2, ANYONE_DEPOSITS, BENEFICIARY_WITHDRAWS, KEEP_ZERO, TRUSTEE_WITHDRAWS,
 };
-use psibase::services::virtual_server::{fees_address, fuel_address, KIND_FEES, KIND_RESERVE};
+use psibase::services::virtual_server::{fees_address, fuel_address, KIND_FEES, KIND_FUEL, KIND_RESERVE};
 use psibase::{AccountNumber, ServiceWrapper};
 
-/// Fuel: only this service takes it out, anybody may put it in for
-/// anybody, it stays when empty (so settlement never frees or allocates a
-/// row) and it is drawn on in part.
-pub const FUEL_SETTINGS: u8 = ONE_WAY | AUTO_DEPOSIT | THIRD_PARTY | KEEP_ZERO | PARTIAL;
+/// Fuel: only this service takes it out (the trustee withdraws, the
+/// beneficiary does not), anybody may put it in for anybody, it stays when
+/// empty (so settlement never frees or allocates a row) and it is drawn
+/// on in part. The token service knows nothing of fuel: these are ordinary
+/// terms of an escrow kind of this service's own (`KIND_FUEL`).
+pub const FUEL_TERMS: u8 = TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS | KEEP_ZERO;
 
 /// A named reserve of fuel: as fuel, but gone when it is empty. There is
 /// one per credential, and a used-up one leaves no row behind.
-pub const RESERVE_SETTINGS: u8 = ONE_WAY | AUTO_DEPOSIT | THIRD_PARTY | PARTIAL;
+pub const RESERVE_TERMS: u8 = TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS;
 
-/// The fee receiver's fees: only this service pays in; the receiver
-/// withdraws, in part if it likes; kept when empty, so that once it is open
-/// paying into it allocates nothing.
-pub const FEES_SETTINGS: u8 = KEEP_ZERO | PARTIAL;
+/// The fee receiver's fees: this service pays in; the receiver withdraws,
+/// in part if it likes; kept when empty, so that once it is open paying
+/// into it allocates nothing.
+pub const FEES_TERMS: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | KEEP_ZERO;
 
-/// Every type of escrow this service offers, with its settings.
+/// Every kind of escrow this service offers, with its terms.
 pub fn offers() -> Vec<(u8, u8)> {
-    vec![
-        (psibase::services::tokens2::KIND_FUEL, FUEL_SETTINGS),
-        (KIND_RESERVE, RESERVE_SETTINGS),
-        (KIND_FEES, FEES_SETTINGS),
-    ]
+    vec![(KIND_FUEL, FUEL_TERMS), (KIND_RESERVE, RESERVE_TERMS), (KIND_FEES, FEES_TERMS)]
 }
 
 /// What this service holds for the fee receiver.
@@ -59,11 +56,16 @@ pub fn fuel(account: AccountNumber, sub: &Option<String>) -> Address {
     fuel_address(account, sub.as_deref())
 }
 
-/// What is at an escrow this service holds.
+/// What is at an escrow this service holds: ONE GET of the token
+/// service's row, by its key. The token service is not entered
+/// (gofractally/psibase#2404: billing enters it once a transaction, to
+/// settle). This service is the trustee of every address it asks about.
 pub fn balance(token: u32, address: Address) -> u64 {
-    Tokens2::call().getEscrow(token, address).value
+    tokens2::held(token, &address).unwrap_or(0)
 }
 
+/// One movement by the token service's one rule: this service's only
+/// entry into it.
 pub fn transfer(token: u32, from: Address, to: Address, amount: u64) {
-    Tokens2::call().transfer(token, from, to, Quantity::new(amount), "".into(), Vec::new(), false);
+    Tokens2::call().transfer(token, from, to, Quantity::new(amount), "".into(), Vec::new(), 0);
 }

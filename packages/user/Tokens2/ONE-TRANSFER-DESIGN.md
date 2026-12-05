@@ -463,10 +463,38 @@ All **chosen, to confirm**.
   recall becomes a transfer from the address to retired, and freeze / unfreeze is new; the
   receiver's memo on accept and the refuser's on decline are new inputs; the two memos of a
   completed waiting transfer are shown from its two events.
-- **VirtualServer (billing):** its fuel is an escrow of a kind of its own (16 up), no longer a
-  kind of this service; the check before the run reads that row itself (one get);
-  settlement stays one transfer per payer; its offers are restated in terms bits. The
-  differential test's baseline is replaced on purpose in the commit after the change.
+- **VirtualServer (billing):** one caller among others. **owner:** "fuel is a 3rd party
+  deposit with vserver on behalf of the recipient based on standing offer", and "fuel can
+  just be measured in PSI". So:
+  - Fuel is the network's token held at `{vserver, account, kind}`, a kind of vserver's own
+    range (16 up). There is no second unit and no conversion: the row's amount is the token's
+    (nothing in VirtualServer or in this service kept one before either; its balance cache
+    counts the same units).
+  - vserver publishes a standing offer for that kind: the trustee withdraws, anyone
+    deposits, kept at zero; the beneficiary does not withdraw (prepaid resources are not
+    taken back out, and so a stranger's deposit cannot be refused by an account that
+    rejects the token: the account is given nothing it could withdraw).
+  - Buying fuel for an account is anyone's deposit into that address: the account itself, a
+    sponsor at sign-up, another app. The row opens under vserver's offer; the account need
+    not hold or accept the token, so a new account's first transaction is payable with no
+    claim. (Sign-up today: the sponsor calls `genesis.welcome`, which deposits the new
+    account's fuel into exactly this address; that path needs no change. The welcome
+    balance it also pays lands because `welcome` accepts the token as the account first,
+    which is the account's act made for it by the network's own service.)
+  - Consumption is vserver's own withdrawal at settlement: one transfer per payer, its only
+    entry into this service in a transaction. The check before the run reads that one row
+    itself (`psibase::services::tokens2::held`: one get, no action).
+  - Its differential test's baseline is replaced on purpose in the commit after the change
+    (a commit cannot name its own hash).
+- **Possible later, not proposed for now:** fuel as a number in vserver's own table, credited
+  when the token is transferred to vserver and decremented per transaction, so that a
+  transaction never enters this service (0 entries, 0 gets and 0 writes here, against 1
+  entry, 3 gets and 2 writes in the shape above, and 2 entries, 6 gets and 2 writes
+  today). The owner chose fuel in PSI under the standing offer; this note only records
+  what the other shape would save: the settlement transfer's two gets and two writes of
+  this service's rows and the cost of entering it, per payer per transaction, at the price
+  of fuel no longer being an address of the token (no refund path, no history entry, no
+  proof, unless vserver builds them).
 - **Symbol:** `setOffer` terms restated; `transfer` with `flags`; `getToken` field name.
 - **Genesis, Invite, Credentials' test:** the same three mechanical changes.
 - **Exchange:** it calls the old `tokens` service, not this one; nothing changes for it

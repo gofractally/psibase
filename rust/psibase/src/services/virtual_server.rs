@@ -565,9 +565,15 @@ mod service {
     fn block_summary(net_usage_ppm: u32, cpu_usage_ppm: u32, disk_usage_ppm: u32) {}
 }
 
-/// The escrow type, of this service's own, of a named reserve of fuel
+/// The escrow kind, of this service's own, of an account's fuel
+/// (`vserver.<account>.<KIND_FUEL>`): what the account has prepaid for
+/// resources. The token service knows nothing of fuel: this is a kind in
+/// this service's own range like any other trustee's.
+pub const KIND_FUEL: u8 = crate::services::tokens2::KIND_FIRST_FREE + 15;
+
+/// The escrow kind, of this service's own, of a named reserve of fuel
 /// (`vserver.<owner>.<KIND_RESERVE>.<tag>`). Unlike an account's main fuel
-/// (`tokens2::KIND_FUEL`), a reserve is not kept when it is empty: there is one
+/// ([`KIND_FUEL`]), a reserve is not kept when it is empty: there is one
 /// per credential, and an emptied one leaves no row behind.
 pub const KIND_RESERVE: u8 = crate::services::tokens2::KIND_FIRST_FREE + 16;
 
@@ -601,7 +607,7 @@ pub fn fuel_address(
         None => crate::services::tokens2::Address::held(
             SERVICE,
             account,
-            crate::services::tokens2::KIND_FUEL,
+            KIND_FUEL,
         ),
         Some(name) => crate::services::tokens2::Address {
             trustee: SERVICE,

@@ -571,6 +571,7 @@ fn transfer<L: Ledger>(
             flags,
             memo: memo.into(),
             data: data.into(),
+            by: sender,
         },
     );
     if let Some(t) = supply {

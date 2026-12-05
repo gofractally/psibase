@@ -151,22 +151,23 @@ namespace
       if (amount.value > 0)
          to<Tokens2>().transfer(token, std::move(from), std::move(to_), amount,
                                 psibase::Memo{std::string{memo}}, std::vector<std::uint8_t>{},
-                                false);
+                                std::uint8_t{0});
    }
 }  // namespace
 
 void Invite::openDeposits()
 {
    auto token = billingToken();
-   using Settings = Tokens2::Settings;
-   // A deposit: its owner pays in and may take it back out, in part.
+   using Terms = Tokens2::Terms;
+   // A deposit: its owner pays in (a beneficiary always may) and may take
+   // it back out, in part; this service takes from it.
    to<Tokens2>().setOffer(
        token, kindDeposit,
-       std::optional<std::uint8_t>{std::uint8_t(Settings::autoDeposit | Settings::partial)});
+       std::optional<std::uint8_t>{
+           std::uint8_t(Terms::trusteeWithdraws | Terms::beneficiaryWithdraws)});
    // What an invite holds: this service's alone to move, in part; gone when empty.
-   to<Tokens2>().setOffer(
-       token, kindHeld,
-       std::optional<std::uint8_t>{std::uint8_t(Settings::oneWay | Settings::partial)});
+   to<Tokens2>().setOffer(token, kindHeld,
+                          std::optional<std::uint8_t>{std::uint8_t(Terms::trusteeWithdraws)});
 }
 
 uint32_t Invite::createInvite(uint32_t             inviteId,

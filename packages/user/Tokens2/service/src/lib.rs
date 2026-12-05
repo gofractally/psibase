@@ -342,7 +342,8 @@ pub mod service {
     /// (retired). A transfer that waits is two of these: the one that
     /// sent it has the temporary escrow as its `to` (kind 1, `to_tag`),
     /// the one that ends it has the same address as its `from`: the tag
-    /// links them.
+    /// links them. `by` is the account whose act it was (the issuer's
+    /// own right shows here).
     #[event(history)]
     pub fn transferred(
         token_id: u32,
@@ -358,6 +359,7 @@ pub mod service {
         flags: u8,
         memo: String,
         data: Vec<u8>,
+        by: AccountNumber,
     ) {
     }
 
@@ -404,7 +406,7 @@ pub(crate) mod stored {
             Event::TokenFlagsSet { token, flags } => {
                 log.tokenLog(token, kind, flags as u64, n(0));
             }
-            Event::Transferred { token, from, to, amount, flags, memo, data, .. } => {
+            Event::Transferred { token, from, to, amount, flags, memo, data, by, .. } => {
                 log.transferred(
                     token,
                     n(from.trustee),
@@ -419,6 +421,7 @@ pub(crate) mod stored {
                     flags,
                     memo,
                     data,
+                    n(by),
                 );
             }
             _ => {}

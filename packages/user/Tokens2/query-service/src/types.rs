@@ -145,4 +145,6 @@ pub struct Activity {
     pub memo: String,
     /// Hex of the pjson the transfer carried.
     pub data: String,
+    /// The account whose act it was.
+    pub by: AccountNumber,
 }

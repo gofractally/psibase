@@ -200,7 +200,7 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
             Quantity::new(PSI),
             "".into(),
             vec![],
-            false,
+            0,
         )
         .get()?;
     assert_eq!(balance(&chain, token, carol), WELCOME_BALANCE - PSI);

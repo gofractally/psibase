@@ -151,6 +151,7 @@ fn packed_events_carry_their_readers_and_read_back() {
         flags: flag::ALL,
         memo: "é".repeat(40),
         data: vec![7; 256],
+        by: u64::MAX,
     };
     assert!(largest.data().len() <= events::MAX_EVENT_DATA, "{} bytes", largest.data().len());
 }

@@ -50,6 +50,10 @@ pub enum Event {
         flags: u8,
         memo: String,
         data: Vec<u8>,
+        /// The account whose act it was: a party of `from`, or the
+        /// token's issuer acting by its right (which is how a holder
+        /// tells that the issuer took from it).
+        by: Account,
     },
     // UI, public
     Supply { token: Tid, issued: Amount, retired: Amount },
@@ -129,12 +133,12 @@ impl Event {
             Event::TokenFlagsSet { token, flags } => {
                 w.u32(*token).u8(*flags);
             }
-            Event::Transferred { token, from, from_terms, to, to_terms, amount, flags, memo, data } => {
+            Event::Transferred { token, from, from_terms, to, to_terms, amount, flags, memo, data, by } => {
                 w.u32(*token);
                 put_addr(&mut w, from);
                 w.u8(*from_terms);
                 put_addr(&mut w, to);
-                w.u8(*to_terms).u64(*amount).u8(*flags).str(memo).bytes(data);
+                w.u8(*to_terms).u64(*amount).u8(*flags).str(memo).bytes(data).u64(*by);
             }
             Event::Supply { token, issued, retired } => {
                 w.u32(*token).u64(*issued).u64(*retired);
@@ -192,6 +196,7 @@ impl Event {
                 flags: r.u8()?,
                 memo: r.str()?,
                 data: r.bytes()?,
+                by: r.u64()?,
             },
             3 => Event::Supply { token: r.u32()?, issued: r.u64()?, retired: r.u64()? },
             4 => Event::IconSet { token: r.u32()?, hash: r.hash()? },

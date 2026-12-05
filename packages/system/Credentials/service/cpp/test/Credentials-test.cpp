@@ -60,7 +60,7 @@ TEST_CASE("Steal resources")
           .with(aliceKeys)
           .to<Tokens2>()
           .transfer(fuelToken, Tokens2Address::own(alice), to, Quantity{amount}, psibase::Memo{""},
-                    std::vector<std::uint8_t>{}, false)
+                    std::vector<std::uint8_t>{}, std::uint8_t{0})
           .succeeded();
    };
 

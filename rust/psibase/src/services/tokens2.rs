@@ -1,19 +1,23 @@
 #![allow(non_snake_case)]
-//! The token service of gofractally/psibase#2325, `tokens2`, as other Rust
+//! The token service of gofractally/psibase#2404, `tokens2`, as other Rust
 //! code calls it. The service itself is `packages/user/Tokens2`; this is
 //! its declaration only, and `verify_schema` below fails if the two stop
 //! agreeing.
 //!
-//! One concept, the escrow: funds are at an address
-//! `trustee.beneficiary[.kind[.tag]]`, and one action, `transfer`, moves
-//! them between addresses. An account's own balance is the address with
-//! the account as both parties, kind 0 and no tag ([`Address::own`]).
+//! Every amount of a token is at one address `{trustee, beneficiary,
+//! kind, tag}`, and one action, `transfer`, moves funds between
+//! addresses. An account's own balance is the address with the account as
+//! both parties, kind 0 and no tag ([`Address::own`]). Mint and burn are
+//! that transfer from the issuer's unissued address and to its retired
+//! address. The service knows no caller: a service that holds funds for
+//! others does so in escrows of kinds of its own, from
+//! [`KIND_FIRST_FREE`] up, on terms it offers ([`setOffer`](Actions)).
 //!
 //! Amounts are [`Quantity`](crate::services::token_types::Quantity), a token's
 //! decimal places a [`Precision`](crate::services::token_types::Precision) (at
-//! most 8) and a memo a [`Memo`](crate::Memo) (at most 80 bytes), as in the
-//! service it replaces. There is no token of the network's here: a service
-//! that takes payment names the token it takes in its own settings.
+//! most 8) and a memo a [`Memo`](crate::Memo) (at most 80 bytes). There is
+//! no token of the network's here: a service that takes payment names the
+//! token it takes in its own settings.
 
 use crate::AccountNumber;
 
@@ -69,40 +73,116 @@ pub struct TokenRow {
     pub precision: u8,
     pub flags: u8,
     pub nft: u32,
+    /// The token's issuer: the account that holds `nft`; the account
+    /// number 0 for nobody.
+    pub issuer: AccountNumber,
+    /// Issued, retired (destroyed) and authorized. In circulation:
+    /// `issued - retired`.
     pub issued: u64,
-    pub burned: u64,
+    pub retired: u64,
     pub max_issued: u64,
     /// The symbol the symbol service has put on the token; the account
     /// number 0 for none.
     pub symbol: AccountNumber,
 }
 
-/// An escrow's type (`Address::kind`).
+/// An address's kind (`Address::kind`). Below [`KIND_FIRST_FREE`] are only
+/// the kinds the token rule itself needs.
 pub const KIND_NONE: u8 = 0;
-/// A transfer that waits for its receiver to accept it.
+/// The temporary escrow of a transfer that waits for its receiver.
 pub const KIND_PENDING: u8 = 1;
-/// Fuel: spendable only on resources.
-pub const KIND_FUEL: u8 = 2;
-/// The first type a trustee may give a meaning of its own.
+/// `{issuer, issuer, KIND_UNISSUED}`: what may still be issued.
+pub const KIND_UNISSUED: u8 = 2;
+/// `{issuer, issuer, KIND_RETIRED}`: what was destroyed.
+pub const KIND_RETIRED: u8 = 3;
+/// The first kind a trustee may give a meaning of its own.
 pub const KIND_FIRST_FREE: u8 = 16;
 
-/// An escrow's settings (`setOffer`), as bits.
-/// The beneficiary may not withdraw; only the trustee moves funds out.
-pub const ONE_WAY: u8 = 1;
-/// A deposit lands without waiting for anybody.
-pub const AUTO_DEPOSIT: u8 = 2;
-/// Anyone may deposit for the beneficiary, not only the beneficiary.
-pub const THIRD_PARTY: u8 = 4;
+/// The terms of an escrow (`setOffer`, `setOrder`), as bits.
+/// The trustee may take funds out.
+pub const TRUSTEE_WITHDRAWS: u8 = 0x01;
+/// The beneficiary may take funds out.
+pub const BENEFICIARY_WITHDRAWS: u8 = 0x02;
+/// Somebody other than the trustee and the beneficiary may deposit.
+pub const ANYONE_DEPOSITS: u8 = 0x04;
 /// The escrow stays when it is empty.
-pub const KEEP_ZERO: u8 = 8;
-/// It may be drawn on in part.
-pub const PARTIAL: u8 = 16;
+pub const KEEP_ZERO: u8 = 0x20;
+/// Funds leave it only as the whole amount.
+pub const ALL_OR_NOTHING: u8 = 0x40;
+
+/// The orders of a row.
+/// The trustee's standing order: every transfer out is proven.
+pub const TRUSTEE_PROVES: u8 = 0x01;
+/// The beneficiary's, likewise.
+pub const BENEFICIARY_PROVES: u8 = 0x02;
+/// Frozen by the token's issuer.
+pub const FROZEN: u8 = 0x04;
+
+/// A transfer's flags.
+/// A merkle event for this transfer.
+pub const FLAG_PROVE: u8 = 0x01;
+/// Wait for the receiver's acknowledgement.
+pub const FLAG_WAIT: u8 = 0x02;
 
 /// What an account does with deposits of a token to its balance
 /// (`setState`).
 pub const STATE_ASK: u8 = 0;
 pub const STATE_ACCEPT: u8 = 1;
 pub const STATE_REJECT: u8 = 2;
+
+/// The row of an address, as the service stores it: its `AddressTable`,
+/// table [`ADDRESS_TABLE`], by (beneficiary, token, trustee, kind, tag).
+/// For [`held`] only.
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct AddressRow {
+    pub beneficiary: AccountNumber,
+    pub trustee: AccountNumber,
+    pub kind: u8,
+    pub token: u32,
+    pub tag_hi: u64,
+    pub tag_lo: u64,
+    pub amount: u64,
+    pub terms: u8,
+    pub orders: u8,
+}
+
+/// The number of the service's table of address rows.
+pub const ADDRESS_TABLE: u16 = 3;
+
+/// What is at an address of a token, read from the token service's row by
+/// its key: ONE GET, and the token service is not entered. For a service
+/// that needs what it holds as a trustee, or what is held for it, without
+/// the cost of an action (billing reads a payer's prepaid escrow this way
+/// before each transaction). The same answer as `getEscrow`, which checks
+/// who asks; this does not, so it is for a party of the address. `None`:
+/// the tag is not empty and not 32 hex digits. Not for the unissued and
+/// retired addresses, which are no rows.
+///
+/// The row's layout is the token service's own. A test of the token
+/// service's package (`reads_for_other_services`) holds this reader to
+/// `getEscrow`.
+pub fn held(token_id: u32, address: &Address) -> Option<u64> {
+    let tag = if address.tag.is_empty() {
+        0
+    } else if address.tag.len() == 32 {
+        u128::from_str_radix(&address.tag, 16).ok()?
+    } else {
+        return None;
+    };
+    let table = crate::KvHandle::new(crate::DbId::Service, &psio::to_key(&(SERVICE, ADDRESS_TABLE)), crate::KvMode::Read);
+    // The primary index (0), then the row's key.
+    let mut key = psio::to_key(&0u8);
+    key.extend_from_slice(&psio::to_key(&(
+        address.beneficiary,
+        token_id,
+        address.trustee,
+        address.kind,
+        (tag >> 64) as u64,
+        tag as u64,
+    )));
+    let row = crate::kv_get_bytes(&table, &key).and_then(|bytes| psio::from_pssz::<AddressRow>(&bytes).ok());
+    Some(row.map_or(0, |row| row.amount))
+}
 
 #[crate::service(name = "tokens2", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
@@ -125,68 +205,85 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// The owner makes `amount` new tokens, into its own balance.
+    /// The same as `transfer` from `{sender, sender, unissued}` to the
+    /// sender's own balance: only the token's issuer can.
     #[action]
     fn mint(token_id: u32, amount: Quantity, memo: Memo) {
         unimplemented!()
     }
 
-    /// Destroys `amount` of the sender's own balance.
+    /// The same as `transfer` from the sender's own balance to `{issuer,
+    /// issuer, retired}`, which nothing leaves.
     #[action]
     fn burn(token_id: u32, amount: Quantity, memo: Memo) {
         unimplemented!()
     }
 
-    /// The token's owner destroys `amount` at an address: a balance or an
-    /// escrow. Refused once the token is unrecallable.
+    /// Moves `amount` of a token from one address to another: the one
+    /// rule by which funds move.
+    ///
+    /// The funds may leave `from` if the sender is its trustee and the
+    /// address lets the trustee withdraw, or its beneficiary and it lets
+    /// the beneficiary withdraw; an all-or-nothing address gives up all
+    /// of itself or nothing; a frozen address gives up nothing. The
+    /// token's issuer may take from any address of its token unless the
+    /// token has denied it the right.
+    ///
+    /// Arriving at an account's balance, they land if that account sent
+    /// them or held them as trustee, or if it accepts the token and
+    /// `flags` does not ask to wait; they fail if it rejects the token;
+    /// and otherwise they wait, in a temporary escrow the sender holds
+    /// for the receiver, until the receiver transfers that escrow to its
+    /// balance or either side transfers it back. An account that has no
+    /// balance of the token has not accepted it: a first payment waits.
+    /// Arriving at an escrow, they land if its trustee or its beneficiary
+    /// sent them, if it takes deposits from anyone, or if the trustee's
+    /// offer opens it; anything else fails.
+    ///
+    /// `flags`: [`FLAG_PROVE`](super::FLAG_PROVE),
+    /// [`FLAG_WAIT`](super::FLAG_WAIT). `memo` is text for people, at
+    /// most 80 bytes; `data` at most 256 bytes of pjson. Both are in the
+    /// transfer's events and in no row.
     #[action]
-    fn recall(token_id: u32, from: Address, amount: Quantity, memo: Memo) {
+    fn transfer(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>, flags: u8) {
         unimplemented!()
     }
 
-    /// Moves `amount` of a token from one address to another.
-    ///
-    /// The funds may leave `from` if the sender is its trustee, or its
-    /// beneficiary where the escrow lets the beneficiary withdraw; an
-    /// escrow that moves only in full gives up all of itself or nothing.
-    ///
-    /// Arriving at an account's balance, they land if that account sent
-    /// them or already held them, or if it accepts the token and
-    /// `requireAck` is false; they fail if it rejects the token; and
-    /// otherwise they wait, in an escrow the sender holds for the
-    /// receiver, until the receiver transfers that escrow to its balance
-    /// (accepts) or either side transfers it back. Arriving at an escrow,
-    /// they land if its trustee sent them, if it takes deposits from the
-    /// sender, or if the trustee's offer opens it; anything else fails.
-    ///
-    /// `memo` is text for people, at most 80 bytes. `data` is at most 256
-    /// bytes of pjson, for the page that shows the transfer.
+    /// Sets or clears the sender's own standing order for merkle events
+    /// on an address it is a party of. Where the address has no row, its
+    /// trustee's call opens it, empty, with `terms` (or the trustee's
+    /// offer for the kind, or the default): an escrow set up before it
+    /// is funded.
     #[action]
-    fn transfer(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>, requireAck: bool) {
+    fn setOrder(token_id: u32, address: Address, on: bool, terms: Option<u8>) {
+        unimplemented!()
+    }
+
+    /// The token's issuer freezes or unfreezes an address.
+    #[action]
+    fn freeze(token_id: u32, address: Address, frozen: bool) {
         unimplemented!()
     }
 
     /// What the sender does with deposits of this token to its balance
     /// from now on: 0 ask (they wait), 1 accept (they land; accepting a
-    /// token is agreeing to its terms), 2 reject (they fail). What it
-    /// holds and what already waits are untouched.
+    /// token is agreeing to its terms, and opens the balance), 2 reject
+    /// (they fail). What it holds and what already waits are untouched.
     #[action]
     fn setState(token_id: u32, state: u8) {
         unimplemented!()
     }
 
-    /// The sender, as a trustee, offers escrows of type `kind` in this
-    /// token to anyone, for any beneficiary, with these settings (bits:
-    /// 1 the beneficiary may not withdraw, 2 deposits land, 4 anyone may
-    /// deposit, 8 kept when empty, 16 may leave in part). No settings
+    /// The sender, as a trustee, offers escrows of `kind` in this token
+    /// to anyone, for any beneficiary, on these terms. No terms
     /// withdraws the offer. Escrows already open keep theirs.
     #[action]
-    fn setOffer(token_id: u32, kind: u8, settings: Option<u8>) {
+    fn setOffer(token_id: u32, kind: u8, terms: Option<u8>) {
         unimplemented!()
     }
 
-    /// Turns one of a token's settings on or off, by number: 0
-    /// unrecallable, which cannot be turned off. Owner only.
+    /// Turns one of a token's settings on, by number: 0 unrecallable, 1
+    /// unfreezable. Neither can be turned off. Issuer only.
     #[action]
     fn setTokenConf(token_id: u32, index: u8, enabled: bool) {
         unimplemented!()
@@ -248,17 +345,41 @@ pub mod Service {
     // The stored history, until the node's own history index is fed from
     // the events it is given.
 
-    /// One movement of funds. `kind` is the number of the event in
-    /// `tokens2_core::events`. `a` and `b` are the trustee and the
-    /// beneficiary of the address the funds left, `c` and `d` of the
-    /// address they are at now, with the types of the two addresses; an
-    /// address that does not apply (what was minted came from nowhere) is
-    /// empty accounts. `from_tag` and `to_tag` are the two addresses'
-    /// tags, empty for none.
+    /// One movement of funds, with its memo and data. `a` and `b` are the
+    /// trustee and the beneficiary of the address the funds left, `c` and
+    /// `d` of the address they are at now, with the kind and the tag of
+    /// each (a tag empty for none).
     #[event(history)]
-    pub fn activity(
+    pub fn transferred(
         token_id: u32,
-        kind: u8,
+        a: AccountNumber,
+        b: AccountNumber,
+        c: AccountNumber,
+        d: AccountNumber,
+        from_kind: u8,
+        to_kind: u8,
+        from_tag: String,
+        to_tag: String,
+        amount: u64,
+        flags: u8,
+        memo: String,
+        data: Vec<u8>,
+        by: AccountNumber,
+    ) {
+        unimplemented!()
+    }
+
+    /// One change to a token itself: created, settings.
+    #[event(history)]
+    pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// The merkle event of a movement, emitted when the transfer asked
+    /// for it or a standing order on the address it left does.
+    #[event(merkle)]
+    pub fn proven(
+        token_id: u32,
         a: AccountNumber,
         b: AccountNumber,
         c: AccountNumber,
@@ -269,13 +390,8 @@ pub mod Service {
         to_tag: String,
         amount: u64,
         memo: String,
+        data: Vec<u8>,
     ) {
-        unimplemented!()
-    }
-
-    /// One change to a token itself: created, settings.
-    #[event(history)]
-    pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {
         unimplemented!()
     }
 }

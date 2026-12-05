@@ -1137,6 +1137,7 @@ fn mint_and_burn_are_transfers_and_emit_a_transfers_events() {
         flags: 0,
         memo: "new".into(),
         data: Vec::new(),
+        by: ISSUER,
     };
     assert_eq!(
         l.take_events(),

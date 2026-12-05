@@ -66,7 +66,7 @@ pub(super) fn send(
         amount.into(),
         "".into(),
         vec![],
-        false,
+        0,
     )
 }
 
@@ -86,7 +86,7 @@ pub(super) fn buy_fuel(
         amount.into(),
         "".into(),
         vec![],
-        false,
+        0,
     )
 }
 

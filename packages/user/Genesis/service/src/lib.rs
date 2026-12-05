@@ -99,7 +99,7 @@ pub mod service {
     /// Moves `amount` from what this service holds to `to`.
     fn pay(token: u32, to: Address, amount: u64, memo: &str) {
         if amount > 0 {
-            Tokens2::call().transfer(token, own(), to, Quantity::new(amount), memo.into(), Vec::new(), false);
+            Tokens2::call().transfer(token, own(), to, Quantity::new(amount), memo.into(), Vec::new(), 0);
         }
     }
 

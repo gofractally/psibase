@@ -14,7 +14,7 @@ use Exports::{
 
 use bindings::host::accounts as HostAccounts;
 use bindings::tokens2::plugin as TokensPlugin;
-use psibase::services::tokens2::KIND_FUEL;
+use psibase::services::virtual_server::KIND_FUEL;
 use psibase::AccountNumber;
 use psibase_plugin::*;
 

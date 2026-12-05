@@ -295,7 +295,7 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
             1u64.into(),
             "".into(),
             vec![],
-            false,
+            0,
         ),
         "",
     );
@@ -480,7 +480,7 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
             amount.into(),
             "".into(),
             vec![],
-            false,
+            0,
         )
     };
     assert_error(withdraw(alice, 1), "");
@@ -523,7 +523,7 @@ fn settlement_empties_a_named_reserve(chain: psibase::Chain) -> Result<(), psiba
                 amount.into(),
                 "".into(),
                 vec![],
-                false,
+                0,
             )
             .get()
     };
@@ -661,7 +661,7 @@ fn resources_bought_in_a_transaction_pay_for_the_rest_of_it(
                 purchase,
                 memo.clone(),
                 vec![],
-                false,
+                0,
             ));
             actions.push(Wrapper::pack_from(alice).refresh_res());
         }
@@ -673,7 +673,7 @@ fn resources_bought_in_a_transaction_pay_for_the_rest_of_it(
                 Quantity::from(1u64),
                 memo.clone(),
                 vec![],
-                false,
+                0,
             ));
         }
         let mut trx = Transaction {
@@ -743,7 +743,7 @@ fn named_reserves(chain: psibase::Chain) -> Result<(), psibase::Error> {
             500_0000u64.into(),
             "".into(),
             vec![],
-            false,
+            0,
         )
         .get()?;
     let before = fuel_of(&chain, alice)
@@ -919,7 +919,7 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
             min_cost,
             "".into(),
             vec![],
-            false,
+            0,
         )
         .get()?;
     let inv_pubkey_der = pem::parse(public_key.trim())
