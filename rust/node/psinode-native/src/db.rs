@@ -1011,6 +1011,11 @@ impl SharedDatabase {
     pub fn store_sizes(&self) -> Option<storage::StoreSizes> {
         self.imp.trie.store_sizes()
     }
+    /// What the store asked for and was given at this open
+    /// (`storage::Database::address_space`). C++ `storageAddressSpace`.
+    pub fn storage_address_space(&self) -> Option<storage::AddressSpaceInfo> {
+        self.imp.trie.address_space()
+    }
     /// The sync level the store was opened with (`database-sync`).
     pub fn sync(&self) -> storage::Durability {
         self.imp.trie.sync()

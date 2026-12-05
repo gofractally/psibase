@@ -29,7 +29,7 @@ engine = ["dep:wasmtime", "dep:wasmparser", "dep:psm", "dep:libc", "dep:sha2"]
 # are those of psizam's shim (psizam/wasmtime/shim/Cargo.toml at the psizam
 # commit cmake/PsibaseDependencies.cmake pins), which is what the C++ node
 # links. The two move together or the nodes disagree. See NOTES-engine.md.
-wasmtime = { git = "https://github.com/gofractally/wasmtime", rev = "64fad474807ed464ec5754d1a521ea884008cfaa", version = "=51.0.0", optional = true, default-features = false, features = [
+wasmtime = { git = "https://github.com/gofractally/wasmtime", rev = "247586ca11665d00f79027e317dcf1914e2de5cf", version = "=51.0.0", optional = true, default-features = false, features = [
     "runtime",
     "cranelift",
     "std",

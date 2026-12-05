@@ -19,7 +19,7 @@ use wasmtime::{
 /// The revision of `gofractally/wasmtime` this crate is written against: the
 /// one in `Cargo.toml`, which must be the one in psizam's
 /// `wasmtime/shim/Cargo.toml`. A unit test compares this with `Cargo.lock`.
-pub const WASMTIME_REVISION: &str = "64fad474807ed464ec5754d1a521ea884008cfaa";
+pub const WASMTIME_REVISION: &str = "247586ca11665d00f79027e317dcf1914e2de5cf";
 
 /// `serviceNativeStackBytes` (`WasmtimeHost.hpp:49`): the native stack the
 /// outermost call into wasm on a thread runs on.

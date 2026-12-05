@@ -169,20 +169,54 @@ pub struct UsageInfo {
     pub blocks_reserved: bool,
 }
 
-/// The store's fixed sizes for the node's health page
+/// The store's sizes for the node's health page
 /// (gofractally/psibase#2396, `GET /native/admin/health/info`), in bytes,
-/// as the engine holds them. C++ `store_sizes`.
+/// as the engine reports them in its health figures. C++ `store_sizes`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreSizes {
-    /// The size of a segment (psitri `sal::SEGMENT_SIZE`, as the engine's
-    /// `usage()` reports it in `segment_bytes`).
+    /// The size of a segment (`StoreHealth::segment_bytes`).
     pub segment_size: u64,
     /// Freed space from which the compactor takes a segment that is not
-    /// pinned (`RuntimeConfig::compact_unpinned_unused_threshold_mb`).
+    /// pinned (`StoreHealth::compact_unpinned_threshold_bytes`).
     pub compact_threshold: u64,
     /// The same for a pinned segment
-    /// (`RuntimeConfig::compact_pinned_unused_threshold_mb`).
+    /// (`StoreHealth::compact_pinned_threshold_bytes`).
     pub compact_threshold_pinned: u64,
+}
+
+/// The address space of the store's segment file at this open, in bytes
+/// (`StoreHealth`: `address_space_asked_bytes`,
+/// `address_space_granted_bytes`, `max_database_size_bytes`). C++
+/// `address_space_info`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AddressSpaceInfo {
+    /// What the store asked of the system.
+    pub asked: u64,
+    /// What the system gave: the file cannot grow past it.
+    pub granted: u64,
+    /// The limit configured (`database-max-size`), 32 TiB if none.
+    pub configured: u64,
+}
+
+/// The warning for a store that is capped below its configured size
+/// (gofractally/psibase#2400): the system refused the address space asked
+/// for (granted < asked) and what it gave is less than the configured limit
+/// (granted < configured). `None` otherwise: each half alone is not it (the
+/// store asks for four times its limit; with no limit it asks for the
+/// filesystem's capacity). The node says it once at open and starts all the
+/// same. C++ `capped_store_warning`, the same text.
+pub fn capped_store_warning(a: &AddressSpaceInfo) -> Option<String> {
+    if !(a.granted < a.asked && a.granted < a.configured) {
+        return None;
+    }
+    Some(format!(
+        "The database is capped below its configured size: the system granted {granted} MiB of \
+         address space where {asked} MiB were asked for, and database-max-size is {configured} MiB. \
+         It cannot grow past {granted} MiB while this node runs",
+        granted = a.granted >> 20,
+        asked = a.asked >> 20,
+        configured = a.configured >> 20,
+    ))
 }
 
 /// Whether the store at `path` (the engine's directory, `<database>/state`
@@ -1600,19 +1634,26 @@ impl Database {
     pub fn health_reader(&self) -> Option<HealthReader> {
         self.view.state.engine.as_ref().and_then(|db| db.health_reader().ok())
     }
-    /// The segment size and the compactor's thresholds as the open store
-    /// holds them (its runtime configuration). Asks the filesystem (the
-    /// engine's `usage()`): for once at start, not for a sampler. `None`:
-    /// the store is closed.
+    /// The segment size and the compactor's thresholds in force, from the
+    /// store's health figures (what the compactor's next pass goes by; psitri
+    /// 5fa82ca0). `None`: the store is closed.
     pub fn store_sizes(&self) -> Option<StoreSizes> {
-        let db = self.view.state.engine.as_ref()?;
-        let segment_size = db.usage().ok()?.segment_bytes;
-        let cfg = db.runtime_config().ok()?;
-        const MIB: u64 = 1 << 20;
+        let h = self.view.state.engine.as_ref()?.health().ok()?;
         Some(StoreSizes {
-            segment_size,
-            compact_threshold: cfg.compact_unpinned_unused_threshold_mb as u64 * MIB,
-            compact_threshold_pinned: cfg.compact_pinned_unused_threshold_mb as u64 * MIB,
+            segment_size: h.segment_bytes,
+            compact_threshold: h.compact_unpinned_threshold_bytes,
+            compact_threshold_pinned: h.compact_pinned_threshold_bytes,
+        })
+    }
+    /// What the store asked for and was given at this open (its health
+    /// figures); [`capped_store_warning`] makes the node's warning. `None`:
+    /// the store is closed.
+    pub fn address_space(&self) -> Option<AddressSpaceInfo> {
+        let h = self.view.state.engine.as_ref()?.health().ok()?;
+        Some(AddressSpaceInfo {
+            asked: h.address_space_asked_bytes,
+            granted: h.address_space_granted_bytes,
+            configured: h.max_database_size_bytes,
         })
     }
     /// Called each time a write is refused for lack of room. Set once, before

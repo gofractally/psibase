@@ -558,6 +558,11 @@ namespace psibase
       return impl->trie->sizes();
    }
 
+   storage::address_space_info SharedDatabase::storageAddressSpace() const noexcept
+   {
+      return impl->trie->address_space();
+   }
+
    std::uint32_t SharedDatabase::storageHealthSegments(storage::health_segment* out,
                                                        std::uint32_t capacity) const
    {

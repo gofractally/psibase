@@ -54,7 +54,10 @@ set_tests_properties(UiEventsTests PROPERTIES TIMEOUT 60)
 add_executable(PsitriDatabaseTests PsitriDatabaseTests.cpp)
 target_compile_definitions(PsitriDatabaseTests PRIVATE PSIBASE_STORAGE_TEST_ROOT="${ROOT_BINARY_DIR}/storage-contract-databases")
 target_link_directories(PsitriDatabaseTests PRIVATE ${ICU_LIBRARY_DIR})
-target_link_libraries(PsitriDatabaseTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+# psibase::storage_engine: for the engine's own header with its testing seam
+# (sal::block_allocator::testing_refuse_address_space_above); the library is
+# the one psibase links.
+target_link_libraries(PsitriDatabaseTests PRIVATE psibase psibase::storage_engine Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME PsitriDatabaseTests COMMAND PsitriDatabaseTests)
 # The databases these cases make are removed whatever happens to the test
 # binary: by the binary itself when its run ends (a listener in the source),

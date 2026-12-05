@@ -11,7 +11,7 @@ checksum = "fe438c63458706e03479442743baae6c88256498e6431708f6dfc520a26515d3"
 [[package]]
 name = "adb"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=90c2badf#90c2badfca93c553f841c9b095433df37dc58de8"
+source = "git+https://github.com/gofractally/psitri.git?rev=5fa82ca0#5fa82ca0d95ad85e41010f91f653dfe7b7505c89"
 
 [[package]]
 name = "addr2line"
@@ -959,7 +959,7 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
@@ -967,7 +967,7 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64-meta"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "cranelift-srcgen",
 ]
@@ -975,7 +975,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bforest"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -984,7 +984,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bitset"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "serde",
  "serde_derive",
@@ -994,7 +994,7 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -1024,7 +1024,7 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-meta"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -1036,12 +1036,12 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-shared"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 
 [[package]]
 name = "cranelift-control"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "arbitrary",
 ]
@@ -1049,7 +1049,7 @@ dependencies = [
 [[package]]
 name = "cranelift-entity"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -1060,7 +1060,7 @@ dependencies = [
 [[package]]
 name = "cranelift-frontend"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "cranelift-codegen",
  "hashbrown 0.17.2",
@@ -1072,12 +1072,12 @@ dependencies = [
 [[package]]
 name = "cranelift-isle"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 
 [[package]]
 name = "cranelift-native"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "cranelift-codegen",
  "libc",
@@ -1088,7 +1088,7 @@ dependencies = [
 [[package]]
 name = "cranelift-srcgen"
 version = "0.138.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 
 [[package]]
 name = "crc32fast"
@@ -4301,7 +4301,7 @@ dependencies = [
 [[package]]
 name = "psitri"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=90c2badf#90c2badfca93c553f841c9b095433df37dc58de8"
+source = "git+https://github.com/gofractally/psitri.git?rev=5fa82ca0#5fa82ca0d95ad85e41010f91f653dfe7b7505c89"
 dependencies = [
  "adb",
  "sal",
@@ -4332,7 +4332,7 @@ dependencies = [
 [[package]]
 name = "pulley-interpreter"
 version = "51.0.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "cranelift-bitset",
  "log",
@@ -4343,7 +4343,7 @@ dependencies = [
 [[package]]
 name = "pulley-macros"
 version = "51.0.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4868,7 +4868,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 [[package]]
 name = "sal"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=90c2badf#90c2badfca93c553f841c9b095433df37dc58de8"
+source = "git+https://github.com/gofractally/psitri.git?rev=5fa82ca0#5fa82ca0d95ad85e41010f91f653dfe7b7505c89"
 dependencies = [
  "libc",
  "xxhash-rust",
@@ -4877,7 +4877,7 @@ dependencies = [
 [[package]]
 name = "sal_art_ref"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=90c2badf#90c2badfca93c553f841c9b095433df37dc58de8"
+source = "git+https://github.com/gofractally/psitri.git?rev=5fa82ca0#5fa82ca0d95ad85e41010f91f653dfe7b7505c89"
 dependencies = [
  "sal",
 ]
@@ -6335,7 +6335,7 @@ dependencies = [
 [[package]]
 name = "wasmtime"
 version = "51.0.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "addr2line",
  "async-trait",
@@ -6374,7 +6374,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-environ"
 version = "51.0.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "anyhow",
  "cpp_demangle",
@@ -6403,12 +6403,12 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-component-util"
 version = "51.0.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 
 [[package]]
 name = "wasmtime-internal-core"
 version = "51.0.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "hashbrown 0.17.2",
  "libm",
@@ -6418,7 +6418,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-cranelift"
 version = "51.0.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "cranelift-codegen",
  "cranelift-control",
@@ -6443,7 +6443,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-fiber"
 version = "51.0.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "cc",
  "libc",
@@ -6456,7 +6456,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-jit-debug"
 version = "51.0.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "cc",
  "wasmtime-internal-versioned-export-macros",
@@ -6465,7 +6465,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
 version = "51.0.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "libc",
  "wasmtime-internal-core",
@@ -6475,7 +6475,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-unwinder"
 version = "51.0.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "cranelift-codegen",
  "log",
@@ -6486,7 +6486,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
 version = "51.0.0"
-source = "git+https://github.com/gofractally/wasmtime?rev=64fad474807ed464ec5754d1a521ea884008cfaa#64fad474807ed464ec5754d1a521ea884008cfaa"
+source = "git+https://github.com/gofractally/wasmtime?rev=247586ca11665d00f79027e317dcf1914e2de5cf#247586ca11665d00f79027e317dcf1914e2de5cf"
 dependencies = [
  "proc-macro2",
  "quote",
