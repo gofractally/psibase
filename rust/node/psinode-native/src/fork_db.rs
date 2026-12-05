@@ -625,7 +625,15 @@ fn of_the_past(info: &BlockInfo) -> bool {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_micros() as i64);
-    now - info.header.time.ticks() >= LINK_AGE_MICROS
+    old_enough(info.header.time.ticks(), now)
+}
+
+/// A block made at `block_micros` is of the past at `now_micros`. (The
+/// time is the header's own, not yet verified: it only selects which
+/// blocks wait for the end of their run to be settled, never whether a
+/// block is verified at all.)
+pub fn old_enough(block_micros: i64, now_micros: i64) -> bool {
+    now_micros.saturating_sub(block_micros) >= LINK_AGE_MICROS
 }
 
 /// Whether the block after `prev` leaves the consensus as `prev` left it:
