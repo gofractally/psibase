@@ -5,6 +5,12 @@ Measured 2026-12-02 on one machine (Apple M5 Max, 18 cores, 128 GB, macOS
 `/Users/dlarimer/psibase-cpp-reference` (psinode 0.29.0, source `1d0510b10`).
 Nothing was optimised; this is the measurement.
 
+**Every number in this file predates the run queue's workers** (2026-12-05,
+"After the measurement: the run queue's workers" at the end): since then
+the speculative first execution of a pushed transaction and its signature
+checks run on `service-threads` worker threads, not on the node thread. The
+figures and the thread profile below have not been measured again.
+
 ## The answer
 
 As the single producer of a fresh dev chain, pushed signed `tokens::credit`
@@ -345,3 +351,23 @@ measurement, the two nodes alternating (`service-threads = 4`), is in
   against about 1,500. (On the loaded machine: 2,144 and 3,146 `GET`s with
   one and four threads against 2,353 and 3,825.);
 * block interval under each of these loads: 1.00 s, worst 1.04 s.
+
+## After the measurement: the run queue's workers (2026-12-05)
+
+Change 1 of "The three changes" above, its run-queue half
+(gofractally/psibase#2277, first step; `NOTES.md`, "Threads", "The run
+queue's workers"). Not measured: the numbers above are from before it.
+What runs where now, for a pushed transfer:
+
+| | thread |
+|---|---|
+| the request (`x-http::serve`, `r-transact` taking the transaction and posting its runs) | node thread, as before |
+| the verify run of each claim (`verify-k1`'s `verifySys`) and the speculative run (`transact::execTrx`) | a worker of the run queue (`run-N`, `service-threads` of them), on the head the worker reads when the run starts |
+| the continuations of those runs (`r-transact::onVerify`, `onSpecTrx`: node-local rows, the queue for the producer) | node thread, when the result returns |
+| the block: `nextTransaction`, the transaction's execution, `onTransaction`, the reply | node thread, as before |
+
+So of the three passes "Why they differ" counts (request, speculative run,
+block), the second has left the node thread, and with it the signature
+checks, which the block does not repeat (the verify token). The first and
+the callbacks around the third are what the C++ node has on its `http-N`
+threads and its main thread; here they are still the node thread's.

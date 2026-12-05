@@ -360,11 +360,25 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
     | `connection-send-buffer` | 65536 | `SO_SNDBUF` of accepted connections (0: the system's) |
     | `connection-recv-buffer` | 16384 | `SO_RCVBUF` of accepted connections (0: the system's) |
 
-  - **`service-threads` means something else here.** In the C++ it is the
-    number of threads that run actions posted by services (HTTP has four
-    threads of its own, fixed). Here it is the number of threads that hold
-    HTTP connections and run queries; posted runs stay on the node thread.
-    Default 1, as the option's.
+  - **`service-threads` means more here.** In the C++ it is the number of
+    threads that run actions posted by services (HTTP has four threads of
+    its own, fixed). Here it is the number of threads that hold HTTP
+    connections and run queries, and (since 2026-12-05) also the number of
+    workers of the run queue. Default 1, as the option's. A value of 0 is
+    taken as 1; the C++ node with 0 makes no thread and never runs a
+    posted run.
+  - **Posted runs (2026-12-05, branch `claude/rust-spec-threads`).** The
+    C++ pool thread runs a row's action and its continuation, and
+    serializes the continuation's section with the node-local databases'
+    mutex. Here a worker runs only the action of a speculative or verify
+    row and the node thread runs every continuation, every `rpc` row and
+    the timer: the node-local databases keep one writer and no lock was
+    added. A row's time limit on a worker is the thread's budget
+    (`budget.rs`), not a watchdog; the failure is the same text. A
+    speculative run that writes a node-local row (into the empty
+    databases it is given; no service of the tree does) is run by the
+    node thread instead, counted and logged. `rust/node/psinode/NOTES.md`,
+    "The run queue's workers".
   - **The inline budget's default is 4 ms, not the 2 ms of the brief.**
     A query that exceeds the budget is thrown away and run again on a
     worker. Measured on the dev chain with four service threads busy:

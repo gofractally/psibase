@@ -15,7 +15,7 @@ use psibase::{
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{SharedDatabase, Writer, WriterPtr};
 use psinode_native::db_mode::DbMode;
-use psinode_native::run_queue::{Polled, RunQueue};
+use psinode_native::run_queue::{runs_on_a_worker, ActionResult, Polled, RunQueue, Taken};
 use psinode_native::socket::{socket_flags, CloseLock, Socket, SocketBase, Sockets};
 use psinode_native::system_context::SystemContext;
 use psinode_native::transaction_context::{monotonic_nanos, TransactionContext};
@@ -394,6 +394,167 @@ fn a_posted_run_is_limited_and_its_continuation_runs() {
         queue.run_one(&node.system, &node.writer).unwrap(),
         Polled::Idle { timer_at_micros: None }
     );
+}
+
+/// The two halves of a posted run (`run_queue.rs`, "Threads"): the node
+/// thread takes the rows, another thread with a system context of its own
+/// runs the actions of `verify` rows under its time budget, and the node
+/// thread runs the continuations with what came back.
+#[test]
+fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
+    let node = Node::new("run-queue-halves");
+    node.install("x-loop", true, LOOP);
+    node.install("x-cont", true, NOTHING);
+    let shared = &node.system.shared_database;
+    let row = |id: u64, mode: RunMode, service: &str, micros: i64| RunRow {
+        id,
+        mode,
+        maxTime: psibase::MicroSeconds::from_ticks(micros),
+        action: action(service),
+        continuation: ServiceMethod::new(account("x-cont"), MethodNumber::from("done")),
+    };
+    for row in [
+        row(3, RunMode::VERIFY, "x-cont", 5_000_000),
+        row(7, RunMode::VERIFY, "x-loop", 60_000),
+        row(9, RunMode::RPC, "x-cont", 5_000_000),
+    ] {
+        shared
+            .kv_put_subjective(&node.writer, RunRow::DB, &psio::to_key(&row.key()), &psio::to_pssz(&row))
+            .unwrap();
+    }
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let mut queue = RunQueue::new(None);
+    queue.report = Some(Box::new({
+        let reports = reports.clone();
+        move |report| {
+            reports
+                .borrow_mut()
+                .push((report.what, report.trace.error.map(|e| e.to_string())))
+        }
+    }));
+
+    // No worker is free: the row for a worker stays where it is.
+    let taken = queue.take(&node.system, &node.writer, &runs_on_a_worker).unwrap();
+    assert!(matches!(taken, Taken::Held { timer_at_micros: None }));
+    assert_eq!(queue.running(), 0);
+    // Taken rows are marked running and are not taken again; the `rpc` row
+    // behind them is not one for a worker.
+    let mut rows = Vec::new();
+    for id in [3u64, 7, 9] {
+        match queue.take(&node.system, &node.writer, &|_| false).unwrap() {
+            Taken::Run(row) => {
+                assert_eq!(row.id, id);
+                assert_eq!(runs_on_a_worker(&row), id != 9);
+                rows.push(row);
+            }
+            _ => panic!("row {id} was not taken"),
+        }
+    }
+    assert_eq!(queue.running(), 3);
+    assert!(matches!(
+        queue.take(&node.system, &node.writer, &|_| false).unwrap(),
+        Taken::Idle { timer_at_micros: None }
+    ));
+    // The `rpc` row runs here, whole.
+    let rpc = rows.pop().unwrap();
+    assert_eq!(queue.run_taken(&node.system, &node.writer, Taken::Run(rpc)).unwrap(), Polled::Ran);
+    assert_eq!(queue.running(), 2);
+
+    // What the node thread itself gets for the two rows. (A proof runs
+    // the chain's services, and this store has no chain: both fail, the
+    // same way wherever they run.)
+    let reference: Vec<ActionResult> = rows
+        .iter()
+        .map(|row| psinode_native::run_queue::run_action(&node.block(), row, None, None))
+        .collect();
+    assert_eq!(
+        reference[1].trace.error.clone().map(|e| e.to_string()),
+        Some("unknown service account: x-loop".to_string())
+    );
+
+    // The worker: attached to the store, its own module cache and budget.
+    let database = shared.share();
+    let work = rows.clone();
+    let limited = row(11, RunMode::RPC, "x-loop", 60_000);
+    let before = shared.subjective_stats();
+    let started = Instant::now();
+    let (results, cut_off, worker_stats) = std::thread::spawn(move || {
+        let clock = psinode_native::budget::BudgetClock::new(Duration::from_millis(1));
+        let system = Rc::new(SystemContext::new(database.attach().unwrap(), WasmCache::new(16, None).unwrap()));
+        let budget = clock.register();
+        *system.thread_budget.borrow_mut() = Some(budget.clone());
+        let writer = system.shared_database.create_writer();
+        let run = |row: &RunRow| {
+            let bc = BlockContext::new(&system, system.shared_database.get_head(), writer.clone(), true).unwrap();
+            bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+            let result = psinode_native::run_queue::run_action(&bc, row, None, None);
+            // The flag is down again: the next run is not cut off by this
+            // one's limit.
+            assert!(!budget.fired());
+            result
+        };
+        let results: Vec<ActionResult> = work.iter().map(run).collect();
+        assert_eq!(budget.cut(), 0);
+        // The row's limit is the thread's budget: an endless loop is cut
+        // off by the clock (this thread's context has no watchdog).
+        let cut_off = run(&limited);
+        assert_eq!(budget.cut(), 1);
+        // And the thread runs on.
+        assert_eq!(run(&work[0]).trace.error, results[0].trace.error);
+        assert!(!system.shared_database.needs_node());
+        (results, cut_off, system.shared_database.subjective_stats())
+    })
+    .join()
+    .unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(60));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        cut_off.trace.error.clone().map(|e| e.to_string()),
+        Some("transaction timed out".to_string())
+    );
+    // The worker took no lock of the node-local databases, published
+    // nothing and wrote nothing; and nothing happened on this thread.
+    assert_eq!(
+        (worker_stats.locked_sections, worker_stats.published_sections, worker_stats.direct_writes),
+        (0, 0, 0)
+    );
+    assert_eq!(shared.subjective_stats().published_sections, before.published_sections);
+    // The same trace and the same token as on the node thread.
+    for (worker, here) in results.iter().zip(&reference) {
+        assert_eq!(worker.trace.error, here.trace.error);
+        assert_eq!(worker.token, here.token);
+        assert!(worker.token.is_ok());
+    }
+    assert_ne!(results[0].token, results[1].token);
+    // Nothing was reported for the workers' rows yet: the reports are the
+    // node thread's, made when the result is used.
+    assert_eq!(reports.borrow().len(), 2);
+
+    // The continuations, in the order the results arrive (the later row
+    // first).
+    reports.borrow_mut().clear();
+    for (row, result) in rows.iter().zip(results).rev() {
+        queue.finish(&node.system, &node.writer, row, Some(result)).unwrap();
+    }
+    assert_eq!(queue.running(), 0);
+    assert_eq!(
+        *reports.borrow(),
+        vec![
+            ("async x-loop:: failed".to_string(), Some("unknown service account: x-loop".to_string())),
+            ("async continuation x-cont::done succeeded".to_string(), None),
+            ("async x-cont:: failed".to_string(), Some("unknown service account: x-cont".to_string())),
+            ("async continuation x-cont::done succeeded".to_string(), None),
+        ]
+    );
+    // The rows stay (these continuations do not remove them): the queue
+    // comes round to the lowest again.
+    assert!(matches!(
+        queue.take(&node.system, &node.writer, &|_| false).unwrap(),
+        Taken::Run(row) if row.id == 3
+    ));
+    // A row that was taken and is not going to be run is given up.
+    queue.release(3);
+    assert_eq!(queue.running(), 0);
 }
 
 #[test]

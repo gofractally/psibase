@@ -182,7 +182,11 @@ fn run_clock(shared: &ClockShared) {
                 std::thread::park_timeout(Duration::from_millis(500));
             }
             shared.parked.store(false, Ordering::SeqCst);
-            quiet = 0;
+            // Woken by a thread that set a deadline, the next look finds
+            // it and the ticks begin; woken by the timeout, the next look
+            // finds nothing and the clock parks again (it does not tick
+            // while no thread runs anything with a limit).
+            quiet = QUIET_TICKS - 1;
         } else {
             std::thread::sleep(shared.tick);
         }
@@ -300,6 +304,28 @@ impl ThreadBudget {
                 .line
                 .deadline
                 .compare_exchange(IDLE, deadline, Ordering::SeqCst, Ordering::SeqCst);
+        }
+    }
+
+    /// From any thread: the run in progress, if it has a limit, is cut off
+    /// at the clock's next look (the node is stopping). Nothing if the
+    /// thread runs nothing with a limit just now, or has its run off the
+    /// clock (`pause`): call it again.
+    pub fn expire(&self) {
+        let deadline = self.line.deadline.load(Ordering::SeqCst);
+        if deadline == IDLE || deadline == FIRED {
+            return;
+        }
+        // 1: a time that has passed (`now_ns` is never below it). Only if
+        // the owner has not ended or paused the run meanwhile.
+        let _ = self
+            .line
+            .deadline
+            .compare_exchange(deadline, 1, Ordering::SeqCst, Ordering::SeqCst);
+        if self.clock.parked.load(Ordering::SeqCst) {
+            if let Some(thread) = &*self.clock.thread.lock().unwrap_or_else(|e| e.into_inner()) {
+                thread.unpark();
+            }
         }
     }
 

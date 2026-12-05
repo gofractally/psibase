@@ -11,7 +11,7 @@ syncs, follows, is stopped and restarted, and is compared with them.
 
   sync_live.py --build <C++ build tree> --phase single|bad|cluster|through|kill|http|snapshot|snapshot-cluster|
                                                 peers|produce|produce-dev|produce-cft|produce-bft|
-                                                produce-peers|produce-cft-mesh|produce-bft-mesh [options]
+                                                produce-peers|produce-cft-mesh|produce-bft-mesh|run-pool [options]
 
 Phases (one chain each; run them one at a time, each under a time limit):
 
@@ -124,6 +124,13 @@ Phases (one chain each; run them one at a time, each under a time limit):
            transaction pushed to every producer that is not the leader
            (all four pairings); no connection of a Rust node may go
            silent.
+
+  run-pool The run queue's workers (`service-threads`): transfers pushed
+           at once to a Rust producer with 4 workers, and the same ones
+           one at a time to one with 1 worker (the same answers; each in
+           exactly one block); results that arrive after the head moved;
+           an endless loop cut off on a worker while the node goes on;
+           SIGTERM with a run in flight.
 
 Every child is killed by PID however the script ends; at the end the script
 lists any process whose command line names the scratch directory and fails
@@ -1132,7 +1139,7 @@ class Live(cc.Capture):
         self.workload(a, suffix='b')
         return key1, key2
 
-    def compare_pushes(self, rs_traces, cpp_traces, rs_keys, cpp_keys, out):
+    def compare_pushes(self, rs_traces, cpp_traces, rs_keys, cpp_keys, out, sides=('the Rust producer', 'the C++ producer')):
         """Acceptance 2: the same steps pushed to the Rust producer and to
         a C++ producer (two chains booted the same way). For every step the
         last answer of each is compared: HTTP status, and the trace without
@@ -1222,7 +1229,7 @@ class Live(cc.Capture):
         if rs_order != cpp_order:
             self.note('steps only on the Rust side: %s; only on the C++ side: %s'
                       % ([n for n in rs_order if n not in cpp_steps][:6], [n for n in cpp_order if n not in rs_steps][:6]))
-        self.check(rs_order == cpp_order, 'the same %d steps pushed transactions to the Rust producer and to the C++ producer, in the same order' % len(rs_order))
+        self.check(rs_order == cpp_order, 'the same %d steps pushed transactions to %s and to %s, in the same order' % (len(rs_order), sides[0], sides[1]))
         equal, different, retries = 0, [], []
         lines = []
         row_sizes = {'rust': [], 'cpp': []}
@@ -1258,8 +1265,8 @@ class Live(cc.Capture):
             f.write('steps with a different number of attempts (retries): %s\n' % retries)
             f.write('\n'.join(lines) + '\n')
         self.check(not different and equal > 0,
-                   'the last answer of each of %d steps is the same from the Rust producer and from the C++ producer (status and trace; %d of them refused or failed transactions)%s'
-                   % (equal + len(different), failing, '' if not different else '; different: %s' % different[:6]))
+                   'the last answer of each of %d steps is the same from %s and from %s (status and trace; %d of them refused or failed transactions)%s'
+                   % (equal + len(different), sides[0], sides[1], failing, '' if not different else '; different: %s' % different[:6]))
         if retries:
             self.note('steps that were retried a different number of times (timing): %s' % retries[:8])
         # The status row's size as the pushes saw it, in push order, as
@@ -1620,6 +1627,270 @@ class Live(cc.Capture):
         except Exception as e:
             self.check(False, 'where the transactions are in the C++ producer\'s chain: %s' % str(e)[:300])
         self.save(scenario + '-ref', ref, [])
+        with open(os.path.join(out, 'report.json'), 'w') as f:
+            json.dump({'checks': self.checks, 'report': self.report}, f, indent=1, sort_keys=True, default=str)
+
+    # ---- phase: run-pool (the run queue's workers) ----------------------------
+
+    def run_pool_phase(self):
+        """The run queue's workers (`psinode-http`, `run_pool.rs`): the
+        action of a posted speculative or verify run executes on one of
+        `service-threads` worker threads, its continuation on the node
+        thread.
+
+        Chain 1, a Rust producer with 4 workers: transfers pushed all at
+        once (their runs overlap on different workers); rounds of them
+        while blocks are produced (results arrive after the head moved); an
+        endless loop pushed as a transaction (cut off on a worker at its
+        limit while the node goes on producing and answers other pushes,
+        its result delivered after the head moved);
+        SIGTERM with a run in flight, and a restart. Chain 2, a Rust
+        producer with 1 worker, booted the same way: the same transfers one
+        at a time. The answers of the two are compared, and on each chain
+        every applied transfer is in exactly one block."""
+        import threading
+        import psibase
+        scenario = 'run-pool'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        sys.path.insert(0, os.path.join(NODE, 'psinode-http', 'live'))
+        count = 48
+
+        def pool(node):
+            return unix_get(node.socketpath, '/native/admin/rs/threads')['runPool']
+
+        def total(p, field):
+            return sum(w[field] for w in p['workers'])
+
+        def transfer(node, i, tag):
+            """(step, packed): a credit between alice and bob with a memo of its own."""
+            sender, receiver = ('alice', 'bob') if i % 2 == 0 else ('bob', 'alice')
+            trx = psibase.Transaction(node.get_tapos(), [psibase.Action(sender, 'tokens', 'credit', {
+                'token_id': 1, 'debitor': receiver, 'amount': {'value': 100 + i}, 'memo': 'pool %s %d' % (tag, i)})], [])
+            return 'transfer %d' % i, node.pack_signed_transaction(trx, [])
+
+        def push(node, step, packed, into, timeout=60):
+            """One push on a connection of its own; the entry is what
+            `record_pushes` keeps."""
+            entry = {'node': node.hostname, 'step': step, 'packed': packed.hex(), 'started': time.time()}
+            try:
+                status, _, body = http_request(node.socketpath, 'POST', '/push_transaction?wait_for=applied',
+                                               host='transact.psibase.localhost', body=packed,
+                                               content_type='application/octet-stream', timeout=timeout)
+                entry['status'] = status
+                try:
+                    entry['trace'] = json.loads(body)
+                except Exception:
+                    entry['text'] = body[:4000].decode(errors='replace')
+            except Exception as e:
+                entry['status'] = None
+                entry['text'] = 'no answer: %r' % (e,)
+            entry['answered'] = time.time()
+            into.append(entry)
+            return entry
+
+        def applied(entry):
+            return entry.get('trace') is not None and entry['trace'].get('error') is None
+
+        def at_once(node, batch):
+            entries = []
+            threads = [threading.Thread(target=push, args=(node, step, packed, entries)) for step, packed in batch]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(120)
+            return sorted(entries, key=lambda e: int(e['step'].split()[-1]))
+
+        def start(name, workers):
+            cluster = self.cluster(name)
+            node = self.rs_producer(cluster, 'a', extra=['--service-threads', str(workers)])
+            self.step('boot %s' % self.args.packages, lambda: node.boot(packages=self.args.packages), required=True)
+            self.step('root uses auth-any',
+                      lambda: node.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+            # A key and checkpoints, so that the block log can be read at
+            # the end (`create-snapshot` ends at a signed checkpoint).
+            key = self.new_key(node)
+            self.step('producer a gets a key (cft)',
+                      lambda: node.set_producers([{'name': 'a', 'auth': key}], algorithm='cft'), required=True)
+            self.step('setSnapTime 1',
+                      lambda: node.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
+            for account in ('alice', 'bob'):
+                self.step('%s takes faucet tokens' % account,
+                          lambda account=account: node.push_action(account, 'tokens', 'debit',
+                                                                   {'token_id': 1, 'creditor': 'faucet-tok',
+                                                                    'amount': {'value': 1000000000}, 'memo': ''}), required=True)
+            self.wait_blocks(node, 3)
+            # The first credit between two accounts does more than a later
+            # one (it makes their rows). One each way first, so that every
+            # transfer compared below does the same whichever of them is
+            # applied first: pushed at once, they are applied in the order
+            # their runs finish.
+            for sender, receiver in (('alice', 'bob'), ('bob', 'alice')):
+                self.step('first transfer %s to %s' % (sender, receiver),
+                          lambda sender=sender, receiver=receiver: node.push_action(
+                              sender, 'tokens', 'credit', {'token_id': 1, 'debitor': receiver,
+                                                           'amount': {'value': 10000}, 'memo': 'first'}), required=True)
+                self.wait_blocks(node, 2)
+            return cluster, node
+
+        def stop(node):
+            """Lets the last transfers get behind a signed checkpoint,
+            then SIGTERM."""
+            self.wait_blocks(node, 5)
+            code, took = self.sigterm(node)
+            node.session.close()
+            return code, took
+
+        def in_blocks(what, node, entries):
+            """Every applied transfer is in exactly one block of the
+            stopped node's chain, and no other is in any."""
+            import psio
+            snap = os.path.join(out, node.hostname + '-%s.blocks.snapshot' % what.split()[0])
+            try:
+                self.create_snapshot(node, node.dir, snap, blocks=True)
+                blocks = [value for db, key, value in read_dump(snap) if db == 3]
+                os.remove(snap)
+            except Exception as e:
+                self.check(False, '%s: its block log: %s' % (what, str(e)[:300]))
+                return
+            wrong = []
+            holding = set()
+            for entry in entries:
+                body = bytes(psio.from_pssz(psibase.SignedTransaction, bytes.fromhex(entry['packed'])).transaction)
+                found = [n for n, value in enumerate(blocks) if body in value]
+                holding.update(found)
+                if len(found) != (1 if applied(entry) else 0):
+                    wrong.append((entry['step'], len(found)))
+            self.check(not wrong and len(blocks) > 0,
+                       '%s: each of %d applied transfers is in exactly one block (they are in %d blocks of %d), and none that was not applied is in one%s'
+                       % (what, sum(1 for e in entries if applied(e)), len(holding), len(blocks), '' if not wrong else ' (not: %s)' % wrong[:6]))
+
+        # ---- chain 1: four workers ----
+        self.say('run-pool: a Rust producer with 4 workers')
+        cluster, a = start(scenario, 4)
+        self.loop_service(a)
+        p0 = pool(a)
+        self.check(p0 is not None and p0['threads'] == 4 and len(p0['workers']) == 4,
+                   'service-threads = 4: the run queue has 4 workers (%s)' % (p0 and p0['threads']))
+        self.check(p0['dispatched'] > 0 and p0['fellBack'] == 0,
+                   'the boot and the first transactions: %d runs executed on workers, %d given back to the node thread'
+                   % (p0['dispatched'], p0['fellBack']))
+
+        self.say('run-pool: %d transfers pushed at once' % count)
+        batch = [transfer(a, i, 'at once') for i in range(count)]
+        concurrent = at_once(a, batch)
+        p1 = pool(a)
+        ok = [e for e in concurrent if applied(e)]
+        self.check(len(concurrent) == count and len(ok) == count,
+                   '%d transfers pushed at once were all applied (%d answers, %d applied)%s'
+                   % (count, len(concurrent), len(ok),
+                      '' if len(ok) == count else ': ' + str([(e['step'], e.get('status'), (e.get('trace') or {}).get('error') or e.get('text', ''))
+                                                              for e in concurrent if not applied(e)][:3])[:500]))
+        busy = [w['executed'] - w0['executed'] for w, w0 in zip(p1['workers'], p0['workers'])]
+        self.check(all(n > 0 for n in busy) and p1['maxInFlight'] >= 2,
+                   'their runs overlapped on different workers: runs per worker %s, at most %d in flight at once' % (busy, p1['maxInFlight']))
+        self.check(p1['fellBack'] == 0 and total(p1, 'lockedSections') == 0 and total(p1, 'publishedSections') == 0 and total(p1, 'directWrites') == 0,
+                   'no run was given back to the node thread, and no worker took the write lock of the node-local databases, published them or wrote a row (%d, %d, %d, %d)'
+                   % (p1['fellBack'], total(p1, 'lockedSections'), total(p1, 'publishedSections'), total(p1, 'directWrites')))
+
+        self.say('run-pool: rounds of transfers while blocks are produced')
+        rounds = []
+        deadline = time.time() + 12
+        i = count
+        while time.time() < deadline:
+            rounds += at_once(a, [transfer(a, i + k, 'round') for k in range(8)])
+            i += 8
+        p2 = pool(a)
+        self.check(len(rounds) > 0 and all(applied(e) for e in rounds),
+                   '%d transfers in rounds over 12 s, while 12 blocks were produced, were all applied (%d of their results reached the node thread after the head they were started under had been replaced)'
+                   % (len(rounds), p2['headMoved'] - p1['headMoved']))
+
+        # ---- the time limit on a worker ----
+        self.say('run-pool: an endless loop on a worker')
+        looped = []
+        head0 = self.head(a)['blockNum']
+        trx = psibase.Transaction(a.get_tapos(), [psibase.Action('loopercap', 'loopercap', 'run', rawData=b'')], [])
+        loop = threading.Thread(target=push, args=(a, 'endless loop', a.pack_signed_transaction(trx, []), looped))
+        loop.start()
+        time.sleep(0.15)
+        during = []
+        mid = pool(a)
+        for k in range(3):
+            step, packed = transfer(a, i, 'during the loop')
+            i += 1
+            push(a, step, packed, during)
+        loop.join(60)
+        head1 = self.head(a)['blockNum']
+        p3 = pool(a)
+        entry = looped[0] if looped else {}
+        error = (entry.get('trace') or {}).get('error') or entry.get('text', '')
+        took = entry.get('answered', 0) - entry.get('started', 0)
+        self.check('timed out' in str(error) and total(p3, 'timeouts') == total(p2, 'timeouts') + 1 and total(p3, 'cutOff') == total(p2, 'cutOff') + 1,
+                   'an endless loop pushed as a transaction was cut off on a worker at its limit: answered after %.2f s with %r (workers: %d timeouts, %d runs cut off by the budget clock)'
+                   % (took, str(error)[:60], total(p3, 'timeouts') - total(p2, 'timeouts'), total(p3, 'cutOff') - total(p2, 'cutOff')))
+        early = [e for e in during if applied(e) and e['answered'] < entry.get('answered', 0)]
+        self.check(mid['inFlight'] >= 1 and len(early) >= 1 and head1 > head0,
+                   'while it ran (%d run in flight) the node thread was free: %d of 3 transfers pushed meanwhile were applied and answered before the loop was, and the head moved from %d to %d'
+                   % (mid['inFlight'], len(early), head0, head1))
+        self.check(p3['headMoved'] > p2['headMoved'],
+                   'the run was still executing when the head moved: it finished on the head it started under and its result was delivered on the new one (%d such results)'
+                   % (p3['headMoved'] - p2['headMoved']))
+        self.step('blocks after the endless loop', lambda: self.wait_blocks(a, 3, timeout=30), required=True)
+
+        # ---- SIGTERM with a run in flight ----
+        self.say('run-pool: SIGTERM with a run in flight')
+        stopped = []
+        trx = psibase.Transaction(a.get_tapos(), [psibase.Action('loopercap', 'loopercap', 'run', rawData=b'')], [])
+        loop = threading.Thread(target=push, args=(a, 'endless loop at the stop', a.pack_signed_transaction(trx, []), stopped, 20))
+        loop.start()
+        time.sleep(0.3)
+        flying = pool(a)['inFlight']
+        code, took = self.sigterm(a)
+        a.session.close()
+        loop.join(30)
+        self.check(flying >= 1 and code == 0 and took < 5,
+                   'SIGTERM with %d run in flight on a worker: the node exited with status %s in %.2f s' % (flying, code, took))
+        log_len = len(self.node_log(a))
+        a.start()
+        self.step('blocks after the restart', lambda: self.wait_blocks(a, 3, timeout=60), required=True)
+        after = []
+        step, packed = transfer(a, i, 'after the restart')
+        push(a, step, packed, after)
+        p4 = pool(a)
+        self.check(applied(after[0]) and p4['threads'] == 4 and p4['fellBack'] == 0,
+                   'after the restart the node produces and a transfer is applied through its workers (%d runs on workers, %d given back)'
+                   % (p4['dispatched'], p4['fellBack']))
+        code, took = stop(a)
+        self.check(code == 0, 'the node with 4 workers stops on SIGTERM (status %s, %.2f s)' % (code, took))
+        complaints = [line for line in self.rs_complaints(a) if 'run queue' in line or 'worker' in line]
+        self.check(not complaints, 'the node logged nothing above info about the run queue or a worker (%d lines)' % len(complaints))
+        for line in complaints[:5]:
+            self.note('a: ' + line[:260])
+        in_blocks('4 workers', a, concurrent + rounds + during + after)
+        shutil.copyfile(a.logpath, os.path.join(out, 'logs', 'node-4-workers.log'))
+        self.report['run_pool'] = {'after_at_once': p1, 'after_rounds': p2, 'after_loop': p3, 'after_restart': p4}
+        self.steps = []
+
+        # ---- chain 2: one worker, one push at a time ----
+        self.say('run-pool: a Rust producer with 1 worker, the same transfers one at a time')
+        cluster1, b = start(scenario + '-serial', 1)
+        q0 = pool(b)
+        self.check(q0 is not None and q0['threads'] == 1, 'service-threads = 1: the run queue has 1 worker (%s)' % (q0 and q0['threads']))
+        serial = []
+        for k in range(count):
+            step, packed = transfer(b, k, 'at once')
+            push(b, step, packed, serial)
+        q1 = pool(b)
+        self.check(all(applied(e) for e in serial) and q1['maxInFlight'] == 1 and q1['fellBack'] == 0
+                   and q1['workers'][0]['executed'] > q0['workers'][0]['executed'],
+                   'with one worker %d transfers pushed one at a time were all applied; the worker executed %d runs, never more than one in flight, none given back'
+                   % (len(serial), q1['workers'][0]['executed'] - q0['workers'][0]['executed']))
+        code, took = stop(b)
+        self.check(code == 0, 'the node with 1 worker stops on SIGTERM (status %s, %.2f s)' % (code, took))
+        in_blocks('1 worker', b, serial)
+        shutil.copyfile(b.logpath, os.path.join(out, 'logs', 'node-1-worker.log'))
+        self.compare_pushes(concurrent, serial, [], [], out,
+                            sides=('the node with 4 workers (%d pushes at once)' % count, 'the node with 1 worker (one push at a time)'))
         with open(os.path.join(out, 'report.json'), 'w') as f:
             json.dump({'checks': self.checks, 'report': self.report}, f, indent=1, sort_keys=True, default=str)
 
@@ -5523,7 +5794,7 @@ def main():
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, psitest, rust/release/psibase, share/)')
     parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill', 'http', 'snapshot', 'snapshot-cluster',
                                                            'peers', 'produce', 'produce-dev', 'produce-cft', 'produce-bft',
-                                                           'produce-peers', 'produce-cft-mesh', 'produce-bft-mesh'])
+                                                           'produce-peers', 'produce-cft-mesh', 'produce-bft-mesh', 'run-pool'])
     parser.add_argument('--psinode-rs', default=os.path.join(NODE, 'target', 'debug', 'psinode-rs'))
     parser.add_argument('--tools', default=os.path.join(NODE, 'target', 'debug'),
                         help='where ws-relay is (cargo build -p psinode-difftest --bins)')
@@ -5587,7 +5858,8 @@ def main():
          'produce-bft': live.produce_bft_phase,
          'produce-peers': live.produce_peers_phase,
          'produce-cft-mesh': live.produce_cft_mesh_phase,
-         'produce-bft-mesh': live.produce_bft_mesh_phase}[args.phase]()
+         'produce-bft-mesh': live.produce_bft_mesh_phase,
+         'run-pool': live.run_pool_phase}[args.phase]()
     except BaseException as e:
         status = 1
         print('FAILED: %r' % (e,), flush=True)

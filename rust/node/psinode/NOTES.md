@@ -235,7 +235,7 @@ is selected, and `rust-node-fixtures-clean` afterwards.
 | `rust-node-psizam-no-dependencies` | `cargo test -p psizam --test no_dependencies`: psizam without features has no dependency, and no file of `src/admission` names a crate but the standard library's |
 | `rust-node-admission-live`, `rust-node-vm-live` | the ignored `live_*` tests of `psizam` against the reference tools (`--test admission_differential`; `--features engine --test engine_differential`) |
 | `rust-node-psitest-compare` | `psitest/compare.py`; reports in `<build>/rust-node-psitest-compare` |
-| `rust-node-live-<phase>` | `live/sync_live.py`, phases `single`, `produce`, `produce-cft`, `produce-bft`, `snapshot`, one at a time; databases in a `/tmp` directory removed at the end; reports in `<build>/rust-node-live/<phase>`, removed when the phase passes (about 260 MB of state dumps for `single`), kept when it fails |
+| `rust-node-live-<phase>` | `live/sync_live.py`, phases `single`, `produce`, `produce-cft`, `produce-bft`, `snapshot`, `run-pool`, one at a time; databases in a `/tmp` directory removed at the end; reports in `<build>/rust-node-live/<phase>`, removed when the phase passes (about 260 MB of state dumps for `single`), kept when it fails |
 | `rust-node-live-p2p` | `psinode-net/live/p2p_live.py`: the ignored tests of `psinode-net/tests/live.rs` |
 
 Cargo runs with `--locked`, release profile, and one target directory below
@@ -312,7 +312,7 @@ option that only has its default is not reported.
 | `--host` / `-o`, `host =` | the virtual hosts the HTTP server answers for (x-admin reads them from the configuration document, as in the C++). Reported in a node without the local services |
 | `http-timeout` | the idle timeout of HTTP connections |
 | `database-template` | the template of node-local services a new database is initialized from (default `XDefault`). Reported, if given and not empty, in a node without the local services |
-| `service-threads` | **reported**: "queries run on the execution thread, between blocks". The value is in the configuration document the services read; no thread is made |
+| `service-threads` | the number of threads that hold HTTP connections and run queries (`http-N`), and the number of workers of the run queue (`run-N`: they execute posted speculative and verify runs, as the C++ `WasmThreadPool` of this size; "Threads", "The run queue's workers"). Default 1, as in the C++; a value below 1 is taken as 1 and one above 60 as 60 (the C++ node with 0 makes no thread and never runs a posted run) |
 | `--peer URL`, `--peer=URL`; `peer = URL` in the file | the peers the node stays connected to. These are service options, as in the C++: they are in the configuration document, x-admin gives them to x-peers, and x-peers dials them through `socketOpen` and dials again on its own schedule ("Peers through services (T20)"). A unix socket path, `host:port`, `http://host:port` (C++ `XPeers::connect`: a TCP peer is reached at `x-peers.<host>`, so the host must be a name whose subdomains resolve); `https` fails to connect (no outgoing TLS). In a node without the local services the same options feed `psinode-net`'s connector (`psinode_net::PeerUrl`) |
 | `--vm-engine`, `PSIBASE_VM_ENGINE` | `wasmtime` or an error, as in a C++ build with that one engine |
 | `-h`, `--help`; `-V`, `--version` | the C++ text, on standard error, exit status 1 |
@@ -757,8 +757,10 @@ runs a tokio runtime with two worker threads (`run::LINK_THREADS`). The
 loop runs on the main thread inside `block_on`, and the node (every block's
 execution, signature check and state checksum, every decision about a peer)
 runs inside that loop between two awaits; so does every HTTP request's
-execution, every WebSocket message a service gets and every posted run of
-the run queue. Everything spawned runs on the workers: the connections of
+execution that needs the node, every WebSocket message a service gets, and
+of the run queue every `rpc` run, the timer and every run's continuation
+(the action of a posted speculative or verify run executes on a worker:
+"The run queue's workers" below). Everything spawned runs on the workers: the connections of
 `psinode-net` (reads, writes, reconnects), the completions of writes. The
 HTTP server's connections are on one more thread, the HTTP crate's I/O
 thread (a current-thread runtime of its own). The
@@ -885,9 +887,94 @@ longest run, restarts, timeouts, `503`s, what went to a worker or to the
 node thread, and what the thread did to the node-local databases). The
 status report is written once before the listeners start (a request no
 longer waits for the loop's first turn). Threads of a node with HTTP now:
-the node thread, two link workers, `http-0..n`, `query-0..m`,
-`http-accept` (not on Linux with only TCP listeners), `budget-clock`, the
-watchdog's, the storage engine's compactor.
+the node thread, two link workers, `http-0..n`, `query-0..m`, `run-0..n`
+(the run queue's workers, below), `http-accept` (not on Linux with only TCP
+listeners), `budget-clock`, the watchdog's, the storage engine's compactor.
+
+### The run queue's workers (2026-12-05; gofractally/psibase#2277, first step)
+
+The C++ node runs what services post to the run queue on a pool of
+`service-threads` threads (`WasmThreadPool`, `RunQueue.cpp`); the node
+thread of `psinode-rs` ran it between blocks, which is the first execution
+of every pushed transaction (`r-transact` posts `transact::execTrx` as a
+speculative run, and a verify run for each claim). Now:
+
+* **Workers** (`run-0..n`, `service-threads` of them;
+  `../psinode-http/src/run_pool.rs`) execute the **action** of a
+  `speculative` or `verify` row, each on the head its own reader has when
+  the run starts, with a database handle attached to the store, a system
+  context, a module cache and a time budget of its own (the equipment of a
+  query worker). A run that started on a head that has since been replaced
+  finishes on it; its result is delivered all the same, as in the C++.
+* **The node thread** still owns the queue: it takes the rows
+  (`psinode_native::run_queue::RunQueue::take`), gives a row to a free
+  worker through that worker's ring, and when the result returns (a job of
+  its queue) runs the row's **continuation** on the head it has then
+  (`RunQueue::finish`). The continuation is what writes node-local rows
+  (it removes the run's row; `r-transact` records the result, queues the
+  transaction for `nextTransaction`, answers the client's socket), so it
+  stays with the one writer of the node-local databases. `rpc` rows and the
+  timer run on the node thread whole. With every worker busy the next row
+  for a worker waits in the queue (C++: every thread of the pool is busy).
+* **What a run on a worker can touch**: nothing outside its thread. A
+  speculative run is on empty node-local databases that are thrown away, a
+  proof reads no database, changes of the chain's state are kept aside in
+  the worker's `Database` and dropped, sockets are the worker's own log
+  socket. So no lock was added: the workers read published values without
+  one (as queries do), and no worker takes the write lock of the node-local
+  databases, publishes them or writes a row (`lockedSections`,
+  `publishedSections`, `directWrites` of every `run` thread stay 0;
+  `/native/admin/rs/threads`, member `runPool`). The C++ pool instead runs
+  the continuation on the pool thread too and serializes its section with
+  the node-local databases' mutex (and, before gofractally/psibase#2276,
+  range tracking and a merge at commit); with one writer thread here there
+  is nothing for #2276's write lock to guard yet. When continuations (and
+  with them `r-transact`'s tables) move off the node thread, #2276's lock,
+  or #2277's store of pending transactions on a root of its own, is what
+  they need.
+* **A run that needs the node thread.** A write of a node-local row
+  inside the empty databases of a speculative run, a socket that is not
+  the worker's, or anything else a thread that is not the writer cannot
+  do, fails on the worker before it takes effect and the row is given back:
+  the node thread runs it from the start, as before there were workers.
+  No service of the tree does this (dev chain under signed transfers, the
+  `run-pool` phase: `fellBack` 0); it is counted and logged as a warning
+  because it puts a speculative run on the thread that applies blocks.
+* **Order.** Rows are taken in id order and continuations run in the order
+  results arrive, so two runs that overlap can finish in either order, as
+  on the C++ pool; `r-transact` is written for that (`onVerify` and
+  `onSpecTrx` each handle the other having finished or not, and a
+  transaction's place in the queue is the sequence number its last
+  continuation gives it). With `service-threads = 1` there is one run at a
+  time and the order is the order of the rows, as before.
+* **The time limit** of a row (`maxTime`; the proof timeout for a verify
+  row) is the worker's budget (`psinode_native::budget`), per thread and
+  without a lock; the run fails with "transaction timed out" as under the
+  watchdog. The workers share the HTTP server's budget clock, which no
+  longer ticks while no thread runs anything with a limit.
+* **Verify results are computed once.** The continuation of a verify run
+  gets the run's token, `r-transact` keeps it, and the block's
+  `preverifyTransaction` callback gives it back: a proof whose token
+  matches is not verified again in the block (`block_context.rs`,
+  `verify_proof_limited`). That was so before the workers and is unchanged.
+* **Start and stop.** The workers are started with the HTTP server and the
+  start waits for each to have its equipment; if one cannot start, the node
+  says so and does not start. At the stop a run in progress is cut off, its
+  result dropped (the row stays in the queue), and the threads are joined.
+  An idle worker is parked; nothing polls.
+* **Not moved** (stage 2): a pushed transaction's request (`x-http::serve`
+  for `POST /push_transaction` and `r-transact`'s part in it), the
+  continuations, `nextTransaction` / `onTransaction` around the block's
+  execution, WebSocket messages: all still the node thread's.
+
+Tests: `../psinode-native/tests/sockets_watchdog.rs`
+(`a_rows_action_runs_on_another_thread_and_its_continuation_here`), and the
+live phase `run-pool` of `live/sync_live.py` (ctest `rust-node-live-run-pool`):
+48 transfers pushed at once to a node with 4 workers against the same 48
+one at a time on a node with 1 (the same answers, each in exactly one
+block); rounds of transfers while blocks are produced; an endless loop cut
+off on a worker while other pushes are answered and blocks produced;
+SIGTERM with a run in flight, and the restart.
 
 ### Adding a subsystem to the loop
 

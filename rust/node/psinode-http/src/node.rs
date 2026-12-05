@@ -32,6 +32,10 @@
 //! * the run queue's `next` / `running` go behind a mutex and
 //!   [`Node::run`]'s polling becomes the C++ condition variable.
 //!
+//! Done differently for posted runs (`run_pool.rs`): the queue stays this
+//! thread's, the action of a `speculative` or `verify` run executes on a
+//! worker, and its continuation is a job here.
+//!
 //! The order of events on one connection does not depend on it: a
 //! connection gives one request at a time and waits for its reply.
 
@@ -39,7 +43,7 @@ use crate::handle_request::HttpConfig;
 use psibase::{HostConfigRow, PendingShutdownRow};
 use psinode_native::db::{DatabaseCallbacks, WriterPtr};
 use psinode_native::log_socket::make_log_socket;
-use psinode_native::run_queue::{Polled, RunQueue};
+use psinode_native::run_queue::{runs_on_a_worker, Polled, RunQueue, Taken};
 use psinode_native::socket::Sockets;
 use psinode_native::system_context::SystemContext;
 use psinode_native::transaction_context::monotonic_nanos;
@@ -119,6 +123,10 @@ pub struct Node {
     pub writer: WriterPtr,
     pub config: HttpConfig,
     pub run_queue: RunQueue,
+    /// The run queue's workers (`run_pool.rs`), once the server has
+    /// started. `None`: every posted run executes on this thread (a
+    /// thread's node view; a caller that gave no shareable database).
+    run_pool: RefCell<Option<Rc<crate::run_pool::RunPool>>>,
     posted: RefCell<VecDeque<LocalJob>>,
     run_queue_notified: Rc<Cell<bool>>,
     host_config_changed: Rc<Cell<bool>>,
@@ -251,6 +259,7 @@ impl Node {
             writer,
             config,
             run_queue: RunQueue::new(None),
+            run_pool: RefCell::new(None),
             posted: RefCell::new(VecDeque::new()),
             run_queue_notified,
             host_config_changed,
@@ -344,6 +353,7 @@ impl Node {
             writer,
             config,
             run_queue: RunQueue::new(None),
+            run_pool: RefCell::new(None),
             posted: RefCell::new(VecDeque::new()),
             run_queue_notified: Rc::new(Cell::new(false)),
             host_config_changed: Rc::new(Cell::new(false)),
@@ -623,11 +633,83 @@ impl Node {
         }
     }
 
+    /// Starts the run queue's workers. From then on the action of a
+    /// posted `speculative` or `verify` run executes on one of them and
+    /// only its continuation here. An error: they could not start, and the
+    /// caller does not serve.
+    pub fn start_run_pool(&self, config: crate::run_pool::RunPoolConfig) -> Result<(), String> {
+        let pool = crate::run_pool::RunPool::start(config)?;
+        *self.run_pool.borrow_mut() = Some(Rc::new(pool));
+        // Rows that waited for it.
+        self.run_queue_notified.set(true);
+        Ok(())
+    }
+
+    /// The run queue's workers: how many, how many rows are with them, how
+    /// many rows they gave back, and each worker's counters. `null`
+    /// without workers.
+    pub fn run_pool_json(&self) -> String {
+        self.run_pool.borrow().as_ref().map_or("null".to_string(), |pool| pool.json())
+    }
+
+    /// Rust only, for tests: (workers, rows with a worker, rows a worker
+    /// gave back to this thread).
+    pub fn run_pool_counts(&self) -> Option<(usize, usize, u64)> {
+        self.run_pool
+            .borrow()
+            .as_ref()
+            .map(|pool| (pool.threads(), pool.in_flight(), pool.fell_back()))
+    }
+
+    /// A worker's result (posted to this thread by the worker): the row's
+    /// continuation runs here, on the head this thread has now. A row the
+    /// worker gave back runs here whole.
+    pub(crate) fn run_done(&self, done: crate::run_pool::RunDone) {
+        let pool = self.run_pool.borrow().clone();
+        let Some(pool) = pool else {
+            // The pool has stopped: the row stays in the queue.
+            return;
+        };
+        pool.returned(&done, self.system.shared_database.head_version());
+        if let Err(e) = self.run_queue.finish(&self.system, &self.writer, &done.row, done.result) {
+            self.log(Level::Warning, &format!("run queue: {e}"));
+        }
+        // A worker is free and the row is no longer running: look again.
+        self.run_queue_notified.set(true);
+    }
+
+    /// One turn of the run queue: the timer or a row that is this thread's
+    /// runs here; a row for a worker is given to one (or left in the queue
+    /// while none is free).
+    fn run_queue_turn(&self) -> psinode_native::Result<Polled> {
+        let pool = self.run_pool.borrow().clone();
+        let Some(pool) = pool else {
+            return self.run_queue.run_one(&self.system, &self.writer);
+        };
+        let taken = self
+            .run_queue
+            .take(&self.system, &self.writer, &|row| runs_on_a_worker(row) && !pool.has_idle())?;
+        match taken {
+            Taken::Run(row) if runs_on_a_worker(&row) => {
+                let usage = psinode_native::run_queue::origin(&self.system, &row);
+                let id = row.id;
+                if !pool.dispatch(row, usage, self.run_queue.proof_timeout(), self.system.shared_database.head_version()) {
+                    // The pool has stopped (the node is ending): the row
+                    // stays in the queue for the next start.
+                    self.run_queue.release(id);
+                    return Ok(Polled::Idle { timer_at_micros: None });
+                }
+                Ok(Polled::Ran)
+            }
+            other => self.run_queue.run_taken(&self.system, &self.writer, other),
+        }
+    }
+
     /// One turn of the run queue. The wait before the next look, if
     /// nothing is ready now.
     fn poll_run_queue(&self) -> Option<Duration> {
         // A run can post a run; look again until the queue says idle.
-        match self.run_queue.run_one(&self.system, &self.writer) {
+        match self.run_queue_turn() {
             Ok(Polled::Ran) => {
                 self.run_queue_notified.set(true);
                 Some(Duration::ZERO)
@@ -738,6 +820,12 @@ impl Node {
 
     /// C++ `Sockets::shutdown` and the end of the session rows.
     pub fn shutdown_sockets(&self) {
+        // The run queue's workers first: a run in progress is cut off and
+        // its result dropped (its row stays in the queue).
+        let pool = self.run_pool.borrow_mut().take();
+        if let Some(pool) = pool {
+            pool.stop();
+        }
         self.websockets.borrow_mut().clear();
         self.clients.borrow_mut().clear();
         self.pending_clients.borrow_mut().clear();

@@ -228,7 +228,7 @@ impl Http {
                 // The first members are the node thread's own (as before
                 // phase 2); `server` is every other thread's.
                 format!(
-                    "{{\"requests\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"publicationsTaken\":{},\"headVersion\":{},\"server\":{}}}",
+                    "{{\"requests\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"publicationsTaken\":{},\"headVersion\":{},\"server\":{},\"runPool\":{}}}",
                     node.requests.get(),
                     stats.sections,
                     stats.locked_sections,
@@ -236,7 +236,8 @@ impl Http {
                     stats.direct_writes,
                     stats.publications,
                     node.system.shared_database.head_version(),
-                    thread_status.borrow().as_ref().map_or("null".to_string(), |s| s.json())
+                    thread_status.borrow().as_ref().map_or("null".to_string(), |s| s.json()),
+                    node.run_pool_json()
                 )
                 .into_bytes()
             })
@@ -344,6 +345,11 @@ impl Http {
             "HTTP: {} service thread(s), {} query thread(s), inline budget {} us, clock tick {} us, queues {} (query) and {} (node), connection buffers: idle {} B, SO_SNDBUF {} B, SO_RCVBUF {} B",
             t.service_threads, t.query_workers, t.inline_budget.as_micros(), t.clock_tick().as_micros(),
             t.worker_queue, t.node_queue, t.idle_buffer, t.send_buffer, t.recv_buffer);
+        // C++ `tpool.setNumThreads(service_threads)`.
+        if let Some((workers, _, _)) = self.node.run_pool_counts() {
+            log::info!(target: "psinode",
+                "Run queue: {workers} worker thread(s) (service-threads) execute posted speculative and verify runs; their continuations run on the node thread");
+        }
         for bound in &server.bound {
             log::info!(target: "psinode", "Listening on {bound:?}");
         }

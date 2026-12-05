@@ -208,6 +208,12 @@ on 4 HTTP threads and posted runs on `--service-threads`, each with a
    mutex and condition variable; `Node::run`'s polling goes away;
 4. `HttpConfig`'s status and callbacks become `Sync`.
 
+(Since then: queries run on service threads and query workers, "Phase 2 as
+built"; and the action of a posted speculative or verify run executes on a
+worker of the run queue, `src/run_pool.rs`, with the queue's cursor and its
+running ids still the node thread's and no mutex: `../psinode/NOTES.md`,
+"The run queue's workers".)
+
 Until then a node that also applies blocks gives the block work to the same
 queue: queries run between blocks. **A service that never returns from a
 query stops the node** (the C++ loses one of four HTTP threads to it): there

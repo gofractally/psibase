@@ -11,6 +11,7 @@ Branch `rust-node-threads`, worktree `~/psibase-rust-threads`, from
 | 1 | the shared database and revision types cross threads; the head published without a lock | **done** (commit "T32 phase 1") |
 | 2 | read-only queries on service threads, long queries on query workers, budgets, per-connection memory, options | **done** (branch `rust-node-threads2`, worktree `~/psibase-rust-threads2`, from `b8153054f`; not pushed). `NOTES.md`, "Phase 2 as built" |
 | 3 | pushed transactions through a ring, with the version they were read at | not started |
+| 3a | the action of a posted speculative or verify run on `service-threads` workers of the run queue; continuations on the node thread | **done** (2026-12-05, branch `claude/rust-spec-threads`; `src/run_pool.rs`; `../psinode/NOTES.md`, "The run queue's workers") |
 | 4 | WebSockets and UI events on service threads | not started; designed (`NOTES.md`, "Phase 4") |
 
 ## Phase 0: where things are

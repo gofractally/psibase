@@ -550,6 +550,12 @@ impl Server {
         })
     }
 
+    /// The budget clock of the server's threads, where they execute
+    /// (`ThreadsConfig::local`): the run queue's workers use it too.
+    pub fn clock(&self) -> Option<Arc<BudgetClock>> {
+        self._clock.clone()
+    }
+
     /// The node thread's ends of the rings back to the service threads:
     /// for [`crate::node::Node::set_reply_ports`], once.
     pub fn take_node_ports(&mut self) -> Vec<NodePort> {

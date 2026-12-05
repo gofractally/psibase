@@ -251,7 +251,7 @@ impl ThreadStats {
         bump(&self.times[bucket], 1);
     }
 
-    fn json(&self, kind: &str, index: usize, cut: u64) -> String {
+    pub(crate) fn json(&self, kind: &str, index: usize, cut: u64) -> String {
         let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
         format!(
             "{{\"kind\":\"{kind}\",\"index\":{index},\"accepted\":{},\"open\":{},\"requests\":{},\"executed\":{},\"execNs\":{},\"maxAwayNs\":{},\"toWorker\":{},\"toNode\":{},\"needsNode\":{},\"restarts\":{},\"timeouts\":{},\"busy\":{},\"dropped\":{},\"overruns\":{},\"moduleMisses\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"cutOff\":{cut},\"timesFloorUs\":{TIME_FLOOR_US},\"times\":[{}]}}",
@@ -524,6 +524,26 @@ impl LocalExec {
         }
         logs.clear();
         ran
+    }
+
+    /// The thread is about to run something that is not a request (a row
+    /// of the run queue): it holds published values again ([`idle`]).
+    ///
+    /// [`idle`]: LocalExec::idle
+    pub(crate) fn mark_active(&self) {
+        self.active.set(2);
+    }
+
+    /// The records the log socket of this thread took since the last call:
+    /// written (`write`), or dropped with a run whose result is not used.
+    pub(crate) fn finish_logs(&self, write: bool) {
+        let mut logs = self.logs.borrow_mut();
+        if write {
+            for (level, message) in logs.iter() {
+                (self.logger)(*level, message);
+            }
+        }
+        logs.clear();
     }
 
     /// Copies what the thread's database handle counted into the thread's

@@ -826,11 +826,28 @@ trace, token)`, the token being the hash the C++ computes
 The continuation removes the row; a row that stays is run again when the
 queue comes round (as in C++).
 
-There are no service threads: whoever owns the execution thread calls
-`run_one` between other work (`psinode-http`'s `Node::run`, told by the
-database's `run_queue` callback that a section wrote a row). `running`
-(ids being executed elsewhere) has therefore nothing in it. With
-thread-capable storage: N callers, the cursor and `running` behind a mutex.
+Whoever owns the execution thread calls `run_one` between other work
+(`psinode-http`'s `Node::run`, told by the database's `run_queue` callback
+that a section wrote a row): everything on that thread.
+
+**With workers (2026-12-05)** the queue is still the node thread's (the
+cursor and `running` need no mutex: one thread takes rows), and a row is
+run in two halves. `RunQueue::take` gives out the timer or the next row
+and marks the row running (a running row is not taken again; a row for a
+worker is left in the queue while the caller says no worker is free);
+`run_action` is the row's action and may run on another thread for a
+`speculative` or `verify` row (`runs_on_a_worker`), on that thread's own
+system context, under its time budget instead of a watchdog; its result
+(`ActionResult`: the trace and the token, made with the verify context of
+the state the action ran on) is plain data. `RunQueue::finish` runs the
+continuation with it on the node thread and reports both traces;
+`run_taken` runs a taken row or the timer whole. `call_run` and `run_one`
+are the two halves in a row, unchanged in what they do. The pool itself is
+`psinode-http`'s (`run_pool.rs`); the account of what a worker can touch
+and why no lock was added is in `../psinode/NOTES.md`, "The run queue's
+workers". `budget.rs`: `ThreadBudget::expire` (the node stops: the run in
+progress is cut off), and the clock parks again after a timeout with
+nothing to watch instead of ticking for a while.
 
 ## The watchdog and CPU limits
 
