@@ -614,6 +614,10 @@ pub fn validate_transaction_signatures(
     Ok(traces)
 }
 
+/// How long a run of blocks is executed before the block in hand is
+/// published and the thread is given back.
+pub const CATCH_UP_SLICE: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Catch-up ([`ForkDb::execute_fork`]) is for a path with at least this
 /// many blocks that its last header says are irreversible.
 pub const CATCH_UP_MIN: usize = 4;
@@ -903,6 +907,15 @@ pub struct ForkDb {
     /// Blocks executed without their state being stored, for the status
     /// report and the tests.
     pub blocks_not_stored: u64,
+    /// The time `blocks_executed` blocks took to execute and to commit,
+    /// for the node to size its runs by.
+    pub execute_time: std::time::Duration,
+    /// Where `execute_fork` stopped if it executed a slice of its path.
+    slice_end: Option<Checksum256>,
+    /// Set when a slice ended with blocks of the path left to execute; the
+    /// node takes it and switches forks again as soon as it has looked at
+    /// what else waits for its thread.
+    pub more_waits: bool,
     /// State signatures of blocks whose state was not kept.
     pub state_signatures_not_taken: u64,
     /// The number of the block `execute_fork` is executing, when the path
@@ -958,6 +971,9 @@ impl ForkDb {
             catch_up: true,
             unstored: BTreeSet::new(),
             blocks_not_stored: 0,
+            execute_time: std::time::Duration::ZERO,
+            slice_end: None,
+            more_waits: false,
             state_signatures_not_taken: 0,
             executing: None,
             commit_wanted: Vec::new(),
@@ -1442,10 +1458,13 @@ impl ForkDb {
                 let executed = self.execute_fork(num, on_accept_block);
                 if executed.is_err() {
                     self.executing = None;
+                    self.slice_end = None;
                     self.commit_wanted.clear();
                 }
                 return if executed? {
-                    self.head = new_head;
+                    // (The end of a slice of the path, if it was not all
+                    // executed: `execute_fork`.)
+                    self.head = self.slice_end.take().unwrap_or(new_head);
                     debug_assert!(self.head_state().revision.is_some());
                     self.commit_what_the_run_asked_for()?;
                     Ok(true)
@@ -1530,6 +1549,7 @@ impl ForkDb {
                 }
                 self.states.get_mut(id).expect("state").revision = executed.revision.clone();
                 self.blocks_executed += 1;
+                self.execute_time += started.elapsed();
                 if !store_revision && self.test_executor.is_none() {
                     // A block with a scheduled snapshot is kept after
                     // all: its state is read by id from when a signature
@@ -1658,12 +1678,20 @@ impl ForkDb {
         let mut events: Vec<(Checksum256, Vec<crate::block_context::EmittedEvent>)> = Vec::new();
         let run = self.catch_up && self.test_executor.is_none() && path.len() > 1;
         let mut prev_published = true;
-        for (num, id) in path {
+        let started = std::time::Instant::now();
+        let blocks = path.len();
+        for (i, (num, id)) in path.into_iter().enumerate() {
             if run {
                 self.executing = Some(id);
             }
+            // A run is executed a slice at a time: after `CATCH_UP_SLICE`
+            // the block in hand is stored and published and the caller
+            // gets its thread back (a node that is told to stop, or asked
+            // something, is not kept waiting for a run of heavy blocks),
+            // with `more_waits` saying that there is more to execute.
+            let slice_ends = run && i + 1 < blocks && started.elapsed() >= CATCH_UP_SLICE;
             // Below the last irreversible block of the path: not stored.
-            let store = num >= last_moving;
+            let store = num >= last_moving || slice_ends;
             if !self.execute_block(&prev, &id, on_accept_block, store)? {
                 // The head is the block before: published now if it was
                 // not (whether or not its state was stored: a block with a
@@ -1691,6 +1719,12 @@ impl ForkDb {
                 self.publish_ui_events(&id);
             } else if let Some((event_id, block_events)) = self.executed_ui_events.take() {
                 events.push((event_id, block_events));
+            }
+            if slice_ends {
+                self.by_blocknum_index.split_off(&(num + 1));
+                self.slice_end = Some(id);
+                self.more_waits = true;
+                return Ok(true);
             }
             prev = id;
             prev_published = store;
@@ -1797,7 +1831,12 @@ impl ForkDb {
                     }
                 }
             }
+            // (What committing costs is part of what a block costs: a
+            // block with a scheduled snapshot has its state checksum
+            // computed here. The node sizes its runs by this.)
+            let started = std::time::Instant::now();
             self.on_commit(&state)?;
+            self.execute_time += started.elapsed();
         }
         // ensure that only descendants of the committed block
         // are considered when searching for the best block.

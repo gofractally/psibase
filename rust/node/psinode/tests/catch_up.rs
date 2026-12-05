@@ -85,9 +85,11 @@ impl Node {
     /// What the node's timer does when no more blocks come: the blocks that
     /// waited are executed.
     fn settle(&mut self) {
-        std::thread::sleep(psinode::blocknet::CATCH_UP_WAIT + std::time::Duration::from_millis(20));
-        self.harness.node.poll_timers();
-        self.harness.drain().unwrap();
+        while let Some(at) = self.harness.node.catch_up_deadline() {
+            std::thread::sleep(at.saturating_duration_since(std::time::Instant::now()));
+            self.harness.node.on_deadline().unwrap();
+            self.harness.drain().unwrap();
+        }
     }
 
     fn what(&self) -> What {

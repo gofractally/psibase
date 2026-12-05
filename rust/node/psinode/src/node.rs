@@ -65,6 +65,9 @@ pub struct Node {
     /// have been taken in without being executed, and how many. `None`:
     /// nothing waits.
     pub(crate) catch_up_waiting: Option<(std::time::Instant, u32)>,
+    /// Catch-up: the fork database's `blocks_executed` and `execute_time`
+    /// before the last run, from which the pace of that run is taken.
+    pub(crate) catch_up_pace: (u64, std::time::Duration),
 
     // shortest_path_routing
     pub routing: RoutingState,
@@ -157,6 +160,7 @@ impl Node {
             actions: VecDeque::new(),
             connected: Vec::new(),
             catch_up_waiting: None,
+            catch_up_pace: (0, std::time::Duration::ZERO),
             routing: RoutingState::new(),
             self_: AccountNumber::default(),
             active_producers: [None, None],
@@ -293,8 +297,12 @@ impl Node {
         // have been had each been executed when it came (a signature of a
         // block's state needs that state; a routing envelope is unwrapped
         // into this function, so what it carries is covered too).
-        if self.catch_up_waiting.is_some() && !matches!(message, Message::Block(_)) {
-            self.execute_what_waits()?;
+        // (All of them: a run is executed a slice at a time, and what
+        // this message is about may be in its last slice.)
+        if !matches!(message, Message::Block(_)) {
+            while self.catch_up_waiting.is_some() {
+                self.execute_what_waits()?;
+            }
         }
         match message {
             // routing_base (the link consumes it; a mock link may pass it on)

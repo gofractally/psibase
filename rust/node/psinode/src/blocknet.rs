@@ -81,6 +81,8 @@ fn from_wire(xid: &ExtendedBlockId) -> Xid {
 pub const CATCH_UP_AGE: std::time::Duration = std::time::Duration::from_secs(10);
 /// How many blocks of the past are executed as one run, at most.
 pub const CATCH_UP_RUN: u32 = 256;
+/// How much work a run is sized for.
+pub const CATCH_UP_RUN_TIME: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long blocks of the past wait for more of them, at most.
 pub const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
@@ -558,22 +560,55 @@ impl Node {
             return false;
         }
         let (since, waiting) = self.catch_up_waiting.unwrap_or((std::time::Instant::now(), 0));
-        if waiting + 1 >= CATCH_UP_RUN || since.elapsed() >= CATCH_UP_WAIT {
+        if waiting + 1 >= self.catch_up_run() || since.elapsed() >= CATCH_UP_WAIT {
             return false;
         }
         self.catch_up_waiting = Some((since, waiting + 1));
         true
     }
 
+    /// How many blocks a run may have: about [`CATCH_UP_RUN_TIME`] of work
+    /// at the pace the last blocks were executed, and at most
+    /// [`CATCH_UP_RUN`]. Whatever comes for this thread while a run is
+    /// executed waits for it (a signal to stop, a query; a message of a
+    /// peer has all of the run executed first, `Node::dispatch`), so a run
+    /// of heavy blocks is a short one.
+    fn catch_up_run(&self) -> u32 {
+        let (blocks, time) = (self.chain.blocks_executed, self.chain.execute_time);
+        let (blocks, time) = (
+            blocks.saturating_sub(self.catch_up_pace.0),
+            time.saturating_sub(self.catch_up_pace.1),
+        );
+        if blocks == 0 || time.is_zero() {
+            // Nothing to go by yet: a short run, which gives the pace.
+            return 16;
+        }
+        let per_block = time.as_secs_f64() / blocks as f64;
+        ((CATCH_UP_RUN_TIME.as_secs_f64() / per_block) as u32).clamp(psinode_native::fork_db::CATCH_UP_MIN as u32 + 1, CATCH_UP_RUN)
+    }
+
     /// Executes the blocks that were taken in ([`Self::wait_for_more_of_the_past`])
     /// and whatever came with them.
     pub(crate) fn execute_what_waits(&mut self) -> ForkResult<()> {
         self.catch_up_waiting = None;
-        self.switch_fork()
+        // The pace is that of the run before this one.
+        let before = (self.chain.blocks_executed, self.chain.execute_time);
+        let result = self.switch_fork();
+        if self.chain.blocks_executed != before.0 {
+            self.catch_up_pace = before;
+        }
+        // A slice of a run was executed and more of it waits: due at once,
+        // after whatever else waits for this thread (a signal to stop
+        // first of all).
+        if std::mem::take(&mut self.chain.more_waits) && result.is_ok() {
+            let now = std::time::Instant::now();
+            self.catch_up_waiting = Some((now.checked_sub(CATCH_UP_WAIT).unwrap_or(now), 0));
+        }
+        result
     }
 
     /// When blocks that wait are executed whether or not more come.
-    pub(crate) fn catch_up_deadline(&self) -> Option<std::time::Instant> {
+    pub fn catch_up_deadline(&self) -> Option<std::time::Instant> {
         self.catch_up_waiting.map(|(since, _)| since + CATCH_UP_WAIT)
     }
 
