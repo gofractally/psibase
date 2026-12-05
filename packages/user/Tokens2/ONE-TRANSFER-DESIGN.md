@@ -612,6 +612,54 @@ billing token when it opens its offers); an invited account holds nothing until 
 or not; whether it chooses its holders); a token the issuer has rejected the account for
 says so.
 
+## The issuer is an account (owner, 5 December; designed, NOT built)
+
+**owner:** "an issuer must be an account and not an NFT; the reason falls out when you
+look where the mint and retired tokens are stored and how overrides of tokens flows." The
+unissued and retired addresses are `{issuer, issuer, kind}`; the issuer's rights (take,
+freeze, approve holders) and the acceptance callback go to that account. None of it hangs
+on who owns an NFT.
+
+- **The token row's `issuer` is the source of truth.** Today it is a copy kept in step with
+  the token's NFT; the NFT goes. `create` makes no NFT: the creator is the issuer. The
+  token row loses `nft` and its index by NFT; `nftMoved`, the notify mask set at `init`, the
+  `Owned` table and the `OwnedSet` event go with it. This service then calls the `nft`
+  service nowhere.
+- **"Tokens I issue"** is a list by issuer. It is read by queries only, so it goes where the
+  by-trustee list is: the write-only database, keyed (issuer, token), written at `create`
+  and when the issuer changes. No objective secondary index, and nothing on the transfer
+  path. (Chosen, to confirm; the alternative is an objective index on the token row, which
+  would put back the cost the NFT index has today.)
+- **Changing the issuer is two acts**, so that nobody is made an issuer unasked:
+  `offerIssuer(token, account)` by the issuer (an account, or none to withdraw the offer),
+  kept in the token row; `takeIssuer(token)` by the account offered, which must have
+  ACCEPTED the token (it becomes the trustee of unissued, retired and its own treasury).
+  Event `IssuerSet(token, issuer)`, public, and a history entry. **What moves: one name in
+  the token row.** Unissued and retired are the token row's numbers; the old issuer's
+  treasury is its own balance and stays its own.
+- **Renouncing** is the issuer's explicit act (`renounce(token)`: the issuer becomes none),
+  replacing "the NFT was burned". After it: nothing more is minted; no take; no freeze, and
+  frozen bits stop binding (as built); no approving of holders (the token is open to all);
+  the symbol stays. **Burning** (chosen, to confirm): still possible. With no issuer the
+  retired address is named with the token service's own account, `{tokens, tokens,
+  retired}`, so a holder can always destroy what it holds; it was refused when the issuer
+  was gone, which strands nothing but lets nobody reduce supply. Irreversible.
+- **Creation is an acceptance**: the creator's balance row is opened, and the `Accepted`
+  event is emitted for it like any other.
+- **With acceptance:** the callback of section C goes to the issuer account.
+- **Mint and burn** then read the token row and write it with one index less (by symbol
+  only): expected 2 gets and the token row's put with one secondary index rewritten where
+  it rewrites two today (measured today: 5 gets, 4 puts, 2 removes; expected after: 4 gets,
+  3 puts, 1 remove; to measure when built). No call to `nft` on any path (already so since
+  the issuer was cached).
+- **Symbol** asks who may put a symbol on a token: it reads the token's `nft` and asks the
+  `nft` service for its owner (`symbol.assign`, `newToken`, `buyFor`); that becomes
+  `getToken(token).issuer`. `newToken` creates the token as the sender (`call_as`), who is
+  then its issuer with no NFT to hand over. Nothing else in the tree uses a tokens2
+  token's NFT as authority (Exchange, Fractals and the rest call the old `tokens`).
+- **Replaces** decisions 7, 8 and 29 of `DECISIONS-FOR-REVIEW.md` and every "NFT burned"
+  clause in this document.
+
 ## As built: sizes
 
 The action service's wasm, built on this Mac (arm64, rustc 1.100.0), before at
