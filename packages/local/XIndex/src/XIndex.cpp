@@ -8,6 +8,7 @@
 #include <services/user/Events.hpp>
 
 #include <cstring>
+#include <memory>
 #include <vector>
 
 using namespace psibase;
@@ -37,15 +38,22 @@ void XIndex::run(std::uint32_t blockNum)
    check(getSender() == AccountNumber{}, "Wrong sender");
    // Reserved before it is registered, and not let go of: the chain thread
    // writes here until this call returns.
-   std::vector<char> region(regionBytes);
-   raw::eventsRegion(region.data(), regionBytes);
+   // Not a vector: that would write zeros over all 16 MiB of it at the
+   // start of every block (seen as a third of the block thread's time in a
+   // Rust node's replay, where this runs on that thread), and the instance's
+   // memory then has every one of those pages to give back when it is
+   // dropped. Nothing is read of the region but what the node says it wrote
+   // (`eventsWait`), so what it holds before that does not matter.
+   const auto  owned  = std::make_unique_for_overwrite<char[]>(regionBytes);
+   char* const region = owned.get();
+   raw::eventsRegion(region, regionBytes);
 
    const bool    stores   = chainStoresEvents();
    std::uint32_t consumed = 0;  // of the region
    std::uint32_t stored   = 0;  // history events of the block so far
    for (;;)
    {
-      auto upTo = raw::eventsWait(region.data(), regionBytes, consumed);
+      auto upTo = raw::eventsWait(region, regionBytes, consumed);
       if (upTo == finished || upTo == abandoned)
          return;
       if (upTo == restart)
@@ -59,9 +67,9 @@ void XIndex::run(std::uint32_t blockNum)
       {
          std::uint32_t size;
          std::uint64_t service;
-         std::memcpy(&size, region.data() + consumed, 4);
-         std::memcpy(&service, region.data() + consumed + 4, 8);
-         std::span<const char> bytes{region.data() + consumed + 12, size};
+         std::memcpy(&size, region + consumed, 4);
+         std::memcpy(&service, region + consumed + 4, 8);
+         std::span<const char> bytes{region + consumed + 12, size};
          consumed += 12 + size;
          // The emitting service wrote these bytes; nothing has looked at
          // them yet
