@@ -511,8 +511,33 @@ const HISTORY_FIELDS: &str = "tokenId a b c d fromKind toKind fromTag toTag amou
 /// transaction taken, part of one given back); without it those are left
 /// out, by naming the billing service and its fuel kind to the query.
 pub fn history_query(user: &str, token: u32, first: u32, after: &str, fuel_use: bool) -> Result<String> {
+    history_of_query(user, token, None, first, after, fuel_use)
+}
+
+/// The same of ONE address of one token (`token` is then required): the
+/// movements in and out of it, which the service reads from its index of
+/// addresses. `user` is one of the address's two accounts. For a transfer
+/// that waits these are its two events: the one that sent it and, once it
+/// ended, the one that ended it.
+pub fn address_history_query(user: &str, token: u32, at: &Addr, first: u32, after: &str) -> Result<String> {
+    if token == 0 {
+        return Err(query_error("an address's history is of one token"));
+    }
+    history_of_query(user, token, Some(at), first, after, true)
+}
+
+fn history_of_query(user: &str, token: u32, at: Option<&Addr>, first: u32, after: &str, fuel_use: bool) -> Result<String> {
     let user = account(user)?;
     let mut args = format!("user: \"{user}\", last: {}", page_size(first));
+    if let Some(at) = at {
+        args = format!(
+            "trustee: \"{}\", beneficiary: \"{}\", kind: {}, tag: \"{}\", {args}",
+            AccountNumber::new(at.trustee),
+            AccountNumber::new(at.beneficiary),
+            at.kind,
+            tag_text(at.tag)
+        );
+    }
     if token != 0 {
         args.push_str(&format!(", tokenId: {token}"));
     }
@@ -531,6 +556,161 @@ pub fn history_query(user: &str, token: u32, first: u32, after: &str, fuel_use: 
         "query {{ history({args}) {{ edges {{ cursor node {{ block {{ blockTime }} \
          {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
     ))
+}
+
+// ---------------------------------------------------------------------
+// One token's addresses: every row the user is a party of
+
+/// An address's terms, each bit as a plain yes or no. (On an account's
+/// own balance `strangers_deposit` is "accept": what others send lands.)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TermsData {
+    pub trustee_withdraws: bool,
+    pub beneficiary_withdraws: bool,
+    pub strangers_deposit: bool,
+    pub kept_at_zero: bool,
+    pub all_or_nothing: bool,
+}
+
+pub fn terms_of(bits: u8) -> TermsData {
+    TermsData {
+        trustee_withdraws: bits & terms::TRUSTEE_WITHDRAWS != 0,
+        beneficiary_withdraws: bits & terms::BENEFICIARY_WITHDRAWS != 0,
+        strangers_deposit: bits & terms::ANYONE_DEPOSITS != 0,
+        kept_at_zero: bits & terms::KEEP_ZERO != 0,
+        all_or_nothing: bits & terms::ALL_OR_NOTHING != 0,
+    }
+}
+
+/// The terms an escrow is set up with, as the service takes them. Funds
+/// nobody could take out are refused here as the service refuses them.
+pub fn terms_bits(t: &TermsData) -> Result<u8> {
+    if !t.trustee_withdraws && !t.beneficiary_withdraws {
+        return Err(query_error("somebody has to be able to take the funds out: the trustee, the beneficiary, or both"));
+    }
+    let bit = |on: bool, bit: u8| if on { bit } else { 0 };
+    Ok(bit(t.trustee_withdraws, terms::TRUSTEE_WITHDRAWS)
+        | bit(t.beneficiary_withdraws, terms::BENEFICIARY_WITHDRAWS)
+        | bit(t.strangers_deposit, terms::ANYONE_DEPOSITS)
+        | bit(t.kept_at_zero, terms::KEEP_ZERO)
+        | bit(t.all_or_nothing, terms::ALL_OR_NOTHING))
+}
+
+/// The escrow a trustee sets up before it is funded: its address
+/// `{me, beneficiary, kind, tag}` and its terms as the service takes them.
+/// Refused in words where the service would refuse it, and where it would
+/// leave nothing: an escrow of a kind below a trustee's own, one for
+/// oneself with no kind, and one that is neither kept at zero nor has a
+/// standing order (an empty row with neither is not stored).
+pub fn escrow_to_set_up(me: &str, beneficiary: &str, kind: u8, tag: &str, terms: &TermsData, order: bool) -> Result<(Addr, u8)> {
+    if kind < kind::FIRST_FREE {
+        return Err(query_error(format!("{kind} is not a kind of your own: those are {} and up", kind::FIRST_FREE)));
+    }
+    let addr = address(me, beneficiary, kind, tag)?;
+    let bits = terms_bits(terms)?;
+    if !order && !terms.kept_at_zero {
+        return Err(query_error("an empty escrow stays only if it is kept at zero or has your standing order: choose one"));
+    }
+    Ok((addr, bits))
+}
+
+/// One row of a token as its trustee and its beneficiary read it: an own
+/// balance, an escrow, or a transfer that waits (kind 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressLine {
+    pub token_id: u32,
+    pub trustee: String,
+    pub beneficiary: String,
+    pub kind: u8,
+    pub tag: String,
+    pub amount: String,
+    pub terms: TermsData,
+    /// The token's issuer has frozen it.
+    pub frozen: bool,
+    /// The standing orders for proofs of what leaves it.
+    pub trustee_proves: bool,
+    pub beneficiary_proves: bool,
+    /// For a transfer that waits: what its sender said; empty otherwise,
+    /// and where the history could not be read.
+    pub memo: String,
+}
+
+/// A page of the rows of ONE token that the user is a party of, from both
+/// of the service's lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressPage {
+    pub rows: Vec<AddressLine>,
+    /// Where each list goes on (the cursor to ask the next page with);
+    /// `None`: the list was read to its end, or was not asked for.
+    pub next_mine: Option<String>,
+    pub next_held: Option<String>,
+    /// The block the page was read at.
+    pub block: u32,
+}
+
+/// ONE query for a page of each of the user's two lists within one
+/// token: `first` rows of the rows it is the beneficiary of (`mine`) and
+/// of those it is the trustee of for somebody else (`heldByMe`), each
+/// after its own cursor (empty: from the start; `None`: that list is not
+/// asked for), and the block they are read at. Read the answer with
+/// [`address_page_from_json`].
+pub fn addresses_query(user: &str, token: u32, first: u32, after_mine: Option<&str>, after_held: Option<&str>) -> Result<String> {
+    let user = account(user)?;
+    let plain = |b: u8| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-' || b == b'/';
+    let part = |list: List, after: Option<&str>| -> Result<String> {
+        let Some(after) = after else {
+            return Ok(String::new());
+        };
+        if after.len() > 80 || !after.bytes().all(plain) {
+            return Err(ErrorType::BadCursor(after.to_string()));
+        }
+        let after = if after.is_empty() { String::new() } else { format!(", after: \"{after}\"") };
+        Ok(format!(
+            "{}(user: \"{user}\", tokenId: {token}, first: {}{after}) {{ edges {{ node {{ {ROW_FIELDS} }} }} pageInfo {{ hasNextPage }} }} ",
+            list.field(),
+            page_size(first)
+        ))
+    };
+    if after_mine.is_none() && after_held.is_none() {
+        return Err(query_error("neither list is asked for"));
+    }
+    Ok(format!("query {{ {}{}headBlock }}", part(List::Mine, after_mine)?, part(List::HeldByMe, after_held)?))
+}
+
+/// The answer to [`addresses_query`], as the view of that page (for the
+/// waiting transfers whose memos are then asked for: [`waiting_in`]) and
+/// the block it was read at. [`address_page`] makes the page of it.
+pub fn address_view_from_json(json: &str, me: u64) -> Result<(View, u32)> {
+    list_page_from_json(json, me)
+}
+
+/// The page a view of [`address_view_from_json`] shows. `precision`: the
+/// token's decimal places; `memos`: what the senders of its waiting
+/// transfers said.
+pub fn address_page(view: &View, block: u32, precision: u8, memos: &Memos) -> AddressPage {
+    let rows = view
+        .rows
+        .iter()
+        .map(|((token, addr), row)| AddressLine {
+            token_id: *token,
+            trustee: account_name(addr.trustee),
+            beneficiary: account_name(addr.beneficiary),
+            kind: addr.kind,
+            tag: tag_text(addr.tag),
+            amount: decimal::format(row.amount, precision),
+            terms: terms_of(row.terms),
+            frozen: row.orders & orders::FROZEN != 0,
+            trustee_proves: row.orders & orders::TRUSTEE_PROVES != 0,
+            beneficiary_proves: row.orders & orders::BENEFICIARY_PROVES != 0,
+            memo: memos.get(&(*token, *addr)).cloned().unwrap_or_default(),
+        })
+        .collect();
+    AddressPage {
+        rows,
+        next_mine: held_through(view, List::Mine),
+        next_held: held_through(view, List::HeldByMe),
+        block,
+    }
 }
 
 // ---------------------------------------------------------------------

@@ -319,7 +319,8 @@ them; most are `transfer` between two addresses.
 | `mint` | `mint` | Issuer `m` | C4 |
 | `transfer` out of any address of one's own token, by the issuer's right (what was `recall`): destroyed, or into the issuer's balance | `take` | Issuer `r`, `t`; `:take`, `:takeback` | (not yet in `wallet_test.py`) |
 | `freeze` | `freeze` | Issuer `z`, `v`; `:freeze`, `:unfreeze` | (not yet in `wallet_test.py`) |
-| `setOrder` | (none: the wallet sets no standing order) | | |
+| `setOrder` | `set_order` (place or withdraw one's standing order); `set_up_escrow` (a trustee opens an escrow before it is funded) | (the page's Addresses screen; none in the terminal view) | (not yet in `wallet_test.py`) |
+| `transfer` between any two addresses, as the rule allows | `transfer` | (the page's Addresses screen) | (not yet in `wallet_test.py`) |
 | `setTokenConf` | `set_flag` | Issuer `f` | C4 |
 | `setIcon`, `removeIcon` | `set_icon`, `remove_icon` (with sites' plugin) | Issuer `i`, `x` | C4, C5 |
 | `setSymbol` | `name_token`, `unname_token`; `buy_symbol` (with symbol's plugin) | Issuer `e`, `u`, `y` | C4, C5 |

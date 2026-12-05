@@ -334,6 +334,52 @@ impl home::Guest for Tokens2Plugin {
     }
 }
 
+/// A page of history, as `me` reads it: the answer to `query`, with the
+/// sending memo of every waiting transfer that ended on the page.
+fn activity_page(me: &str, query: String) -> Result<types::ActivityPage, Error> {
+    let raw = logic::history_from_json(&server::post_graphql_get_json(&query)?)?;
+    let precisions: BTreeMap<u32, u8> =
+        fetch_tokens(&raw.token_ids())?.into_iter().map(|(id, info)| (id, info.precision)).collect();
+    let mut page = raw.page(me, &precisions)?;
+    // A waiting transfer that ended on this page and was sent before
+    // it: what its sender said is in the sending event, one query for
+    // all of them.
+    let unpaired = page.unpaired();
+    if !unpaired.is_empty() {
+        page.supply_sent_memos(&sent_memos(me, &unpaired));
+    }
+    Ok(types::ActivityPage {
+        items: page
+            .items
+            .into_iter()
+            .map(|line| types::Activity {
+                cursor: line.cursor,
+                kind: line.kind,
+                token_id: line.token_id,
+                from_holder: line.from_holder,
+                from_owner: line.from_owner,
+                from_kind: line.from_kind,
+                to_holder: line.to_holder,
+                to_owner: line.to_owner,
+                to_kind: line.to_kind,
+                waiting_tag: line.waiting_tag,
+                sent_memo: line.sent_memo,
+                by: line.by,
+                effect: match line.effect {
+                    "incoming" => types::BalanceEffect::Incoming,
+                    "outgoing" => types::BalanceEffect::Outgoing,
+                    _ => types::BalanceEffect::Neither,
+                },
+                amount: line.amount,
+                memo: line.memo,
+                time: line.time,
+            })
+            .collect(),
+        next: page.next,
+        block: page.block,
+    })
+}
+
 /// The transfer `tag` that `creditor` sent and `debitor` has not accepted.
 fn waiting(creditor: AccountNumber, debitor: AccountNumber, tag: &str) -> Result<Address, Error> {
     Ok(Address { trustee: creditor, beneficiary: debitor, kind: kind::PENDING, tag: logic::pending_tag(tag)? })
@@ -462,6 +508,39 @@ impl Transfer for Tokens2Plugin {
         let memo_text = memo(memo_text)?;
         let amount = amount_of(token_id, &amount)?;
         Tokens2::add_to_tx().burn(token_id, units(amount), memo_text);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn set_order(token_id: u32, at: types::Address, on: bool) -> Result<(), Error> {
+        Tokens2::add_to_tx().setOrder(token_id, address(&at)?, on, None);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn set_up_escrow(
+        token_id: u32,
+        beneficiary: String,
+        kind: u8,
+        tag: String,
+        terms: types::EscrowTerms,
+        order: bool,
+    ) -> Result<(), Error> {
+        let me = me()?.to_string();
+        let terms = logic::TermsData {
+            trustee_withdraws: terms.trustee_withdraws,
+            beneficiary_withdraws: terms.beneficiary_withdraws,
+            strangers_deposit: terms.strangers_deposit,
+            kept_at_zero: terms.kept_at_zero,
+            all_or_nothing: terms.all_or_nothing,
+        };
+        let (addr, bits) = logic::escrow_to_set_up(&me, &beneficiary, kind, &tag, &terms, order)?;
+        let at = Address::of(&addr);
+        // The trustee's own act opens the row, with its standing order.
+        Tokens2::add_to_tx().setOrder(token_id, at.clone(), true, Some(bits));
+        if !order {
+            Tokens2::add_to_tx().setOrder(token_id, at, false, None);
+        }
         Ok(())
     }
 }
@@ -607,48 +686,57 @@ impl Queries for Tokens2Plugin {
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
     fn history(token_id: u32, first: u32, after: String) -> Result<types::ActivityPage, Error> {
         let me = current_user()?;
-        let query = logic::history_query(&me, token_id, first, &after, false)?;
-        let raw = logic::history_from_json(&server::post_graphql_get_json(&query)?)?;
-        let precisions: BTreeMap<u32, u8> = fetch_tokens(&raw.token_ids())?
-            .into_iter()
-            .map(|(id, info)| (id, info.precision))
-            .collect();
-        let mut page = raw.page(&me, &precisions)?;
-        // A waiting transfer that ended on this page and was sent before
-        // it: what its sender said is in the sending event, one query for
-        // all of them.
-        let unpaired = page.unpaired();
-        if !unpaired.is_empty() {
-            page.supply_sent_memos(&sent_memos(&me, &unpaired));
-        }
-        Ok(types::ActivityPage {
-            items: page
-                .items
+        activity_page(&me, logic::history_query(&me, token_id, first, &after, false)?)
+    }
+
+    // One address's history is its two accounts' to read: the wallet's own
+    // pages only.
+    #[psibase_plugin::authorized(High)]
+    fn address_history(token_id: u32, at: types::Address, first: u32, after: String) -> Result<types::ActivityPage, Error> {
+        let me = current_user()?;
+        let addr = logic::address(&at.trustee, &at.beneficiary, at.kind, &at.tag)?;
+        activity_page(&me, logic::address_history_query(&me, token_id, &addr, first, &after)?)
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn addresses(
+        token_id: u32,
+        first: u32,
+        after_mine: Option<String>,
+        after_held: Option<String>,
+    ) -> Result<types::AddressPage, Error> {
+        let user = current_user()?;
+        let query = logic::addresses_query(&user, token_id, first, after_mine.as_deref(), after_held.as_deref())?;
+        let (view, block) = logic::address_view_from_json(&server::post_graphql_get_json(&query)?, current_account()?)?;
+        let precision = fetch_token(token_id)?.precision;
+        let memos = sent_memos(&user, &logic::waiting_in(&view));
+        let page = logic::address_page(&view, block, precision, &memos);
+        Ok(types::AddressPage {
+            rows: page
+                .rows
                 .into_iter()
-                .map(|line| types::Activity {
-                    cursor: line.cursor,
-                    kind: line.kind,
-                    token_id: line.token_id,
-                    from_holder: line.from_holder,
-                    from_owner: line.from_owner,
-                    from_kind: line.from_kind,
-                    to_holder: line.to_holder,
-                    to_owner: line.to_owner,
-                    to_kind: line.to_kind,
-                    waiting_tag: line.waiting_tag,
-                    sent_memo: line.sent_memo,
-                    by: line.by,
-                    effect: match line.effect {
-                        "incoming" => types::BalanceEffect::Incoming,
-                        "outgoing" => types::BalanceEffect::Outgoing,
-                        _ => types::BalanceEffect::Neither,
+                .map(|row| types::AddressRow {
+                    token_id: row.token_id,
+                    trustee: row.trustee,
+                    beneficiary: row.beneficiary,
+                    kind: row.kind,
+                    tag: row.tag,
+                    amount: row.amount,
+                    terms: types::EscrowTerms {
+                        trustee_withdraws: row.terms.trustee_withdraws,
+                        beneficiary_withdraws: row.terms.beneficiary_withdraws,
+                        strangers_deposit: row.terms.strangers_deposit,
+                        kept_at_zero: row.terms.kept_at_zero,
+                        all_or_nothing: row.terms.all_or_nothing,
                     },
-                    amount: line.amount,
-                    memo: line.memo,
-                    time: line.time,
+                    frozen: row.frozen,
+                    trustee_proves: row.trustee_proves,
+                    beneficiary_proves: row.beneficiary_proves,
+                    memo: row.memo,
                 })
                 .collect(),
-            next: page.next,
+            next_mine: page.next_mine,
+            next_held: page.next_held,
             block: page.block,
         })
     }

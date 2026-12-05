@@ -151,6 +151,21 @@ pub struct Held {
     pub frozen: bool,
 }
 
+/// An escrow's terms in plain words (tokens2's `terms` bits): who may
+/// take funds out of it, who may put funds in, and how it behaves. Fixed
+/// when an escrow opens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct EscrowTerms {
+    pub trustee_withdraws: bool,
+    pub beneficiary_withdraws: bool,
+    /// Somebody other than its two accounts may deposit.
+    pub strangers_deposit: bool,
+    /// The row stays when it is empty.
+    pub kept_at_zero: bool,
+    /// Funds leave it only as the whole amount.
+    pub all_or_nothing: bool,
+}
+
 /// A sub-account: an amount of a token the user sets apart under a name,
 /// holding it for themselves. On the chain it is an escrow whose trustee
 /// and beneficiary are both the user, of a type of the user's own and a
@@ -1376,6 +1391,26 @@ interface! {
         /// What the user, as a trustee, offers for escrows of a type of
         /// their own (tokens2's `setOffer`; `terms` none: no offer).
         fn set_offer(token: u32, kind: u8, terms: Option<u8>) -> Receipt;
+        /// THE ONE RULE, for the wallet's own view: moves `amount` of
+        /// `token` from one address to another, as the signed-in user,
+        /// with `memo`. What the user may take from `from` and what
+        /// happens at `to` are the service's to say: a withdrawal from
+        /// what somebody holds for the user, a deposit into what the user
+        /// holds for somebody, a release of it.
+        fn transfer(token: u32, from: Address, to: Address, amount: String, memo: String) -> Receipt;
+        /// Places (`on`) or withdraws the user's own standing order on an
+        /// address the user is the trustee or the beneficiary of
+        /// (tokens2's `setOrder`): while it is placed, every transfer out
+        /// of that address emits an event that can be proven to another
+        /// chain. It moves nothing.
+        fn set_order(token: u32, address: Address, on: bool) -> Receipt;
+        /// Sets an escrow up before it is funded: the user, as its
+        /// trustee, opens `{user, beneficiary, kind, tag}`, empty, on
+        /// these terms and with the user's standing order (`order` false:
+        /// the order is withdrawn again in the same transaction, which
+        /// needs `kept_at_zero`, since an empty row with neither is not
+        /// stored). Only a trustee opens an escrow in its own name.
+        fn set_up_escrow(token: u32, beneficiary: String, kind: u8, tag: String, terms: EscrowTerms, order: bool) -> Receipt;
         /// Whether `custodian` would take a deposit of `token` from the
         /// signed-in user in its holding of type `kind` (16 and up), on
         /// what terms, and what it holds for them there now: one read at

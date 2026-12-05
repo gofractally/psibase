@@ -1584,3 +1584,66 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
     broker::reply(plugin, third[0].request, OK, Vec::new());
     assert!(broker::sent().iter().all(|e| e.method != "sleep"), "no news came: the wait is over, whatever the clock says");
 }
+
+/// The actions of the one transaction a command of the wallet's view submits.
+fn submitted(request: u64, method: &str, args: Vec<u8>) -> Result<Vec<(String, Vec<u8>)>, String> {
+    broker::request(plugin, VIEW, request, method, args);
+    let out = sent();
+    match out.iter().find(|e| e.method == "submit") {
+        Some(submit) => Ok(psio::from_pssz::<args::submit>(&submit.body).unwrap().actions.into_iter().map(|a| (a.method, a.data)).collect()),
+        None => Err(psio::from_pssz::<String>(&out.iter().find(|e| e.in_reply_to == Some(request)).expect("a reply").body).unwrap()),
+    }
+}
+
+#[test]
+fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_services_own_action() {
+    use psibase::ServiceWrapper;
+    let subscription = start();
+    answer(subscription, 40);
+    let n = |name: &str| psibase::AccountNumber::new(account(name));
+    let chain = |trustee: &str, beneficiary: &str, kind: u8, tag: &str| tokens2::Address { trustee: n(trustee), beneficiary: n(beneficiary), kind, tag: tag.to_string() };
+    let units = psibase::services::token_types::Quantity::new;
+    let memo = |text: &str| psibase::Memo::try_from(text.to_string()).unwrap();
+    let pack = tokens2::Wrapper::pack;
+
+    // What was "recall": the issuer's transfer out of an address, to the
+    // token's retired address (which is the issuer's) or to its own balance.
+    let bobs = api::Address::own("bob");
+    let took = submitted(41, "take", psio::to_pssz(&(1u32, bobs.clone(), "5".to_string(), "oops".to_string(), true))).unwrap();
+    let retired = chain("alice", "alice", tokens2_core::kind::RETIRED, "");
+    assert_eq!(took, [("transfer".to_string(), pack().transfer(1, chain("bob", "bob", 0, ""), retired, units(50000), memo("oops"), vec![], 0).rawData.to_vec())]);
+    let kept = submitted(42, "take", psio::to_pssz(&(1u32, api::Address::held("exchange", "bob", 16), "5".to_string(), String::new(), false))).unwrap();
+    assert_eq!(kept, [("transfer".to_string(), pack().transfer(1, chain("exchange", "bob", 16, ""), own(), units(50000), memo(""), vec![], 0).rawData.to_vec())]);
+    // The token's own addresses are not named as a source.
+    assert!(submitted(43, "take", psio::to_pssz(&(1u32, api::Address::held("alice", "alice", tokens2_core::kind::UNISSUED), "5".to_string(), String::new(), true))).is_err());
+
+    let froze = submitted(44, "freeze", psio::to_pssz(&(1u32, bobs.clone(), true))).unwrap();
+    assert_eq!(froze, [("freeze".to_string(), pack().freeze(1, chain("bob", "bob", 0, ""), true).rawData.to_vec())]);
+
+    // A standing order of the user's own, placed and withdrawn.
+    let at = api::Address::held("exchange", "alice", 16);
+    let placed = submitted(45, "set_order", psio::to_pssz(&(1u32, at.clone(), true))).unwrap();
+    assert_eq!(placed, [("setorder".to_string(), pack().setOrder(1, chain("exchange", "alice", 16, ""), true, None).rawData.to_vec())]);
+
+    // Setting an escrow up: the trustee is the user, the terms are the
+    // service's bits, and with no standing order wanted it is withdrawn
+    // again in the same transaction (which needs the row kept at zero).
+    let tag = "0000000000000000000000000000004d";
+    let terms = api::EscrowTerms { trustee_withdraws: true, all_or_nothing: true, ..api::EscrowTerms::default() };
+    let bits = tokens2_core::terms::TRUSTEE_WITHDRAWS | tokens2_core::terms::ALL_OR_NOTHING;
+    let set_up = submitted(46, "set_up_escrow", psio::to_pssz(&(1u32, "carol".to_string(), 20u8, tag.to_string(), terms.clone(), true))).unwrap();
+    assert_eq!(set_up, [("setorder".to_string(), pack().setOrder(1, chain("alice", "carol", 20, tag), true, Some(bits)).rawData.to_vec())]);
+    let said = submitted(47, "set_up_escrow", psio::to_pssz(&(1u32, "carol".to_string(), 20u8, tag.to_string(), terms.clone(), false))).unwrap_err();
+    assert!(said.contains("kept at zero"), "{said}");
+    let kept_terms = api::EscrowTerms { kept_at_zero: true, ..terms };
+    let quiet = submitted(48, "set_up_escrow", psio::to_pssz(&(1u32, "carol".to_string(), 20u8, String::new(), kept_terms, false))).unwrap();
+    assert_eq!(quiet.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["setorder", "setorder"]);
+    assert_eq!(quiet[1].1, pack().setOrder(1, chain("alice", "carol", 20, ""), false, None).rawData.to_vec());
+    // A kind below a trustee's own is refused before anything is sent.
+    assert!(submitted(49, "set_up_escrow", psio::to_pssz(&(1u32, "carol".to_string(), 1u8, String::new(), api::EscrowTerms { trustee_withdraws: true, ..Default::default() }, true))).is_err());
+
+    // THE RULE between any two addresses, and a waiting transfer's
+    // acceptance with what the receiver says.
+    let moved = submitted(50, "transfer", psio::to_pssz(&(1u32, api::Address::held("alice", "carol", 20), api::Address::own("alice"), "1".to_string(), "back".to_string()))).unwrap();
+    assert_eq!(moved, [("transfer".to_string(), pack().transfer(1, chain("alice", "carol", 20, ""), own(), units(10000), memo("back"), vec![], 0).rawData.to_vec())]);
+}

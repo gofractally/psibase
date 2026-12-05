@@ -2023,6 +2023,64 @@ impl ApiHandler for Tokens2 {
         command(did, format!("offer for type {kind} of {}", info.label()), action).await
     }
 
+    async fn transfer(&self, token: u32, from: api::Address, to: api::Address, amount: String, memo_text: String) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        let memo = memo(&memo_text)?;
+        let (source, target) = (
+            logic::address(&from.trustee, &from.beneficiary, from.kind, &from.tag)?,
+            logic::address(&to.trustee, &to.beneficiary, to.kind, &to.tag)?,
+        );
+        let info = known_token(token).await?;
+        let units = units_of(&amount, info.precision)?;
+        let action = Service::pack().transfer(token, Address::of(&source), Address::of(&target), Quantity::new(units), memo, vec![], 0);
+        let did = done(format!("Moved {} from {} to {}", amt(units, &info), from.words(), to.words()), &[]);
+        command(did, format!("{} to {}: {} {}", from.words(), to.words(), amount.trim(), info.label()), action).await
+    }
+
+    async fn set_order(&self, token: u32, address: api::Address, on: bool) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        let at = logic::address(&address.trustee, &address.beneficiary, address.kind, &address.tag)?;
+        let info = known_token(token).await?;
+        let action = Service::pack().setOrder(token, Address::of(&at), on, None);
+        let did = done(
+            match on {
+                true => format!("Your standing order is placed on {}", address.words()),
+                false => format!("Your standing order is withdrawn from {}", address.words()),
+            },
+            &[],
+        );
+        command(did, format!("{} a standing order: {} of {}", if on { "place" } else { "withdraw" }, address.words(), info.label()), action).await
+    }
+
+    async fn set_up_escrow(&self, token: u32, beneficiary: String, kind: u8, tag: String, terms: api::EscrowTerms, order: bool) -> Result<Receipt> {
+        own_view_only()?;
+        let me = signed_in()?.to_string();
+        let terms = logic::TermsData {
+            trustee_withdraws: terms.trustee_withdraws,
+            beneficiary_withdraws: terms.beneficiary_withdraws,
+            strangers_deposit: terms.strangers_deposit,
+            kept_at_zero: terms.kept_at_zero,
+            all_or_nothing: terms.all_or_nothing,
+        };
+        let (addr, bits) = logic::escrow_to_set_up(&me, &beneficiary, kind, &tag, &terms, order)?;
+        let info = known_token(token).await?;
+        // One transaction: the trustee's own act opens the row, with its
+        // standing order; where no order is wanted it is withdrawn again.
+        let open = Service::pack().setOrder(token, Address::of(&addr), true, Some(bits));
+        let request = state::request_asked(format!("set up an escrow for {beneficiary}: kind {kind} of {}", info.label())).await?;
+        let mut transaction = host::transaction();
+        transaction.add(open.method.to_string(), open.rawData.to_vec());
+        if !order {
+            let withdraw = Service::pack().setOrder(token, Address::of(&addr), false, None);
+            transaction.add(withdraw.method.to_string(), withdraw.rawData.to_vec());
+        }
+        let outcome = transaction.submit().await;
+        let did = done(format!("The escrow for @{beneficiary} is set up{}", if order { ", with your standing order" } else { "" }), &[&beneficiary]);
+        finished(request, outcome, Some(did)).await
+    }
+
     // What a custodian holds for the user is the user's own to know: the
     // wallet's own view only (the legacy plugin's `queries.custody`, with
     // the same query and the same reading of its answer: `logic`).

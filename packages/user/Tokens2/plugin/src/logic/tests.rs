@@ -921,3 +921,81 @@ fn a_live_wallet_keeps_what_senders_said_between_calls() {
     assert_eq!(live.memos.len(), 1);
     assert_eq!(wallet(&live.view, &live.memos).pending.len(), 1);
 }
+
+#[test]
+fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words() {
+    let query = addresses_query("alice", 7, 20, Some(""), Some("7/bob/1/000000000000000000000000000000a7")).unwrap();
+    assert!(query.contains(r#"mine(user: "alice", tokenId: 7, first: 20) { edges { node { tokenId trustee beneficiary kind tag amount terms orders }"#), "{query}");
+    assert!(query.contains(r#"heldByMe(user: "alice", tokenId: 7, first: 20, after: "7/bob/1/000000000000000000000000000000a7")"#), "{query}");
+    assert!(query.ends_with("headBlock }"), "{query}");
+    // A list that was read to its end is not asked for again; neither is
+    // nothing at all; and what is not a cursor is not put in a query.
+    let only = addresses_query("alice", 7, 20, None, Some("")).unwrap();
+    assert!(!only.contains("mine(") && only.contains("heldByMe("), "{only}");
+    assert!(addresses_query("alice", 7, 20, None, None).is_err());
+    assert!(addresses_query("alice", 7, 20, Some("7/Bob\" }"), None).is_err());
+
+    // From a ledger: alice sent bob a payment that waits, holds a deposit at
+    // the exchange and fuel at the billing service, and set an escrow up
+    // for carol with a standing order.
+    let (mut l, t) = world();
+    send(&mut l, "alice", Addr::own(n("bob")), t, 2550, "rent");
+    send(&mut l, "alice", Addr::escrow(n("exchange"), n("alice"), TRADING), t, 500, "");
+    send(&mut l, "alice", Addr::escrow(n(BILLING_SERVICE), n("alice"), FUEL_KIND), t, 30, "");
+    let for_carol = Addr::tagged(n("alice"), n("carol"), 20, 0x4d);
+    let all_or_nothing = TermsData { trustee_withdraws: true, all_or_nothing: true, ..TermsData::default() };
+    l.push(n("alice"), &Action::SetOrder { token: t, addr: for_carol, on: true, terms: Some(terms_bits(&all_or_nothing).unwrap()) }).unwrap();
+    let view = snapshot(&l, n("alice"), 5, &BTreeSet::new());
+    let page = address_page(&view, 5, 2, &memos_of(&l, &view));
+    assert_eq!((page.next_mine.clone(), page.next_held.clone(), page.block), (None, None, 5));
+    let row = |trustee: &str, beneficiary: &str, kind: u8| {
+        page.rows.iter().find(|r| r.trustee == trustee && r.beneficiary == beneficiary && r.kind == kind).unwrap_or_else(|| panic!("{trustee} {beneficiary} {kind}"))
+    };
+    // Her balance: hers to take, and what others send waits (no accept).
+    let own = row("alice", "alice", 0);
+    assert_eq!((own.amount.as_str(), own.terms.strangers_deposit, own.frozen), ("969.20", false, false));
+    // The payment that waits: either of the two takes it, whole; with
+    // what she said.
+    let waits = row("alice", "bob", kind::PENDING);
+    assert_eq!((waits.amount.as_str(), waits.memo.as_str(), waits.tag.len()), ("25.50", "rent", 32));
+    assert!(waits.terms.trustee_withdraws && waits.terms.beneficiary_withdraws && waits.terms.all_or_nothing);
+    // Fuel: only its trustee takes it, and anybody may add to it.
+    let fuel = row(BILLING_SERVICE, "alice", FUEL_KIND);
+    assert_eq!(fuel.terms, TermsData { trustee_withdraws: true, strangers_deposit: true, kept_at_zero: true, ..TermsData::default() });
+    // The escrow she set up: empty, on her terms, with her standing order.
+    let set_up = row("alice", "carol", 20);
+    assert_eq!((set_up.amount.as_str(), set_up.terms, set_up.trustee_proves, set_up.beneficiary_proves), ("0.00", all_or_nothing, true, false));
+    assert_eq!(set_up.tag, "0000000000000000000000000000004d");
+
+    // Terms nobody could take funds out under are refused before a
+    // transaction is made; the bits are the service's.
+    assert!(terms_bits(&TermsData { strangers_deposit: true, ..TermsData::default() }).is_err());
+    let every = TermsData { trustee_withdraws: true, beneficiary_withdraws: true, strangers_deposit: true, kept_at_zero: true, all_or_nothing: true };
+    assert_eq!(terms_bits(&every).unwrap(), terms::OFFERABLE);
+    assert_eq!(terms_of(terms::OFFERABLE), every);
+
+    // Setting an escrow up: the trustee's own kinds only, and nothing
+    // that would leave no row.
+    let (addr, bits) = escrow_to_set_up("alice", "carol", 20, "0000000000000000000000000000004d", &all_or_nothing, true).unwrap();
+    assert_eq!((addr, bits), (for_carol, terms::TRUSTEE_WITHDRAWS | terms::ALL_OR_NOTHING));
+    assert!(escrow_to_set_up("alice", "carol", 1, "", &all_or_nothing, true).is_err());
+    assert!(escrow_to_set_up("alice", "carol", 20, "", &all_or_nothing, false).is_err());
+    assert!(escrow_to_set_up("alice", "carol", 20, "", &TermsData { kept_at_zero: true, ..all_or_nothing }, false).is_ok());
+    assert!(escrow_to_set_up("alice", "Not A Name", 20, "", &all_or_nothing, true).is_err());
+
+    // A page that did not reach a list's end says where it goes on.
+    let part = snapshot_first(&l, n("alice"), 5, &BTreeSet::new(), 1);
+    let page = address_page(&part, 5, 2, &Memos::new());
+    assert_eq!(page.rows.len(), 2);
+    assert!(page.next_mine.is_some() && page.next_held.is_some());
+
+    // One address's history is asked by its address, and never without a token.
+    let query = address_history_query("bob", t, &Addr::tagged(n("alice"), n("bob"), kind::PENDING, 0xa7), 10, "").unwrap();
+    assert!(
+        query.contains(&format!(
+            r#"history(trustee: "alice", beneficiary: "bob", kind: 1, tag: "000000000000000000000000000000a7", user: "bob", last: 10, tokenId: {t})"#
+        )),
+        "{query}"
+    );
+    assert!(address_history_query("bob", 0, &Addr::own(n("bob")), 10, "").is_err());
+}

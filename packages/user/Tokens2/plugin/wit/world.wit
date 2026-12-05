@@ -81,6 +81,58 @@ interface types {
         tag: string,
     }
 
+    /// An address's terms in plain words: who may take funds out of it,
+    /// who may put funds in, and how it behaves. Fixed when an escrow
+    /// opens. (On an account's own balance `strangers-deposit` means the
+    /// account accepts the token: what others send lands.)
+    record escrow-terms {
+        trustee-withdraws: bool,
+        beneficiary-withdraws: bool,
+        /// Somebody other than its two accounts may deposit.
+        strangers-deposit: bool,
+        /// The row stays when it is empty.
+        kept-at-zero: bool,
+        /// Funds leave it only as the whole amount.
+        all-or-nothing: bool,
+    }
+
+    /// One row of a token as its trustee and its beneficiary read it: an
+    /// own balance, an escrow, or a transfer that waits (kind 1).
+    record address-row {
+        token-id: u32,
+        trustee: string,
+        beneficiary: string,
+        kind: u8,
+        tag: string,
+        amount: string,
+        terms: escrow-terms,
+        /// The token's issuer has frozen it.
+        frozen: bool,
+        /// The standing orders: while one is set, every transfer out of
+        /// the address emits an event that can be proven to another chain.
+        trustee-proves: bool,
+        beneficiary-proves: bool,
+        /// For a transfer that waits: what its sender said. Empty
+        /// otherwise, and where the history could not be read.
+        memo: string,
+    }
+
+    /// A page of the rows of one token that the user is a party of, from
+    /// both of the service's lists: the rows the user is the beneficiary
+    /// of (own balance, held for the user, waiting for the user) and those
+    /// it is the trustee of for somebody else (held for others, sent and
+    /// waiting).
+    record address-page {
+        rows: list<address-row>,
+        /// Where each list goes on: pass it back for the next page. None:
+        /// that list was read to its end (or was not asked for), so what
+        /// was loaded of it is all there is.
+        next-mine: option<string>,
+        next-held: option<string>,
+        /// The block the page was read at.
+        block: u32,
+    }
+
     /// What is at an address of a token.
     record address-state {
         amount: string,
@@ -349,6 +401,7 @@ interface live {
 /// Moving tokens. Each call is one transaction as the signed-in user.
 interface transfer {
     use host:types/types.{error};
+    use types.{address, escrow-terms};
 
     /// Sends `amount` of a token to `to`. It lands at once if `to`
     /// accepts the token and `require-ack` is false; it fails if `to`
@@ -383,6 +436,19 @@ interface transfer {
     /// beneficiary refuses the token and could withdraw it.
     deposit-for: func(token-id: u32, custodian: string, beneficiary: string, kind: u8, amount: string, memo: string) -> result<_, error>;
     burn: func(token-id: u32, amount: string, memo: string) -> result<_, error>;
+    /// Places (`on`) or withdraws the user's own standing order on an
+    /// address the user is the trustee or the beneficiary of: while it is
+    /// placed, every transfer out of that address, whoever makes it, emits
+    /// an event that can be proven to another chain. It moves nothing.
+    set-order: func(token-id: u32, at: address, on: bool) -> result<_, error>;
+    /// Sets an escrow up before it is funded: the user, as its trustee,
+    /// opens the row `{user, beneficiary, kind, tag}`, empty, on these
+    /// terms and with the user's standing order. Only a trustee opens an
+    /// escrow in its own name. With `order` false the standing order is
+    /// withdrawn again in the same transaction, which leaves a row only if
+    /// it is kept at zero (an empty row with neither is not stored): that
+    /// combination is refused.
+    set-up-escrow: func(token-id: u32, beneficiary: string, kind: u8, tag: string, terms: escrow-terms, order: bool) -> result<_, error>;
 }
 
 /// The user's own settings.
@@ -429,7 +495,7 @@ interface issuer {
 /// Reads that are not part of the live view.
 interface queries {
     use host:types/types.{error};
-    use types.{token-info, owned-token-list, activity-page, custody-terms, address, address-state};
+    use types.{token-info, owned-token-list, activity-page, custody-terms, address, address-state, address-page};
 
     /// A token's public details.
     token: func(token-id: u32) -> result<option<token-info>, error>;
@@ -456,6 +522,18 @@ interface queries {
     /// refuses anybody else: for the issuer's page, before it takes from
     /// an address or freezes it.
     address-at: func(token-id: u32, at: address) -> result<address-state, error>;
+    /// A page of the signed-in user's rows of ONE token, from both lists:
+    /// `first` of each (100 at most), each after its own cursor (empty:
+    /// from the start; none: that list is not asked for). One query, and
+    /// one more for what the senders of its waiting transfers said. Totals
+    /// summed from these rows are exact once neither list goes on.
+    addresses: func(token-id: u32, first: u32, after-mine: option<string>, after-held: option<string>) -> result<address-page, error>;
+    /// The history of ONE address of a token the signed-in user is a party
+    /// of, newest first: the movements in and out of it. For a transfer
+    /// that waits (kind 1 and its tag) these are the event that sent it
+    /// and the one that ended it, each with its own memo and with who
+    /// acted.
+    address-history: func(token-id: u32, at: address, first: u32, after: string) -> result<activity-page, error>;
 }
 
 /// For other apps: what an app that shows or moves tokens needs without
