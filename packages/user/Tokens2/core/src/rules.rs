@@ -85,6 +85,11 @@ fn world() -> (MemLedger, Tid) {
     let mut l = ledger();
     let t = l.push(ISSUER, &Action::Create { precision: 4, max_issued: 10_000 }).unwrap().unwrap();
     l.push(ISSUER, &Action::Mint { token: t, amount: 4_000, memo: String::new() }).unwrap();
+    // Everybody of the cast accepts the token (its issuer did by creating
+    // it); the users also let strangers' deposits land.
+    for account in [TRUSTEE, BEN, STRANGER, EXCHANGE] {
+        l.push(account, &Action::Accept { token: t }).unwrap();
+    }
     for user in USERS {
         l.push(user, &Action::SetState { token: t, state: State::Accept }).unwrap();
         if user != ISSUER {

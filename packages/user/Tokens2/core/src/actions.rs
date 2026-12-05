@@ -50,9 +50,16 @@ pub enum Action {
     /// moved, by somebody else's act. `what` is one of `owned::moved`.
     /// Keeps the token's issuer and the lists of who controls which token.
     NftMoved { nft: Nid, what: u8, from: Account, to: Account },
-    /// Not a transfer. What the sender does with deposits of this token
-    /// to its balance from now on: the arrival bits of its own address.
-    /// What it holds and what already waits are untouched.
+    /// ACCEPTING A TOKEN: the sender agrees to the token's issuer's
+    /// terms. It is what lets an account hold the token as a trustee at
+    /// all, its own balance and anything it holds for others; it opens
+    /// the sender's own balance row, which is never removed and is the
+    /// record of it.
+    Accept { token: Tid },
+    /// Not a transfer. What happens to strangers' deposits of this token
+    /// into the sender's balance from now on (held under their sender,
+    /// landing, refused): the arrival bits of its own address. For an
+    /// account that has accepted the token.
     SetState { token: Tid, state: State },
     /// Not a transfer. The sender, as a trustee, offers escrows of a
     /// kind in this token to anyone, on these terms; `None` withdraws the
@@ -101,6 +108,7 @@ pub fn execute<L: Ledger>(l: &mut L, service: Account, sender: Account, action: 
             transfer(l, sender, *token, None, from, to, *amount, memo, data, *flags, Some(*terms))
         }
         Action::NftMoved { nft, what, from, to } => nft_moved(l, sender, *nft, *what, *from, *to),
+        Action::Accept { token } => accept(l, sender, *token),
         Action::SetState { token, state } => set_state(l, sender, *token, *state),
         Action::SetOffer { token, kind, terms } => set_offer(l, sender, *token, *kind, *terms),
         Action::SetOrder { token, addr, on, terms } => set_order(l, sender, *token, addr, *on, *terms),
@@ -293,6 +301,8 @@ fn create<L: Ledger>(
         owned::put(l, service, id, false);
     }
     l.set_token(&Token { id, precision, flags: 0, nft, issuer, issued: 0, retired: 0, max_issued, symbol: 0 });
+    // Whoever issues a token has accepted it.
+    open_issuers_balance(l, id, issuer);
     l.emit(Audience::Public, Event::TokenCreated { token: id, precision, max_issued, nft });
     Ok(id)
 }
@@ -314,6 +324,9 @@ fn nft_moved<L: Ledger>(l: &mut L, sender: Account, nft: Nid, what: u8, from: Ac
             owned::remove(l, from, token, false);
             owned::put(l, to, token, false);
             set_issuer(l, token, to);
+            // The account that takes a token's NFT accepts the token by
+            // taking it.
+            open_issuers_balance(l, token, to);
         }
         moved::BURNED => {
             owned::remove(l, from, token, false);
@@ -437,6 +450,9 @@ fn arrive<L: Ledger>(
         // accepted), or funds going back to the account that held them
         // as trustee (cancelled, sent back, released): nothing to ask.
         if sender == account || (from.trustee == account && !from.is_of_token()) {
+            // AN ACCOUNT HOLDS A TOKEN ONLY IF IT ACCEPTED IT: its balance
+            // row is there. A claim does not accept by itself.
+            require(row.is_some(), Error::NotAccepted)?;
             return Ok(Dest::Row(i, *to, terms::OWN));
         }
         require(row.is_some() || w.l.account_exists(account), Error::NoSuchAccount)?;
@@ -486,9 +502,12 @@ fn arrive<L: Ledger>(
                 // Opened under the trustee's offer, on the trustee's
                 // terms, never the depositor's.
                 Some(offered) => offered,
-                // No offer: only its trustee opens it, by its own act.
+                // No offer: only its trustee opens it, by its own act;
+                // and a trustee holds only a token it has accepted. (A
+                // trustee with an offer accepted before it could offer.)
                 None => {
                     require(sender == to.trustee, Error::NotOpen)?;
+                    require(w.row(&Addr::own(to.trustee)).is_some(), Error::NotAccepted)?;
                     terms::DEFAULT
                 }
             }
@@ -616,13 +635,44 @@ fn transfer<L: Ledger>(
 
 // ---- what is not a transfer: an address's settings ----
 
+/// ACCEPTING A TOKEN. The balance row is the record: opened here, at
+/// zero, and never removed. Accepting again is nothing. (The token row
+/// is read: no row is made for a token that does not exist, and the
+/// issuer is told who holds its token.)
+fn accept<L: Ledger>(l: &mut L, sender: Account, token: Tid) -> Result<Option<Tid>> {
+    let t = get_token(l, token)?;
+    let own = Addr::own(sender);
+    if l.row(token, &own).is_none() {
+        l.set_row(token, &own, Some(&Row::own()), false);
+        let readers = if t.issuer == 0 { vec![sender] } else { vec![sender, t.issuer] };
+        l.emit(Audience::of(&dedup(readers)), Event::Accepted { token, account: sender, issuer: t.issuer });
+    }
+    Ok(None)
+}
+
+fn dedup(mut accounts: Vec<Account>) -> Vec<Account> {
+    accounts.sort_unstable();
+    accounts.dedup();
+    accounts
+}
+
+/// The balance of an account that becomes a token's issuer without an
+/// act of acceptance of its own: creating the token, or taking its NFT,
+/// is accepting it.
+fn open_issuers_balance<L: Ledger>(l: &mut L, token: Tid, issuer: Account) {
+    let own = Addr::own(issuer);
+    if issuer != 0 && l.row(token, &own).is_none() {
+        l.set_row(token, &own, Some(&Row::own()), false);
+        l.emit(Audience::of(&[issuer]), Event::Accepted { token, account: issuer, issuer });
+    }
+}
+
 fn set_state<L: Ledger>(l: &mut L, sender: Account, token: Tid, state: State) -> Result<Option<Tid>> {
-    // (The token row is read so that no row is made for a token that
-    // does not exist.)
-    get_token(l, token)?;
     let own = Addr::own(sender);
     let mut w = Work::new(l, token, None);
-    let mut row = w.row(&own).unwrap_or(Row::own());
+    // (An account that has not accepted the token has no balance to
+    // set: what is sent to it is held under its sender.)
+    let mut row = w.row(&own).ok_or(Error::NotAccepted)?;
     if State::of(row.terms) != state {
         row.terms = row.terms & !terms::ARRIVAL | state.bits();
         let i = w.slot(&own);
@@ -638,6 +688,8 @@ fn set_offer<L: Ledger>(l: &mut L, sender: Account, token: Tid, kind_: u8, offer
     require(kind_ == kind::NONE || kind_ >= kind::FIRST_FREE, Error::ReservedType)?;
     if let Some(offered) = offered {
         check_terms(offered)?;
+        // A trustee holds only a token it has accepted.
+        require(l.row(token, &Addr::own(sender)).is_some(), Error::NotAccepted)?;
     }
     if l.offer(sender, token, kind_) != offered {
         l.set_offer(sender, token, kind_, offered);
@@ -701,11 +753,13 @@ fn set_order<L: Ledger>(
             require(!addr.is_pending(), Error::ReservedType)?;
             // (No row is made for a token that does not exist.)
             w.tok()?;
-            let opens_with = if addr.is_own() {
-                require(given.is_none(), Error::BadSettings)?;
-                terms::OWN
-            } else {
+            // (An own balance is opened by accepting the token, and by
+            // nothing else.)
+            require(!addr.is_own(), Error::NotAccepted)?;
+            let opens_with = {
                 require(sender == addr.trustee, Error::NotOpen)?;
+                // A trustee holds only a token it has accepted.
+                require(w.row(&Addr::own(sender)).is_some(), Error::NotAccepted)?;
                 require(w.known(addr.beneficiary), Error::NoSuchAccount)?;
                 // WHERE THE TRUSTEE OFFERS THIS KIND, THE ROW OPENS ON THE
                 // OFFER'S TERMS AND NO OTHER: a depositor relies on the
@@ -742,9 +796,9 @@ fn set_order<L: Ledger>(
 
 /// THE FREEZE BIT is the issuer's: only the token's issuer sets and
 /// clears it. Setting it is refused once the token is `UNFREEZABLE`;
-/// clearing never is. An own balance with no row gets one (frozen and
-/// empty, kept while frozen); an escrow that is not open has no terms
-/// to freeze and is refused.
+/// clearing never is. Only a row that exists is frozen: an escrow that
+/// is not open has no terms, and an account that has not accepted the
+/// token has no balance and can be paid nothing.
 fn freeze<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, frozen: bool) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
@@ -756,12 +810,11 @@ fn freeze<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, frozen
     let mut row = match w.rows[i].now {
         Some(row) => row,
         None if !frozen => return Ok(None),
-        None => {
-            require(addr.is_own(), Error::NotOpen)?;
-            // (No row is made for a name that is nobody's.)
-            require(w.l.account_exists(addr.trustee), Error::NoSuchAccount)?;
-            Row::own()
-        }
+        // Nothing is frozen where there is no row: an escrow that is not
+        // open has no terms, and a balance that is not there is that of
+        // an account that has not accepted the token, where nothing can
+        // land.
+        None => return Err(Error::NotOpen),
     };
     if (row.orders & orders::FROZEN != 0) != frozen {
         row.orders = if frozen { row.orders | orders::FROZEN } else { row.orders & !orders::FROZEN };

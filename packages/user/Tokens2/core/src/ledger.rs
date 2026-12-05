@@ -130,8 +130,10 @@ pub struct Row {
 impl Row {
     /// THE REMOVAL RULE. Whether a row at `addr` like this one need not
     /// be stored: nothing in it, not kept at zero, not frozen, no
-    /// standing order on it, and, for an own balance, the default
-    /// arrival (ask). One exception: the temporary escrow of a transfer
+    /// standing order on it. AN OWN BALANCE IS NEVER REMOVED: its row's
+    /// existence is the record that its account accepted the token
+    /// (`Action::Accept`), which no transfer then has to look up
+    /// anywhere else. One exception: the temporary escrow of a transfer
     /// that waits goes when it is empty whatever standing order it had
     /// (it is taken whole, once, and nobody reads it again).
     pub const fn is_empty(&self, addr: &Addr) -> bool {
@@ -139,7 +141,7 @@ impl Row {
             && self.terms & terms::KEEP_ZERO == 0
             && self.orders & orders::FROZEN == 0
             && (self.orders & orders::PROVES == 0 || addr.is_pending())
-            && !(addr.is_own() && self.terms & terms::ARRIVAL != 0)
+            && !addr.is_own()
     }
     /// The row an own balance starts as: nothing, and ask.
     pub const fn own() -> Row {

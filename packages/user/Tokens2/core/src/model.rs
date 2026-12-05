@@ -467,6 +467,7 @@ pub mod fuzz {
                 on: r.below(2) == 0,
                 terms: (r.below(4) == 0).then(|| r.below(128) as u8),
             },
+            6 if r.below(2) == 0 => Action::Accept { token },
             6 => Action::SetState { token, state: r.pick(&[State::Ask, State::Accept, State::Reject]) },
             7 => Action::SetOffer {
                 token,

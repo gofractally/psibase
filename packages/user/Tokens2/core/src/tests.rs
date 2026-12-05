@@ -61,6 +61,9 @@ fn token(l: &mut MemLedger, owner: Account, amount: Amount) -> Tid {
 fn world() -> (MemLedger, Tid) {
     let mut l = ledger();
     let t = token(&mut l, ALICE, 1000);
+    for account in [BOB, CAROL, DAVE, EXCHANGE, VSERVER] {
+        l.push(account, &Action::Accept { token: t }).unwrap();
+    }
     l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(EXCHANGE_TERMS) }).unwrap();
     l.push(VSERVER, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }).unwrap();
     (l, t)

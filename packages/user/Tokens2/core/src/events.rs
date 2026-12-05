@@ -81,10 +81,15 @@ pub enum Event {
     /// `terms` are the row's terms (0 for an own balance): the row may
     /// have been opened by this very act, so a reader may not have it.
     OrdersSet { token: Tid, addr: Addr, terms: u8, orders: u8 },
+    // History, to the account and the token's issuer
+    /// `account` accepted `token`: it agreed to its issuer's terms, and
+    /// may hold it from now on (its own balance exists). `issuer` is the
+    /// token's issuer then (0 for none), who is told who holds its token.
+    Accepted { token: Tid, account: Account, issuer: Account },
 }
 
 /// How many kinds of event there are. A service may have at most 56.
-pub const EVENT_COUNT: u8 = 11;
+pub const EVENT_COUNT: u8 = 12;
 /// Events with a number up to this are history; the rest are UI.
 pub const LAST_HISTORY: u8 = 2;
 
@@ -112,11 +117,13 @@ impl Event {
             Event::SymbolSet { .. } => 8,
             Event::OwnedSet { .. } => 9,
             Event::OrdersSet { .. } => 10,
+            Event::Accepted { .. } => 11,
         }
     }
 
     pub fn kind(&self) -> Kind {
-        if self.index() <= LAST_HISTORY {
+        // (`Accepted` came after the UI events were numbered.)
+        if self.index() <= LAST_HISTORY || matches!(self, Event::Accepted { .. }) {
             Kind::History
         } else {
             Kind::Ui
@@ -169,6 +176,9 @@ impl Event {
                 w.u32(*token);
                 put_addr(&mut w, addr);
                 w.u8(*terms).u8(*orders);
+            }
+            Event::Accepted { token, account, issuer } => {
+                w.u32(*token).u64(*account).u64(*issuer);
             }
         }
         w.0
@@ -226,6 +236,7 @@ impl Event {
                 },
             },
             10 => Event::OrdersSet { token: r.u32()?, addr: get_addr(&mut r)?, terms: r.u8()?, orders: r.u8()? },
+            11 => Event::Accepted { token: r.u32()?, account: r.u64()?, issuer: r.u64()? },
             _ => return None,
         };
         r.end()?;
@@ -238,6 +249,13 @@ impl Event {
         let mut accounts = match self {
             Event::StateSet { account: a, .. } | Event::OwnedSet { account: a, .. } => vec![*a],
             Event::OrdersSet { addr, .. } => addr.parties(),
+            Event::Accepted { account, issuer, .. } => {
+                if *issuer == 0 {
+                    vec![*account]
+                } else {
+                    vec![*account, *issuer]
+                }
+            }
             Event::Transferred { from, to, .. } => {
                 let mut both = from.parties();
                 both.extend(to.parties());

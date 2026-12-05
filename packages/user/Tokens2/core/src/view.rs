@@ -394,6 +394,12 @@ impl View {
                     });
                 }
             }
+            Event::Accepted { token, account, .. } => {
+                // The reader's balance of the token exists from now on.
+                if *account == me {
+                    self.change(*token, &Addr::own(me), Some(Row::own()), |_| {});
+                }
+            }
             Event::OrdersSet { token, addr, terms, orders } => {
                 // (The row may have been opened by this act.)
                 let absent = if addr.is_own() { Row::own() } else { Row { amount: 0, terms: *terms, orders: 0 } };
