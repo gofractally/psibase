@@ -81,6 +81,7 @@ fn recorded_events_take_the_first_query_to_the_last() {
         eprintln!("{user:>8} watching {watch:?}: {applied} events applied, views agree");
     }
     // The recording has to have exercised the stream, not just sat there.
-    // Of the thirteen kinds: all but the icon, the system token and the symbol.
-    assert!(kinds_seen.len() >= 9, "only these events were recorded: {kinds_seen:?}");
+    // Of the eleven kinds: all but the two of an icon, the symbol, and a
+    // change of a row's orders outside a transfer (a freeze).
+    assert!(kinds_seen.len() >= 7, "only these events were recorded: {kinds_seen:?}");
 }

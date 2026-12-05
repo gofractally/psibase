@@ -28,7 +28,8 @@ use psibase_plugin::{trust::*, *};
 use std::collections::BTreeMap;
 use tokens2::{Address, Wrapper as Tokens2};
 use tokens2_core::view::{TokenInfo, View};
-use tokens2_core::{kind, State};
+use tokens2_core::ledger::Addr;
+use tokens2_core::{flag, kind, State};
 
 use logic::{HOME_PAGE_APP, RESOURCE_APP};
 
@@ -47,7 +48,7 @@ impl TrustConfig for Tokens2Plugin {
                 "Seeing your token balances, pending transfers, tokens held for you, settings and history",
                 "Sending, accepting, declining, cancelling, withdrawing and burning your tokens",
                 "Choosing which tokens arrive without your acceptance, and which are refused",
-                "Minting and recalling tokens you own, and changing their settings",
+                "Minting tokens you own, taking them from and freezing any address, and changing their settings",
             ],
         }
     }
@@ -135,8 +136,9 @@ fn token_info(details: logic::TokenDetails) -> types::TokenInfo {
         precision: details.precision,
         symbol: details.symbol,
         unrecallable: details.unrecallable,
+        unfreezable: details.unfreezable,
         issued: details.issued,
-        burned: details.burned,
+        retired: details.retired,
         max_issued: details.max_issued,
         icon_hash: details.icon_hash,
     }
@@ -150,8 +152,8 @@ fn token_state(state: State) -> types::TokenState {
     }
 }
 
-fn wallet(view: &View) -> types::Wallet {
-    let data = logic::wallet(view);
+fn wallet(live: &logic::Live) -> types::Wallet {
+    let data = logic::wallet(&live.view, &live.memos);
     types::Wallet {
         user: data.user,
         block: data.block,
@@ -167,6 +169,7 @@ fn wallet(view: &View) -> types::Wallet {
                 held_for_me: line.held_for_me,
                 held_for_others: line.held_for_others,
                 state: token_state(line.state),
+                frozen: line.frozen,
             })
             .collect(),
         pending: data
@@ -179,6 +182,7 @@ fn wallet(view: &View) -> types::Wallet {
                 amount: line.amount,
                 memo: line.memo,
                 tag: line.tag,
+                frozen: line.frozen,
             })
             .collect(),
         held_for_me: data
@@ -193,6 +197,7 @@ fn wallet(view: &View) -> types::Wallet {
                 tag: line.tag,
                 withdrawable: line.withdrawable,
                 whole_only: line.whole_only,
+                frozen: line.frozen,
             })
             .collect(),
         more_balances: data.more_balances,
@@ -201,8 +206,22 @@ fn wallet(view: &View) -> types::Wallet {
     }
 }
 
-fn live_view(view: &View, restart: bool) -> types::LiveView {
-    types::LiveView { state: view.to_bytes(), wallet: wallet(view), restart }
+fn live_view(live: &logic::Live, restart: bool) -> types::LiveView {
+    types::LiveView { state: live.to_bytes(), wallet: wallet(live), restart }
+}
+
+/// What the senders of these waiting transfers said: ONE query of the
+/// history, whatever their number. A history that cannot be read (its
+/// index of addresses is still being built) leaves them without a memo
+/// and does not fail the wallet.
+fn sent_memos(user: &str, waiting: &[logic::Waiting]) -> logic::Memos {
+    let Ok(Some(query)) = logic::sent_memos_query(user, waiting) else {
+        return logic::Memos::new();
+    };
+    server::post_graphql_get_json(&query)
+        .ok()
+        .and_then(|json| logic::sent_memos_from_json(&json, waiting).ok())
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------
@@ -221,24 +240,38 @@ impl Live for Tokens2Plugin {
         Ok(logic::snapshot_query(accounts::get_current_user().as_deref(), &watch)?)
     }
 
+    // The query was run over the socket; the memos of the transfers that
+    // already wait are in no row, and are read here from the history, once.
+    // Those of transfers sent from now on come with their events.
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
     fn open(answer: String, block: u32, watch: Vec<u32>) -> Result<types::LiveView, Error> {
         let watch = logic::watch_list(&watch)?;
         let view = logic::view_from_snapshot(&answer, current_account()?, block, &watch)?;
-        Ok(live_view(&view, false))
+        let memos = match accounts::get_current_user() {
+            Some(user) => sent_memos(&user, &logic::waiting_in(&view)),
+            None => logic::Memos::new(),
+        };
+        Ok(live_view(&logic::Live { view, memos }, false))
     }
 
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
     fn apply(state: Vec<u8>, block: u32, events: Vec<Vec<u8>>) -> Result<types::LiveView, Error> {
-        let mut view = View::from_bytes(&state).ok_or(ErrorType::BadState)?;
+        let mut live = logic::Live::from_bytes(&state).ok_or(ErrorType::BadState)?;
         // A view is one account's. If somebody else is signed in now,
         // it is not theirs to continue.
-        if current_account()? != view.me {
-            return Ok(live_view(&view, true));
+        if current_account()? != live.view.me {
+            return Ok(live_view(&live, true));
         }
-        let consistent = logic::apply_bodies(&mut view, block, &events);
-        supply_missing(&mut view)?;
-        Ok(live_view(&view, !consistent))
+        let consistent = match logic::block_events(&live.view, block, &events) {
+            Some(events) => {
+                let consistent = live.view.apply_block(block, &events);
+                logic::keep_memos(&mut live.memos, &live.view, &events);
+                consistent
+            }
+            None => true,
+        };
+        supply_missing(&mut live.view)?;
+        Ok(live_view(&live, !consistent))
     }
 }
 
@@ -306,6 +339,11 @@ fn waiting(creditor: AccountNumber, debitor: AccountNumber, tag: &str) -> Result
     Ok(Address { trustee: creditor, beneficiary: debitor, kind: kind::PENDING, tag: logic::pending_tag(tag)? })
 }
 
+/// An address a page named, as the actions take it.
+fn address(named: &types::Address) -> Result<Address, Error> {
+    Ok(Address::of(&logic::address(&named.trustee, &named.beneficiary, named.kind, &named.tag)?))
+}
+
 fn me() -> Result<AccountNumber, Error> {
     account(&current_user()?)
 }
@@ -323,7 +361,7 @@ fn deposit_into(
     let to = Address { trustee: account(custodian)?, beneficiary, kind, tag: String::new() };
     let amount = amount_of(token_id, &amount)?;
     let memo_text = memo(memo_text)?;
-    Tokens2::add_to_tx().transfer(token_id, Address::own(me()?), to, units(amount), memo_text, vec![], false);
+    Tokens2::add_to_tx().transfer(token_id, Address::own(me()?), to, units(amount), memo_text, vec![], 0);
     Ok(())
 }
 
@@ -339,37 +377,39 @@ impl Transfer for Tokens2Plugin {
         let (to, memo_text) = (account(&to)?, memo(memo_text)?);
         let amount = amount_of(token_id, &amount)?;
         let from = Address::own(me()?);
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(to), units(amount), memo_text, vec![], require_ack);
+        let flags = if require_ack { flag::WAIT } else { 0 };
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(to), units(amount), memo_text, vec![], flags);
         Ok(())
     }
 
     // Accepting is the receiver moving the waiting transfer into its own
     // balance; declining is the receiver sending it back; cancelling is
-    // the sender taking it back. Each moves all of it.
+    // the sender taking it back. Each moves all of it, and each is a
+    // transfer of its own with the memo of whoever makes it.
     #[psibase_plugin::authorized(High)]
-    fn accept(token_id: u32, creditor: String, tag: String, amount: String) -> Result<(), Error> {
-        let me = me()?;
+    fn accept(token_id: u32, creditor: String, tag: String, amount: String, memo_text: String) -> Result<(), Error> {
+        let (me, memo_text) = (me()?, memo(memo_text)?);
         let from = waiting(account(&creditor)?, me, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), no_memo(), vec![], false);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0);
         Ok(())
     }
 
     #[psibase_plugin::authorized(High)]
-    fn decline(token_id: u32, creditor: String, tag: String, amount: String) -> Result<(), Error> {
-        let creditor = account(&creditor)?;
+    fn decline(token_id: u32, creditor: String, tag: String, amount: String, memo_text: String) -> Result<(), Error> {
+        let (creditor, memo_text) = (account(&creditor)?, memo(memo_text)?);
         let from = waiting(creditor, me()?, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(creditor), units(amount), no_memo(), vec![], false);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(creditor), units(amount), memo_text, vec![], 0);
         Ok(())
     }
 
     #[psibase_plugin::authorized(High)]
-    fn cancel(token_id: u32, debitor: String, tag: String, amount: String) -> Result<(), Error> {
-        let me = me()?;
+    fn cancel(token_id: u32, debitor: String, tag: String, amount: String, memo_text: String) -> Result<(), Error> {
+        let (me, memo_text) = (me()?, memo(memo_text)?);
         let from = waiting(me, account(&debitor)?, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), no_memo(), vec![], false);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0);
         Ok(())
     }
 
@@ -413,7 +453,7 @@ impl Transfer for Tokens2Plugin {
         };
         let from = Address { trustee: account(&custodian)?, beneficiary: me, kind, tag };
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), no_memo(), vec![], false);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), no_memo(), vec![], 0);
         Ok(())
     }
 
@@ -465,18 +505,31 @@ impl Issuer for Tokens2Plugin {
         Ok(())
     }
 
+    // What was "recall": an ordinary transfer out of the address, which
+    // the service lets the token's issuer make by its right. To the retired
+    // address (which is the issuer's) it is destroyed, as recall did.
     #[psibase_plugin::authorized(High)]
-    fn recall(token_id: u32, from: String, amount: String, memo_text: String) -> Result<(), Error> {
-        let (from, memo_text) = (account(&from)?, memo(memo_text)?);
+    fn take(token_id: u32, from: types::Address, amount: String, memo_text: String, destroy: bool) -> Result<(), Error> {
+        let (me, memo_text) = (me()?, memo(memo_text)?);
+        let from = address(&from)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().recall(token_id, Address::own(from), units(amount), memo_text);
+        let to = if destroy { Addr::retired(me.value) } else { Addr::own(me.value) };
+        Tokens2::add_to_tx().transfer(token_id, from, Address::of(&to), units(amount), memo_text, vec![], 0);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn freeze(token_id: u32, at: types::Address, frozen: bool) -> Result<(), Error> {
+        Tokens2::add_to_tx().freeze(token_id, address(&at)?, frozen);
         Ok(())
     }
 
     #[psibase_plugin::authorized(High)]
     fn set_flag(token_id: u32, flag: types::TokenFlag, enabled: bool) -> Result<(), Error> {
+        // The service's numbers for a token's settings (`setTokenConf`).
         let index = match flag {
             types::TokenFlag::Unrecallable => 0,
+            types::TokenFlag::Unfreezable => 1,
         };
         Tokens2::add_to_tx().setTokenConf(token_id, index, enabled);
         Ok(())
@@ -554,13 +607,20 @@ impl Queries for Tokens2Plugin {
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
     fn history(token_id: u32, first: u32, after: String) -> Result<types::ActivityPage, Error> {
         let me = current_user()?;
-        let query = logic::history_query(&me, token_id, first, &after)?;
+        let query = logic::history_query(&me, token_id, first, &after, false)?;
         let raw = logic::history_from_json(&server::post_graphql_get_json(&query)?)?;
         let precisions: BTreeMap<u32, u8> = fetch_tokens(&raw.token_ids())?
             .into_iter()
             .map(|(id, info)| (id, info.precision))
             .collect();
-        let page = raw.page(&me, &precisions)?;
+        let mut page = raw.page(&me, &precisions)?;
+        // A waiting transfer that ended on this page and was sent before
+        // it: what its sender said is in the sending event, one query for
+        // all of them.
+        let unpaired = page.unpaired();
+        if !unpaired.is_empty() {
+            page.supply_sent_memos(&sent_memos(&me, &unpaired));
+        }
         Ok(types::ActivityPage {
             items: page
                 .items
@@ -571,8 +631,12 @@ impl Queries for Tokens2Plugin {
                     token_id: line.token_id,
                     from_holder: line.from_holder,
                     from_owner: line.from_owner,
+                    from_kind: line.from_kind,
                     to_holder: line.to_holder,
                     to_owner: line.to_owner,
+                    to_kind: line.to_kind,
+                    waiting_tag: line.waiting_tag,
+                    sent_memo: line.sent_memo,
                     effect: match line.effect {
                         "incoming" => types::BalanceEffect::Incoming,
                         "outgoing" => types::BalanceEffect::Outgoing,
@@ -599,8 +663,18 @@ impl Queries for Tokens2Plugin {
             withdrawable: found.withdrawable,
             whole_only: found.whole_only,
             opened: found.opened,
+            frozen: found.frozen,
             held: found.held,
         })
+    }
+
+    // The node refuses this to anybody but the address's two accounts and
+    // the token's issuer; the wallet's own pages only.
+    #[psibase_plugin::authorized(High)]
+    fn address_at(token_id: u32, at: types::Address) -> Result<types::AddressState, Error> {
+        let addr = logic::address(&at.trustee, &at.beneficiary, at.kind, &at.tag)?;
+        let found = logic::address_from_json(&server::post_graphql_get_json(&logic::address_query(token_id, &addr))?)?;
+        Ok(types::AddressState { amount: found.amount, exists: found.exists, frozen: found.frozen })
     }
 }
 
@@ -613,7 +687,7 @@ impl Helpers for Tokens2Plugin {
         let user = current_user()?;
         let json = server::post_graphql_get_json(&logic::snapshot_query(Some(&user), &[])?)?;
         let view = logic::view_from_snapshot(&json, current_account()?, 0, &[])?;
-        let wallet = logic::wallet(&view);
+        let wallet = logic::wallet(&view, &logic::Memos::new());
         Ok(logic::user_balances(&wallet)
             .into_iter()
             .map(|line| types::UserBalance {
@@ -631,7 +705,7 @@ impl Helpers for Tokens2Plugin {
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP, RESOURCE_APP])]
     fn get_user_balance(token_id: u32) -> Result<Option<types::UserBalance>, Error> {
         let user = current_user()?;
-        let json = server::post_graphql_get_json(&logic::holding_query(&user, token_id)?)?;
+        let json = server::post_graphql_get_json(&logic::balance_query(&user, token_id)?)?;
         Ok(logic::user_balance_from_json(&json)?.map(|line| types::UserBalance {
             token_id: line.token_id,
             balance: line.balance,
@@ -772,7 +846,7 @@ impl Standing for Tokens2Plugin {
         // Counted before it is sent, and for good.
         permission.record(amount, &said, now);
         save_permission(&user, &permission);
-        Tokens2::add_to_tx().transfer(token_id, from, to, units(amount), memo_text, vec![], false);
+        Tokens2::add_to_tx().transfer(token_id, from, to, units(amount), memo_text, vec![], 0);
         Ok(())
     }
 

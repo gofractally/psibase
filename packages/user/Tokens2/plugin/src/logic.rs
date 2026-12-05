@@ -8,15 +8,33 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use tokens2_core::events::{self, Event};
-use tokens2_core::ledger::{claimable, held_key, Addr};
-use tokens2_core::view::{Escrow, Holding, TokenInfo, View, PAGE};
-use tokens2_core::{decimal, kind, setting, token_flag, Hash, State};
+use tokens2_core::ledger::{claimable, held_key, mine_key, Addr, Row, RowKey};
+use tokens2_core::view::{TokenInfo, View, PAGE};
+use tokens2_core::{decimal, kind, orders, terms, token_flag, Hash, State};
 
 /// The token service's account name, and its site.
 pub const SERVICE: &str = "tokens2";
 /// The most tokens one query names, and the largest page of history.
 pub const MAX_IDS: usize = 100;
 pub const DEFAULT_PAGE: u32 = 50;
+
+/// The account of the network's billing service, which holds each
+/// account's prepaid fuel as an escrow of a kind of its own. The token
+/// service knows nothing of fuel; the wallet tells that one escrow apart
+/// by (this trustee, [`FUEL_KIND`]) to word it and to leave its use out
+/// of the history.
+pub const BILLING_SERVICE: &str = "vserver";
+/// The kind the billing service holds an account's fuel under:
+/// `psibase::services::virtual_server::KIND_FUEL`, which is the token
+/// service's first free kind + 15. Written here as a number until that
+/// declaration exports it; this is the one place.
+pub const FUEL_KIND: u8 = kind::FIRST_FREE + 15;
+
+/// Whether an address is the fuel the billing service holds for an
+/// account.
+pub fn is_fuel(trustee: &str, kind: u8) -> bool {
+    kind == FUEL_KIND && trustee == BILLING_SERVICE
+}
 
 type Result<T> = core::result::Result<T, ErrorType>;
 
@@ -135,43 +153,29 @@ pub fn temp_icon_path(hash: &Hash) -> String {
 // ---------------------------------------------------------------------
 // The text of the queries
 
-const TOKEN_FIELDS: &str = "id precision flags nft issued burned maxIssued iconHash symbol";
+const TOKEN_FIELDS: &str = "id precision flags nft issued retired maxIssued iconHash symbol";
 
-const ESCROW_FIELDS: &str = "tokenId trustee beneficiary kind tag amount settings memo data";
+const ROW_FIELDS: &str = "tokenId trustee beneficiary kind tag amount terms orders";
 
-const HOLDING_FIELDS: &str = "tokenId own heldForOthers heldForMe state claimable { trustee kind amount settings }";
-
-/// One of the four lists of an account that a view is started from.
+/// One of the two lists of an account that a view is started from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum List {
-    /// The account's records, by token: its figures for each token, and
-    /// the escrows kept in the record.
-    Holdings,
-    /// The escrows with rows of their own that are held for the account.
-    HeldForMe,
-    /// The transfers that wait for the account.
-    WaitingForMe,
-    /// The transfers the account sent that wait.
-    WaitingFromMe,
+    /// The rows the account is the beneficiary of: its own balances, what
+    /// is held for it, the transfers that wait for it.
+    Mine,
+    /// The rows the account is the trustee of for somebody else: what it
+    /// holds for others, the transfers it sent that wait.
+    HeldByMe,
 }
 
 impl List {
-    pub const ALL: [List; 4] = [List::Holdings, List::HeldForMe, List::WaitingForMe, List::WaitingFromMe];
+    pub const ALL: [List; 2] = [List::Mine, List::HeldByMe];
 
     /// The service's root field for the list.
     pub fn field(self) -> &'static str {
         match self {
-            List::Holdings => "holdings",
-            List::HeldForMe => "heldForMe",
-            List::WaitingForMe => "waitingForMe",
-            List::WaitingFromMe => "waitingFromMe",
-        }
-    }
-
-    fn fields(self) -> &'static str {
-        match self {
-            List::Holdings => HOLDING_FIELDS,
-            _ => ESCROW_FIELDS,
+            List::Mine => "mine",
+            List::HeldByMe => "heldByMe",
         }
     }
 }
@@ -181,10 +185,9 @@ impl List {
 fn list(list: List, user: &AccountNumber, first: u32, after: Option<&str>) -> String {
     let after = after.map(|cursor| format!(", after: \"{cursor}\"")).unwrap_or_default();
     format!(
-        "{}(user: \"{user}\", first: {first}{after}) {{ edges {{ node {{ {} token {{ {TOKEN_FIELDS} }} }} }} \
+        "{}(user: \"{user}\", first: {first}{after}) {{ edges {{ node {{ {ROW_FIELDS} token {{ {TOKEN_FIELDS} }} }} }} \
          pageInfo {{ hasNextPage }} }}",
         list.field(),
-        list.fields()
     )
 }
 
@@ -205,7 +208,7 @@ pub fn watch_list(watch: &[u32]) -> Result<Vec<u32>> {
 }
 
 /// The query a view starts from: the first page of each of the user's
-/// four lists and the watched tokens, read at one block. `user` is a
+/// two lists and the watched tokens, read at one block. `user` is a
 /// signed-in account's name; `None` asks for what is public, which is the
 /// watched tokens.
 pub fn snapshot_query(user: Option<&str>, watch: &[u32]) -> Result<String> {
@@ -230,21 +233,18 @@ pub fn snapshot_query(user: Option<&str>, watch: &[u32]) -> Result<String> {
 /// have come or gone inside it move the end of the service's first page
 /// and not the end of what the view holds.
 pub fn held_through(view: &View, which: List) -> Option<String> {
-    let name = |account: u64| AccountNumber::new(account).to_string();
-    match which {
-        List::Holdings => view.reach.holdings.map(|token| token.to_string()),
-        List::HeldForMe => view
-            .reach
-            .held
-            .map(|(token, trustee, kind, tag)| format!("{token}/{}/{kind}/{}", name(trustee), tag_text(tag))),
-        List::WaitingForMe => {
-            view.reach.waiting_for_me.map(|(token, sender, tag)| format!("{token}/{}/{}", name(sender), tag_text(tag)))
-        }
-        List::WaitingFromMe => view
-            .reach
-            .waiting_from_me
-            .map(|(token, receiver, tag)| format!("{token}/{}/{}", name(receiver), tag_text(tag))),
-    }
+    let end = match which {
+        List::Mine => view.reach.mine,
+        List::HeldByMe => view.reach.held,
+    };
+    end.map(|key| row_cursor(&key))
+}
+
+/// A row's key in one of its two accounts' lists as the service writes a
+/// cursor: `token/account/kind/tag`, the account being the OTHER one of
+/// the address (the trustee in `mine`, the beneficiary in `heldByMe`).
+pub fn row_cursor((token, other, kind, tag): &RowKey) -> String {
+    format!("{token}/{}/{kind}/{}", AccountNumber::new(*other), tag_text(*tag))
 }
 
 /// A page of one of the user's lists past what a view holds: `first` rows
@@ -265,12 +265,12 @@ pub fn list_page_query(user: &str, which: List, first: u32, after: &str) -> Resu
 
 /// A page of what `trustee` holds for `user` within ONE token: `first`
 /// rows after `after` (a cursor [`held_through`] gave, or the last row's
-/// key of the page before; empty: from the start). These are the escrows
-/// with rows of their own; an account's own pockets are the ones it holds
-/// for itself (`trustee` = `user`). With it, the block the page is read
-/// at. The same shape as [`list_page_query`] gives for
-/// [`List::HeldForMe`]: read the answer with [`list_page_from_json`].
-pub fn held_for_me_within_query(user: &str, token: u32, trustee: &str, first: u32, after: &str) -> Result<String> {
+/// key of the page before; empty: from the start). An account's own
+/// balance and its own pockets are the ones it holds for itself (`trustee`
+/// = `user`). With it, the block the page is read at. The same shape as
+/// [`list_page_query`] gives for [`List::Mine`]: read the answer with
+/// [`list_page_from_json`].
+pub fn mine_within_query(user: &str, token: u32, trustee: &str, first: u32, after: &str) -> Result<String> {
     let user = account(user)?;
     let trustee = account(trustee)?;
     let plain = |b: u8| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-' || b == b'/';
@@ -279,16 +279,15 @@ pub fn held_for_me_within_query(user: &str, token: u32, trustee: &str, first: u3
     }
     let after = if after.is_empty() { String::new() } else { format!(", after: \"{after}\"") };
     Ok(format!(
-        "query {{ heldForMe(user: \"{user}\", tokenId: {token}, trustee: \"{trustee}\", first: {}{after}) \
-         {{ edges {{ node {{ {} token {{ {TOKEN_FIELDS} }} }} }} pageInfo {{ hasNextPage }} }} headBlock }}",
+        "query {{ mine(user: \"{user}\", tokenId: {token}, trustee: \"{trustee}\", first: {}{after}) \
+         {{ edges {{ node {{ {ROW_FIELDS} token {{ {TOKEN_FIELDS} }} }} }} pageInfo {{ hasNextPage }} }} headBlock }}",
         page_size(first),
-        List::HeldForMe.fields()
     ))
 }
 
 /// What the wallet says before the user deposits with a custodian, or
 /// takes back from it: of the escrow without a tag that `custodian` holds,
-/// or would hold, for the user under one of its types.
+/// or would hold, for the user under one of its kinds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Custody {
     /// A deposit by the user would be taken there.
@@ -299,35 +298,40 @@ pub struct Custody {
     pub whole_only: bool,
     /// There is an escrow there already (it may hold nothing).
     pub opened: bool,
+    /// The token's issuer has frozen the escrow: nothing goes in and
+    /// nothing comes out until it is unfrozen.
+    pub frozen: bool,
     /// What is held for the user there now, as the token writes amounts.
     pub held: String,
 }
 
-/// One query for [`Custody`]: what `custodian` offers for the type, the
+/// One query for [`Custody`]: what `custodian` offers for the kind, the
 /// escrow without a tag it holds for `user`, and the token's precision.
-/// Only a type a trustee gives its own meaning (16 and up): the others
-/// are the service's (a transfer that waits, fuel) and nobody deposits
-/// into them by hand. Read the answer with [`custody_from_json`].
+/// Only a kind a trustee gives its own meaning (16 and up): the others
+/// are the token rule's own (a transfer that waits, unissued, retired) and
+/// nobody deposits into them by hand. Read the answer with
+/// [`custody_from_json`].
 pub fn custody_query(user: &str, token: u32, custodian: &str, kind: u8) -> Result<String> {
     let user = account(user)?;
     let custodian = account(custodian)?;
     if kind < kind::FIRST_FREE {
-        return Err(query_error(format!("{kind} is not a type a custodian holds deposits under")));
+        return Err(query_error(format!("{kind} is not a kind a custodian holds deposits under")));
     }
     if user == custodian {
         return Err(query_error("an account is not its own custodian"));
     }
     Ok(format!(
         "query {{ offer(tokenId: {token}, account: \"{custodian}\", kind: {kind}) \
-         escrow(tokenId: {token}, trustee: \"{custodian}\", beneficiary: \"{user}\", kind: {kind}, tag: \"\") {{ amount settings }} \
+         address(tokenId: {token}, trustee: \"{custodian}\", beneficiary: \"{user}\", kind: {kind}, tag: \"\") {{ amount terms orders }} \
          token(tokenId: {token}) {{ precision }} }}"
     ))
 }
 
 #[derive(Deserialize)]
-struct CustodyEscrowJson {
+struct CustodyRowJson {
     amount: String,
-    settings: u8,
+    terms: u8,
+    orders: u8,
 }
 
 #[derive(Deserialize)]
@@ -338,36 +342,99 @@ struct CustodyTokenJson {
 #[derive(Deserialize)]
 struct CustodyData {
     offer: Option<u8>,
-    escrow: Option<CustodyEscrowJson>,
+    address: Option<CustodyRowJson>,
     token: Option<CustodyTokenJson>,
 }
 
 /// The terms are the escrow's own where there is one, and the offer's
 /// where there is none: that is the service's rule. An escrow that exists
-/// takes its beneficiary's deposit by ITS settings, whatever its trustee
-/// offers now; with none, the offer opens one on the offer's terms; with
-/// neither, nothing can be deposited and nothing is held.
+/// takes its beneficiary's deposit whatever its trustee offers now; with
+/// none, the offer opens one on the offer's terms; with neither, nothing
+/// can be deposited and nothing is held. A frozen escrow takes nothing and
+/// gives nothing up.
 pub fn custody_from_json(json: &str) -> Result<Custody> {
     let data: CustodyData = data(json)?;
     let precision = data.token.ok_or_else(|| query_error("no such token"))?.precision;
-    let held = match &data.escrow {
-        Some(escrow) => raw_amount(&escrow.amount)?,
+    let held = match &data.address {
+        Some(row) => raw_amount(&row.amount)?,
         None => 0,
     };
-    let terms = data.escrow.as_ref().map(|escrow| escrow.settings).or(data.offer);
+    let frozen = data.address.as_ref().is_some_and(|row| row.orders & orders::FROZEN != 0);
+    let terms = data.address.as_ref().map(|row| row.terms).or(data.offer);
     Ok(Custody {
-        takes_deposits: terms.is_some_and(|settings| settings & setting::AUTO_DEPOSIT != 0),
+        takes_deposits: terms.is_some() && !frozen,
         withdrawable: terms.is_some_and(claimable),
-        whole_only: terms.is_some_and(|settings| settings & setting::PARTIAL == 0),
-        opened: data.escrow.is_some(),
+        whole_only: terms.is_some_and(|terms| terms & terms::ALL_OR_NOTHING != 0),
+        opened: data.address.is_some(),
+        frozen,
         held: decimal::format(held, precision),
     })
 }
 
-/// The user's record for one token, by its key, with the token.
-pub fn holding_query(user: &str, token: u32) -> Result<String> {
+/// The user's own balance of one token, by its key, with the token.
+pub fn balance_query(user: &str, token: u32) -> Result<String> {
     let user = account(user)?;
-    Ok(format!("query {{ holding(user: \"{user}\", tokenId: {token}) {{ own token {{ {TOKEN_FIELDS} }} }} }}"))
+    Ok(format!(
+        "query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"\") \
+         {{ amount token {{ {TOKEN_FIELDS} }} }} }}"
+    ))
+}
+
+/// One address of a token, as its trustee, its beneficiary and the token's
+/// issuer may read it: for the issuer's page, before it takes from an
+/// address or freezes it. Read the answer with [`address_from_json`].
+pub fn address_query(token: u32, addr: &Addr) -> String {
+    format!(
+        "query {{ address(tokenId: {token}, trustee: \"{}\", beneficiary: \"{}\", kind: {}, tag: \"{}\") \
+         {{ amount terms orders }} token(tokenId: {token}) {{ precision }} }}",
+        AccountNumber::new(addr.trustee),
+        AccountNumber::new(addr.beneficiary),
+        addr.kind,
+        tag_text(addr.tag)
+    )
+}
+
+/// What is at an address: the amount as the token writes it, and its row's
+/// bits. An address with no row holds nothing and is not frozen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddressData {
+    pub amount: String,
+    /// There is a row there.
+    pub exists: bool,
+    pub frozen: bool,
+    pub terms: u8,
+    pub orders: u8,
+}
+
+pub fn address_from_json(json: &str) -> Result<AddressData> {
+    let data: CustodyData = data(json)?;
+    let precision = data.token.ok_or_else(|| query_error("no such token"))?.precision;
+    Ok(match data.address {
+        Some(row) => AddressData {
+            amount: decimal::format(raw_amount(&row.amount)?, precision),
+            exists: true,
+            frozen: row.orders & orders::FROZEN != 0,
+            terms: row.terms,
+            orders: row.orders,
+        },
+        None => AddressData { amount: decimal::format(0, precision), ..AddressData::default() },
+    })
+}
+
+/// An address as a person or a page names it: two account names, a kind
+/// and a tag (empty, or 32 hex digits). Unissued and retired are the
+/// token's own and are not named here.
+pub fn address(trustee: &str, beneficiary: &str, kind: u8, tag: &str) -> Result<Addr> {
+    let addr = Addr {
+        trustee: account(trustee)?.value,
+        beneficiary: account(beneficiary)?.value,
+        kind,
+        tag: tag_value(tag).ok_or_else(|| query_error("a tag is empty or 32 hex digits"))?,
+    };
+    if addr.is_of_token() || (addr.tag != 0 && addr.kind == kind::NONE) {
+        return Err(query_error("not an address"));
+    }
+    Ok(addr)
 }
 
 pub fn token_query(id: u32) -> String {
@@ -437,14 +504,22 @@ pub fn page_size(first: u32) -> u32 {
     }
 }
 
+const HISTORY_FIELDS: &str = "tokenId a b c d fromKind toKind fromTag toTag amount flags memo";
+
 /// The user's history, newest first: the service pages back from the
 /// newest with `last` and `before`. `token` 0 is every token; `after` is
-/// a cursor an earlier page gave, or empty.
-pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<String> {
+/// a cursor an earlier page gave, or empty. `fuel_use`: with what the
+/// billing service did by itself with the user's fuel (the price of each
+/// transaction taken, part of one given back); without it those are left
+/// out, by naming the billing service and its fuel kind to the query.
+pub fn history_query(user: &str, token: u32, first: u32, after: &str, fuel_use: bool) -> Result<String> {
     let user = account(user)?;
     let mut args = format!("user: \"{user}\", last: {}", page_size(first));
     if token != 0 {
         args.push_str(&format!(", tokenId: {token}"));
+    }
+    if !fuel_use {
+        args.push_str(&format!(", withoutTrustee: \"{BILLING_SERVICE}\", withoutKind: {FUEL_KIND}"));
     }
     if !after.is_empty() {
         // A cursor is a row number. Anything else is not put in a query.
@@ -456,8 +531,159 @@ pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<
     // `headBlock` beside it: the block both were read at.
     Ok(format!(
         "query {{ history({args}) {{ edges {{ cursor node {{ block {{ blockTime }} \
-         tokenId kind a b c d fromKind toKind fromTag toTag amount memo }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
+         {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
     ))
+}
+
+// ---------------------------------------------------------------------
+// The memo of a transfer that waits
+//
+// Memo and data are in no row: a waiting transfer's row is an amount. What
+// its sender said it is for is in the history event that sent it, which is
+// found by the temporary escrow's address: the token, the sender, the
+// receiver and the tag.
+
+/// A transfer that waits, or waited: the token and its temporary escrow.
+pub type Waiting = (u32, Addr);
+
+/// The most waiting transfers one query asks the sending memo of.
+pub const MAX_MEMOS: usize = 100;
+
+/// ONE query for the sending events of up to [`MAX_MEMOS`] waiting
+/// transfers the user is a party of: for each, the first event of its
+/// temporary escrow's address, which is the one that sent it. Each is a
+/// read of the history's index of addresses. `None`: none were asked for.
+/// Read the answer with [`sent_memos_from_json`], given the same list.
+pub fn sent_memos_query(user: &str, waiting: &[Waiting]) -> Result<Option<String>> {
+    let user = account(user)?;
+    if waiting.is_empty() {
+        return Ok(None);
+    }
+    let name = |account: u64| AccountNumber::new(account).to_string();
+    let parts: Vec<String> = waiting
+        .iter()
+        .take(MAX_MEMOS)
+        .enumerate()
+        .map(|(i, (token, addr))| {
+            format!(
+                "m{i}: history(user: \"{user}\", tokenId: {token}, trustee: \"{}\", beneficiary: \"{}\", \
+                 kind: {}, tag: \"{}\", first: 1) {{ edges {{ node {{ toKind toTag memo }} }} }}",
+                name(addr.trustee),
+                name(addr.beneficiary),
+                kind::PENDING,
+                tag_text(addr.tag)
+            )
+        })
+        .collect();
+    Ok(Some(format!("query {{ {} }}", parts.join(" "))))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SentJson {
+    to_kind: u8,
+    to_tag: String,
+    memo: String,
+}
+
+#[derive(Deserialize)]
+struct SentListJson {
+    edges: Vec<RowJson<SentJson>>,
+}
+
+/// What each sender said, by waiting transfer. A transfer whose sending
+/// event the answer does not have (the history does not reach back to it)
+/// is not in the map.
+pub fn sent_memos_from_json(json: &str, waiting: &[Waiting]) -> Result<Memos> {
+    let answer: BTreeMap<String, SentListJson> = data(json)?;
+    let mut memos = Memos::new();
+    for (i, key) in waiting.iter().take(MAX_MEMOS).enumerate() {
+        let sent = answer.get(&format!("m{i}")).and_then(|list| list.edges.first()).map(|edge| &edge.node);
+        // The first event of the address is the one that made it.
+        if let Some(sent) = sent.filter(|sent| sent.to_kind == kind::PENDING && tag_value(&sent.to_tag) == Some(key.1.tag)) {
+            memos.insert(*key, sent.memo.clone());
+        }
+    }
+    Ok(memos)
+}
+
+/// What the sender of each waiting transfer said it is for.
+pub type Memos = BTreeMap<Waiting, String>;
+
+/// The waiting transfers a view holds.
+pub fn waiting_in(view: &View) -> Vec<Waiting> {
+    view.rows.keys().filter(|(_, addr)| addr.is_pending()).copied().collect()
+}
+
+/// Keeps `memos` to the waiting transfers `view` holds after `events`
+/// were applied to it: the memo of one that was just sent is in its
+/// event, and one that ended is forgotten.
+pub fn keep_memos(memos: &mut Memos, view: &View, events: &[Event]) {
+    for event in events {
+        if let Event::Transferred { token, to, memo, .. } = event {
+            if to.is_pending() {
+                memos.insert((*token, *to), memo.clone());
+            }
+        }
+    }
+    memos.retain(|key, _| view.rows.contains_key(key));
+}
+
+/// A live wallet between two calls: the view, and what the senders of its
+/// waiting transfers said. Opaque to whoever holds it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Live {
+    pub view: View,
+    pub memos: Memos,
+}
+
+impl Live {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let view = self.view.to_bytes();
+        let mut bytes = Vec::with_capacity(view.len() + 8);
+        bytes.extend_from_slice(&(view.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&view);
+        bytes.extend_from_slice(&(self.memos.len() as u32).to_le_bytes());
+        for ((token, addr), memo) in &self.memos {
+            bytes.extend_from_slice(&token.to_le_bytes());
+            bytes.extend_from_slice(&addr.trustee.to_le_bytes());
+            bytes.extend_from_slice(&addr.beneficiary.to_le_bytes());
+            bytes.extend_from_slice(&addr.tag.to_le_bytes());
+            bytes.extend_from_slice(&(memo.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(memo.as_bytes());
+        }
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Live> {
+        fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+            if bytes.len() < n {
+                return None;
+            }
+            let (head, rest) = bytes.split_at(n);
+            *bytes = rest;
+            Some(head)
+        }
+        fn u32_of(bytes: &mut &[u8]) -> Option<u32> {
+            Some(u32::from_le_bytes(take(bytes, 4)?.try_into().ok()?))
+        }
+        fn u64_of(bytes: &mut &[u8]) -> Option<u64> {
+            Some(u64::from_le_bytes(take(bytes, 8)?.try_into().ok()?))
+        }
+        let mut rest = bytes;
+        let length = u32_of(&mut rest)? as usize;
+        let view = View::from_bytes(take(&mut rest, length)?)?;
+        let mut memos = Memos::new();
+        for _ in 0..u32_of(&mut rest)? {
+            let token = u32_of(&mut rest)?;
+            let (trustee, beneficiary) = (u64_of(&mut rest)?, u64_of(&mut rest)?);
+            let tag = u128::from_le_bytes(take(&mut rest, 16)?.try_into().ok()?);
+            let length = u32_of(&mut rest)? as usize;
+            let memo = String::from_utf8(take(&mut rest, length)?.to_vec()).ok()?;
+            memos.insert((token, Addr::tagged(trustee, beneficiary, kind::PENDING, tag)), memo);
+        }
+        rest.is_empty().then_some(Live { view, memos })
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -486,15 +712,6 @@ fn raw_amount(digits: &str) -> Result<u64> {
     digits.parse().map_err(|_| query_error(format!("not an amount: {digits}")))
 }
 
-fn bytes_from_hex(text: &str) -> Option<Vec<u8>> {
-    let bytes = text.as_bytes();
-    if bytes.len() % 2 != 0 {
-        return None;
-    }
-    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
-    bytes.chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect()
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenJson {
@@ -503,7 +720,7 @@ pub struct TokenJson {
     flags: u8,
     nft: u32,
     issued: String,
-    burned: String,
+    retired: String,
     max_issued: String,
     icon_hash: Option<String>,
     symbol: String,
@@ -522,7 +739,7 @@ impl TokenJson {
                 flags: self.flags,
                 nft: self.nft,
                 issued: raw_amount(&self.issued)?,
-                burned: raw_amount(&self.burned)?,
+                retired: raw_amount(&self.retired)?,
                 max_issued: raw_amount(&self.max_issued)?,
                 icon,
                 symbol: account_value(&self.symbol).map_err(|_| query_error("bad symbol"))?,
@@ -532,41 +749,20 @@ impl TokenJson {
 }
 
 #[derive(Deserialize)]
-struct InlineJson {
-    trustee: String,
-    kind: u8,
-    amount: String,
-    settings: u8,
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct HoldingJson {
-    token_id: u32,
-    own: String,
-    held_for_others: String,
-    held_for_me: String,
-    state: u8,
-    claimable: Vec<InlineJson>,
-    token: Option<TokenJson>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EscrowJson {
+struct AddressJson {
     token_id: u32,
     trustee: String,
     beneficiary: String,
     kind: u8,
     tag: String,
     amount: String,
-    settings: u8,
-    memo: String,
-    data: String,
+    terms: u8,
+    orders: u8,
     token: Option<TokenJson>,
 }
 
-impl EscrowJson {
+impl AddressJson {
     fn addr(&self) -> Result<Addr> {
         Ok(Addr {
             trustee: account_value(&self.trustee)?,
@@ -574,6 +770,9 @@ impl EscrowJson {
             kind: self.kind,
             tag: tag_value(&self.tag).ok_or_else(|| query_error("bad tag"))?,
         })
+    }
+    fn row(&self) -> Result<Row> {
+        Ok(Row { amount: raw_amount(&self.amount)?, terms: self.terms, orders: self.orders })
     }
 }
 
@@ -599,10 +798,8 @@ struct ListJson<T> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SnapshotData {
-    holdings: Option<ListJson<HoldingJson>>,
-    held_for_me: Option<ListJson<EscrowJson>>,
-    waiting_for_me: Option<ListJson<EscrowJson>>,
-    waiting_from_me: Option<ListJson<EscrowJson>>,
+    mine: Option<ListJson<AddressJson>>,
+    held_by_me: Option<ListJson<AddressJson>>,
     /// The watched tokens; a page of one list asks for none.
     #[serde(default)]
     tokens: Vec<Option<TokenJson>>,
@@ -626,8 +823,8 @@ pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Res
 /// one list's rows and nothing else, and the block it was read at. The
 /// view's `reach` for the list says whether there are more rows after the
 /// page, and [`held_through`] of this view is the cursor to ask for them
-/// with. (Of the lists that were not asked for it holds nothing; their
-/// `reach` means nothing here.)
+/// with. (Of the list that was not asked for it holds nothing; its `reach`
+/// means nothing here.)
 ///
 /// Such a page is read at a block and is not kept current: an event is
 /// not applied to it. Whoever shows it reads it again when the wallet's
@@ -656,69 +853,23 @@ fn view_of(snapshot: SnapshotData, me: u64, block: u32, watch: &[u32]) -> Result
     for watched in &snapshot.tokens {
         token(&mut view, watched)?;
     }
-    // How far a list is held: through its last row when there are more.
-    fn end<T, K>(list: &ListJson<T>, key: impl Fn(&T) -> Result<K>) -> Result<Option<K>> {
+    // The rows of a list, and how far it is held: through its last row
+    // when there are more.
+    fn rows(view: &mut View, list: &Option<ListJson<AddressJson>>, key: fn(u32, &Addr) -> RowKey) -> Result<Option<RowKey>> {
+        let Some(list) = list else {
+            return Ok(None);
+        };
+        for row in list.edges.iter().map(|edge| &edge.node) {
+            token(view, &row.token)?;
+            view.rows.insert((row.token_id, row.addr()?), row.row()?);
+        }
         match list.edges.last() {
-            Some(edge) if list.page_info.has_next_page => key(&edge.node).map(Some),
+            Some(edge) if list.page_info.has_next_page => Ok(Some(key(edge.node.token_id, &edge.node.addr()?))),
             _ => Ok(None),
         }
     }
-    if let Some(list) = &snapshot.holdings {
-        for row in list.edges.iter().map(|edge| &edge.node) {
-            token(&mut view, &row.token)?;
-            let holding = Holding {
-                own: raw_amount(&row.own)?,
-                held_for_others: raw_amount(&row.held_for_others)?,
-                held_for_me: raw_amount(&row.held_for_me)?,
-                state: State::from_u8(row.state).ok_or_else(|| query_error("bad state"))?,
-            };
-            // A record with nothing in it but offers, or escrows kept at
-            // zero, is no holding.
-            if holding != Holding::default() {
-                view.holdings.insert(row.token_id, holding);
-            }
-            for e in &row.claimable {
-                view.escrows.insert(
-                    (row.token_id, Addr::escrow(account_value(&e.trustee)?, me, e.kind)),
-                    Escrow { amount: raw_amount(&e.amount)?, settings: e.settings, ..Escrow::default() },
-                );
-            }
-        }
-        view.reach.holdings = end(list, |row| Ok(row.token_id))?;
-    }
-    fn escrows(view: &mut View, list: &Option<ListJson<EscrowJson>>) -> Result<()> {
-        for row in list.iter().flat_map(|list| &list.edges).map(|edge| &edge.node) {
-            token(view, &row.token)?;
-            view.escrows.insert(
-                (row.token_id, row.addr()?),
-                Escrow {
-                    amount: raw_amount(&row.amount)?,
-                    settings: row.settings,
-                    memo: row.memo.clone(),
-                    data: bytes_from_hex(&row.data).ok_or_else(|| query_error("bad data"))?,
-                },
-            );
-        }
-        Ok(())
-    }
-    escrows(&mut view, &snapshot.held_for_me)?;
-    escrows(&mut view, &snapshot.waiting_for_me)?;
-    escrows(&mut view, &snapshot.waiting_from_me)?;
-    if let Some(list) = &snapshot.held_for_me {
-        view.reach.held = end(list, |row| Ok(held_key(row.token_id, &row.addr()?)))?;
-    }
-    if let Some(list) = &snapshot.waiting_for_me {
-        view.reach.waiting_for_me = end(list, |row| {
-            let addr = row.addr()?;
-            Ok((row.token_id, addr.trustee, addr.tag))
-        })?;
-    }
-    if let Some(list) = &snapshot.waiting_from_me {
-        view.reach.waiting_from_me = end(list, |row| {
-            let addr = row.addr()?;
-            Ok((row.token_id, addr.beneficiary, addr.tag))
-        })?;
-    }
+    view.reach.mine = rows(&mut view, &snapshot.mine, |token, addr| mine_key(token, addr))?;
+    view.reach.held = rows(&mut view, &snapshot.held_by_me, |token, addr| held_key(token, addr))?;
     Ok(view)
 }
 
@@ -916,7 +1067,10 @@ pub fn precisions(view: &View) -> BTreeMap<u32, (u8, String)> {
 /// did that concerns them. An event that echoes what `me` did themselves
 /// tells them nothing new and gives no notice. The events do not say who
 /// acted, so that is decided by `me`'s part in the event: where it is
-/// certain somebody else acted, there is a notice.
+/// certain somebody else acted, there is a notice. (The issuer taking
+/// funds from an address is an ordinary transfer out of it, which its
+/// parties could have made themselves: where a custodian's escrow for `me`
+/// is emptied it is told as that, and otherwise it is not told apart.)
 pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Event]) -> Vec<Notice> {
     let amount = |token: u32, raw: u64| match precisions.get(&token) {
         Some((places, label)) => format!("{} {label}", decimal::format(raw, *places)),
@@ -941,7 +1095,8 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     told.push(notice(format!("{by} sent you {what}"), memo));
                 }
                 // Sent to me, and in my balance. (What I move there
-                // myself comes from an address I am a party of.)
+                // myself comes from an address I am a party of; a mint is
+                // from my own unissued address.)
                 else if to.is_own() && to.trustee == me && from.trustee != me && from.beneficiary != me {
                     let by = account_name(from.trustee);
                     told.push(notice(format!("You received {what} from {by}"), memo));
@@ -968,20 +1123,6 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     let by = account_name(from.trustee);
                     told.push(notice(format!("{by} took {what} from what it held for you"), memo));
                 }
-            }
-            // Recalled by the token's issuer from somewhere I am part of.
-            Event::Recalled { token, from, amount: raw, memo, .. } => {
-                let what = amount(*token, *raw);
-                let title = if from.is_own() && from.trustee == me {
-                    format!("The issuer recalled {what} from you")
-                } else if !from.is_own() && from.beneficiary == me {
-                    format!("The issuer recalled {what} that {} held for you", account_name(from.trustee))
-                } else if !from.is_own() && from.trustee == me {
-                    format!("The issuer recalled {what} that you held for {}", account_name(from.beneficiary))
-                } else {
-                    continue;
-                };
-                told.push(notice(title, memo));
             }
             _ => {}
         }
@@ -1021,20 +1162,20 @@ pub fn grouped(amount: &str) -> String {
 /// and how many transfers wait for the user to accept.
 pub fn card(view: &View) -> Card {
     let mut lines: Vec<(String, String)> = view
-        .holdings
+        .rows
         .iter()
-        .filter(|(_, h)| h.own != 0)
+        .filter(|((_, addr), row)| addr.is_own() && row.amount != 0)
         .take(CARD_BALANCES)
-        .map(|(token, h)| {
+        .map(|((token, _), row)| {
             let (places, label) = match view.tokens.get(token) {
                 Some(info) => (info.precision, token_label(*token, info.symbol)),
                 None => (0, token_label(*token, 0)),
             };
-            (label, grouped(&decimal::format(h.own, places)))
+            (label, grouped(&decimal::format(row.amount, places)))
         })
         .collect();
     let waiting = view
-        .escrows
+        .rows
         .keys()
         .filter(|(_, addr)| addr.is_pending() && addr.beneficiary == view.me)
         .count();
@@ -1054,8 +1195,9 @@ pub struct TokenDetails {
     pub precision: u8,
     pub symbol: String,
     pub unrecallable: bool,
+    pub unfreezable: bool,
     pub issued: String,
-    pub burned: String,
+    pub retired: String,
     pub max_issued: String,
     pub icon_hash: String,
 }
@@ -1067,6 +1209,8 @@ pub struct BalanceLine {
     pub held_for_me: String,
     pub held_for_others: String,
     pub state: State,
+    /// The token's issuer has frozen the user's own balance.
+    pub frozen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1075,8 +1219,11 @@ pub struct PendingLine {
     pub creditor: String,
     pub debitor: String,
     pub amount: String,
+    /// What the sender said it is for; empty where that is not known
+    /// (see [`Memos`]).
     pub memo: String,
     pub tag: String,
+    pub frozen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1091,6 +1238,7 @@ pub struct HeldLine {
     pub tag: String,
     pub withdrawable: bool,
     pub whole_only: bool,
+    pub frozen: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1147,26 +1295,25 @@ pub fn user_balances(wallet: &WalletData) -> Vec<UserBalanceLine> {
 }
 
 #[derive(Deserialize)]
-struct OneHoldingJson {
-    own: String,
+struct OwnBalanceJson {
+    amount: String,
     token: Option<TokenJson>,
 }
 
 #[derive(Deserialize)]
-struct HoldingData {
-    holding: Option<OneHoldingJson>,
+struct OwnBalanceData {
+    address: Option<OwnBalanceJson>,
 }
 
-/// What the user can spend of the token an answer to [`holding_query`]
+/// What the user can spend of the token an answer to [`balance_query`]
 /// is about: the line [`user_balances`] has for that token. `None`: the
 /// user holds none of it.
 pub fn user_balance_from_json(json: &str) -> Result<Option<UserBalanceLine>> {
-    let data: HoldingData = data(json)?;
-    let Some((holding, token)) = data.holding.and_then(|holding| holding.token.map(|token| (holding.own, token)))
-    else {
+    let data: OwnBalanceData = data(json)?;
+    let Some((amount, token)) = data.address.and_then(|row| row.token.map(|token| (row.amount, token))) else {
         return Ok(None);
     };
-    let own = raw_amount(&holding)?;
+    let own = raw_amount(&amount)?;
     if own == 0 {
         return Ok(None);
     }
@@ -1188,8 +1335,9 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
         precision: info.precision,
         symbol: account_name(info.symbol),
         unrecallable: info.flags & token_flag::UNRECALLABLE != 0,
+        unfreezable: info.flags & token_flag::UNFREEZABLE != 0,
         issued: amount(info.issued),
-        burned: amount(info.burned),
+        retired: amount(info.retired),
         max_issued: amount(info.max_issued),
         icon_hash: info.icon.as_ref().map(|hash| to_hex(hash)).unwrap_or_default(),
     }
@@ -1197,11 +1345,15 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
 
 /// The wallet a view shows. An amount is written with its token's
 /// decimal places; the view holds the details of every token it
-/// mentions once the missing ones have been supplied.
-pub fn wallet(view: &View) -> WalletData {
+/// mentions once the missing ones have been supplied. The figures of a
+/// balance are sums over the rows the view holds (`View::holding`).
+/// `memos`: what the senders of the waiting transfers said.
+pub fn wallet(view: &View, memos: &Memos) -> WalletData {
     let amount = |token: u32, raw: u64| {
         decimal::format(raw, view.tokens.get(&token).map_or(0, |info| info.precision))
     };
+    let frozen = |row: &Row| row.orders & orders::FROZEN != 0;
+    let me = Addr::own(view.me);
     WalletData {
         user: account_name(view.me),
         block: view.block,
@@ -1209,7 +1361,7 @@ pub fn wallet(view: &View) -> WalletData {
         moves: view.moves,
         tokens: view.tokens.iter().map(|(id, info)| token_details(*id, info)).collect(),
         balances: view
-            .holdings
+            .holdings()
             .iter()
             .map(|(token, h)| BalanceLine {
                 token_id: *token,
@@ -1217,103 +1369,105 @@ pub fn wallet(view: &View) -> WalletData {
                 held_for_me: amount(*token, h.held_for_me),
                 held_for_others: amount(*token, h.held_for_others),
                 state: h.state,
+                frozen: view.rows.get(&(*token, me)).is_some_and(frozen),
             })
             .collect(),
         pending: view
-            .escrows
-            .iter()
+            .escrows()
             .filter(|((_, addr), _)| addr.is_pending())
-            .map(|((token, addr), e)| PendingLine {
-                token_id: *token,
-                creditor: account_name(addr.trustee),
-                debitor: account_name(addr.beneficiary),
-                amount: amount(*token, e.amount),
-                memo: e.memo.clone(),
-                tag: tag_text(addr.tag),
+            .map(|(key, row)| PendingLine {
+                token_id: key.0,
+                creditor: account_name(key.1.trustee),
+                debitor: account_name(key.1.beneficiary),
+                amount: amount(key.0, row.amount),
+                memo: memos.get(key).cloned().unwrap_or_default(),
+                tag: tag_text(key.1.tag),
+                frozen: frozen(row),
             })
             .collect(),
         held_for_me: view
-            .escrows
-            .iter()
+            .escrows()
             .filter(|((_, addr), _)| !addr.is_pending() && addr.beneficiary == view.me)
-            .map(|((token, addr), e)| HeldLine {
+            .map(|((token, addr), row)| HeldLine {
                 custodian: account_name(addr.trustee),
                 account: account_name(addr.beneficiary),
                 token_id: *token,
-                amount: amount(*token, e.amount),
+                amount: amount(*token, row.amount),
                 kind: addr.kind,
                 tag: tag_text(addr.tag),
-                withdrawable: claimable(e.settings),
-                whole_only: e.settings & setting::PARTIAL == 0,
+                withdrawable: claimable(row.terms),
+                whole_only: row.terms & terms::ALL_OR_NOTHING != 0,
+                frozen: frozen(row),
             })
             .collect(),
-        more_balances: view.reach.holdings.is_some(),
-        more_pending: view.reach.waiting_for_me.is_some() || view.reach.waiting_from_me.is_some(),
-        // Held for the user are the escrows with rows of their own and
-        // those kept in the records.
-        more_held: view.reach.held.is_some() || view.reach.holdings.is_some(),
+        // The balances, what is held for the user and what waits for it
+        // are one list (the rows it is the beneficiary of); what it sent
+        // that waits is in the other.
+        more_balances: view.reach.mine.is_some(),
+        more_pending: view.reach.mine.is_some() || view.reach.held.is_some(),
+        more_held: view.reach.mine.is_some(),
     }
 }
 
 // ---------------------------------------------------------------------
 // History
 
-/// What a stored movement was, from the two addresses it moved between.
-/// `kind` is `tokens2_core::events::Event::index`.
+/// What a stored movement was, from the two addresses it moved between,
+/// each as (trustee, beneficiary, kind).
 ///
 /// The ledger records where funds went, not who moved them, and the
 /// names say no more than that:
+/// - `minted`: out of the issuer's unissued address. `burned`: into the
+///   issuer's retired address, from anywhere (a holder burning its own, or
+///   the issuer destroying what it took by its right).
 /// - `transferred`: balance to balance.
 /// - `credited`: into a transfer that waits (its sender holds it for its
 ///   receiver); `debited`: out of one, to its receiver; `returned`: out
 ///   of one, back to its sender.
-/// - `fueled`: into the fuel a resource service holds for an account.
-///   `fuel-used`: out of it, to anywhere but that account's own balance.
-///   `fuel-returned`: into it from the service's own balance (the service
-///   gave back part of a price it took).
+/// - `fueled`: into the fuel the billing service holds for an account
+///   ([`is_fuel`]). `fuel-used`: out of it, to anywhere but that account's
+///   own balance. `fuel-returned`: into it from the service's own balance
+///   (the service gave back part of a price it took).
 /// - `held`: a balance to an escrow. `released`: an escrow to a balance
 ///   (a waiting transfer passed on to a third account is one of these).
 /// - `moved`: escrow to escrow.
 /// A page words an entry from this and the two addresses.
-pub fn describe(kind: u8, from: (&str, &str, u8), to: (&str, &str, u8)) -> Option<&'static str> {
+pub fn describe(from: (&str, &str, u8), to: (&str, &str, u8)) -> &'static str {
     let own = |a: (&str, &str, u8)| a.0 == a.1 && a.2 == kind::NONE;
     let pending = |a: (&str, &str, u8)| a.2 == kind::PENDING;
-    let fuel = |a: (&str, &str, u8)| a.2 == kind::FUEL;
-    Some(match kind {
-        2 => "minted",
-        3 => "burned",
-        4 => "recalled",
-        5 => {
-            // Fuel is what a network's resource service holds for an
-            // account to pay for that account's transactions with. Into
-            // it, from anywhere else: fuel was bought or given. Out of it,
-            // other than back to the balance of the account it was held
-            // for: it was used (the service took its price). Into it out
-            // of the service's own balance: the service gave some back.
-            if fuel(to) && own(from) && from.0 == to.0 {
-                "fuel-returned"
-            } else if fuel(to) && !fuel(from) {
-                "fueled"
-            } else if fuel(from) && !(own(to) && to.0 == from.1) {
-                "fuel-used"
-            } else if pending(to) {
-                "credited"
-            } else if pending(from) && own(to) && to.0 == from.1 {
-                "debited"
-            } else if pending(from) && own(to) && to.0 == from.0 {
-                "returned"
-            } else if own(from) && own(to) {
-                "transferred"
-            } else if own(from) {
-                "held"
-            } else if own(to) {
-                "released"
-            } else {
-                "moved"
-            }
-        }
-        _ => return None,
-    })
+    let fuel = |a: (&str, &str, u8)| is_fuel(a.0, a.2);
+    if from.2 == kind::UNISSUED {
+        "minted"
+    } else if to.2 == kind::RETIRED {
+        "burned"
+    }
+    // Fuel is what a network's billing service holds for an account to
+    // pay for that account's transactions with. Into it, from anywhere
+    // else: fuel was bought or given. Out of it, other than back to the
+    // balance of the account it was held for: it was used (the service
+    // took its price). Into it out of the service's own balance: the
+    // service gave some back.
+    else if fuel(to) && own(from) && from.0 == to.0 {
+        "fuel-returned"
+    } else if fuel(to) && !fuel(from) {
+        "fueled"
+    } else if fuel(from) && !(own(to) && to.0 == from.1) {
+        "fuel-used"
+    } else if pending(to) {
+        "credited"
+    } else if pending(from) && own(to) && to.0 == from.1 {
+        "debited"
+    } else if pending(from) && own(to) && to.0 == from.0 {
+        "returned"
+    } else if own(from) && own(to) {
+        "transferred"
+    } else if own(from) {
+        "held"
+    } else if own(to) {
+        "released"
+    } else {
+        "moved"
+    }
 }
 
 /// What a movement did to `me`'s own balance, the one figure a person
@@ -1343,13 +1497,14 @@ struct BlockJson {
 struct ActivityJson {
     block: Option<BlockJson>,
     token_id: u32,
-    kind: u8,
     a: String,
     b: String,
     c: String,
     d: String,
     from_kind: u8,
     to_kind: u8,
+    from_tag: String,
+    to_tag: String,
     amount: String,
     memo: String,
 }
@@ -1390,12 +1545,26 @@ pub struct ActivityLine {
     pub kind: String,
     pub token_id: u32,
     /// Where the funds were: `from_holder` held them for `from_owner`
-    /// (the same account twice: its own balance). Empty for minted.
+    /// (the same account twice: its own balance), under `from_kind`. For
+    /// minted both are the issuer (its unissued address).
     pub from_holder: String,
     pub from_owner: String,
-    /// Where they went, likewise. Empty for burned and recalled.
+    pub from_kind: u8,
+    /// Where they went, likewise. For burned both are the issuer (its
+    /// retired address).
     pub to_holder: String,
     pub to_owner: String,
+    pub to_kind: u8,
+    /// The tag of the waiting transfer this entry sent (credited) or
+    /// ended (debited, returned, and whatever else left one): the two
+    /// entries of one waiting transfer have the same token, sender,
+    /// receiver and tag. Empty for an entry of neither.
+    pub waiting_tag: String,
+    /// For an entry that ended a waiting transfer: what its SENDER said
+    /// when it was sent, where that is known. `memo` is then what whoever
+    /// ended it said (the receiver accepting, the refuser, the sender
+    /// taking it back). Empty otherwise.
+    pub sent_memo: String,
     /// "incoming", "outgoing" or "neither": see `effect_on`.
     pub effect: &'static str,
     pub amount: String,
@@ -1440,16 +1609,27 @@ impl RawHistory {
             };
             let from = (node.a.as_str(), node.b.as_str(), node.from_kind);
             let to = (node.c.as_str(), node.d.as_str(), node.to_kind);
-            let kind = describe(node.kind, from, to).unwrap_or("unknown");
+            let kind = describe(from, to);
             let effect = effect_on(me, from, to);
+            let waiting_tag = if node.to_kind == kind::PENDING {
+                node.to_tag.clone()
+            } else if node.from_kind == kind::PENDING {
+                node.from_tag.clone()
+            } else {
+                String::new()
+            };
             items.push(ActivityLine {
                 cursor,
                 kind: kind.to_string(),
                 token_id: node.token_id,
                 from_holder: node.a.clone(),
                 from_owner: node.b.clone(),
+                from_kind: node.from_kind,
                 to_holder: node.c.clone(),
                 to_owner: node.d.clone(),
+                to_kind: node.to_kind,
+                waiting_tag,
+                sent_memo: String::new(),
                 effect,
                 amount: decimal::format(raw_amount(&node.amount)?, precision),
                 memo: node.memo,
@@ -1462,7 +1642,75 @@ impl RawHistory {
             Some(oldest) if self.0.page_info.has_previous_page => oldest.cursor.clone(),
             _ => String::new(),
         };
-        Ok(ActivityPageData { items, next, block: self.1 })
+        let mut page = ActivityPageData { items, next, block: self.1 };
+        page.pair_memos();
+        Ok(page)
+    }
+}
+
+impl ActivityLine {
+    /// The waiting transfer this entry ended, if it ended one: the token
+    /// and the temporary escrow it left.
+    pub fn ended(&self) -> Option<Waiting> {
+        if self.from_kind != kind::PENDING {
+            return None;
+        }
+        Some((
+            self.token_id,
+            Addr::tagged(
+                account_value(&self.from_holder).ok()?,
+                account_value(&self.from_owner).ok()?,
+                kind::PENDING,
+                tag_value(&self.waiting_tag)?,
+            ),
+        ))
+    }
+
+    /// The waiting transfer this entry sent, if it sent one.
+    fn sent(&self) -> Option<Waiting> {
+        if self.to_kind != kind::PENDING {
+            return None;
+        }
+        Some((
+            self.token_id,
+            Addr::tagged(
+                account_value(&self.to_holder).ok()?,
+                account_value(&self.to_owner).ok()?,
+                kind::PENDING,
+                tag_value(&self.waiting_tag)?,
+            ),
+        ))
+    }
+}
+
+impl ActivityPageData {
+    /// A COMPLETED WAITING TRANSFER IS TWO ENTRIES, each with its own
+    /// memo: the one that sent it (the sender's) and the one that ended it
+    /// (the receiver's, or the refuser's). Gives each ending entry the
+    /// sender's memo from the sending entry where the page has both.
+    fn pair_memos(&mut self) {
+        let sent: Memos =
+            self.items.iter().filter_map(|line| Some((line.sent()?, line.memo.clone()))).collect();
+        self.supply_sent_memos(&sent);
+    }
+
+    /// The waiting transfers that ended on this page and were sent before
+    /// it: their sending memos are asked for with [`sent_memos_query`].
+    pub fn unpaired(&self) -> Vec<Waiting> {
+        let sent: Vec<Waiting> = self.items.iter().filter_map(|line| line.sent()).collect();
+        let mut ended: Vec<Waiting> =
+            self.items.iter().filter_map(|line| line.ended()).filter(|key| !sent.contains(key)).collect();
+        ended.sort_unstable();
+        ended.dedup();
+        ended
+    }
+
+    pub fn supply_sent_memos(&mut self, sent: &Memos) {
+        for line in &mut self.items {
+            if let Some(memo) = line.ended().and_then(|key| sent.get(&key)) {
+                line.sent_memo = memo.clone();
+            }
+        }
     }
 }
 
