@@ -59,24 +59,21 @@ impl Chain for World {
     fn emit(&mut self, event: Event) {
         self.events.push(event);
     }
-    fn token(&mut self, token: Tid) -> Option<TokenFacts> {
+    fn token_live(&mut self, token: Tid) -> bool {
         use tokens2_core::ledger::Ledger;
-        self.l.token(token).map(|t| TokenFacts { cancelled: t.cancelled != 0, set_up_proxied: t.may_proxy & proxy::SET_UP != 0 })
+        self.l.token(token).is_some_and(|t| t.cancelled == 0)
     }
     fn accept(&mut self, token: Tid) -> Result<()> {
         self.l.push(EC, &T::Accept { token }).map(drop).map_err(Error::Token)
     }
-    fn set_up(&mut self, token: Tid, addr: &Addr, terms: u8) -> Result<()> {
-        self.l.push(EC, &T::SetOrder { token, addr: *addr, on: true, terms: Some(terms) }).map(drop).map_err(Error::Token)
+    fn look(&mut self, token: Tid, addr: &Addr) -> Result<Look> {
+        use tokens2_core::ledger::Ledger;
+        let amount = self.l.read(EC, token, addr).map_err(Error::Token)?;
+        let row = self.l.row(token, addr);
+        Ok(Look { amount, terms: row.map_or(0, |r| r.terms), exists: row.is_some() })
     }
-    fn drop_order(&mut self, token: Tid, addr: &Addr) -> Result<()> {
-        self.l.push(EC, &T::SetOrder { token, addr: *addr, on: false, terms: None }).map(drop).map_err(Error::Token)
-    }
-    fn held(&mut self, token: Tid, addr: &Addr) -> Result<Amount> {
-        self.l.read(EC, token, addr).map_err(Error::Token)
-    }
-    fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8]) -> Result<()> {
-        let action = T::Transfer { token, from: *from, to: *to, amount, memo: memo.into(), data: data.to_vec(), flags: 0, terms: 0 };
+    fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8], terms: u8) -> Result<()> {
+        let action = T::Transfer { token, from: *from, to: *to, amount, memo: memo.into(), data: data.to_vec(), flags: 0, terms };
         self.l.push(EC, &action).map(drop).map_err(Error::Token)
     }
 }
@@ -290,11 +287,6 @@ fn opening_checks_the_agent_the_parties_the_term_the_id_and_the_token() {
     // An agent that unregisters takes no new ticket.
     w.act(EA, Action::Unregister).unwrap();
     assert_eq!(w.act(M, open(EA, N, 2, 0)), Err(Error::NotAgent));
-    // A token whose issuer may answer the set-up of an escrow itself is refused.
-    w.act(EA, Action::Register { description: s("") }).unwrap();
-    let flags = tokens2_core::token_flag::ISSUER_SEES_ALL;
-    let odd = w.l.push(M, &T::Create { precision: 0, max_issued: 100, flags, may_proxy: proxy::SET_UP }).unwrap().unwrap();
-    assert_eq!(w.act(M, Action::Open { id: 9, agent: EA, seller: N, token: odd, amount: 10, term: 0, memo: s(""), data: vec![] }), Err(Error::SetUpProxied));
 }
 
 #[test]
@@ -890,4 +882,27 @@ fn an_id_is_not_reused_while_an_earlier_deals_funds_wait_under_it() {
     w.act(N, reclaim(id)).unwrap();
     assert_eq!((w.l.own(M, token), w.at(token, &Addr::tagged(EC, N, KIND_RELEASED, id))), (10_000, 1));
     w.l.check(token);
+}
+
+#[test]
+fn opening_verifies_what_it_holds_and_refuses_a_token_whose_issuer_did_otherwise() {
+    // The issuer's service answers every transfer "handled" and moves
+    // nothing: the ledger then has no HELD row on the escrow's terms.
+    let mut l = MemLedger::default();
+    l.accounts.extend([TOKENS, tokens2_core::model::SYMBOLS, EC, ISSUER, M, N, EA, X]);
+    let flags = tokens2_core::token_flag::ISSUER_SEES_ALL;
+    let token = l.push(ISSUER, &T::Create { precision: 2, max_issued: 1_000_000, flags, may_proxy: proxy::TRANSFER }).unwrap().unwrap();
+    l.push(ISSUER, &T::Mint { token, amount: 100_000, memo: s("") }).unwrap();
+    l.push(M, &T::Accept { token }).unwrap();
+    l.push(M, &T::SetState { token, state: tokens2_core::State::Accept }).unwrap();
+    l.push(ISSUER, &T::Transfer { token, from: Addr::own(ISSUER), to: Addr::own(M), amount: 10_000, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
+    let mut w = World { l, tickets: BTreeMap::new(), index: BTreeSet::new(), agents: BTreeMap::new(), events: vec![] };
+    w.act(EA, Action::Register { description: s("") }).unwrap();
+    let id = w.id(1, token);
+    w.fund(token, id, 1000).unwrap();
+    w.l.issuer_services.insert(ISSUER, tokens2_core::model::Handler::new(|_, _, _| Ok(tokens2_core::ledger::Reply::Handled(0))));
+    w.l.push(ISSUER, &T::SetProxies { token, proxies: proxy::TRANSFER }).unwrap();
+    assert_eq!(w.open(token, 1, 1000, 0), Err(Error::WrongTerms));
+    assert!(w.tickets.is_empty());
+    assert_eq!(w.at(token, &Addr::tagged(M, EC, KIND_FUNDING, id)), 1000, "the buyer's funds are where they were");
 }

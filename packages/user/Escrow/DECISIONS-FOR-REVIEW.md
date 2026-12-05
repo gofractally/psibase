@@ -38,9 +38,10 @@ what you have already decided is there and in gofractally/psibase#2410.
 10. **The live notice after a funded step goes to all the ticket's readers**, not only
     to those the token service's own event missed. Alternative: only to those, with the
     escrow's pages also listening to the token service.
-11. **Tokens whose issuer may override the set-up of an escrow are refused at opening**
-    (until the token service lets the escrow read a row's terms back; then: verify the
-    row after the pull instead, and refuse nothing in advance).
+11. **Ticket ids are the client's UUIDs, so an id can be asked for again.** Built: an
+    id is refused while a ticket has it or while an earlier deal's funds wait under it
+    (its held row, or the new seller's released row). Alternative: never reuse an id (a
+    row per finished ticket, kept for ever), or an id that commits to the parties.
 12. **A token whose issuer takes a fee out of the address funds leave**: "release all"
     fails (all is no longer there), a part that leaves room works. Built: nothing
     special. Alternative: on such a failure retry with what is left (needs a way to

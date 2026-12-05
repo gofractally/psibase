@@ -3,7 +3,7 @@
 
 use crate::tables::*;
 use crate::{id_text, ui};
-use escrow_core::{Account, Addr, Amount, Chain, Event, Result, Ticket, Tid, TokenFacts};
+use escrow_core::{Account, Addr, Amount, Chain, Event, Look, Result, Ticket, Tid};
 use event_wire::{Audience, Kind};
 use psibase::services::tokens2::{Address, Wrapper as Tokens};
 use psibase::services::transact::Wrapper as Transact;
@@ -151,30 +151,20 @@ impl Chain for OnChain {
 
     // The token service, as the escrow. A refusal there aborts the
     // transaction with the token service's own message.
-    fn token(&mut self, token: Tid) -> Option<TokenFacts> {
-        Tokens::call().getToken(token).map(|t| TokenFacts {
-            cancelled: t.cancelled != 0,
-            set_up_proxied: t.may_proxy & psibase::services::tokens2::PROXY_SET_UP != 0,
-        })
+    fn token_live(&mut self, token: Tid) -> bool {
+        Tokens::call().getToken(token).is_some_and(|t| t.cancelled == 0)
     }
     fn accept(&mut self, token: Tid) -> Result<()> {
         Tokens::call().accept(token);
         Ok(())
     }
-    fn set_up(&mut self, token: Tid, addr: &Addr, terms: u8) -> Result<()> {
-        Tokens::call().setOrder(token, address(addr), true, Some(terms));
-        Ok(())
+    fn look(&mut self, token: Tid, addr: &Addr) -> Result<Look> {
+        let row = Tokens::call().getEscrow(token, address(addr));
+        Ok(Look { amount: row.amount.value, terms: row.terms, exists: row.exists })
     }
-    fn drop_order(&mut self, token: Tid, addr: &Addr) -> Result<()> {
-        Tokens::call().setOrder(token, address(addr), false, None);
-        Ok(())
-    }
-    fn held(&mut self, token: Tid, addr: &Addr) -> Result<Amount> {
-        Ok(Tokens::call().getEscrow(token, address(addr)).value)
-    }
-    fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8]) -> Result<()> {
+    fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8], terms: u8) -> Result<()> {
         let memo = psibase::Memo::new(memo.to_string()).unwrap();
-        Tokens::call().transfer(token, address(from), address(to), amount.into(), memo, data.to_vec(), 0, 0);
+        Tokens::call().transfer(token, address(from), address(to), amount.into(), memo, data.to_vec(), 0, terms);
         Ok(())
     }
 }

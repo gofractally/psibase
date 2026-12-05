@@ -25,7 +25,7 @@ pub const KIND_HELD: u8 = tokens2_core::kind::FIRST_FREE;
 /// the escrow, which does so only on the buyer's request after the
 /// seller's claim deadline (`Action::Reclaim`) and never otherwise.
 pub const KIND_RELEASED: u8 = tokens2_core::kind::FIRST_FREE + 1;
-/// HELD's terms, which the escrow gives when it sets the row up.
+/// HELD's terms, which the escrow states in the transfer that opens it.
 /// RELEASED's are what a row its trustee opens by a transfer gets.
 pub const TERMS_HELD: u8 = tokens2_core::terms::TRUSTEE_WITHDRAWS;
 pub const TERMS_RELEASED: u8 = tokens2_core::terms::DEFAULT;
@@ -105,13 +105,12 @@ impl Ticket {
     }
 }
 
-/// What the escrow asks of a token's record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TokenFacts {
-    /// Cancelled by its issuer (a token whose record is gone is `None`).
-    pub cancelled: bool,
-    /// Its issuer may route the set-up of an escrow to its own service.
-    pub set_up_proxied: bool,
+/// What the token ledger answers about an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Look {
+    pub amount: Amount,
+    pub terms: u8,
+    pub exists: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,7 +143,7 @@ pub enum Error {
     NothingReleased,
     NotYetReclaimable,
     NotFinished,
-    SetUpProxied,
+    WrongTerms,
     ZeroAmount,
     MemoTooLong,
     DataTooLong,
@@ -182,7 +181,7 @@ impl Error {
             Error::NothingReleased => "nothing was released",
             Error::NotYetReclaimable => "the seller may still collect",
             Error::NotFinished => "funds of this ticket are still held or uncollected",
-            Error::SetUpProxied => "this token's issuer may override how an escrow is set up",
+            Error::WrongTerms => "the held funds are not on the escrow's terms",
             Error::ZeroAmount => "amount must be more than zero",
             Error::MemoTooLong => "memo is too long",
             Error::DataTooLong => "data is too long",
@@ -226,18 +225,21 @@ pub trait Chain {
     fn emit(&mut self, event: Event);
 
     // The token ledger, as the escrow.
-    /// `None`: no such token (never made, or cancelled and swept).
-    fn token(&mut self, token: Tid) -> Option<TokenFacts>;
+    /// Whether the token can still move: `false` once it is cancelled
+    /// or its record is gone.
+    fn token_live(&mut self, token: Tid) -> bool;
     /// Accepting the token (nothing, if it has).
     fn accept(&mut self, token: Tid) -> Result<()>;
-    /// Sets an address of the escrow's up, empty, with these terms
-    /// (`setOrder` on, which is how a trustee opens a row on terms of
-    /// its choosing), and takes the standing order off again.
-    fn set_up(&mut self, token: Tid, addr: &Addr, terms: u8) -> Result<()>;
-    fn drop_order(&mut self, token: Tid, addr: &Addr) -> Result<()>;
-    /// What is at an address the escrow is a party of.
-    fn held(&mut self, token: Tid, addr: &Addr) -> Result<Amount>;
-    fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8]) -> Result<()>;
+    /// What is at an address the escrow is a party of: amount, terms,
+    /// and whether there is a row at all.
+    fn look(&mut self, token: Tid, addr: &Addr) -> Result<Look>;
+    /// `terms`: what the transfer expects of the destination, and what
+    /// a row the escrow opens by it opens with; 0 states nothing.
+    fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8], terms: u8) -> Result<()>;
+    /// The amount at an address the escrow is a party of.
+    fn held(&mut self, token: Tid, addr: &Addr) -> Result<Amount> {
+        Ok(self.look(token, addr)?.amount)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,7 +336,7 @@ fn done<C: Chain>(c: &mut C, t: &Ticket, held: Amount) -> Result<bool> {
 /// the ticket is removed by this step.
 fn pay<C: Chain>(c: &mut C, t: &Ticket, to: Account, amount: Amount, left: Amount, closes: bool, said: &Said) -> Result<()> {
     let escrow = c.escrow();
-    c.transfer(t.token, &t.held(escrow), &t.released(escrow, to), amount, said.memo, &envelope_of(t, said, left, closes))
+    c.transfer(t.token, &t.held(escrow), &t.released(escrow, to), amount, said.memo, &envelope_of(t, said, left, closes), 0)
 }
 
 /// After a step that paid: the ticket is removed when it is done, and
@@ -416,11 +418,6 @@ pub fn execute<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<
             let id = *id;
             require(id != 0, Error::NoTicket)?;
             require(c.ticket(id).is_none(), Error::TicketExists)?;
-            // A token whose issuer may answer the set-up itself could
-            // leave HELD on other terms than the escrow gave, and the
-            // escrow cannot read a row's terms back.
-            let facts = c.token(*token).ok_or(Error::Token(tokens2_core::Error::TokenNotFound))?;
-            require(!facts.set_up_proxied, Error::SetUpProxied)?;
             let window = if *term == 0 { DEFAULT_EXPIRY } else { *term };
             let t = Ticket {
                 id,
@@ -446,14 +443,17 @@ pub fn execute<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<
             // reclaimable by the new buyer.
             require(c.held(*token, &held)? == 0 && c.held(*token, &t.released(escrow, *seller))? == 0, Error::IdInUse)?;
             // The escrow holds the token as a trustee: it must have
-            // accepted it. Then HELD is set up on its terms, funded by
-            // the escrow's own withdrawal from the buyer's FUNDING row,
-            // and the standing order that set it up is taken off.
+            // accepted it. Then ONE transfer, the escrow's own
+            // withdrawal from the buyer's FUNDING row, opens HELD on
+            // the terms it states: only the trustee withdraws.
             c.accept(*token)?;
-            c.set_up(*token, &held, TERMS_HELD)?;
             let said = Said { by: sender, step: step::OPEN, memo, data };
-            c.transfer(*token, &t.funding(escrow), &held, *amount, memo, &envelope_of(&t, &said, *amount, false))?;
-            c.drop_order(*token, &held)?;
+            c.transfer(*token, &t.funding(escrow), &held, *amount, memo, &envelope_of(&t, &said, *amount, false), TERMS_HELD)?;
+            // VERIFIED, not assumed: what the ledger now answers for
+            // HELD is a row on exactly those terms. (A token whose
+            // issuer handles transfers itself may have done otherwise.)
+            let now = c.look(*token, &held)?;
+            require(now.exists && now.terms == TERMS_HELD && now.amount > 0, Error::WrongTerms)?;
             c.put_ticket(&t, true);
             c.emit(Event::Changed { ticket: t.id, readers: t.readers() });
             Ok(())
@@ -547,7 +547,7 @@ pub fn execute<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<
             let held = c.held(t.token, &t.held(escrow))?;
             let said = Said { by: sender, step: step::RECLAIM, memo, data };
             let closes = held == 0;
-            c.transfer(t.token, &t.released(escrow, t.seller), &t.released(escrow, t.buyer), waiting, memo, &envelope_of(&t, &said, held, closes))?;
+            c.transfer(t.token, &t.released(escrow, t.seller), &t.released(escrow, t.buyer), waiting, memo, &envelope_of(&t, &said, held, closes), 0)?;
             after(c, t, closes, false);
             Ok(())
         }
@@ -564,7 +564,7 @@ pub fn execute<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<
             bounded(memo, data)?;
             let t = get(c, *ticket)?;
             require(t.parties().contains(&sender), Error::NotParty)?;
-            require(c.token(t.token).is_none_or(|f| f.cancelled), Error::TokenLive)?;
+            require(!c.token_live(t.token), Error::TokenLive)?;
             c.remove_ticket(&t);
             stepped(c, &t, &Said { by: sender, step: step::ABANDON, memo, data }, true);
             Ok(())

@@ -54,7 +54,7 @@ the ticket's row and in the envelope (section 7), not in the id.
 | address | whose namespace | terms | who can withdraw | how it opens |
 |---|---|---|---|---|
 | FUNDING `{M, EC, 16, id}` | M's | both withdraw bits | M at any time (reversible); EC, its beneficiary, which does so once, inside `open` | M's own transfer; a row its trustee opens with no offer gets both bits |
-| HELD `{EC, N, 16, id}` | EC's | `TRUSTEE_WITHDRAWS` (0x01) | EC only | EC sets it up (`setOrder` with the terms), funds it, takes the order off: see below |
+| HELD `{EC, N, 16, id}` | EC's | `TRUSTEE_WITHDRAWS` (0x01) | EC only | EC's own transfer, stating the terms 0x01 |
 | RELEASED `{EC, P, 17, id}`, P = N or M | EC's | both withdraw bits | P at any time. EC by the row's bits, but EC's code does so in exactly one action (`reclaim`) | EC's own transfer |
 
 - FUNDING cannot be kind 0: a tag needs a kind. It is kind 16 of M's own range. M cannot
@@ -65,17 +65,24 @@ the ticket's row and in the envelope (section 7), not in the id.
   stranger cannot deposit into one (no third-party bit anywhere). The seller, as
   beneficiary, can add to its own HELD or RELEASED row once it exists; that is its own
   money given to the deal and is treated like the rest.
-- **How HELD gets "only the trustee withdraws" today**: a row a trustee opens by its own
-  transfer gets both bits, and an offer would let the beneficiary open HELD rows of any
-  tag. So EC calls `setOrder(HELD, on, terms 0x01)` (the set-up action), transfers, and
-  calls `setOrder(HELD, off)`: three calls. **Approved by the owner, being built in
-  tokens2:** a trustee's opening transfer states the terms the row opens with; then this
-  is one transfer.
-- **EC cannot read a row's terms in a transaction** (`getEscrow` answers the amount), so
-  it cannot check that its set-up took effect, and a token whose issuer may answer
-  `setOrder` itself (`SET_UP` in `may_proxy`) could leave HELD on other terms. `open`
-  refuses such a token. **Approved, being built:** `getEscrow` returns terms and orders;
-  EC will then verify the row after the pull and refuse nothing in advance.
+- **How HELD gets "only the trustee withdraws"**: EC's opening transfer states the terms
+  (`terms` = 0x01; a trustee's transfer into an absent row of a kind it does not offer
+  opens the row with the terms it states). This was the first tokens2 change the escrow
+  asked for: before it a trustee's own transfer could only open a row with both bits,
+  and EC needed `setOrder` on, the transfer, `setOrder` off.
+- **EC verifies what it holds.** After the pull `open` reads HELD (`getEscrow` answers
+  amount, terms, orders and whether the row exists: the second change) and aborts unless
+  there is a row on exactly 0x01 holding something. No token is refused in advance. What
+  EC cannot defend against: a token that proxies READ answers that question through its
+  issuer's contract, so for such a token the check is only as good as the issuer. A
+  proxied token promises only its interface; the site labels a ticket in a token with
+  any bit in `may_proxy` ("run by its issuer's contract").
+- **An id is not reused while an earlier deal's funds are at its addresses.** A finished
+  ticket's row is gone, but what was released or refunded under it waits in RELEASED
+  rows until collected, and tokens2's rows carry no link to the ticket that made them.
+  `open` therefore refuses an id whose HELD row or whose new SELLER's RELEASED row holds
+  anything: otherwise a new ticket naming an earlier deal's buyer as its seller, with a
+  short term, could `reclaim` that buyer's uncollected refund.
 - **RELEASED lets EC withdraw; that EC does not is a property of EC's code.** No action
   but `reclaim` names a RELEASED row as a source, `reclaim` is the buyer's, only after
   the seller's deadline, and it moves only the SELLER's row, to the buyer's. Nothing
@@ -96,10 +103,10 @@ the ticket's row and in the envelope (section 7), not in the id.
 Built by the site's plugin, sent as ONE transaction:
 
 1. `tokens2.transfer(K, M's balance → {M, EC, 16, id}, A)` by M.
-2. `escrow.open(id, agent, seller, K, A, term, memo, data)` by M. EC: reads the token's
-   record (refusing a token that is not there or may proxy `SET_UP`); accepts the token
-   (nothing if it has: EC holds it as a trustee); sets HELD up; transfers exactly A from
-   FUNDING to HELD by its beneficiary right, with the envelope; takes the order off;
+2. `escrow.open(id, agent, seller, K, A, term, memo, data)` by M. EC: checks the id is
+   free (no ticket, no earlier deal's funds); accepts the token (nothing if it has: EC
+   holds it as a trustee); transfers exactly A from FUNDING to HELD by its beneficiary
+   right, stating HELD's terms, with the envelope; reads HELD back and checks its terms;
    writes the ticket.
 
 The user is prompted once, in the words of what is authorised: "let escrow take A K from
@@ -186,8 +193,7 @@ resolves its open tickets (to confirm).
 
 Per step, EC's own rows: 1 get (the ticket; `open` gets the agent too); a put when the
 ticket changes or the seller is paid (`released_at`), a remove when it goes. Calls into
-tokens2: `open` 5 (`getToken`, `accept`, `setOrder`, `transfer`, `setOrder`; 2 or 3 once
-the approved changes land); a release or refund 2 or 3 (`getEscrow`, `transfer`, and
+tokens2: `open` 5 (two `getEscrow` for the id, `accept`, `transfer`, `getEscrow` of HELD); a release or refund 2 or 3 (`getEscrow`, `transfer`, and
 `getEscrow` of N's RELEASED when HELD is emptied toward M); a split up to 5; `dispute`,
 `propose`, `withdraw` none.
 
@@ -306,13 +312,12 @@ to read all events where EC is trustee and thus can interpret the transfer memos
 
 **Awkward**
 
-8. **A trustee's own transfer cannot choose the terms of the row it opens.** It gets
-   both withdraw bits, or the terms of a standing offer (which also lets the beneficiary
-   open rows). The only other way is `setOrder`, a standing-order action used for its
-   side effect: three calls to open one row. *(Approved; being built in tokens2.)*
-9. **No action answers a row's terms**, so a trustee cannot verify in a transaction what
-   it holds on, and EC refuses tokens that may proxy the set-up. *(Approved; being
-   built: `getEscrow` returns terms and orders.)*
+8. **A trustee's own transfer could not choose the terms of the row it opens** (both
+   bits, or an offer's, which also lets the beneficiary open rows; else `setOrder` used
+   for its side effect, three calls). **Closed by a tokens2 change**: the opening
+   transfer states the terms.
+9. **No action answered a row's terms**, so a trustee could not verify in a transaction
+   what it holds on. **Closed by a tokens2 change**: `getEscrow` answers the row.
 10. **A trustee is not told when its beneficiary withdraws.** "Complete when the
     receiver claims" cannot be noticed by EC: the ticket's row lingers until somebody
     sends `finish`.
@@ -334,8 +339,9 @@ to read all events where EC is trustee and thus can interpret the transfer memos
     in a transfer wraps it as a pjson value and leaves its users 200 bytes.
 17. **Only the sender recorded in the event tells an application's transfers from
     anybody's**: the envelope's marker proves nothing.
-18. **A beneficiary's deposit into a row cannot be refused**: the seller can add to its
-    HELD row; harmless here, but the trustee has no say.
+18. **A beneficiary's deposit into a row that exists cannot be refused**: the seller can
+    add to its HELD row while it holds something; harmless here, but the trustee has no
+    say. (An emptied row is removed, and only the trustee opens it again.)
 19. **RELEASED's "EC withdraws only on the buyer's request after the deadline" is not
     expressible in terms**: the row's bits let EC withdraw at any time, and only EC's
     code holds the rule. (tokens2's designed-but-unbuilt `TIMED` rows are the same
@@ -343,4 +349,12 @@ to read all events where EC is trustee and thus can interpret the transfer memos
 20. **EC must accept every token it is given**, and cannot cheaply know whether it has:
     `open` calls `accept` each time.
 
-**Impossible**: nothing. Every step of the owner's specification maps.
+21. **Rows outlive the trustee's record and carry no link to it.** With client-chosen
+    ids, a trustee that removes its record must itself guard the address space against
+    reuse (the id rule of section 2; found as a theft of an uncollected refund).
+22. **The client side: a plugin authors only its own service's actions**, and the
+    wallet's plugin has no function for "set aside from my balance into `{me, B, kind,
+    tag}`". The owner's one-transaction opening needs one added to the wallet's plugin
+    (`set-aside`); until then the site cannot open a deal.
+
+**Impossible**: nothing in the rule. Every step of the owner's specification maps.
