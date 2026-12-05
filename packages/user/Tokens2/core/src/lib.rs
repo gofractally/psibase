@@ -203,4 +203,8 @@ impl Error {
 pub type Result<T> = core::result::Result<T, Error>;
 
 #[cfg(test)]
+mod read_once;
+#[cfg(test)]
+mod reference;
+#[cfg(test)]
 mod tests;

@@ -98,11 +98,11 @@ pub fn execute<L: Ledger>(
 
 // ---- helpers ----
 
-fn get_token<L: Ledger>(l: &L, id: Tid) -> Result<Token> {
+pub(crate) fn get_token<L: Ledger>(l: &L, id: Tid) -> Result<Token> {
     l.token(id).ok_or(Error::TokenNotFound)
 }
 
-fn require(ok: bool, error: Error) -> Result<()> {
+pub(crate) fn require(ok: bool, error: Error) -> Result<()> {
     if ok {
         Ok(())
     } else {
@@ -110,7 +110,7 @@ fn require(ok: bool, error: Error) -> Result<()> {
     }
 }
 
-fn check_memo(memo: &str) -> Result<()> {
+pub(crate) fn check_memo(memo: &str) -> Result<()> {
     require(memo.len() <= MAX_MEMO, Error::MemoTooLong)
 }
 
@@ -118,13 +118,13 @@ fn is_owner<L: Ledger>(l: &L, token: &Token, account: Account) -> bool {
     l.nft_owner(token.nft) == Some(account)
 }
 
-fn require_owner<L: Ledger>(l: &L, token: &Token, account: Account) -> Result<()> {
+pub(crate) fn require_owner<L: Ledger>(l: &L, token: &Token, account: Account) -> Result<()> {
     require(is_owner(l, token, account), Error::NotOwner)
 }
 
 /// An address is two accounts and a type. A tag needs a type: with none,
 /// `trustee.beneficiary` is the only escrow there is.
-fn check_addr(a: &Addr) -> Result<()> {
+pub(crate) fn check_addr(a: &Addr) -> Result<()> {
     require(a.trustee != 0 && a.beneficiary != 0, Error::BadAddress)?;
     require(a.tag == 0 || a.kind != kind::NONE, Error::BadAddress)
 }
@@ -133,15 +133,33 @@ fn check_addr(a: &Addr) -> Result<()> {
 /// An account can be several things in one transfer (the sender, the
 /// trustee of one address and the beneficiary of the other), and each of
 /// those changes the same record.
+///
+/// The escrows with rows of their own likewise: a row is read when the
+/// escrow is looked for (`find`), changed here, and written once at the
+/// end (gofractally/psibase#2402). `None` is no row.
 struct Work<'a, L: Ledger> {
     l: &'a mut L,
     token: Tid,
     records: Vec<(Account, Record, bool)>,
+    rows: Vec<(Addr, Option<Row>, bool)>,
 }
 
 impl<'a, L: Ledger> Work<'a, L> {
     fn new(l: &'a mut L, token: Tid) -> Self {
-        Work { l, token, records: Vec::new() }
+        Work { l, token, records: Vec::new(), rows: Vec::new() }
+    }
+    /// The row of the escrow at `addr`, as this action has it by now, and
+    /// whether the action changed it.
+    fn row(&mut self, addr: &Addr) -> &mut (Addr, Option<Row>, bool) {
+        let i = match self.rows.iter().position(|(a, _, _)| a == addr) {
+            Some(i) => i,
+            None => {
+                let row = self.l.row(self.token, addr);
+                self.rows.push((*addr, row, false));
+                self.rows.len() - 1
+            }
+        };
+        &mut self.rows[i]
     }
     fn slot(&mut self, account: Account) -> usize {
         if let Some(i) = self.records.iter().position(|(a, _, _)| *a == account) {
@@ -165,7 +183,14 @@ impl<'a, L: Ledger> Work<'a, L> {
     fn known(&mut self, account: Account) -> bool {
         !self.peek(account).is_empty() || self.l.account_exists(account)
     }
+    /// Writes what changed: the rows in the order they were first looked
+    /// for (where the funds left, then where they went), then the records.
     fn finish(self) {
+        for (addr, row, changed) in &self.rows {
+            if *changed {
+                self.l.set_row(self.token, addr, row.as_ref());
+            }
+        }
         for (account, record, changed) in &self.records {
             if *changed {
                 let stored = (!record.is_empty()).then_some(record);
@@ -189,8 +214,7 @@ fn find<L: Ledger>(w: &mut Work<L>, addr: &Addr) -> Option<Found> {
             return Some(Found { amount: e.amount, settings: e.settings, inline: true });
         }
     }
-    let token = w.token;
-    w.l.row(token, addr).map(|r| Found { amount: r.amount, settings: r.settings, inline: false })
+    w.row(addr).1.as_ref().map(|r| Found { amount: r.amount, settings: r.settings, inline: false })
 }
 
 /// Takes `amount` out of an escrow. It goes when it is empty, unless it
@@ -212,13 +236,12 @@ fn take<L: Ledger>(w: &mut Work<L>, addr: &Addr, found: Found, amount: Amount) -
             e.amount = left;
         }
     } else {
-        let token = w.token;
-        if gone {
-            w.l.set_row(token, addr, None);
-        } else {
-            let mut row = w.l.row(token, addr).unwrap_or_default();
-            row.amount = left;
-            w.l.set_row(token, addr, Some(&row));
+        let (_, row, changed) = w.row(addr);
+        *changed = true;
+        // (`found` is this row as it was read: it is there.)
+        match row {
+            Some(row) if !gone => row.amount = left,
+            _ => *row = None,
         }
     }
     Ok(())
@@ -260,22 +283,19 @@ fn put<L: Ledger>(
             None => list.push(Inline { trustee: addr.trustee, kind: addr.kind, amount, settings }),
         }
     } else {
-        let token = w.token;
-        let row = match w.l.row(token, addr) {
-            Some(mut row) => {
-                row.amount = row.amount.checked_add(amount).ok_or(Error::Overflow)?;
-                row
-            }
+        let (_, row, changed) = w.row(addr);
+        match row {
+            Some(row) => row.amount = row.amount.checked_add(amount).ok_or(Error::Overflow)?,
             // A row keeps the memo and data of the transfer that opened
             // it, where the escrow has a tag or cannot be withdrawn from.
             // One that is in a row only because the record was full keeps
             // none, as it would have kept none there.
             None if is_inline(addr, settings) => {
-                Row { amount, settings, memo: String::new(), data: Vec::new() }
+                *row = Some(Row { amount, settings, memo: String::new(), data: Vec::new() })
             }
-            None => Row { amount, settings, memo: memo.into(), data: data.into() },
-        };
-        w.l.set_row(token, addr, Some(&row));
+            None => *row = Some(Row { amount, settings, memo: memo.into(), data: data.into() }),
+        }
+        *changed = true;
     }
     Ok(inline)
 }
@@ -292,22 +312,23 @@ fn sub_own<L: Ledger>(w: &mut Work<L>, account: Account, amount: Amount) -> Resu
     Ok(())
 }
 
-fn emit_supply<L: Ledger>(l: &mut L, token: &Token) {
+pub(crate) fn emit_supply<L: Ledger>(l: &mut L, token: &Token) {
     l.emit(
         Audience::Public,
         Event::Supply { token: token.id, issued: token.issued, burned: token.burned },
     );
 }
 
-fn destroyed<L: Ledger>(l: &mut L, token: Tid, amount: Amount) -> Result<Token> {
-    let mut t = get_token(l, token)?;
+/// Counts `amount` of a token as destroyed. The token is the one the
+/// action read when it began: nothing in between writes it.
+fn destroyed<L: Ledger>(l: &mut L, mut t: Token, amount: Amount) -> Result<Token> {
     t.burned = t.burned.checked_add(amount).ok_or(Error::Overflow)?;
     l.set_token(&t);
     Ok(t)
 }
 
 /// The accounts an event about these addresses is for, and `also`.
-fn readers(addresses: &[&Addr], also: &[Account]) -> Audience {
+pub(crate) fn readers(addresses: &[&Addr], also: &[Account]) -> Audience {
     let mut accounts: Vec<Account> = also.to_vec();
     for a in addresses {
         accounts.push(a.trustee);
@@ -393,13 +414,13 @@ fn mint<L: Ledger>(l: &mut L, sender: Account, token: Tid, amount: Amount, memo:
 }
 
 fn burn<L: Ledger>(l: &mut L, sender: Account, token: Tid, amount: Amount, memo: &str) -> Result<Option<Tid>> {
-    get_token(l, token)?;
+    let t = get_token(l, token)?;
     require(amount > 0, Error::ZeroAmount)?;
     check_memo(memo)?;
     let mut w = Work::new(l, token);
     sub_own(&mut w, sender, amount)?;
     w.finish();
-    let t = destroyed(l, token, amount)?;
+    let t = destroyed(l, t, amount)?;
     l.emit(Audience::of(&[sender]), Event::Burned { token, account: sender, amount, memo: memo.into() });
     emit_supply(l, &t);
     Ok(None)
@@ -431,7 +452,7 @@ fn recall<L: Ledger>(
         (found.settings, !found.inline)
     };
     w.finish();
-    let t = destroyed(l, token, amount)?;
+    let t = destroyed(l, t, amount)?;
     l.emit(
         readers(&[from], &[sender]),
         Event::Recalled { token, from: *from, from_settings, from_has_row, amount, memo: memo.into() },
