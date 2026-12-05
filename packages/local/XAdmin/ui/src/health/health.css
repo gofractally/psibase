@@ -91,6 +91,18 @@
 .health-viz .viz-over {
     box-shadow: 0 0 0 2px var(--viz-surface), 0 0 0 4px var(--series-5);
 }
+/* Holds a segment that is pinned in memory: a bar across the top, in the ink colour (no state's). */
+.health-viz .viz-pinned::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 3px;
+    border-radius: 2px 2px 0 0;
+    background: var(--viz-ink);
+}
+.health-viz .viz-swatch.viz-pinned {
+    position: relative;
+}
 .health-viz .viz-block:focus-visible,
 .health-viz .viz-block:hover {
     outline: 2px solid var(--viz-ink);

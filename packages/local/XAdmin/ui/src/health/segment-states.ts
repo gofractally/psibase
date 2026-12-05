@@ -71,9 +71,9 @@ export interface Block {
     /** Segments in each state; `other`: no state given. */
     states: Record<StateKey, number>;
     other: number;
-    /** Bytes freed in its segments that are not free. */
+    /** Bytes freed in its segments that hold data (not free, not prepared). */
     freed: number;
-    /** Its segments that are not free: what `freed` is a part of. */
+    /** Its segments that hold data: what `freed` is a part of. */
     inUse: number;
     /** Read-only segments in it, and those of them freed down to the compactor's line. */
     readOnly: number;
@@ -104,8 +104,11 @@ export const groupSegments = (segments: Segment[], size: number, rules: StoreRul
             if (state) block.states[state] += 1;
             else block.other += 1;
             if (segment.flags & SEGMENT.pinned) block.pinned += 1;
-            // A free segment's freed bytes and age are left over from before it was freed.
-            if (state === "free") continue;
+            // A free segment's freed bytes and age are left over from before it was freed, and
+            // so are those of a prepared one: it is empty, kept ready for a writer, and the
+            // store has not reset what it last counted for it. (Drawn with them, a prepared
+            // segment was shaded as freed from top to bottom: a colour of no state.)
+            if (state === "free" || state === "prepared") continue;
             block.inUse += 1;
             block.freed += segment.freed;
             if (segment.age > block.oldest) block.oldest = segment.age;

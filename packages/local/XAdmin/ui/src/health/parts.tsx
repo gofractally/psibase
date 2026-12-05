@@ -275,6 +275,13 @@ export const SegmentMap = memo(function SegmentMap({
                             {plural(total.compactable, "segment", "segments")})
                         </li>
                     ) : null}
+                    {/* Always said, also when there are none: a reader who looks for the pinned ones should not have to guess. */}
+                    <li data-testid={`${testId}-legend-pinned`}>
+                        <span className="viz-swatch viz-pinned mr-1.5" style={{ background: STATE_COLOR["read-only"] }} />
+                        {total?.pinned
+                            ? `Bar at the top: pinned in memory (${plural(total.pinned, "segment", "segments")})`
+                            : "Bar at the top: pinned in memory (none: this store pins nothing)"}
+                    </li>
                     {size === 1 && segmentSize && total?.readOnly ? (
                         <li data-testid={`${testId}-legend-line`}>
                             <span
@@ -296,7 +303,8 @@ export const SegmentMap = memo(function SegmentMap({
                                 tabIndex={0}
                                 title={words}
                                 aria-label={words}
-                                className={`viz-block${block.compactable ? " viz-over" : ""}`}
+                                className={`viz-block${block.compactable ? " viz-over" : ""}${block.pinned ? " viz-pinned" : ""}`}
+                                data-pinned={block.pinned ? String(block.pinned) : undefined}
                                 data-over={block.readOnly ? String(block.compactable > 0) : undefined}
                                 data-state={size === 1 ? STATES.find((state) => block.states[state.key])?.key : undefined}
                                 style={{ background: paint(block, segmentSize) }}

@@ -100,7 +100,8 @@ test("a block: its segments by state, what is freed in those in use, and how man
         seg(SEGMENT.readOnly | SEGMENT.pinned, 5, 100),
         seg(SEGMENT.active, 9, 3),
         seg(SEGMENT.readOnly | SEGMENT.pending, 32, 12),
-        seg(SEGMENT.queued),
+        // A prepared segment is empty: what the store last counted for it (here: all of it freed) does not count.
+        seg(SEGMENT.queued, 32, 9000),
         // A free segment keeps what the store last said of it: neither its freed bytes nor its age counts.
         seg(SEGMENT.free, 32, 5000),
         seg(0, 1),
@@ -113,7 +114,7 @@ test("a block: its segments by state, what is freed in those in use, and how man
         states: { "read-only": 3, active: 1, pending: 1, prepared: 1, free: 1 },
         other: 1,
         freed: 80 * MIB,
-        inUse: 7,
+        inUse: 6,
         readOnly: 3,
         compactable: 2,
         pinned: 1,
@@ -127,7 +128,8 @@ test("a block: its segments by state, what is freed in those in use, and how man
     const sent = decodeFrame(Uint8Array.from(Buffer.from(frames[3].hex, "hex"))).segments;
     assert.deepEqual(sent.map(stateOf), ["read-only", "active", "pending", "free", "prepared"]);
     const [all] = groupSegments(sent, 8);
-    assert.deepEqual([all.count, all.inUse, all.readOnly, all.compactable], [5, 4, 1, 0]);
+    // (In use: the read-only, the active and the emptied one; not the free one, nor the prepared one, which is empty.)
+    assert.deepEqual([all.count, all.inUse, all.readOnly, all.compactable], [5, 3, 1, 0]);
 });
 
 test("the node's word on its store's rules is used where it gives it, and is not marked as assumed", () => {
