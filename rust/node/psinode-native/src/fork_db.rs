@@ -614,6 +614,31 @@ pub fn validate_transaction_signatures(
     Ok(traces)
 }
 
+/// How old a block is for the node to take it on its hash link (catch-up).
+pub const LINK_AGE_MICROS: i64 = 10_000_000;
+
+fn of_the_past(info: &BlockInfo) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as i64);
+    now - info.header.time.ticks() >= LINK_AGE_MICROS
+}
+
+/// Whether the block after `prev` leaves the consensus as `prev` left it:
+/// the same hash of the consensus state (the producers, their keys, the
+/// services that verify them, and no change under way), under CFT, where a
+/// block of any producer speaks for the blocks it builds on. Then whoever
+/// may sign the block after this one is whoever may sign this one, and a
+/// verified signature on a block that builds on this one stands for this
+/// one's: what a light client checks (`LightHeaderState::push`) is the
+/// changes of the producers, not every header.
+fn link_suffices(prev: &BlockHeaderState, info: &BlockInfo) -> bool {
+    prev.producers.algorithm == ConsensusAlgorithm::Cft
+        && prev.next_producers.is_none()
+        && info.header.newConsensus.is_none()
+        && info.header.consensusState == prev.info.header.consensusState
+}
+
 /// Catch-up ([`ForkDb::execute_fork`]) is for a path with at least this
 /// many blocks that its last header says are irreversible.
 pub const CATCH_UP_MIN: usize = 4;
@@ -660,7 +685,7 @@ pub fn execute_block(
         BlockHeaderState::next(system_context, writer, prev, info, None)
     })();
     match state {
-        Ok(state) => execute_block_state(system_context, writer, prev, state, block, true),
+        Ok(state) => execute_block_state(system_context, writer, prev, state, block, true, true),
         Err(error) => Err(BlockFailure {
             error,
             traces: Vec::new(),
@@ -697,6 +722,10 @@ pub fn execute_block_state(
     // Rust only: whether the block's state is stored under its id (not in
     // catch-up: see [`ForkDb::execute_fork`]).
     store_revision: bool,
+    // Rust only: false if the caller has verified the producer's signature
+    // of this very block already, or has what stands for it
+    // ([`ForkDb::verify_path`]).
+    verify_signature: bool,
 ) -> std::result::Result<ExecutedBlock, BlockFailure> {
     let mut traces = Vec::new();
     let result = (|| -> Result<ExecutedBlock> {
@@ -707,7 +736,12 @@ pub fn execute_block_state(
         ctx.store_revision.set(store_revision);
         // C++ `ctx.keepUiEvents = true`
         ctx.keep_ui_events.set(true);
-        let claim = validate_block_signature(system_context, prev, &state.info, &block.signature)?;
+        let claim = if verify_signature {
+            validate_block_signature(system_context, prev, &state.info, &block.signature)?
+        } else {
+            prev.get_next_producer_claim(state.info.header.producer)
+                .ok_or_else(|| Error::msg("Invalid producer for block"))?
+        };
         ctx.start_block(block.block.clone())?;
         let current = ctx.current.borrow().clone();
         let proof_traces =
@@ -900,6 +934,18 @@ pub struct ForkDb {
     /// not published as the head: they are below the irreversible point,
     /// and their state is this process's memory only.
     unstored: BTreeSet<Checksum256>,
+    /// Blocks whose producer's signature this process has verified
+    /// (`insert`, [`ForkDb::verify_path`]) or that a verified block stands
+    /// for: execution does not verify it again.
+    signature_settled: BTreeSet<Checksum256>,
+    /// Set by the node while it only follows (it is no producer): a block
+    /// of the past may then be inserted without its signature being
+    /// verified, for [`ForkDb::verify_path`] to settle before it is
+    /// executed.
+    pub follows: bool,
+    /// Counters, for the status report and the tests.
+    pub signatures_verified: u64,
+    pub signatures_by_link: u64,
     /// Blocks executed without their state being stored, for the status
     /// report and the tests.
     pub blocks_not_stored: u64,
@@ -954,6 +1000,10 @@ impl ForkDb {
             blocks_executed: 0,
             catch_up: true,
             unstored: BTreeSet::new(),
+            signature_settled: BTreeSet::new(),
+            follows: false,
+            signatures_verified: 0,
+            signatures_by_link: 0,
             blocks_not_stored: 0,
             executing: None,
             commit_wanted: 0,
@@ -1123,7 +1173,17 @@ impl ForkDb {
             return Ok((None, false));
         };
         if self.test_executor.is_none() {
-            validate_block_signature(&self.system_context, prev, &info, &block.signature)?;
+            // Catch-up: a block of the past whose header changes nothing of
+            // the consensus (the producers and their keys) is taken on its
+            // hash link for now. Before it is executed, `verify_path`
+            // verifies it or a block that builds on it.
+            if self.catch_up && self.follows && link_suffices(prev, &info) && of_the_past(&info) {
+                // not settled
+            } else {
+                validate_block_signature(&self.system_context, prev, &info, &block.signature)?;
+                self.signatures_verified += 1;
+                self.signature_settled.insert(id);
+            }
         }
         // (C++: the block is in `blocks` from here on, also if making the
         // state throws. See NOTES.md, "In the C++".)
@@ -1501,6 +1561,9 @@ impl ForkDb {
                 state,
                 &stored.block,
                 store_revision,
+                // (Not in catch-up mode: as the C++, which verifies when
+                // it inserts and again here.)
+                !(self.catch_up && self.signature_settled.contains(id)),
             )
             .map(|executed| {
                 // For execute_fork, which makes the block the head
@@ -1580,6 +1643,115 @@ impl ForkDb {
         Ok(())
     }
 
+    /// Catch-up: settles the producers' signatures of a path whose blocks
+    /// were inserted on their hash links. Verified are the last block, and
+    /// every block at which the consensus state changes or that comes
+    /// just before such a block; a block between is stood for by the
+    /// settled block that builds on it ([`link_suffices`]). Returns the first block
+    /// found with a signature that does not verify: nothing of the path
+    /// has been executed then, and the caller rejects it and what builds
+    /// on it (the path that is left is settled when it is executed).
+    fn verify_path(&mut self, from: &Checksum256, path: &[(BlockNum, Checksum256)]) -> Option<(BlockNum, Checksum256)> {
+        if self.test_executor.is_some() || !self.catch_up {
+            return None;
+        }
+        // From the end: the last block is verified; a block is stood for
+        // if the block after it is settled and left the consensus as this
+        // one left it.
+        let mut next_stands_for_this = false;
+        let mut stood_for = Vec::new();
+        for i in (0..path.len()).rev() {
+            let (num, id) = path[i];
+            let prev_id = if i == 0 { *from } else { path[i - 1].1 };
+            let state = &self.states[&id];
+            let prev = &self.states[&prev_id];
+            let quiet = link_suffices(prev, &state.info);
+            if !self.signature_settled.contains(&id) {
+                if next_stands_for_this && quiet {
+                    stood_for.push(id);
+                } else {
+                    let signature = &self.blocks[&id].block.signature;
+                    if let Err(e) = validate_block_signature(&self.system_context, prev, &state.info, signature) {
+                        log::warn!(target: "block", "{}: {e}", block_text(&state.info.header, &id));
+                        self.last_rejected = Some((id, e.to_string()));
+                        // What was to be stood for by this block or what
+                        // follows it is not settled.
+                        return Some((num, id));
+                    }
+                    self.signatures_verified += 1;
+                    self.signature_settled.insert(id);
+                }
+            }
+            // This block stands for the one before it if this one changed
+            // nothing: then the one before it was signed under the same
+            // consensus as this one.
+            next_stands_for_this = quiet;
+        }
+        self.signatures_by_link += stood_for.len() as u64;
+        self.signature_settled.extend(stood_for);
+        None
+    }
+
+    /// Whether the producer's signature of a block is settled: verified,
+    /// or stood for by a verified block that builds on it. Until it is,
+    /// the node does nothing that the block's header asks for.
+    pub fn signature_settled(&self, id: &Checksum256) -> bool {
+        self.test_executor.is_some() || self.signature_settled.contains(id)
+    }
+
+    /// Catch-up: settles the signatures of blocks that were inserted on
+    /// their hash links, `ids` in the order they were inserted (a block
+    /// after the block it builds on). The rule is that of
+    /// [`ForkDb::verify_path`], over whatever tree the blocks are: a block
+    /// is stood for by a settled block that builds on it if neither
+    /// changes the consensus; every other block is verified. A block whose
+    /// signature does not verify is erased with the blocks of `ids` that
+    /// build on it. Returns the blocks that are settled, in order.
+    pub fn settle_signatures(&mut self, ids: &[Checksum256]) -> Vec<Checksum256> {
+        // Blocks that a settled block builds on without changing anything.
+        let mut stood_for_by_a_child: BTreeSet<Checksum256> = BTreeSet::new();
+        let mut bad: BTreeSet<Checksum256> = BTreeSet::new();
+        for id in ids.iter().rev() {
+            let Some(state) = self.states.get(id) else { continue };
+            let previous = state.info.header.previous;
+            let Some(prev) = self.states.get(&previous) else { continue };
+            let quiet = link_suffices(prev, &state.info);
+            if !self.signature_settled.contains(id) {
+                if quiet && stood_for_by_a_child.contains(id) {
+                    self.signatures_by_link += 1;
+                } else {
+                    let signature = &self.blocks[id].block.signature;
+                    if let Err(e) = validate_block_signature(&self.system_context, prev, &state.info, signature) {
+                        log::warn!(target: "block", "{}: {e}", block_text(&state.info.header, id));
+                        self.last_rejected = Some((*id, e.to_string()));
+                        bad.insert(*id);
+                        continue;
+                    }
+                    self.signatures_verified += 1;
+                }
+                self.signature_settled.insert(*id);
+            }
+            if quiet {
+                stood_for_by_a_child.insert(previous);
+            }
+        }
+        // What builds on a block that is refused goes with it. (None of it
+        // stood for a block that stays: a block stands for what it builds
+        // on, and what a refused block builds on was verified itself.)
+        let mut settled = Vec::new();
+        for id in ids {
+            let Some(state) = self.states.get(id) else { continue };
+            if bad.contains(id) || bad.contains(&state.info.header.previous) {
+                bad.insert(*id);
+                self.signature_settled.remove(id);
+                self.erase(id);
+            } else {
+                settled.push(*id);
+            }
+        }
+        settled
+    }
+
     // TODO (C++): run this in a separate thread and make it interruptable
     //
     // # Catch-up (Rust only)
@@ -1624,6 +1796,13 @@ impl ForkDb {
         };
         let moving = path.iter().filter(|(num, _)| *num <= irreversible).count();
         let last_moving = if moving >= CATCH_UP_MIN { irreversible } else { 0 };
+        // Signatures (catch-up): settled for the whole path before any of
+        // it is executed.
+        if let Some((num, id)) = self.verify_path(&prev, &path) {
+            self.by_blocknum_index.split_off(&num);
+            self.blacklist_subtree(&id);
+            return Ok(false);
+        }
         let mut events: Vec<(Checksum256, Vec<crate::block_context::EmittedEvent>)> = Vec::new();
         let run = self.catch_up && self.test_executor.is_none() && path.len() > 1;
         let mut prev_published = true;
@@ -1860,6 +2039,7 @@ impl ForkDb {
                 log::debug!(target: "block", "block {} {}: GC {msg}", block_num, id_text(&id));
                 removed.push(id);
                 self.unstored.remove(&id);
+                self.signature_settled.remove(&id);
                 if let Some(state) = self.states.remove(&id) {
                     // TODO (C++): is removal from byOrderIndex still needed
                     // here now that commit updates byOrderIndex?
