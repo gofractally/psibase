@@ -103,6 +103,8 @@ members = [
     "Tokens2/test-issuers/books",
     "Tokens2/test-issuers/hostile",
     "Tokens2/test-issuers/fuzz",
+    "Tokens2/test-issuers/hold",
+    "Tokens2/test-issuers/hold-query",
     "Symbol/client-plugin",
     "Symbol/client-plugin/api",
     "Symbol/cli-view",

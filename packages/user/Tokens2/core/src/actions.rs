@@ -1171,7 +1171,10 @@ fn read_as<L: Ledger>(l: &mut L, asker: Account, token: Tid, addr: &Addr, mode: 
         require(mode != Mode::Base, Error::TokenNotFound)?;
     }
     let sees_all = t.is_some_and(|t| t.issuer == asker && (mode == Mode::Base || t.flags & token_flag::ISSUER_SEES_ALL != 0));
-    require(addr.has(asker) || sees_all, Error::Unauthorized)?;
+    // A TRUSTEE'S OWN SUB-ACCOUNT ASKS AS THE TRUSTEE (its query service,
+    // `trustee+1`: only an account makes its own sub-accounts). The
+    // trustee's, as the owner said; a beneficiary's sub-account is nobody.
+    require(addr.has(asker) || addr.trustee == crate::parent(asker) || sees_all, Error::Unauthorized)?;
     Ok(crate::ledger::at(l, token, addr).map_or(0, |row| row.amount))
 }
 

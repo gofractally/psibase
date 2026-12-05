@@ -822,3 +822,37 @@ fn accepting_a_proxied_token_asks_only_where_the_issuer_recorded_nothing() {
     assert_eq!(asked.borrow().len(), 4);
     l.check(t);
 }
+
+/// WHO MAY READ AN ADDRESS: its trustee and its beneficiary; the issuer of
+/// a token that sees all; and THE TRUSTEE'S OWN SUB-ACCOUNT (its query
+/// service), which asks as the trustee. Nobody else: not the
+/// beneficiary's sub-account, not another account's.
+#[test]
+fn a_trustees_own_sub_account_reads_what_its_trustee_holds() {
+    use crate::actions::Action;
+    use crate::ledger::Addr;
+    use crate::model::MemLedger;
+    use crate::Error;
+    // Accounts whose low byte is 0, as every real account's number is.
+    let (issuer, trustee, ben, other) = (0x1000, 0x2000, 0x3000, 0x4000);
+    let mut l = MemLedger::default();
+    l.accounts.extend([issuer, trustee, ben, other]);
+    let t = l.push(issuer, &Action::Create { precision: 0, max_issued: 1000, flags: 0, may_proxy: 0 }).unwrap().unwrap();
+    l.push(issuer, &Action::Mint { token: t, amount: 100, memo: String::new() }).unwrap();
+    l.push(trustee, &Action::Accept { token: t }).unwrap();
+    let held = Addr::escrow(trustee, ben, crate::kind::FIRST_FREE);
+    l.push(issuer, &Action::Transfer { token: t, from: Addr::own(issuer), to: Addr::own(trustee), amount: 50, memo: String::new(), data: vec![], flags: 0, terms: 0 }).unwrap();
+    // (It waits: the trustee has not set its deposits to land; it claims.)
+    let waiting = l.escrows(t)[0].0;
+    l.push(trustee, &Action::Transfer { token: t, from: waiting, to: Addr::own(trustee), amount: 50, memo: String::new(), data: vec![], flags: 0, terms: 0 }).unwrap();
+    l.push(trustee, &Action::Transfer { token: t, from: Addr::own(trustee), to: held, amount: 30, memo: String::new(), data: vec![], flags: 0, terms: 0 }).unwrap();
+
+    assert_eq!(l.read(trustee, t, &held), Ok(30));
+    assert_eq!(l.read(ben, t, &held), Ok(30));
+    assert_eq!(l.read(trustee + 1, t, &held), Ok(30), "the trustee's query service");
+    assert_eq!(l.read(trustee + 7, t, &Addr::own(trustee)), Ok(20), "the trustee's own balance too");
+    assert_eq!(l.read(ben + 1, t, &held), Err(Error::Unauthorized), "a beneficiary's sub-account");
+    assert_eq!(l.read(other + 1, t, &held), Err(Error::Unauthorized), "another account's sub-account");
+    assert_eq!(l.read(other, t, &held), Err(Error::Unauthorized));
+    assert_eq!(l.read(issuer + 1, t, &held), Err(Error::Unauthorized), "the issuer's sub-account, of a token that does not see all");
+}

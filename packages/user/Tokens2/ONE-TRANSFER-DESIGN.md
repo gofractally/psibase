@@ -734,6 +734,29 @@ by its own auth service; a concern outside of the token contract."
 - **Replaces** decisions 7, 8, 29 and 49 of `DECISIONS-RECORD.md` and every "NFT
   burned" clause in this document.
 
+## Who may read an address and its transfers
+
+**owner (6 December, of an escrow service built on this one, #2410):** "I suppose the
+EC's query engine needs the ability to read all events where EC is trustee and thus can
+interpret the transfer memos for it."
+
+| who asks | what it is answered |
+|---|---|
+| the address's trustee, its beneficiary | the row (`getBalance`, `getEscrow`, the queries `address`, `mine`, `heldByMe`) and the stored transfers in and out of it (the query `history`) |
+| the issuer of a token created "issuer sees all" | any address of the token, its holders, its whole history |
+| **a sub-account of the address's TRUSTEE** (`T+1`: a service's query service) | as the trustee: `getEscrow` / `getBalance` (the one read rule: `addr.trustee == parent(sender)`), and two read-only actions of this service's QUERY service: `heldBy(trustee, after, limit)` (the rows `trustee` holds for others, by the by-trustee list, 100 a page) and `eventsOf(trustee, token_id?, kind?, tag?, after, limit)` (the stored `transferred` events, memo and data included, in which `trustee` is the trustee of the from- or the to-address; oldest first, paged by row number). Nothing new is stored |
+| anybody else | refused: another account's sub-account, a beneficiary's sub-account (**to confirm**: his sentence names the trustee), a plain account |
+
+What it rests on: only an account creates its own sub-accounts (`Accounts::newAccount`
+and `preapproveAcc` refuse a sub-account name unless the sender is its base;
+`Transact` lets the base account act as its sub-accounts). The events service already
+relies on the same rule to let a service's own sub-accounts read its private events.
+The two query-service actions read the display index and the stored events, which only
+a query may: they are called while a query is served (a trustee's query service
+answering a request), not from a transaction. A token whose reads are proxied keeps its
+balances with its issuer: it has no rows in `heldBy`; `getEscrow` answers through the
+issuer as for anybody.
+
 ## Issuer overrides (owner, 6 December; being built)
 
 This was missing from the first version of this document and is restored on the owner's

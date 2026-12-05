@@ -383,6 +383,7 @@ State as of the run of 5 December on this Mac (arm64, wasmtime). "done" names th
 | What a stranger who sweeps is paid, with billing on | `VirtualServer`: `whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees` | done: 768 bytes freed (eight rows of 96) credit the sweeper 266,068 (what billing quotes: the refund less the half billing keeps); its transaction costs 64,062; net +202,009 units of fuel |
 | The model == chain property test with proxied tokens, cancel and sweep (the model's handler on every issuing account, `t2-fuzz`) | `tests::the_chain_agrees_with_the_model` | done: 621 actions succeeded on both, 121 questions put to issuers |
 | A ctest target for Genesis's two chain tests | `packages/CMakeLists.txt`: `rs-test-Genesis` | done |
+| A trustee's own query service reads its rows and their stored transfers (#2410) | core `proxies::a_trustees_own_sub_account_reads_what_its_trustee_holds`; chain `issuer_tests::a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers` with the test trustee `t2-hold` and `r-t2-hold` (in T2Issuers) | done |
 
 Not done, or limited:
 

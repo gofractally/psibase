@@ -28,6 +28,12 @@ pub mod wire;
 
 /// An account, as the number the chain uses for it. Zero is no account.
 pub type Account = u64;
+/// The account a sub-account belongs to (`name+N`: the low byte of the
+/// number is N); an account that is not a sub-account is its own. Only
+/// an account creates its sub-accounts (the accounts service's rule).
+pub const fn parent(account: Account) -> Account {
+    account & !0xff
+}
 /// A token's number. Tokens are numbered from 1 in the order created.
 pub type Tid = u32;
 /// An amount, in the token's smallest unit.
