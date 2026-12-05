@@ -842,6 +842,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Escrow.psi
     PATH packages/user/Escrow
     TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Escrow_js_DEP}
 )
 
 # Example and test issuer services for tokens2's issuer overrides (proxied

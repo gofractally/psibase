@@ -6,11 +6,24 @@ use escrow_core::{MAX_DESCRIPTION, MAX_EXPIRY, MAX_MEMO};
 use psibase::AccountNumber;
 use serde::Deserialize;
 
-/// A NEW TICKET'S ID from 16 random bytes: 32 lower-case hex digits.
-/// `None` for the one value that is no id (all zero): draw again.
-pub fn new_ticket_id(random: [u8; 16]) -> Option<String> {
-    let id = u128::from_be_bytes(random);
-    (id != 0).then(|| escrow::id_text(id))
+/// A SEED FOR A NEW TICKET from a random number: any but 0 (the buyer's
+/// funding row under seed 0 would be the address with no tag). `None`:
+/// draw again. The escrow makes the ticket's id at `open`, from the
+/// block's time, the buyer's account and this seed.
+pub fn seed_from(random: u32) -> Option<u32> {
+    (random != 0).then_some(random)
+}
+
+/// The tag of the buyer's funding row for a seed: the seed as a number,
+/// 32 hex digits.
+pub fn seed_tag(seed: u32) -> String {
+    format!("{seed:032x}")
+}
+
+/// The seed as the last 8 hex digits of the ticket's id the escrow will
+/// make: what a page finds the new ticket by.
+pub fn seed_text(seed: u32) -> String {
+    format!("{seed:08x}")
 }
 
 /// A ticket's id as a page gave it, in the one form the service takes.
@@ -187,18 +200,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_ticket_id_is_32_lower_case_hex_digits_of_16_random_bytes() {
-        let id = new_ticket_id([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0xff]).unwrap();
-        assert_eq!(id, "000102030405060708090a0b0c0d0eff");
-        assert_eq!(new_ticket_id([0; 16]), None, "all zero is no id");
-        assert_eq!(new_ticket_id([0xff; 16]).unwrap(), "f".repeat(32));
-        let mut one = [0; 16];
-        one[15] = 1;
-        assert_eq!(new_ticket_id(one).unwrap().len(), 32);
-        // What is drawn is what the service reads back.
-        assert_eq!(escrow::id_value(&id), Some(0x000102030405060708090a0b0c0d0eff));
+    fn a_seed_is_any_number_but_zero_and_tags_the_funding_row() {
+        assert_eq!(seed_from(0), None, "seed 0 is the address with no tag");
+        assert_eq!(seed_from(1), Some(1));
+        assert_eq!(seed_from(u32::MAX), Some(u32::MAX));
+        assert_eq!(seed_tag(1), "00000000000000000000000000000001");
+        assert_eq!(seed_tag(0xdeadbeef), "000000000000000000000000deadbeef");
+        assert_eq!(seed_tag(u32::MAX).len(), 32);
+        // The tag is the funding address the escrow pulls from.
+        let funding = escrow_core::funding(1, 2, 0xdeadbeef);
+        assert_eq!(format!("{:032x}", funding.tag), seed_tag(0xdeadbeef));
+        // The ticket's id the escrow makes ends in the seed.
+        let id = escrow::id_text(escrow_core::ticket_id(1_700_000_000, psibase::account!("alice").value, 0xdeadbeef));
+        assert!(id.ends_with(&seed_text(0xdeadbeef)), "{id}");
+        assert_eq!(seed_text(1), "00000001");
         // A page's id, in the one form.
-        assert_eq!(ticket(" 000102030405060708090A0B0C0D0EFF "), Ok(id));
+        assert_eq!(ticket(&format!(" {} ", id.to_uppercase())), Ok(id));
         for bad in ["", "xyz", &"0".repeat(32), &"g".repeat(32), &"1".repeat(31), &"1".repeat(33)] {
             assert!(matches!(ticket(bad), Err(ErrorType::InvalidTicket(_))), "{bad}");
         }

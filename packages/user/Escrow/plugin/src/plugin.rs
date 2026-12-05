@@ -57,21 +57,22 @@ fn precision_of(token_id: u32) -> Result<u8, Error> {
 }
 
 /// THE BUYER'S OWN TRANSFER OF AN OPENING: `amount` from the user's
-/// balance into `{user, escrow, 16, ticket}`, which the escrow then pulls
+/// balance into `{user, escrow, 16, seed}`, which the escrow then pulls
 /// from. It is an action of the token service, so the token service's
 /// plugin adds it (a plugin adds actions of its own service only). No
 /// terms are stated: the row then lets either of its two accounts take
 /// from it, which is what lets the user take it back and the escrow pull.
-fn set_aside(token_id: u32, ticket: &str, amount: &str, memo: &str) -> Result<(), Error> {
-    wallet::transfer::set_aside(token_id, &Escrow::SERVICE.to_string(), KIND_FUNDING, ticket, amount, memo, None)
+fn set_aside(token_id: u32, seed_tag: &str, amount: &str, memo: &str) -> Result<(), Error> {
+    wallet::transfer::set_aside(token_id, &Escrow::SERVICE.to_string(), KIND_FUNDING, seed_tag, amount, memo, None)
 }
 
-/// A NEW TICKET'S ID: 16 random bytes drawn here. (The one place an id is
-/// made.)
-fn new_ticket() -> String {
+/// A NEW TICKET'S SEED, drawn here at random. (The one place: the escrow
+/// makes the id itself at `open`, from the block's time, the buyer and
+/// this seed, so the id is not known while the transaction is built.)
+fn new_seed() -> u32 {
     loop {
-        if let Some(id) = logic::new_ticket_id(rand::random()) {
-            return id;
+        if let Some(seed) = logic::seed_from(rand::random()) {
+            return seed;
         }
     }
 }
@@ -100,11 +101,12 @@ impl Deals for EscrowPlugin {
         let term = logic::term(term_seconds)?;
         let units_asked = logic::nonzero(&amount, precision_of(token_id)?)?;
         let memo_checked = logic::memo(&memo)?;
-        let ticket = new_ticket();
-        // ONE TRANSACTION: the buyer's transfer, then the escrow's pull.
-        set_aside(token_id, &ticket, &amount, &memo)?;
-        Escrow::add_to_tx().open(ticket.clone(), agent, seller, token_id, units(units_asked), term, memo_checked, vec![]);
-        Ok(ticket)
+        let seed = new_seed();
+        // ONE TRANSACTION: the buyer's transfer into its funding row
+        // under the seed, then the escrow's pull out of it.
+        set_aside(token_id, &logic::seed_tag(seed), &amount, &memo)?;
+        Escrow::add_to_tx().open(seed, agent, seller, token_id, units(units_asked), term, memo_checked, vec![]);
+        Ok(logic::seed_text(seed))
     }
 
     #[psibase_plugin::authorized(High)]

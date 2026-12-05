@@ -9,7 +9,16 @@ publish.workspace = true
 [package.metadata.psibase]
 server = "r-escrow"
 plugins = ["escrow-plugin"]
+# The site: the web UI.
+data = [{ src = "../ui/dist", dst = "/" }]
 postinstall = [
+    { sender = "escrow", service = "sites", method = "enablespa", data = { enable = true } },
+    # The pages may hold the key vault's frame (`frame-src`: the supervisor,
+    # as every app, and `vault.{{root}}`), which gives a round of signing in
+    # begun from the account menu the request it needs before the visitor
+    # leaves (common-lib, account.ts). Every other line is the default
+    # policy (Sites), word for word: a policy is set whole.
+    { sender = "escrow", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
     # A ticket's history is read by its id (the query service's
     # `history`): the stored `stepped` event's first column. (`db = 0` is
     # the history events.)

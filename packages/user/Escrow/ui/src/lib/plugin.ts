@@ -1,0 +1,103 @@
+// The escrow's plugin (packages/user/Escrow/plugin/wit/world.wit), as this
+// page calls it.
+import { PluginInterface } from "@shared/hooks/plugin-function";
+
+type Ticket = string;
+type Decimal = string;
+
+class Agents extends PluginInterface {
+    protected override readonly _intf = "agents" as const;
+
+    get register() {
+        return this._call<[description: string]>("register");
+    }
+    get unregister() {
+        return this._call<[]>("unregister");
+    }
+}
+
+class Deals extends PluginInterface {
+    protected override readonly _intf = "deals" as const;
+
+    /**
+     * One transaction: the buyer's set-aside and the escrow's pull.
+     * Answers the seed it drew: the last 8 hex digits of the ticket's id.
+     */
+    get openDeal() {
+        return this._call<
+            [
+                seller: string,
+                agent: string,
+                tokenId: number,
+                amount: Decimal,
+                termSeconds: number,
+                memo: string,
+            ],
+            Ticket
+        >("openDeal");
+    }
+    /** `amount` empty: all that is held. */
+    get release() {
+        return this._call<[ticket: Ticket, amount: Decimal, memo: string]>(
+            "release",
+        );
+    }
+    get refund() {
+        return this._call<[ticket: Ticket, amount: Decimal, memo: string]>(
+            "refund",
+        );
+    }
+    get dispute() {
+        return this._call<[ticket: Ticket, memo: string]>("dispute");
+    }
+    get resolve() {
+        return this._call<
+            [ticket: Ticket, toSeller: Decimal, toBuyer: Decimal, memo: string]
+        >("resolve");
+    }
+    get propose() {
+        return this._call<
+            [ticket: Ticket, toSeller: Decimal, toBuyer: Decimal, memo: string]
+        >("propose");
+    }
+    get withdrawProposal() {
+        return this._call<[ticket: Ticket, memo: string]>("withdrawProposal");
+    }
+    get accept() {
+        return this._call<
+            [ticket: Ticket, toSeller: Decimal, toBuyer: Decimal, memo: string]
+        >("accept");
+    }
+    get claim() {
+        return this._call<[ticket: Ticket, memo: string]>("claim");
+    }
+    get reclaim() {
+        return this._call<[ticket: Ticket, memo: string]>("reclaim");
+    }
+    get collect() {
+        return this._call<[ticket: Ticket]>("collect");
+    }
+    get finish() {
+        return this._call<[ticket: Ticket]>("finish");
+    }
+    get abandon() {
+        return this._call<[ticket: Ticket, memo: string]>("abandon");
+    }
+}
+
+class Authorized extends PluginInterface {
+    protected override readonly _intf = "authorized" as const;
+
+    get graphql() {
+        return this._call<[query: string], string>("graphql");
+    }
+}
+
+const of = <T extends PluginInterface>(intf: T): T =>
+    Object.assign(intf, { _service: "escrow" });
+
+export const escrow = {
+    agents: of(new Agents()),
+    deals: of(new Deals()),
+    authorized: of(new Authorized()),
+};

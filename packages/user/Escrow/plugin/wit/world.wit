@@ -23,8 +23,11 @@ interface deals {
     /// escrow take it into the deal's held row, where only the escrow
     /// moves it. `agent` must be registered. `term-seconds`: until the
     /// seller may claim what is held, and the time the seller then has to
-    /// collect what is released to it; 0 for 14 days. Returns the new
-    /// ticket's id, drawn at random here.
+    /// collect what is released to it; 0 for 14 days. The escrow makes
+    /// the ticket's id when the transaction runs (the block's time, the
+    /// buyer's account, a seed drawn at random here): this returns the
+    /// seed as 8 hex digits, which are the LAST 8 digits of the new
+    /// ticket's id; the page finds the ticket among the buyer's by them.
     open-deal: func(seller: string, agent: string, token-id: u32, amount: string, term-seconds: u32, memo: string) -> result<string, error>;
 
     /// The buyer releases `amount` of what is held to the seller; empty
