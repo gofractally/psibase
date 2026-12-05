@@ -76,6 +76,14 @@ fn from_wire(xid: &ExtendedBlockId) -> Xid {
     }
 }
 
+/// A block this much older than the clock is of the chain's past
+/// ([`Node::wait_for_more_of_the_past`]).
+pub const CATCH_UP_AGE: std::time::Duration = std::time::Duration::from_secs(10);
+/// How many blocks of the past are executed as one run, at most.
+pub const CATCH_UP_RUN: u32 = 256;
+/// How long blocks of the past wait for more of them, at most.
+pub const CATCH_UP_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
 impl Node {
     pub(crate) fn peer_index(&self, id: PeerId) -> Option<usize> {
         self.peers.iter().position(|p| p.id == id)
@@ -491,16 +499,82 @@ impl Node {
         let (state, inserted) = self.chain.insert(request.block.bytes())?;
         if inserted {
             let id = state.expect("inserted");
-            if let Err(e) = self.on_accept_block_header(&id) {
+            // (Catch-up: `ForkDb::commit` keeps what the header asks to
+            // commit, for when the block has been executed.)
+            self.chain.inserting = Some(psinode_native::fork_db::get_block_num(&id));
+            let accepted = self.on_accept_block_header(&id);
+            self.chain.inserting = None;
+            if let Err(e) = accepted {
                 self.chain.erase(&id);
                 return Err(e);
             }
             self.update_last_received(origin, &Xid::of(id))?;
-            self.switch_fork()?;
+            if self.wait_for_more_of_the_past(&id) {
+                return Ok(());
+            }
+            self.execute_what_waits()?;
         } else if let Some(id) = state {
             self.update_last_received(origin, &Xid::of(id))?;
         }
         Ok(())
+    }
+
+    /// Catch-up (Rust only; `psinode_native::fork_db`, "Catch-up"): whether
+    /// the block just inserted is left unexecuted for a moment, so that the
+    /// blocks behind it are executed as one run.
+    ///
+    /// A node that is sent a chain's past gets its blocks one after the
+    /// other and would execute each as it comes, a run of one. A block
+    /// whose time is well in the past and that commits this node's head is
+    /// not the head of anything: the node takes in up to [`CATCH_UP_RUN`] of them, for at most
+    /// [`CATCH_UP_WAIT`], and executes them together. What is skipped for
+    /// the blocks of such a run is decided there, by their own validated
+    /// headers; this only decides when they are executed. A node in a
+    /// producer's state never waits.
+    fn wait_for_more_of_the_past(&mut self, id: &Checksum256) -> bool {
+        if !self.chain.catch_up || matches!(self.state, ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate) {
+            return false;
+        }
+        let Some(state) = self.chain.get_state(id) else {
+            return false;
+        };
+        // A chain's first block is its boot: there is no past before it to
+        // wait for, and nothing is served until it has run.
+        if state.info.header.previous == Checksum256::default() {
+            return false;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros() as i64);
+        if now - state.info.header.time.ticks() < CATCH_UP_AGE.as_micros() as i64 {
+            return false;
+        }
+        // And only below the irreversible point: the block says that what
+        // this node has as its head was irreversible when it was made. A
+        // node inside the reversible range (blocks that commit nothing
+        // new, a chain whose finality has stopped) executes each block as
+        // it comes, as it always has.
+        if state.info.header.commitNum < self.chain.get_head().blockNum {
+            return false;
+        }
+        let (since, waiting) = self.catch_up_waiting.unwrap_or((std::time::Instant::now(), 0));
+        if waiting + 1 >= CATCH_UP_RUN || since.elapsed() >= CATCH_UP_WAIT {
+            return false;
+        }
+        self.catch_up_waiting = Some((since, waiting + 1));
+        true
+    }
+
+    /// Executes the blocks that were taken in ([`Self::wait_for_more_of_the_past`])
+    /// and whatever came with them.
+    pub(crate) fn execute_what_waits(&mut self) -> ForkResult<()> {
+        self.catch_up_waiting = None;
+        self.switch_fork()
+    }
+
+    /// When blocks that wait are executed whether or not more come.
+    pub(crate) fn catch_up_deadline(&self) -> Option<std::time::Instant> {
+        self.catch_up_waiting.map(|(since, _)| since + CATCH_UP_WAIT)
     }
 
     /// This should be called after the head block is updated
