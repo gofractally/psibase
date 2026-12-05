@@ -246,8 +246,15 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
   passkeys. `PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> node wallet.mjs [port] [nameA] [nameB]`.
 - `packages/user/Tokens2/ui/e2e/addresses.mjs`: one token's addresses in Chromium
   (held payment, accept and claim, a set-up escrow with its order, FREEZE and the
-  issuer's take, the issuer's say over holders, the holders list). Same arguments;
-  the port has no default. Asserts what the page shows.
+  issuer's take, the issuer's say over holders, the holders list; and, with the test
+  package T2Issuers installed and `ui/e2e/issuers.mjs` run, a FEE token and an
+  OWN-BOOKS token through the standard wallet pages, then cancel and sweep). Same
+  arguments; the port has no default. Asserts what the page shows.
+- RUN ON THIS BRANCH (6 December, Chromium, a scratch chain of the branch's build with
+  T2Issuers): `addresses.mjs` 39 passed, 0 failed (steps 8.1 to 8.3 the fee token,
+  9.1 to 9.3 the own-books token, 10.1 to 10.3 cancel and sweep); `wallet.mjs` 62
+  passed, 0 failed. `wallet.mjs` has no fee or own-books steps: they are in
+  `addresses.mjs`.
 - `packages/user/Tokens2/ui/e2e/chain-cli.mjs`: a helper for the two above, not a test.
 - `tools/tokens2-demo/*.sh`, `tools/page-load/*.mjs`: demos and timing, not tests.
 
@@ -464,8 +471,9 @@ cd packages/user/Tokens2/core && cargo test --release --target <host>           
 ctest --test-dir ~/psibase-t2-build/cmake -R '^t-(Tokens2|Credentials|Invite|Transact|Events|XSignup)-test$'   # 6 passed
 ```
 
-The example issuers on a scratch chain (not run on this branch; the package is in the
-build tree's index after `ninja`):
+The example issuers on a scratch chain (run on this branch for the browser scripts; the
+package is in the build tree's index after `ninja`; `ui/e2e/issuers.mjs` does the
+second line and the issuers' fuel):
 
 ```sh
 ~/psibase-t2-build/cmake/rust/release/psibase install -a http://<host name>/ \
@@ -505,6 +513,18 @@ they need a running node, and the port has no default in `addresses.mjs`; `PSIBA
 ```sh
 PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> node packages/user/Tokens2/ui/e2e/wallet.mjs <port> [nameA] [nameB]
 PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> node packages/user/Tokens2/ui/e2e/addresses.mjs <port> [nameA] [nameB]
+```
+
+As run on this branch (a scratch chain `<name>` on port 8664; each from a copy of
+`ui/e2e` in a directory of the run's own):
+
+```sh
+PSIBASE_HOST=<name>.lvh.me PSIBASE_CA=$HOME/.psibase-dev-ca-lvh tools/page-load/boot-chain.sh ~/psibase-t2-build/cmake 8664 /tmp/<name>-chain
+(cd ~/psibase-t2-build/cmake && ./rust/release/psibase install -a http://<name>.lvh.me/ --package-source share/psibase/packages -y T2Issuers --proxy unix:/tmp/<name>-chain/socket)
+export PSIBASE_HOST=<name>.lvh.me PSIBASE=$HOME/psibase-t2-build/cmake/rust/release/psibase CHAIN_DIR=/tmp/<name>-chain PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core>
+node issuers.mjs 8664        # fuel for fee-issuer and bk-issuer, and their tokens
+node addresses.mjs 8664      # 39 passed, 0 failed
+node wallet.mjs 8664         # 62 passed, 0 failed
 ```
 
 The page's own unit tests (verified from `ui/package.json`: `"test": "vitest run"`; the

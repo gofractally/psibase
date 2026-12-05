@@ -30,6 +30,20 @@
 //      refusal and no way to accept; A turns on choosing its holders and
 //      approves B; B accepts the token with the payment; A lists the
 //      token's holders and its transfers.
+//   8  a FEE token, run by the contract of the example issuer `fee-issuer`
+//      (it takes 1% on top of every transfer): accepted, claimed and sent
+//      from the ORDINARY pages; the accept panel says what the contract
+//      runs and that the network guarantees only the interface;
+//   9  an OWN-BOOKS token (`bk-issuer` keeps the balances in its own
+//      tables): its balance under "Balances kept by its issuer", accepted
+//      behind the token's details, sent from the ordinary Send page, its
+//      history "reported by the issuer's contract";
+//  10  the issuer cancels a token; its rows show "cancelled, to be
+//      removed"; a stranger and the issuer sweep it; the token is gone.
+//
+// 8 and 9 need the test package T2Issuers installed and its tokens made
+// (issuers.mjs, beside this file, says how); without them they are
+// reported NOT WALKED. FROM=<n> walks the sign-ups and the steps from n.
 //
 // The same arguments and environment as wallet.mjs:
 //
@@ -130,7 +144,15 @@ const snap = async (p, name) => {
 };
 
 const results = [];
+// FROM=<n>: walk the sign-ups (0x) and then only the steps numbered n and
+// up (8, 9 and 10 need nothing of 1 to 7). For working on one part; a run
+// that counts is a whole one.
+const FROM = Number(process.env.FROM ?? 0);
 const step = async (id, label, p, fn) => {
+    if (FROM && !id.startsWith("0") && parseFloat(id) < FROM) {
+        console.log(`SKIPPED ${id} (FROM=${FROM})`);
+        return false;
+    }
     try {
         const out = await fn(p?.page);
         results.push({ id, ok: true });
@@ -786,12 +808,14 @@ const BOOKS_ISSUER = process.env.BOOKS_ISSUER ?? "bk-issuer";
 const tokenOfIssuer = (service) => {
     if (!cli) return 0;
     try {
-        return Number(cli.pushed([{ sender: A, service, method: "getToken", data: {} }], service, "getToken")) || 0;
+        // (As `prod`: the people of this script sign with passkeys, which
+        // the command line does not hold.)
+        return Number(cli.pushed([{ sender: "prod", service, method: "getToken", data: {} }], service, "getToken")) || 0;
     } catch {
         return 0;
     }
 };
-const fundBy = (service, account, value) => cli.push([{ sender: A, service, method: "fund", data: { account, amount: { value } } }]);
+const fundBy = (service, account, value) => cli.push([{ sender: "prod", service, method: "fund", data: { account, amount: { value } } }]);
 const tokenBalanceIs = (page, text, timeout = T) => main(page).locator('[data-testid="token-balance"]').getByText(text, { exact: true }).waitFor({ timeout });
 const RUN_BY_ISSUER = "this token is run by its issuer's contract; the network guarantees only its interface";
 /** Sends a token chosen on its own screen (its Send button), as a person would. */
@@ -861,11 +885,22 @@ if (!books) {
         }
         // Its terms, behind the details: what the contract answers for.
         await main(page).getByRole("button", { name: "Details and settings" }).click();
+        // (The issuer's terms as the details list them: the same words
+        // as the accept panel's.)
+        await main(page).locator('[data-testid="issuer-terms"]').first().waitFor({ timeout: T });
+        await main(page).getByText("Asked now about: transfers, who may hold it, setting up escrows and offers, balances.").first().waitFor({ timeout: T });
+        await main(page).getByText("The issuer can cancel this token; balances are then gone.").first().waitFor({ timeout: T });
+        return await snap(a, "books-token");
+    });
+    await step("9.2a", "[NEW] B accepts the own-books token on the ordinary page (this issuer's contract pays only accounts that accepted): the acceptance is offered behind the token's details, with the issuer's terms, and the contract records it (the network's ledger opens no balance for it)", b, async (page) => {
+        await openToken(page, books);
+        await main(page).getByRole("button", { name: "Details and settings" }).click();
         const panel = acceptPanel(page, books);
         await panel.waitFor({ timeout: T });
         await right(panel, "proxies", true, RUN_BY_ISSUER);
-        await right(panel, "proxies", true, "balances");
-        return await snap(a, "books-token");
+        await panel.getByRole("button", { name: "Accept this token", exact: true }).click();
+        await toast(page, "Accepted");
+        return await snap(b, "books-token-accepted");
     });
     await step("9.2", "[NEW] A sends B 5 of it from the ordinary Send page (the form says the balance is the issuer's answer): A's screen then shows 45.0000 and the movement in its history, marked as reported by the issuer's contract", a, async (page) => {
         await openToken(page, books);
