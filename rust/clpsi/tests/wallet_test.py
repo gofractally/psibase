@@ -59,6 +59,8 @@ Environment (defaults in brackets):
   CLPSI_ECHO   a directory with the echo test plugin's client-plugin.wasm        [/tmp/clpsi-dev/echo]
   CLPSI_APPS   a directory with symbol/, nft/, sites/, profiles/, shop/ (each a client-plugin.wasm; shop/ also the echo view)   [/tmp/clpsi-dev]
   CLPSI_PORT   [8693]      CLPSI_CHAIN  [/tmp/clpsi-test-chain]
+  CLPSI_HOST   the chain's host name; with another than the default, set PSIBASE_HOST (and
+               PSIBASE_CA) to match for the boot script                 [psibase.localhost]
   CLPSI_OLD          a clpsi built before hit regions existed            [none]
   CLPSI_OLD_MODULES  a directory with tokens2/cli.view.wasm built then   [none]
 
@@ -105,7 +107,10 @@ APPS = os.environ.get('CLPSI_APPS', '/tmp/clpsi-dev')
 PORT = os.environ.get('CLPSI_PORT', '8693')
 CHAIN = os.environ.get('CLPSI_CHAIN', '/tmp/clpsi-test-chain')
 PSIBASE = NODE + '/rust/release/psibase'
-API = ['-a', 'http://psibase.localhost/', '--proxy', 'unix:' + CHAIN + '/socket']
+# The chain's host name: another name (with PSIBASE_HOST and PSIBASE_CA set to match, for
+# the boot script) where a node of somebody else's already runs as psibase.localhost.
+HOSTNAME = os.environ.get('CLPSI_HOST', 'psibase.localhost')
+API = ['-a', 'http://' + HOSTNAME + '/', '--proxy', 'unix:' + CHAIN + '/socket']
 PASSPHRASE = 'not a secret: a test'
 
 checks = 0
@@ -196,7 +201,7 @@ class User:
                         # test's home: NEVER in the Keychain of whoever runs the test.
                         CLPSI_PASSPHRASE_STORE='file')
         USERS.append(self)
-        self.node = (['-a', 'https://psibase.localhost:' + PORT, '--cacert', HOME + '/.psibase-dev-ca/ca.pem']
+        self.node = (['-a', 'https://' + HOSTNAME + ':' + PORT, '--cacert', HOME + '/.psibase-dev-ca/ca.pem']
                      if tcp else API)
         self.dev = ['--dev', 'tokens2=' + DEV, '--dev', 'echo=' + ECHO, '--dev', 'echo2=' + ECHO,
                     # The plugins of the apps the wallet works with, and the
@@ -515,7 +520,7 @@ def m3_commands(alice, bob, a):
     until(a, '120.0000', 'alice\'s balance is 120.0000 while it waits')
     check(a.call('waiting', PAGE)['edges'][0]['node']['incoming'] is False, 'and alice sees it as sent by her')
     transfer = waiting[0]['node']
-    b.call('accept', {'token': 1, 'creditor': 'alice', 'tag': transfer['tag']})
+    b.call('accept', {'token': 1, 'creditor': 'alice', 'tag': transfer['tag'], 'memo': ''})
     until(b, '105.0000', 'bob accepts: 105.0000')
     check(b.call('waiting', PAGE)['edges'] == [], 'nothing waits any more')
 
@@ -523,12 +528,12 @@ def m3_commands(alice, bob, a):
     a.call('send', {'token': 1, 'to': 'bob', 'amount': '2', 'memo': 'no', 'require_ack': True})
     b.wait('escrow_changed')
     tag = b.call('waiting', PAGE)['edges'][0]['node']['tag']
-    b.call('decline', {'token': 1, 'creditor': 'alice', 'tag': tag})
+    b.call('decline', {'token': 1, 'creditor': 'alice', 'tag': tag, 'memo': ''})
     until(a, '120.0000', 'bob declines: alice has it back')
     a.call('send', {'token': 1, 'to': 'bob', 'amount': '3', 'memo': '', 'require_ack': True})
     until(a, '117.0000', 'another waits')
     tag = a.call('waiting', PAGE)['edges'][0]['node']['tag']
-    a.call('cancel', {'token': 1, 'debitor': 'bob', 'tag': tag})
+    a.call('cancel', {'token': 1, 'debitor': 'bob', 'tag': tag, 'memo': ''})
     until(a, '120.0000', 'alice takes it back')
     check(a.fails('cancel', {'token': 1, 'debitor': 'bob', 'tag': tag}) is not None, 'which cannot be done twice')
 
@@ -558,7 +563,7 @@ def m4_terminal(alice, bob):
     print('M4: the terminal wallet')
     screen = alice.headless('until:PSI')
     print(screen)
-    check('clpsi' in screen.splitlines()[0] and 'alice @ psibase.localhost' in screen.splitlines()[0],
+    check('clpsi' in screen.splitlines()[0] and ('alice @ ' + HOSTNAME) in screen.splitlines()[0],
           'clpsi\'s bar: the app, the user, the network')
     check('● live' in screen.splitlines()[0], 'and that it is live')
     check('PSI' in screen and '118.0000' in screen, 'Balances: PSI 118.0000')
@@ -1184,7 +1189,7 @@ def c3b_profiles(alice, bob):
     b = bob.session()
     for edge in b.call('waiting', PAGE)['edges']:
         if edge['node']['incoming']:
-            b.call('accept', {'token': edge['node']['token_id'], 'creditor': edge['node']['creditor'], 'tag': edge['node']['tag']})
+            b.call('accept', {'token': edge['node']['token_id'], 'creditor': edge['node']['creditor'], 'tag': edge['node']['tag'], 'memo': ''})
     b.close()
     alice.call('profiles', 'grant', {'app': 'tokens2'})
 
@@ -1440,7 +1445,7 @@ def c9_landing(alice, bob):
         parts = screen.split('----\n')
         landing('1. signed out: the landing page', parts[0])
         blocks = [int(re.search(r'block #(\d+)', part).group(1)) for part in parts[:2]]
-        check('www │ not signed in' in parts[0].splitlines()[0] and 'psibase.localhost' in parts[0] and 'a psibase network' in parts[0],
+        check('www │ not signed in' in parts[0].splitlines()[0] and HOSTNAME in parts[0] and 'a psibase network' in parts[0],
               'no app named, nobody signed in: the landing page (the app www), with the network')
         check(blocks[1] > blocks[0], 'its head block ticks, with no account: #%d, then #%d' % tuple(blocks))
         check('▸ Sign in' in parts[0] and 'Create an account' in parts[0] and 'Apps on this network' in parts[0] and 'tokens2' in parts[0],
@@ -2138,7 +2143,7 @@ def c11_fuel(alice, bob):
     for edge in d.call('waiting', PAGE)['edges']:
         node = edge['node']
         if node['incoming']:
-            d.call('accept', {'token': node['token_id'], 'creditor': node['creditor'], 'tag': node['tag']})
+            d.call('accept', {'token': node['token_id'], 'creditor': node['creditor'], 'tag': node['tag'], 'memo': ''})
     until(d, '40.0000', 'dry has 40 PSI, and next to no fuel')
     d.close()
     # With nobody keeping fuel up ($CLPSI_FUEL_APP empty) dry runs dry

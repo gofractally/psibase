@@ -609,6 +609,27 @@ damage confined to the one token) are his and are in the design, not here.
     built here (to decide: it is the permissions app's to offer). Not added to the
     client plugin or the terminal view. Reverse: easy.
 
+94. **The Transact change (40, 42: the block's merkle root saved as a budgeted system
+    write) adds nothing to a transaction that emits no merkle event: compared.** One
+    plain transfer with no merkle event, on this branch at 2fc4697dd and on the base
+    (`bytemaster/head` as fetched): the same 49 trace entries, the same 119 store
+    operations, and the payer's fuel identical to the unit. Measured by the node-side
+    run of 6 December (instrumented node, not committed). So the system write happens
+    only where a merkle event was emitted.
+95. **`eventsOf` for one ticket is read from an index** (asked by the escrow app,
+    #2410): a group index `trustee_tag` on the stored `transferred` event, declared at
+    install: (trustee, kind, tag) of the from-side or of the to-side, with the token.
+    With a token, a kind and a tag `eventsOf` reads it and costs the rows it returns;
+    with fewer it filters the trustee's transfers as before. **Cost:** two more keys
+    for each stored transfer, in the events service's query-side storage; nothing in
+    objective state or in the action service. Alternative: an index without the token
+    (the events service's group index needs one more column asked with `=`; the token
+    is the one an escrow always knows). Reverse: easy before a chain exists.
+96. **The plugin's `transfer.take-back`** (for #2410): the user takes funds back out
+    of an escrow it is the trustee of, `{user, beneficiary, kind, tag}`, into its
+    balance; `authorized(High)` like the other transfers. Before, only `cancel` (a
+    waiting transfer) and `withdraw` (what somebody else holds for the user) existed.
+
 ### Observed by an app built on tokens2 (gofractally/psibase#2410; recorded, not built)
 
 - A payer that funded `{T, B}` and is neither its trustee nor its beneficiary reads

@@ -650,6 +650,26 @@ impl Transfer for Tokens2Plugin {
         Tokens2::add_to_tx().transfer(token_id, Address::own(me), Address::of(&addr), units(amount), memo_text, vec![], 0, bits);
         Ok(())
     }
+
+    // The other way: out of an escrow the user is the trustee of, into
+    // the user's balance. The user's own funds coming back; asked like
+    // the plugin's other transfers.
+    #[psibase_plugin::authorized(High)]
+    fn take_back(
+        token_id: u32,
+        beneficiary: String,
+        kind: u8,
+        tag: String,
+        amount: String,
+        memo_text: String,
+    ) -> Result<(), Error> {
+        let me = me()?;
+        let (addr, _) = logic::escrow_to_set_aside(&me.to_string(), &beneficiary, kind, &tag, None)?;
+        let memo_text = memo(memo_text)?;
+        let amount = amount_of(token_id, &amount)?;
+        Tokens2::add_to_tx().transfer(token_id, Address::of(&addr), Address::own(me), units(amount), memo_text, vec![], 0, 0);
+        Ok(())
+    }
 }
 
 impl Settings for Tokens2Plugin {

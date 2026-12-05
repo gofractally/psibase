@@ -387,6 +387,16 @@ State as of the run of 5 December on this Mac (arm64, wasmtime). "done" names th
 
 Not done, or limited:
 
+- `rust/clpsi/tests/wallet_test.py`: M1 to M3 pass (66 checks: the wallet's tokens2
+  operations through clpsi); it STOPS IN M4 at its second headless start, where clpsi
+  shows "alice's key was replaced ... Sign in again" and never the balance. That text
+  is clpsi's own sign-in check (`rust/clpsi/src/signin.rs`, the stored session's key
+  against the account's), not a tokens2 answer. Run with `CLPSI_HOST` set to another
+  host name because `psibase.localhost` was another session's node; whether the host
+  override or a defect in clpsi's sign-in at this tip causes it is not established.
+- `programs/psinode/tests/test_tokens2_live.py` passes (78 s), run directly with a
+  Python that has `websockets`; its recording feeds `plugin/tests/replay.rs`
+  (`TOKENS2_RECORDING=/tmp/t2-proxies/tokens2-recording.json`).
 - The action service's wasm grew: code 248,774 bytes (was 201,934), module 272,721 (was
   225,177); data 22,867, within its unchanged limit of 23,000. The limits on the wasm's
   size were removed by the owner's word (2026-12-06: "size guard can be removed for

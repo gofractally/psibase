@@ -102,7 +102,8 @@ namespace", and of an account's own balance: "no, the first payment to you is as
 beneficiary under someone else's trustee." So a row comes into existence only by an act of
 its trustee, with no exception for own balances:
 
-- **By the trustee's own transfer** into it, or by **its `setOrder`** (section (c)).
+- **By the trustee's own transfer** into it, on the terms that transfer states (or, with
+  none stated, both withdraw bits), or by **its `setOrder`** (section (c)).
 - **Under the trustee's standing offer** for the kind: the offer is the trustee's prior act
   ("rows of this kind may be opened in my namespace on these terms"), so a beneficiary's
   deposit, or a stranger's where the offer takes strangers' deposits, opens the row with the
@@ -174,7 +175,7 @@ Checked in this order; the first that fails names the error.
 | an escrow that exists | the token's issuer, by its right | **lands**, whatever the third-party bit says |
 | an escrow that exists | anyone else | **lands** if `ANYONE_DEPOSITS`, else refused; refused also if the beneficiary could withdraw it and its own balance `REFUSES` the token |
 | an escrow that does not exist, of a kind its trustee offers | as the three rows above, by the offer's terms | **opens under the trustee's offer**, with the trustee's terms, never the depositor's, and lands |
-| an escrow that does not exist and is not offered | its trustee | **opens** with `TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS` (any part may leave), and lands |
+| an escrow that does not exist and is not offered | its trustee | **opens** with the terms the transfer states (`terms` ≠ 0), else with `TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS` (any part may leave), and lands |
 | an escrow, with `WAIT` | anyone | **refused**: an escrow cannot acknowledge |
 | anything else | | **refused** |
 
@@ -186,14 +187,22 @@ just make the default value (0) the expected behavior." So there is ONE `transfe
 
 - `terms` = 0 states nothing: the ordinary behaviour of the table above (the funds land
   on whatever terms the row has, or the offer's for a row the transfer opens).
-- `terms` ≠ 0: where `to` is an escrow in somebody else's namespace (its trustee is not
-  the sender), the transfer is refused ("the address's terms are not the terms the
-  depositor expects") unless the escrow's terms, the row's or those it would open with
-  under its trustee's offer, are exactly these. What the depositor was shown is what is
-  enforced: a trustee cannot withdraw its offer, set the row up on other terms, publish
-  the offer again and take a deposit that stated the published terms.
-- It is not looked at for the sender's own namespace (`to`'s trustee is the sender), an
-  own balance, or retired.
+- `terms` ≠ 0 has ONE READING, for everybody (**owner, 6 December, from #2410**): "the
+  terms this transfer expects the destination to have, creating it so if the sender is
+  the one who creates it". Where `to` is an escrow:
+  - a row that exists must have exactly these terms, else the transfer is refused ("the
+    address's terms are not the terms the depositor expects"), for a depositor and for
+    the row's own trustee alike;
+  - a row a deposit opens under its trustee's offer must open with exactly these. What
+    the depositor was shown is what is enforced: a trustee cannot withdraw its offer,
+    set the row up on other terms, publish the offer again and take a deposit that
+    stated the published terms. The trustee's own opening transfer is held to its
+    public offer the same way;
+  - **a row its TRUSTEE opens where it offers nothing for the kind OPENS WITH THESE
+    TERMS**, checked as `setOrder`'s are (only bits an escrow can have, at least one
+    withdraw bit: "no such escrow terms"). So one transfer sets an escrow up on chosen
+    terms; before, that took `setOrder` on, the transfer, `setOrder` off.
+- It is not looked at for an own balance or for retired.
 - **0 is unambiguous: no row has the terms 0.** An offer and a set-up need at least one
   withdraw bit (open question 9), an own balance has both, a waiting transfer's escrow
   has both; only retired has neither, it is not a row, and nothing is stated for it. A
@@ -416,19 +425,20 @@ the code with the read-once change in; phase 2 measures both on a node.
 | case | today | after |
 |---|---|---|
 | a transfer that lands, balance to balance | 3 g (token, 2 records), 2 p | **3 g** (the token's record, the two rows; it was 2 until the owner decided every transfer reads the record), **2 p** |
-| a transfer that waits: the send | 4 g (token, 2 records, pending row), 4 p (2 records, the row under 2 keys) + the transaction's id | **3 g** (from, to, the waiting row), **2 p** + 1 display-index put + the transaction's id |
-| its acceptance | 4 g, 4 p | **2 g, 2 p** + 1 display-index remove |
-| its refusal or cancellation | 4 g, 4 p | **2 g, 2 p** + 1 display-index remove |
+| a transfer that waits: the send | 4 g (token, 2 records, pending row), 4 p (2 records, the row under 2 keys) + the transaction's id | **4 g** (the record, from, to, the waiting row), **2 p** + 1 display-index put + the transaction's id |
+| its acceptance | 4 g, 4 p | **3 g** (the record, the two rows), **2 writes** (1 put, 1 remove) + 1 display-index remove |
+| its refusal or cancellation | 4 g, 4 p | **3 g, 2 writes** + 1 display-index remove |
 | mint | 2 g (token, record) + a call to `nft`, 2 p | **3 g** (the record, the totals row, the treasury), **no call**, **2 p** (totals, treasury); it was counted 2 g while the totals were in the record |
 | burn | 2 g, 2 p | 3 g, 2 p (as mint) |
-| deposit into an escrow that exists (a `transfer`, with or without `terms` stated) | 3 g, 2 p | **2 g, 2 p** (3 g with the record: see the note below the table) |
+| deposit into an escrow that exists (a `transfer`, with or without `terms` stated) | 3 g, 2 p | **3 g, 2 p** |
 | billing, before the run: can the payer pay | an action into tokens2 (`getEscrow`): 2 g | **1 g by billing itself**, of the row it is trustee of; tokens2 is not entered |
-| billing, settlement | an action into tokens2: 4 g, 2 p | an action into tokens2: **2 g, 2 p** |
-| billing in one transaction | tokens2 entered **2** times by billing (3 with the user's own transfer), 6 g | entered **1** time by billing (2 with the user's), 3 g |
+| billing, settlement | an action into tokens2: 4 g, 2 p | an action into tokens2: **3 g** (the billing token's record, the payer's fuel row, billing's balance), **2 p** |
+| billing in one transaction | tokens2 entered **2** times by billing (3 with the user's own transfer), 6 g | entered **1** time by billing (2 with the user's), 4 g (billing's own 1 and the settlement's 3) |
 
 (Until 6 December no transfer read the token row unless it left unissued, arrived at
-retired, or was made by the issuer's right. Every transfer now reads it, once, first: add
-one get to each transfer line above that did not already count it.)
+retired, or was made by the issuer's right. Every transfer now reads it, once, first; the
+"after" column counts it, and is what a node measures: section "As built: reads and
+writes, measured".)
 
 ## (g) Open questions, each with a recommendation
 
@@ -742,10 +752,19 @@ interpret the transfer memos for it."
 
 | who asks | what it is answered |
 |---|---|
-| the address's trustee, its beneficiary | the row (`getBalance`, `getEscrow`, the queries `address`, `mine`, `heldByMe`) and the stored transfers in and out of it (the query `history`) |
+| the address's trustee, its beneficiary | the row (`getEscrow`: amount, terms, orders, and whether a row is stored at all; `getBalance`: the amount of an own balance; the queries `address`, `mine`, `heldByMe`) and the stored transfers in and out of it (the query `history`) |
 | the issuer of a token created "issuer sees all" | any address of the token, its holders, its whole history |
 | **a sub-account of the address's TRUSTEE** (`T+1`: a service's query service) | as the trustee: `getEscrow` / `getBalance` (the one read rule: `addr.trustee == parent(sender)`), and two read-only actions of this service's QUERY service: `heldBy(trustee, after, limit)` (the rows `trustee` holds for others, by the by-trustee list, 100 a page) and `eventsOf(trustee, token_id?, kind?, tag?, after, limit)` (the stored `transferred` events, memo and data included, in which `trustee` is the trustee of the from- or the to-address; oldest first, paged by row number). Nothing new is stored |
 | anybody else | refused: another account's sub-account, a beneficiary's sub-account (**to confirm**: his sentence names the trustee), a plain account |
+
+**owner (6 December, from #2410): the read action answers the ROW.** `getEscrow`,
+`baseGetEscrow` and `readAs` return `{amount, terms, orders, exists}`, so that a
+contract verifies in its transaction what it set up (a row kept at zero exists; an
+address nobody opened does not). No read more: it is the row the action read anyway.
+`getBalance` still answers the amount alone (chosen, to keep its many callers; the row
+of an own balance is `getEscrow` of the own address). Where a token proxies reads, the
+issuer's `onRead` answers in the same shape, the row as ITS books have it, or nothing
+for "continue".
 
 What it rests on: only an account creates its own sub-accounts (`Accounts::newAccount`
 and `preapproveAcc` refuse a sub-account name unless the sender is its base;
@@ -1013,7 +1032,8 @@ a transfer does not read the token row, and with it the idea of a per-row "may p
 - A transfer of a token that does not exist says "token not found"; the issuer of a
   token that sees all IS in the audience of that token's transfer events.
 
-Counted from the code; to be measured on a node:
+Counted from the code, and measured the same on a node (section "As built: reads and
+writes, measured"):
 
 | case | gets, puts, calls |
 |---|---|
@@ -1178,32 +1198,32 @@ database only), so that entry's bytes are charged and not refunded: to look at w
 
 ## As built: reads and writes, measured
 
-**To be re-measured on this branch (pending).** The numbers below are from before every
-transfer read the token's record, before the totals row, and before proxies: lands,
-waits, claim, accept, mint, burn, a proxied transfer (continue / handled) and billing's
-settlement are to be measured again and this table replaced.
+Measured on a node of this branch at 2fc4697dd (C++ node, wasmtime, this Mac) with the
+instrumentation of `READ-PROFILE.md` (every store operation logged with the service and
+the action that made it; temporary, not committed), on a scratch chain with billing on and
+the example issuer services installed (`T2Issuers`): each case pushed as its own
+transaction, the run in the block counted. "Own gets" are the service's `kvGet` calls; the
+old row the node itself reads inside each put and remove is not counted (it is the node's,
+one per write, as before). "Counted" is the core's counting ledger
+(`each_case_reads_and_writes_what_the_design_says`). **Every measured figure equals the
+counted one.**
 
-Measured on a node of this branch (C++ node, wasmtime, this Mac) with the instrumentation
-of `READ-PROFILE.md` (every store operation logged with the service and the action that
-made it; temporary, not committed), on a scratch chain with billing on: each case pushed as
-its own transaction, the run in the block counted. "Own gets" are the service's `kvGet`
-calls; the old row the node itself reads inside each put and remove is not counted (it is
-the node's, one per write, as before). Before: the same method at 950038802
-(`READ-PROFILE.md`, one pushed transfer) where it was measured, and counted from the code
-at a382f3f87 elsewhere.
-
-| case | counted in (f) | measured: own gets, puts, removes | display index |
-|---|---|---|---|
-| a transfer that lands, balance to balance | 2 g, 2 p | 2, 2, 0 | none |
-| a transfer that waits: the send | 3 g, 2 p | 3, 2, 0 | 1 put |
-| its acceptance | 2 g, 2 p | 2, 1, 1 | 1 remove |
-| its refusal; its cancellation | 2 g, 2 p | 2, 1, 1 | 1 remove |
-| a deposit that buys fuel (the escrow exists) | 2 g, 2 p | 2, 2, 0 | none |
-| `setOrder` on a row that exists | 1 g, 1 p | 1, 1, 0 | none |
-| mint | 2 g, 2 p | 5, 4, 2 (see below) | none |
-| burn | 2 g, 2 p | 5, 4, 2 (see below) | none |
-| billing, before the run | 1 g by billing | 1 get by `vserver` of the token service's row; the token service is not entered | |
-| billing, settlement | 2 g, 2 p | 2, 2, 0 | none |
+| case | counted: gets, writes, calls | measured: own gets, puts, removes | display index | calls to the issuer |
+|---|---|---|---|---|
+| a transfer that lands, balance to balance | 3, 2, 0 | 3, 2, 0 (the record, the two rows) | none | 0 |
+| a transfer that waits: the send | 4, 2 | 4, 2, 0 | 1 put | 0 |
+| its claim (acceptance) | 3, 2 | 3, 1, 1 | 1 remove | 0 |
+| `accept`, a token open to all | 2, 1 | 2, 1, 0 | none (the token does not let its issuer see all) | 0 |
+| `accept`, `ACCEPT` proxied, the issuer (`t2-approve`) answers "continue" | 6, 1, 1 | 3 before the call, 3 after it; 1 put | 1 put (the holders list of a token whose issuer sees all) | 1 (the issuer itself made 2 gets) |
+| mint | 3, 2 | 3, 2, 0 (the record, the totals, the balance; THE RECORD IS NOT WRITTEN and no index is rewritten) | none | 0 |
+| burn | 3, 2 | 3, 2, 0 | none | 0 |
+| `setState` | 2, 1 | 2, 1, 0 | none | 0 |
+| `setOrder` on a row that exists | 2, 1 | 2, 1, 0 | none | 0 |
+| `TRANSFER` proxied, the issuer answers "continue" and does nothing else (`t2-hostile`, mode 0) | 4, 2, 1 | 1 before the call, then 3; 2 puts | none | 1 |
+| the same with a fee (`fee-issuer`: its handler takes the fee by `baseTransfer`, then "continue") | | 1 before the call; the `baseTransfer` 3 gets, 2 puts; then 3 gets, 2 puts: 7 gets, 4 puts in all | none | 1, and the issuer's 1 call back in |
+| `TRANSFER` proxied and handled (`bk-issuer`, its own books) | 1, 0, 1 | 1, 0, 0; and the issuer's `issuerEvent`: 1 get, no write | none | 1, and the issuer's 1 call back in (the issuer itself: 3 gets, 2 puts in its own tables) |
+| billing, before the run | 1 g by billing | 1 get by `vserver` (in `preStartTx`) of the token service's row; the token service is not entered | | |
+| billing, settlement (in every transaction above) | 3, 2 | 3, 2, 0 (the record of the billing token, the payer's fuel row, billing's balance) | none | 0 |
 
 One pushed transfer that lands, per run, the token service's own operations:
 
@@ -1211,16 +1231,20 @@ One pushed transfer that lands, per run, the token service's own operations:
 |---|---|---|---|
 | before, measured at 950038802 | 3 times (billing's `getEscrow`, the transfer, the settlement) | 10 | 4 |
 | before, counted at a382f3f87 (each row read once) | 3 times | 9 | 4 |
-| after, measured | 2 times (the transfer, the settlement) | 4, and 1 by billing itself | 4 |
+| at 68eda6d64 (before every transfer read the record) | 2 times (the transfer, the settlement) | 4, and 1 by billing itself | 4 |
+| now, measured | 2 times | 6 (3 and 3), and 1 by billing itself | 4 |
 
-**Mint and burn cost more than counted, and no more than before.** The rule reads two rows
-and writes two, as counted. But one of them is the token row, whose table has two more
-indexes (by NFT, by symbol), and the table library's put of such a row reads the old row,
-looks each index's key up, removes both and writes both again, although neither changed:
-3 gets, 2 removes and 2 puts on top. That was so before (mint and burn wrote the token row
-then too). It would go if the token's three totals were a row of their own, keyed by the
-token alone: then a mint or a burn is 2 gets and 2 puts, as counted. Not done here: a
-layout change to decide.
+**Mint and burn.** With the totals in a row of their own a mint or a burn reads three rows
+(the record, the totals, the balance) and writes two (the totals, the balance): measured
+3 gets, 2 puts, 0 removes, where it was 5 gets, 4 puts and 2 removes while the totals were
+in the token row (whose table has a second index, by symbol, that the table library
+rewrote on every put of the row). The record every transfer reads is written only when a
+setting changes.
+
+**What a put costs beyond the service's own calls** (the node's, unchanged): the node reads
+the old row inside each put and each remove (one read per write), and with billing on a
+put that makes a row or changes its size is reported to the billing service
+(`useDiskSys`), which reads and writes its own rows.
 
 ## Withdraw delay (design only; not built)
 

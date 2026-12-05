@@ -34,6 +34,15 @@ postinstall = [
     # here, at install, and not in `init`: it costs the action service no
     # code. (`db = 0` is the history events.)
     { sender = "tokens2", service = "events", method = "addGroupIndex", data = { db = 0, service = "tokens2", event = "transferred", name = "any_address", members = [[1, 2, 5, 7], [3, 4, 6, 8]], second = 0 } },
+    # What ONE TRUSTEE did under one kind and one tag, whoever the
+    # beneficiary (the query service's `eventsOf` with a token, a kind and
+    # a tag: an escrow service reading the transfers of one ticket): the
+    # trustee, kind and tag of the from-side (1, 5, 7) or of the to-side
+    # (3, 6, 8), with the token. Without it that question filtered ALL of
+    # the trustee's transfers. It costs two more keys in the events
+    # service's own (query-side) storage for each stored transfer; nothing
+    # in objective state, and nothing in the action service.
+    { sender = "tokens2", service = "events", method = "addGroupIndex", data = { db = 0, service = "tokens2", event = "transferred", name = "trustee_tag", members = [[1, 5, 7], [3, 6, 8]], second = 0 } },
 ]
 
 [dependencies]
