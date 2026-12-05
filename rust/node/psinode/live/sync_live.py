@@ -1511,8 +1511,16 @@ class Live(cc.Capture):
             # the C++). Told apart from a defect by the producer's own log:
             # it verified the checkpoint before the kill and has no
             # "Sending message: state checksum" for it.
+            # The same goes for the first block it produces after the
+            # restart: it produces at once and signs that block's
+            # checkpoint when it is irreversible, which can be before the
+            # C++ node has connected to it again (seen: signed 1 ms before
+            # the connection), and a signature is broadcast once, to
+            # whoever is connected then. So: the block of the kill and the
+            # one after it, and only where the producer's log has no
+            # sending of that signature at all.
             lost = [h for h in unverified
-                    if any(k['last_produced'] <= h + 1 <= k['read_head'] + 1 for k in kills)
+                    if any(k['last_produced'] <= h + 1 <= k['read_head'] + 2 for k in kills)
                     and not re.search(r'Sending message: state checksum: id=%08X' % h, rs_log)]
             if lost:
                 self.note('checkpoint of block %s: signed and stored by the producer, which was killed before it sent the signature (never sent, as in the C++)' % lost)
