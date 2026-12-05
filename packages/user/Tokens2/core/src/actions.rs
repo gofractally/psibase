@@ -11,10 +11,8 @@
 //! was "recall" is that rule used by the issuer's right.
 //!
 //! WHAT IS READ: each row at most once in an action ([`Work`]), by its
-//! whole key; no range call. The token row only where the rule needs it:
-//! a transfer that leaves unissued or arrives at retired, a sender that
-//! can only be acting by the issuer's right, and the actions that are
-//! not transfers.
+//! whole key; no range call. Every transfer reads the token's record
+//! first (its issuer and settings), then the rows of its addresses.
 
 use crate::events::{Audience, Event};
 use crate::ledger::{claimable, Addr, IconType, Ledger, Row, Token};
@@ -516,6 +514,9 @@ fn transfer<L: Ledger>(
     require(!to.is_pending() && to.kind != kind::UNISSUED, Error::ReservedType)?;
 
     let mut w = Work::new(l, token, t);
+    // EVERY TRANSFER READS THE TOKEN'S RECORD, once, first (owner): its
+    // issuer and its settings are what the rest is judged by.
+    let record = w.tok()?;
     let source = leave(&mut w, sender, from, amount)?;
     let dest = arrive(&mut w, sender, from, to, amount, memo, data, flags, expect)?;
 
@@ -548,8 +549,16 @@ fn transfer<L: Ledger>(
     };
     let supply = if w.t_changed { w.t.flatten() } else { None };
     w.finish();
+    // For the accounts of the two addresses; and for the issuer of a
+    // token that was created letting its issuer see all.
+    let seen = Addr::own(record.issuer);
+    let audience = if record.flags & token_flag::ISSUER_SEES_ALL != 0 {
+        readers(&[from, &now_at, &seen])
+    } else {
+        readers(&[from, &now_at])
+    };
     l.emit(
-        readers(&[from, &now_at]),
+        audience,
         Event::Transferred {
             token,
             from: *from,

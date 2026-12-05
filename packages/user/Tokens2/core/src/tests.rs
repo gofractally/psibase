@@ -528,7 +528,13 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
                     // it is about.
                     let parties = event.parties();
                     for reader in readers {
-                        assert!(parties.contains(reader), "{event:?} to {reader}");
+                        // (And, for a transfer, the issuer of a token
+                        // that lets its issuer see all.)
+                        let sees = matches!(event, Event::Transferred { token, .. } if {
+                            let t = l.token(*token).unwrap();
+                            t.issuer == *reader && t.flags & token_flag::ISSUER_SEES_ALL != 0
+                        });
+                        assert!(parties.contains(reader) || sees, "{event:?} to {reader}");
                     }
                     for party in parties {
                         assert!(readers.contains(&party), "{event:?} not to {party}");

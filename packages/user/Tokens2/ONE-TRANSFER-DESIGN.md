@@ -660,6 +660,220 @@ on who owns an NFT.
 - **Replaces** decisions 7, 8 and 29 of `DECISIONS-FOR-REVIEW.md` and every "NFT burned"
   clause in this document.
 
+## Issuer overrides (owner, 6 December; DESIGNED, NOT BUILT; restored from #2325 section 11)
+
+This was missing from the first version of this document and is restored on the owner's
+instruction. **owner:** "every transfer action can proxy to the issuer for validation *if*
+the issuer sets a bit indicating they want to override it. A proxied method can abort,
+return w/ continue to built in code, or return directly back to the caller (completely
+overriding the built in token impl). Thus even queries for getting an escrow balance of
+token may have to get routed to the issuer. And in this way tokens becomes a virtual
+interface that any issuer can override and yet all apps can utilize. There was also
+something about the issuer being able to call back into tokens and emit events (with an
+indication that they are issuer override events, not native events)." And: "they can only
+freeze it if the overload proxy call flags are set or they reserve the right to set them, a
+token that has no overloaded callbacks and burns the right to add them in the future
+cannot be frozen by an issuer update."
+
+Every point below that differs from #2325 section 11, or that neither says, is **to
+confirm**.
+
+### a. Who is called
+
+The token's ISSUER ACCOUNT. #2325 named a separate "policy" service per token; the owner
+has since decided that the issuer is the account that created the token, for good, and
+that its service is the token's terms. So there is no policy name in the token row: the
+override target is `token.issuer`. One account may issue several tokens: every call
+carries the token's number. (To confirm: no separate policy account.)
+
+### b. Which actions can be proxied
+
+The token row gets two bytes: `proxies` (the actions proxied now) and `may_proxy` (the
+actions the issuer may still come to proxy; section g). One bit per group of actions:
+
+| bit | name | actions and queries it covers | the issuer's handler |
+|---|---|---|---|
+| 0x01 | `TRANSFER` | `transfer`, `deposit`, and `burn` (a transfer to retired) by anybody but the issuer | `onTransfer(token, sender, from, to, amount, memo, data, flags)` |
+| 0x02 | `ACCEPT` | `accept` by an account for which the issuer has recorded nothing | `onAccept(token, account)` (this is what `holderAsks` becomes) |
+| 0x04 | `SET_UP` | `setOrder` and `setOffer` | `onSetUp(token, sender, address or kind, ...)` |
+| 0x08 | `READ` | `getBalance`, `getEscrow`, and the query service's answers about one address | `onRead(token, asker, address)` |
+
+**Not proxied, ever** (the token service always answers these itself):
+
+| action | why |
+|---|---|
+| `getToken`: the token's record, with `proxies`, `may_proxy`, its settings and its issuer | a wallet or an exchange must be able to see that a token overrides `transfer` or the balance query, and whether it may come to, before touching it |
+| `setProxies`, `setTokenConf` (setting the masks and the settings) | the issuer's own acts; a handler could otherwise make itself permanent |
+| `create`, `createWith` | the token service's own |
+| `setState` (what happens to strangers' deposits into an account's balance) | it protects the account from the token (#2325). Reconciled with acceptance: the issuer's say over WHO HOLDS the token is the proxy of `accept`; what an account that holds it does with deposits stays the account's alone |
+| `freeze`, `setHolder`, `setIcon`, `removeIcon`, `mint` | only the issuer calls them, and the issuer is never proxied to itself (section d) |
+| `setSymbol`, `getOffer` | the symbol service's; public |
+
+(To confirm: the grouping into four bits; that `setOffer` rides with `setOrder`; that
+there is no bit for the issuer's own acts.)
+
+### c. The outcome of a proxied call
+
+**owner (today):** three outcomes, chosen by the handler on each call. This replaces
+#2325's Skip / Extend / Override fixed by the mask:
+
+- the handler **aborts**: the action is refused, with the issuer's message;
+- it returns **continue**: the built-in code runs as if nothing had been asked (the
+  issuer validated, logged, charged a fee by a transfer of its own);
+- it returns **handled**, with the action's result where it has one (`onRead` returns
+  the amount): the built-in code does not run and the caller gets the issuer's answer.
+
+So each handler returns an optional result: nothing for "continue", the result for
+"handled". The mask bit only says "ask the issuer". A caller knows in advance that an
+action of a token is proxied by reading the token's record (`proxies`, and `may_proxy`
+for what could come), which is never proxied. What it cannot know in advance is which
+of the three the handler will choose: a token with the bit set is one whose issuer can
+do anything with that action (section i).
+
+### d. Re-entry (the delicate part)
+
+When the SENDER of a token action is that token's issuer, the proxy is skipped and the
+built-in code runs: inside its handler or outside it. That is how an overriding issuer
+gets the default behaviour for part of its work.
+
+- **How a psibase service is re-entered.** The node does not forbid it. The service
+  library keeps a flag, "this service is running", set while an action runs, and aborts
+  a second entry; a service opts out of that with `recursive = true` on its service
+  attribute (Rust) or by calling through `recurse()` (C++). It costs nothing at run time.
+  The token service would opt in. (The earlier text of this document, "a service is not
+  entered again while it runs", described the default, which stops applying.)
+- **THE INVARIANT.** At the moment the token service calls an issuer: (1) it has
+  written nothing in this action; (2) nothing it read before the call is used after it:
+  when the handler returns "continue" the action starts again from its first read, as if
+  it had just been called (the only thing carried over the call is "the issuer has been
+  asked: do not ask again"); (3) the call is the first thing a proxied action does after
+  learning that it is proxied. So whatever the issuer does while it is asked (moves the
+  funds itself, freezes the address, changes the token's settings, clears the proxy bit)
+  the built-in code then judges the state as it is after the call.
+- **Whose authority the issuer's own calls have.** #2325 gave the policy `polMove`,
+  `polMint`, `polBurn` with full authority. Here the issuer already has `mint`, and the
+  right to move funds from any address unless it gave that up (`unrecallable`). Proposed,
+  to confirm: NO separate policy-only actions. An issuer that has given up taking and
+  proxies `transfer` can still let a transfer through (it returns "continue" and the
+  built-in runs as the original sender); it cannot move others' funds itself, which is
+  what `unrecallable` promised.
+- **Loops.** The issuer's own calls are never proxied, so one token cannot loop. Two
+  tokens whose handlers each transfer the other loop until the node's call depth ends
+  the transaction: it aborts, nothing is kept.
+- **Test (to be written with the build):** a hostile issuer service that, asked about a
+  transfer, moves the funds away itself, or freezes the source, or re-enters with the
+  same transfer, and then returns "continue": the built-in must then fail or succeed
+  exactly as it would on the state the issuer left, the token's totals must add up, and
+  no row may be written from a stale read.
+
+### e. Queries
+
+A service reads only its own tables, so a token whose balances live in its issuer's
+tables is asked about through the token service: `getBalance` / `getEscrow` proxy to the
+issuer's `onRead` when `READ` is set, and the query service answers "what is at this
+address" by the same action. What it cannot do is LIST: the token service's lists (an
+account's rows, what a trustee holds) are of its own rows. For a token with `READ`
+proxied the wallet shows the token under a heading of its own ("balances kept by its
+issuer"), asks for the reader's own balance by address, and shows no grouped rows for
+it; the token's own pages are on its issuer's site. `issuer-sees-all` is moot for such a
+token: the issuer keeps the books.
+
+### f. Events from an override
+
+The node stamps an event with the service that emitted it and pages subscribe to the
+token service, so an issuer does not emit a token's events itself. `issuerEvent(token,
+from, to, amount, memo, data)`: callable only by that token's issuer; the token service
+emits it as its own `Transferred` (history and UI) for that token and no other, with a
+flag bit of the event set (0x80, "by the issuer's override") that no native event has,
+so a reader tells the issuer's account of a movement from the token service's own. It
+is never a merkle event (to confirm): a proof is of what the token service itself
+accounted for. When the issuer re-enters for built-in behaviour, the native event is
+emitted as usual.
+
+### g. The right to override, and giving it up
+
+- `may_proxy` is given when the token is created (`createWith`) and afterwards only
+  loses bits: `giveUpProxy(token, bits)`, irreversible. `proxies` is set and cleared by
+  the issuer (`setProxies`) within `may_proxy`.
+- **A token whose `may_proxy` is 0 is never proxied and cannot come to be**: its issuer
+  can change its own service as it likes and no action of the token calls it. This is
+  the owner's "burns the right to add them in the future cannot be frozen by an issuer
+  update". A token with `TRANSFER` in `may_proxy` is one whose issuer CAN stop every
+  transfer by making its handler abort (the "global freeze"), now or later.
+- **Fewer, more regular settings (proposed).** `approves-holders` IS `ACCEPT` in
+  `proxies`; `open-to-all` IS `ACCEPT` cleared from `may_proxy`. Both leave the settings
+  byte. What stays there: `unrecallable`, `unfreezable` (rights of the built-in rule,
+  each given up for good) and `issuer-sees-all` (fixed at creation). The record of
+  approvals and rejections in advance (`setHolder`) stays as built: a rejection binds
+  while `ACCEPT` is in `may_proxy`... **to confirm:** or always, which would make it a
+  fourth right to give up by itself.
+- Defaults at creation (to confirm): `create` gives `may_proxy` = 0: a plain token can
+  never be overridden. An issuer that wants the possibility asks for it at registration.
+
+### h. Cost: every action reads the token's record
+
+**owner (6 December):** "every transfer must read the token's meta data records (where
+issuer, proxy settings, and other settings are kept)". This replaces the earlier rule that
+a transfer does not read the token row, and with it the idea of a per-row "may proxy" bit
+(considered and dropped: it kept a plain token's transfer at two gets by copying one bit
+of the token's record into every row).
+
+- Every action of the token interface reads the token row once, first: the issuer, the
+  settings, `proxies` and `may_proxy`. No proxy bit set for the action: no call, the
+  built-in runs. The issuer's rights (`unrecallable`, `unfreezable`) are judged from the
+  row already in hand.
+- What that undoes of the earlier shape: a transfer of a token that does not exist says
+  "token not found" again (it said "insufficient balance" or "not authorized", having not
+  looked); the issuer of a token that sees all IS in the audience of that token's transfer
+  events (it was left out only because the transfer did not know the issuer).
+
+| case | gets, puts, calls |
+|---|---|
+| a transfer that lands, no proxy bit | 3 (the token row, the two rows), 2, 0. It was 2, 2, 0 |
+| a transfer that waits: the send | 4, 2, 0 and the transaction's id |
+| its acceptance, refusal, cancellation | 3, 2, 0 |
+| billing's settlement | 3, 2, 0 |
+| `TRANSFER` proxied, handler returns "continue" | 1 before the call (the token row), 1 call, then the built-in from its first read: 3 gets, 2 puts |
+| `TRANSFER` proxied, handler returns "handled" | 1, 0, 1 call |
+| mint, burn | the token row and one balance, as before |
+
+**The token's record, and whether its totals should be a second row (recommended, not
+built).** The row every transfer now reads holds: number (4 bytes), precision (1),
+settings (1), `proxies` (1), `may_proxy` (1), issuer (8), symbol (8), and the three
+totals issued, retired and authorized (8 each): 48 bytes of fields. Mint and burn
+rewrite it, and because the table has a second index (by symbol) the table library
+rewrites that index on every such write (measured: 5 gets, 4 puts, 2 removes for a mint,
+decision 41). Putting `issued` and `retired` in a row of their own, keyed by the token
+alone, would mean: the row every transfer reads is written only when a setting changes
+(never by a mint or a burn, so nothing on the hot path invalidates it); a mint or a burn
+is 3 gets (record, totals, balance) and 2 puts with no index rewritten. Its price: a
+second row per token and `getToken` assembling both for its callers. Recommended; it is
+a layout change, so it is put to the owner and not built here.
+
+### i. What stops applying
+
+The token service's guarantees (the sum of all addresses = issued − retired; an
+escrow's terms; what a freeze means; who may take) hold only for what the token service
+itself accounts for. Whoever holds a token that proxies `transfer` or `READ`, or whose
+issuer kept the right to, trusts that issuer completely. So the wallet's "Accept this
+token" step lists what the issuer overrides now, what it may come to override, and what
+it gave up, beside its other rights and the link to its site.
+
+### j. The billing token
+
+`init_billing` takes only a token whose `may_proxy` is 0 (added to the check that its
+issuer gave up freezing and taking): a billing token whose transfers could be routed to
+an issuer's service could fail every settlement.
+
+### What the issuer's service can stop TODAY (as built, before this section is built)
+
+Exactly one call to an issuer exists: `holderAsks(token, account)`, made only when an
+account accepts a token whose issuer approves its holders and has recorded nothing for
+that account. An issuer that makes its service abort everything therefore stops NEW
+acceptances of that token and nothing else: transfers call nobody. With this section
+built the answer becomes the table of section g: only a token registered with
+`TRANSFER` in `may_proxy` can be frozen globally by its issuer's service.
+
 ## As built: sizes
 
 The action service's wasm, built on this Mac (arm64, rustc 1.100.0), before at
