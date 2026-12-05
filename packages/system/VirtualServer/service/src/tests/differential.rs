@@ -10,7 +10,7 @@
 //! transaction trace, every event.
 //!
 //! THE OLD SERVICE is not in the repository. It is this crate at commit
-//! 06a1c6685, built by
+//! e29c4f83a, built by
 //! `tools/vserver-baseline.sh <build-dir>`, which prints the file's path;
 //! the test is given that path in the environment variable
 //! `VSERVER_BASELINE_WASM` and checks the file against `BASELINE_SHA256`
@@ -47,6 +47,16 @@
 //! wrote 263; an escrow opened by a deposit 182 where it was 110), so the
 //! disk charged to a transaction that opens rows differs.
 //!
+//! REPLACED ONCE MORE for the acceptance change of #2404 (the baseline
+//! was 06a1c6685): `init_billing` now ACCEPTS the billing token (`accept`,
+//! with its event) before it sets its deposits to land and before its
+//! offers, since a trustee holds only a token it has accepted; and every
+//! transfer of the token service reads the token's record, so the CPU a
+//! settlement is measured at differs. The service of 06a1c6685 cannot run
+//! against that token service (its offers are refused: it has not
+//! accepted). The baseline is the service as that change left it,
+//! e29c4f83a.
+//!
 //! A LANDING RUN sets `VSERVER_BASELINE_REQUIRED=1` beside
 //! `VSERVER_BASELINE_WASM`: without the baseline the test then FAILS
 //! where it otherwise says so and does nothing.
@@ -75,8 +85,8 @@ use psibase::{
 
 /// The commit the baseline is built from and the sha256 of the build
 /// (`tools/vserver-baseline.sh`).
-const BASELINE_COMMIT: &str = "06a1c6685";
-const BASELINE_SHA256: &str = "763C28C2BDA2CE1471EF72EC20CECFD1101DE5270AF9D18EA661E217458CF6CF";
+const BASELINE_COMMIT: &str = "e29c4f83a";
+const BASELINE_SHA256: &str = "5A4305787AE317F2691034DE4C6BD7B9FFA83A79D7DB02E76440737D2C580B89";
 
 /// The old service and the mock clock, or why the test cannot run.
 fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
