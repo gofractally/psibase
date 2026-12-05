@@ -13,14 +13,15 @@
 
 use crate::ledger::Addr;
 use crate::wire::{Reader, Writer};
-use crate::{Account, Amount, Hash, Nid, State, Tid};
+use crate::{Account, Amount, Hash, State, Tid};
 
 pub use event_wire::{Audience, Kind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     // History, public
-    TokenCreated { token: Tid, precision: u8, max_issued: Amount, nft: Nid },
+    /// `flags`: the settings the token was created with.
+    TokenCreated { token: Tid, precision: u8, max_issued: Amount, issuer: Account, flags: u8 },
     TokenFlagsSet { token: Tid, flags: u8 },
     // History, to the accounts of the two addresses
     /// THE ONE EVENT OF A MOVEMENT (gofractally/psibase#2404, decisions 1,
@@ -67,13 +68,10 @@ pub enum Event {
     // UI, public
     /// The symbol on a token, as an account number; 0: it has none now.
     SymbolSet { token: Tid, symbol: Account },
-    // UI, to the account
-    /// What `token` is in `account`'s list of the tokens it controls
-    /// from now on (`owned::held`): nothing, offered to it, or
-    /// controlled by it. Sent whenever that changes, whoever's act
-    /// changed it, so a reader that holds the list keeps it current and
-    /// one that holds none of it loses nothing by that.
-    OwnedSet { account: Account, token: Tid, held: u8 },
+    // UI, to the account and the token's issuer
+    /// What the token's issuer has recorded for `account`, in advance of
+    /// its accepting the token: 0 nothing, 1 approved, 2 rejected.
+    HolderSet { token: Tid, account: Account, issuer: Account, holder: u8 },
     // UI, to the accounts of the address
     /// The orders of the row at `addr` are these from now on, changed
     /// (a transfer never changes them): the issuer froze or unfroze it,
@@ -81,10 +79,11 @@ pub enum Event {
     /// `terms` are the row's terms (0 for an own balance): the row may
     /// have been opened by this very act, so a reader may not have it.
     OrdersSet { token: Tid, addr: Addr, terms: u8, orders: u8 },
-    // History, to the account and the token's issuer
+    // History, to the account, and to the token's issuer if it sees all
     /// `account` accepted `token`: it agreed to its issuer's terms, and
-    /// may hold it from now on (its own balance exists). `issuer` is the
-    /// token's issuer then (0 for none), who is told who holds its token.
+    /// holds a balance of it from now on. `issuer`: the token's issuer
+    /// where the event is also for it (a token whose issuer sees all, or
+    /// the issuer's own acceptance by creating the token); else 0.
     Accepted { token: Tid, account: Account, issuer: Account },
 }
 
@@ -115,7 +114,7 @@ impl Event {
             Event::OfferSet { .. } => 6,
             Event::StateSet { .. } => 7,
             Event::SymbolSet { .. } => 8,
-            Event::OwnedSet { .. } => 9,
+            Event::HolderSet { .. } => 9,
             Event::OrdersSet { .. } => 10,
             Event::Accepted { .. } => 11,
         }
@@ -133,8 +132,8 @@ impl Event {
     pub fn data(&self) -> Vec<u8> {
         let mut w = Writer::new();
         match self {
-            Event::TokenCreated { token, precision, max_issued, nft } => {
-                w.u32(*token).u8(*precision).u64(*max_issued).u32(*nft);
+            Event::TokenCreated { token, precision, max_issued, issuer, flags } => {
+                w.u32(*token).u8(*precision).u64(*max_issued).u64(*issuer).u8(*flags);
             }
             Event::TokenFlagsSet { token, flags } => {
                 w.u32(*token).u8(*flags);
@@ -168,8 +167,8 @@ impl Event {
             Event::SymbolSet { token, symbol } => {
                 w.u32(*token).u64(*symbol);
             }
-            Event::OwnedSet { account, token, held } => {
-                w.u64(*account).u32(*token).u8(*held);
+            Event::HolderSet { token, account, issuer, holder } => {
+                w.u32(*token).u64(*account).u64(*issuer).u8(*holder);
             }
             Event::OrdersSet { token, addr, terms, orders } => {
                 w.u32(*token);
@@ -192,7 +191,8 @@ impl Event {
                 token: r.u32()?,
                 precision: r.u8()?,
                 max_issued: r.u64()?,
-                nft: r.u32()?,
+                issuer: r.u64()?,
+                flags: r.u8()?,
             },
             1 => Event::TokenFlagsSet { token: r.u32()?, flags: r.u8()? },
             2 => Event::Transferred {
@@ -226,13 +226,11 @@ impl Event {
                 state: State::from_u8(r.u8()?)?,
             },
             8 => Event::SymbolSet { token: r.u32()?, symbol: r.u64()? },
-            9 => Event::OwnedSet {
-                account: r.u64()?,
+            9 => Event::HolderSet {
                 token: r.u32()?,
-                held: match r.u8()? {
-                    held @ 0..=crate::owned::held::CONTROLLED => held,
-                    _ => return None,
-                },
+                account: r.u64()?,
+                issuer: r.u64()?,
+                holder: crate::Holder::to_u8(crate::Holder::from_u8(r.u8()?)?),
             },
             10 => Event::OrdersSet { token: r.u32()?, addr: get_addr(&mut r)?, terms: r.u8()?, orders: r.u8()? },
             11 => Event::Accepted { token: r.u32()?, account: r.u64()?, issuer: r.u64()? },
@@ -246,7 +244,8 @@ impl Event {
     /// are exactly these.
     pub fn parties(&self) -> Vec<Account> {
         let mut accounts = match self {
-            Event::StateSet { account: a, .. } | Event::OwnedSet { account: a, .. } => vec![*a],
+            Event::StateSet { account: a, .. } => vec![*a],
+            Event::HolderSet { account, issuer, .. } => vec![*account, *issuer],
             Event::OrdersSet { addr, .. } => addr.parties(),
             Event::Accepted { account, issuer, .. } => {
                 if *issuer == 0 {

@@ -30,7 +30,7 @@
 use crate::events::Event;
 use crate::ledger::{claimable, held_key, mine_key, Addr, LedgerRead, Row, RowKey, Slice};
 use crate::wire::{Reader, Writer};
-use crate::{terms, Account, Amount, Hash, Nid, State, Tid};
+use crate::{terms, Account, Amount, Hash, State, Tid};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The public details of a token.
@@ -38,7 +38,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct TokenInfo {
     pub precision: u8,
     pub flags: u8,
-    pub nft: Nid,
+    /// The token's issuer: the account that created it.
+    pub issuer: Account,
     pub issued: Amount,
     pub retired: Amount,
     pub max_issued: Amount,
@@ -118,7 +119,7 @@ fn token_info<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
     Some(TokenInfo {
         precision: t.precision,
         flags: t.flags,
-        nft: t.nft,
+        issuer: t.issuer,
         issued: t.issued,
         retired: t.retired,
         max_issued: t.max_issued,
@@ -351,9 +352,9 @@ impl View {
         let me = self.me;
         let mut ok = true;
         match event {
-            // (An account's list of the tokens it controls is not part of
-            // this view: whoever keeps that list reads `OwnedSet` itself.)
-            Event::TokenCreated { .. } | Event::OfferSet { .. } | Event::OwnedSet { .. } => {}
+            // (What the issuer recorded for an account is not part of
+            // this view: whoever shows it reads `HolderSet` itself.)
+            Event::TokenCreated { .. } | Event::OfferSet { .. } | Event::HolderSet { .. } => {}
             Event::TokenFlagsSet { token, flags } => {
                 if let Some(t) = self.tokens.get_mut(token) {
                     t.flags = *flags;
@@ -415,7 +416,7 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(10).u64(self.me).u32(self.block).u32(self.since).u32(self.moves);
+        w.u8(11).u64(self.me).u32(self.block).u32(self.since).u32(self.moves);
         for end in [self.reach.mine, self.reach.held] {
             match end {
                 Some((token, account, kind, tag)) => w.u8(1).u32(token).u64(account).u8(kind).u128(tag),
@@ -424,7 +425,7 @@ impl View {
         }
         w.u32(self.tokens.len() as u32);
         for (id, t) in &self.tokens {
-            w.u32(*id).u8(t.precision).u8(t.flags).u32(t.nft).u64(t.issued).u64(t.retired);
+            w.u32(*id).u8(t.precision).u8(t.flags).u64(t.issuer).u64(t.issued).u64(t.retired);
             w.u64(t.max_issued);
             match &t.icon {
                 Some(hash) => w.u8(1).hash(hash),
@@ -446,7 +447,7 @@ impl View {
 
     pub fn from_bytes(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes);
-        if r.u8()? != 10 {
+        if r.u8()? != 11 {
             return None;
         }
         let mut v =
@@ -466,7 +467,7 @@ impl View {
             let info = TokenInfo {
                 precision: r.u8()?,
                 flags: r.u8()?,
-                nft: r.u32()?,
+                issuer: r.u64()?,
                 issued: r.u64()?,
                 retired: r.u64()?,
                 max_issued: r.u64()?,

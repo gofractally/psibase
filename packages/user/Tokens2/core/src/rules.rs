@@ -16,9 +16,8 @@ use crate::actions::{self, Action};
 use crate::events::{Audience, Event};
 use crate::ledger::{Addr, Config, IconType, Ledger, Row, Token};
 use crate::model::fuzz::{likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS, TRADING};
-use crate::model::{MemLedger, NFT_SERVICE, SERVICE, SYMBOLS};
-use crate::owned::{moved, Entry};
-use crate::{flag, kind, orders, terms, token_flag, Account, Amount, Error, Hash, Nid, Result, State, Tid};
+use crate::model::{MemLedger, SERVICE, SYMBOLS};
+use crate::{flag, kind, orders, terms, token_flag, Account, Amount, Error, Hash, Holder, Result, State, Tid};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -83,7 +82,7 @@ fn rested(l: &MemLedger) -> Addr {
 /// lands), and TRUSTEE's offers.
 fn world() -> (MemLedger, Tid) {
     let mut l = ledger();
-    let t = l.push(ISSUER, &Action::Create { precision: 4, max_issued: 10_000 }).unwrap().unwrap();
+    let t = l.push(ISSUER, &Action::Create { precision: 4, max_issued: 10_000, flags: 0 }).unwrap().unwrap();
     l.push(ISSUER, &Action::Mint { token: t, amount: 4_000, memo: String::new() }).unwrap();
     // Everybody of the cast accepts the token (its issuer did by creating
     // it); the users also let strangers' deposits land.
@@ -547,13 +546,13 @@ fn an_account_that_has_not_accepted_a_token_holds_none_of_it() {
     let pot = Addr::escrow(TRUSTEE, new, LONG_LIVED);
     l.push(TRUSTEE, &transfer(t, own(TRUSTEE), pot, 5, 0)).unwrap();
     assert_eq!(l.push(new, &transfer(t, pot, own(new), 5, 0)), Err(Error::NotAccepted));
-    // ACCEPTANCE: its own event, to the account and the token's issuer;
-    // the balance row is the record.
+    // ACCEPTANCE: its own event, to the account (and to the issuer only
+    // of a token whose issuer sees all); the balance row is the record.
     l.events.clear();
     l.push(new, &Action::Accept { token: t }).unwrap();
     assert_eq!(
         l.events,
-        vec![(Audience::of(&[ISSUER, new]), Event::Accepted { token: t, account: new, issuer: ISSUER })]
+        vec![(Audience::of(&[new]), Event::Accepted { token: t, account: new, issuer: 0 })]
     );
     assert_eq!(l.row(t, &own(new)), Some(Row::own()));
     // Again: nothing, and nobody is told.
@@ -784,7 +783,7 @@ fn the_issuer_gives_each_right_up_for_good_and_separately() {
     let addr = open(&mut l, t, Kind::OneWayOut);
     let conf = |index, enabled| Action::SetTokenConf { token: t, index, enabled };
     assert_eq!(l.push(BEN, &conf(0, true)), Err(Error::NotOwner));
-    assert_eq!(l.push(ISSUER, &conf(2, true)), Err(Error::BadFlag));
+    assert_eq!(l.push(ISSUER, &conf(5, true)), Err(Error::BadFlag));
     // Unfreezable: no new freeze; what is frozen can still be unfrozen;
     // the issuer's transfers go on.
     l.push(ISSUER, &Action::Freeze { token: t, addr, frozen: true }).unwrap();
@@ -799,7 +798,7 @@ fn the_issuer_gives_each_right_up_for_good_and_separately() {
     assert_eq!(l.push(ISSUER, &conf(0, false)), Err(Error::OneWayFlag));
     assert_eq!(l.push(ISSUER, &transfer(t, addr, own(ISSUER), 10, 0)), Err(Error::Unauthorized));
     assert_eq!(l.push(ISSUER, &transfer(t, own(BEN), own(ISSUER), 10, 0)), Err(Error::Unauthorized));
-    assert_eq!(l.token(t).unwrap().flags, token_flag::ALL);
+    assert_eq!(l.token(t).unwrap().flags, token_flag::UNRECALLABLE | token_flag::UNFREEZABLE);
     // It still mints, and its own balance is its own.
     l.push(ISSUER, &Action::Mint { token: t, amount: 5, memo: String::new() }).unwrap();
     l.push(ISSUER, &transfer(t, own(ISSUER), own(BEN), 5, 0)).unwrap();
@@ -816,45 +815,213 @@ fn the_issuers_rights_do_not_override_an_accounts_accept_ask_or_reject() {
     assert!(rested(&l).is_pending());
 }
 
+/// THE ISSUER IS THE ACCOUNT THAT CREATED THE TOKEN, FOR GOOD (owner):
+/// the token's terms are that account's service and its site. No action
+/// changes the token row's issuer; there is no NFT, no offer of the
+/// issuer's place, no renouncing. Creating the token is accepting it.
 #[test]
-fn the_issuer_is_whoever_holds_the_nft_and_the_rights_move_with_it() {
-    let (mut l, t) = world();
-    let addr = open(&mut l, t, Kind::OneWayOut);
-    let nft = l.token(t).unwrap().nft;
-    let told = |what, from, to| Action::NftMoved { nft, what, from, to };
-    // Only the nft service says so.
-    assert_eq!(l.push(STRANGER, &told(moved::TAKEN, ISSUER, STRANGER)), Err(Error::Unauthorized));
-    // Offered is not taken: the issuer is who it was.
-    l.push(NFT_SERVICE, &told(moved::OFFERED, ISSUER, STRANGER)).unwrap();
+fn the_issuer_is_the_account_that_created_the_token_for_good() {
+    let mut l = ledger();
+    l.events.clear();
+    let t = l.push(ISSUER, &Action::Create { precision: 2, max_issued: 500, flags: 0 }).unwrap().unwrap();
     assert_eq!(l.token(t).unwrap().issuer, ISSUER);
-    l.push(NFT_SERVICE, &told(moved::TAKEN, ISSUER, STRANGER)).unwrap();
-    assert_eq!(l.token(t).unwrap().issuer, STRANGER);
-    let (old, new) = (ISSUER, STRANGER);
-    // The old issuer: no mint, no freeze, no transfer by right; the
-    // unissued and retired addresses are not its any more.
-    assert_eq!(l.push(old, &Action::Mint { token: t, amount: 1, memo: String::new() }), Err(Error::NotOwner));
-    assert_eq!(l.push(old, &Action::Freeze { token: t, addr, frozen: true }), Err(Error::NotOwner));
-    assert_eq!(l.push(old, &transfer(t, addr, own(old), 1, 0)), Err(Error::Unauthorized));
-    assert_eq!(l.push(BEN, &transfer(t, own(BEN), Addr::retired(old), 1, 0)), Err(Error::BadAddress));
-    assert_eq!(l.at(t, &Addr::unissued(old)), 0);
-    // The new one has all of them, and nothing moved to make it so: the
-    // token's totals are where they were.
-    let before = l.token(t).unwrap();
-    assert_eq!(l.at(t, &Addr::unissued(new)), before.max_issued - before.issued);
-    l.push(new, &Action::Mint { token: t, amount: 1, memo: String::new() }).unwrap();
-    l.push(new, &Action::Freeze { token: t, addr, frozen: true }).unwrap();
-    l.push(new, &transfer(t, addr, own(new), 1, 0)).unwrap();
-    l.push(BEN, &Action::Burn { token: t, amount: 1, memo: String::new() }).unwrap();
-    assert_eq!(rested(&l), Addr::retired(new));
-    // Burned: there is no issuer. Nothing is minted, retired or frozen,
-    // and nobody has the issuer's right; what is frozen stays so.
-    l.push(NFT_SERVICE, &told(moved::BURNED, new, 0)).unwrap();
-    assert_eq!(l.token(t).unwrap().issuer, 0);
-    assert_eq!(l.push(new, &Action::Mint { token: t, amount: 1, memo: String::new() }), Err(Error::NotOwner));
-    assert_eq!(l.push(BEN, &Action::Burn { token: t, amount: 1, memo: String::new() }), Err(Error::BadAddress));
-    assert_eq!(l.push(new, &Action::Freeze { token: t, addr, frozen: false }), Err(Error::NotOwner));
-    assert_eq!(l.push(new, &transfer(t, addr, own(new), 1, 0)), Err(Error::Unauthorized));
+    // Creation is an acceptance: the creator's balance is opened, with
+    // the event of an acceptance; and the token is in its list.
+    assert_eq!(
+        l.events,
+        vec![
+            (Audience::Public, Event::TokenCreated { token: t, precision: 2, max_issued: 500, issuer: ISSUER, flags: 0 }),
+            (Audience::of(&[ISSUER]), Event::Accepted { token: t, account: ISSUER, issuer: ISSUER }),
+        ]
+    );
+    assert_eq!(l.row(t, &own(ISSUER)), Some(Row::own()));
+    assert_eq!(l.state.issued.iter().copied().collect::<Vec<_>>(), vec![(ISSUER, t)]);
+    // Unissued and retired are the issuer's, and nobody else's.
+    assert_eq!(l.at(t, &Addr::unissued(ISSUER)), 500);
+    assert_eq!(l.at(t, &Addr::unissued(BEN)), 0);
+    l.push(ISSUER, &Action::Mint { token: t, amount: 10, memo: String::new() }).unwrap();
+    assert_eq!(l.push(ISSUER, &transfer(t, own(ISSUER), Addr::retired(BEN), 1, 0)), Err(Error::BadAddress));
+    l.push(ISSUER, &Action::Burn { token: t, amount: 1, memo: String::new() }).unwrap();
+    assert_eq!(rested(&l), Addr::retired(ISSUER));
+    // NOTHING CHANGES THE ISSUER: over long random sequences of every
+    // action there is, each token's issuer is the account that created
+    // it, and its list of tokens is what it created.
+    for seed in 1..=20u64 {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let (mut l, t) = world();
+        let mut created = BTreeMap::from([(t, ISSUER)]);
+        for _ in 0..300 {
+            let tokens: Vec<Tid> = created.keys().copied().collect();
+            let (sender, action) = random_action(&mut r, &CAST, &tokens);
+            if let (Ok(Some(id)), Action::Create { .. }) = (l.push(sender, &action), &action) {
+                created.insert(id, sender);
+            }
+            for (id, issuer) in &created {
+                assert_eq!(l.token(*id).unwrap().issuer, *issuer, "after {action:?}");
+            }
+        }
+        let listed: Vec<(Tid, Account)> = l.state.issued.iter().map(|(issuer, id)| (*id, *issuer)).collect();
+        let mut expected: Vec<(Tid, Account)> = created.into_iter().collect();
+        expected.sort();
+        let mut listed = listed;
+        listed.sort();
+        assert_eq!(listed, expected);
+    }
+}
+
+/// A mock of an issuer that is a service: it approves BEN and nobody
+/// else when asked.
+fn approves_ben(_token: Tid, account: Account) -> bool {
+    account == BEN
+}
+
+/// THE ISSUER'S SAY OVER WHO HOLDS ITS TOKEN (the design's "Accepting a
+/// token", C and D).
+#[test]
+fn the_issuer_approves_or_rejects_an_account_in_advance_and_is_asked_where_it_chose_to_be() {
+    let mut l = ledger();
+    let t = l.push(ISSUER, &Action::Create { precision: 0, max_issued: 1_000, flags: 0 }).unwrap().unwrap();
+    l.push(ISSUER, &Action::Mint { token: t, amount: 100, memo: String::new() }).unwrap();
+    let accept = Action::Accept { token: t };
+    let hold = |account, holder| Action::SetHolder { token: t, account, holder };
+    let conf = |bit: u8, enabled| Action::SetTokenConf { token: t, index: token_flag::index(bit), enabled };
+    // Only the issuer records anything; for an account that exists.
+    assert_eq!(l.push(BEN, &hold(BEN, Some(Holder::Approved))), Err(Error::NotOwner));
+    assert_eq!(l.push(ISSUER, &hold(NOBODY, Some(Holder::Rejected))), Err(Error::NoSuchAccount));
+    assert_eq!(l.push(ISSUER, &Action::SetHolder { token: 99, account: BEN, holder: None }), Err(Error::TokenNotFound));
+
+    // BY DEFAULT ANYONE ACCEPTS, UNLESS REJECTED IN ADVANCE; nobody is
+    // asked.
+    l.events.clear();
+    l.push(ISSUER, &hold(STRANGER, Some(Holder::Rejected))).unwrap();
+    assert_eq!(
+        l.events,
+        vec![(Audience::of(&[ISSUER, STRANGER]), Event::HolderSet { token: t, account: STRANGER, issuer: ISSUER, holder: 2 })]
+    );
+    // (The same again: nothing, and nobody is told.)
+    l.events.clear();
+    l.push(ISSUER, &hold(STRANGER, Some(Holder::Rejected))).unwrap();
+    assert!(l.events.is_empty());
+    assert_eq!(l.push(STRANGER, &accept), Err(Error::HolderRejected));
+    assert_eq!(l.row(t, &own(STRANGER)), None);
+    l.push(TRUSTEE, &accept).unwrap();
+    assert!(l.asked.is_empty());
+    // The record taken away, the account accepts like anyone.
+    l.push(ISSUER, &hold(STRANGER, None)).unwrap();
+    l.push(STRANGER, &accept).unwrap();
+
+    // A REJECTION IN ADVANCE DOES NOTHING TO WHAT AN ACCOUNT ALREADY
+    // HOLDS: it keeps its balance, is paid, pays, and accepting again is
+    // still nothing.
+    l.push(STRANGER, &Action::SetState { token: t, state: State::Accept }).unwrap();
+    l.push(ISSUER, &transfer(t, own(ISSUER), own(STRANGER), 10, 0)).unwrap();
+    l.push(ISSUER, &hold(STRANGER, Some(Holder::Rejected))).unwrap();
+    l.push(ISSUER, &transfer(t, own(ISSUER), own(STRANGER), 10, 0)).unwrap();
+    l.push(STRANGER, &transfer(t, own(STRANGER), own(ISSUER), 5, 0)).unwrap();
+    l.push(STRANGER, &accept).unwrap();
+    assert_eq!(l.own(STRANGER, t), 15);
+
+    // THE ISSUER CHOOSES ITS HOLDERS (the setting on). An issuer that is
+    // a plain account has no service to ask: it runs an allow-list.
+    l.push(ISSUER, &conf(token_flag::APPROVES_HOLDERS, true)).unwrap();
+    assert_eq!(l.push(BEN, &accept), Err(Error::NotApproved));
+    assert_eq!(l.asked, vec![(ISSUER, t, BEN)], "the issuer's account was called, and has no service");
+    assert_eq!(l.row(t, &own(BEN)), None);
+    l.push(ISSUER, &hold(BEN, Some(Holder::Approved))).unwrap();
+    l.asked.clear();
+    l.push(BEN, &accept).unwrap();
+    assert!(l.asked.is_empty(), "an account approved in advance is not asked about");
+    assert_eq!(l.row(t, &own(BEN)), Some(Row::own()));
+
+    // AN ISSUER THAT IS A SERVICE IS ASKED where nothing is recorded:
+    // `holderAsks(token, account)` on the issuer's account. Returning is
+    // approval; not returning is the refusal. (The model's ledger checks
+    // that the account's row is not written before the call.)
+    l.issuer_services.insert(ISSUER, approves_ben);
+    assert_eq!(l.push(EXCHANGE, &accept), Err(Error::NotApproved));
+    assert_eq!(l.row(t, &own(EXCHANGE)), None);
+    // (BEN, in another token of the same issuer: the call names the token.)
+    let u = l.push(ISSUER, &Action::Create { precision: 0, max_issued: 1, flags: token_flag::APPROVES_HOLDERS }).unwrap().unwrap();
+    l.asked.clear();
+    l.push(BEN, &Action::Accept { token: u }).unwrap();
+    assert_eq!(l.asked, vec![(ISSUER, u, BEN)]);
+    // A rejection in advance is not asked about either.
+    l.push(ISSUER, &hold(VSERVER, Some(Holder::Rejected))).unwrap();
+    l.asked.clear();
+    assert_eq!(l.push(VSERVER, &accept), Err(Error::HolderRejected));
+    assert!(l.asked.is_empty());
+    // The setting off again: anyone but the rejected.
+    l.push(ISSUER, &conf(token_flag::APPROVES_HOLDERS, false)).unwrap();
+    l.push(EXCHANGE, &accept).unwrap();
+    assert_eq!(l.push(VSERVER, &accept), Err(Error::HolderRejected));
+
+    // OPEN TO ALL: the issuer gives the right up for good. Rejections
+    // stop binding; nothing more is recorded (records are only taken
+    // away); the setting cannot come back.
+    l.push(ISSUER, &conf(token_flag::APPROVES_HOLDERS, true)).unwrap();
+    l.push(ISSUER, &conf(token_flag::OPEN_TO_ALL, true)).unwrap();
+    assert_eq!(l.token(t).unwrap().flags, token_flag::OPEN_TO_ALL);
+    assert_eq!(l.push(ISSUER, &conf(token_flag::OPEN_TO_ALL, false)), Err(Error::OneWayFlag));
+    assert_eq!(l.push(ISSUER, &conf(token_flag::APPROVES_HOLDERS, true)), Err(Error::OpenToAll));
+    assert_eq!(l.push(ISSUER, &hold(SERVICE, Some(Holder::Rejected))), Err(Error::OpenToAll));
+    l.asked.clear();
+    l.push(VSERVER, &accept).unwrap();
+    assert!(l.asked.is_empty());
+    assert_eq!(l.holder(t, VSERVER), Some(Holder::Rejected));
+    l.push(ISSUER, &hold(VSERVER, None)).unwrap();
+    assert_eq!(l.holder(t, VSERVER), None);
+    // A token cannot be created both open to all and choosing holders.
+    let both = token_flag::OPEN_TO_ALL | token_flag::APPROVES_HOLDERS;
+    assert_eq!(l.push(ISSUER, &Action::Create { precision: 0, max_issued: 1, flags: both }), Err(Error::OpenToAll));
     l.check(t);
+}
+
+/// THE ISSUER'S RIGHT TO READ IS FIXED WHEN THE TOKEN IS CREATED (owner):
+/// given then or never, and never taken off. With it, the issuer is told
+/// of every acceptance and every holder is listed for its queries;
+/// without it, an acceptance is told to the account alone. (A transfer's
+/// events are for the accounts of its two addresses in both cases: the
+/// transfer does not read the token row. What the issuer of a token that
+/// sees all reads of transfers, it reads through the query service.)
+#[test]
+fn whether_the_issuer_sees_all_is_given_at_creation_and_never_changed() {
+    let mut l = ledger();
+    let seen = l.push(ISSUER, &Action::Create { precision: 0, max_issued: 9, flags: token_flag::ISSUER_SEES_ALL }).unwrap().unwrap();
+    let unseen = l.push(ISSUER, &Action::Create { precision: 0, max_issued: 9, flags: 0 }).unwrap().unwrap();
+    let index = token_flag::index(token_flag::ISSUER_SEES_ALL);
+    for (token, enabled) in [(seen, false), (seen, true), (unseen, true), (unseen, false)] {
+        assert_eq!(l.push(ISSUER, &Action::SetTokenConf { token, index, enabled }), Err(Error::FixedAtCreation));
+    }
+    assert_eq!(l.token(seen).unwrap().flags, token_flag::ISSUER_SEES_ALL);
+    assert_eq!(l.token(unseen).unwrap().flags, 0);
+    l.events.clear();
+    l.push(BEN, &Action::Accept { token: seen }).unwrap();
+    l.push(BEN, &Action::Accept { token: unseen }).unwrap();
+    assert_eq!(
+        l.events,
+        vec![
+            (Audience::of(&[ISSUER, BEN]), Event::Accepted { token: seen, account: BEN, issuer: ISSUER }),
+            (Audience::of(&[BEN]), Event::Accepted { token: unseen, account: BEN, issuer: 0 }),
+        ]
+    );
+    assert_eq!(l.state.accepted.iter().copied().collect::<Vec<_>>(), vec![(seen, ISSUER), (seen, BEN)]);
+    // No transfer's event names the issuer of either token unless it is
+    // a party.
+    for token in [seen, unseen] {
+        l.push(ISSUER, &Action::Mint { token, amount: 5, memo: String::new() }).unwrap();
+        l.push(TRUSTEE, &Action::Accept { token }).unwrap();
+        l.push(ISSUER, &transfer(token, own(ISSUER), own(BEN), 2, 0)).unwrap();
+        l.push(BEN, &transfer(token, rested(&l), own(BEN), 2, 0)).unwrap();
+        l.events.clear();
+        l.push(BEN, &transfer(token, own(BEN), own(TRUSTEE), 2, 0)).unwrap();
+        l.push(TRUSTEE, &transfer(token, rested(&l), own(TRUSTEE), 2, 0)).unwrap();
+        assert_eq!(l.events.len(), 2);
+        for (audience, event) in &l.events {
+            assert!(matches!(event, Event::Transferred { .. }));
+            assert_eq!(*audience, Audience::of(&[TRUSTEE, BEN]));
+        }
+        l.check(token);
+    }
 }
 
 /// A TRUSTEE CANNOT OPEN A ROW ON TERMS ITS PUBLIC OFFER DENIES (review
@@ -957,25 +1124,6 @@ fn the_kinds_the_rule_does_not_use_below_sixteen_are_reserved() {
         let offer = Action::SetOffer { token: t, kind: reserved, terms: Some(terms::DEFAULT) };
         assert_eq!(l.push(TRUSTEE, &offer), Err(Error::ReservedType), "{reserved}");
     }
-}
-
-/// A FREEZE BINDS NOBODY ONCE THE TOKEN HAS NO ISSUER: when the token's
-/// NFT is burned there is nobody left who could unfreeze, so the frozen
-/// bits stop binding and funds are not stranded.
-#[test]
-fn a_freeze_stops_binding_when_the_token_has_no_issuer() {
-    let (mut l, t) = world();
-    let addr = open(&mut l, t, Kind::LongLived);
-    l.push(ISSUER, &Action::Freeze { token: t, addr, frozen: true }).unwrap();
-    l.push(ISSUER, &Action::Freeze { token: t, addr: own(BEN), frozen: true }).unwrap();
-    assert_eq!(l.push(BEN, &transfer(t, addr, own(BEN), 1, 0)), Err(Error::Frozen));
-    let nft = l.token(t).unwrap().nft;
-    l.push(NFT_SERVICE, &Action::NftMoved { nft, what: moved::BURNED, from: ISSUER, to: 0 }).unwrap();
-    // Out of the frozen escrow, into the frozen balance, and out of it.
-    l.push(BEN, &transfer(t, addr, own(BEN), 1, 0)).unwrap();
-    l.push(TRUSTEE, &transfer(t, own(TRUSTEE), own(BEN), 1, 0)).unwrap();
-    l.push(BEN, &transfer(t, own(BEN), own(TRUSTEE), 1, 0)).unwrap();
-    l.check(t);
 }
 
 // ---- the flags byte and the standing orders ----
@@ -1295,10 +1443,9 @@ fn the_totals_add_up_over_every_way_funds_move() {
             // the first; the others here.)
             l.check(t);
             let token = l.token(t).unwrap();
-            if token.issuer != 0 {
-                assert_eq!(l.at(t, &Addr::unissued(token.issuer)), token.max_issued - token.issued);
-                assert_eq!(l.at(t, &Addr::retired(token.issuer)), token.retired);
-            }
+            assert_eq!(token.issuer, ISSUER);
+            assert_eq!(l.at(t, &Addr::unissued(token.issuer)), token.max_issued - token.issued);
+            assert_eq!(l.at(t, &Addr::retired(token.issuer)), token.retired);
             assert!(token.retired >= retired, "retired paid out");
             retired = token.retired;
         }
@@ -1451,11 +1598,11 @@ enum Key {
     Icon(Tid),
     Row(Tid, Addr),
     Offer(Account, Tid, u8),
-    Owned(Account, Tid),
-    TokenOfNft(Nid),
+    Holder(Tid, Account),
     // Other services.
     AccountExists(Account),
-    NftOwner(Nid),
+    /// The call to a token's issuer.
+    HolderAsks(Account, Tid, Account),
     FileSize(Hash),
     /// The id of the transaction, for a waiting transfer's tag.
     Transaction,
@@ -1464,7 +1611,7 @@ enum Key {
 impl Key {
     /// A row of the service's own tables.
     fn is_row(&self) -> bool {
-        !matches!(self, Key::AccountExists(_) | Key::NftOwner(_) | Key::FileSize(_) | Key::Transaction)
+        !matches!(self, Key::AccountExists(_) | Key::HolderAsks(..) | Key::FileSize(_) | Key::Transaction)
     }
 }
 
@@ -1525,34 +1672,28 @@ impl Ledger for Counting<'_> {
         self.writes.push(Key::Offer(trustee, token, kind));
         self.l.set_offer(trustee, token, kind, terms)
     }
-    fn owned_at(&self, account: Account, token: Tid) -> Option<(Tid, Vec<Entry>)> {
-        self.read(Key::Owned(account, token));
-        self.l.owned_at(account, token)
+    fn holder(&self, token: Tid, account: Account) -> Option<Holder> {
+        self.read(Key::Holder(token, account));
+        self.l.holder(token, account)
     }
-    fn set_owned(&mut self, account: Account, start: Tid, entries: Option<Vec<Entry>>) {
-        self.writes.push(Key::Owned(account, start));
-        self.l.set_owned(account, start, entries)
+    fn set_holder(&mut self, token: Tid, account: Account, holder: Option<Holder>) {
+        self.writes.push(Key::Holder(token, account));
+        self.l.set_holder(token, account, holder)
     }
-    fn token_of_nft(&self, nft: Nid) -> Option<Tid> {
-        self.read(Key::TokenOfNft(nft));
-        self.l.token_of_nft(nft)
+    // (The display indexes are outside objective state: not counted.)
+    fn list_issued(&mut self, issuer: Account, token: Tid) {
+        self.l.list_issued(issuer, token)
     }
-    fn nft_service(&self) -> Account {
-        self.l.nft_service()
+    fn list_holder(&mut self, token: Tid, account: Account) {
+        self.l.list_holder(token, account)
     }
     fn account_exists(&self, account: Account) -> bool {
         self.read(Key::AccountExists(account));
         self.l.account_exists(account)
     }
-    fn nft_owner(&self, nft: Nid) -> Option<Account> {
-        self.read(Key::NftOwner(nft));
-        self.l.nft_owner(nft)
-    }
-    fn nft_mint(&mut self) -> Nid {
-        self.l.nft_mint()
-    }
-    fn nft_credit(&mut self, nft: Nid, to: Account, token: Tid) {
-        self.l.nft_credit(nft, to, token)
+    fn holder_asks(&mut self, issuer: Account, token: Tid, account: Account) -> bool {
+        self.read(Key::HolderAsks(issuer, token, account));
+        self.l.holder_asks(issuer, token, account)
     }
     fn file_size(&self, hash: &Hash) -> Option<u32> {
         self.read(Key::FileSize(*hash));
@@ -1659,10 +1800,26 @@ fn each_case_reads_and_writes_what_the_design_says() {
     // (The balance row is the record that the account accepted: the
     // token row is not read.)
     case(&mut l, "setState", BEN, Action::SetState { token: t, state: State::Accept }, (1, 1, 0));
-    // Accepting a token: the token row and the balance row; and then the
-    // claim of what was held for the account is a transfer like any
-    // other, with NO READ MORE for the acceptance: the two rows.
-    case(&mut l, "accept", VSERVER, Action::Accept { token: t }, (2, 1, 0));
+    // Accepting a token: the token row, the balance row and what the
+    // issuer recorded for the account; and then the claim of what was
+    // held for the account is a transfer like any other, with NO READ
+    // MORE for the acceptance: the two rows. Where the issuer chooses
+    // its holders and recorded nothing: the one call to it. Where the
+    // token is open to all: nothing recorded is read.
+    case(&mut l, "accept", VSERVER, Action::Accept { token: t }, (3, 1, 0));
+    case(&mut l, "accept again", VSERVER, Action::Accept { token: t }, (2, 0, 0));
+    {
+        let mut l = l.clone();
+        l.issuer_services.insert(ISSUER, |_, _| true);
+        l.push(ISSUER, &Action::SetTokenConf { token: t, index: token_flag::index(token_flag::APPROVES_HOLDERS), enabled: true }).unwrap();
+        case(&mut l, "accept, the issuer asked", SERVICE, Action::Accept { token: t }, (3, 1, 1));
+        l.push(ISSUER, &Action::SetTokenConf { token: t, index: token_flag::index(token_flag::OPEN_TO_ALL), enabled: true }).unwrap();
+        case(&mut l, "accept, open to all", SYMBOLS, Action::Accept { token: t }, (2, 1, 0));
+    }
+    // The issuer records something for an account: the token row, the
+    // record; the account must exist.
+    case(&mut l, "setHolder", ISSUER, Action::SetHolder { token: t, account: SERVICE, holder: Some(Holder::Rejected) }, (2, 1, 1));
+    case(&mut l, "create", BEN, Action::Create { precision: 1, max_issued: 5, flags: 0 }, (1, 3, 0));
     l.push(BEN, &transfer(t, own(BEN), own(VSERVER), 5, 0)).unwrap();
     let held = rested(&l);
     case(&mut l, "the first claim", VSERVER, transfer(t, held, own(VSERVER), 5, 0), (2, 2, 0));

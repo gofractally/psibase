@@ -18,16 +18,18 @@
 
 use crate::events::{Audience, Event};
 use crate::ledger::{claimable, Addr, IconType, Ledger, Row, Token};
-use crate::owned::{self, moved};
 use crate::{
-    flag, kind, orders, terms, token_flag, Account, Amount, Error, Hash, Nid, Result, State, Tid, MAX_DATA,
+    flag, kind, orders, terms, token_flag, Account, Amount, Error, Hash, Holder, Result, State, Tid, MAX_DATA,
     MAX_ICON_SIZE, MAX_MEMO, MAX_PRECISION,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// A new token, issued by the sender. Gives its number.
-    Create { precision: u8, max_issued: Amount },
+    /// A new token, issued by the sender, for good. Gives its number.
+    /// `flags`: the `token_flag` settings it starts with; the one that
+    /// lets the issuer read every balance and transfer of the token
+    /// (`ISSUER_SEES_ALL`) is given here or never.
+    Create { precision: u8, max_issued: Amount, flags: u8 },
     /// ALIAS: a transfer from `{sender, sender, UNISSUED}` to the
     /// sender's own balance. Only the issuer is that address's trustee.
     Mint { token: Tid, amount: Amount, memo: String },
@@ -46,16 +48,18 @@ pub enum Action {
     /// deposit. To an own balance, to retired, or into an escrow the
     /// sender is the trustee of, `terms` is not looked at.
     Deposit { token: Tid, from: Addr, to: Addr, amount: Amount, memo: String, data: Vec<u8>, flags: u8, terms: u8 },
-    /// From the `nft` service and nobody else: an NFT this service issued
-    /// moved, by somebody else's act. `what` is one of `owned::moved`.
-    /// Keeps the token's issuer and the lists of who controls which token.
-    NftMoved { nft: Nid, what: u8, from: Account, to: Account },
     /// ACCEPTING A TOKEN: the sender agrees to the token's issuer's
     /// terms. It is what lets an account hold the token as a trustee at
     /// all, its own balance and anything it holds for others; it opens
     /// the sender's own balance row, which is never removed and is the
-    /// record of it.
+    /// record of it. Where the token's issuer chooses its holders, the
+    /// issuer must have approved the sender in advance or approve now.
     Accept { token: Tid },
+    /// THE ISSUER'S SAY OVER WHO HOLDS ITS TOKEN, IN ADVANCE: the issuer
+    /// records that `account` is approved or rejected, or (`None`) takes
+    /// the record away. It binds an account that has not yet accepted
+    /// the token and does nothing to what an account already holds.
+    SetHolder { token: Tid, account: Account, holder: Option<Holder> },
     /// Not a transfer. What happens to strangers' deposits of this token
     /// into the sender's balance from now on (held under their sender,
     /// landing, refused): the arrival bits of its own address. For an
@@ -86,12 +90,12 @@ pub enum Action {
     SetSymbol { token: Tid, symbol: Account },
 }
 
-/// Runs one action as `sender`. `service` is the token service's own
-/// account. On `Err` the caller must discard everything the ledger was
+/// Runs one action as `sender`. (`_service`, the token service's own
+/// account, is no longer looked at: no rule names it.) On `Err` the caller must discard everything the ledger was
 /// told to do: on chain the transaction aborts.
-pub fn execute<L: Ledger>(l: &mut L, service: Account, sender: Account, action: &Action) -> Result<Option<Tid>> {
+pub fn execute<L: Ledger>(l: &mut L, _service: Account, sender: Account, action: &Action) -> Result<Option<Tid>> {
     match action {
-        Action::Create { precision, max_issued } => create(l, service, sender, *precision, *max_issued).map(Some),
+        Action::Create { precision, max_issued, flags } => create(l, sender, *precision, *max_issued, *flags).map(Some),
         Action::Mint { token, amount, memo } => {
             transfer(l, sender, *token, None, &Addr::unissued(sender), &Addr::own(sender), *amount, memo, &[], 0, None)
         }
@@ -107,7 +111,7 @@ pub fn execute<L: Ledger>(l: &mut L, service: Account, sender: Account, action: 
         Action::Deposit { token, from, to, amount, memo, data, flags, terms } => {
             transfer(l, sender, *token, None, from, to, *amount, memo, data, *flags, Some(*terms))
         }
-        Action::NftMoved { nft, what, from, to } => nft_moved(l, sender, *nft, *what, *from, *to),
+        Action::SetHolder { token, account, holder } => set_holder(l, sender, *token, *account, *holder),
         Action::Accept { token } => accept(l, sender, *token),
         Action::SetState { token, state } => set_state(l, sender, *token, *state),
         Action::SetOffer { token, kind, terms } => set_offer(l, sender, *token, *kind, *terms),
@@ -138,9 +142,10 @@ pub(crate) fn check_memo(memo: &str) -> Result<()> {
     require(memo.len() <= MAX_MEMO, Error::MemoTooLong)
 }
 
-/// The issuer is the account the token row names (it follows the NFT).
+/// The issuer is the account the token row names: the one that created
+/// the token.
 pub(crate) fn require_owner(token: &Token, account: Account) -> Result<()> {
-    require(token.issuer != 0 && token.issuer == account, Error::NotOwner)
+    require(token.issuer == account, Error::NotOwner)
 }
 
 /// An address is two accounts and a kind. A tag needs a kind: with none,
@@ -217,17 +222,15 @@ impl<'a, L: Ledger> Work<'a, L> {
     /// only where a party's own rights do not already allow the act.
     fn right(&mut self, sender: Account) -> bool {
         self.peek_token()
-            .is_some_and(|t| t.issuer != 0 && t.issuer == sender && t.flags & token_flag::UNRECALLABLE == 0)
+            .is_some_and(|t| t.issuer == sender && t.flags & token_flag::UNRECALLABLE == 0)
+    }
+    /// WHOM A FREEZE BINDS: everybody but the issuer acting by its
+    /// right. Asked only when a frozen row is met.
+    fn freeze_binds(&mut self, sender: Account) -> bool {
+        !self.right(sender)
     }
     /// Whether the account has an own balance of this token, or exists
     /// at all: funds are not sent to a name that is nobody's.
-    /// WHOM A FREEZE BINDS: everybody but the issuer acting by its
-    /// right; and nobody once the token has no issuer (its NFT was
-    /// burned), since nobody could unfreeze. Asked only when a frozen
-    /// row is met.
-    fn freeze_binds(&mut self, sender: Account) -> bool {
-        !self.right(sender) && self.peek_token().is_some_and(|t| t.issuer != 0)
-    }
     fn known(&mut self, account: Account) -> bool {
         self.row(&Addr::own(account)).is_some() || self.l.account_exists(account)
     }
@@ -267,89 +270,25 @@ pub(crate) fn readers(addresses: &[&Addr]) -> Audience {
 
 // ---- tokens ----
 
-fn create<L: Ledger>(
-    l: &mut L,
-    service: Account,
-    sender: Account,
-    precision: u8,
-    max_issued: Amount,
-) -> Result<Tid> {
+/// THE ISSUER IS THE ACCOUNT THAT CREATES THE TOKEN, FOR GOOD: nothing
+/// here or anywhere changes it. Creating a token is accepting it: the
+/// creator's balance (its treasury) is opened, with the event of an
+/// acceptance.
+fn create<L: Ledger>(l: &mut L, sender: Account, precision: u8, max_issued: Amount, flags: u8) -> Result<Tid> {
     require(precision <= MAX_PRECISION, Error::BadPrecision)?;
     require(max_issued > 0, Error::ZeroAmount)?;
+    require(flags & !token_flag::ALL == 0, Error::BadFlag)?;
+    // (A token that is open to all has no holders to choose.)
+    require(flags & token_flag::APPROVES_HOLDERS == 0 || flags & token_flag::OPEN_TO_ALL == 0, Error::OpenToAll)?;
     let mut config = l.config();
-    // (An account's list of its tokens holds a number in 31 bits.)
-    let id = config.last_token.checked_add(1).filter(|id| *id <= owned::MAX_TOKEN).ok_or(Error::TooManyTokens)?;
+    let id = config.last_token.checked_add(1).ok_or(Error::TooManyTokens)?;
     config.last_token = id;
     l.set_config(&config);
-    let nft = l.nft_mint();
-    // Ownership is offered to the creator: nobody is made an owner
-    // without accepting it (the nft service decides whether that takes
-    // an act of the creator's). The service itself holds what it mints.
-    // This service is not told of what it does itself: it records it,
-    // here and nowhere else. The issuer is whoever holds the NFT now:
-    // the creator if it takes NFTs as they come, this service until the
-    // creator takes it otherwise (`nft_moved` then says so).
-    let mut issuer = service;
-    if sender != service {
-        l.nft_credit(nft, sender, id);
-        let taken = l.nft_owner(nft) == Some(sender);
-        if taken {
-            issuer = sender;
-        }
-        owned::put(l, sender, id, !taken);
-    } else {
-        owned::put(l, service, id, false);
-    }
-    l.set_token(&Token { id, precision, flags: 0, nft, issuer, issued: 0, retired: 0, max_issued, symbol: 0 });
-    // Whoever issues a token has accepted it.
-    open_issuers_balance(l, id, issuer);
-    l.emit(Audience::Public, Event::TokenCreated { token: id, precision, max_issued, nft });
+    l.set_token(&Token { id, precision, flags, issuer: sender, issued: 0, retired: 0, max_issued, symbol: 0 });
+    l.list_issued(sender, id);
+    l.emit(Audience::Public, Event::TokenCreated { token: id, precision, max_issued, issuer: sender, flags });
+    open_balance(l, id, sender, sender, flags);
     Ok(id)
-}
-
-/// An NFT of this service's moved, as `nft` tells it. Nothing here can
-/// refuse: an account's list has no limit, taking out what is not there
-/// is nothing, and an NFT that is no token's is not this function's
-/// business. (The issuer of an NFT may refuse a movement by failing this
-/// call; this issuer never does.)
-fn nft_moved<L: Ledger>(l: &mut L, sender: Account, nft: Nid, what: u8, from: Account, to: Account) -> Result<Option<Tid>> {
-    require(sender == l.nft_service(), Error::Unauthorized)?;
-    let Some(token) = l.token_of_nft(nft) else {
-        return Ok(None);
-    };
-    match what {
-        moved::OFFERED => owned::put(l, to, token, true),
-        moved::TAKEN_BACK => owned::remove(l, to, token, true),
-        moved::TAKEN => {
-            owned::remove(l, from, token, false);
-            owned::put(l, to, token, false);
-            set_issuer(l, token, to);
-            // The account that takes a token's NFT accepts the token by
-            // taking it.
-            open_issuers_balance(l, token, to);
-        }
-        moved::BURNED => {
-            owned::remove(l, from, token, false);
-            // Nobody is the issuer now: nothing is minted, retired or
-            // frozen, and nobody has the issuer's right.
-            set_issuer(l, token, 0);
-        }
-        _ => {}
-    }
-    Ok(None)
-}
-
-/// THE ISSUER FOLLOWS THE NFT: the token row names the account that
-/// holds it, from the moment `nft` says it was taken. The unissued and
-/// retired addresses are that account's from then on, and the issuer's
-/// rights with them; the account before has neither.
-fn set_issuer<L: Ledger>(l: &mut L, token: Tid, issuer: Account) {
-    if let Some(mut t) = l.token(token) {
-        if t.issuer != issuer {
-            t.issuer = issuer;
-            l.set_token(&t);
-        }
-    }
 }
 
 // ---- moving funds: the rule ----
@@ -388,7 +327,7 @@ fn leave<L: Ledger>(w: &mut Work<L>, sender: Account, from: &Addr, amount: Amoun
     if from.is_of_token() {
         let t = w.tok()?;
         require(from.kind == kind::UNISSUED, Error::MayNotWithdraw)?;
-        require(t.issuer != 0 && t.issuer == sender && from.trustee == sender, Error::NotOwner)?;
+        require(t.issuer == sender && from.trustee == sender, Error::NotOwner)?;
         require(t.max_issued - t.issued >= amount, Error::SupplyExceeded)?;
         return Ok(Source::Unissued);
     }
@@ -434,7 +373,7 @@ fn arrive<L: Ledger>(
         // address must name the issuer.
         require(!wait, Error::NoAckHere)?;
         let t = w.tok()?;
-        require(t.issuer != 0 && to.trustee == t.issuer, Error::BadAddress)?;
+        require(to.trustee == t.issuer, Error::BadAddress)?;
         return Ok(Dest::Retired);
     }
     let i = w.slot(to);
@@ -637,17 +576,49 @@ fn transfer<L: Ledger>(
 
 /// ACCEPTING A TOKEN. The balance row is the record: opened here, at
 /// zero, and never removed. Accepting again is nothing. (The token row
-/// is read: no row is made for a token that does not exist, and the
-/// issuer is told who holds its token.)
+/// is read: no row is made for a token that does not exist.)
+///
+/// THE ISSUER'S SAY. Unless the token is open to all: an account the
+/// issuer rejected in advance is refused; and where the issuer chooses
+/// its holders (`APPROVES_HOLDERS`), an account is accepted only if the
+/// issuer approved it in advance or, with nothing recorded for it, the
+/// issuer's service approves now ([`Ledger::holder_asks`], the one call
+/// this service makes to an issuer). THE ROW IS WRITTEN AFTER THE CALL
+/// RETURNS: whatever the issuer's service does while it is asked, the
+/// account holds nothing yet.
 fn accept<L: Ledger>(l: &mut L, sender: Account, token: Tid) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
-    let own = Addr::own(sender);
-    if l.row(token, &own).is_none() {
-        l.set_row(token, &own, Some(&Row::own()), false);
-        let readers = if t.issuer == 0 { vec![sender] } else { vec![sender, t.issuer] };
-        l.emit(Audience::of(&dedup(readers)), Event::Accepted { token, account: sender, issuer: t.issuer });
+    if l.row(token, &Addr::own(sender)).is_some() {
+        return Ok(None);
     }
+    if t.flags & token_flag::OPEN_TO_ALL == 0 {
+        match l.holder(token, sender) {
+            Some(Holder::Rejected) => return Err(Error::HolderRejected),
+            Some(Holder::Approved) => {}
+            None => {
+                if t.flags & token_flag::APPROVES_HOLDERS != 0 {
+                    require(l.holder_asks(t.issuer, token, sender), Error::NotApproved)?;
+                }
+            }
+        }
+    }
+    open_balance(l, token, sender, t.issuer, t.flags);
     Ok(None)
+}
+
+/// Opens the balance of an account that accepts a token (which its
+/// issuer does by creating it), and says so: to the account, and to the
+/// issuer where it sees all that happens in its token. Such a token's
+/// holders are also listed for the issuer's queries.
+fn open_balance<L: Ledger>(l: &mut L, token: Tid, account: Account, issuer: Account, flags: u8) {
+    l.set_row(token, &Addr::own(account), Some(&Row::own()), false);
+    let seen = flags & token_flag::ISSUER_SEES_ALL != 0;
+    if seen {
+        l.list_holder(token, account);
+    }
+    let told = if seen || account == issuer { issuer } else { 0 };
+    let readers = if told != 0 && told != account { vec![account, told] } else { vec![account] };
+    l.emit(Audience::of(&dedup(readers)), Event::Accepted { token, account, issuer: told });
 }
 
 fn dedup(mut accounts: Vec<Account>) -> Vec<Account> {
@@ -656,15 +627,31 @@ fn dedup(mut accounts: Vec<Account>) -> Vec<Account> {
     accounts
 }
 
-/// The balance of an account that becomes a token's issuer without an
-/// act of acceptance of its own: creating the token, or taking its NFT,
-/// is accepting it.
-fn open_issuers_balance<L: Ledger>(l: &mut L, token: Tid, issuer: Account) {
-    let own = Addr::own(issuer);
-    if issuer != 0 && l.row(token, &own).is_none() {
-        l.set_row(token, &own, Some(&Row::own()), false);
-        l.emit(Audience::of(&[issuer]), Event::Accepted { token, account: issuer, issuer });
+/// THE ISSUER'S SAY, IN ADVANCE. Only the issuer; refused (for a record
+/// to be made) once the token is open to all, when it would bind
+/// nobody. Taking a record away is never refused: that is how the
+/// records of a token that became open to all are cleared. It does
+/// nothing to what an account already holds: a rejected account that
+/// accepted before keeps its balance and goes on using it (the issuer's
+/// tool there is the freeze, where it kept it).
+fn set_holder<L: Ledger>(l: &mut L, sender: Account, token: Tid, account: Account, holder: Option<Holder>) -> Result<Option<Tid>> {
+    let t = get_token(l, token)?;
+    require_owner(&t, sender)?;
+    if holder.is_some() {
+        require(t.flags & token_flag::OPEN_TO_ALL == 0, Error::OpenToAll)?;
     }
+    let was = l.holder(token, account);
+    if was != holder {
+        if was.is_none() {
+            require(l.account_exists(account), Error::NoSuchAccount)?;
+        }
+        l.set_holder(token, account, holder);
+        l.emit(
+            Audience::of(&dedup(vec![account, sender])),
+            Event::HolderSet { token, account, issuer: sender, holder: Holder::to_u8(holder) },
+        );
+    }
+    Ok(None)
 }
 
 fn set_state<L: Ledger>(l: &mut L, sender: Account, token: Tid, state: State) -> Result<Option<Tid>> {
@@ -841,8 +828,15 @@ fn set_token_conf<L: Ledger>(
     require_owner(&t, sender)?;
     require(index < 8 && (1u8 << index) & token_flag::ALL != 0, Error::BadFlag)?;
     let bit = 1u8 << index;
-    let flags = if enabled { t.flags | bit } else { t.flags & !bit };
+    // Given when the token was created, or never; and never taken off.
+    require(bit & token_flag::AT_CREATION == 0, Error::FixedAtCreation)?;
+    let mut flags = if enabled { t.flags | bit } else { t.flags & !bit };
     require(t.flags & !flags & token_flag::ONE_WAY == 0, Error::OneWayFlag)?;
+    // Open to all: the issuer chooses no holders, now or later.
+    if flags & token_flag::OPEN_TO_ALL != 0 {
+        require(bit != token_flag::APPROVES_HOLDERS || !enabled, Error::OpenToAll)?;
+        flags &= !token_flag::APPROVES_HOLDERS;
+    }
     if flags != t.flags {
         t.flags = flags;
         l.set_token(&t);

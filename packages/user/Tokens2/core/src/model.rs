@@ -4,16 +4,13 @@
 use crate::actions::{execute, Action};
 use crate::events::{Audience, Event};
 use crate::ledger::{held_key, mine_key, take_rows, Addr, Config, IconType, Ledger, LedgerRead, Row, RowKey, Rows, Slice, Token};
-use crate::owned::{self, Entry};
-use crate::{terms, Account, Amount, Hash, Nid, Result, Tid};
+use crate::{terms, Account, Amount, Hash, Holder, Result, Tid};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The token service's own account in the model.
 pub const SERVICE: Account = 1;
 /// The account of the service that names tokens, in the model.
 pub const SYMBOLS: Account = 2;
-/// The account of the service that holds the NFTs, in the model.
-pub const NFT_SERVICE: Account = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
@@ -28,11 +25,13 @@ pub struct State {
     /// chain it is outside objective state, written when a row is made
     /// or removed and never read by an action.
     pub by_trustee: BTreeSet<(Tid, Addr)>,
-    pub nfts: BTreeMap<Nid, Account>,
     pub links: BTreeMap<Tid, (IconType, Hash)>,
-    /// The records of each account's list of tokens: by account and the
-    /// lowest token number the record may hold.
-    pub owned: BTreeMap<(Account, Tid), Vec<Entry>>,
+    /// What each token's issuer has recorded for an account in advance.
+    pub holders: BTreeMap<(Tid, Account), Holder>,
+    /// Display indexes, outside objective state on chain: the tokens each
+    /// account issues, and who accepted a token whose issuer sees all.
+    pub issued: BTreeSet<(Account, Tid)>,
+    pub accepted: BTreeSet<(Tid, Account)>,
 }
 
 /// A merkle event: (token, from, to, amount, memo, data).
@@ -62,6 +61,12 @@ pub struct MemLedger {
     /// does not start with 0xff is taken to be. A test that plays against
     /// a real chain puts the real check here.
     pub valid_data: fn(&[u8]) -> bool,
+    /// THE ISSUERS THAT ARE SERVICES, in the model: what each answers
+    /// when an account asks to hold one of its tokens (`holderAsks`). An
+    /// issuer that is not here is a plain account: the call to it fails.
+    pub issuer_services: BTreeMap<Account, fn(Tid, Account) -> bool>,
+    /// Every call made to an issuer: (issuer, token, account).
+    pub asked: Vec<(Account, Tid, Account)>,
 }
 
 fn stand_in_for_pjson(data: &[u8]) -> bool {
@@ -81,6 +86,8 @@ impl Default for MemLedger {
             transaction: 0,
             tags: Vec::new(),
             valid_data: stand_in_for_pjson,
+            issuer_services: BTreeMap::new(),
+            asked: Vec::new(),
         }
     }
 }
@@ -178,6 +185,18 @@ impl MemLedger {
             assert!(self.state.rows.contains_key(&(*t, *addr)), "{addr:?} is listed and is no row");
         }
         assert_eq!(total, t.issued - t.retired, "token {token}: supply");
+        // The issuer is the account that created the token, and holds it.
+        assert!(self.state.issued.contains(&(t.issuer, token)), "token {token}: not in its issuer's list");
+        assert!(self.state.rows.contains_key(&(token, Addr::own(t.issuer))), "token {token}: its issuer has no balance");
+        // Open to all and choosing holders exclude each other.
+        let both = crate::token_flag::OPEN_TO_ALL | crate::token_flag::APPROVES_HOLDERS;
+        assert!(t.flags & both != both, "token {token}: {t:?}");
+        // The issuer of a token that sees all is given every holder.
+        if t.flags & crate::token_flag::ISSUER_SEES_ALL != 0 {
+            for (addr, _) in self.rows_of(token).into_iter().filter(|(addr, _)| addr.is_own()) {
+                assert!(self.state.accepted.contains(&(token, addr.trustee)), "token {token}: {addr:?} is not listed");
+            }
+        }
     }
 }
 
@@ -242,32 +261,26 @@ impl Ledger for MemLedger {
     fn account_exists(&self, account: Account) -> bool {
         self.accounts.contains(&account)
     }
-    fn owned_at(&self, account: Account, token: Tid) -> Option<(Tid, Vec<Entry>)> {
-        self.state.owned.range((account, 0)..=(account, token)).next_back().map(|(key, entries)| (key.1, entries.clone()))
+    fn holder(&self, token: Tid, account: Account) -> Option<Holder> {
+        self.state.holders.get(&(token, account)).copied()
     }
-    fn set_owned(&mut self, account: Account, start: Tid, entries: Option<Vec<Entry>>) {
-        match entries {
-            Some(entries) => self.state.owned.insert((account, start), entries),
-            None => self.state.owned.remove(&(account, start)),
+    fn set_holder(&mut self, token: Tid, account: Account, holder: Option<Holder>) {
+        match holder {
+            Some(holder) => self.state.holders.insert((token, account), holder),
+            None => self.state.holders.remove(&(token, account)),
         };
     }
-    fn token_of_nft(&self, nft: Nid) -> Option<Tid> {
-        self.state.tokens.values().find(|token| token.nft == nft).map(|token| token.id)
+    fn list_issued(&mut self, issuer: Account, token: Tid) {
+        self.state.issued.insert((issuer, token));
     }
-    fn nft_service(&self) -> Account {
-        NFT_SERVICE
+    fn list_holder(&mut self, token: Tid, account: Account) {
+        self.state.accepted.insert((token, account));
     }
-    fn nft_owner(&self, nft: Nid) -> Option<Account> {
-        self.state.nfts.get(&nft).copied()
-    }
-    fn nft_mint(&mut self) -> Nid {
-        let id = self.state.nfts.len() as Nid + 1;
-        self.state.nfts.insert(id, self.service);
-        id
-    }
-    fn nft_credit(&mut self, nft: Nid, to: Account, _token: Tid) {
-        // The model's accounts accept an NFT at once.
-        self.state.nfts.insert(nft, to);
+    fn holder_asks(&mut self, issuer: Account, token: Tid, account: Account) -> bool {
+        self.asked.push((issuer, token, account));
+        // (While its service is asked, the account holds nothing yet.)
+        assert!(!self.state.rows.contains_key(&(token, Addr::own(account))), "the row was written before the issuer was asked");
+        self.issuer_services.get(&issuer).is_some_and(|answer| answer(token, account))
     }
     fn file_size(&self, hash: &Hash) -> Option<u32> {
         self.files.get(hash).copied()
@@ -323,13 +336,22 @@ impl LedgerRead for MemLedger {
         rows.sort_by_key(|(key, _)| *key);
         take_rows(rows.into_iter(), slice.limit, slice.from_end)
     }
-    fn owned_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, bool> {
+    fn issued_by(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, ()> {
         let stretch = self
             .state
-            .owned
+            .issued
             .range((account, 0)..=(account, Tid::MAX))
-            .flat_map(|(_, entries)| entries.iter().map(|e| (owned::token_of(*e), owned::is_offered(*e))))
+            .map(|key| (key.1, ()))
             .filter(|(token, _)| core::ops::RangeBounds::contains(&(slice.from, slice.to), token));
+        take_rows(stretch, slice.limit, slice.from_end)
+    }
+    fn holders_of(&self, token: Tid, slice: &Slice<Account>) -> Rows<Account, ()> {
+        let stretch = self
+            .state
+            .accepted
+            .range((token, 0)..=(token, Account::MAX))
+            .map(|key| (key.1, ()))
+            .filter(|(account, _)| core::ops::RangeBounds::contains(&(slice.from, slice.to), account));
         take_rows(stretch, slice.limit, slice.from_end)
     }
 }
@@ -340,7 +362,7 @@ pub mod fuzz {
     use super::MemLedger;
     use crate::actions::Action;
     use crate::ledger::{Addr, IconType};
-    use crate::{flag, kind, orders, terms, Account, Amount, State, Tid};
+    use crate::{flag, kind, orders, terms, token_flag, Account, Amount, Holder, State, Tid};
 
     /// The accounts a sequence is played by.
     pub struct Cast {
@@ -457,7 +479,15 @@ pub mod fuzz {
         };
         let token = if r.below(20) == 0 { 99 } else { r.pick(tokens) };
         let action = match r.below(25) {
-            0 => Action::Create { precision: r.below(20) as u8, max_issued: 1_000_000 },
+            0 => Action::Create {
+                precision: r.below(20) as u8,
+                max_issued: 1_000_000,
+                flags: match r.below(6) {
+                    0 => token_flag::ISSUER_SEES_ALL,
+                    1 => r.below(64) as u8,
+                    _ => 0,
+                },
+            },
             1 | 2 => Action::Mint { token, amount: amount(r), memo: memo(r) },
             3 => Action::Burn { token, amount: amount(r), memo: memo(r) },
             4 => Action::Freeze { token, addr: address(r, c), frozen: r.below(3) != 0 },
@@ -479,7 +509,13 @@ pub mod fuzz {
                     _ => Some(FUEL_TERMS),
                 },
             },
-            8 => Action::SetTokenConf { token, index: r.below(3) as u8, enabled: r.below(2) == 0 },
+            8 => Action::SetTokenConf { token, index: r.below(6) as u8, enabled: r.below(2) == 0 },
+            12 => Action::SetHolder {
+                token,
+                account: account(r, c),
+                holder: r.pick(&[None, Some(Holder::Approved), Some(Holder::Rejected)]),
+            },
+            13 => Action::Accept { token },
             9 => Action::SetIcon {
                 token,
                 hash: [r.below(4) as u8; 32],
@@ -569,7 +605,7 @@ pub mod fuzz {
                     0 => Addr::escrow(c.exchange, sender, TRADING),
                     1 => Addr::escrow(c.vserver, r.pick(&c.users), FUEL),
                     2 => Addr::escrow(sender, r.pick(&others), SAVINGS),
-                    3 if issuer != 0 => Addr::retired(issuer),
+                    3 => Addr::retired(issuer),
                     _ => Addr::own(r.pick(&others)),
                 };
                 let flags = r.pick(&[0, 0, 0, 0, flag::WAIT, flag::PROVE, flag::WAIT | flag::PROVE]);

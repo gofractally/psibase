@@ -10,9 +10,9 @@
 use crate::actions::Action;
 use crate::events::{self, Audience, Event, Kind};
 use crate::ledger::{mine_key, Addr, IconType, Ledger, LedgerRead, Slice};
+use crate::token_flag;
 use crate::model::fuzz::{likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS, TRADING};
-use crate::model::{MemLedger, NFT_SERVICE, SERVICE, SYMBOLS};
-use crate::owned::{self, held, moved, token_of, Entry};
+use crate::model::{MemLedger, SERVICE, SYMBOLS};
 use crate::view::{read_token, snapshot, snapshot_first, snapshot_within, Reach, View};
 use crate::{flag, kind, orders, terms, Account, Amount, Error, State, Tid};
 use core::ops::Bound;
@@ -49,7 +49,7 @@ fn ledger() -> MemLedger {
 
 /// A token of `owner`'s with `amount` minted to the owner.
 fn token(l: &mut MemLedger, owner: Account, amount: Amount) -> Tid {
-    let id = l.push(owner, &Action::Create { precision: 4, max_issued: 1_000_000 }).unwrap().unwrap();
+    let id = l.push(owner, &Action::Create { precision: 4, max_issued: 1_000_000, flags: 0 }).unwrap().unwrap();
     if amount > 0 {
         l.push(owner, &Action::Mint { token: id, amount, memo: "m".into() }).unwrap();
     }
@@ -409,135 +409,32 @@ fn a_view_that_holds_part_of_a_list_takes_the_events_inside_it_and_leaves_the_re
     assert_eq!(View::from_bytes(&alice.to_bytes()).unwrap(), alice);
 }
 
-fn listed(l: &MemLedger, account: Account) -> Vec<(Tid, bool)> {
-    l.owned_of(account, &Slice::first(usize::MAX)).rows
-}
-
+/// THE TOKENS AN ACCOUNT ISSUES are a list by issuer, written once when
+/// each is created, read a page at a time; and the accounts that hold a
+/// token whose issuer sees all are a list by token.
 #[test]
-fn a_tokens_creator_is_in_its_list_and_only_the_nft_service_moves_an_entry() {
+fn the_tokens_an_account_issues_are_listed_from_their_creation() {
     let mut l = ledger();
-    // In the model an account takes an NFT as it comes: the creator
-    // controls the token at once, and this service recorded it itself.
-    let t = token(&mut l, ALICE, 0);
-    assert_eq!(listed(&l, ALICE), [(t, false)]);
-    // Each change of a list is said to the account whose list it is, and
-    // to nobody else: which account, and what the token is in its list now.
-    let said = |l: &mut MemLedger| -> Vec<(Account, u8)> {
-        l.take_events()
-            .into_iter()
-            .filter_map(|(audience, event)| match event {
-                Event::OwnedSet { account, token, held } => {
-                    assert_eq!((audience, token), (Audience::of(&[account]), t));
-                    Some((account, held))
-                }
-                _ => None,
-            })
-            .collect()
+    let mine: Vec<Tid> = (0..5).map(|i| token(&mut l, if i % 2 == 0 { ALICE } else { BOB }, 0)).collect();
+    let numbers = |l: &MemLedger, account: Account, slice: &Slice<Tid>| {
+        let page = l.issued_by(account, slice);
+        (page.rows.iter().map(|row| row.0).collect::<Vec<_>>(), page.more)
     };
-    assert_eq!(said(&mut l), [(ALICE, held::CONTROLLED)]);
-    let nft = l.token(t).unwrap().nft;
-    let told = |what: u8, from: Account, to: Account| Action::NftMoved { nft, what, from, to };
-    // Nobody but the nft service says an NFT moved.
-    assert_eq!(l.push(ALICE, &told(moved::TAKEN, ALICE, BOB)), Err(Error::Unauthorized));
-    assert_eq!(listed(&l, ALICE), [(t, false)]);
-    assert!(said(&mut l).is_empty());
-
-    // Alice offers it to bob: in his list as offered, and still hers.
-    l.push(NFT_SERVICE, &told(moved::OFFERED, ALICE, BOB)).unwrap();
-    assert_eq!((listed(&l, ALICE), listed(&l, BOB)), (vec![(t, false)], vec![(t, true)]));
-    assert_eq!(said(&mut l), [(BOB, held::OFFERED)]);
-    // She takes the offer back.
-    l.push(NFT_SERVICE, &told(moved::TAKEN_BACK, ALICE, BOB)).unwrap();
-    assert!(listed(&l, BOB).is_empty());
-    assert_eq!(said(&mut l), [(BOB, held::NOT)]);
-    // Taking back an offer does not take away what an account controls,
-    // and what changes no list is said to nobody.
-    l.push(NFT_SERVICE, &told(moved::TAKEN_BACK, BOB, ALICE)).unwrap();
-    assert_eq!(listed(&l, ALICE), [(t, false)]);
-    assert!(said(&mut l).is_empty());
-    // Offered again, and bob takes it: his, no longer hers.
-    l.push(NFT_SERVICE, &told(moved::OFFERED, ALICE, BOB)).unwrap();
-    l.push(NFT_SERVICE, &told(moved::TAKEN, ALICE, BOB)).unwrap();
-    assert_eq!((listed(&l, ALICE), listed(&l, BOB)), (vec![], vec![(t, false)]));
-    assert_eq!(said(&mut l), [(BOB, held::OFFERED), (ALICE, held::NOT), (BOB, held::CONTROLLED)]);
-    // An NFT that is no token's, and a kind of movement this service does
-    // not know, change nothing and are not refused.
-    l.push(NFT_SERVICE, &Action::NftMoved { nft: 9_999, what: moved::TAKEN, from: BOB, to: CAROL }).unwrap();
-    l.push(NFT_SERVICE, &told(64, BOB, CAROL)).unwrap();
-    assert_eq!((listed(&l, BOB), listed(&l, CAROL)), (vec![(t, false)], vec![]));
-    assert!(said(&mut l).is_empty());
-    // Bob destroys it: nobody's.
-    l.push(NFT_SERVICE, &told(moved::BURNED, BOB, 0)).unwrap();
-    assert!(listed(&l, BOB).is_empty());
-    assert_eq!(said(&mut l), [(BOB, held::NOT)]);
-    assert!(l.state.owned.is_empty(), "an account with no tokens has no record");
-}
-
-#[test]
-fn a_long_list_is_cut_into_records_and_stays_in_order() {
-    let mut l = ledger();
-    // Twelve entries put in no order, with records of at most four.
-    let tokens: Vec<Tid> = vec![50, 10, 30, 70, 20, 60, 40, 90, 80, 100, 5, 55];
-    for (i, t) in tokens.iter().enumerate() {
-        owned::put_within(&mut l, ALICE, *t, i % 3 == 0, 4);
+    assert_eq!(numbers(&l, ALICE, &Slice::first(100)), (vec![mine[0], mine[2], mine[4]], false));
+    assert_eq!(numbers(&l, BOB, &Slice::first(1)), (vec![mine[1]], true));
+    assert_eq!(numbers(&l, ALICE, &Slice::after(mine[0], 1)), (vec![mine[2]], true));
+    let last = Slice { from: Bound::Unbounded, to: Bound::Unbounded, limit: 2, from_end: true };
+    assert_eq!(numbers(&l, ALICE, &last), (vec![mine[2], mine[4]], true));
+    assert_eq!(numbers(&l, CAROL, &Slice::first(100)), (vec![], false));
+    // Holders, of a token whose issuer sees all; of another, nobody.
+    let seen = l.push(ALICE, &Action::Create { precision: 0, max_issued: 5, flags: token_flag::ISSUER_SEES_ALL }).unwrap().unwrap();
+    for account in [CAROL, BOB] {
+        l.push(account, &Action::Accept { token: seen }).unwrap();
+        l.push(account, &Action::Accept { token: mine[0] }).unwrap();
     }
-    let numbers = |l: &MemLedger| listed(l, ALICE).iter().map(|(t, _)| *t).collect::<Vec<_>>();
-    let mut sorted = tokens.clone();
-    sorted.sort_unstable();
-    assert_eq!(numbers(&l), sorted);
-    assert_eq!(listed(&l, ALICE).iter().filter(|(_, offered)| *offered).map(|(t, _)| *t).collect::<Vec<_>>(), [40, 50, 70, 100]);
-    // No record holds more than four or is empty; the first is from 0;
-    // each holds only numbers from its own lowest up to below the next's.
-    let check = |l: &MemLedger| {
-        let records: Vec<(Tid, &Vec<Entry>)> =
-            l.state.owned.range((ALICE, 0)..=(ALICE, Tid::MAX)).map(|(key, entries)| (key.1, entries)).collect();
-        for (i, (start, entries)) in records.iter().enumerate() {
-            assert!(!entries.is_empty() && entries.len() <= 4, "{records:?}");
-            assert!(*start <= token_of(entries[0]), "{records:?}");
-            assert!(entries.windows(2).all(|pair| token_of(pair[0]) < token_of(pair[1])), "{records:?}");
-            if let Some((next, _)) = records.get(i + 1) {
-                assert!(token_of(*entries.last().unwrap()) < *next, "{records:?}");
-            }
-        }
-        records.len()
-    };
-    assert!(check(&l) >= 3);
-    assert!(l.state.owned.contains_key(&(ALICE, 0)));
-
-    // A page is a slice of the one list, whichever records its rows are in.
-    let page = l.owned_of(ALICE, &Slice::after(30, 3));
-    assert_eq!((page.rows.iter().map(|row| row.0).collect::<Vec<_>>(), page.more), (vec![40, 50, 55], true));
-    let back = l.owned_of(ALICE, &Slice { from: Bound::Unbounded, to: Bound::Excluded(20), limit: 5, from_end: true });
-    assert_eq!((back.rows.iter().map(|row| row.0).collect::<Vec<_>>(), back.more), (vec![5, 10], false));
-    let last = l.owned_of(ALICE, &Slice { from: Bound::Unbounded, to: Bound::Unbounded, limit: 2, from_end: true });
-    assert_eq!((last.rows.iter().map(|row| row.0).collect::<Vec<_>>(), last.more), (vec![90, 100], true));
-
-    // Entries taken out leave the rest in order; one put back goes where
-    // it belongs; taking out "if only offered" leaves one that is controlled.
-    for t in [50, 55, 60, 70, 5, 12345] {
-        owned::remove(&mut l, ALICE, t, false);
-    }
-    assert_eq!(numbers(&l), [10, 20, 30, 40, 80, 90, 100]);
-    check(&l);
-    owned::put_within(&mut l, ALICE, 5, false, 4);
-    owned::put_within(&mut l, ALICE, 65, true, 4);
-    owned::remove(&mut l, ALICE, 10, true);
-    owned::remove(&mut l, ALICE, 40, true);
-    assert_eq!(numbers(&l), [5, 10, 20, 30, 65, 80, 90, 100]);
-    check(&l);
-    // A token an account controls is not made an offer by a later offer.
-    owned::put_within(&mut l, ALICE, 10, true, 4);
-    assert_eq!(listed(&l, ALICE)[1], (10, false));
-    // Another account's list is its own.
-    assert!(listed(&l, BOB).is_empty());
-    // And with the real limit: 300 tokens that came in rising order are
-    // four records (a record cut in two leaves both half full).
-    for t in 1..=300 {
-        owned::put(&mut l, BOB, t, false);
-    }
-    assert_eq!(listed(&l, BOB).len(), 300);
-    assert_eq!(l.state.owned.range((BOB, 0)..=(BOB, Tid::MAX)).count(), 4);
-    assert!(l.state.owned.range((BOB, 0)..=(BOB, Tid::MAX)).all(|(_, entries)| entries.len() <= owned::MAX_OWNED));
+    let holders = |l: &MemLedger, token: Tid| l.holders_of(token, &Slice::first(100)).rows.iter().map(|row| row.0).collect::<Vec<_>>();
+    assert_eq!(holders(&l, seen), vec![ALICE, BOB, CAROL]);
+    assert_eq!(holders(&l, mine[0]), Vec::<Account>::new());
 }
 
 // ---- the invariant ----
@@ -717,7 +614,7 @@ fn query_plus_events_is_the_next_query() {
     assert!(accepted > 20_000, "only {accepted} actions were accepted");
     for kind in [
         "Create", "Mint", "Burn", "Transfer", "SetState", "SetOffer", "SetTokenConf", "SetIcon", "RemoveIcon",
-        "SetSymbol", "Freeze", "SetOrder", "Accept",
+        "SetSymbol", "Freeze", "SetOrder", "Accept", "SetHolder",
     ] {
         let n = counts.get(kind).copied().unwrap_or(0);
         assert!(n >= 20, "{kind} succeeded only {n} times: {counts:?}");

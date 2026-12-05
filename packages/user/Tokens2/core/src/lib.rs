@@ -23,7 +23,6 @@ pub mod events;
 pub mod ledger;
 #[cfg(any(test, feature = "model"))]
 pub mod model;
-pub mod owned;
 pub mod view;
 pub mod wire;
 
@@ -33,8 +32,6 @@ pub type Account = u64;
 pub type Tid = u32;
 /// An amount, in the token's smallest unit.
 pub type Amount = u64;
-/// An NFT's number in the nft service.
-pub type Nid = u32;
 /// The sha-256 of a stored file.
 pub type Hash = [u8; 32];
 
@@ -178,17 +175,66 @@ impl State {
     }
 }
 
-/// The issuer's rights are implied on every address of its token. These
-/// deny them; neither can be cleared once set.
+/// A token's settings. The issuer's rights are implied on every address
+/// of its token; three of these give a right up for good. One is fixed
+/// when the token is created.
 pub mod token_flag {
     /// The issuer moves funds only as any other party does: no transfer
     /// by the issuer's right, and a freeze binds it like anyone.
     pub const UNRECALLABLE: u8 = 1 << 0;
     /// The issuer no longer freezes an address. It may still unfreeze.
     pub const UNFREEZABLE: u8 = 1 << 1;
-    pub const ALL: u8 = UNRECALLABLE | UNFREEZABLE;
+    /// THE ISSUER CHOOSES ITS HOLDERS: an account accepts the token only
+    /// if the issuer approved it in advance or, where nothing is recorded
+    /// for it, the issuer's service approves when asked. Off (the
+    /// default): anyone accepts, unless rejected in advance. The issuer
+    /// turns it on and off until the token is `OPEN_TO_ALL`.
+    pub const APPROVES_HOLDERS: u8 = 1 << 2;
+    /// The issuer gives up choosing its holders, for good: anyone
+    /// accepts, nothing recorded for an account binds, and nothing more
+    /// is recorded.
+    pub const OPEN_TO_ALL: u8 = 1 << 3;
+    /// THE ISSUER MAY READ every balance and every transfer of the token.
+    /// FIXED AT CREATION: given when the token is created or never, and
+    /// never taken off (holders accepted the token under what they were
+    /// shown). Clear, the issuer is answered only as a party.
+    pub const ISSUER_SEES_ALL: u8 = 1 << 4;
+    pub const ALL: u8 = UNRECALLABLE | UNFREEZABLE | APPROVES_HOLDERS | OPEN_TO_ALL | ISSUER_SEES_ALL;
     /// Settings that cannot be turned off again.
-    pub const ONE_WAY: u8 = ALL;
+    pub const ONE_WAY: u8 = UNRECALLABLE | UNFREEZABLE | OPEN_TO_ALL;
+    /// Settings no action changes after the token is created.
+    pub const AT_CREATION: u8 = ISSUER_SEES_ALL;
+    /// The number of a setting's bit, as `SetTokenConf` takes it.
+    pub const fn index(bit: u8) -> u8 {
+        bit.trailing_zeros() as u8
+    }
+}
+
+/// What the issuer has recorded for one account, in advance of its
+/// accepting the token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Holder {
+    Rejected = 0,
+    Approved = 1,
+}
+
+impl Holder {
+    /// As `setHolder` takes it: 0 nothing recorded, 1 approved, 2 rejected.
+    pub fn from_u8(v: u8) -> Option<Option<Holder>> {
+        match v {
+            0 => Some(None),
+            1 => Some(Some(Holder::Approved)),
+            2 => Some(Some(Holder::Rejected)),
+            _ => None,
+        }
+    }
+    pub const fn to_u8(holder: Option<Holder>) -> u8 {
+        match holder {
+            None => 0,
+            Some(Holder::Approved) => 1,
+            Some(Holder::Rejected) => 2,
+        }
+    }
 }
 
 /// Why an action was refused. The chain aborts the transaction with the
@@ -208,6 +254,10 @@ pub enum Error {
     BadFlags,
     TermsDiffer,
     NotAccepted,
+    HolderRejected,
+    NotApproved,
+    OpenToAll,
+    FixedAtCreation,
     BadPrecision,
     BadFlag,
     OneWayFlag,
@@ -248,6 +298,10 @@ impl Error {
             Error::Frozen => "this address is frozen",
             Error::BadFlags => "no such transfer flags",
             Error::NotAccepted => "the account has not accepted this token",
+            Error::HolderRejected => "the issuer has rejected this account",
+            Error::NotApproved => "the issuer has not approved this account",
+            Error::OpenToAll => "the token is open to all",
+            Error::FixedAtCreation => "this setting is fixed when the token is created",
             Error::TermsDiffer => "the address's terms are not the terms the depositor expects",
             Error::BadPrecision => "precision too large",
             Error::BadFlag => "no such setting",

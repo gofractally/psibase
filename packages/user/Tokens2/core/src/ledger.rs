@@ -1,6 +1,7 @@
 //! What the rules need: the service's own tables, a few questions to other
 //! services, and somewhere to put events. On chain this is the database
-//! and calls to `accounts`, `nft` and `sites`; in tests it is a few maps.
+//! and calls to `accounts`, `sites` and (one, when an account accepts a
+//! token whose issuer chooses its holders) the issuer; in tests a few maps.
 //!
 //! Storage (gofractally/psibase#2404, `ONE-TRANSFER-DESIGN.md` section
 //! (f)) has one form for every address: a **row**, keyed by the token and
@@ -14,8 +15,7 @@
 //! in no row.
 
 use crate::events::{Audience, Event};
-use crate::owned::Entry;
-use crate::{kind, orders, terms, Account, Amount, Hash, Nid, Tid};
+use crate::{kind, orders, terms, Account, Amount, Hash, Holder, Tid};
 use core::ops::Bound;
 
 /// The one row of service-wide settings.
@@ -33,12 +33,12 @@ pub struct Token {
     pub precision: u8,
     /// `token_flag` bits.
     pub flags: u8,
-    /// Whoever owns this NFT is the token's issuer.
-    pub nft: Nid,
-    /// The issuer: the account that owns `nft`, kept here as the `nft`
-    /// service tells of each move (`Action::NftMoved`), so that no action
-    /// asks `nft`. 0: nobody (the NFT was burned): then nobody has the
-    /// issuer's rights and nothing is minted or retired.
+    /// THE ISSUER: the account that created the token, FOR GOOD. Written
+    /// once, at creation, and never changed: the token's terms are that
+    /// account's service (it answers when an account asks to hold the
+    /// token) and its site (where they are explained). Who controls that
+    /// account is its own auth service's business and none of this one's.
+    /// The unissued and retired addresses are `{issuer, issuer, kind}`.
     pub issuer: Account,
     /// THE TOKEN'S TOTALS, the only totals in objective state. The rule
     /// reads them: `max_issued` is what is authorized, `max_issued -
@@ -155,7 +155,7 @@ impl Row {
 pub fn at<L: Ledger + ?Sized>(l: &L, token: Tid, addr: &Addr) -> Option<Row> {
     if addr.is_of_token() {
         let t = l.token(token)?;
-        if t.issuer == 0 || addr.trustee != t.issuer || addr.beneficiary != t.issuer || addr.tag != 0 {
+        if addr.trustee != t.issuer || addr.beneficiary != t.issuer || addr.tag != 0 {
             return None;
         }
         return Some(if addr.kind == kind::UNISSUED {
@@ -217,27 +217,28 @@ pub trait Ledger {
     /// `None` withdraws the offer.
     fn set_offer(&mut self, trustee: Account, token: Tid, kind: u8, terms: Option<u8>);
 
-    /// The record of `account`'s list of tokens (see `owned`) that holds
-    /// `token` if any does: the one with the greatest lowest-number not
-    /// above `token`, as that number and the record's entries in order.
-    fn owned_at(&self, account: Account, token: Tid) -> Option<(Tid, Vec<Entry>)>;
-    /// Writes the record of `account`'s list whose lowest number is
-    /// `start`; `None` removes it. The entries are given up to it: it
-    /// stores them as they are.
-    fn set_owned(&mut self, account: Account, start: Tid, entries: Option<Vec<Entry>>);
-    /// The token whose control `nft` carries, if it is a token's.
-    fn token_of_nft(&self, nft: Nid) -> Option<Tid>;
+    /// What the token's issuer has recorded for `account` in advance of
+    /// its accepting the token. Read by `Accept` and `SetHolder` only.
+    fn holder(&self, token: Tid, account: Account) -> Option<Holder>;
+    /// `None` removes the record.
+    fn set_holder(&mut self, token: Tid, account: Account, holder: Option<Holder>);
+    /// A DISPLAY INDEX, written and never read by an action: `token` is
+    /// one of the tokens `issuer` issues. Written once, at creation.
+    fn list_issued(&mut self, issuer: Account, token: Tid);
+    /// A DISPLAY INDEX, written and never read by an action: `account`
+    /// accepted `token`. Written only for a token whose issuer sees all
+    /// (`token_flag::ISSUER_SEES_ALL`), which is whom the list is for.
+    fn list_holder(&mut self, token: Tid, account: Account);
 
     // Other services, and the transaction.
-    /// The account of the service that holds the NFTs: the only one that
-    /// may say an NFT moved.
-    fn nft_service(&self) -> Account;
     fn account_exists(&self, account: Account) -> bool;
-    fn nft_owner(&self, nft: Nid) -> Option<Account>;
-    /// A new NFT, held by this service.
-    fn nft_mint(&mut self) -> Nid;
-    /// Offers an NFT this service holds to `to`.
-    fn nft_credit(&mut self, nft: Nid, to: Account, token: Tid);
+    /// THE ONE CALL TO A TOKEN'S ISSUER: `account` asks to hold `token`
+    /// and the issuer has recorded nothing for it. `true`: the issuer's
+    /// service approved (on chain: `holderAsks(token, account)` on the
+    /// issuer's account returned). On chain a refusal does not return:
+    /// the issuer's service aborts, with its own message, and so does an
+    /// issuer account that has no service.
+    fn holder_asks(&mut self, issuer: Account, token: Tid, account: Account) -> bool;
     /// The size of the stored file with this hash, if there is one.
     fn file_size(&self, hash: &Hash) -> Option<u32>;
     /// Names the file `/icon/<token>` on this service's own site, which
@@ -334,7 +335,9 @@ pub trait LedgerRead: Ledger {
     /// holds for others, what it sent that waits. The key's account is
     /// the beneficiary.
     fn held_by(&self, account: Account, slice: &Slice<RowKey>) -> Rows<RowKey, Row>;
-    /// The tokens the account controls and those offered to it, by
-    /// number; `true` for one that is only offered.
-    fn owned_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, bool>;
+    /// The tokens the account issues, by number.
+    fn issued_by(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, ()>;
+    /// The accounts that accepted a token whose issuer sees all, by
+    /// number.
+    fn holders_of(&self, token: Tid, slice: &Slice<Account>) -> Rows<Account, ()>;
 }
