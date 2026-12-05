@@ -252,8 +252,10 @@ interface types {
         /// Where this entry is, for `page`'s `after`.
         cursor: string,
         /// minted (out of the issuer's unissued address); burned (into the
-        /// issuer's retired address, by a holder or by the issuer taking
-        /// by its right); transferred (balance to balance);
+        /// issuer's retired address, by a party of the address it left);
+        /// taken (out of an address by the token's issuer, using its
+        /// right: `by` is no party of that address); transferred (balance
+        /// to balance);
         /// credited (into a transfer that waits: its sender holds it for
         /// its receiver); debited (out of one, to its receiver); returned
         /// (out of one, back to its sender); fueled (into the fuel a
@@ -289,6 +291,9 @@ interface types {
         /// For an entry that ended a waiting transfer: what its sender
         /// said when it was sent. Empty otherwise, or where not known.
         sent-memo: string,
+        /// Whose act it was: a party of the address the funds left, or
+        /// the token's issuer taking by its right.
+        by: string,
         /// When, as an ISO-8601 time; empty if not known.
         time: string,
     }

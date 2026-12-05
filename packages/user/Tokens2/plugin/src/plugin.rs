@@ -637,6 +637,7 @@ impl Queries for Tokens2Plugin {
                     to_kind: line.to_kind,
                     waiting_tag: line.waiting_tag,
                     sent_memo: line.sent_memo,
+                    by: line.by,
                     effect: match line.effect {
                         "incoming" => types::BalanceEffect::Incoming,
                         "outgoing" => types::BalanceEffect::Outgoing,

@@ -290,9 +290,8 @@ fn notices_tell_what_somebody_else_did() {
     assert!(notices(n("bob"), &places, &events).is_empty());
 
     // A direct transfer, fuel given by somebody else, and the issuer
-    // destroying part of what bob holds. That last is a transfer out of
-    // bob's own balance, which bob could have made himself (a burn): the
-    // event does not say who acted, and nothing is told.
+    // destroying part of what bob holds: a transfer out of bob's own
+    // balance that was not bob's act.
     l.push(n("bob"), &Action::SetState { token: t, state: State::Accept }).unwrap();
     send(&mut l, "alice", Addr::own(n("bob")), t, 100, "");
     send(&mut l, "alice", Addr::escrow(n("vserver"), n("bob"), FUEL_KIND), t, 30, "");
@@ -316,6 +315,7 @@ fn notices_tell_what_somebody_else_did() {
         vec![
             "You received 1.00 CFE from alice",
             "vserver now holds 0.30 CFE more for you",
+            "The issuer took 0.50 CFE from you",
         ]
     );
     // A token the reader's view has not got yet is written whole.
@@ -389,48 +389,58 @@ fn history_names_each_movement_by_where_it_went() {
     let waiting = ("alice", "bob", kind::PENDING);
     let at_exchange = ("exchange", "alice", TRADING);
     let carol_waits = ("exchange", "carol", kind::PENDING);
+    // Whose act: here always a party of the address the funds left (its
+    // trustee), unless said otherwise.
+    let by = |from: (&'static str, &'static str, u8)| from.0;
     let unissued = ("alice", "alice", kind::UNISSUED);
     let retired = ("alice", "alice", kind::RETIRED);
-    assert_eq!(describe(unissued, own("alice")), "minted");
+    assert_eq!(describe(unissued, own("alice"), by(unissued)), "minted");
     // Into the retired address: a holder's burn, and what the issuer
     // destroys by its right, from a balance or from an escrow.
-    assert_eq!(describe(own("alice"), retired), "burned");
-    assert_eq!(describe(own("bob"), retired), "burned");
-    assert_eq!(describe(waiting, retired), "burned");
-    assert_eq!(describe(own("alice"), own("bob")), "transferred");
+    assert_eq!(describe(own("alice"), retired, by(own("alice"))), "burned");
+    assert_eq!(describe(own("bob"), retired, by(own("bob"))), "burned");
+    assert_eq!(describe(waiting, retired, by(waiting)), "burned");
+    // Out of an address by an account that is no party of it: the issuer,
+    // by its right, whether it destroys what it takes or keeps it.
+    assert_eq!(describe(own("bob"), retired, "alice"), "taken");
+    assert_eq!(describe(("exchange", "bob", TRADING), own("alice"), "alice"), "taken");
+    assert_eq!(describe(waiting, retired, "carol"), "taken");
+    // By its beneficiary it is the beneficiary's own.
+    assert_eq!(describe(waiting, own("bob"), "bob"), "debited");
+    assert_eq!(describe(own("alice"), own("bob"), by(own("alice"))), "transferred");
     // Into a transfer that waits, from a balance or from an escrow.
-    assert_eq!(describe(own("alice"), waiting), "credited");
-    assert_eq!(describe(at_exchange, carol_waits), "credited");
+    assert_eq!(describe(own("alice"), waiting, by(own("alice"))), "credited");
+    assert_eq!(describe(at_exchange, carol_waits, by(at_exchange)), "credited");
     // Out of one: to its receiver, back to its sender, or on to another.
-    assert_eq!(describe(waiting, own("bob")), "debited");
-    assert_eq!(describe(waiting, own("alice")), "returned");
-    assert_eq!(describe(waiting, own("carol")), "released");
+    assert_eq!(describe(waiting, own("bob"), by(waiting)), "debited");
+    assert_eq!(describe(waiting, own("alice"), by(waiting)), "returned");
+    assert_eq!(describe(waiting, own("carol"), by(waiting)), "released");
     // Into an escrow, whoever paid, and out of one, whoever received.
     for payer in ["alice", "exchange", "carol"] {
-        assert_eq!(describe(own(payer), at_exchange), "held");
-        assert_eq!(describe(at_exchange, own(payer)), "released");
+        assert_eq!(describe(own(payer), at_exchange, by(own(payer))), "held");
+        assert_eq!(describe(at_exchange, own(payer), by(at_exchange)), "released");
     }
     // Between two, of one trustee or of two.
-    assert_eq!(describe(at_exchange, ("exchange", "bob", TRADING)), "moved");
-    assert_eq!(describe(waiting, ("exchange", "bob", TRADING)), "moved");
+    assert_eq!(describe(at_exchange, ("exchange", "bob", TRADING), by(at_exchange)), "moved");
+    assert_eq!(describe(waiting, ("exchange", "bob", TRADING), by(waiting)), "moved");
     // Fuel: what a resource service holds for an account to pay for the
     // account's transactions. Into it, from a balance (bought, or given
     // by somebody else) or from another escrow; out of it to the service
     // itself or to what it holds for whoever is paid the fees is fuel
     // used; back to the account's own balance is an ordinary release.
     let fuel = ("vserver", "alice", FUEL_KIND);
-    assert_eq!(describe(own("alice"), fuel), "fueled");
-    assert_eq!(describe(own("genesis"), fuel), "fueled");
-    assert_eq!(describe(at_exchange, fuel), "fueled");
-    assert_eq!(describe(fuel, own("vserver")), "fuel-used");
-    assert_eq!(describe(fuel, ("vserver", "prod", 33)), "fuel-used");
-    assert_eq!(describe(fuel, own("alice")), "released");
+    assert_eq!(describe(own("alice"), fuel, by(own("alice"))), "fueled");
+    assert_eq!(describe(own("genesis"), fuel, by(own("genesis"))), "fueled");
+    assert_eq!(describe(at_exchange, fuel, by(at_exchange)), "fueled");
+    assert_eq!(describe(fuel, own("vserver"), by(fuel)), "fuel-used");
+    assert_eq!(describe(fuel, ("vserver", "prod", 33), by(fuel)), "fuel-used");
+    assert_eq!(describe(fuel, own("alice"), by(fuel)), "released");
     // The service gives part of a price back (for what a transaction freed).
-    assert_eq!(describe(own("vserver"), fuel), "fuel-returned");
+    assert_eq!(describe(own("vserver"), fuel, by(own("vserver"))), "fuel-returned");
     // Fuel is the BILLING SERVICE's escrow of that kind: the same kind
     // number under another trustee is whatever that trustee means by it.
-    assert_eq!(describe(own("alice"), ("exchange", "alice", FUEL_KIND)), "held");
-    assert_eq!(describe(("exchange", "alice", FUEL_KIND), own("exchange")), "released");
+    assert_eq!(describe(own("alice"), ("exchange", "alice", FUEL_KIND), by(own("alice"))), "held");
+    assert_eq!(describe(("exchange", "alice", FUEL_KIND), own("exchange"), by(("exchange", "alice", FUEL_KIND))), "released");
     assert_eq!(effect_on("alice", own("vserver"), fuel), "neither");
     // Using fuel moves nobody's balance but the service's.
     assert_eq!(effect_on("alice", fuel, own("vserver")), "neither");
@@ -462,11 +472,11 @@ fn history_names_each_movement_by_where_it_went() {
     let json = format!(
         r#"{{"data":{{"history":{{"edges":[
         {{"cursor":"7","node":{{"block":{{"blockTime":"2026-11-30T01:00:00Z"}},"tokenId":1,
-          "a":"alice","b":"alice","c":"alice","d":"bob","fromKind":0,"toKind":1,"fromTag":"","toTag":"{tag}","amount":"2550","flags":2,"memo":"rent"}}}},
+          "a":"alice","b":"alice","c":"alice","d":"bob","fromKind":0,"toKind":1,"fromTag":"","toTag":"{tag}","amount":"2550","flags":2,"memo":"rent","by":"alice"}}}},
         {{"cursor":8,"node":{{"block":null,"tokenId":1,
-          "a":"carol","b":"bob","c":"carol","d":"carol","fromKind":1,"toKind":0,"fromTag":"{older}","toTag":"","amount":"100","flags":0,"memo":"not mine"}}}},
+          "a":"carol","b":"bob","c":"carol","d":"carol","fromKind":1,"toKind":0,"fromTag":"{older}","toTag":"","amount":"100","flags":0,"memo":"not mine","by":"carol"}}}},
         {{"cursor":9,"node":{{"block":null,"tokenId":1,
-          "a":"alice","b":"bob","c":"bob","d":"bob","fromKind":1,"toKind":0,"fromTag":"{tag}","toTag":"","amount":"2550","flags":0,"memo":"thanks"}}}}
+          "a":"alice","b":"bob","c":"bob","d":"bob","fromKind":1,"toKind":0,"fromTag":"{tag}","toTag":"","amount":"2550","flags":0,"memo":"thanks","by":"bob"}}}}
       ],"pageInfo":{{"hasPreviousPage":true}}}},"headBlock":412}}}}"#
     );
     let raw = history_from_json(&json).unwrap();
@@ -531,7 +541,9 @@ fn history_names_each_movement_by_where_it_went() {
     let quiet = history_query("alice", 3, 10, "", false).unwrap();
     assert!(quiet.contains(&format!(r#"withoutTrustee: "vserver", withoutKind: {FUEL_KIND}"#)), "{quiet}");
     assert!(!history_query("alice", 3, 10, "", true).unwrap().contains("without"));
-    assert_eq!(FUEL_KIND, 31);
+    // The billing service's own declaration says both.
+    assert_eq!(BILLING_SERVICE, psibase::services::virtual_server::SERVICE.to_string());
+    assert_eq!(FUEL_KIND, psibase::services::virtual_server::KIND_FUEL);
 }
 
 #[test]

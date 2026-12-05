@@ -24,11 +24,9 @@ pub const DEFAULT_PAGE: u32 = 50;
 /// by (this trustee, [`FUEL_KIND`]) to word it and to leave its use out
 /// of the history.
 pub const BILLING_SERVICE: &str = "vserver";
-/// The kind the billing service holds an account's fuel under:
-/// `psibase::services::virtual_server::KIND_FUEL`, which is the token
-/// service's first free kind + 15. Written here as a number until that
-/// declaration exports it; this is the one place.
-pub const FUEL_KIND: u8 = kind::FIRST_FREE + 15;
+/// The kind the billing service holds an account's fuel under: its own
+/// declaration's, and no kind of the token service.
+pub const FUEL_KIND: u8 = psibase::services::virtual_server::KIND_FUEL;
 
 /// Whether an address is the fuel the billing service holds for an
 /// account.
@@ -504,7 +502,7 @@ pub fn page_size(first: u32) -> u32 {
     }
 }
 
-const HISTORY_FIELDS: &str = "tokenId a b c d fromKind toKind fromTag toTag amount flags memo";
+const HISTORY_FIELDS: &str = "tokenId a b c d fromKind toKind fromTag toTag amount flags memo by";
 
 /// The user's history, newest first: the service pages back from the
 /// newest with `last` and `before`. `token` 0 is every token; `after` is
@@ -1067,10 +1065,9 @@ pub fn precisions(view: &View) -> BTreeMap<u32, (u8, String)> {
 /// did that concerns them. An event that echoes what `me` did themselves
 /// tells them nothing new and gives no notice. The events do not say who
 /// acted, so that is decided by `me`'s part in the event: where it is
-/// certain somebody else acted, there is a notice. (The issuer taking
-/// funds from an address is an ordinary transfer out of it, which its
-/// parties could have made themselves: where a custodian's escrow for `me`
-/// is emptied it is told as that, and otherwise it is not told apart.)
+/// certain somebody else acted, there is a notice. A transfer says whose
+/// act it was (`by`): one out of an address by an account that is no
+/// party of it is the token's issuer using its right to take.
 pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Event]) -> Vec<Notice> {
     let amount = |token: u32, raw: u64| match precisions.get(&token) {
         Some((places, label)) => format!("{} {label}", decimal::format(raw, *places)),
@@ -1087,8 +1084,21 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
     }
     for event in events {
         match event {
-            Event::Transferred { token, from, to, amount: raw, memo, .. } => {
+            Event::Transferred { token, from, to, amount: raw, memo, by, .. } => {
                 let what = amount(*token, *raw);
+                // Taken by the token's issuer, by its right, from
+                // somewhere I am a party of (and I am not the issuer).
+                if !from.has(*by) && !from.is_of_token() && *by != me && from.has(me) {
+                    let title = if from.is_own() {
+                        format!("The issuer took {what} from you")
+                    } else if from.beneficiary == me {
+                        format!("The issuer took {what} that {} held for you", account_name(from.trustee))
+                    } else {
+                        format!("The issuer took {what} that you held for {}", account_name(from.beneficiary))
+                    };
+                    told.push(notice(title, memo));
+                    continue;
+                }
                 // Sent to me, and waiting for me to accept.
                 if to.is_pending() && to.beneficiary == me && to.trustee != me {
                     let by = account_name(to.trustee);
@@ -1418,8 +1428,10 @@ pub fn wallet(view: &View, memos: &Memos) -> WalletData {
 /// The ledger records where funds went, not who moved them, and the
 /// names say no more than that:
 /// - `minted`: out of the issuer's unissued address. `burned`: into the
-///   issuer's retired address, from anywhere (a holder burning its own, or
-///   the issuer destroying what it took by its right).
+///   issuer's retired address, by a party of the address it left.
+/// - `taken`: out of an address by an account that is no party of it,
+///   which only the token's issuer can be, using its right (what was
+///   "recall"): to the retired address, or to anywhere else.
 /// - `transferred`: balance to balance.
 /// - `credited`: into a transfer that waits (its sender holds it for its
 ///   receiver); `debited`: out of one, to its receiver; `returned`: out
@@ -1432,12 +1444,14 @@ pub fn wallet(view: &View, memos: &Memos) -> WalletData {
 ///   (a waiting transfer passed on to a third account is one of these).
 /// - `moved`: escrow to escrow.
 /// A page words an entry from this and the two addresses.
-pub fn describe(from: (&str, &str, u8), to: (&str, &str, u8)) -> &'static str {
+pub fn describe(from: (&str, &str, u8), to: (&str, &str, u8), by: &str) -> &'static str {
     let own = |a: (&str, &str, u8)| a.0 == a.1 && a.2 == kind::NONE;
     let pending = |a: (&str, &str, u8)| a.2 == kind::PENDING;
     let fuel = |a: (&str, &str, u8)| is_fuel(a.0, a.2);
     if from.2 == kind::UNISSUED {
         "minted"
+    } else if by != from.0 && by != from.1 {
+        "taken"
     } else if to.2 == kind::RETIRED {
         "burned"
     }
@@ -1507,6 +1521,7 @@ struct ActivityJson {
     to_tag: String,
     amount: String,
     memo: String,
+    by: String,
 }
 
 #[derive(Deserialize)]
@@ -1565,6 +1580,9 @@ pub struct ActivityLine {
     /// ended it said (the receiver accepting, the refuser, the sender
     /// taking it back). Empty otherwise.
     pub sent_memo: String,
+    /// Whose act the movement was: a party of the address it left, or the
+    /// token's issuer taking by its right.
+    pub by: String,
     /// "incoming", "outgoing" or "neither": see `effect_on`.
     pub effect: &'static str,
     pub amount: String,
@@ -1609,7 +1627,7 @@ impl RawHistory {
             };
             let from = (node.a.as_str(), node.b.as_str(), node.from_kind);
             let to = (node.c.as_str(), node.d.as_str(), node.to_kind);
-            let kind = describe(from, to);
+            let kind = describe(from, to, &node.by);
             let effect = effect_on(me, from, to);
             let waiting_tag = if node.to_kind == kind::PENDING {
                 node.to_tag.clone()
@@ -1630,6 +1648,7 @@ impl RawHistory {
                 to_kind: node.to_kind,
                 waiting_tag,
                 sent_memo: String::new(),
+                by: node.by.clone(),
                 effect,
                 amount: decimal::format(raw_amount(&node.amount)?, precision),
                 memo: node.memo,
