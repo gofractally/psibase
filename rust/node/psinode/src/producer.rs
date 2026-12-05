@@ -709,6 +709,12 @@ impl Node {
         // TODO (C++): if we are the current leader, finish the
         // current block and try to hand off leadership before
         // shutting down.
+        // Rust only (catch-up): what a node that stops in the middle of a
+        // run leaves undone (`ForkDb::checkpoints_owed`).
+        let owed = self.chain.checkpoints_owed();
+        if owed != 0 {
+            log::warn!(target: "chain", "Stopping with the commits of {owed} block(s) that have a scheduled snapshot not made: their state checksums are not computed or compared by this node");
+        }
         self.stop_leader("Stopping block production");
         self.drop_deferred_transactions();
         self.state = ProducerState::Shutdown;

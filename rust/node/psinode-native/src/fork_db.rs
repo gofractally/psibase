@@ -919,6 +919,9 @@ pub struct ForkDb {
     /// Whether the last fork switch left blocks of its path unexecuted (a
     /// slice ended), as against commits only.
     pub more_to_execute: bool,
+    /// How many times the commits of a run were cut and left for the next
+    /// call.
+    pub commits_deferred: u64,
     /// Set by a caller around a fork switch whose rest it will come back
     /// for (psinode `blocknet::execute_what_waits`). Every other caller
     /// has the whole path executed, as before there were slices.
@@ -926,6 +929,9 @@ pub struct ForkDb {
     /// How long a slice is ([`CATCH_UP_SLICE`]; zero in tests: a slice per
     /// block).
     pub slice_time: std::time::Duration,
+    /// How long the commits of a run are paid in one call (the same; a
+    /// test sets one and not the other).
+    pub commit_time: std::time::Duration,
     /// State signatures of blocks whose state was not kept.
     pub state_signatures_not_taken: u64,
     /// The number of the block `execute_fork` is executing, when the path
@@ -985,8 +991,10 @@ impl ForkDb {
             slice_end: None,
             more_waits: false,
             more_to_execute: false,
+            commits_deferred: 0,
             may_slice: false,
             slice_time: CATCH_UP_SLICE,
+            commit_time: CATCH_UP_SLICE,
             state_signatures_not_taken: 0,
             executing: None,
             commit_wanted: Vec::new(),
@@ -1499,6 +1507,26 @@ impl ForkDb {
         }
     }
 
+    /// The blocks with a scheduled snapshot that are executed and whose
+    /// commit is owed (a catch-up run's commits are paid over several
+    /// calls): a node that stops now leaves their state checksums
+    /// uncomputed. For the line the node logs when it stops, and the tests.
+    pub fn checkpoints_owed(&self) -> u64 {
+        let owed = self
+            .commit_wanted
+            .iter()
+            .filter(|(_, asker)| self.in_best_chain_id(asker))
+            .map(|(num, _)| *num)
+            .max()
+            .unwrap_or(0)
+            .min(self.head_state().block_num());
+        (self.commit_index..owed)
+            .filter_map(|num| self.by_blocknum_index.get(&num))
+            .filter_map(|id| self.states.get(id))
+            .filter(|state| self.should_make_snapshot(state).unwrap_or(false))
+            .count() as u64
+    }
+
     /// See [`ForkDb::commit`]: the head is now the last block of the run
     /// that was executed.
     fn commit_what_the_run_asked_for(&mut self) -> ForkResult<()> {
@@ -1536,13 +1564,38 @@ impl ForkDb {
         // them: past `slice_time`, what is left is asked for again by the
         // head (a block of this chain, executed) and `more_waits` is set.
         // So a call returns at most one block's execution and one block's
-        // commit past two budgets.
+        // commit past two budgets. (A path with a block that fails is
+        // tried again by `async_switch_fork` and can pay another budget of
+        // commits in the same call: once per block that fails.)
+        //
+        // What is owed is one request, of the head. If the node then
+        // follows another fork that leaves this head, the request goes
+        // with it (the filter above): what that fork commits, its own
+        // blocks ask for.
+        //
+        // What it costs to owe: the blocks that are executed and not yet
+        // committed keep their state alive (each state holds its revision
+        // until gc drops it behind the commit point). That is bounded by
+        // how the node sizes its runs, about a second of execution and
+        // commit at the pace of the run before, not by anything here: a
+        // call executes up to `slice_time` of blocks before it pays
+        // `slice_time` of commits.
+        //
+        // A node that is stopped with commits owed does not pay them: it
+        // starts again from the head it published, and the blocks between
+        // the old commit point and that head are behind the new one
+        // without `on_commit` having run for them. For a block with a
+        // scheduled snapshot that means its state checksum is not computed
+        // or compared by this node (`checkpoints_owed` says how many when
+        // the node stops; see NOTES.md). Paying them at a stop would hold
+        // the stop for as long as they take.
         let started = std::time::Instant::now();
         while self.commit_index < wanted {
             self.commit(self.commit_index + 1)?;
-            if self.commit_index < wanted && started.elapsed() >= self.slice_time {
+            if self.commit_index < wanted && started.elapsed() >= self.commit_time {
                 self.commit_wanted.push((wanted, self.head));
                 self.more_waits = true;
+                self.commits_deferred += 1;
                 break;
             }
         }

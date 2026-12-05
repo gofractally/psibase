@@ -593,21 +593,19 @@ impl Node {
         self.catch_up_waiting = None;
         // The pace is that of the run before this one.
         let before = (self.chain.blocks_executed, self.chain.execute_time);
-        // (This caller comes back for the rest of a run: the deadline
-        // below. No other caller of `switch_fork` does, and for them the
-        // whole path is executed.)
-        self.chain.may_slice = true;
+        // This caller comes back for the rest of a run (the deadline
+        // below), so a node that does not produce lets the fork database
+        // cut the run and the commits of it (`ForkDb::may_slice`). Every
+        // block a node receives comes through here, not only blocks of the
+        // past: a node that follows live has one block and one commit in
+        // hand at a time, and nothing is cut unless two commits or more are
+        // owed and half a second has gone. A producer never cuts: it
+        // commits what it executes in the call, as before. No other caller
+        // of `switch_fork` cuts either.
+        self.chain.may_slice = !matches!(self.state, ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate);
         self.chain.more_to_execute = false;
-        let committed = self.chain.commit_index();
-        let head = *self.chain.get_head_state().block_id();
-        let mut result = self.switch_fork();
+        let result = self.switch_fork();
         self.chain.may_slice = false;
-        // Commits that were owed and made with the head where it was: what
-        // `switch_fork` does after a new head (the state signatures go
-        // out, what is behind the commit point is let go).
-        if result.is_ok() && self.chain.commit_index() != committed && *self.chain.get_head_state().block_id() == head {
-            result = self.do_gc();
-        }
         if self.chain.blocks_executed != before.0 {
             self.catch_up_pace = before;
         }
@@ -676,6 +674,7 @@ impl Node {
     /// This should be called after any operation that might change the head
     /// block.
     pub(crate) fn switch_fork(&mut self) -> ForkResult<()> {
+        let committed = self.chain.commit_index();
         let head = {
             let Node { chain, bft, .. } = self;
             chain.async_switch_fork(&mut |chain, state| crate::bft::on_accept_block(chain, bft, state))?
@@ -690,6 +689,13 @@ impl Node {
             // head to its producer if this node is a CFT follower, then the
             // block distribution.
             self.consensus_on_fork_switch(&head.header)?;
+            self.do_gc()?;
+        } else if self.chain.commit_index() != committed {
+            // Rust only (catch-up): commits of a run that were owed, paid
+            // with the head where it was (`ForkDb::try_set_head`). What
+            // follows a new head follows them too: the state signatures
+            // this node made go out, what is behind the commit point is
+            // let go.
             self.do_gc()?;
         }
         Ok(())

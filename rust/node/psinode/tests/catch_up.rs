@@ -81,6 +81,7 @@ fn node(dir: &Path, mode: OpenMode, catch_up: bool) -> Node {
     chain.catch_up = catch_up;
     if SLICE_PER_BLOCK.with(|slice| slice.get()) {
         chain.slice_time = std::time::Duration::ZERO;
+        chain.commit_time = std::time::Duration::ZERO;
     }
     let mut harness = Harness::with(chain);
     harness.connect(0).unwrap();
@@ -370,6 +371,12 @@ fn a_run_executed_a_slice_at_a_time_ends_the_same() {
                 node.settle();
                 let got = node.what();
                 assert_eq!((got.head, &got.state), (whole.head, &whole.state), "{what}: after {restarts} kills between slices");
+                // A node that was stopped with commits owed does not make
+                // them (NOTES.md, "Catch-up"): it computes no checkpoint
+                // it should not, and none is left owed.
+                assert!(got.checksums_computed <= whole.checksums_computed);
+                assert_eq!(node.harness.node.chain.checkpoints_owed(), 0);
+                eprintln!("{what}: after {restarts} stops between slices: {} of {} checkpoints computed since the last start", got.checksums_computed, whole.checksums_computed);
             } else {
                 // Some slices, not all: one deadline's worth.
                 if node.harness.node.catch_up_deadline().is_some() {
@@ -406,7 +413,70 @@ fn a_fork_switch_that_is_not_resumed_executes_the_whole_path() {
     }
     // (The node sets the term from the headers it accepts.)
     chain.set_term(1000);
-    chain.async_switch_fork(&mut |_, _| Ok(())).unwrap();
+    // (The accept callback asks for the commit each header names, as the
+    // node's does under CFT.)
+    chain
+        .async_switch_fork(&mut |chain, state| chain.commit(state.info.header.commitNum).map(|_| ()))
+        .unwrap();
     assert_eq!(chain.get_head().blockNum, frames.blocks[blocks - 1].0, "the tip, with no further block and no deadline");
     assert!(!chain.more_waits);
+    // And its commits are made in the call: none deferred, none owed.
+    assert_eq!(chain.commits_deferred, 0);
+    assert_eq!(chain.checkpoints_owed(), 0);
+    assert!(chain.commit_index() + 2 >= chain.get_head().blockNum, "commit point {} of head {}", chain.commit_index(), chain.get_head().blockNum);
+}
+
+/// The commits of a run are paid over several calls when they cost more
+/// than their budget: the first call executes the whole path and commits
+/// one block, each call after it commits one more with the head where it
+/// is, until nothing is owed. (The fork database alone, so that where the
+/// node's runs fall does not come into it: all of the path in one slice,
+/// no time for commits.)
+#[test]
+fn the_commits_of_a_run_are_paid_over_several_calls() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["single/tap-a.p2pcap"], false);
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = node(dir.path(), OpenMode::CreateNew, true);
+    let chain = &mut node.harness.node.chain;
+    chain.may_slice = true;
+    chain.slice_time = std::time::Duration::from_secs(3600);
+    chain.commit_time = std::time::Duration::ZERO;
+    let blocks = 60;
+    for (_, frame) in &frames.blocks[..blocks] {
+        let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+            panic!("a block");
+        };
+        chain.insert(m.block.bytes()).unwrap();
+    }
+    chain.set_term(1000);
+    let mut switch = |chain: &mut ForkDb| {
+        chain.more_waits = false;
+        chain
+            .async_switch_fork(&mut |chain, state| chain.commit(state.info.header.commitNum).map(|_| ()))
+            .unwrap();
+    };
+    switch(chain);
+    let head = *chain.get_head_state().block_id();
+    assert_eq!(chain.get_head().blockNum, frames.blocks[blocks - 1].0, "the whole path was executed in the first call");
+    assert!(chain.more_waits && chain.commits_deferred == 1, "and its commits were cut");
+    let after_first = chain.commit_index();
+    assert!(after_first + 10 < chain.get_head().blockNum, "most commits are owed (commit point {after_first})");
+    let owed_checkpoints = chain.checkpoints_owed();
+    assert!(owed_checkpoints > 0, "among them blocks with a scheduled snapshot");
+    let computed = chain.checksums_computed;
+    let mut calls = 0;
+    while chain.more_waits {
+        let before = chain.commit_index();
+        switch(chain);
+        calls += 1;
+        assert_eq!(*chain.get_head_state().block_id(), head, "the head is where it was");
+        assert_eq!(chain.commit_index(), before + 1, "one commit a call");
+        assert!(calls < 1000);
+    }
+    assert!(calls > 10);
+    assert_eq!(chain.checkpoints_owed(), 0);
+    assert_eq!(chain.checksums_computed, computed + owed_checkpoints, "every checkpoint that was owed was computed");
+    assert!(chain.commit_index() + 2 >= chain.get_head().blockNum);
+    eprintln!("{calls} calls paid the commits of {blocks} blocks, {owed_checkpoints} checkpoints among them");
 }

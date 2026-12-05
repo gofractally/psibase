@@ -4202,3 +4202,29 @@ reference and nothing else).
 * The session change (`websocket_session`) on UI WebSockets and other
   services' sockets: they go through the same loop; only the peers'
   traffic and `psinode-http`'s tests exercised it.
+
+## Catch-up (Rust only)
+
+A node that is sent a chain's past executes it in runs (`psinode_native::fork_db`,
+"Catch-up"; `blocknet::recv_block`): below the irreversible point of a run no
+state is stored per block and the head is published at the end of a slice of
+at most half a second; the commits of a run are paid a block at a time with a
+budget of their own and can be owed across calls.
+
+What a node that is stopped in the middle does not do:
+
+* Killed, it starts again from the head it last published and executes again
+  what it had executed past it.
+* Stopped in good order (or killed) with commits owed, it does not make them:
+  after the restart the commit point is the stored head it starts from, and
+  the blocks between the old commit point and that head never have
+  `on_commit` run. A block among them that has a scheduled snapshot does not
+  get its state checksum computed, compared with the producers' signed one, or
+  signed by this node. The node says how many when it stops ("Stopping with
+  the commits of N block(s) that have a scheduled snapshot not made"). Every
+  checksum the node does compute is compared as always. Paying the owed
+  commits at a stop was not chosen: a checksum costs about 70 times what
+  executing a light block does, and a stop is to take under five seconds.
+* A relayed signature of the state of such a block is not taken (the state
+  was not kept) and the peer is not disconnected for it.
+
