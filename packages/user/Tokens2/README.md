@@ -1,16 +1,13 @@
 # Tokens2
 
-A token ledger whose pages stay current without asking again: a page runs one query, then applies the events the node streams to it. Funds are in an account's own balance or in an **escrow**, where one account holds them for another, and one action moves them between any two such places. The design is gofractally/psibase#2325.
+A token ledger whose pages stay current without asking again: a page runs one query, then applies the events the node streams to it. Every amount of a token is at an address, where one account holds it for another (an account's own balance is the address it holds for itself), and one rule moves funds between any two addresses. The design is gofractally/psibase#2404 (`ONE-TRANSFER-DESIGN.md`).
 
 It is installed on the account `tokens2`. It replaces the `tokens` service and takes its name once everything that calls `tokens` has been ported; until then both are installed and nothing in the tree calls `tokens2` but `symbol`.
 
 This file says what is built. Where something is designed but not built, it says so.
 
 - [Addresses](#addresses)
-- [One action moves funds](#one-action-moves-funds)
-- [An escrow's settings, and offers](#an-escrows-settings-and-offers)
-- [Transfers that wait](#transfers-that-wait)
-- [Accept, ask, reject](#accept-ask-reject)
+- [One rule moves funds](#one-rule-moves-funds)
 - [Memo and data](#memo-and-data)
 - [Layout](#layout)
 - [Tables](#tables)
@@ -25,76 +22,63 @@ This file says what is built. Where something is designed but not built, it says
 
 ## Addresses
 
-Where funds are is written `trustee.beneficiary[.type[.tag]]`: the trustee holds them for the beneficiary.
+Every amount of a token is at exactly one address, `{trustee, beneficiary, kind, tag}`: the trustee holds it for the beneficiary. The design, with its rule table, is `ONE-TRANSFER-DESIGN.md` (gofractally/psibase#2404); this is a summary of what is built.
 
 | Address | What it is |
 |---|---|
-| `alice.alice` | Alice's own balance: what she can spend |
-| `exchange.alice.16` | What the exchange holds for alice, in an escrow of the exchange's type 16 |
-| `vserver.alice.2` | Alice's fuel, held by the resource service |
-| `alice.bob.1.<tag>` | A transfer alice sent bob that waits for him to accept it |
-| `cred-sys.cred-sys.2.<tag>` | One of many escrows between the same two accounts, told apart by a 16-byte tag |
+| `{alice, alice, 0}` | Alice's own balance. For a token's issuer this is its treasury |
+| `{sender, receiver, 1, <tag>}` | The temporary escrow of a transfer that waits for its receiver |
+| `{issuer, issuer, 2}` | Unissued: authorized less issued. A mint takes from it |
+| `{issuer, issuer, 3}` | Retired: what was destroyed. A burn deposits into it; nothing leaves |
+| `{exchange, alice, 16}` | What a trustee holds for alice under a kind of its own (16 up), on the terms it offers |
 
-Types 0 (none), 1 (a transfer that waits) and 2 (fuel) are the service's; from 16 up a trustee gives them its own meaning. In an action an address is `{trustee, beneficiary, kind, tag}`, the tag empty or 32 hex digits.
+The service knows no caller: it has no kind, rule or name for an exchange, a billing service or anybody else. In an action an address is `{trustee, beneficiary, kind, tag}`, the tag empty or 32 hex digits.
 
-Absent means zero. A balance or an escrow that is not stored is 0, and reaching 0 removes it (an escrow can be set to stay, which changes storage and nothing else).
+An address has one row: `amount`, `terms` (what the address is, fixed when it opens) and `orders` (bits that change during its life). Absent means zero. Memo and data are in no row.
 
-## One action moves funds
+| `terms` bit | Set means |
+|---|---|
+| 1 | The trustee may withdraw |
+| 2 | The beneficiary may withdraw |
+| 4 | Somebody other than the two may deposit. On an own balance: accept |
+| 16 | Own balance only: a deposit by anybody else is refused. Reject |
+| 32 | The row stays when it is empty |
+| 64 | All or nothing: funds leave only as the whole amount |
 
-`transfer(token, from, to, amount, memo, data, requireAck)`.
+| `orders` bit | Whose |
+|---|---|
+| 1 | The trustee's standing order: every transfer out of the address emits a merkle event |
+| 2 | The beneficiary's, likewise |
+| 4 | Frozen, by the token's issuer: nothing arrives and nothing leaves, for everybody but the issuer |
 
-**Leaving `from`.** The trustee can always move what it holds. The beneficiary can where the escrow lets it withdraw. Nobody else can. An escrow that moves only in full gives up all of itself or nothing.
+## One rule moves funds
+
+`transfer(token, from, to, amount, memo, data, flags)`. Mint is that transfer from the issuer's unissued address, burn that transfer to its retired address; accepting, refusing and cancelling a transfer that waits are that transfer out of its temporary escrow. There is no recall: the issuer makes an ordinary transfer from the address, by a right it has on every address of its token unless the token has given it up (`setTokenConf` 0, unrecallable).
+
+**Leaving `from`.** The sender is its trustee and the row lets the trustee withdraw, or its beneficiary and it lets the beneficiary withdraw; an all-or-nothing row gives up all of itself or nothing; a frozen row gives up nothing. The issuer is bound by none of the three.
 
 **Arriving at `to`.**
 
 | `to` is | It |
 |---|---|
-| The sender's own balance, or the balance of the account that already held the funds as trustee | Lands. This is how a waiting transfer is accepted, cancelled or sent back, and how an escrow is released |
-| A balance that accepts the token, and `requireAck` is false | Lands |
-| A balance that accepts the token, and `requireAck` is true | Waits |
-| A balance that asks (the default) | Waits |
-| A balance that rejects the token | Fails, even if it would only have waited |
-| An escrow that exists, from its trustee | Lands |
-| An escrow that exists and takes deposits, from its beneficiary; or from anyone if it takes third-party deposits | Lands. A third party is refused if the beneficiary rejects the token and could withdraw from the escrow |
-| An escrow that does not exist, of a type its trustee offers | Opens with the trustee's settings, under the same rules as the row above |
-| An escrow that does not exist and is not offered, from its trustee | Opens with the default settings |
-| An escrow, with `requireAck` | Fails: an escrow cannot acknowledge |
-| A transfer that waits (type 1) | Fails: one is made only by a transfer that waits |
-| Anything else | Fails |
+| Frozen | Fails, for anybody but the issuer |
+| The sender's own balance, or the balance of the account that held the funds as trustee | Lands |
+| A balance that accepts the token, and `flags` does not ask to wait | Lands |
+| A balance that rejects the token | Fails |
+| Any other balance (ask, which is what an account with no balance row has) | Waits: the funds go to `{sender, receiver, 1, <tag>}` |
+| The retired address | Lands |
+| An escrow that exists, from its trustee or its beneficiary; or from anyone if it takes strangers' deposits | Lands. A stranger is refused if the beneficiary rejects the token and could withdraw from the escrow |
+| An escrow that does not exist, of a kind its trustee offers | Opens under the trustee's offer, with the trustee's terms |
+| An escrow that does not exist and is not offered, from its trustee | Opens with both withdraw bits |
+| An escrow, asked to wait; a waiting escrow or unissued named as the destination; anything else | Fails |
 
-"Waits" means the funds go to `sender.receiver.1.<tag>`: the sender holds them for the receiver until the receiver takes them or either sends them back.
+**Only the trustee creates an escrow in its namespace**, an own balance included: a row is made by its trustee's own transfer, by its `setOrder`, or under its standing offer. So the first payment of a token to an account waits under its sender until the receiver takes it; an account opens its balance by accepting the token (`setState`).
 
-## An escrow's settings, and offers
-
-Five bits; an escrow with none of them is the default.
-
-| Bit | Set | Clear (the default) |
-|---|---|---|
-| 1 one-way | Only the trustee moves funds out | The beneficiary may withdraw |
-| 2 auto-deposit | Deposits land | Only the trustee adds to it |
-| 4 third-party | Anyone may deposit (needs auto-deposit) | Only the beneficiary and the trustee |
-| 8 keep at zero | The escrow and its settings stay when it is empty | It goes when it is empty |
-| 16 partial | Funds may leave in part | Only all at once |
-
-An escrow's settings are fixed when it opens. A trustee **offers** a type (`setOffer(token, type, settings)`): then anybody may open an escrow of that type with that trustee, for any beneficiary, and it gets the trustee's settings, never the depositor's. Without an offer only the trustee opens an escrow. Withdrawing an offer leaves open escrows as they are.
-
-Fuel is all five bits; an exchange's deposits are auto-deposit, keep at zero and partial.
-
-## Transfers that wait
-
-A transfer that waits is an escrow of type 1 with the default settings, held by its sender for its receiver, so it is accepted, cancelled or sent back by the same `transfer`, and only whole. Its tag is the first 16 bytes of `sha256(sha256(transaction) ‖ from ‖ to ‖ token ‖ amount ‖ memo ‖ data)`: two transfers alike in everything within one transaction, the amount included, wait as one, and any others are separate. The escrow keeps the memo and data of the transfer that made it.
-
-The receiver need not accept it to use it: it can send the waiting funds on to another address.
-
-## Accept, ask, reject
-
-Each account says, for each token, what happens to deposits to its own balance: they wait (ask, the default), they land (accept), or they fail (reject). `setState(token, state)`. It is the account's own and nobody else is told. Accepting a token is agreeing to its terms; there is no setting for all tokens at once.
-
-Changing it does not touch what the account holds or what already waits: an account that now rejects a token can still accept or send back what was waiting.
+`flags`: 1 a merkle event for this transfer; 2 wait for the receiver's acknowledgement. A merkle event is also emitted for every transfer out of an address with a standing order.
 
 ## Memo and data
 
-A memo is text of at most 80 bytes, for people. `data` is at most 256 bytes of pjson, for the services involved (an order, a bill); the service checks that it is well formed (`psio::pjson::lazy::validate`: tags, sizes, counts, offsets, depth) and stores nothing of it but what an escrow's opening transfer carried. It does not check that a frame is the one canonical encoding of its value: psio's encoders (`to_pjson`, `from_json`, the JS `pjsonEncode`) write that form, and the check for it re-encodes the frame, which brought 75 KB of code and tables into this service, a third of it, to judge a blob the service never reads (measured with the psio pin of 2026-12-01: 230,291 bytes before, 305,112 with the strict check). A reader that needs the canonical form checks it. A chain test (`a_transfers_data_is_well_formed_pjson`) holds the rule with examples of what is taken and what is refused.
+A memo is text of at most 80 bytes, for people. `data` is at most 256 bytes of pjson, for the services involved; the service checks that it is well formed (`psio::pjson::lazy::validate`) and does not check that it is the one canonical encoding. Both are in the transfer's history event and UI event and nowhere else. A transfer that waits and is then accepted is two transfers, each with its own memo and its own history event; the two are found together as the activity of the temporary escrow's address.
 
 ## Layout
 
@@ -106,68 +90,59 @@ A memo is text of at most 80 bytes, for people. `data` is at most 256 bytes of p
 | `plugin/` (`tokens2-plugin`) | The app's logic in the browser: transactions, the live view, amounts as people write them. |
 | `ui/` | The wallet. |
 
-The rules are written once, in `core/src/actions.rs`, against a trait (`core/src/ledger.rs`) that stands for storage and for the other services. On chain the trait is the database; in tests it is a few maps. That is what makes the invariant below testable without a node.
+The rules are written once, in `core/src/actions.rs`, against a trait (`core/src/ledger.rs`) that stands for storage and for the other services. On chain the trait is the database; in tests it is a few maps.
 
 ## Tables
 
 | Table | Key | Holds |
 |---|---|---|
 | Settings | | The last token number |
-| Token | id (also by NFT, and by symbol) | Precision, flags, the ownership NFT, issued, burned, the most that may be issued, and the symbol the symbol service has put on it |
-| Icon | token | The icon's hash and type |
-| Record | (account, token) | What the account can spend; the totals it holds for others and others hold for it that it could withdraw; accept, ask or reject; the escrows it may withdraw from that have no tag (up to 16, kept in the record so that a deposit at an exchange or a savings pocket costs no extra row; one opened when the record is full has a row instead, so that nobody can fill an account's record to shut it out); its offers as a trustee (at most 16) |
-| Escrow | (beneficiary, token, trustee, type, tag) | Every other escrow: those the beneficiary cannot withdraw from (fuel), and those with a tag |
-| Pending | (beneficiary, token, trustee, tag), also by (trustee, token, beneficiary, tag) | Transfers that wait, with their memo and data |
-| Owned | (account, lowest token number) | A stretch of the account's list of the tokens it controls and those offered to it: at most 128 entries in the order of the tokens' numbers, each one number (twice the token's, plus one if it is only offered; so a token's number has 31 bits). One record for most accounts |
+| Token | id (also by NFT, and by symbol) | Precision, flags, the ownership NFT, the issuer (the account that holds the NFT, written when `nft` says it moved), issued, retired, the most that may be issued, the symbol |
+| Icon | token | The icon's hash |
+| Address | (beneficiary, token, trustee, kind, tag) | amount, terms, orders: every balance, every escrow, every transfer that waits |
+| Offer | (trustee, token, kind) | The terms the trustee offers |
+| Owned | (account, lowest token number) | A stretch of the account's list of the tokens it controls and is offered |
+| ByTrustee | (trustee, token, beneficiary, kind, tag) | Nothing. A display index in the write-only database, written when an address row with trustee and beneficiary different is made or removed; read by queries, never by an action |
 
-A record with nothing in it is not stored.
+No per-account totals are stored: a reader sums the rows it has read. The token's totals (authorized, issued, retired) are the only totals in objective state, and the transfer rule reads them.
 
-Every key starts with the account whose list the rows are, then the token. So each of an account's lists, of all its tokens or of one, is a range of one key, read a page at a time from either end, and no list is ever read whole or filtered to find some of its rows. A list can be asked for in the order of its key and in no other; anything else would be a read of all of it.
-
-For every token, at every moment: what was issued less what was burned equals the sum of every balance and every escrow, and each account's two totals equal the sums of the escrows they describe. The tests check this after every action.
+For every token, at every moment: the sum of every address row equals issued less retired, and unissued is authorized less issued. The tests check this after every action.
 
 ## Actions
 
 | Action | Who | What |
 |---|---|---|
 | `create(precision, max_issued)` | Anyone | A new token; its ownership NFT goes to the sender |
-| `mint(token, amount, memo)` | The owner | Into the owner's balance |
-| `burn(token, amount, memo)` | A holder | From the sender's balance |
-| `recall(token, from, amount, memo)` | The owner | Destroys funds at any address, a balance or an escrow, in part if it likes. Refused once the token is unrecallable |
-| `transfer(token, from, to, amount, memo, data, requireAck)` | See above | |
-| `setState(token, state)` | Any account, for itself | 0 ask, 1 accept, 2 reject |
-| `setOffer(token, type, settings)` | A trustee | Offers a type of escrow; no settings withdraws the offer |
-| `setTokenConf(token, index, enabled)` | The owner | 0: unrecallable, which cannot be turned off |
-| `setIcon`, `removeIcon` | The owner | |
+| `transfer(token, from, to, amount, memo, data, flags)` | See above | The one rule |
+| `mint(token, amount, memo)` | The issuer | The same as a transfer from its unissued address to its balance |
+| `burn(token, amount, memo)` | A holder | The same as a transfer from its balance to the retired address |
+| `setState(token, state)` | Any account, for itself | 0 ask, 1 accept, 2 reject: the arrival bits of its own balance |
+| `setOffer(token, kind, terms)` | A trustee | Offers a kind of escrow; no terms withdraws the offer |
+| `setOrder(token, address, on, terms)` | A party of the address | Sets or clears its own standing order. Where there is no row, its trustee's call opens it, empty: an escrow set up before it is funded |
+| `freeze(token, address, frozen)` | The issuer | Sets or clears the freeze bit. Setting is refused once the token is unfreezable |
+| `setTokenConf(token, index, enabled)` | The issuer | 0 unrecallable, 1 unfreezable; neither can be turned off |
+| `setIcon`, `removeIcon` | The issuer | |
 | `setSymbol(token, symbol)` | The `symbol` service | Which symbol the token has; none takes it off |
-| `getToken`, `getBalance`, `getEscrow`, `getOffer` | Other services | `getBalance` answers the account itself and the token's owner; `getEscrow` the escrow's trustee, its beneficiary and the token's owner; anybody else is refused both. `getToken` and `getOffer` are public |
+| `getToken`, `getBalance`, `getEscrow`, `getOffer` | Other services | `getBalance` and `getEscrow` answer the address's trustee, its beneficiary and the token's issuer; `getToken` and `getOffer` are public |
 
-An amount is a `Quantity`, a token's precision a `Precision` (at most 8 decimal places, which is what a 64-bit amount can use) and a memo a `Memo` (at most 80 bytes): the types of the service this one replaces, in the actions and in what the reads return. An argument outside its type is refused before the action runs.
-
-There is no token of the network's. A service that takes payment says which token it takes in its own settings (the symbol service: `symbol.setSaleToken`); nothing here names one for everybody.
-
-Other services call this one through its declarations: `rust/psibase/src/services/tokens2.rs` and `include/services/user/Tokens2.hpp`, each checked against the service's schema by a test (`rs-tests`, `Tokens2-test`).
+Other services call this one through its declarations: `rust/psibase/src/services/tokens2.rs` and `include/services/user/Tokens2.hpp`, each checked against the service's schema by a test. A trustee that needs what it holds without entering the service reads the row by its key (`psibase::services::tokens2::held`).
 
 ## Events
-
-Thirteen, numbered as below. The first six are also stored as history; the rest only keep views current.
 
 | # | Event | Sent to |
 |---|---|---|
 | 0 | Token created | Everybody |
 | 1 | Token flags set | Everybody |
-| 2 | Minted | The owner |
-| 3 | Burned | The account |
-| 4 | Recalled, with the address it was taken from, and that address's settings and whether it has a row | The owner and the accounts of that address |
-| 5 | Transferred: `from`, the address the funds are at now (which is the waiting escrow if it waits), the amount, memo, data, and for each of the two addresses its settings and whether it has a row of its own | The accounts of both addresses |
-| 6 | Supply: issued and burned | Everybody |
-| 7, 8 | Icon set, icon removed | Everybody |
-| 9 | A trustee's offer set or withdrawn | Everybody |
-| 10 | An account's state for a token set | That account |
-| 11 | A token's symbol set or taken off | Everybody |
-| 12 | What a token is in an account's list of the tokens it controls from now on: not in it, offered to it, controlled by it | That account |
+| 2 | Transferred: both addresses, the amount, the flags, memo, data, the acting account, and the terms of each row that is an escrow | The accounts of both addresses |
+| 3 | Supply: issued and retired | Everybody |
+| 4, 5 | Icon set, icon removed | Everybody |
+| 6 | A trustee's offer set or withdrawn | Everybody |
+| 7 | An account's state for a token set | That account |
+| 8 | A token's symbol set or taken off | Everybody |
+| 9 | What a token is in an account's list of the tokens it controls | That account |
+| 10 | An address's orders set (frozen, a standing order), with its terms | The accounts of the address |
 
-Every movement of funds is one `Transferred`, whatever it was: a payment, a transfer that waits, its acceptance, a deposit, a withdrawal, a fill. The ledger records where funds went, not who moved them. History is kept by the node: `activity` and `tokenLog` are this service's history events, which the node's indexer thread stores and indexes beside the chain's thread, as part of the block (gofractally/psibase#2311), and the wallet pages through them with the query service. On a network that bills, every transaction an account sends also moves its price out of the account's fuel (and sometimes part of it back): the query leaves those movements out of the account's own history unless asked for them (`fuelUse`), and fuel bought, given or taken out is always listed. An entry can be read once its block is the head (a block's history is adopted with the block), which is after the event of its transaction reached the page: so a read made because of the event is usually a block short. (What tells the wallet to read: its view has taken a movement that names the user, or was read anew. The view counts the first and says when it was read, `moves` and `since` on the wallet the plugin returns; whether anything the wallet shows changed is no guide, since funds moved between two holdings of one trustee change no figure and are an entry in history all the same.) The query says which block it was answered at (`headBlock`, asked beside `history`; the plugin's page carries it as `block`), and the wallet, which knows the block its view has come to, reads the lists it shows again while the first is before the second (`ui/src/hooks/use-history.ts`); the supervisor answers none of those reads from what it remembers. The query asks the events reader for the rows that name the account in any of the event's four account columns (`any_account = ?`), which the reader takes from those columns' indexes and merges in row order; an OR of the four columns is not planned over the indexes and reads the whole table. With one token asked for, the reader takes the rows from indexes over each account column together with the token (`any_account = ? AND token_id = ?`; `init` declares both sets with `addIndex` and `addCompositeIndex`), so an account's history in a token it has rarely touched costs what is returned, however much it did in others. Leaving out the account's own fuel use filters those rows afterwards. The reader stops a query that has visited 5,000 rows. (`init` declares the indexes when the service is first installed. A chain that had the service before the second set existed has to have those four `addCompositeIndex` calls pushed to it by `tokens2`; an index declared over rows that are already there is built in the background, and queries use the older plan until it is done.) Two cases the rule does not cover, both the node's: an event whose service had no schema listing it when its block began is indexed with a later block, and a block whose indexer could not run has no history (it is logged). For now a movement goes out twice, once as that history event (kept, streamed to nobody) and once in the compact form the live view applies (a UI event, kept nowhere). Next: the movement declared once, as a history event whose first argument is its audience, kept and streamed by the one call.
+The first three are also stored as history (`transferred`, `tokenLog`), which the node's indexer thread stores and indexes and the wallet pages through with the query service; the rest only keep views current. Every movement of funds is one `Transferred`, whatever it was. The history query can leave out what one trustee did by itself with what it holds for the account under one kind (`withoutTrustee`, `withoutKind`), which is how a wallet hides the billing service's per-transaction charges.
 
 ## The live view
 
