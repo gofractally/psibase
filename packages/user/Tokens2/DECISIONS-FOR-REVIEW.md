@@ -1,0 +1,159 @@
+# tokens2: choices made without the owner's explicit decision
+
+For review. Each: the question, what was chosen, the alternative, why, where it shows, and
+how hard it is to reverse. What the owner decided himself is in gofractally/psibase#2404 and
+in `ONE-TRANSFER-DESIGN.md` marked **owner**, and is not repeated here.
+
+"Reverse" is one of: **small** (one function and its tests), **medium** (the rule and the
+callers' use of it), **large** (the storage layout or every caller).
+
+## The row and its settings
+
+1. **Two bytes of settings, `terms` and `orders`.** Chosen: `terms` (fixed when the row
+   opens: the two withdraw bits, strangers' deposits, reject, keep at zero, all or nothing)
+   and `orders` (changeable: the two standing orders, frozen). Alternative: one byte.
+   Why: there are nine settings; and "fixed at opening" against "changed by one named
+   party" is a real line. Shows: every row on the wallet's address list. Reverse: large.
+2. **Accept is the strangers'-deposit bit on an own balance; reject is a bit of its own;
+   neither is ask.** Alternative: a separate state field. Why: one meaning for "a
+   stranger's deposit lands" on every address. Shows: Settings, and any payment. Reverse:
+   medium.
+3. **No balance row means ask; there is no per-account default across tokens.**
+   Alternative: a per-account setting row. Why: the owner's principle (an account holds a
+   token only by its own act); a default would be a way to hold without accepting. Shows:
+   the first payment to the second account is held. Reverse: medium.
+4. **A row is kept at zero while it is frozen or carries a standing order; a waiting
+   transfer's temporary escrow goes when it is taken whatever its orders.** Alternative: an
+   order does not keep a row (then an escrow set up before funding would vanish), or it
+   always does (then every proven waiting transfer leaves a dead row). Why: the owner's
+   "set up a new escrow before funding it" needs the first; "rows nobody reads again are
+   not kept" needs the exception. Shows: an escrow set up empty stays listed. Reverse:
+   small.
+5. **An escrow its trustee opens with no offer has both withdraw bits and may be drawn on
+   in part.** It was "whole only" before; the owner's polarity (all-or-nothing is a bit
+   that is set) makes "any part" the natural default. Reverse: small.
+6. **An offer, and terms given to `setOrder`, must have at least one withdraw bit.**
+   Alternative: allow "none" (the owner listed "either direction, both, or none", with
+   retired as the example of none). Why: funds nobody can take are retired funds the
+   token's totals would not count. Reverse: small.
+
+## The issuer
+
+7. **The token row names the issuer, written when `nft` says the NFT was taken or burned.**
+   (The coordinator's steer.) Alternative: ask `nft` on every issuer's act. Why: no call to
+   `nft` on mint, burn, freeze or an issuer's transfer. Risk: it relies on `nft` telling
+   this service of every move, as the list of who controls which token already does.
+   Shows: mint and burn. Reverse: small.
+8. **A token whose NFT was burned has no issuer:** nothing is minted (as before), nothing
+   can be retired into (new: burn fails), nothing frozen, no issuer's right. Alternative:
+   keep the last issuer for the retired address. Reverse: small.
+9. **Two settings deny the issuer's rights, each for good:** `unrecallable` (no transfer by
+   the issuer's right, and a freeze then binds it like anyone) and `unfreezable` (no new
+   freeze; unfreezing stays possible). Alternative: one setting for both. Why: a holder may
+   rely on one without the other. Shows: the issuer's page. Reverse: small.
+10. **No kind of address is exempt from the issuer's rights.** So a network's billing token
+    should be one whose issuer gave them up; today the network token's issuer (`genesis`)
+    has not, and nothing in `genesis` freezes or takes. Alternative: exempt some kind. Why:
+    an exemption by kind is a shelter anyone could use. Reverse: small.
+11. **The issuer's rights do not override an account's accept / ask / reject on its own
+    balance:** the issuer's payment to a balance lands, waits or is refused like anybody's.
+    Its right to deposit applies to escrows (the strangers'-deposit bit and the freeze).
+    Why: that setting is the account's consent to holding the token. Reverse: small.
+12. **The issuer may freeze an account's balance that has no row, which makes the row
+    (frozen, empty).** This is another's act making a balance row. Alternative: an unopened
+    balance cannot be frozen. Why: otherwise an account could not be frozen before it is
+    first paid. Shows: freeze on the issuer's page. Reverse: small.
+13. **An escrow that is not open cannot be frozen** (it has no terms yet); the issuer
+    freezes it once it exists. Reverse: small.
+14. **The issuer has no standing-order bit**; it asks for proof on its own transfers.
+
+## Proof and the set-up action
+
+15. **A transfer's flags are PROVE (1) and WAIT (2) only; they change no row.** (The
+    coordinator's reading of "a dedicated action for setting standing order bits".) So the
+    earlier question, whether a setting or a clearing transfer is itself proven, does not
+    arise. Reverse: small.
+16. **`requireAck` is the flag WAIT.** Alternative: keep a separate argument. Reverse:
+    small, but every caller's call changes.
+17. **`setOrder(token, address, on, terms?)` is the one action:** it sets or clears the
+    caller's own order; for an absent row it opens the row for its trustee, with the terms
+    given, else the trustee's offer for the kind, else both withdraw bits. Alternative: a
+    separate "open" action; or no terms argument (terms only from the offer). Why: the
+    owner's "this is how you would setup a new escrow account before funding it" in one
+    action, and the same row as a first deposit under the offer would make. Shows: "set up
+    an escrow". Reverse: small.
+18. **`setOrder` does not open a waiting transfer's escrow.** The sender who wants the
+    acceptance proven sends the transfer and then `setOrder` for the escrow it made, in one
+    transaction. Why: that escrow's tag is made from the transaction and the transfer.
+    Reverse: small.
+19. **Clearing an order where there is no row is nothing** (not an error). Reverse: small.
+20. **The merkle event is named `proven`** (a service's events share one namespace with
+    its history event `transferred`) and carries the history event's columns less the
+    flags. Reverse: small.
+
+## Who creates a row
+
+21. **A refusal returns the funds to the sender's own balance and makes that row if the
+    send had emptied it.** This is another's act making a balance row. Alternative: the
+    refusal fails and only the sender can take the transfer back. Why: a receiver must be
+    able to decline; the funds return to where the sender's own act took them from. Shows:
+    decline a held payment. Reverse: small.
+22. **A deposit by a beneficiary into an escrow always lands** (the owner: with the
+    third-party bit off, "only the trustee and the beneficiary" move funds in). There was a
+    separate "deposits land" bit before. Reverse: small.
+23. **A stranger's deposit into an escrow the beneficiary could withdraw is refused when the
+    beneficiary rejects the token** (kept from before; one more get on that path). Reverse:
+    small.
+24. **Nothing is deposited into unissued:** a burn is permanent. Reverse: small.
+
+## Events, totals, layout
+
+25. **The transfer events carry `by`, the account whose act it was.** Why: a holder could
+    not otherwise tell the issuer's taking from its own transfer. Reverse: small.
+26. **The two events of a waiting transfer are linked by the temporary escrow's address**
+    (destination of the first, source of the second), not by an id of their own. Reverse:
+    small.
+27. **Two transfers alike in everything within one transaction share one waiting escrow**
+    (two sending events, one row of the sum), as before. Reverse: small.
+28. **Per-account totals are stored nowhere.** The query returns an account's rows a page
+    (100) at a time and the view sums them and keeps the sum current from events. Exact
+    where an account's lists fit a page; "and more" beyond, so a trustee of thousands has
+    no exact total until the indexer of #2405. Alternative: totals in the write-only
+    database (not possible there: a total needs a read). Reverse: medium.
+29. **Unissued and retired are the token row's numbers, named `{issuer, issuer, kind}`**;
+    nothing moves when the NFT does. Reverse: medium.
+30. **The by-trustee list is a display index in the write-only database**, written only
+    when a row with trustee ≠ beneficiary is made or removed. Reverse: medium.
+31. **The address row's value repeats its key** (the standard table form: 47 bytes with
+    the key fields, of which amount, terms and orders are 10). Alternative: a hand-written
+    key and a 10-byte value. Why: the standard table tooling (tests, queries) reads it.
+    Reverse: medium.
+32. **Kinds 2 and 3 are unissued and retired** (the old kind 2, fuel, is gone); 4 to 15
+    are reserved.
+33. **Errors:** a transfer of a token that does not exist says "insufficient balance" (a
+    party) or "not authorized" (a stranger); the token row is not read to say "token not
+    found". `setState`, `setOffer`, `setOrder` opening a row, mint, burn and `freeze` still
+    read it and say so.
+
+## Billing (VirtualServer) and sign-up
+
+34. **Fuel is `{vserver, account, kind 31}` (first free + 15) in the network's token**,
+    under vserver's standing offer: the trustee withdraws, anyone deposits, kept at zero,
+    the beneficiary does not withdraw. Why the last: prepaid resources are not taken back,
+    and then a stranger's deposit cannot be refused by an account that rejects the token.
+35. **The check before the run is vserver's own get of that row** (`tokens2::held`), which
+    does not ask who is reading. It is for a party of the address; another package reading
+    this package's table layout is held to `getEscrow` by a test.
+36. **`genesis.welcome` accepts the network token as the new account** (it calls
+    `setState(accept)` as the account) before paying its welcome balance, as it did before.
+    Under the principle this is the network's service accepting the issuer's terms for the
+    account. Alternative: the welcome balance is held until the account claims it.
+    Reverse: small (one line), with the wallet then showing a payment to claim at sign-up.
+37. **The differential test's baseline is re-pinned in the commit after the billing
+    change**, since a commit cannot name its own hash.
+
+## Not built
+
+38. **The withdraw delay** (design only, in `ONE-TRANSFER-DESIGN.md`), with its own list of
+    points to confirm.
+39. **Draw permissions (#2333)** are not addresses and are not built.
