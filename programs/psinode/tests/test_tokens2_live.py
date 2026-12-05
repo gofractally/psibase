@@ -42,6 +42,7 @@ RECORDING = os.environ.get('TOKENS2_RECORDING', '/tmp/tokens2-recording.json')
 # rejected), 10 an address's orders set (frozen, a standing order), 11 an
 # account accepted a token.
 CREATED, FLAGS, TRANSFERRED, SUPPLY = 0, 1, 2, 3
+PROXIES = 12
 OFFER, STATE, HOLDER, ORDERS, ACCEPTED = 6, 7, 9, 10, 11
 EVENT_COUNT = 16
 PUBLIC_EVENTS = {0, 1, 3, 4, 5, 6, 8, 12, 13, 15}
@@ -71,7 +72,7 @@ PROVE, WAIT = 1, 2
 # plugin/src/logic.rs): the first page of each of an account's two lists,
 # each row with its token, and the watched tokens, all read at one block.
 # Nobody signed in: the watched tokens.
-TOKEN = 'id precision flags issuer issued retired maxIssued iconHash symbol'
+TOKEN = 'id precision flags proxies mayProxy cancelled issuer issued retired maxIssued iconHash symbol'
 ROW = 'tokenId trustee beneficiary kind tag amount terms orders'
 LISTS = ('mine', 'heldByMe')
 
@@ -612,12 +613,15 @@ class TestTokens2Live(unittest.TestCase):
         self.assertNotIn(ORDERS, public.events())
         # Everybody is told a token's totals whenever they change (bob's
         # burn, the three alice destroyed, bob's mint), of a new token
-        # (the second and the third), and of a token's flags (the first
-        # token's set twice, the third's once).
+        # (the second and the third), of a token's flags (the first
+        # token's set twice) and of what a token proxies (event 12: the
+        # third token's, at its creation with the right to proxy `accept`
+        # and when bob turned that on).
         for reader in readers:
             self.assertEqual(reader.events().count(SUPPLY), 5)
             self.assertEqual(reader.events().count(CREATED), 2)
-            self.assertEqual(reader.events().count(FLAGS), 3)
+            self.assertEqual(reader.events().count(FLAGS), 2)
+            self.assertEqual(reader.events().count(PROXIES), 2)
         # An account's query lists the rows it is the beneficiary of (its
         # own balances, what is held for it, what waits for it) and the
         # rows it is the trustee of for somebody else (what it holds for

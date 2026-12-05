@@ -552,6 +552,12 @@ interface transfer {
     /// fails. None: nothing is stated (a new row lets either party take
     /// from it; an existing one keeps what it has).
     set-aside: func(token-id: u32, beneficiary: string, kind: u8, tag: string, amount: string, memo: string, terms: option<escrow-terms>) -> result<_, error>;
+    /// TAKES BACK `amount` of what the user set aside (or holds as
+    /// trustee in any escrow of its own): from `{user, beneficiary, kind,
+    /// tag}` into the user's balance. It fails where the escrow's terms
+    /// do not let its trustee withdraw, where it is frozen, and where it
+    /// is all-or-nothing and `amount` is not all of it.
+    take-back: func(token-id: u32, beneficiary: string, kind: u8, tag: string, amount: string, memo: string) -> result<_, error>;
 }
 
 /// The user's own settings.

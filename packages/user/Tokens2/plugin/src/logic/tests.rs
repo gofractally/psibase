@@ -1341,3 +1341,20 @@ fn funds_are_set_aside_in_an_escrow_of_the_users_own_on_the_terms_stated() {
     assert!(escrow_to_set_aside("alice", "escrow", 17, "", Some(&nobody)).is_err());
     assert!(escrow_to_set_aside("alice", "Not An Account", 17, "", None).is_err());
 }
+
+/// TAKING BACK names the same escrow of the user's own that setting aside
+/// funded, `{me, beneficiary, kind, tag}`: what one call put there the
+/// other takes out of exactly there.
+#[test]
+fn what_was_set_aside_is_taken_back_from_the_same_address() {
+    let ticket = "0000000000000000000000000000004d";
+    let (set_aside, _) = escrow_to_set_aside("alice", "escrow", 17, ticket, None).unwrap();
+    let (take_back, stated) = escrow_to_set_aside("alice", "escrow", 17, ticket, None).unwrap();
+    assert_eq!(set_aside, take_back);
+    assert_eq!(stated, 0, "taking back states no terms");
+    assert_eq!(take_back.trustee, psibase::AccountNumber::from_exact("alice").unwrap().value, "the user is the trustee");
+    // Another ticket, another kind, another beneficiary: another address.
+    assert_ne!(set_aside, escrow_to_set_aside("alice", "escrow", 17, "", None).unwrap().0);
+    assert_ne!(set_aside, escrow_to_set_aside("alice", "escrow", 18, ticket, None).unwrap().0);
+    assert_ne!(set_aside, escrow_to_set_aside("alice", "bob", 17, ticket, None).unwrap().0);
+}

@@ -143,7 +143,18 @@ pub const NOT_THE_TRUSTEE: &str =
 /// `a`) or of the address they are at now (column `c`), optionally of one
 /// token, one kind and one tag on that same side. `any_account` is read
 /// from the account columns' indexes; the rest filters those rows.
+///
+/// ONE TICKET: with a token, a kind AND a tag the answer is read from the
+/// `trustee_tag` index (declared at install: the trustee, kind and tag of
+/// either side, with the token) and costs what it returns, however much
+/// else the trustee has done.
 pub fn events_of(trustee: &str, token: Option<u32>, kind: Option<u8>, tag: Option<&str>) -> (String, Vec<String>) {
+    if let (Some(token), Some(kind), Some(tag)) = (token, kind, tag) {
+        return (
+            format!("trustee_tag_0 = ? AND trustee_tag_1 = ? AND trustee_tag_2 = ? AND token_id = {token}"),
+            vec![trustee.to_string(), kind.to_string(), tag.to_ascii_lowercase()],
+        );
+    }
     let mut params = vec![trustee.to_string()];
     let mut side = |account: &str, kind_column: &str, tag_column: &str| {
         let mut text = format!("({account} = ?");
@@ -709,7 +720,10 @@ mod service {
     /// SERVICES: every stored `transferred` event (with its memo and its
     /// data) in which `trustee` is the trustee of the address the funds
     /// left or of the address they are at now; optionally of one token,
-    /// and of one kind and one tag on that side. Oldest first, at most
+    /// and of one kind and one tag on that side (with all three, token,
+    /// kind and tag, it is read from an index of exactly that and costs
+    /// only the rows it returns; with fewer, the trustee's transfers are
+    /// read from the account index and filtered). Oldest first, at most
     /// `limit` (100 at most) after the row number `after` (0 for the
     /// start). The answer is the JSON text of the rows as the events
     /// service gives them: `ROWID` (give the last one as the next
