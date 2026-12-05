@@ -11,9 +11,10 @@
 //     this script generates and KEEPS in <out>/<user>.wif (and .pem). The browser signs in
 //     as it by importing that key file (page-load.mjs --account/--key-file,
 //     wallet-activity.mjs --seed), so the chain's sign-in is not weakened;
-//   - 5 counterparties that accept transfers automatically and 1 that does
-//     not, created with `psibase create -i` (no key: anyone may act as them,
-//     which is what lets one script send "their" transfers);
+//   - 5 counterparties that accept transfers automatically (in tokens2 that
+//     is said for each token, `setState`; in the old service once, for all)
+//     and 1 that does not, created with `psibase create -i` (no key: anyone
+//     may act as them, which is what lets one script send "their" transfers);
 //   - 5 tokens with 0, 2, 4, 6 and 8 decimal places, created and minted by the
 //     measured account (1,000,000 whole tokens each; in the old service the
 //     account first takes the NFT that carries each token's ownership);
@@ -78,45 +79,92 @@ const gql = (service, query) =>
 const KEY = path.join(OUT, `${USER}.wif`);
 const KEY_PEM = path.join(OUT, `${USER}.pem`);
 let n = 0;
-const push = (actions, sign = true) => {
+/** Pushes one transaction; with `traced`, gives its trace. */
+const push = (actions, sign = true, traced = false) => {
     const file = path.join(OUT, `tx-${++n}.json`);
     fs.writeFileSync(file, JSON.stringify(actions));
+    let out;
     try {
-        cli("push", ...NODE, ...(sign ? ["-s", KEY] : []), file);
+        out = cli("push", ...NODE, ...(traced ? ["--trace", "json"] : []), ...(sign ? ["-s", KEY] : []), file);
     } catch (e) {
         throw new Error(`transaction ${n} (${actions.length} actions, first ${JSON.stringify(actions[0])}) failed:\n${(e.stderr || e.message).slice(-1500)}`);
     }
     fs.unlinkSync(file);
+    return traced ? JSON.parse(out) : undefined;
+};
+// What `sender`'s action `method` returned, from a pushed transaction's
+// trace. (A new tokens2 token's number is read here: the query that lists
+// an account's tokens answers that account's session only, and this
+// script has none.)
+const returned = (trace, sender, method) => {
+    const walk = (x) => {
+        if (!x || typeof x !== "object") return undefined;
+        if (x.action?.sender === sender && x.action?.method === method && x.retval != null) return x.retval;
+        for (const v of Object.values(x)) {
+            const found = walk(v);
+            if (found !== undefined) return found;
+        }
+        return undefined;
+    };
+    return walk(trace);
 };
 const pushAll = (actions, what) => {
     for (let i = 0; i < actions.length; i += BATCH) push(actions.slice(i, i + BATCH));
     console.error(`  ${what}: ${actions.length} actions in ${Math.ceil(actions.length / BATCH)} transaction(s)`);
 };
 
-// How each service spells the same things.
+// How each service spells the same things. `act(sender, method, data)` is
+// an action of the service.
+const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
 const SPEC = {
     tokens2: {
         amount: (units) => String(units),
-        create: (precision, max) => ({ precision, max_issued: String(max) }),
-        // The tokens an account owns, oldest first.
-        owned: (user) => gql("tokens2", `{ ownedTokens(user: "${user}") { id precision } }`).data.ownedTokens,
+        // The tokens, created one transaction each: `create` gives the new
+        // token's number.
+        createAll: (act, user, max) =>
+            PRECISIONS.map((precision) => {
+                const id = returned(push([act(user, "create", { precision, max_issued: String(max(precision)) })], true, true), user, "create");
+                if (!Number.isInteger(id)) throw new Error(`tokens2: creating a token with ${precision} decimal places gave no number: ${JSON.stringify(id)}`);
+                return { id, precision };
+            }),
         extraBeforeMint: () => [],
+        // Accepting is said per token (state 1), and is what opens an
+        // account's balance of it: until then what it is sent waits.
+        accept: (act, names, tokens) => names.flatMap((name) => tokens.map((t) => act(name, "setState", { token_id: t.id, state: 1 }))),
+        // From one account's own balance to another's; flags 0: no merkle
+        // event, and it waits only where the receiver does not accept.
+        transfer: (act, from, to, t, units, memo) =>
+            act(from, "transfer", { token_id: t.id, from: own(from), to: own(to), amount: String(units), memo, data: "", flags: 0 }),
     },
     tokens: {
         amount: (units) => ({ value: String(units) }),
-        create: (precision, max) => ({ precision, max_issued_supply: { value: String(max) } }),
-        // Every token of the service (ids are consecutive from 1): a new
-        // token's ownership is an NFT that waits for its creator to take it,
-        // so "owned by" says nothing until extraBeforeMint has run.
-        owned: () => {
-            const all = [];
-            for (let id = 1; ; id++) {
-                const t = gql("tokens", `{ token(tokenId: "${id}") { id precision nftId } }`).data.token;
-                if (!t) return all;
-                all.push(t);
+        // Every token of the service that was not there before (ids are
+        // consecutive from 1): a new token's ownership is an NFT that waits
+        // for its creator to take it, so "owned by" says nothing until
+        // extraBeforeMint has run. Created one transaction each so that
+        // their order is known.
+        createAll: (act, user, max) => {
+            const all = () => {
+                const found = [];
+                for (let id = 1; ; id++) {
+                    const t = gql("tokens", `{ token(tokenId: "${id}") { id precision nftId } }`).data.token;
+                    if (!t) return found;
+                    found.push(t);
+                }
+            };
+            const before = new Set(all().map((t) => t.id));
+            for (const precision of PRECISIONS) push([act(user, "create", { precision, max_issued_supply: { value: String(max(precision)) } })]);
+            let tokens = [];
+            for (let i = 0; i < 20 && tokens.length < PRECISIONS.length; i++) {
+                execFileSync("sleep", ["1"]);
+                tokens = all().filter((t) => !before.has(t.id));
             }
+            return tokens;
         },
         extraBeforeMint: (tokens, user) => tokens.map((t) => ({ sender: user, service: "nft", method: "debit", data: { nftId: t.nftId, memo: "token ownership" } })),
+        // Accepting is said once for every token (flag 0 of the user settings).
+        accept: (act, names) => names.map((name) => act(name, "setUserConf", { index: 0, enabled: true })),
+        transfer: (act, from, to, t, units, memo) => act(from, "credit", { token_id: t.id, debitor: to, amount: { value: String(units) }, memo }),
     },
 };
 
@@ -141,24 +189,17 @@ try {
         const whole = (precision) => 10n ** BigInt(precision);
         const sent = { tokens: [], funding: 0, sends: 0, receipts: 0, pendingIn: 0, pendingOut: 0, mints: 0, memos: 0 };
 
-        // counterparties: automatic acceptance on (flag 0 of the user settings)
-        pushAll(autos.map((name) => act(name, "setUserConf", { index: 0, enabled: true })), "automatic acceptance for the counterparties");
-        // tokens: created one transaction each so that their order is known
-        const before = new Set(S.owned(USER).map((t) => t.id));
-        for (const precision of PRECISIONS) push([act(USER, "create", S.create(precision, 10_000_000n * whole(precision)))]);
-        let tokens = [];
-        for (let i = 0; i < 20 && tokens.length < PRECISIONS.length; i++) {
-            execFileSync("sleep", ["1"]);
-            tokens = S.owned(USER).filter((t) => !before.has(t.id));
-        }
+        const tokens = S.createAll(act, USER, (precision) => 10_000_000n * whole(precision));
         if (tokens.length !== PRECISIONS.length) throw new Error(`${service}: ${tokens.length} of ${PRECISIONS.length} tokens are owned by ${USER}: ${JSON.stringify(tokens)}`);
         tokens.sort((a, b) => a.id - b.id);
         sent.tokens = tokens.map((t) => ({ id: t.id, precision: t.precision }));
         console.error(`  tokens: ${tokens.map((t) => `#${t.id} (${t.precision} dp)`).join(", ")}`);
         pushAll([...S.extraBeforeMint(tokens, USER), ...tokens.map((t) => act(USER, "mint", { token_id: t.id, amount: S.amount(1_000_000n * whole(t.precision)), memo: "seed mint" }))], "mint 1,000,000 of each");
         sent.mints = tokens.length;
+        // counterparties: automatic acceptance on
+        pushAll(S.accept(act, autos, tokens), "automatic acceptance for the counterparties");
 
-        const credit = (from, to, t, units, memo) => act(from, "credit", { token_id: t.id, debitor: to, amount: S.amount(units), memo });
+        const credit = (from, to, t, units, memo) => S.transfer(act, from, to, t, units, memo);
         // funding: 10,000 whole tokens of each to each automatic counterparty
         const funding = [];
         for (const t of tokens) for (const name of autos) funding.push(credit(USER, name, t, 10_000n * whole(t.precision), "funding"));
@@ -168,7 +209,7 @@ try {
         const waitingIn = [0, 1, 2].map((i) => credit(autos[i], USER, tokens[i], 7n * whole(tokens[i].precision) + 1n, `waiting for you ${i + 1}`));
         pushAll(waitingIn, "transfers left waiting for the account");
         sent.pendingIn = waitingIn.length;
-        pushAll([act(USER, "setUserConf", { index: 0, enabled: true })], "automatic acceptance for the account");
+        pushAll(S.accept(act, [USER], tokens), "automatic acceptance for the account");
         // the bulk: alternately sent and received
         const bulk = [];
         const count = Math.max(0, TRANSFERS - funding.length);
