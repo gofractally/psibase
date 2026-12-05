@@ -617,6 +617,39 @@ impl Transfer for Tokens2Plugin {
         }
         Ok(())
     }
+
+    // SETTING FUNDS ASIDE moves the user's funds out of the balance, as
+    // `send` and `deposit` do: asked of the user for any app but the
+    // wallet, and no app is exempt. (A plugin adds only its own service's
+    // actions to a transaction, so another app's plugin that needs the
+    // user to fund an escrow in the same transaction as its own action
+    // calls this, then adds its own.)
+    #[psibase_plugin::authorized(High)]
+    fn set_aside(
+        token_id: u32,
+        beneficiary: String,
+        kind: u8,
+        tag: String,
+        amount: String,
+        memo_text: String,
+        terms: Option<types::EscrowTerms>,
+    ) -> Result<(), Error> {
+        let me = me()?;
+        let terms = terms.map(|terms| logic::TermsData {
+            trustee_withdraws: terms.trustee_withdraws,
+            beneficiary_withdraws: terms.beneficiary_withdraws,
+            strangers_deposit: terms.strangers_deposit,
+            kept_at_zero: terms.kept_at_zero,
+            all_or_nothing: terms.all_or_nothing,
+        });
+        let (addr, bits) = logic::escrow_to_set_aside(&me.to_string(), &beneficiary, kind, &tag, terms.as_ref())?;
+        let memo_text = memo(memo_text)?;
+        let amount = amount_of(token_id, &amount)?;
+        // The user is the escrow's trustee: where this transfer opens the
+        // row it opens on the terms stated.
+        Tokens2::add_to_tx().transfer(token_id, Address::own(me), Address::of(&addr), units(amount), memo_text, vec![], 0, bits);
+        Ok(())
+    }
 }
 
 impl Settings for Tokens2Plugin {

@@ -594,6 +594,21 @@ damage confined to the one token) are his and are in the design, not here.
     contract could not check an own-books token's row). Reverse: easy; it changes a
     return type, so every caller with it.
 
+93. **The plugin's `transfer.set-aside`** (for #2410: another app's plugin has the user
+    fund an escrow of the user's own in the same transaction as that app's action,
+    since a plugin adds only its own service's actions). **Chosen:** it takes
+    `terms: option<escrow-terms>` (the named settings, not a byte): the trustee's
+    opening transfer can now state the terms the row opens with (91), and an escrow
+    contract wants "only the trustee withdraws" or "all or nothing" from the first
+    transfer; none states nothing. Alternative: no terms parameter (always 0). Trust:
+    `authorized(High)` like `send` and `deposit`, no app exempt. **What the prompt
+    reads today** is the permissions app's generic one ("The <caller> app wants to
+    use the tokens2 app on behalf of <user>", with the trust level): it names the
+    asking app and the user, NOT the amount, the token or the beneficiary; a prompt
+    that names them does not exist for any of this plugin's transfers and is not
+    built here (to decide: it is the permissions app's to offer). Not added to the
+    client plugin or the terminal view. Reverse: easy.
+
 ### Observed by an app built on tokens2 (gofractally/psibase#2410; recorded, not built)
 
 - A payer that funded `{T, B}` and is neither its trustee nor its beneficiary reads

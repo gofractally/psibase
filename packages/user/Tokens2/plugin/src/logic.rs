@@ -834,6 +834,23 @@ pub fn escrow_to_set_up(me: &str, beneficiary: &str, kind: u8, tag: &str, terms:
     Ok((addr, bits))
 }
 
+/// The escrow of the user's own that funds are set aside in: its address
+/// `{me, beneficiary, kind, tag}` and the `terms` byte of the transfer
+/// (0: nothing stated). Refused in words where the service would refuse
+/// it: a kind that is not the user's to use, a tag that is not one, terms
+/// under which nobody could take the funds out.
+pub fn escrow_to_set_aside(me: &str, beneficiary: &str, kind: u8, tag: &str, terms: Option<&TermsData>) -> Result<(Addr, u8)> {
+    if kind < kind::FIRST_FREE {
+        return Err(query_error(format!("{kind} is not a kind of your own: those are {} and up", kind::FIRST_FREE)));
+    }
+    let addr = address(me, beneficiary, kind, tag)?;
+    let bits = match terms {
+        Some(terms) => terms_bits(terms)?,
+        None => 0,
+    };
+    Ok((addr, bits))
+}
+
 /// One row of a token as its trustee and its beneficiary read it: an own
 /// balance, an escrow, or a transfer that waits (kind 1).
 #[derive(Debug, Clone, PartialEq, Eq)]

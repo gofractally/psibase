@@ -1312,3 +1312,32 @@ fn an_issuer_that_sees_all_reads_its_tokens_holders_and_whole_history() {
     assert_eq!((line.kind.as_str(), line.effect, line.amount.as_str()), ("transferred", "neither", "1.50"));
     assert_eq!((line.from_holder.as_str(), line.to_holder.as_str(), line.by.as_str()), ("bob", "carol", "bob"));
 }
+
+/// SETTING FUNDS ASIDE: the escrow is the user's own, `{me, beneficiary,
+/// kind, tag}`, and the transfer's terms byte is what the caller states:
+/// nothing (0), or the named settings as the service's bits.
+#[test]
+fn funds_are_set_aside_in_an_escrow_of_the_users_own_on_the_terms_stated() {
+    let ticket = "0000000000000000000000000000004d";
+    // Nothing stated.
+    let (addr, bits) = escrow_to_set_aside("alice", "escrow", 17, ticket, None).unwrap();
+    assert_eq!((addr.kind, addr.tag, bits), (17, 0x4d, 0));
+    assert_eq!(addr.trustee, psibase::AccountNumber::from_exact("alice").unwrap().value);
+    assert_eq!(addr.beneficiary, psibase::AccountNumber::from_exact("escrow").unwrap().value);
+    // Only the trustee (the user) takes from it.
+    let only_me = TermsData { trustee_withdraws: true, beneficiary_withdraws: false, strangers_deposit: false, kept_at_zero: false, all_or_nothing: false };
+    let (_, bits) = escrow_to_set_aside("alice", "escrow", 17, "", Some(&only_me)).unwrap();
+    assert_eq!(bits, tokens2_core::terms::TRUSTEE_WITHDRAWS);
+    // All of it or nothing, either party.
+    let whole = TermsData { trustee_withdraws: true, beneficiary_withdraws: true, strangers_deposit: false, kept_at_zero: false, all_or_nothing: true };
+    let (_, bits) = escrow_to_set_aside("alice", "escrow", 17, ticket, Some(&whole)).unwrap();
+    assert_eq!(bits, tokens2_core::terms::DEFAULT | tokens2_core::terms::ALL_OR_NOTHING);
+    // Refused in words: a kind below 16, a tag that is not one, terms
+    // under which nobody takes the funds out, an account that is not one.
+    assert!(escrow_to_set_aside("alice", "escrow", 1, "", None).is_err());
+    assert!(escrow_to_set_aside("alice", "escrow", 0, "", None).is_err());
+    assert!(escrow_to_set_aside("alice", "escrow", 17, "4d", None).is_err());
+    let nobody = TermsData { trustee_withdraws: false, beneficiary_withdraws: false, strangers_deposit: true, kept_at_zero: false, all_or_nothing: false };
+    assert!(escrow_to_set_aside("alice", "escrow", 17, "", Some(&nobody)).is_err());
+    assert!(escrow_to_set_aside("alice", "Not An Account", 17, "", None).is_err());
+}
