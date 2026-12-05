@@ -236,8 +236,9 @@ pub fn start_on(
     Ok(server)
 }
 
-/// The run queue's workers (`run_pool.rs`): `service-threads` of them, as
-/// the C++ `WasmThreadPool`. A caller that gave no shareable database
+/// The run queue's workers (`run_pool.rs`): as many as `service-threads`,
+/// at most `run_pool::MAX_RUN_WORKERS` (the C++ `WasmThreadPool` has
+/// `service-threads` of them). A caller that gave no shareable database
 /// (`ThreadsConfig::local`) has no thread but the node thread executing
 /// anything, as before. A pool that cannot start is the start's failure.
 fn start_run_pool(
@@ -252,7 +253,7 @@ fn start_run_pool(
     };
     let service_threads = threads.service_threads.max(1);
     node.start_run_pool(run_pool::RunPoolConfig {
-        threads: service_threads,
+        threads: run_pool::run_workers(service_threads),
         local: local.clone(),
         usage: threads.usage.clone(),
         limits: node.config.limits.clone(),

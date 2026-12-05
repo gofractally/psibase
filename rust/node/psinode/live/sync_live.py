@@ -126,7 +126,8 @@ Phases (one chain each; run them one at a time, each under a time limit):
            silent.
 
   run-pool The run queue's workers (`service-threads`): transfers pushed
-           at once to a Rust producer with 4 workers, and the same ones
+           at once to a Rust producer with 2 workers (service-threads = 4:
+           the run queue has at most 2), and the same ones
            one at a time to one with 1 worker (the same answers; each in
            exactly one block); results that arrive after the head moved;
            an endless loop cut off on a worker while the node goes on;
@@ -1638,7 +1639,8 @@ class Live(cc.Capture):
         `service-threads` worker threads, its continuation on the node
         thread.
 
-        Chain 1, a Rust producer with 4 workers: transfers pushed all at
+        Chain 1, a Rust producer with service-threads = 4, which is 2
+        workers (the most the run queue has): transfers pushed all at
         once (their runs overlap on different workers); rounds of them
         while blocks are produced (results arrive after the head moved); an
         endless loop pushed as a transaction (cut off on a worker at its
@@ -1769,12 +1771,12 @@ class Live(cc.Capture):
                        % (what, sum(1 for e in entries if applied(e)), len(holding), len(blocks), '' if not wrong else ' (not: %s)' % wrong[:6]))
 
         # ---- chain 1: four workers ----
-        self.say('run-pool: a Rust producer with 4 workers')
+        self.say('run-pool: a Rust producer with service-threads = 4 (2 workers)')
         cluster, a = start(scenario, 4)
         self.loop_service(a)
         p0 = pool(a)
-        self.check(p0 is not None and p0['threads'] == 4 and len(p0['workers']) == 4,
-                   'service-threads = 4: the run queue has 4 workers (%s)' % (p0 and p0['threads']))
+        self.check(p0 is not None and p0['threads'] == 2 and len(p0['workers']) == 2,
+                   'service-threads = 4: the run queue has 2 workers, its most (%s)' % (p0 and p0['threads']))
         self.check(p0['dispatched'] > 0 and p0['refused'] == 0,
                    'the boot and the first transactions: %d runs executed on workers, %d failed for trying what only the node thread can do'
                    % (p0['dispatched'], p0['refused']))
@@ -1860,17 +1862,17 @@ class Live(cc.Capture):
         step, packed = transfer(a, i, 'after the restart')
         push(a, step, packed, after)
         p4 = pool(a)
-        self.check(applied(after[0]) and p4['threads'] == 4 and p4['refused'] == 0,
+        self.check(applied(after[0]) and p4['threads'] == 2 and p4['refused'] == 0,
                    'after the restart the node produces and a transfer is applied through its workers (%d runs on workers, %d refused)'
                    % (p4['dispatched'], p4['refused']))
         code, took = stop(a)
-        self.check(code == 0, 'the node with 4 workers stops on SIGTERM (status %s, %.2f s)' % (code, took))
+        self.check(code == 0, 'the node with 2 workers stops on SIGTERM (status %s, %.2f s)' % (code, took))
         complaints = [line for line in self.rs_complaints(a) if 'run queue' in line or 'worker' in line]
         self.check(not complaints, 'the node logged nothing above info about the run queue or a worker (%d lines)' % len(complaints))
         for line in complaints[:5]:
             self.note('a: ' + line[:260])
-        in_blocks('4 workers', a, concurrent + rounds + during + after)
-        shutil.copyfile(a.logpath, os.path.join(out, 'logs', 'node-4-workers.log'))
+        in_blocks('2 workers', a, concurrent + rounds + during + after)
+        shutil.copyfile(a.logpath, os.path.join(out, 'logs', 'node-2-workers.log'))
         self.report['run_pool'] = {'after_at_once': p1, 'after_rounds': p2, 'after_loop': p3, 'after_restart': p4}
         self.steps = []
 
@@ -1940,7 +1942,7 @@ class Live(cc.Capture):
         in_blocks('1 worker', b, serial_all)
         shutil.copyfile(b.logpath, os.path.join(out, 'logs', 'node-1-worker.log'))
         self.compare_pushes(concurrent, serial, [], [], out,
-                            sides=('the node with 4 workers (%d pushes at once)' % count, 'the node with 1 worker (one push at a time)'))
+                            sides=('the node with 2 workers (%d pushes at once)' % count, 'the node with 1 worker (one push at a time)'))
         with open(os.path.join(out, 'report.json'), 'w') as f:
             json.dump({'checks': self.checks, 'report': self.report}, f, indent=1, sort_keys=True, default=str)
 

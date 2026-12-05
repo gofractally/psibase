@@ -8,7 +8,8 @@ Nothing was optimised; this is the measurement.
 **Every number in this file predates the run queue's workers** (2026-12-05,
 "After the measurement: the run queue's workers" at the end): since then
 the speculative first execution of a pushed transaction and its signature
-checks run on `service-threads` worker threads, not on the node thread. The
+checks run on worker threads (as many as `service-threads`, at most 2), not
+on the node thread. The
 figures and the thread profile below have not been measured again.
 
 ## The answer
@@ -362,7 +363,7 @@ What runs where now, for a pushed transfer:
 | | thread |
 |---|---|
 | the request (`x-http::serve`, `r-transact` taking the transaction and posting its runs) | node thread, as before |
-| the verify run of each claim (`verify-k1`'s `verifySys`) and the speculative run (`transact::execTrx`) | a worker of the run queue (`run-N`, `service-threads` of them), on the head the worker reads when the run starts |
+| the verify run of each claim (`verify-k1`'s `verifySys`) and the speculative run (`transact::execTrx`) | a worker of the run queue (`run-N`: as many as `service-threads`, at most 2), on the head the worker reads when the run starts |
 | the continuations of those runs (`r-transact::onVerify`, `onSpecTrx`: node-local rows, the queue for the producer) | node thread, when the result returns |
 | the block: `nextTransaction`, the transaction's execution, `onTransaction`, the reply | node thread, as before |
 

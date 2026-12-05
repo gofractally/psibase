@@ -354,10 +354,12 @@ impl Http {
             "HTTP: {} service thread(s), {} query thread(s), inline budget {} us, clock tick {} us, queues {} (query) and {} (node), connection buffers: idle {} B, SO_SNDBUF {} B, SO_RCVBUF {} B",
             t.service_threads, t.query_workers, t.inline_budget.as_micros(), t.clock_tick().as_micros(),
             t.worker_queue, t.node_queue, t.idle_buffer, t.send_buffer, t.recv_buffer);
-        // C++ `tpool.setNumThreads(service_threads)`.
+        // C++ `tpool.setNumThreads(service_threads)`; here at most
+        // `MAX_RUN_WORKERS` (one thread produces blocks: `run_pool.rs`).
         if let Some((workers, _, _)) = self.node.run_pool_counts() {
             log::info!(target: "psinode",
-                "Run queue: {workers} worker thread(s) (service-threads) execute posted speculative and verify runs; their continuations run on the node thread");
+                "Run queue: {workers} worker thread(s) (service-threads = {}, at most {}) execute posted speculative and verify runs; their continuations run on the node thread",
+                t.service_threads, psinode_http::run_pool::MAX_RUN_WORKERS);
         }
         for bound in &server.bound {
             log::info!(target: "psinode", "Listening on {bound:?}");

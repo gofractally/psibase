@@ -87,8 +87,8 @@ pub struct Settings {
     /// without a TLS listener, a file that cannot be used stops the node.
     pub tls: Option<TlsFiles>,
     /// `service-threads`: the threads that hold the HTTP connections and
-    /// run queries (plan T32), and as many workers of the run queue
-    /// (`psinode_http::run_pool`: the C++ `WasmThreadPool`). At least 1.
+    /// run queries (plan T32). At least 1. The run queue has as many
+    /// workers, at most `psinode_http::run_pool::MAX_RUN_WORKERS`.
     pub service_threads: usize,
     /// `options::thread_options`
     pub threads: psinode_options::options::ThreadOptions,

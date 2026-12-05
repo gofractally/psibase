@@ -169,10 +169,10 @@ pub const RESERVED_SLOTS: usize = 4;
 
 /// How many threads of a node hold a database handle of their own with
 /// `service_threads` and `query_workers`: the node thread, the service
-/// threads, the query workers, and the run queue's workers (as many as
-/// service threads).
+/// threads, the query workers, and the run queue's workers
+/// (`run_pool::run_workers`: as many as service threads, at most 2).
 pub fn executing_threads(service_threads: usize, query_workers: usize) -> usize {
-    1 + 2 * service_threads + query_workers
+    1 + service_threads + crate::run_pool::run_workers(service_threads) + query_workers
 }
 
 /// Whether the store has a session and each published value a reader slot
@@ -186,9 +186,15 @@ pub fn check_slots(service_threads: usize, query_workers: usize) -> Result<(), S
     if needed <= limit {
         return Ok(());
     }
-    let most = limit.saturating_sub(1 + query_workers) / 2;
+    let run = crate::run_pool::run_workers(service_threads);
+    // The largest number of service threads that fits with these query
+    // threads (0: none does).
+    let most = (1..service_threads)
+        .rev()
+        .find(|n| executing_threads(*n, query_workers) <= limit)
+        .unwrap_or(0);
     Err(format!(
-        "service-threads = {service_threads} with query-threads = {query_workers} needs {needed} database sessions (the node thread, {service_threads} HTTP threads, {service_threads} run threads, {query_workers} query threads) and the store has {limit} for them: service-threads may be at most {most} with query-threads = {query_workers}"
+        "service-threads = {service_threads} with query-threads = {query_workers} needs {needed} database sessions (the node thread, {service_threads} HTTP threads, {run} run threads, {query_workers} query threads) and the store has {limit} for them: service-threads may be at most {most} with query-threads = {query_workers}"
     ))
 }
 
@@ -806,5 +812,24 @@ impl WorkerShared {
             thread: OnceLock::new(),
             budget: OnceLock::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+    use crate::run_pool::{run_workers, MAX_RUN_WORKERS};
+
+    #[test]
+    fn the_run_queue_has_at_most_two_workers_and_the_slots_follow() {
+        assert_eq!(MAX_RUN_WORKERS, 2);
+        assert_eq!([0, 1, 2, 3, 4, 60].map(run_workers), [1, 1, 2, 2, 2, 2]);
+        assert_eq!(executing_threads(1, 2), 1 + 1 + 1 + 2);
+        assert_eq!(executing_threads(4, 2), 1 + 4 + 2 + 2);
+        assert_eq!(executing_threads(55, 2), 60);
+        assert!(check_slots(55, 2).is_ok());
+        assert!(check_slots(56, 2).is_err());
+        assert!(check_slots(57, 0).is_ok());
+        assert!(check_slots(58, 0).is_err());
     }
 }

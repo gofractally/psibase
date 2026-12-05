@@ -12,7 +12,8 @@
 //!   writes node-local rows and answers sockets. With every worker busy
 //!   such a row waits in the queue, as in the C++ when every thread of the
 //!   pool is busy; `rpc` rows and the timer run on the node thread whole.
-//! * A **worker** (`run-N`; `service-threads` of them, as the C++ pool) has
+//! * A **worker** (`run-N`; as many as `service-threads`, at most
+//!   [`MAX_RUN_WORKERS`]: the C++ pool has `service-threads` of them) has
 //!   the equipment of a query worker ([`LocalExec`]): a database handle
 //!   attached to the store with a read session and readers of the published
 //!   head and node-local databases of its own, a system context, a module
@@ -94,6 +95,22 @@ pub struct RunDone {
     pub(crate) result: Result<ActionResult, String>,
     /// The run failed because it tried what only the node thread can do.
     pub(crate) refused: bool,
+}
+
+/// The most workers the run queue has, whatever `service-threads` is.
+///
+/// One thread produces blocks, and every transaction the workers pre-run
+/// (the speculative run and the signature checks) still has to be executed
+/// by that one thread to get into a block. Two threads pre-running
+/// transactions already hand that thread more than it can take in; a
+/// third would only let a flood of transactions use more of the machine
+/// without one more of them reaching a block.
+pub const MAX_RUN_WORKERS: usize = 2;
+
+/// How many workers the run queue has with this `service-threads`: as
+/// many, at least 1 and at most [`MAX_RUN_WORKERS`].
+pub fn run_workers(service_threads: usize) -> usize {
+    service_threads.clamp(1, MAX_RUN_WORKERS)
 }
 
 /// How long a worker with nothing to do parks before it looks at its ring
@@ -231,7 +248,7 @@ struct Runner {
 }
 
 pub struct RunPoolConfig {
-    /// How many workers (`service-threads`). At least 1.
+    /// How many workers ([`run_workers`]). At least 1.
     pub threads: usize,
     pub local: LocalConfig,
     pub usage: Option<Arc<UsageMeter>>,

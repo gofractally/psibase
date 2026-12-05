@@ -367,7 +367,10 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
     workers of the run queue. Default 1, as the option's. A value of 0 is
     taken as 1 (logged); the C++ node with 0 makes no thread and never runs
     a posted run. A value whose threads do not fit the store's 64 sessions
-    (more than 28 with two query threads) is refused at start.
+    (more than 55 with two query threads) is refused at start. The run
+    queue has at most 2 workers whatever `service-threads` is (one thread
+    produces blocks; `run_pool.rs`, `MAX_RUN_WORKERS`): Rust only for now,
+    the C++ pool still has `service-threads` threads.
   - **Posted runs (2026-12-05, branch `claude/rust-spec-threads`).** The
     C++ pool thread runs a row's action and its continuation, and
     serializes the continuation's section with the node-local databases'

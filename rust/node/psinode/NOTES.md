@@ -312,7 +312,7 @@ option that only has its default is not reported.
 | `--host` / `-o`, `host =` | the virtual hosts the HTTP server answers for (x-admin reads them from the configuration document, as in the C++). Reported in a node without the local services |
 | `http-timeout` | the idle timeout of HTTP connections |
 | `database-template` | the template of node-local services a new database is initialized from (default `XDefault`). Reported, if given and not empty, in a node without the local services |
-| `service-threads` | the number of threads that hold HTTP connections and run queries (`http-N`), and the number of workers of the run queue (`run-N`: they execute posted speculative and verify runs, as the C++ `WasmThreadPool` of this size; "Threads", "The run queue's workers"). Default 1, as in the C++. **0 is taken as 1**, and the node says so when it starts ("service-threads = 0: one run thread is used"): the C++ node with 0 makes no thread for the run queue and never runs a posted run, so no pushed transaction is ever tried there. Too many is refused at start, not cut down: every HTTP thread, every run thread and every query thread holds a session of the store, which has 64 (4 are kept for the node), so `1 + 2 × service-threads + query-threads` may be at most 60 (28 with the default two query threads); the message gives the arithmetic |
+| `service-threads` | the number of threads that hold HTTP connections and run queries (`http-N`), and, up to 2, the number of workers of the run queue (`run-N`: they execute posted speculative and verify runs; the run queue has `min(service-threads, 2)` workers, where the C++ `WasmThreadPool` has `service-threads`; "Threads", "The run queue's workers"). Default 1, as in the C++. **0 is taken as 1**, and the node says so when it starts ("service-threads = 0: one run thread is used"): the C++ node with 0 makes no thread for the run queue and never runs a posted run, so no pushed transaction is ever tried there. Too many is refused at start, not cut down: every HTTP thread, every run thread and every query thread holds a session of the store, which has 64 (4 are kept for the node), so `1 + service-threads + min(service-threads, 2) + query-threads` may be at most 60 (55 service threads with the default two query threads; 56 is refused); the message gives the arithmetic |
 | `--peer URL`, `--peer=URL`; `peer = URL` in the file | the peers the node stays connected to. These are service options, as in the C++: they are in the configuration document, x-admin gives them to x-peers, and x-peers dials them through `socketOpen` and dials again on its own schedule ("Peers through services (T20)"). A unix socket path, `host:port`, `http://host:port` (C++ `XPeers::connect`: a TCP peer is reached at `x-peers.<host>`, so the host must be a name whose subdomains resolve); `https` fails to connect (no outgoing TLS). In a node without the local services the same options feed `psinode-net`'s connector (`psinode_net::PeerUrl`) |
 | `--vm-engine`, `PSIBASE_VM_ENGINE` | `wasmtime` or an error, as in a C++ build with that one engine |
 | `-h`, `--help`; `-V`, `--version` | the C++ text, on standard error, exit status 1 |
@@ -899,13 +899,23 @@ thread of `psinode-rs` ran it between blocks, which is the first execution
 of every pushed transaction (`r-transact` posts `transact::execTrx` as a
 speculative run, and a verify run for each claim). Now:
 
-* **Workers** (`run-0..n`, `service-threads` of them;
-  `../psinode-http/src/run_pool.rs`) execute the **action** of a
+* **Workers** (`run-0..n`: as many as `service-threads`, **at most 2**;
+  `../psinode-http/src/run_pool.rs`, `MAX_RUN_WORKERS`) execute the **action** of a
   `speculative` or `verify` row, each on the head its own reader has when
   the run starts, with a database handle attached to the store, a system
   context, a module cache and a time budget of its own (the equipment of a
   query worker). A run that started on a head that has since been replaced
   finishes on it; its result is delivered all the same, as in the C++.
+* **Why at most two** (2026-12-05, the owner): one thread produces blocks,
+  and everything the workers pre-run still has to be executed by that
+  thread to reach a block; a supply of transactions that keeps two threads
+  busy pre-running is already more than the chain can take in, so more
+  workers would only let a flood use more of the machine. `service-threads`
+  keeps its other meaning (the HTTP threads) unchanged; the node says at
+  start how many workers it has ("Run queue: 2 worker thread(s)
+  (service-threads = 4, at most 2) ..."). **Rust only for now**: the C++
+  node still makes `service-threads` pool threads
+  (`tpool.setNumThreads(service_threads)`) and should get the same cap.
 * **The node thread** still owns the queue: it takes the rows
   (`psinode_native::run_queue::RunQueue::take`), gives a row to a free
   worker through that worker's ring, and when the result returns (a job of
@@ -1021,7 +1031,7 @@ speculative run, and a verify run for each claim). Now:
 Tests: `../psinode-native/tests/sockets_watchdog.rs`
 (`a_rows_action_runs_on_another_thread_and_its_continuation_here`), and the
 live phase `run-pool` of `live/sync_live.py` (ctest `rust-node-live-run-pool`):
-48 transfers pushed at once to a node with 4 workers against the same 48
+48 transfers pushed at once to a node with `service-threads = 4` (so 2 workers, the cap) against the same 48
 one at a time on a node with 1 (the same answers, each in exactly one
 block); rounds of transfers while blocks are produced; an endless loop cut
 off on a worker while other pushes are answered and blocks produced;

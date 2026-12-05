@@ -40,7 +40,7 @@
 //!   node-local databases that are thrown away, a proof reads no database)
 //!   and so it can run on any thread that has a system context of its own,
 //!   on the head that thread reads when it starts. The node gives such rows
-//!   to a pool of `service-threads` workers (`psinode-http`,
+//!   to a pool of at most two workers (`psinode-http`,
 //!   `run_pool.rs`); the result ([`ActionResult`]: the trace and the token)
 //!   is plain data and comes back to the node thread.
 //! * [`run_continuation`]: the row's continuation with that result, in
