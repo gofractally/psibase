@@ -764,7 +764,8 @@ class Live(cc.Capture):
         stopped_at = int(re.search(r'head=(\d+)', last_line).group(1))
         executed = max(rs2.accepted())
         self.check(code == 0, 'SIGTERM mid-sync: rs2 exited with status %s at block %d (the C++ head was %d)' % (code, stopped_at, target))
-        self.check(executing < target, 'the SIGTERM came while rs2 was catching up (it was executing block %d of %d)' % (executing, target))
+        self.check(executing < target and stopped_at < target,
+                   'the SIGTERM came mid-sync (rs2 was executing block %d and stopped at block %d of %d)' % (executing, stopped_at, target))
         # Stopped in good order, a node finishes the run it is in and
         # stores where it got to: nothing it executed is lost.
         self.check(stopped_at == executed, 'rs2 stored the last block it executed before it stopped (head %d, executed %d)' % (stopped_at, executed))
@@ -796,6 +797,7 @@ class Live(cc.Capture):
             again = rs2k.accepted(rs2k.log_text().split('==== start 1')[1])
             self.check(not [n for n in again if n <= stored], 'rs2k: no block at or below the stored head was executed again after the restart')
             lost = [n for n in executed if n > stored]
+            self.check(len(lost) > 0, 'the SIGKILL came inside a run (%d blocks executed and not yet published)' % len(lost))
             self.check(all(n in again and again[n] == executed[n] for n in lost),
                        'rs2k: the %d blocks it had executed past its stored head were executed again, the same blocks' % len(lost))
         ids_a = self.cpp_ids(a)
@@ -1049,6 +1051,15 @@ class Live(cc.Capture):
         for n in (a, b) + ((x,) if x else ()):
             lines = complaints_before_stop[n.hostname]
             p2p = [line for line in lines if '[p2p]' in line or '[peer ' in line or '[consensus]' in line]
+            # rs2k was killed with its connection to the producer open: a
+            # write of the producer to it can end in a broken pipe, which
+            # the producer logs as a warning about that peer. One peer, and
+            # only that.
+            if n is a:
+                of_the_kill = [line for line in p2p if re.search(r'\]: (Broken pipe|Connection reset by peer)\s*$', line)]
+                if 0 < len(of_the_kill) <= 2:
+                    self.note('a: %d warning(s) about the peer that was killed (rs2k): %s' % (len(of_the_kill), of_the_kill[0].strip()[-60:]))
+                    p2p = [line for line in p2p if line not in of_the_kill]
             self.check(not p2p, 'C++ node %s logged nothing above info about a peer or consensus (%d lines above info in all)' % (n.hostname, len(lines)))
             for line in lines[:8]:
                 self.note('%s: %s' % (n.hostname, line[:260]))
