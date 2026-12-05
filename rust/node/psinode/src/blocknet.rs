@@ -498,17 +498,19 @@ impl Node {
 
     pub(crate) fn recv_block(&mut self, origin: PeerId, request: &BlockMessage) -> ForkResult<()> {
         self.stats.blocks_received += 1;
+        // (Catch-up: a node that only follows takes blocks of the past on
+        // their hash links, `ForkDb::verify_path`.)
+        self.chain.follows = !matches!(self.state, ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate);
         let (state, inserted) = self.chain.insert(request.block.bytes())?;
         if inserted {
             let id = state.expect("inserted");
-            // (Catch-up: `ForkDb::commit` keeps what the header asks to
-            // commit, for when the block has been executed.)
-            self.chain.inserting = Some(id);
-            let accepted = self.on_accept_block_header(&id);
-            self.chain.inserting = None;
-            if let Err(e) = accepted {
-                self.chain.erase(&id);
-                return Err(e);
+            if self.chain.signature_settled(&id) {
+                self.accept_block_header(&id)?;
+            } else {
+                // Taken on its hash link: nothing its header asks for is
+                // done before its signature is settled
+                // (`execute_what_waits`).
+                self.catch_up_unsettled.push(id);
             }
             self.update_last_received(origin, &Xid::of(id))?;
             if self.wait_for_more_of_the_past(&id) {
@@ -519,6 +521,20 @@ impl Node {
             self.update_last_received(origin, &Xid::of(id))?;
         }
         Ok(())
+    }
+
+    /// What the header of a block that was inserted asks of the consensus
+    /// (C++ `on_accept_block_header`); the block is erased if that fails.
+    fn accept_block_header(&mut self, id: &Checksum256) -> ForkResult<()> {
+        // (Catch-up: `ForkDb::commit` keeps what the header asks to
+        // commit, for when the block has been executed.)
+        self.chain.inserting = Some(*id);
+        let accepted = self.on_accept_block_header(id);
+        self.chain.inserting = None;
+        if accepted.is_err() {
+            self.chain.erase(id);
+        }
+        accepted
     }
 
     /// Catch-up (Rust only; `psinode_native::fork_db`, "Catch-up"): whether
@@ -591,6 +607,27 @@ impl Node {
     /// and whatever came with them.
     pub(crate) fn execute_what_waits(&mut self) -> ForkResult<()> {
         self.catch_up_waiting = None;
+        // The signatures of the blocks that were taken on their hash
+        // links, and then what their headers ask for, in the order the
+        // blocks came. A block that is refused here is refused as it
+        // would have been when it came, except that nobody is
+        // disconnected for it: who sent it is not known any more.
+        let unsettled = std::mem::take(&mut self.catch_up_unsettled);
+        if !unsettled.is_empty() {
+            let settled = self.chain.settle_signatures(&unsettled);
+            for id in settled {
+                if self.chain.get_state(&id).is_none() {
+                    // went with a block before it whose header was refused
+                    continue;
+                }
+                if let Err(e) = self.accept_block_header(&id) {
+                    match e {
+                        psinode_native::fork_db::ForkError::ConsensusFailure => return Err(e),
+                        psinode_native::fork_db::ForkError::Other(e) => log::warn!(target: "p2p", "{e}"),
+                    }
+                }
+            }
+        }
         // The pace is that of the run before this one.
         let before = (self.chain.blocks_executed, self.chain.execute_time);
         // (This caller comes back for the rest of a run: the deadline
