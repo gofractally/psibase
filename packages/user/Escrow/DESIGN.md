@@ -385,4 +385,37 @@ to read all events where EC is trustee and thus can interpret the transfer memos
     tag}`". The owner's one-transaction opening needs one added to the wallet's plugin
     (`set-aside`); until then the site cannot open a deal.
 
+24. **Found building the site** (platform and wallet, not the token rule): the
+    platform's permission prompt for the wallet's `set-aside` names the asking app and
+    the user but not what the transaction moves, so the New deal page states the deal
+    itself before the one press; a legacy plugin call is run again after the vault is
+    asked, so it must be deterministic and the page, not the plugin, draws the seed;
+    a UI event arrives before its block can be read, so the page waits for the head
+    block before asking again; `account.callAs` reaches client plugins only, so a page
+    of a legacy plugin checks who it is entered as before each step (a small race
+    remains); the wallet has no page for one address by trustee, kind and tag, so a
+    ticket links to the token's Addresses page; the events reader answers the escrow's
+    own `stepped.data` as null, so the digital memo of a step that moved nothing is not
+    shown; the trustee's `heldBy` list is ordered by token first, so "what waits for
+    me" walks one seek per token.
+
 **Impossible**: nothing in the rule. Every step of the owner's specification maps.
+
+## 9. As built, and not done
+
+Built and run: the core over tokens2's real rule (23 native tests), the service on a
+simulated chain with the real token service (5 chain tests), the query service
+(`escrow+1`; 11 native tests), the plugin (6), the site, and a browser walk of 34 steps
+on a scratch chain with billing on (`ui/e2e/escrow.mjs`): a partial release with a memo,
+collecting, finishing; a refund; a dispute resolved by the agent; a settlement; a claim
+after a short term; a reclaim of an uncollected release. A whole walk of five deals cost
+the buyer about 91,000 units of fuel of the 1,224,000 a new account is given.
+
+The package is not in a boot's default set: `psibase install ... Escrow` after boot. No
+token needs creating: a new account holds the network's token.
+
+Not done: "take back" of a set-aside row is built but was never exercised in a browser
+(the site cannot leave such a row behind); the "history is being indexed" notice is
+untested (it does not arise on a fresh chain); no pass in real Safari; history shows the
+first 50 lines; the action service's one-page memory report was not produced; "the same
+creator, seed and second is refused" is tested natively only.
