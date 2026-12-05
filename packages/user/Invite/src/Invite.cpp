@@ -159,6 +159,9 @@ void Invite::openDeposits()
 {
    auto token = billingToken();
    using Terms = Tokens2::Terms;
+   // This service accepts the billing token: a trustee holds only a token
+   // it has accepted, and offers nothing in one it has not.
+   to<Tokens2>().accept(token);
    // A deposit: its owner pays in (a beneficiary always may) and may take
    // it back out, in part; this service takes from it.
    to<Tokens2>().setOffer(

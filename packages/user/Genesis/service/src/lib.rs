@@ -117,11 +117,8 @@ pub mod service {
         assert!(table.get_index_pk().get(&()).is_none(), "the default token already exists");
 
         let token = Tokens2::call().create(Precision::new(PRECISION).unwrap(), MAX_ISSUED.into());
-        // Ownership is offered to the creator; take it if it did not land.
-        let nft = Tokens2::call().getToken(token).unwrap().nft;
-        if Nft::call().getNft(nft).map(|n| n.owner) != Some(Wrapper::SERVICE) {
-            Nft::call().debit(nft, "".into());
-        }
+        // (This service is the token's issuer from here on, for good:
+        // the issuer of a token is the account that created it.)
         Tokens2::call().mint(token, MAX_ISSUED.into(), "initial issue".into());
         // THE NETWORK'S TOKEN IS BILLED IN, so its issuer (this service)
         // gives up, for good, both rights an issuer has over other
@@ -197,6 +194,7 @@ pub mod service {
         fuel(token, Accounts::SERVICE, ACCOUNTS_FUEL);
         if let Some(first) = producers.first() {
             // The treasury lands in the producer's balance: it accepts the token.
+            Tokens2::call_from(*first).accept(token);
             Tokens2::call_from(*first).setState(token, STATE_ACCEPT);
             pay(token, Address::own(*first), TREASURY, "treasury");
         }
@@ -279,6 +277,11 @@ pub mod service {
             ));
         }
 
+        // The new account accepts the network's token (the network's own
+        // service agreeing to the network token's terms for an account it
+        // is creating: an acceptance, with its event), and lets payments
+        // land; then it is paid.
+        Tokens2::call_from(account).accept(token);
         Tokens2::call_from(account).setState(token, STATE_ACCEPT);
         pay(token, Address::own(account), WELCOME_BALANCE, "Welcome");
         fuel(token, account, welcome_fuel);

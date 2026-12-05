@@ -380,6 +380,7 @@ fn a_symbol_is_bought_with_no_token_to_put_it_on(chain: psibase::Chain) -> Resul
     assert!(refusal(b.create(def)).contains("insufficient"));
     // (Bob accepts the token, state 1, so that what alice sends him lands
     // and does not wait for him.)
+    ::tokens2::Wrapper::push_from(&chain, bob).accept(net).get()?;
     ::tokens2::Wrapper::push_from(&chain, bob).setState(net, 1).get()?;
     tokens.transfer(net, Address::own(alice), Address::own(bob), 2500.into(), "".into(), vec![], 0).get()?;
     ::tokens2::Wrapper::push_from(&chain, bob).transfer(net, Address::own(bob), paid_in(bob), 2500.into(), "".into(), vec![], 0).get()?;

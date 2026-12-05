@@ -72,9 +72,7 @@ pub struct TokenRow {
     pub id: u32,
     pub precision: u8,
     pub flags: u8,
-    pub nft: u32,
-    /// The token's issuer: the account that holds `nft`; the account
-    /// number 0 for nobody.
+    /// The token's issuer: the account that created it, for good.
     pub issuer: AccountNumber,
     /// Issued, retired (destroyed) and authorized. In circulation:
     /// `issued - retired`.
@@ -124,8 +122,27 @@ pub const FLAG_PROVE: u8 = 0x01;
 /// Wait for the receiver's acknowledgement.
 pub const FLAG_WAIT: u8 = 0x02;
 
-/// What an account does with deposits of a token to its balance
-/// (`setState`).
+/// A token's settings (`TokenRow::flags`), as bits; `setTokenConf` takes
+/// the bit's number.
+/// The issuer gave up taking funds by its right.
+pub const TOKEN_UNRECALLABLE: u8 = 1 << 0;
+/// The issuer gave up freezing.
+pub const TOKEN_UNFREEZABLE: u8 = 1 << 1;
+/// The issuer approves its holders (`accept`).
+pub const TOKEN_APPROVES_HOLDERS: u8 = 1 << 2;
+/// The issuer gave up approving its holders, for good.
+pub const TOKEN_OPEN_TO_ALL: u8 = 1 << 3;
+/// The issuer may read every balance and transfer of the token. Given
+/// when the token is created (`createWith`) or never; never taken off.
+pub const TOKEN_ISSUER_SEES_ALL: u8 = 1 << 4;
+
+/// What a token's issuer has recorded for an account (`setHolder`).
+pub const HOLDER_NONE: u8 = 0;
+pub const HOLDER_APPROVED: u8 = 1;
+pub const HOLDER_REJECTED: u8 = 2;
+
+/// What happens to strangers' deposits of a token into an account's
+/// balance (`setState`).
 pub const STATE_ASK: u8 = 0;
 pub const STATE_ACCEPT: u8 = 1;
 pub const STATE_REJECT: u8 = 2;
@@ -195,11 +212,20 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// Creates a token owned by the sender and gives its number.
-    /// `precision` is the number of decimal places shown, at most 8;
-    /// `max_issued` is the most that may ever be minted.
+    /// Creates a token and gives its number. The sender is its issuer,
+    /// for good. `precision` is the number of decimal places shown, at
+    /// most 8; `max_issued` is the most that may ever be minted. The
+    /// token starts with no setting.
     #[action]
     fn create(precision: Precision, max_issued: Quantity) -> u32 {
+        unimplemented!()
+    }
+
+    /// `create`, with the settings the token starts with (`TOKEN_` bits).
+    /// [`TOKEN_ISSUER_SEES_ALL`](super::TOKEN_ISSUER_SEES_ALL) is given
+    /// here or never.
+    #[action]
+    fn createWith(precision: Precision, max_issued: Quantity, settings: u8) -> u32 {
         unimplemented!()
     }
 
@@ -272,10 +298,29 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// What the sender does with deposits of this token to its balance
-    /// from now on: 0 ask (they wait), 1 accept (they land; accepting a
-    /// token is agreeing to its terms, and opens the balance), 2 reject
-    /// (they fail). What it holds and what already waits are untouched.
+    /// Accepting a token: the sender agrees to the terms of the token's
+    /// issuer and may hold the token from now on (its own balance, which
+    /// this opens, and what it holds for others). Fails where the issuer
+    /// rejected the sender in advance, or approves its holders and did
+    /// not approve this one (in advance, or when its service is asked:
+    /// [`issuer`](super::issuer)).
+    #[action]
+    fn accept(token_id: u32) {
+        unimplemented!()
+    }
+
+    /// The token's issuer records, in advance of an account's accepting
+    /// the token, that it is approved or rejected, or takes the record
+    /// away (`HOLDER_` values).
+    #[action]
+    fn setHolder(token_id: u32, account: AccountNumber, holder: u8) {
+        unimplemented!()
+    }
+
+    /// What happens to strangers' deposits of this token into the
+    /// sender's balance from now on: 0 they wait, held under their
+    /// sender; 1 they land; 2 they fail. For an account that has
+    /// accepted the token.
     #[action]
     fn setState(token_id: u32, state: u8) {
         unimplemented!()
@@ -289,8 +334,10 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// Turns one of a token's settings on, by number: 0 unrecallable, 1
-    /// unfreezable. Neither can be turned off. Issuer only.
+    /// Turns one of a token's settings on or off, by number: 0
+    /// unrecallable and 1 unfreezable (neither can be turned off), 2 the
+    /// issuer approves its holders, 3 open to all (cannot be turned
+    /// off). Issuer only.
     #[action]
     fn setTokenConf(token_id: u32, index: u8, enabled: bool) {
         unimplemented!()
@@ -322,15 +369,17 @@ pub mod Service {
         unimplemented!()
     }
 
-    /// What `account` can spend itself. For the account and the token's
-    /// owner; nobody else is told.
+    /// What `account` can spend itself. For the account, and for the
+    /// issuer of a token that was created letting it see all; nobody
+    /// else is told.
     #[action]
     fn getBalance(token_id: u32, account: AccountNumber) -> Quantity {
         unimplemented!()
     }
 
-    /// What is in an escrow. For its trustee, its beneficiary and the
-    /// token's owner; nobody else is told.
+    /// What is in an escrow. For its trustee and its beneficiary, and
+    /// for the issuer of a token that was created letting it see all;
+    /// nobody else is told.
     #[action]
     fn getEscrow(token_id: u32, address: Address) -> Quantity {
         unimplemented!()
@@ -340,12 +389,6 @@ pub mod Service {
     /// token: its settings, or nothing. Public.
     #[action]
     fn getOffer(token_id: u32, account: AccountNumber, kind: u8) -> Option<u8> {
-        unimplemented!()
-    }
-
-    /// From the `nft` service only: an NFT this service issued moved.
-    #[action]
-    fn nftMoved(nft_id: u32, what: u8, from: AccountNumber, to: AccountNumber) {
         unimplemented!()
     }
 
@@ -382,6 +425,12 @@ pub mod Service {
         unimplemented!()
     }
 
+    /// `account` accepted the token.
+    #[event(history)]
+    pub fn accepted(token_id: u32, account: AccountNumber) {
+        unimplemented!()
+    }
+
     /// The merkle event of a movement, emitted when the transfer asked
     /// for it or a standing order on the address it left does.
     #[event(merkle)]
@@ -406,4 +455,38 @@ pub mod Service {
 #[test]
 fn verify_schema() {
     crate::assert_schema_matches_package::<Wrapper>();
+}
+
+/// WHAT A TOKEN'S ISSUER IMPLEMENTS, if it is a service and its token has
+/// the setting that the issuer approves its holders
+/// ([`TOKEN_APPROVES_HOLDERS`]). It is the only call the token service
+/// makes to an issuer: a transfer calls nobody.
+///
+/// For an issuer's author:
+/// - `holderAsks(token_id, account)`: `account` asks to hold the token
+///   and the issuer has recorded nothing for it (`setHolder`). RETURN to
+///   approve; ABORT to reject, with a message for the account (the
+///   acceptance fails with it). The token's number is given: one account
+///   may issue several tokens.
+/// - CHECK THE CALLER: anybody can call this action. Only a call whose
+///   sender is the token service means that an account is asking.
+/// - The token service cannot be entered again while it asks (no
+///   `setHolder` from inside the answer); record what you decide in a
+///   later action if you want it kept.
+/// - An issuer account with no service, or one whose service aborts
+///   every call, approves nobody: with the setting on, only accounts it
+///   approved in advance can accept. It stops NEW acceptances and nothing
+///   else: transfers, the issuer's settings and what accounts hold do
+///   not depend on the issuer's service.
+pub mod issuer {
+    #[crate::service(name = "issuer", dispatch = false, psibase_mod = "crate")]
+    #[allow(unused_variables)]
+    pub mod Service {
+        use crate::AccountNumber;
+
+        #[action]
+        fn holderAsks(token_id: u32, account: AccountNumber) {
+            unimplemented!()
+        }
+    }
 }

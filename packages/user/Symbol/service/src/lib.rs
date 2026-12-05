@@ -472,8 +472,10 @@ pub mod tables {
         pub fn assign(token_id: u32, symbol: AccountNumber, owner: AccountNumber) {
             let sym = Symbol::get_assert(symbol);
             let token = tokens2::Wrapper::call().getToken(token_id).expect("token not found");
+            // (A token's issuer is the account that created it: the token
+            // row says who.)
             assert_eq!(
-                Nft::call().getNft(token.nft).map(|n| n.owner),
+                Some(token.issuer),
                 Some(owner),
                 "only the token's owner may give it a symbol",
             );
@@ -508,8 +510,10 @@ pub mod tables {
         /// token's owner, as for any other.
         pub fn buy(token_id: u32, symbol: AccountNumber, max_price: u64, buyer: AccountNumber) {
             let token = tokens2::Wrapper::call().getToken(token_id).expect("token not found");
+            // (A token's issuer is the account that created it: the token
+            // row says who.)
             assert_eq!(
-                Nft::call().getNft(token.nft).map(|n| n.owner),
+                Some(token.issuer),
                 Some(buyer),
                 "only the token's owner may give it a symbol",
             );
@@ -543,8 +547,10 @@ pub mod tables {
         pub fn unassign(token_id: u32, owner: AccountNumber) {
             let row = Self::of_token(token_id).expect("token has no symbol");
             let token = tokens2::Wrapper::call().getToken(token_id).expect("token not found");
+            // (A token's issuer is the account that created it: the token
+            // row says who.)
             assert_eq!(
-                Nft::call().getNft(token.nft).map(|n| n.owner),
+                Some(token.issuer),
                 Some(owner),
                 "only the token's owner may take its symbol off",
             );
@@ -801,22 +807,17 @@ pub mod service {
     /// Creates a `tokens2` token for the sender with a symbol the sender
     /// owns, in one action, and gives the token's number.
     ///
-    /// The steps that are the sender's own (creating the token, accepting
-    /// its ownership, offering the symbol's NFT) are done as the sender,
-    /// which needs the sender to have allowed it for this call: send this
-    /// action through `transact.runAs` with `tokens2.create`, `nft.debit`
-    /// and `nft.credit` allowed. The numbers involved never have to
+    /// The steps that are the sender's own (creating the token, of which
+    /// the sender is then the issuer, and offering the symbol's NFT) are
+    /// done as the sender, which needs the sender to have allowed it for
+    /// this call: send this action through `transact.runAs` with
+    /// `tokens2.create` and `nft.credit` allowed. The numbers involved never have to
     /// travel to the sender and back.
     #[action]
     fn newToken(symbol: AccountNumber, precision: Precision, max_issued: Quantity) -> u32 {
         let sender = get_sender();
         let token_id = tokens2::Wrapper::call_as(sender).create(precision, max_issued);
-        let token = tokens2::Wrapper::call().getToken(token_id).unwrap();
-        // Ownership is offered to the sender; if their own setting did
-        // not already accept it, accept it for them.
-        if Nft::call().getNft(token.nft).map(|n| n.owner) != Some(sender) {
-            Nft::call_as(sender).debit(token.nft, "token ownership".into());
-        }
+        // (Created as the sender, who is its issuer from then on.)
         let sym = Symbol::get_assert(symbol);
         Nft::call_as(sender).credit(sym.ownerNft, get_service(), "symbol for a token".into());
         Assigned::assign(token_id, symbol, sender);

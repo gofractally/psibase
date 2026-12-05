@@ -95,6 +95,9 @@ pub fn one_address(
     Ok(Some((trustee, beneficiary, kind.unwrap_or(tokens2_core::kind::NONE), tag.to_ascii_lowercase())))
 }
 
+/// The refusal of an issuer's question about what is not its own.
+pub const NOT_SEEN: &str = "permission denied: a token's holders and its whole history are read by its issuer, and only where the token was created to let its issuer see all";
+
 /// A page size as asked for, held to what one query may return.
 pub fn page_size(asked: Option<i32>) -> Option<i32> {
     asked.map(|n| n.clamp(0, MAX_IDS as i32))
@@ -104,7 +107,7 @@ pub fn page_size(asked: Option<i32>) -> Option<i32> {
 #[allow(non_snake_case)]
 mod service {
     use crate::pages::{self, connection, cursor};
-    use crate::types::{Activity, AddressRow, OwnedToken, Token};
+    use crate::types::{Activity, AddressRow, Token};
     use crate::{page_size, DEFAULT_PAGE, MAX_IDS};
     use async_graphql::connection::Connection;
     use async_graphql::*;
@@ -122,6 +125,12 @@ mod service {
 
     /// The head block's number, as of this request: what every read made
     /// while answering it sees.
+    /// Whether `asker` is the issuer of a token that was created letting
+    /// its issuer read every balance and transfer of it.
+    fn sees_all(chain: &Chain, token: u32, asker: u64) -> bool {
+        chain.token(token).is_some_and(|t| t.issuer == asker && t.flags & tokens2_core::token_flag::ISSUER_SEES_ALL != 0)
+    }
+
     fn head_block() -> u32 {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
         kv_get::<StatusRow, _>(&native, &status_key())
@@ -249,9 +258,10 @@ mod service {
         /// `beneficiary` under a kind and a tag (the tag empty, or 32 hex
         /// digits); an account's own balance is the address with the
         /// account as both, kind 0 and no tag. Nothing if there is no
-        /// row. For its trustee, its beneficiary and the token's issuer,
-        /// as the service's own `getEscrow`; anybody else is refused. One
-        /// read by key.
+        /// row. For its trustee and its beneficiary; and for the issuer
+        /// of a token that was created letting its issuer see all, and
+        /// of no other. As the service's own `getEscrow`; anybody else
+        /// is refused. One read by key.
         async fn address(
             &self,
             tokenId: u32,
@@ -267,10 +277,9 @@ mod service {
             }
             let chain = ledger();
             let asker = self.user.map(|user| user.value);
-            let issues = |account: u64| chain.token(tokenId).is_some_and(|t| t.issuer == account);
-            if !asker.is_some_and(|asker| addr.has(asker) || issues(asker)) {
+            if !asker.is_some_and(|asker| addr.has(asker) || sees_all(&chain, tokenId, asker)) {
                 return Err(async_graphql::Error::new(
-                    "permission denied: an address is read by its trustee, its beneficiary and the token's issuer",
+                    "permission denied: an address is read by its trustee and its beneficiary, and by the issuer of a token created to let its issuer see all",
                 ));
             }
             Ok(chain.at(tokenId, &addr).map(|row| AddressRow::new(tokenId, &addr, &row)))
@@ -315,40 +324,117 @@ mod service {
             Ok(ids.into_iter().map(|id| read_token(&chain, id)).collect())
         }
 
-        /// The tokens `user` controls, and those whose control has been
-        /// offered to `user` and waits to be taken (`ownershipPending`):
-        /// a token `user` has just created, or one its owner is handing
-        /// over. A connection, by the token's number; a cursor is that
-        /// number. The user only: what an account controls is listed for
-        /// that account and nobody else.
-        ///
-        /// Read from the account's own records, which this service keeps
-        /// as the `nft` service tells it of each movement of a token's
-        /// NFT: nothing is searched and `nft` is not asked.
-        async fn ownedTokens(
+        /// The tokens `user` issues: those it created (a token's issuer
+        /// never changes). A connection, by the token's number; a cursor
+        /// is that number. The user only. Read from a list by issuer
+        /// that is written when a token is created: nothing is searched.
+        async fn issuedTokens(
             &self,
             user: AccountNumber,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<Connection<String, OwnedToken>> {
+        ) -> async_graphql::Result<Connection<String, Token>> {
             self.check_user_auth(user)?;
             let (after, before) =
                 (cursor(&after, pages::token_from_cursor)?, cursor(&before, pages::token_from_cursor)?);
             let slice = pages::slice(first, last, after, before, (Bound::Unbounded, Bound::Unbounded))?;
             let chain = ledger();
-            let rows = chain.owned_of(user.value, &slice);
-            // A token in the list that is no longer a token (none is ever
-            // removed today) would be left out of the page, not fail it.
+            let rows = chain.issued_by(user.value, &slice);
             let (previous, next) =
                 if slice.from_end { (rows.more, before.is_some()) } else { (after.is_some(), rows.more) };
             let mut answer = Connection::new(previous, next);
-            answer.edges.extend(rows.rows.into_iter().filter_map(|(id, ownership_pending)| {
-                let token = read_token(&chain, id)?;
-                Some(async_graphql::connection::Edge::new(pages::token_cursor(&id), OwnedToken { token, ownership_pending }))
+            answer.edges.extend(rows.rows.into_iter().filter_map(|(id, ())| {
+                Some(async_graphql::connection::Edge::new(pages::token_cursor(&id), read_token(&chain, id)?))
             }));
             Ok(answer)
+        }
+
+        /// What the issuer of a token has recorded for `account` in
+        /// advance of its accepting the token: 0 nothing, 1 approved, 2
+        /// rejected. For the account itself and the token's issuer (who
+        /// recorded it); anybody else is refused.
+        async fn holder(&self, tokenId: u32, account: AccountNumber) -> async_graphql::Result<u8> {
+            let chain = ledger();
+            let asker = self.user.map(|user| user.value);
+            let issues = |asker: u64| chain.token(tokenId).is_some_and(|t| t.issuer == asker);
+            if !asker.is_some_and(|asker| asker == account.value || issues(asker)) {
+                return Err(async_graphql::Error::new(
+                    "permission denied: what an issuer recorded for an account is told to that account and to the issuer",
+                ));
+            }
+            Ok(tokens2_core::Holder::to_u8(chain.holder(tokenId, account.value)))
+        }
+
+        /// THE HOLDERS OF A TOKEN, FOR ITS ISSUER, where the token was
+        /// created letting its issuer see all: the own balances of the
+        /// accounts that accepted it, by account; a cursor is an account.
+        /// `user` is the issuer. For any other token, and for anybody
+        /// else, it is refused: a token's holders are nobody's to list
+        /// unless the token said so when it was created.
+        async fn holders(
+            &self,
+            user: AccountNumber,
+            tokenId: u32,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> async_graphql::Result<Connection<String, AddressRow>> {
+            self.check_user_auth(user)?;
+            let chain = ledger();
+            if !sees_all(&chain, tokenId, user.value) {
+                return Err(async_graphql::Error::new(crate::NOT_SEEN));
+            }
+            let after = cursor(&after, |text| AccountNumber::from_exact(text).ok().map(|a| a.value))?;
+            let slice = pages::slice(first, None, after, None, (Bound::Unbounded, Bound::Unbounded))?;
+            let rows = chain.holders_of(tokenId, &slice);
+            let mut answer = Connection::new(after.is_some(), rows.more);
+            answer.edges.extend(rows.rows.into_iter().filter_map(|(account, ())| {
+                let addr = Addr::own(account);
+                let row = chain.at(tokenId, &addr)?;
+                Some(async_graphql::connection::Edge::new(
+                    AccountNumber::new(account).to_string(),
+                    AddressRow::new(tokenId, &addr, &row),
+                ))
+            }));
+            Ok(answer)
+        }
+
+        /// THE WHOLE HISTORY OF A TOKEN, FOR ITS ISSUER, where the token
+        /// was created letting its issuer see all: every movement of it,
+        /// whoever's. `user` is the issuer. For any other token it is
+        /// refused, though the stored events exist: what is stored is
+        /// not thereby anybody's to read. (An issuer that wants to follow
+        /// its token's transfers as they happen asks this again.)
+        #[pql(skip)]
+        async fn tokenHistory(
+            &self,
+            user: AccountNumber,
+            tokenId: u32,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<EventConnection<Activity>> {
+            self.check_user_auth(user)?;
+            if !sees_all(&ledger(), tokenId, user.value) {
+                return Err(async_graphql::Error::new(crate::NOT_SEEN));
+            }
+            if first.is_some() && last.is_some() {
+                return Err(async_graphql::Error::new("give `first` or `last`, not both"));
+            }
+            let first = page_size(first);
+            let last = match (first, page_size(last)) {
+                (None, None) => Some(DEFAULT_PAGE),
+                (_, last) => last,
+            };
+            EventQuery::new("history.tokens2.transferred")
+                .condition(format!("token_id = {tokenId}"))
+                .first(first)
+                .last(last)
+                .before(before)
+                .after(after)
+                .query()
         }
 
         /// The block this answer was read at: the head block. `history`

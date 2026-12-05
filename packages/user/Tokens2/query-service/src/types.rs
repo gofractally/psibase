@@ -24,8 +24,9 @@ pub struct Token {
     pub precision: u8,
     /// `tokens2_core::token_flag` bits.
     pub flags: u8,
-    /// Whoever holds this NFT owns the token.
-    pub nft: u32,
+    /// The token's issuer: the account that created it, for good. Its
+    /// service and its site are the token's terms.
+    pub issuer: String,
     pub issued: String,
     /// What was destroyed: the amount at the retired address.
     pub retired: String,
@@ -45,7 +46,7 @@ impl Token {
             id,
             precision: info.precision,
             flags: info.flags,
-            nft: info.nft,
+            issuer: name(info.issuer),
             issued: info.issued.to_string(),
             retired: info.retired.to_string(),
             max_issued: info.max_issued.to_string(),
@@ -58,15 +59,6 @@ impl Token {
 /// A token's details as of this request, by its number.
 pub fn token_details(id: u32) -> Option<Token> {
     view::read_token(&Chain::reader(tokens2::SERVICE), id).map(|info| Token::new(id, &info))
-}
-
-/// A token on its owner's page: the token's details, and whether the
-/// account still has to accept its ownership.
-#[derive(SimpleObject, psio::GraphqlObject)]
-pub struct OwnedToken {
-    pub token: Token,
-    /// The token's NFT was sent to the account and is not yet accepted.
-    pub ownership_pending: bool,
 }
 
 /// THE ROW OF AN ADDRESS, as its trustee and its beneficiary read it:

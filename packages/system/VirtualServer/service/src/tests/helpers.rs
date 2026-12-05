@@ -91,6 +91,8 @@ pub(super) fn buy_fuel(
 }
 
 pub(super) fn accept(chain: &psibase::Chain, token: TID, account: AccountNumber) {
+    // (Accepting the token, then letting what is sent land.)
+    Tokens2::push_from(chain, account).accept(token).get().unwrap();
     Tokens2::push_from(chain, account)
         .setState(token, STATE_ACCEPT)
         .get()

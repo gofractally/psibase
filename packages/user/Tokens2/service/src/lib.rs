@@ -104,8 +104,13 @@ pub mod service {
         let chain = reading();
         let sender = get_sender().value;
         // The token row is read only for a caller that is neither party:
-        // a trustee reading what it holds makes one get.
-        if !a.has(sender) && chain.token(token_id).map(|t| t.issuer) != Some(sender) {
+        // a trustee reading what it holds makes one get. The issuer is
+        // answered about others' addresses only for a token that was
+        // created letting it see all.
+        let sees_all = |t: tokens2_core::ledger::Token| {
+            t.issuer == sender && t.flags & tokens2_core::token_flag::ISSUER_SEES_ALL != 0
+        };
+        if !a.has(sender) && !chain.token(token_id).is_some_and(sees_all) {
             abort_message(Error::Unauthorized.message());
         }
         chain.at(token_id, a).map_or(0, |r| r.amount).into()
@@ -139,19 +144,34 @@ pub mod service {
                 );
             }
             add_index("tokenLog", 0);
-            // To be told by `nft` of every movement of the NFTs this
-            // service issues, each of which changes somebody's list of
-            // tokens (`nftMoved`).
-            psibase::services::nft::Wrapper::call().setNotify(psibase::services::nft::notify::ALL);
+            // A token's whole history, for an issuer that sees all.
+            add_index("transferred", 0);
+            add_index("accepted", 0);
+            add_index("accepted", 1);
         }
     }
 
-    /// Creates a token owned by the sender and gives its number.
-    /// `precision` is the number of decimal places shown, at most 8;
-    /// `max_issued` is the most that may ever be minted.
+    /// Creates a token and gives its number. THE SENDER IS ITS ISSUER,
+    /// FOR GOOD: no action changes a token's issuer. `precision` is the
+    /// number of decimal places shown, at most 8; `max_issued` is the
+    /// most that may ever be minted. The token starts with no setting:
+    /// its issuer may take from and freeze any address of it (until it
+    /// gives those rights up), anyone may accept it, and its issuer
+    /// reads nothing of it but what it is a party of.
     #[action]
     fn create(precision: Precision, max_issued: Quantity) -> u32 {
-        run(Action::Create { precision: precision.value(), max_issued: max_issued.value }).unwrap()
+        run(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: 0 }).unwrap()
+    }
+
+    /// `create`, with the settings the token starts with (the bits of
+    /// `setTokenConf`: 1 unrecallable, 2 unfreezable, 4 the issuer
+    /// approves holders, 8 open to all, 16 THE ISSUER SEES ALL). The last
+    /// is given here or never, and is never taken off: whether the
+    /// issuer may read every balance and transfer of its token is fixed
+    /// when the token is registered.
+    #[action]
+    fn createWith(precision: Precision, max_issued: Quantity, settings: u8) -> u32 {
+        run(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: settings }).unwrap()
     }
 
     /// ALIAS of `transfer`: from `{sender, sender, unissued}` to the
@@ -266,10 +286,42 @@ pub mod service {
         run(Action::Freeze { token: token_id, addr: addr(&address), frozen });
     }
 
-    /// What the sender does with deposits of this token to its balance
-    /// from now on: 0 ask (they wait), 1 accept (they land; accepting a
-    /// token is agreeing to its terms), 2 reject (they fail). What it
-    /// holds and what already waits are untouched.
+    /// ACCEPTING A TOKEN: the sender agrees to the terms of the token's
+    /// issuer, which is what lets it hold the token at all: its own
+    /// balance, and anything it holds for others. It opens the sender's
+    /// balance, empty, which stays from then on. An account that has not
+    /// accepted a token is paid nothing into its balance (what is sent
+    /// to it is held under the sender) and claims nothing.
+    ///
+    /// Where the issuer has rejected the sender in advance (`setHolder`)
+    /// this fails; where the issuer approves its holders (`setTokenConf`
+    /// 2) it succeeds only if the issuer approved the sender in advance
+    /// or, with nothing recorded, the issuer's own service approves:
+    /// this service calls `holderAsks(token_id, account)` on the issuer's
+    /// account, and the acceptance fails if that call does.
+    #[action]
+    fn accept(token_id: u32) {
+        run(Action::Accept { token: token_id });
+    }
+
+    /// The token's issuer records, in advance of an account's accepting
+    /// the token, that it is approved (1) or rejected (2), or takes the
+    /// record away (0). It does nothing to what an account already
+    /// holds. Refused once the token is open to all, except to take a
+    /// record away.
+    #[action]
+    fn setHolder(token_id: u32, account: AccountNumber, holder: u8) {
+        let Some(holder) = tokens2_core::Holder::from_u8(holder) else {
+            abort_message(Error::BadState.message());
+        };
+        run(Action::SetHolder { token: token_id, account: account.value, holder });
+    }
+
+    /// What happens to strangers' deposits of this token into the
+    /// sender's balance from now on: 0 they wait, held under their
+    /// sender; 1 they land; 2 they fail. For an account that has accepted
+    /// the token (`accept`). What it holds and what already waits are
+    /// untouched.
     #[action]
     fn setState(token_id: u32, state: u8) {
         let state = match State::from_u8(state) {
@@ -289,10 +341,13 @@ pub mod service {
         run(Action::SetOffer { token: token_id, kind, terms });
     }
 
-    /// Turns one of a token's settings on, by number: 0 unrecallable
-    /// (the issuer gives up its right to transfer from any address), 1
-    /// unfreezable (it gives up freezing). Neither can be turned off.
-    /// Issuer only.
+    /// Turns one of a token's settings on or off, by number. Issuer only.
+    /// 0 unrecallable (the issuer gives up its right to transfer from any
+    /// address) and 1 unfreezable (it gives up freezing): neither can be
+    /// turned off. 2 the issuer approves its holders (`accept`): on and
+    /// off, until 3 open to all, which gives that up for good. 4 (the
+    /// issuer sees all) is fixed when the token is created and is
+    /// refused here.
     #[action]
     fn setTokenConf(token_id: u32, index: u8, enabled: bool) {
         run(Action::SetTokenConf { token: token_id, index, enabled });
@@ -352,17 +407,6 @@ pub mod service {
         reading().offer(account.value, token_id, kind)
     }
 
-    /// From the `nft` service and nobody else: an NFT this service
-    /// issued, which carries the control of a token, moved by somebody
-    /// else's act (`what` is one bit of `nft`'s `notify`: offered, an
-    /// offer taken back, taken, burned). Keeps each account's list of the
-    /// tokens it controls and is offered, which `ownedTokens` reads. It
-    /// refuses no movement.
-    #[action]
-    fn nftMoved(nft_id: u32, what: u8, from: AccountNumber, to: AccountNumber) {
-        run(Action::NftMoved { nft: nft_id, what, from: from.value, to: to.value });
-    }
-
     // The stored history, until the node's own history index is fed from
     // the events it is given.
 
@@ -399,6 +443,11 @@ pub mod service {
     #[event(history)]
     pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {}
 
+    /// THE HISTORY EVENT OF AN ACCEPTANCE: `account` accepted the token,
+    /// agreeing to its issuer's terms.
+    #[event(history)]
+    pub fn accepted(token_id: u32, account: AccountNumber) {}
+
     /// THE MERKLE EVENT OF A MOVEMENT (`proven`: a service's events
     /// share one namespace), emitted when the transfer asked
     /// for it or a standing order on the address it left does.
@@ -432,8 +481,11 @@ pub(crate) mod stored {
         let n = AccountNumber::new;
         let log = Wrapper::emit().history();
         match event.clone() {
-            Event::TokenCreated { token, precision, max_issued, .. } => {
-                log.tokenLog(token, kind, max_issued, n(precision as u64));
+            Event::TokenCreated { token, max_issued, issuer, .. } => {
+                log.tokenLog(token, kind, max_issued, n(issuer));
+            }
+            Event::Accepted { token, account, .. } => {
+                log.accepted(token, n(account));
             }
             Event::TokenFlagsSet { token, flags } => {
                 log.tokenLog(token, kind, flags as u64, n(0));

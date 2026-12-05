@@ -1,17 +1,15 @@
 //! The ledger the rules run against, as this service's tables and its
-//! calls to `accounts`, `nft`, `sites` and `transact`.
+//! calls to `accounts`, `sites`, `transact` and (one) a token's issuer.
 
 use crate::tables::tables::*;
 use psibase::services::accounts::Wrapper as Accounts;
-use psibase::services::nft::Wrapper as Nfts;
 use psibase::services::sites::Wrapper as Sites;
 use psibase::services::transact::Wrapper as Transact;
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use tokens2_core::events::{self, Audience, Event, Kind};
 use core::ops::Bound;
 use tokens2_core::ledger::{take_rows, Addr, Config, IconType, Ledger, LedgerRead, Row, RowKey, Rows, Slice, Token};
-use tokens2_core::owned::{self, Entry};
-use tokens2_core::{Account, Amount, Hash, Nid, Tid};
+use tokens2_core::{Account, Amount, Hash, Holder, Tid};
 
 /// The tables of `service`. A query service reads another account's
 /// tables and never writes.
@@ -85,7 +83,6 @@ impl Ledger for Chain {
             id: r.id,
             precision: r.precision,
             flags: r.flags,
-            nft: r.nft,
             issuer: r.issuer.value,
             issued: r.issued,
             retired: r.retired,
@@ -98,7 +95,6 @@ impl Ledger for Chain {
             id: t.id,
             precision: t.precision,
             flags: t.flags,
-            nft: t.nft,
             issuer: AccountNumber::new(t.issuer),
             issued: t.issued,
             retired: t.retired,
@@ -173,46 +169,34 @@ impl Ledger for Chain {
             None => table.erase(&(acct(trustee), token, kind)),
         }
     }
-    fn owned_at(&self, account: Account, token: Tid) -> Option<(Tid, Vec<Entry>)> {
-        // One seek: the last row whose key is not above (account, token),
-        // if it is this account's. The range has no lower end on purpose:
-        // the table library's reverse iteration does not give the row
-        // whose key IS a range's lower end, and an account's first
-        // record, (account, 0), would be exactly there.
-        let a = acct(account);
-        table!(self, OwnedTable)
-            .get_index_pk()
-            .range(..=(a, token))
-            .next_back()
-            .filter(|row| row.account == a)
-            .map(|row| (row.start, row.entries))
+    fn holder(&self, token: Tid, account: Account) -> Option<Holder> {
+        table!(self, HolderTable).get_index_pk().get(&(token, acct(account))).and_then(|r| Holder::from_u8(r.holder).flatten())
     }
-    fn set_owned(&mut self, account: Account, start: Tid, entries: Option<Vec<Entry>>) {
-        let table = table!(self, OwnedTable);
-        match entries {
-            Some(entries) => table.put(&OwnedRow { account: acct(account), start, entries }).unwrap(),
-            None => table.erase(&(acct(account), start)),
+    fn set_holder(&mut self, token: Tid, account: Account, holder: Option<Holder>) {
+        let table = table!(self, HolderTable);
+        match holder {
+            Some(_) => table.put(&HolderRow { token, account: acct(account), holder: Holder::to_u8(holder) }).unwrap(),
+            None => table.erase(&(token, acct(account))),
         }
     }
-    fn token_of_nft(&self, nft: Nid) -> Option<Tid> {
-        table!(self, TokenTable).get_index_by_nft().get(&nft).map(|row| row.id)
+    fn list_issued(&mut self, issuer: Account, token: Tid) {
+        // (Write-only: see `set_row`.)
+        IssuedTable::with_mode(psibase::KvMode::Write).put(&IssuedRow { issuer: acct(issuer), token }).unwrap();
     }
-    fn nft_service(&self) -> Account {
-        psibase::services::nft::SERVICE.value
+    fn list_holder(&mut self, token: Tid, account: Account) {
+        AcceptedTable::with_mode(psibase::KvMode::Write).put(&AcceptedRow { token, account: acct(account) }).unwrap();
     }
     fn account_exists(&self, account: Account) -> bool {
         Accounts::call().exists(acct(account))
     }
-    fn nft_owner(&self, nft: Nid) -> Option<Account> {
-        Nfts::call().getNft(nft).map(|n| n.owner.value)
-    }
-    fn nft_mint(&mut self) -> Nid {
-        Nfts::call().mint(None)
-    }
-    fn nft_credit(&mut self, nft: Nid, to: Account, _token: Tid) {
-        // Straight to `to` if it accepts NFTs automatically, as an
-        // account does unless it has said otherwise; else it waits.
-        Nfts::call().transfer(nft, acct(to), "token ownership".into());
+    fn holder_asks(&mut self, issuer: Account, token: Tid, account: Account) -> bool {
+        // THE ONE CALL TO A TOKEN'S ISSUER. Returning is approval. A
+        // refusal does not return: the issuer's service aborts with its
+        // own message, and an issuer account with no service cannot be
+        // called at all; either way the acceptance fails. (The issuer's
+        // service cannot enter this one again while it is asked.)
+        psibase::services::tokens2::issuer::Wrapper::call_to(acct(issuer)).holderAsks(token, acct(account));
+        true
     }
     fn file_size(&self, hash: &Hash) -> Option<u32> {
         Sites::call().getSize(*hash)
@@ -358,38 +342,19 @@ impl LedgerRead for Chain {
             });
         take_rows(rows, slice.limit, slice.from_end)
     }
-    fn owned_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, bool> {
+    fn issued_by(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, ()> {
         let a = acct(account);
-        let table = table!(self, OwnedTable);
+        let table = table!(self, IssuedTable);
         let index = table.get_index_pk();
-        // The record that holds the slice's first token starts at or
-        // below it: one lookup backwards finds where to begin, and the
-        // records from there on are read only as far as the page goes.
-        let first = match slice.from {
-            Bound::Included(token) | Bound::Excluded(token) => {
-                // (No lower end: see `owned_at`.)
-                index.range(..=(a, token)).next_back().filter(|row| row.account == a).map_or(0, |row| row.start)
-            }
-            Bound::Unbounded => 0,
-        };
-        let last = match slice.to {
-            Bound::Included(token) | Bound::Excluded(token) => token,
-            Bound::Unbounded => u32::MAX,
-        };
-        let within = (slice.from, slice.to);
-        // The stretch begins with the record (a, first), which is a row.
-        // Its lower end is the key just before that one, left out: a page
-        // from the end is read in reverse, and the table library's reverse
-        // iteration does not give a row whose key is an included lower
-        // end (see `owned_at`). An account's number is never 0.
-        let before = match first.checked_sub(1) {
-            Some(below) => (a, below),
-            None => (AccountNumber::new(a.value.wrapping_sub(1)), u32::MAX),
-        };
+        let rows = index.range(stretch(slice, |token| (a, token), (a, 0), (a, u32::MAX))).map(|r| (r.token, ()));
+        take_rows(rows, slice.limit, slice.from_end)
+    }
+    fn holders_of(&self, token: Tid, slice: &Slice<Account>) -> Rows<Account, ()> {
+        let table = table!(self, AcceptedTable);
+        let index = table.get_index_pk();
         let rows = index
-            .range((Bound::Excluded(before), Bound::Included((a, last))))
-            .flat_map(|row| row.entries.into_iter().map(|e| (owned::token_of(e), owned::is_offered(e))))
-            .filter(|(token, _)| core::ops::RangeBounds::contains(&within, token));
+            .range(stretch(slice, |account| (token, acct(account)), (token, LOWEST), (token, HIGHEST)))
+            .map(|r| (r.account.value, ()));
         take_rows(rows, slice.limit, slice.from_end)
     }
 }

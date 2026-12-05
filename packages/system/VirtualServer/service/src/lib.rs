@@ -294,15 +294,18 @@ mod service {
 
         BillingConfig::initialize(fee_receiver, token);
 
+        // THIS SERVICE ACCEPTS THE BILLING TOKEN: its own act (`accept`,
+        // with its event), which is what lets it hold the token as a
+        // trustee at all, the fuel escrows it offers below among them. It
+        // opens this service's balance row, which stays from then on:
+        // settlement moves each payer's charge into that balance and may
+        // allocate nothing, so the row has to be there before the first
+        // settlement. Deposits by others land.
+        Tokens2::call().accept(token);
+        Tokens2::call().setState(token, psibase::services::tokens2::STATE_ACCEPT);
         for (kind, terms) in fuel::offers() {
             Tokens2::call().setOffer(token, kind, Some(terms));
         }
-        // This service accepts the billing token: its own act, which opens
-        // its balance row and keeps it (a balance that says something
-        // other than "ask" is stored at zero too). Settlement moves each
-        // payer's charge into that balance and may allocate nothing: the
-        // row has to be there before the first settlement, and stay.
-        Tokens2::call().setState(token, psibase::services::tokens2::STATE_ACCEPT);
         // The row settlement adds this receiver's fees to
         FeesOwed::open(fee_receiver);
 

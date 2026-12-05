@@ -7,7 +7,6 @@
 
 use crate::tables::tables::*;
 use crate::{Address, Wrapper};
-use psibase::services::nft;
 use psibase::services::token_types::{Precision, Quantity};
 use psibase::*;
 use std::collections::BTreeSet;
@@ -26,14 +25,16 @@ fn whole(hi: u64, lo: u64) -> u128 {
     (u128::from(hi) << 64) | u128::from(lo)
 }
 
-/// Makes sure `account` holds the NFT that carries a token's ownership:
-/// it arrives directly unless the account has asked to accept NFTs by hand.
-fn own(chain: &Chain, account: AccountNumber, nft_id: u32) -> Result<(), psibase::Error> {
-    let holder = nft::Wrapper::push(chain).getNft(nft_id).get()?.unwrap().owner;
-    if holder != account {
-        nft::Wrapper::push_from(chain, account).debit(nft_id, "".into()).get()?;
+/// Every account of a test accepts a token (those that exist: the others'
+/// actions fail and are nothing), so that the test's claims and set-ups
+/// are of accounts that hold the token by its terms. Accepting changes
+/// nothing of what arrives: a payment to an account that has only
+/// accepted still waits.
+fn all_accept(chain: &Chain, token: u32) {
+    for name in ["alice", "bob", "carol", "dave", "erin", "exchange", "vserver", "shop", "bank", "keeper"] {
+        let account = AccountNumber::from_exact(name).unwrap();
+        let _ = Wrapper::push_from(chain, account).accept(token).trace.error_text();
     }
-    Ok(())
 }
 
 /// What `push` answers for an action whose arguments their types refuse.
@@ -52,9 +53,14 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
     // first.
     let text = |memo: String| Memo::new(memo).map_err(|_| OUT_OF_RANGE.to_string());
     match action.clone() {
-        Action::Create { precision, max_issued } => {
+        Action::Create { precision, max_issued, flags } => {
             let precision = Precision::new(precision).map_err(|_| OUT_OF_RANGE.to_string())?;
-            let r = w.create(precision, Quantity::new(max_issued));
+            // (`create` is `createWith` no settings.)
+            let r = if flags == 0 {
+                w.create(precision, Quantity::new(max_issued))
+            } else {
+                w.createWith(precision, Quantity::new(max_issued), flags)
+            };
             match r.trace.error_text() {
                 Some(error) => Err(error),
                 None => Ok(Some(r.get().unwrap())),
@@ -91,18 +97,10 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
         Action::SetSymbol { token, symbol } => {
             done(w.setSymbol(token, (symbol != 0).then(|| AccountNumber::new(symbol))))
         }
-        Action::NftMoved { nft, what, from, to } => done(w.nftMoved(nft, what, n(from), n(to))),
-    }
-}
-
-/// The NFT numbers differ between the model and a chain that has other
-/// NFTs, and nothing else may.
-fn without_nft(event: Event) -> Event {
-    match event {
-        Event::TokenCreated { token, precision, max_issued, .. } => {
-            Event::TokenCreated { token, precision, max_issued, nft: 0 }
+        Action::Accept { token } => done(w.accept(token)),
+        Action::SetHolder { token, account, holder } => {
+            done(w.setHolder(token, n(account), tokens2_core::Holder::to_u8(holder)))
         }
-        other => other,
     }
 }
 
@@ -120,11 +118,10 @@ fn assert_same_events(chain: &Chain, model: &mut MemLedger, at: usize) {
             let (audience, body) = events::unpack(&e.event).expect("a packed event");
             let (service, event) = events::unpack_body(body).expect("one of this service's events");
             assert_eq!(service, Wrapper::SERVICE.value);
-            (audience, without_nft(event))
+            (audience, event)
         })
         .collect();
-    let expected: Vec<(Audience, Event)> =
-        model.take_events().into_iter().map(|(a, e)| (a, without_nft(e))).collect();
+    let expected: Vec<(Audience, Event)> = model.take_events();
     if emitted.len() != expected.len() {
         for (i, event) in emitted.iter().enumerate() {
             println!("chain {i}: {event:?}");
@@ -152,8 +149,9 @@ fn waiting(chain: &Chain) -> BTreeSet<u128> {
 /// MODEL == CHAIN, ROW FOR ROW. Every row the model has is on the chain
 /// with the same value, and the chain has no row the model lacks: the
 /// tokens with their totals and their issuer, every address row, every
-/// offer, the display index of what trustees hold, the lists of who
-/// controls which token.
+/// offer, what issuers recorded for accounts, and the display indexes:
+/// what trustees hold, the tokens each account issues, who accepted a
+/// token whose issuer sees all.
 fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     let s = &model.state;
 
@@ -198,16 +196,23 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
         .collect();
     assert_eq!(listed, s.by_trustee, "what trustees hold, at {at}");
 
-    // Who controls which token: the same records, the same entries.
-    let owned: Vec<_> = chain.open::<_, OwnedTable>().get_index_pk().iter().collect();
-    assert_eq!(owned.len(), s.owned.len(), "records of who controls what at {at}");
-    for row in owned {
-        let want = s
-            .owned
-            .get(&(row.account.value, row.start))
-            .unwrap_or_else(|| panic!("the chain has a record of {}'s tokens from {} at {at}", row.account, row.start));
-        assert_eq!(&row.entries, want, "{}'s tokens from {} at {at}", row.account, row.start);
+    // What issuers recorded for accounts in advance.
+    let holders: Vec<_> = chain.open::<_, HolderTable>().get_index_pk().iter().collect();
+    assert_eq!(holders.len(), s.holders.len(), "holder records at {at}");
+    for row in holders {
+        let want = s.holders.get(&(row.token, row.account.value)).copied();
+        assert_eq!(tokens2_core::Holder::from_u8(row.holder), Some(want), "what is recorded for {} at {at}", row.account);
+        assert!(want.is_some(), "the chain has a record for {} at {at}", row.account);
     }
+
+    // The tokens each account issues, and who accepted a token whose
+    // issuer sees all: display indexes, in the write-only database.
+    let issued: BTreeSet<(Account, Tid)> =
+        chain.open::<_, IssuedTable>().get_index_pk().iter().map(|r| (r.issuer.value, r.token)).collect();
+    assert_eq!(issued, s.issued, "the tokens each account issues, at {at}");
+    let accepted: BTreeSet<(Tid, Account)> =
+        chain.open::<_, AcceptedTable>().get_index_pk().iter().map(|r| (r.token, r.account.value)).collect();
+    assert_eq!(accepted, s.accepted, "who accepted a token its issuer sees all of, at {at}");
 
     let settings = chain.open::<_, SettingsTable>().get_index_pk().get(&()).unwrap();
     assert_eq!(settings.last_token, s.config.last_token);
@@ -253,14 +258,29 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     let mut agreed_ok = 0;
     let mut waited = 0;
     let mut offered = 0;
+    let mut accepted = 0;
     let mut refused = std::collections::BTreeMap::new();
     for step in 0..900 {
         let (sender, action) = if tokens.len() < 3 {
             let owner = cast.users[tokens.len() % 2];
             if step % 2 == 0 || tokens.is_empty() {
-                (owner, Action::Create { precision: 4, max_issued: 1_000_000 })
+                // (The second lets its issuer see all.)
+                let flags = if tokens.len() == 1 { tokens2_core::token_flag::ISSUER_SEES_ALL } else { 0 };
+                (owner, Action::Create { precision: 4, max_issued: 1_000_000, flags })
             } else {
                 (owner, Action::Mint { token: *tokens.last().unwrap(), amount: 500, memo: String::new() })
+            }
+        } else if accepted < tokens.len() * 6 {
+            // Everybody accepts each token (a trustee holds only a token
+            // it has accepted), and half the users let payments land.
+            let token = tokens[accepted / 6];
+            let who = accepted % 6;
+            accepted += 1;
+            let account = cast.users.into_iter().chain([cast.exchange, cast.vserver]).nth(who).unwrap();
+            if model.row(token, &Addr::own(account)).is_none() {
+                (account, Action::Accept { token })
+            } else {
+                (account, Action::SetState { token, state: State::Accept })
             }
         } else if offered < tokens.len() * 2 {
             // The exchange and the resource service publish their offers.
@@ -278,16 +298,6 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
             }
         };
 
-        // A token created by one of the chain's own service accounts is
-        // left out: such an account may take NFTs by hand (the resource
-        // service does), which the model's accounts do not, and the list
-        // of who controls what would be told in two steps on the chain
-        // and one in the model. (`an_accounts_tokens_follow_the_nft_as_it_moves`
-        // is the test of that.)
-        if matches!(action, Action::Create { .. }) && !cast.users.contains(&sender) {
-            continue;
-        }
-
         // The chain goes first: a transfer that waits is named by a tag
         // made from the transaction's id, which only the chain has. The
         // model is given that tag, and has to want it in the same place.
@@ -304,8 +314,13 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
                 agreed_ok += 1;
             }
             (Err(error), Err(text)) => {
+                // (Where the issuer is asked and is a plain account, as
+                // every issuer of this test is, the refusal on the chain
+                // is the node's: the issuer's account has no service to
+                // call. The model's word for it is its own.)
+                let asked = *error == tokens2_core::Error::NotApproved;
                 assert!(
-                    text == OUT_OF_RANGE || text.contains(error.message()),
+                    text == OUT_OF_RANGE || text.contains(error.message()) || asked,
                     "step {step}: {action:?}: {text}"
                 );
                 *refused.entry(error.message()).or_insert(0usize) += 1;
@@ -313,14 +328,7 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
             _ => panic!("step {step}: {action:?} by {sender}: model {expected:?}, chain {actual:?}"),
         }
         if let Ok(Some(id)) = actual {
-            // The creator accepts the NFT that makes it the owner; the
-            // model hands it over at once.
-            let nft_id = Wrapper::push(&chain).getToken(id).get()?.unwrap().nft;
-            if sender != cast.service {
-                own(&chain, n(sender), nft_id)?;
-            }
-            assert_eq!(model.nft_owner(model.token(id).unwrap().nft), Some(sender));
-            // The issuer follows the NFT, on the chain as in the model.
+            // The issuer is the account that created it.
             assert_eq!(Wrapper::push(&chain).getToken(id).get()?.unwrap().issuer, n(sender));
             if tokens.len() < 6 {
                 tokens.push(id);
@@ -353,8 +361,7 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     }
     let a = Wrapper::push_from(&chain, alice);
     let token = a.create(Precision::new(2).unwrap(), 1000.into()).get()?;
-    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-    own(&chain, alice, nft_id)?;
+    all_accept(&chain, token);
     a.mint(token, 100.into(), "".into()).get()?;
 
     // To bob, who has never seen the token: it waits.
@@ -376,7 +383,9 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     // owns this token), and by nobody else: not a third account, and not
     // whoever pushes with no particular sender.
     assert_eq!(a.getBalance(token, alice).get()?.value, 70);
-    assert_eq!(a.getBalance(token, bob).get()?.value, 0);
+    // (The issuer of a token that was not created to let its issuer see
+    // all is answered only as a party: not about bob's balance.)
+    assert!(a.getBalance(token, bob).trace.error_text().is_some_and(|e| e.contains("not authorized")));
     assert_eq!(Wrapper::push_from(&chain, bob).getBalance(token, bob).get()?.value, 0);
     for stranger in [carol, dave] {
         let refused = Wrapper::push_from(&chain, stranger).getBalance(token, alice);
@@ -403,13 +412,14 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     assert_eq!(pending_rows(&chain).len(), 0);
 
     // Bob says he accepts the token: the next one lands.
+    b.accept(token).get()?;
     b.setState(token, State::Accept as u8).get()?;
     a.transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], 0).get()?;
     assert_eq!(b.getBalance(token, bob).get()?.value, 35);
 
-    // The token's owner reads an escrow it is no party to: what bob sent
-    // carol, which waits for her. An account that is neither party nor
-    // the owner is refused there too.
+    // An escrow the token's issuer is no party to: what bob sent carol,
+    // which waits for her. The issuer of this token (not created to let
+    // its issuer see all) is refused, as any account that is no party.
     b.transfer(token, Address::own(bob), Address::own(carol), 10.into(), "".into(), vec![], 0).get()?;
     let waiting: Vec<_> = pending_rows(&chain);
     assert_eq!(waiting.len(), 1);
@@ -419,7 +429,7 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
         kind: kind::PENDING,
         tag: crate::tag_text(whole(waiting[0].tag_hi, waiting[0].tag_lo)),
     };
-    assert_eq!(a.getEscrow(token, between.clone()).get()?.value, 10);
+    assert!(a.getEscrow(token, between.clone()).trace.error_text().is_some_and(|e| e.contains("not authorized")));
     assert_eq!(Wrapper::push_from(&chain, carol).getEscrow(token, between.clone()).get()?.value, 10);
     let refused = Wrapper::push_from(&chain, dave).getEscrow(token, between);
     assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")));
@@ -459,16 +469,15 @@ fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Re
     }
     let a = Wrapper::push_from(&chain, alice);
     let token = a.create(Precision::new(2).unwrap(), 100_000_000.into()).get()?;
-    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-    own(&chain, alice, nft_id)?;
+    all_accept(&chain, token);
     a.mint(token, 50_000_000.into(), "".into()).get()?;
     // A second token, which carol never touches.
     let other = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
-    let other_nft = Wrapper::push(&chain).getToken(other).get()?.unwrap().nft;
-    own(&chain, alice, other_nft)?;
+    all_accept(&chain, other);
     a.mint(other, 10.into(), "".into()).get()?;
     // Both accept the token, so that each transfer is one movement.
     for account in [bob, carol] {
+        Wrapper::push_from(&chain, account).accept(token).get()?;
         Wrapper::push_from(&chain, account).setState(token, State::Accept as u8).get()?;
     }
 
@@ -573,8 +582,7 @@ fn transfers_in_one_transaction_wait_apart_unless_alike_in_everything(chain: psi
     }
     let a = Wrapper::push_from(&chain, alice);
     let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
-    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-    own(&chain, alice, nft_id)?;
+    all_accept(&chain, token);
     a.mint(token, 500.into(), "".into()).get()?;
 
     let to_bob = |amount: u64| {
@@ -620,8 +628,7 @@ fn history_keeps_a_waiting_transfers_own_tag_when_it_is_passed_on(chain: psibase
     }
     let a = Wrapper::push_from(&chain, alice);
     let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
-    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-    own(&chain, alice, nft_id)?;
+    all_accept(&chain, token);
     a.mint(token, 100.into(), "".into()).get()?;
 
     // To bob, who has never seen the token: it waits under a tag.
@@ -687,14 +694,13 @@ fn an_accounts_two_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(ch
     let mut tokens = Vec::new();
     for _ in 0..3 {
         let token = a.create(Precision::new(4).unwrap(), 1_000_000.into()).get()?;
-        let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-        own(&chain, alice, nft_id)?;
         a.mint(token, 1_000.into(), memo("")).get()?;
         tokens.push(token);
     }
     // Bob accepts the first token and holds 11 of it; 12 and 13 of the
     // second wait for him; alice holds 5 of the second for him in an
     // escrow of her own kind, and 7 of the third.
+    b.accept(tokens[0]).get()?;
     b.setState(tokens[0], State::Accept as u8).get()?;
     a.transfer(tokens[0], Address::own(alice), Address::own(bob), 11.into(), memo(""), vec![], 0).get()?;
     a.transfer(tokens[1], Address::own(alice), Address::own(bob), 12.into(), memo("a"), vec![], 0).get()?;
@@ -786,14 +792,17 @@ fn an_accounts_two_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(ch
     assert!(rows(&list(bob, "heldByMe", "")).is_empty());
     assert_eq!(rows(&list(alice, "mine", "")).len(), 3, "alice's own three balances");
 
-    // One address by its key: for its two accounts and the token's issuer.
+    // One address by its key: for its two accounts (and for the issuer
+    // only of a token created to let its issuer see all, which these
+    // are not: `the_issuer_is_an_account_and_what_it_may_read_is_fixed_at_creation`).
     let address = |asker: AccountNumber, token: u32, trustee: &str, beneficiary: &str, kind: u8| {
         ask(asker, &format!("address(tokenId: {token}, trustee: \"{trustee}\", beneficiary: \"{beneficiary}\", kind: {kind}, tag: \"\") {{ amount terms }}"))
     };
     assert_eq!(address(bob, tokens[1], "alice", "bob", kind::FIRST_FREE)["data"]["address"]["amount"], "5");
     assert_eq!(address(bob, tokens[0], "bob", "bob", 0)["data"]["address"]["amount"], "11");
-    // (Alice issues the token: she reads bob's balance. Carol does not.)
-    assert_eq!(address(alice, tokens[0], "bob", "bob", 0)["data"]["address"]["amount"], "11");
+    // (Alice issues the token and is no party of bob's balance: refused,
+    // as carol is.)
+    assert!(address(alice, tokens[0], "bob", "bob", 0)["errors"][0]["message"].as_str().unwrap().starts_with("permission denied"));
     assert!(address(carol, tokens[0], "bob", "bob", 0)["errors"][0]["message"].as_str().unwrap().starts_with("permission denied"));
     assert!(address(bob, tokens[0], "bob", "carol", kind::FIRST_FREE)["data"]["address"].is_null());
     // The unissued address is the issuer's, and is the token's numbers.
@@ -854,9 +863,9 @@ fn a_transfers_data_is_well_formed_pjson(chain: psibase::Chain) -> Result<(), ps
     }
     let a = Wrapper::push_from(&chain, alice);
     let token = a.create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
-    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-    own(&chain, alice, nft_id)?;
+    all_accept(&chain, token);
     a.mint(token, 10_000.into(), "".into()).get()?;
+    Wrapper::push_from(&chain, bob).accept(token).get()?;
     Wrapper::push_from(&chain, bob).setState(token, State::Accept as u8).get()?;
     let send = |data: Vec<u8>| a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), data, 0);
     let bytes = |hex: &str| -> Vec<u8> { (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect() };
@@ -926,8 +935,7 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
     }
     let a = Wrapper::push_from(&chain, alice);
     let token = a.create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
-    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-    own(&chain, alice, nft_id)?;
+    all_accept(&chain, token);
     a.mint(token, 10_000.into(), "".into()).get()?;
     // Two transfers wait for bob, who has said nothing about the token.
     for (amount, memo) in [(30u64, "first"), (40, "second")] {
@@ -975,7 +983,7 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
     // argument, a token that does not exist, a list with a hole in it, a
     // record with a computed field, and a connection.
     for (user, query) in [
-        (alice, format!("{{ token(tokenId: {token}) {{ id precision flags nft issued retired maxIssued iconHash symbol }} }}")),
+        (alice, format!("{{ token(tokenId: {token}) {{ id precision flags issuer issued retired maxIssued iconHash symbol }} }}")),
         (alice, "{ token(tokenId: 999) { id precision } }".to_string()),
         (alice, format!("{{ tokens(ids: [{token}, 999]) {{ id maxIssued }} headBlock }}")),
         (alice, format!("{{ address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") {{ amount terms orders }} offer(tokenId: {token}, account: \"alice\", kind: 16) }}")),
@@ -984,7 +992,7 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
             "{ mine(user: \"bob\", first: 1) { edges { cursor node { tokenId trustee beneficiary kind tag amount terms orders token { id maxIssued } } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }".to_string(),
         ),
         (bob, "{ mine(user: \"bob\") { edges { cursor node { tokenId amount } } pageInfo { hasNextPage } } heldByMe(user: \"bob\") { edges { cursor } } }".to_string()),
-        (alice, format!("{{ heldByMe(user: \"alice\", tokenId: {token}, last: 1) {{ edges {{ node {{ amount terms }} }} pageInfo {{ hasPreviousPage }} }} ownedTokens(user: \"alice\") {{ edges {{ cursor node {{ token {{ id }} ownershipPending }} }} }} }}")),
+        (alice, format!("{{ heldByMe(user: \"alice\", tokenId: {token}, last: 1) {{ edges {{ node {{ amount terms }} }} pageInfo {{ hasPreviousPage }} }} issuedTokens(user: \"alice\") {{ edges {{ cursor node {{ id issuer }} }} }} }}")),
     ] {
         let (as_text, as_pql) = (text(user, &query), pql(user, &query));
         assert!(as_text.get("errors").is_none(), "{query}: {as_text}");
@@ -1001,7 +1009,7 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
     for (query, words) in [
         (format!("{{ address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") {{ amount }} }}"), "permission denied"),
         ("{ mine(user: \"alice\") { edges { cursor } } }".to_string(), "permission denied"),
-        ("{ ownedTokens(user: \"alice\") { edges { cursor } } }".to_string(), "permission denied"),
+        ("{ issuedTokens(user: \"alice\") { edges { cursor } } }".to_string(), "permission denied"),
         ("{ mine(user: \"bob\", after: \"nope\") { edges { cursor } } }".to_string(), "not a cursor"),
     ] {
         for (door, answer) in [("text", text(bob, &query)), ("pql", pql(bob, &query))] {
@@ -1158,112 +1166,173 @@ fn the_action_service_is_no_larger_than_it_was(chain: psibase::Chain) -> Result<
     Ok(())
 }
 
-/// Who controls a token is whoever holds its NFT, and this service keeps
-/// each account's list of them: `nft` tells it, the issuer, of every
-/// movement somebody makes (the mask it set at install), and the one
-/// movement it makes itself, sending a new token's NFT to its creator, it
-/// records as it makes it. `ownedTokens` reads that list and asks `nft`
-/// nothing.
+/// THE ISSUER IS THE ACCOUNT THAT CREATED THE TOKEN; ACCEPTING IS AN ACT;
+/// THE ISSUER'S SAY OVER HOLDERS; THE ISSUER'S RIGHT TO READ, on a chain.
+/// The rules are the core's and are tested there (with a mock of an
+/// issuer that is a service); this holds the service's binding of them:
+/// the actions, the tables, the queries and who each answers.
 #[psibase::test_case(packages("Tokens2"))]
-fn an_accounts_tokens_follow_the_nft_as_it_moves(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    use psibase::services::nft::notify;
-    use tokens2_core::owned::moved;
-    // One vocabulary on both sides.
-    assert_eq!(
-        (moved::OFFERED, moved::TAKEN_BACK, moved::TAKEN, moved::BURNED, moved::ALL),
-        (notify::OFFERED, notify::TAKEN_BACK, notify::TAKEN, notify::BURNED, notify::ALL)
-    );
-    let alice = account!("alice");
-    let bob = account!("bob");
-    let carol = account!("carol");
-    for account in [alice, bob, carol] {
+fn the_issuer_is_an_account_and_what_it_may_read_is_fixed_at_creation(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use psibase::services::tokens2::{HOLDER_APPROVED, HOLDER_NONE, HOLDER_REJECTED, TOKEN_ISSUER_SEES_ALL};
+    let (alice, bob, carol, dave) = (account!("alice"), account!("bob"), account!("carol"), account!("dave"));
+    for account in [alice, bob, carol, dave] {
         chain.new_account(account)?;
     }
-    let nfts = |sender: AccountNumber| nft::Wrapper::push_from(&chain, sender);
-    // This service asked, at its install, to be told of all four.
-    // (An issuer's mask is told to the issuer; anybody else is refused.)
-    assert_eq!(nfts(Wrapper::SERVICE).getNotify(Wrapper::SERVICE).get()?, notify::ALL);
-    assert!(nft::Wrapper::push(&chain).getNotify(Wrapper::SERVICE).trace.error_text().is_some_and(|e| e.contains("not authorized")));
-
-    // What an account's list says, as its own query answers.
-    let listed = |user: AccountNumber| -> Vec<(u64, bool)> {
+    let ask = |user: AccountNumber, query: &str| -> serde_json::Value {
         let login = chain.login(user, Wrapper::SERVICE).unwrap();
-        let reply: serde_json::Value = chain
-            .graphql_auth(
-                Wrapper::SERVICE,
-                &format!("query {{ ownedTokens(user: \"{user}\") {{ edges {{ node {{ token {{ id }} ownershipPending }} }} pageInfo {{ hasNextPage }} }} }}"),
-                &login,
-            )
-            .unwrap();
-        assert!(reply.get("errors").is_none(), "{user}: {reply}");
-        reply["data"]["ownedTokens"]["edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|edge| (edge["node"]["token"]["id"].as_u64().unwrap(), edge["node"]["ownershipPending"].as_bool().unwrap()))
-            .collect()
+        chain.graphql_auth(Wrapper::SERVICE, &format!("query {{ {query} }}"), &login).unwrap()
     };
-
-    // Alice makes two tokens. A person takes an NFT as it comes, so she
-    // controls both at once: recorded by this service as it sent them.
+    let refused = |reply: &serde_json::Value, words: &str| reply.get("errors").is_some_and(|e| e.to_string().contains(words));
+    let failed = |r: ChainEmptyResult, words: &str| {
+        let error = r.trace.error_text();
+        assert!(error.as_deref().is_some_and(|e| e.contains(words)), "{error:?}, expected {words}");
+    };
     let a = Wrapper::push_from(&chain, alice);
-    let first = a.create(Precision::new(2).unwrap(), 1_000.into()).get()?;
-    let second = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
-    let nft_of = |token: u32| Wrapper::push(&chain).getToken(token).get().unwrap().unwrap().nft;
-    assert_eq!(listed(alice), [(first as u64, false), (second as u64, false)]);
-    assert!(listed(bob).is_empty());
-    a.mint(first, 10.into(), "".into()).get()?;
+    let b = Wrapper::push_from(&chain, bob);
+    let c = Wrapper::push_from(&chain, carol);
+    let two = Precision::new(2).unwrap();
 
-    // Bob asks to take NFTs by hand, and alice offers him the first
-    // token: it is in his list as offered, and still hers.
-    nfts(bob).setAutoDebit(Some(false)).get()?;
-    nfts(alice).credit(nft_of(first), bob, "yours if you want it".into()).get()?;
-    assert_eq!(listed(bob), [(first as u64, true)]);
-    assert_eq!(listed(alice), [(first as u64, false), (second as u64, false)]);
-    // She takes the offer back.
-    nfts(alice).uncredit(nft_of(first), "on second thought".into()).get()?;
-    assert!(listed(bob).is_empty());
-    // She offers it again and he takes it: his, and no longer hers. He
-    // can mint; she cannot.
-    nfts(alice).credit(nft_of(first), bob, "".into()).get()?;
-    nfts(bob).debit(nft_of(first), "".into()).get()?;
-    assert_eq!(listed(bob), [(first as u64, false)]);
-    assert_eq!(listed(alice), [(second as u64, false)]);
-    Wrapper::push_from(&chain, bob).mint(first, 5.into(), "".into()).get()?;
-    assert!(a.mint(first, 5.into(), "".into()).trace.error_text().is_some());
-    // Carol takes NFTs as they come: sent to her, the second is hers at
-    // once, with no step in between.
-    nfts(alice).transfer(nft_of(second), carol, "".into()).get()?;
-    assert_eq!(listed(carol), [(second as u64, false)]);
-    assert!(listed(alice).is_empty());
-    // She destroys it: nobody controls that token any more.
-    nfts(carol).burn(nft_of(second)).get()?;
-    assert!(listed(carol).is_empty());
-    assert_eq!(chain.open::<_, OwnedTable>().get_index_pk().iter().count(), 1, "only bob has a record");
+    // Alice creates two tokens: of the second she may read everything,
+    // of the first only what she is a party of. The row names her; there
+    // is no NFT; the tokens are in her list, which nobody else is told.
+    let unseen = a.create(two, 1_000.into()).get()?;
+    let seen = a.createWith(two, 1_000.into(), TOKEN_ISSUER_SEES_ALL).get()?;
+    for (token, flags) in [(unseen, 0), (seen, TOKEN_ISSUER_SEES_ALL)] {
+        let row = Wrapper::push(&chain).getToken(token).get()?.unwrap();
+        assert_eq!((row.issuer, row.flags), (alice, flags));
+        a.mint(token, 100.into(), "".into()).get()?;
+    }
+    let listed = ask(alice, "issuedTokens(user: \"alice\") { edges { node { id issuer flags } } pageInfo { hasNextPage } }");
+    assert_eq!(
+        listed["data"]["issuedTokens"]["edges"],
+        serde_json::json!([
+            { "node": { "id": unseen, "issuer": "alice", "flags": 0 } },
+            { "node": { "id": seen, "issuer": "alice", "flags": TOKEN_ISSUER_SEES_ALL } },
+        ]),
+        "{listed}"
+    );
+    assert_eq!(ask(bob, "issuedTokens(user: \"bob\") { edges { cursor } }")["data"]["issuedTokens"]["edges"], serde_json::json!([]));
+    assert!(refused(&ask(bob, "issuedTokens(user: \"alice\") { edges { cursor } }"), "permission denied"));
 
-    // Nobody but `nft` may say an NFT moved.
-    let forged = Wrapper::push_from(&chain, carol).nftMoved(nft_of(first), notify::TAKEN, bob, carol);
-    assert!(forged.trace.error_text().is_some(), "anybody can move a token into their own list");
-    assert_eq!(listed(bob), [(first as u64, false)]);
+    // THE RIGHT TO READ IS FIXED AT CREATION: no action gives it or
+    // takes it off.
+    for token in [unseen, seen] {
+        for enabled in [true, false] {
+            failed(a.setTokenConf(token, 4, enabled), "fixed when the token is created");
+        }
+    }
 
-    // An NFT that is nobody's token moves as it always did: its issuer
-    // asked for nothing and is told nothing. And a mask names only kinds
-    // of movement there are.
-    let plain = nfts(alice).mint(None).get()?;
-    nfts(alice).transfer(plain, carol, "".into()).get()?;
-    assert_eq!(nfts(alice).getNft(plain).get()?.unwrap().owner, carol);
-    assert!(nfts(alice).setNotify(16).trace.error_text().is_some());
-    // An issuer with no service that asks to be told stops its own NFTs
-    // from being moved by others: the call it asked for cannot be made.
-    // (What it does itself it is not told of, so that still works.)
-    nfts(alice).setNotify(notify::TAKEN).get()?;
-    let hers = nfts(alice).mint(None).get()?;
-    nfts(alice).transfer(hers, carol, "".into()).get()?;
-    nfts(carol).credit(hers, bob, "".into()).get()?;
-    assert!(nfts(bob).debit(hers, "".into()).trace.error_text().is_some());
-    nfts(alice).setNotify(0).get()?;
-    nfts(bob).debit(hers, "".into()).get()?;
-    assert_eq!(nfts(alice).getNft(hers).get()?.unwrap().owner, bob);
+    // ACCEPTING. Bob has not accepted either token: what alice sends him
+    // is held under her, and he cannot claim it until he accepts.
+    for token in [unseen, seen] {
+        a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), "".into(), vec![], 0).get()?;
+        let held = pending_rows(&chain).into_iter().find(|r| r.token == token && r.beneficiary == bob).unwrap();
+        let held = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(whole(held.tag_hi, held.tag_lo)) };
+        failed(b.transfer(token, held.clone(), Address::own(bob), 30.into(), "".into(), vec![], 0), "has not accepted this token");
+        failed(b.setState(token, State::Accept as u8), "has not accepted this token");
+        b.accept(token).get()?;
+        b.transfer(token, held, Address::own(bob), 30.into(), "".into(), vec![], 0).get()?;
+        b.setState(token, State::Accept as u8).get()?;
+    }
+    // THE ISSUER READS, of the token created to let it: bob's balance (by
+    // the action and by the query), the holders, the whole history. Of
+    // the other: none of them, though the rows and the events are there.
+    assert_eq!(a.getBalance(seen, bob).get()?, 30.into());
+    assert!(a.getBalance(unseen, bob).trace.error_text().is_some_and(|e| e.contains("not authorized")));
+    assert_eq!(b.getBalance(unseen, bob).get()?, 30.into());
+    assert!(c.getBalance(seen, bob).trace.error_text().is_some_and(|e| e.contains("not authorized")));
+    let address = |token: u32| format!("address(tokenId: {token}, trustee: \"bob\", beneficiary: \"bob\", kind: 0, tag: \"\") {{ amount }}");
+    assert_eq!(ask(alice, &address(seen))["data"]["address"]["amount"], "30");
+    assert!(refused(&ask(alice, &address(unseen)), "permission denied"));
+    assert_eq!(ask(bob, &address(unseen))["data"]["address"]["amount"], "30");
+    assert!(refused(&ask(carol, &address(seen)), "permission denied"));
+
+    let holders = |user: AccountNumber, token: u32| ask(user, &format!("holders(user: \"{user}\", tokenId: {token}) {{ edges {{ cursor node {{ beneficiary amount }} }} pageInfo {{ hasNextPage }} }}"));
+    assert_eq!(
+        holders(alice, seen)["data"]["holders"]["edges"],
+        serde_json::json!([
+            { "cursor": "alice", "node": { "beneficiary": "alice", "amount": "70" } },
+            { "cursor": "bob", "node": { "beneficiary": "bob", "amount": "30" } },
+        ])
+    );
+    assert!(refused(&holders(alice, unseen), "created to let its issuer see all"));
+    assert!(refused(&holders(bob, seen), "created to let its issuer see all"));
+    // (Nothing is listed for a token whose issuer does not see all.)
+    assert!(chain.open::<_, AcceptedTable>().get_index_pk().iter().all(|row| row.token == seen));
+
+    // A movement between bob and carol, in each token. Alice is a party
+    // of neither.
+    for token in [unseen, seen] {
+        c.accept(token).get()?;
+        c.setState(token, State::Accept as u8).get()?;
+        b.transfer(token, Address::own(bob), Address::own(carol), 5.into(), "between us".into(), vec![], 0).get()?;
+    }
+    chain.finish_block();
+    // The live events: alice is in the audience of the one whose token
+    // lets her see all, and not of the other.
+    let streamed: Vec<(Audience, Event)> = chain
+        .take_events()
+        .into_iter()
+        .filter(|e| e.service == Wrapper::SERVICE && e.kind == Kind::Ui as u32)
+        .map(|e| {
+            let (audience, body) = events::unpack(&e.event).unwrap();
+            (audience, events::unpack_body(body).unwrap().1)
+        })
+        .collect();
+    for (token, told) in [(unseen, false), (seen, true)] {
+        let (audience, _) = streamed
+            .iter()
+            .rev()
+            .find(|(_, e)| matches!(e, Event::Transferred { token: t, memo, .. } if *t == token && memo == "between us"))
+            .unwrap();
+        assert_eq!(audience.includes(Some(alice.value)), told, "token {token}");
+        assert!(audience.includes(Some(bob.value)) && audience.includes(Some(carol.value)) && !audience.includes(Some(dave.value)));
+        let (audience, _) = streamed
+            .iter()
+            .rev()
+            .find(|(_, e)| matches!(e, Event::Accepted { token: t, account, .. } if *t == token && *account == carol.value))
+            .unwrap();
+        assert_eq!(audience.includes(Some(alice.value)), told, "the acceptance, token {token}");
+    }
+    // The stored history: the issuer of the token that sees all reads
+    // all of it; of the other it is refused, though the events exist.
+    let history = |user: AccountNumber, token: u32| ask(user, &format!("tokenHistory(user: \"{user}\", tokenId: {token}, last: 20) {{ edges {{ node {{ memo }} }} }}"));
+    let all = history(alice, seen);
+    assert!(all.get("errors").is_none(), "{all}");
+    let memos: Vec<&str> = all["data"]["tokenHistory"]["edges"].as_array().unwrap().iter().filter_map(|e| e["node"]["memo"].as_str()).collect();
+    assert!(memos.contains(&"between us"), "{all}");
+    assert!(refused(&history(alice, unseen), "created to let its issuer see all"));
+    assert!(refused(&history(bob, seen), "created to let its issuer see all"));
+    // (Bob reads that movement in his own history, of either token.)
+    let own = ask(bob, &format!("history(user: \"bob\", tokenId: {unseen}, last: 5) {{ edges {{ node {{ memo }} }} }}"));
+    assert!(own.to_string().contains("between us"), "{own}");
+
+    // THE ISSUER'S SAY. Rejected in advance, dave cannot accept; only
+    // the issuer records it; he and the issuer are told what is recorded.
+    failed(b.setHolder(unseen, dave, HOLDER_REJECTED), "only the token's owner");
+    a.setHolder(unseen, dave, HOLDER_REJECTED).get()?;
+    let d = Wrapper::push_from(&chain, dave);
+    failed(d.accept(unseen), "the issuer has rejected this account");
+    let recorded = |user: AccountNumber| ask(user, &format!("holder(tokenId: {unseen}, account: \"dave\")"));
+    assert_eq!(recorded(dave)["data"]["holder"], HOLDER_REJECTED);
+    assert_eq!(recorded(alice)["data"]["holder"], HOLDER_REJECTED);
+    assert!(refused(&recorded(bob), "permission denied"));
+    a.setHolder(unseen, dave, HOLDER_NONE).get()?;
+    assert_eq!(chain.open::<_, HolderTable>().get_index_pk().iter().count(), 0, "a record taken away is a row removed");
+    // The issuer approves its holders: alice is a plain account, with no
+    // service to ask, so she runs an allow-list. Dave, with nothing
+    // recorded, is refused (the call to her account cannot be made).
+    a.setTokenConf(unseen, 2, true).get()?;
+    assert!(d.accept(unseen).trace.error_text().is_some(), "an account nobody approved accepted");
+    assert!(chain.open::<_, AddressTable>().get_index_pk().iter().all(|r| !(r.token == unseen && r.beneficiary == dave)));
+    a.setHolder(unseen, dave, HOLDER_APPROVED).get()?;
+    d.accept(unseen).get()?;
+    // Open to all, for good: nothing more is recorded.
+    a.setTokenConf(unseen, 3, true).get()?;
+    failed(a.setTokenConf(unseen, 3, false), "cannot be turned off");
+    failed(a.setTokenConf(unseen, 2, true), "open to all");
+    failed(a.setHolder(unseen, carol, HOLDER_REJECTED), "open to all");
+    assert_eq!(Wrapper::push(&chain).getToken(unseen).get()?.unwrap().flags, 8);
     Ok(())
 }
 
@@ -1279,9 +1348,9 @@ fn one_accounts_activity_is_read_by_its_address(chain: psibase::Chain) -> Result
     }
     let a = Wrapper::push_from(&chain, alice);
     let token = a.create(Precision::new(2).unwrap(), 100_000_000.into()).get()?;
-    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-    own(&chain, alice, nft_id)?;
+    all_accept(&chain, token);
     a.mint(token, 1_000_000.into(), "".into()).get()?;
+    Wrapper::push_from(&chain, bob).accept(token).get()?;
     Wrapper::push_from(&chain, bob).setState(token, State::Accept as u8).get()?;
     let memo = |text: &str| Memo::new(text.into()).unwrap();
 
@@ -1375,8 +1444,7 @@ fn a_transfer_is_proven_by_a_merkle_event_when_its_flags_or_the_row_it_leaves_sa
     let a = Wrapper::push_from(&chain, alice);
     let b = Wrapper::push_from(&chain, bob);
     let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
-    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-    own(&chain, alice, nft_id)?;
+    all_accept(&chain, token);
     a.mint(token, 500.into(), "".into()).get()?;
     let memo = |text: &str| Memo::new(text.into()).unwrap();
     let to_bob = |flags: u8| a.transfer(token, Address::own(alice), Address::own(bob), 10.into(), memo("m"), vec![], flags);
@@ -1432,14 +1500,14 @@ fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(cha
     let a = Wrapper::push_from(&chain, alice);
     let b = Wrapper::push_from(&chain, bob);
     let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
-    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-    own(&chain, alice, nft_id)?;
+    all_accept(&chain, token);
     const MARK: &str = "MARKER-MEMO-7f3a";
     // pjson of a string: the marker is in the bytes as it is.
     let data = psio::pjson::to_pjson(&"MARKER-DATA-91c2".to_string());
     assert!(data.windows(16).any(|w| w == b"MARKER-DATA-91c2"));
     let mark = || Memo::new(MARK.into()).unwrap();
     a.mint(token, 500.into(), mark()).get()?;
+    Wrapper::push_from(&chain, carol).accept(token).get()?;
     Wrapper::push_from(&chain, carol).setState(token, State::Accept as u8).get()?;
     a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), mark(), data.clone(), flag::PROVE).get()?;
     a.transfer(token, Address::own(alice), Address::own(carol), 5.into(), mark(), data.clone(), 0).get()?;
@@ -1455,7 +1523,7 @@ fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(cha
     stored.extend(chain.open::<_, AddressTable>().get_index_pk().iter().map(|row| psio::to_pssz(&row)));
     stored.extend(chain.open::<_, OfferTable>().get_index_pk().iter().map(|row| psio::to_pssz(&row)));
     stored.extend(chain.open::<_, ByTrusteeTable>().get_index_pk().iter().map(|row| psio::to_pssz(&row)));
-    stored.extend(chain.open::<_, OwnedTable>().get_index_pk().iter().map(|row| psio::to_pssz(&row)));
+    stored.extend(chain.open::<_, HolderTable>().get_index_pk().iter().map(|row| psio::to_pssz(&row)));
     assert!(stored.len() >= 8, "only {} rows were read", stored.len());
     for row in &stored {
         assert!(!row.windows(MARK.len()).any(|w| w == MARK.as_bytes()), "a row holds the memo: {row:?}");
@@ -1550,8 +1618,7 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
     }
     let a = Wrapper::push_from(&chain, alice);
     let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
-    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-    own(&chain, alice, nft_id)?;
+    all_accept(&chain, token);
     a.mint(token, 500.into(), "".into()).get()?;
     let k = Wrapper::push_from(&chain, keeper);
     k.setOffer(token, kind::FIRST_FREE, Some(FUEL_TERMS)).get()?;
@@ -1583,12 +1650,13 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
         // The temporary escrow's row, and its entry in the sender's list.
         // The receiver's row is not written.
         ("waits", "+96 +86"),
-        // The escrow's row goes; the receiver's balance row is made.
-        ("accepted", "-96 +96"),
+        // The escrow's row goes; the receiver's balance row is there
+        // already (it accepted the token: that is when it was made).
+        ("accepted", "-96"),
         // Opened under the keeper's offer: the row and its entry.
         ("deposited", "+96 +86"),
-        // The keeper's own balance row, made by its first withdrawal.
-        ("settled", "+96"),
+        // (The keeper's own balance row was made when it accepted.)
+        ("settled", ""),
         ("row to row", "+96 +86"),
         // Kept at zero: the row stays; the keeper's balance exists.
         ("emptied", ""),
@@ -1616,8 +1684,6 @@ fn the_declared_layout_of_an_address_row_is_this_services(chain: psibase::Chain)
     }
     let a = Wrapper::push_from(&chain, alice);
     let token = a.create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
-    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
-    own(&chain, alice, nft_id)?;
     a.mint(token, 5_000.into(), "".into()).get()?;
     // A balance, an escrow with a kind, and one with a tag and an order.
     let tag = "00000000000000ab00000000000000cd";

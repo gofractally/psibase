@@ -27,9 +27,7 @@ pub mod tables {
         pub id: u32,
         pub precision: u8,
         pub flags: u8,
-        pub nft: u32,
-        /// The issuer: the account that holds `nft`, as the `nft`
-        /// service last told this one; the account number 0 for nobody.
+        /// The issuer: the account that created the token, for good.
         pub issuer: AccountNumber,
         /// The token's totals, which the transfer rule reads: issued,
         /// retired (what is at the retired address) and authorized
@@ -42,14 +40,8 @@ pub mod tables {
         pub symbol: AccountNumber,
     }
     impl TokenRow {
-        /// From the NFT that carries ownership to the token, so that the
-        /// tokens an account owns can be listed from the NFTs it holds.
-        #[secondary_key(1)]
-        fn by_nft(&self) -> u32 {
-            self.nft
-        }
         /// From a symbol to the token it is on.
-        #[secondary_key(2)]
+        #[secondary_key(1)]
         fn by_symbol(&self) -> (AccountNumber, u32) {
             (self.symbol, self.id)
         }
@@ -136,26 +128,54 @@ pub mod tables {
         }
     }
 
-    /// A stretch of an account's list of the tokens it controls and is
-    /// offered: at most 128 entries in the order of the tokens' numbers,
-    /// from `start` up. An entry is twice the token's number, plus one if
-    /// control of it was offered to the account and not taken yet
-    /// (`tokens2_core::owned`). The account's first record has `start` 0,
-    /// and for most accounts it is the only one. Kept by this service as the
-    /// `nft` service tells it of each NFT's movement, so that listing an
-    /// account's tokens reads that account's records and searches
-    /// nothing. Read by the account only.
-    #[table(name = "OwnedTable", index = 6)]
+    /// THE ISSUER'S SAY, IN ADVANCE: what a token's issuer has recorded
+    /// for an account that may come to accept the token: 1 approved, 2
+    /// rejected (no row: nothing). Read when that account accepts the
+    /// token and by nothing else.
+    #[table(name = "HolderTable", index = 6)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct OwnedRow {
+    pub struct HolderRow {
+        pub token: u32,
         pub account: AccountNumber,
-        pub start: u32,
-        pub entries: Vec<u32>,
+        pub holder: u8,
     }
-    impl OwnedRow {
+    impl HolderRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, AccountNumber) {
+            (self.token, self.account)
+        }
+    }
+
+    /// A DISPLAY INDEX, NOT OBJECTIVE STATE: the tokens an account
+    /// issues. In the write-only database: written once, when a token is
+    /// created, and read by queries only.
+    #[table(name = "IssuedTable", index = 7, db = "WriteOnly")]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct IssuedRow {
+        pub issuer: AccountNumber,
+        pub token: u32,
+    }
+    impl IssuedRow {
         #[primary_key]
         fn pk(&self) -> (AccountNumber, u32) {
-            (self.account, self.start)
+            (self.issuer, self.token)
+        }
+    }
+
+    /// A DISPLAY INDEX, NOT OBJECTIVE STATE: the accounts that accepted
+    /// a token whose issuer sees all, for that issuer's queries. In the
+    /// write-only database: written when an account accepts such a
+    /// token, and read by queries only.
+    #[table(name = "AcceptedTable", index = 8, db = "WriteOnly")]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct AcceptedRow {
+        pub token: u32,
+        pub account: AccountNumber,
+    }
+    impl AcceptedRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, AccountNumber) {
+            (self.token, self.account)
         }
     }
 }
