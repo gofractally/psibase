@@ -284,9 +284,9 @@ pub fn days_text(days: u32) -> String {
 
 /// A history entry in plain words, from the point of view of `me`.
 ///
-/// The ledger records where funds were and where they went, not who moved
-/// them, and an entry is worded from exactly that: the kind of movement
-/// and the two places. A place is "holder held it for owner"; the same
+/// An entry is worded from the kind of movement (`logic::describe`, which
+/// tells the issuer's taking apart from a party's own act) and the two
+/// places. A place is "holder held it for owner"; the same
 /// account twice is that account's own balance. Where the record does not
 /// say who acted (funds leaving an escrow can be moved by its holder or,
 /// if it lets them, by its owner), the words do not either. `amount` is
@@ -297,22 +297,31 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
     let (fh, fo, th, to_) = (from.0, from.1, to.0, to.1);
     let text = match kind {
         "minted" => "Minted".to_string(),
-        "burned" => "Burned".to_string(),
-        "recalled" => {
+        // Into the issuer's retired address, by a party of the address
+        // it left: the user's own, or (as the issuer reads it) a holder's.
+        "burned" => {
+            if fh == me || fo == me {
+                "Burned".to_string()
+            } else {
+                format!("Burned by {}", n(fh))
+            }
+        }
+        // Out of an address by the token's issuer, using its right.
+        "taken" => {
             if fh == fo {
                 if fh == me {
-                    "Recalled by issuer".to_string()
+                    "Taken by the issuer".to_string()
                 } else {
-                    format!("Recalled from {}", n(fh))
+                    format!("Taken from {}", n(fh))
                 }
             } else if fh == me {
                 // Not from a balance: from what one account held for
                 // another, or had sent and it was waiting.
-                format!("The issuer recalled {amount} you held for {}", n(fo))
+                format!("The issuer took {amount} you held for {}", n(fo))
             } else if fo == me {
-                format!("The issuer recalled {amount} that {} held for you", n(fh))
+                format!("The issuer took {amount} that {} held for you", n(fh))
             } else {
-                format!("Recalled from what {} held for {}", n(fh), n(fo))
+                format!("Taken from what {} held for {}", n(fh), n(fo))
             }
         }
         "transferred" => {
@@ -517,6 +526,7 @@ pub fn activity_row(activity: api::Activity, token: &api::TokenInfo, me: &str) -
         title: said.text,
         names: said.names,
         memo: activity.memo.clone(),
+        sent_memo: activity.sent_memo.clone(),
         amount: format!("{figure} {name}"),
         figure: format!("{sign}{figure}"),
         sign: sign.to_string(),
@@ -717,9 +727,6 @@ pub fn route(token: u32, address: &api::Address) -> String {
     route
 }
 
-/// The type the resource service holds fuel in.
-const FUEL: u8 = 2;
-
 /// The words of one of the user's accounts.
 ///
 /// - Their balance: the token, what can be spent, what happens to what
@@ -743,6 +750,20 @@ pub struct AccountFacts<'a> {
     /// A keeper's terms.
     pub withdrawable: bool,
     pub whole_only: bool,
+    /// The token's issuer has frozen it.
+    pub frozen: bool,
+}
+
+/// An address as the token's issuer names it in a sentence: "@bob's
+/// balance", "what @exchange holds for @bob".
+pub fn issuers_place(address: &api::Address) -> String {
+    if address.is_own() {
+        format!("@{}'s balance", address.trustee)
+    } else if address.kind == tokens2_core::kind::PENDING {
+        format!("what @{} sent @{} and waits", address.trustee, address.beneficiary)
+    } else {
+        format!("what @{} holds for @{}", address.trustee, address.beneficiary)
+    }
 }
 
 pub fn account_row(f: AccountFacts) -> api::AccountRow {
@@ -756,7 +777,10 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
     let action = |label: &str, primary: bool, form: bool, draft: api::Draft| api::RowAction { label: label.to_string(), primary, form, draft };
     let own = api::Address::own(f.me);
     let spendable = f.address.is_own() && !is_zero(f.amount);
-    let (what, detail, status, actions, group, keeper) = if f.address.is_own() {
+    // The billing service's escrow of its own fuel kind: the token service
+    // knows nothing of fuel.
+    let fuel = crate::logic::is_fuel(&f.address.trustee, f.address.kind);
+    let (what, detail, mut status, actions, group, keeper) = if f.address.is_own() {
         let mut notes = Vec::new();
         if !f.waiting.is_empty() && !is_zero(f.waiting) {
             notes.push(format!("{} waiting for you", grouped(f.waiting)));
@@ -790,12 +814,12 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         let k = names.at(&keeper);
         let status = if f.withdrawable {
             format!("It is yours, and {k} keeps it until you take it back.")
-        } else if f.address.kind == FUEL {
+        } else if fuel {
             format!("It pays for this account's transactions. Only {k} moves it.")
         } else {
             format!("It is yours, but only {k} can move it.")
         };
-        let detail = if f.address.kind == FUEL {
+        let detail = if fuel {
             "fuel".to_string()
         } else if f.address.name.is_empty() && !f.address.tag.is_empty() {
             format!("account type {} · tag {}", f.address.kind, f.address.tag)
@@ -820,6 +844,10 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         }
         (token_name.clone(), detail, status, actions, format!("Kept by {k}"), keeper)
     };
+    if f.frozen {
+        let frozen = "Frozen by the token's issuer: nothing goes in or out until it is unfrozen.";
+        status = if status.is_empty() { frozen.to_string() } else { format!("{frozen} {status}") };
+    }
     api::AccountRow {
         route: route(f.token.id, &f.address),
         token: f.token.clone(),
@@ -848,6 +876,20 @@ pub fn waiting_shown(t: &api::PendingTransfer, token_name: &str, first: bool, fr
         ..api::Draft::of(kind)
     };
     let action = |label: &str, primary: bool, draft: api::Draft| api::RowAction { label: label.to_string(), primary, form: false, draft };
+    if t.frozen {
+        // Frozen by the token's issuer: neither of its two accounts moves
+        // it until it is unfrozen, so nothing is offered.
+        let what = if t.incoming { format!("{} sent you", names.at(&t.creditor)) } else { format!("You sent {}", names.at(&t.debitor)) };
+        return api::Shown {
+            what,
+            detail: String::new(),
+            amount,
+            figure,
+            status: "Frozen by the token's issuer: it can be neither accepted nor sent back nor taken back until it is unfrozen.".to_string(),
+            actions: Vec::new(),
+            names: names.list(),
+        };
+    }
     if t.incoming {
         let mut actions = vec![
             action(if first { "Agree and accept" } else { "Accept" }, true, row(api::draft::ACCEPT, &t.creditor)),

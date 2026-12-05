@@ -248,9 +248,9 @@ fn a_deposit_or_withdrawal_link_says_which_holding_and_nothing_else_is_read() {
         assert_eq!(read(&format!("custodian=exchange&kind={kind_}&token=3")).problem, "It does not say in which of its holdings.", "{kind_}");
     }
     assert_eq!(read("custodian=exchange&kind=16").problem, "It does not say which token.");
-    // The network's own holdings: a transfer that waits, fuel, anything
-    // below a keeper's types.
-    for kind_ in [0, 1, 2, 15] {
+    // The token rule's own kinds: a transfer that waits, unissued,
+    // retired, anything below a keeper's types.
+    for kind_ in [0, 1, 2, 3, 15] {
         assert!(read(&format!("custodian=exchange&kind={kind_}&token=3")).problem.contains("not a custodian's"), "{kind_}");
     }
     // The wallet's own list links by the same address it reads.
@@ -456,7 +456,7 @@ fn a_link_that_asks_for_a_payment_fixes_what_it_asks() {
     assert_eq!(show::asked_as(show::link("/permission-request", "app=storeapp&token=3&each=5.00&total=50&days=30&user=alice", ROOT), "alice").user_note, "");
     // A keeper's link: who holds it, in which holding and which token are
     // fixed, and there is no memo or tag to add; how much is the user's.
-    let terms = |held: &str| Some(Ok(api::CustodyTerms { takes_deposits: true, withdrawable: true, whole_only: false, opened: true, held: held.into(), block: 120 }));
+    let terms = |held: &str| Some(Ok(api::CustodyTerms { takes_deposits: true, withdrawable: true, whole_only: false, opened: true, held: held.into(), block: 120, frozen: false }));
     let ctx = Context { custody: terms("12.50"), ..ctx };
     for (route, names, asks, action) in [
         ("/deposit", ["token", "account", "type", "memo"], "Move some of your balance into what @exchange holds for you. Check who will hold it and how much: nothing moves until you press Deposit.", "Deposit"),

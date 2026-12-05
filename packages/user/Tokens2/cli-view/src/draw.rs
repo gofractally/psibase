@@ -260,7 +260,13 @@ fn activity(frame: &mut Frame, area: Rect, w: &Wallet) {
                 // Of every token: the figure with its sign, and the token's name.
                 Cell::from(Line::from(format!("{} {}", a.figure, a.token_name)).right_aligned()).style(Style::new().fg(colour)),
                 // As it was written: not a place where a name is marked.
-                Cell::from(a.memo.clone()),
+                // A transfer that waited has two: what its sender said,
+                // then what was said on ending it.
+                Cell::from(match (a.sent_memo.is_empty(), a.memo.is_empty()) {
+                    (true, _) => a.memo.clone(),
+                    (false, true) => a.sent_memo.clone(),
+                    (false, false) => format!("{} / {}", a.sent_memo, a.memo),
+                }),
             ])
         })
         .collect();
@@ -658,7 +664,7 @@ fn token(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
         Line::from(format!("  symbol        {}", if token.symbol.is_empty() { "(none)" } else { &token.symbol })),
         Line::from(format!("  decimals      {}", token.precision)),
         Line::from(format!("  issued        {}", token.issued)),
-        Line::from(format!("  burned        {}", token.burned)),
+        Line::from(format!("  retired       {}", token.retired)),
         Line::from(format!("  at most       {}", token.max_issued)),
         Line::from(format!("  recallable    {}", if token.unrecallable { "no" } else { "yes, by its issuer" })),
         Line::from(format!("  icon          {}", if token.icon_hash.is_empty() { "(none)" } else { "yes" })),

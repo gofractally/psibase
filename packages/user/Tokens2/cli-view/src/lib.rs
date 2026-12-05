@@ -687,7 +687,7 @@ fn word(text: &str) -> String {
 /// it is (`api::draft::*`), and what the command itself says of it
 /// (`Draft::option`). A command's other words are its form's fields, in
 /// the form's order; `-` leaves one empty and the last takes the rest.
-const COMMANDS: [(&str, &str, &str); 29] = [
+const COMMANDS: [(&str, &str, &str); 32] = [
     ("send", api::draft::SEND, ""),
     ("burn", api::draft::BURN, ""),
     ("deposit", api::draft::DEPOSIT, ""),
@@ -700,7 +700,10 @@ const COMMANDS: [(&str, &str, &str); 29] = [
     ("unwatch", api::draft::WATCH, "off"),
     ("create", api::draft::CREATE, ""),
     ("mint", api::draft::MINT, ""),
-    ("recall", api::draft::RECALL, ""),
+    ("take", api::draft::TAKE, "destroy"),
+    ("takeback", api::draft::TAKE, "keep"),
+    ("freeze", api::draft::FREEZE, "on"),
+    ("unfreeze", api::draft::FREEZE, "off"),
     ("flag", api::draft::FLAG, ""),
     ("icon", api::draft::ICON, ""),
     ("noicon", api::draft::REMOVE_ICON, ""),
@@ -722,7 +725,7 @@ const COMMANDS: [(&str, &str, &str); 29] = [
 const HELP: &str = "send <to> <amount> <token> [memo] · burn <amount> <token> · deposit <amount> <token> <custodian> <type> [memo] · \
 depositfor <amount> <token> <custodian> <beneficiary> <type> [memo] · withdraw <amount> <token> <custodian> <type> [tag] · \
 accept|ask|reject <token> · watch|unwatch <token> · token <token> · create <decimals> <at most> · mint <amount> <token> [memo] · \
-recall <amount> <token> <from> [memo] · flag <token> unrecallable on|off · icon <token> <file> · noicon <token> · own <token> · \
+take|takeback <amount> <token> <from> [memo] · freeze|unfreeze <token> <account> · flag <token> unrecallable|unfreezable on|off · icon <token> <file> · noicon <token> · own <token> · \
 price <symbol> · buy <symbol> <token> [at most] · name <token> <symbol> · unname <token> · \
 sub new <name> <token> <amount> [keep] · sub in|out <name> <token> <amount> · sub move <from> <to> <token> <amount> · \
 allow <app> <token> <each> <total> <days> · revoke <app> <token> · open <address of the wallet's> · q";
@@ -1475,7 +1478,7 @@ impl Wallet {
             return Act::Form(api::Draft::of(api::draft::CREATE));
         }
         let Some(owned) = self.owned.current().cloned() else {
-            return if matches!(code, "m" | "r" | "f" | "i" | "x" | "y" | "e" | "u" | "o") {
+            return if matches!(code, "m" | "r" | "t" | "z" | "v" | "f" | "i" | "x" | "y" | "e" | "u" | "o") {
                 self.refuse("You own no token yet: n makes one")
             } else {
                 Act::Nothing
@@ -1486,7 +1489,12 @@ impl Wallet {
             "o" if owned.ownership_pending => Act::Place(of(api::draft::ACCEPT_OWNERSHIP)),
             "o" => self.refuse("You own this token already"),
             "m" => Act::Form(of(api::draft::MINT)),
-            "r" => Act::Form(of(api::draft::RECALL)),
+            // The issuer's transfer out of any address: destroyed, or
+            // into its own balance; and freezing an address.
+            "r" => Act::Form(api::Draft { option: "destroy".to_string(), ..of(api::draft::TAKE) }),
+            "t" => Act::Form(api::Draft { option: "keep".to_string(), ..of(api::draft::TAKE) }),
+            "z" => Act::Form(api::Draft { option: "on".to_string(), ..of(api::draft::FREEZE) }),
+            "v" => Act::Form(api::Draft { option: "off".to_string(), ..of(api::draft::FREEZE) }),
             "f" => Act::Place(api::Draft {
                 option: api::flag::UNRECALLABLE.to_string(),
                 second: if owned.token.unrecallable { "off" } else { "on" }.to_string(),
@@ -1521,7 +1529,7 @@ impl Wallet {
             (_, Tab::Balances) => "1-7 screens   ↑↓ move   Enter token   s send   : command   q quit",
             (_, Tab::Waiting) => "1-7 screens   ↑↓ move   a accept   d decline   c take back   q quit",
             (_, Tab::Activity) => "1-7 screens   ↑↓ move (more is loaded as you go)   f with or without fuel use   s send   : command   q quit",
-            (_, Tab::Issuer) => "n new  m mint  r recall  f recallable  i icon  x no icon  y buy symbol  e name  u unname  o own",
+            (_, Tab::Issuer) => "n new  m mint  r take+destroy  t take  z freeze  v unfreeze  f recallable  i icon  x no icon  y buy symbol  e name  u unname  o own",
             (_, Tab::Subs) => "1-7 screens   ↑↓ move   n new   d put in   w take out   m move to another   r name it   Esc leave",
             (_, Tab::Permissions) => "1-7 screens   ↑↓ move   a allow an app   x take it back   r decide a request   q quit",
             _ => "1-7 screens   ↑↓ move (more is loaded as you go)   s send   : command   q quit",

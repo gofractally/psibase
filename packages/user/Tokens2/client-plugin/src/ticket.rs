@@ -63,7 +63,8 @@ fn words(kind_: &str) -> [&'static str; 5] {
         kind::WATCH => ["Watch a token", "Save", "Saving", "Saved", "Could not save"],
         kind::CREATE => ["A new token", "Create token", "Creating your token", "Token created", "Could not create the token"],
         kind::MINT => ["Mint", "Mint", "Minting", "Minted into your balance", "Could not mint"],
-        kind::RECALL => ["Recall", "Recall and destroy", "Recalling", "Recalled and destroyed", "Could not recall"],
+        kind::TAKE => ["Take from an address", "Take", "Taking", "Taken", "Could not take"],
+        kind::FREEZE => ["Freeze an address", "Save", "Saving", "Saved", "Could not save"],
         kind::FLAG => ["A token's setting", "Save", "Saving", "Saved", "Could not save"],
         kind::ICON => ["Icon", "Set icon", "Uploading the icon", "Icon set", "Could not set the icon"],
         kind::REMOVE_ICON => ["Remove the icon", "Remove icon", "Removing the icon", "Icon removed", "Could not remove the icon"],
@@ -88,8 +89,18 @@ fn words(kind_: &str) -> [&'static str; 5] {
     }
 }
 
+/// The address an issuer's form (`take`, `freeze`) is about: the one the
+/// draft gives (`from`), or the balance of the account it names.
+pub fn issuers_address(draft: &api::Draft) -> api::Address {
+    if draft.from.trustee.is_empty() {
+        api::Address::own(draft.account.trim().to_string())
+    } else {
+        draft.from.clone()
+    }
+}
+
 /// The kinds a form exists for.
-pub const KINDS: [&str; 30] = [
+pub const KINDS: [&str; 31] = [
     kind::SEND,
     kind::BURN,
     kind::DEPOSIT,
@@ -102,7 +113,8 @@ pub const KINDS: [&str; 30] = [
     kind::WATCH,
     kind::CREATE,
     kind::MINT,
-    kind::RECALL,
+    kind::TAKE,
+    kind::FREEZE,
     kind::FLAG,
     kind::ICON,
     kind::REMOVE_ICON,
@@ -440,14 +452,40 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             b.memo();
             form.note = "New tokens go to your balance.".to_string();
         }
-        kind::RECALL => {
+        kind::TAKE => {
             if let Some(amount) = b.amount_of("amount", "Amount", None) {
                 form.draft.amount = amount;
             }
             b.token();
-            b.account("account", "From account", None);
+            if draft.from.trustee.is_empty() {
+                b.account("account", "From account", None);
+            }
             b.memo();
-            form.note = "Takes tokens back from a holder's balance and destroys them.".to_string();
+            // (Whether what is taken is destroyed or kept is said by
+            // whoever opens the form: `option`, `destroy` unless `keep`.)
+            if !matches!(draft.option.trim(), "" | "destroy" | "keep") {
+                form.problem = "What is taken is destroyed, or kept: destroy or keep.".to_string();
+            }
+            form.note = match draft.option.trim() {
+                "keep" => "The issuer's right: takes tokens out of an address of this token into your own balance.".to_string(),
+                _ => "The issuer's right: takes tokens out of an address of this token and destroys them.".to_string(),
+            };
+        }
+        kind::FREEZE => {
+            b.token();
+            if draft.from.trustee.is_empty() {
+                b.account("account", "Account", None);
+            }
+            // (`option`: `on` freezes, `off` unfreezes; said by whoever
+            // opens the form.)
+            form.note = match draft.option.trim() {
+                "off" => "Unfrozen, the address takes and gives again.".to_string(),
+                "on" => "Frozen, an address takes nothing in and lets nothing out, for everybody but the token's issuer.".to_string(),
+                _ => {
+                    form.problem = "An address is frozen or unfrozen: on or off.".to_string();
+                    String::new()
+                }
+            };
         }
         kind::DEPOSIT | kind::DEPOSIT_FOR | kind::WITHDRAW => {
             let deposit = draft.kind != kind::WITHDRAW;
@@ -589,12 +627,16 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
         }
         kind::FLAG => {
             b.token();
-            let problem = (!draft.option.is_empty() && draft.option != api::flag::UNRECALLABLE).then(|| "The one setting is unrecallable.".to_string());
+            let problem = (!draft.option.is_empty() && !matches!(draft.option.as_str(), api::flag::UNRECALLABLE | api::flag::UNFREEZABLE))
+                .then(|| "The settings are unrecallable and unfreezable.".to_string());
             b.plain("option", "Setting", problem);
             let problem = (!draft.second.is_empty() && !matches!(draft.second.as_str(), "on" | "off")).then(|| "on or off.".to_string());
             b.plain("second", "On or off", problem);
             if draft.second == "on" {
-                form.caution = "Give up taking this token back? Once set, it can never be recalled from its holders.".to_string();
+                form.caution = match draft.option.as_str() {
+                    api::flag::UNFREEZABLE => "Give up freezing? Once set, you can never freeze an address of this token again.".to_string(),
+                    _ => "Give up taking this token back? Once set, it can never be taken from its holders.".to_string(),
+                };
             }
         }
         kind::ICON => {
@@ -726,8 +768,8 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             b.keeper_type();
             let typed = draft.option.trim();
             let problem = (!typed.is_empty() && !matches!(typed, "none" | "-") && typed.parse::<u8>().is_err())
-                .then(|| "Settings: a number (1 one-way, 2 auto-deposit, 4 third party, 8 keep at zero, 16 partial), or none.".to_string());
-            b.plain("option", "Settings", problem);
+                .then(|| "Terms: a number (1 the keeper may withdraw, 2 the owner may withdraw, 4 anyone may deposit, 32 kept when empty, 64 all or nothing), or none.".to_string());
+            b.plain("option", "Terms", problem);
         }
         kind::ALLOW => {
             b.account("account", "App", Some(if asked { "It asks for payments to your own account." } else { OWN_ACCOUNT }));

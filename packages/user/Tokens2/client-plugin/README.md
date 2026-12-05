@@ -82,7 +82,7 @@ it holds for them there: one stamped read; the legacy plugin's
 Commands: `send`,
 `accept`, `decline`, `cancel`, `withdraw`, `deposit`, `deposit_for`, `burn`,
 `set_token_state`; the issuer's `create`, `accept_ownership`, `mint`,
-`recall`, `set_flag`, `set_icon`, `remove_icon`, `buy_symbol`, `name_token`,
+`take`, `freeze`, `set_flag`, `set_icon`, `remove_icon`, `buy_symbol`, `name_token`,
 `unname_token`; on this device `watch`, `allow`, `revoke`. For other apps'
 plugins: `balances_of_user` and `request_permission` (each decided by the user
 IN THE WALLET'S OWN VIEW: the request is a row of the persistent table `Asked`,
@@ -296,8 +296,8 @@ SAYS is answered here, so that no view computes a word. Pure functions in
 
 ## Every action of the service, and where it is
 
-The service's write actions are `create`, `mint`, `burn`, `recall`, `transfer`,
-`setState`, `setOffer`, `setTokenConf`, `setIcon`, `removeIcon`, `setSymbol`
+The service's write actions are `create`, `mint`, `burn`, `transfer`, `freeze`,
+`setOrder`, `setState`, `setOffer`, `setTokenConf`, `setIcon`, `removeIcon`, `setSymbol`
 (`init` is the service's own). Everything a user does with tokens is one of
 them; most are `transfer` between two addresses.
 
@@ -311,13 +311,15 @@ them; most are `transfer` between two addresses.
 | `transfer` out of what a custodian holds for one | `withdraw` | token details `w` | C4 |
 | `transfer` under a standing permission | `pay` (another app's plugin) | (the app's) | C4 permissions |
 | `transfer` to / from / between one's own sub-accounts | `create_sub_account`, `sub_deposit`, `sub_withdraw`, `sub_move` | Sub-accounts `n` `d` `w` `m` | C13 |
-| (read) one's sub-accounts: of all tokens, from what is held for one; of ONE token, the service's `heldForMe(user, tokenId, trustee: user)` | `sub_accounts`; `sub_accounts_of(token, page)` | Sub-accounts (all tokens) | C13 |
+| (read) one's sub-accounts: of all tokens, from what is held for one; of ONE token, the service's `mine(user, tokenId, trustee: user)` | `sub_accounts`; `sub_accounts_of(token, page)` | Sub-accounts (all tokens) | C13 |
 | `setOffer` | `set_offer`; `create_sub_account` (with the first deposit) | `:offer`; Sub-accounts `n` | C13 |
 | `burn` | `burn` | token details `b` | C4 |
 | `setState` | `set_token_state` | token details `a` `k` `r` | M3 |
 | `create` | `create` | Issuer `n` | C4 |
 | `mint` | `mint` | Issuer `m` | C4 |
-| `recall` | `recall` | Issuer `r` | C4 |
+| `transfer` out of any address of one's own token, by the issuer's right (what was `recall`): destroyed, or into the issuer's balance | `take` | Issuer `r`, `t`; `:take`, `:takeback` | (not yet in `wallet_test.py`) |
+| `freeze` | `freeze` | Issuer `z`, `v`; `:freeze`, `:unfreeze` | (not yet in `wallet_test.py`) |
+| `setOrder` | (none: the wallet sets no standing order) | | |
 | `setTokenConf` | `set_flag` | Issuer `f` | C4 |
 | `setIcon`, `removeIcon` | `set_icon`, `remove_icon` (with sites' plugin) | Issuer `i`, `x` | C4, C5 |
 | `setSymbol` | `name_token`, `unname_token`; `buy_symbol` (with symbol's plugin) | Issuer `e`, `u`, `y` | C4, C5 |
@@ -350,9 +352,9 @@ told its name once (`name_sub_account`, kept in the persistent table
 service removes it. The service has no list of a user's own escrows alone:
 `sub_accounts(page)` is what is held for the user, a page at a time, with the
 others left out (pages can be sparse), and one sub-account is found by its
-address with a one-row read (`sub_kind`); both are to be replaced by the
-service's `heldForMe(user, tokenId, trustee, ...)` and `escrow(...)` when
-they are on head.
+address with a one-row read (`sub_kind`, the service's `address(...)`); of
+ONE token they are the service's `mine(user, tokenId, trustee: user)`
+(`sub_accounts_of`).
 
 **What a form's refusal on a balance rests on, and its limit.** A form refuses
 on a balance only when the plugin has a BASIS (`state::basis`): its

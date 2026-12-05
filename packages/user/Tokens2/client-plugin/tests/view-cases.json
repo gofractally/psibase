@@ -11,9 +11,10 @@
           "symbol": "psi",
           "unrecallable": false,
           "issued": "1000000.0000",
-          "burned": "",
+          "retired": "",
           "max_issued": "1000000000.0000",
-          "icon_hash": ""
+          "icon_hash": "",
+          "unfreezable": false
         },
         "token_name": "PSI",
         "address": {
@@ -143,9 +144,10 @@
           "symbol": "psi",
           "unrecallable": false,
           "issued": "1000000.0000",
-          "burned": "",
+          "retired": "",
           "max_issued": "1000000000.0000",
-          "icon_hash": ""
+          "icon_hash": "",
+          "unfreezable": false
         },
         "token_name": "PSI",
         "address": {
@@ -276,9 +278,10 @@
           "symbol": "psi",
           "unrecallable": false,
           "issued": "1000000.0000",
-          "burned": "",
+          "retired": "",
           "max_issued": "1000000000.0000",
-          "icon_hash": ""
+          "icon_hash": "",
+          "unfreezable": false
         },
         "token_name": "PSI",
         "address": {
@@ -325,9 +328,10 @@
           "symbol": "",
           "unrecallable": false,
           "issued": "1000000.0000",
-          "burned": "",
+          "retired": "",
           "max_issued": "1000000000.0000",
-          "icon_hash": ""
+          "icon_hash": "",
+          "unfreezable": false
         },
         "token_name": "Token #3",
         "address": {
@@ -457,9 +461,10 @@
           "symbol": "psi",
           "unrecallable": false,
           "issued": "1000000.0000",
-          "burned": "",
+          "retired": "",
           "max_issued": "1000000000.0000",
-          "icon_hash": ""
+          "icon_hash": "",
+          "unfreezable": false
         },
         "token_name": "PSI",
         "address": {
@@ -589,9 +594,10 @@
           "symbol": "psi",
           "unrecallable": false,
           "issued": "1000000.0000",
-          "burned": "",
+          "retired": "",
           "max_issued": "1000000000.0000",
-          "icon_hash": ""
+          "icon_hash": "",
+          "unfreezable": false
         },
         "token_name": "PSI",
         "address": {
@@ -680,9 +686,10 @@
           "symbol": "psi",
           "unrecallable": false,
           "issued": "1000000.0000",
-          "burned": "",
+          "retired": "",
           "max_issued": "1000000000.0000",
-          "icon_hash": ""
+          "icon_hash": "",
+          "unfreezable": false
         },
         "token_name": "PSI",
         "address": {
@@ -771,9 +778,10 @@
           "symbol": "psi",
           "unrecallable": false,
           "issued": "1000000.0000",
-          "burned": "",
+          "retired": "",
           "max_issued": "1000000000.0000",
-          "icon_hash": ""
+          "icon_hash": "",
+          "unfreezable": false
         },
         "token_name": "PSI",
         "address": {
@@ -947,9 +955,10 @@
           "symbol": "psi",
           "unrecallable": false,
           "issued": "1000000.0000",
-          "burned": "",
+          "retired": "",
           "max_issued": "1000000000.0000",
-          "icon_hash": ""
+          "icon_hash": "",
+          "unfreezable": false
         },
         "token_name": "PSI",
         "address": {
@@ -1082,9 +1091,10 @@
           "symbol": "psi",
           "unrecallable": false,
           "issued": "1000000.0000",
-          "burned": "",
+          "retired": "",
           "max_issued": "1000000000.0000",
-          "icon_hash": ""
+          "icon_hash": "",
+          "unfreezable": false
         },
         "token_name": "PSI",
         "address": {
@@ -1176,21 +1186,22 @@
           "symbol": "psi",
           "unrecallable": false,
           "issued": "1000000.0000",
-          "burned": "",
+          "retired": "",
           "max_issued": "1000000000.0000",
-          "icon_hash": ""
+          "icon_hash": "",
+          "unfreezable": false
         },
         "token_name": "PSI",
         "address": {
           "trustee": "vserver",
           "beneficiary": "alice",
-          "kind": 2,
+          "kind": 31,
           "tag": "",
           "name": ""
         },
         "keeper": "vserver",
         "group": "Kept by @vserver",
-        "route": "/token/1/vserver/2",
+        "route": "/token/1/vserver/31",
         "amount": "0.3000",
         "spendable": false,
         "shown": {
@@ -1199,23 +1210,337 @@
           "amount": "0.3000 PSI",
           "figure": "0.3000",
           "status": "It pays for this account's transactions. Only @vserver moves it.",
-          "actions": [],
+          "actions": [
+            {
+              "label": "Deposit more",
+              "primary": false,
+              "form": true,
+              "draft": {
+                "kind": "deposit",
+                "token": 1,
+                "token_text": "1",
+                "account": "vserver",
+                "beneficiary": "",
+                "amount": "",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "31",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            }
+          ],
           "names": [
             "vserver"
           ]
         }
       },
       "group": "Kept by @vserver",
-      "route": "/token/1/vserver/2",
+      "route": "/token/1/vserver/31",
       "says": [
         "0.3000",
-        "It pays for this account's transactions. Only @vserver moves it."
+        "It pays for this account's transactions. Only @vserver moves it.",
+        "Deposit more"
       ],
       "says_among_tokens": [
         "PSI"
       ],
       "not_held_yet": [
         "fuel"
+      ]
+    },
+    {
+      "name": "another keeper's account of the kind fuel has",
+      "list": "accounts",
+      "row": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "symbol": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "retired": "",
+          "max_issued": "1000000000.0000",
+          "icon_hash": "",
+          "unfreezable": false
+        },
+        "token_name": "PSI",
+        "address": {
+          "trustee": "bridge",
+          "beneficiary": "alice",
+          "kind": 31,
+          "tag": "",
+          "name": ""
+        },
+        "keeper": "bridge",
+        "group": "Kept by @bridge",
+        "route": "/token/1/bridge/31",
+        "amount": "0.3000",
+        "spendable": false,
+        "shown": {
+          "what": "PSI",
+          "detail": "account type 31",
+          "amount": "0.3000 PSI",
+          "figure": "0.3000",
+          "status": "It is yours, but only @bridge can move it.",
+          "actions": [
+            {
+              "label": "Deposit more",
+              "primary": false,
+              "form": true,
+              "draft": {
+                "kind": "deposit",
+                "token": 1,
+                "token_text": "1",
+                "account": "bridge",
+                "beneficiary": "",
+                "amount": "",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "31",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            }
+          ],
+          "names": [
+            "bridge"
+          ]
+        }
+      },
+      "group": "Kept by @bridge",
+      "route": "/token/1/bridge/31",
+      "says": [
+        "0.3000",
+        "It is yours, but only @bridge can move it.",
+        "Deposit more"
+      ],
+      "says_among_tokens": [
+        "PSI"
+      ],
+      "not_held_yet": [
+        "account type 31"
+      ]
+    },
+    {
+      "name": "a keeper's account the issuer froze",
+      "list": "accounts",
+      "row": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "symbol": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "retired": "",
+          "max_issued": "1000000000.0000",
+          "icon_hash": "",
+          "unfreezable": false
+        },
+        "token_name": "PSI",
+        "address": {
+          "trustee": "exchange",
+          "beneficiary": "alice",
+          "kind": 16,
+          "tag": "",
+          "name": ""
+        },
+        "keeper": "exchange",
+        "group": "Kept by @exchange",
+        "route": "/token/1/exchange/16",
+        "amount": "12.5000",
+        "spendable": false,
+        "shown": {
+          "what": "PSI",
+          "detail": "account type 16",
+          "amount": "12.5000 PSI",
+          "figure": "12.5000",
+          "status": "Frozen by the token's issuer: nothing goes in or out until it is unfrozen. It is yours, and @exchange keeps it until you take it back.",
+          "actions": [
+            {
+              "label": "Withdraw",
+              "primary": true,
+              "form": false,
+              "draft": {
+                "kind": "withdraw",
+                "token": 1,
+                "token_text": "1",
+                "account": "exchange",
+                "beneficiary": "",
+                "amount": "12.5000",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "16",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            },
+            {
+              "label": "Deposit more",
+              "primary": false,
+              "form": true,
+              "draft": {
+                "kind": "deposit",
+                "token": 1,
+                "token_text": "1",
+                "account": "exchange",
+                "beneficiary": "",
+                "amount": "",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "16",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            },
+            {
+              "label": "Withdraw part",
+              "primary": false,
+              "form": true,
+              "draft": {
+                "kind": "withdraw",
+                "token": 1,
+                "token_text": "1",
+                "account": "exchange",
+                "beneficiary": "",
+                "amount": "",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "16",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": "",
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            }
+          ],
+          "names": [
+            "exchange"
+          ]
+        }
+      },
+      "group": "Kept by @exchange",
+      "route": "/token/1/exchange/16",
+      "says": [
+        "12.5000",
+        "Frozen by the token's issuer: nothing goes in or out until it is unfrozen. It is yours, and @exchange keeps it until you take it back.",
+        "Withdraw",
+        "Deposit more",
+        "Withdraw part"
+      ],
+      "says_among_tokens": [
+        "PSI"
+      ],
+      "not_held_yet": [
+        "account type 16"
       ]
     }
   ],
@@ -1232,7 +1557,8 @@
           "amount": "5.0000",
           "memo": "for lunch, thanks @carol",
           "tag": "000000000000000000000000000000a7",
-          "incoming": true
+          "incoming": true,
+          "frozen": false
         },
         "shown": {
           "what": "@bob sent you",
@@ -1351,7 +1677,8 @@
           "amount": "5.0000",
           "memo": "for lunch, thanks @carol",
           "tag": "000000000000000000000000000000a7",
-          "incoming": true
+          "incoming": true,
+          "frozen": false
         },
         "shown": {
           "what": "@bob sent you",
@@ -1471,7 +1798,8 @@
           "amount": "5.0000",
           "memo": "for lunch, thanks @carol",
           "tag": "000000000000000000000000000000a7",
-          "incoming": true
+          "incoming": true,
+          "frozen": false
         },
         "shown": {
           "what": "@bob sent you",
@@ -1631,7 +1959,8 @@
           "amount": "5.0000",
           "memo": "for lunch, thanks @carol",
           "tag": "000000000000000000000000000000a7",
-          "incoming": false
+          "incoming": false,
+          "frozen": false
         },
         "shown": {
           "what": "You sent @bob",
@@ -1697,6 +2026,44 @@
         "PSI"
       ],
       "not_held_yet": []
+    },
+    {
+      "name": "a transfer to the user that the issuer froze",
+      "list": "waiting",
+      "row": {
+        "transfer": {
+          "token_id": 1,
+          "token": "PSI",
+          "creditor": "bob",
+          "debitor": "alice",
+          "amount": "5.0000",
+          "memo": "for lunch, thanks @carol",
+          "tag": "000000000000000000000000000000a7",
+          "incoming": true,
+          "frozen": true
+        },
+        "shown": {
+          "what": "@bob sent you",
+          "detail": "",
+          "amount": "5.0000 PSI",
+          "figure": "5.0000",
+          "status": "Frozen by the token's issuer: it can be neither accepted nor sent back nor taken back until it is unfrozen.",
+          "actions": [],
+          "names": [
+            "bob"
+          ]
+        }
+      },
+      "says": [
+        "@bob sent you",
+        "5.0000",
+        "Frozen by the token's issuer: it can be neither accepted nor sent back nor taken back until it is unfrozen.",
+        "for lunch, thanks @carol"
+      ],
+      "says_among_tokens": [
+        "PSI"
+      ],
+      "not_held_yet": []
     }
   ],
   "activity": [
@@ -1709,6 +2076,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "−5.0000",
         "sign": "−",
@@ -1730,7 +2098,12 @@
           "effect": "outgoing",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -1750,6 +2123,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "+5.0000",
         "sign": "+",
@@ -1771,7 +2145,12 @@
           "effect": "incoming",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -1784,11 +2163,12 @@
     },
     {
       "name": "minted: Minted",
-      "me": "alice",
+      "me": "carol",
       "row": {
         "title": "Minted",
         "names": [],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "+5.0000",
         "sign": "+",
@@ -1803,14 +2183,19 @@
           "kind": "minted",
           "token_id": 1,
           "token": "PSI",
-          "from_holder": "",
-          "from_owner": "",
-          "to_holder": "alice",
-          "to_owner": "alice",
+          "from_holder": "carol",
+          "from_owner": "carol",
+          "to_holder": "carol",
+          "to_owner": "carol",
           "effect": "incoming",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -1828,6 +2213,7 @@
         "title": "Burned",
         "names": [],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "−5.0000",
         "sign": "−",
@@ -1844,17 +2230,69 @@
           "token": "PSI",
           "from_holder": "alice",
           "from_owner": "alice",
-          "to_holder": "",
-          "to_owner": "",
+          "to_holder": "carol",
+          "to_owner": "carol",
           "effect": "outgoing",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
         "Burned",
         "−5.0000"
+      ],
+      "says_among_tokens": [
+        "PSI"
+      ]
+    },
+    {
+      "name": "burned: Burned by @bob",
+      "me": "carol",
+      "row": {
+        "title": "Burned by @bob",
+        "names": [
+          "bob"
+        ],
+        "memo": "",
+        "sent_memo": "",
+        "amount": "5.0000 PSI",
+        "figure": "5.0000",
+        "sign": "",
+        "effect": "none",
+        "kind": "burned",
+        "token_id": 1,
+        "token_name": "PSI",
+        "time": "2026-12-03T10:00:01.000Z",
+        "day": "2026-12-03",
+        "clock": "10:00:01",
+        "activity": {
+          "kind": "burned",
+          "token_id": 1,
+          "token": "PSI",
+          "from_holder": "bob",
+          "from_owner": "bob",
+          "to_holder": "carol",
+          "to_owner": "carol",
+          "effect": "neither",
+          "amount": "5.0000",
+          "memo": "",
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
+        }
+      },
+      "says": [
+        "Burned by @bob",
+        "5.0000"
       ],
       "says_among_tokens": [
         "PSI"
@@ -1869,6 +2307,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "−5.0000",
         "sign": "−",
@@ -1890,7 +2329,12 @@
           "effect": "outgoing",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -1910,6 +2354,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -1931,7 +2376,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -1951,6 +2401,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "+5.0000",
         "sign": "+",
@@ -1972,7 +2423,12 @@
           "effect": "incoming",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -1992,6 +2448,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2013,7 +2470,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2033,6 +2495,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "+5.0000",
         "sign": "+",
@@ -2054,7 +2517,12 @@
           "effect": "incoming",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2074,6 +2542,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2095,7 +2564,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2116,6 +2590,7 @@
           "carol"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2137,7 +2612,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2158,6 +2638,7 @@
           "carol"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2179,7 +2660,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2191,38 +2677,44 @@
       ]
     },
     {
-      "name": "recalled: Recalled by issuer",
+      "name": "taken: Taken by the issuer",
       "me": "alice",
       "row": {
-        "title": "Recalled by issuer",
+        "title": "Taken by the issuer",
         "names": [],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "−5.0000",
         "sign": "−",
         "effect": "out",
-        "kind": "recalled",
+        "kind": "taken",
         "token_id": 1,
         "token_name": "PSI",
         "time": "2026-12-03T10:00:01.000Z",
         "day": "2026-12-03",
         "clock": "10:00:01",
         "activity": {
-          "kind": "recalled",
+          "kind": "taken",
           "token_id": 1,
           "token": "PSI",
           "from_holder": "alice",
           "from_owner": "alice",
-          "to_holder": "",
-          "to_owner": "",
+          "to_holder": "carol",
+          "to_owner": "carol",
           "effect": "outgoing",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
-        "Recalled by issuer",
+        "Taken by the issuer",
         "−5.0000"
       ],
       "says_among_tokens": [
@@ -2230,40 +2722,46 @@
       ]
     },
     {
-      "name": "recalled: Recalled from @bob",
-      "me": "alice",
+      "name": "taken: Taken from @bob",
+      "me": "carol",
       "row": {
-        "title": "Recalled from @bob",
+        "title": "Taken from @bob",
         "names": [
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
         "effect": "none",
-        "kind": "recalled",
+        "kind": "taken",
         "token_id": 1,
         "token_name": "PSI",
         "time": "2026-12-03T10:00:01.000Z",
         "day": "2026-12-03",
         "clock": "10:00:01",
         "activity": {
-          "kind": "recalled",
+          "kind": "taken",
           "token_id": 1,
           "token": "PSI",
           "from_holder": "bob",
           "from_owner": "bob",
-          "to_holder": "",
-          "to_owner": "",
+          "to_holder": "carol",
+          "to_owner": "carol",
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
-        "Recalled from @bob",
+        "Taken from @bob",
         "5.0000"
       ],
       "says_among_tokens": [
@@ -2271,40 +2769,93 @@
       ]
     },
     {
-      "name": "recalled: The issuer recalled 5.0000 you held for @bob",
-      "me": "alice",
+      "name": "taken: Taken from @bob",
+      "me": "carol",
       "row": {
-        "title": "The issuer recalled 5.0000 you held for @bob",
+        "title": "Taken from @bob",
         "names": [
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
-        "figure": "5.0000",
-        "sign": "",
-        "effect": "none",
-        "kind": "recalled",
+        "figure": "+5.0000",
+        "sign": "+",
+        "effect": "in",
+        "kind": "taken",
         "token_id": 1,
         "token_name": "PSI",
         "time": "2026-12-03T10:00:01.000Z",
         "day": "2026-12-03",
         "clock": "10:00:01",
         "activity": {
-          "kind": "recalled",
+          "kind": "taken",
+          "token_id": 1,
+          "token": "PSI",
+          "from_holder": "bob",
+          "from_owner": "bob",
+          "to_holder": "carol",
+          "to_owner": "carol",
+          "effect": "incoming",
+          "amount": "5.0000",
+          "memo": "",
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
+        }
+      },
+      "says": [
+        "Taken from @bob",
+        "+5.0000"
+      ],
+      "says_among_tokens": [
+        "PSI"
+      ]
+    },
+    {
+      "name": "taken: The issuer took 5.0000 you held for @bob",
+      "me": "alice",
+      "row": {
+        "title": "The issuer took 5.0000 you held for @bob",
+        "names": [
+          "bob"
+        ],
+        "memo": "",
+        "sent_memo": "",
+        "amount": "5.0000 PSI",
+        "figure": "5.0000",
+        "sign": "",
+        "effect": "none",
+        "kind": "taken",
+        "token_id": 1,
+        "token_name": "PSI",
+        "time": "2026-12-03T10:00:01.000Z",
+        "day": "2026-12-03",
+        "clock": "10:00:01",
+        "activity": {
+          "kind": "taken",
           "token_id": 1,
           "token": "PSI",
           "from_holder": "alice",
           "from_owner": "bob",
-          "to_holder": "",
-          "to_owner": "",
+          "to_holder": "carol",
+          "to_owner": "carol",
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
-        "The issuer recalled 5.0000 you held for @bob",
+        "The issuer took 5.0000 you held for @bob",
         "5.0000"
       ],
       "says_among_tokens": [
@@ -2312,40 +2863,46 @@
       ]
     },
     {
-      "name": "recalled: The issuer recalled 5.0000 that @exchange held for you",
+      "name": "taken: The issuer took 5.0000 that @exchange held for you",
       "me": "alice",
       "row": {
-        "title": "The issuer recalled 5.0000 that @exchange held for you",
+        "title": "The issuer took 5.0000 that @exchange held for you",
         "names": [
           "exchange"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
         "effect": "none",
-        "kind": "recalled",
+        "kind": "taken",
         "token_id": 1,
         "token_name": "PSI",
         "time": "2026-12-03T10:00:01.000Z",
         "day": "2026-12-03",
         "clock": "10:00:01",
         "activity": {
-          "kind": "recalled",
+          "kind": "taken",
           "token_id": 1,
           "token": "PSI",
           "from_holder": "exchange",
           "from_owner": "alice",
-          "to_holder": "",
-          "to_owner": "",
+          "to_holder": "carol",
+          "to_owner": "carol",
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
-        "The issuer recalled 5.0000 that @exchange held for you",
+        "The issuer took 5.0000 that @exchange held for you",
         "5.0000"
       ],
       "says_among_tokens": [
@@ -2353,41 +2910,47 @@
       ]
     },
     {
-      "name": "recalled: Recalled from what @exchange held for @bob",
-      "me": "alice",
+      "name": "taken: Taken from what @exchange held for @bob",
+      "me": "carol",
       "row": {
-        "title": "Recalled from what @exchange held for @bob",
+        "title": "Taken from what @exchange held for @bob",
         "names": [
           "exchange",
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
         "effect": "none",
-        "kind": "recalled",
+        "kind": "taken",
         "token_id": 1,
         "token_name": "PSI",
         "time": "2026-12-03T10:00:01.000Z",
         "day": "2026-12-03",
         "clock": "10:00:01",
         "activity": {
-          "kind": "recalled",
+          "kind": "taken",
           "token_id": 1,
           "token": "PSI",
           "from_holder": "exchange",
           "from_owner": "bob",
-          "to_holder": "",
-          "to_owner": "",
+          "to_holder": "carol",
+          "to_owner": "carol",
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
-        "Recalled from what @exchange held for @bob",
+        "Taken from what @exchange held for @bob",
         "5.0000"
       ],
       "says_among_tokens": [
@@ -2401,6 +2964,7 @@
         "title": "Bought fuel",
         "names": [],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "−5.0000",
         "sign": "−",
@@ -2422,7 +2986,12 @@
           "effect": "outgoing",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2442,6 +3011,7 @@
           "genesis"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2463,7 +3033,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2481,6 +3056,7 @@
         "title": "Fuel was added for you",
         "names": [],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2502,7 +3078,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2522,6 +3103,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "−5.0000",
         "sign": "−",
@@ -2543,7 +3125,12 @@
           "effect": "outgoing",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2564,6 +3151,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2585,7 +3173,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2605,6 +3198,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2626,7 +3220,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2644,6 +3243,7 @@
         "title": "Paid from your fuel",
         "names": [],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2665,7 +3265,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2685,6 +3290,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2706,7 +3312,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2726,6 +3337,7 @@
           "vserver"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2747,7 +3359,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2768,6 +3385,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2789,7 +3407,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2809,6 +3432,7 @@
           "exchange"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "−5.0000",
         "sign": "−",
@@ -2830,7 +3454,12 @@
           "effect": "outgoing",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2850,6 +3479,7 @@
           "exchange"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2871,7 +3501,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2892,6 +3527,7 @@
           "exchange"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -2913,7 +3549,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2934,6 +3575,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "−5.0000",
         "sign": "−",
@@ -2955,7 +3597,12 @@
           "effect": "outgoing",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -2975,6 +3622,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "−5.0000",
         "sign": "−",
@@ -2996,7 +3644,12 @@
           "effect": "outgoing",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3016,6 +3669,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3037,7 +3691,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3058,6 +3717,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3079,7 +3739,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3097,6 +3762,7 @@
         "title": "You set aside 5.0000 for yourself",
         "names": [],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "−5.0000",
         "sign": "−",
@@ -3118,7 +3784,12 @@
           "effect": "outgoing",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3138,6 +3809,7 @@
           "exchange"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "+5.0000",
         "sign": "+",
@@ -3159,7 +3831,12 @@
           "effect": "incoming",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3179,6 +3856,7 @@
           "exchange"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3200,7 +3878,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3221,6 +3904,7 @@
           "carol"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3242,7 +3926,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3263,6 +3952,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "+5.0000",
         "sign": "+",
@@ -3284,7 +3974,12 @@
           "effect": "incoming",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3304,6 +3999,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "+5.0000",
         "sign": "+",
@@ -3325,7 +4021,12 @@
           "effect": "incoming",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3345,6 +4046,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3366,7 +4068,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3387,6 +4094,7 @@
           "carol"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3408,7 +4116,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3426,6 +4139,7 @@
         "title": "5.0000 you had set aside came back to your balance",
         "names": [],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "+5.0000",
         "sign": "+",
@@ -3447,7 +4161,12 @@
           "effect": "incoming",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3468,6 +4187,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3489,7 +4209,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3510,6 +4235,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3531,7 +4257,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3552,6 +4283,7 @@
           "carol"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3573,7 +4305,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3593,6 +4330,7 @@
           "exchange"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3614,7 +4352,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3635,6 +4378,7 @@
           "exchange"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3656,7 +4400,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3677,6 +4426,7 @@
           "exchange"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3698,7 +4448,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3719,6 +4474,7 @@
           "bob"
         ],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3740,7 +4496,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3758,6 +4519,7 @@
         "title": "something-new",
         "names": [],
         "memo": "",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "5.0000",
         "sign": "",
@@ -3779,7 +4541,12 @@
           "effect": "neither",
           "amount": "5.0000",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3799,6 +4566,7 @@
           "bob"
         ],
         "memo": "thanks @alice, say hi to @mallory",
+        "sent_memo": "",
         "amount": "5.0000 PSI",
         "figure": "+5.0000",
         "sign": "+",
@@ -3820,7 +4588,12 @@
           "effect": "incoming",
           "amount": "5.0000",
           "memo": "thanks @alice, say hi to @mallory",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -3833,12 +4606,62 @@
       ]
     },
     {
+      "name": "a transfer that waited, accepted: both memos",
+      "me": "alice",
+      "row": {
+        "title": "Received from @bob",
+        "names": [
+          "bob"
+        ],
+        "memo": "thanks",
+        "sent_memo": "for lunch",
+        "amount": "5.0000 PSI",
+        "figure": "+5.0000",
+        "sign": "+",
+        "effect": "in",
+        "kind": "debited",
+        "token_id": 1,
+        "token_name": "PSI",
+        "time": "2026-12-03T10:00:01.000Z",
+        "day": "2026-12-03",
+        "clock": "10:00:01",
+        "activity": {
+          "kind": "debited",
+          "token_id": 1,
+          "token": "PSI",
+          "from_holder": "bob",
+          "from_owner": "alice",
+          "to_holder": "alice",
+          "to_owner": "alice",
+          "effect": "incoming",
+          "amount": "5.0000",
+          "memo": "thanks",
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 1,
+          "to_kind": 0,
+          "waiting_tag": "000000000000000000000000000000a7",
+          "sent_memo": "for lunch",
+          "by": "alice"
+        }
+      },
+      "says": [
+        "Received from @bob",
+        "+5.0000",
+        "for lunch",
+        "thanks"
+      ],
+      "says_among_tokens": [
+        "PSI"
+      ]
+    },
+    {
       "name": "a large amount of a token without a symbol",
       "me": "alice",
       "row": {
         "title": "Minted",
         "names": [],
         "memo": "",
+        "sent_memo": "",
         "amount": "1,234,567 Token #3",
         "figure": "+1,234,567",
         "sign": "+",
@@ -3853,14 +4676,19 @@
           "kind": "minted",
           "token_id": 3,
           "token": "#3",
-          "from_holder": "",
-          "from_owner": "",
+          "from_holder": "alice",
+          "from_owner": "alice",
           "to_holder": "alice",
           "to_owner": "alice",
           "effect": "incoming",
           "amount": "1234567",
           "memo": "",
-          "time": "2026-12-03T10:00:01.000Z"
+          "time": "2026-12-03T10:00:01.000Z",
+          "from_kind": 0,
+          "to_kind": 0,
+          "waiting_tag": "",
+          "sent_memo": "",
+          "by": ""
         }
       },
       "says": [
@@ -16650,9 +17478,9 @@
       ]
     },
     {
-      "name": "a recall",
+      "name": "the issuer takes from a balance and destroys it",
       "asked": {
-        "kind": "recall",
+        "kind": "take",
         "token": 0,
         "token_text": "psi",
         "account": "bob",
@@ -16687,8 +17515,8 @@
         "fixed": null
       },
       "form": {
-        "kind": "recall",
-        "title": "Recall",
+        "kind": "take",
+        "title": "Take from an address",
         "fields": [
           {
             "name": "amount",
@@ -16735,17 +17563,17 @@
             "fixed": null
           }
         ],
-        "note": "Takes tokens back from a holder's balance and destroys them.",
+        "note": "The issuer's right: takes tokens out of an address of this token and destroys them.",
         "caution": "",
         "problem": "",
         "confirm": [],
-        "action": "Recall and destroy",
-        "doing": "Recalling",
-        "done": "Recalled and destroyed",
-        "failed": "Could not recall",
+        "action": "Take",
+        "doing": "Taking",
+        "done": "Taken",
+        "failed": "Could not take",
         "ready": true,
         "draft": {
-          "kind": "recall",
+          "kind": "take",
           "token": 1,
           "token_text": "psi",
           "account": "bob",
@@ -16785,7 +17613,7 @@
         "decline": null
       },
       "says": [
-        "Recall",
+        "Take from an address",
         "Amount",
         "1",
         "Token",
@@ -16793,8 +17621,795 @@
         "From account",
         "bob",
         "Memo (optional)",
-        "Takes tokens back from a holder's balance and destroys them.",
-        "Recall and destroy"
+        "The issuer's right: takes tokens out of an address of this token and destroys them.",
+        "Take"
+      ]
+    },
+    {
+      "name": "the issuer takes from a balance into its own",
+      "asked": {
+        "kind": "take",
+        "token": 0,
+        "token_text": "psi",
+        "account": "bob",
+        "beneficiary": "",
+        "amount": "1",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "keep",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false,
+        "fixed": null
+      },
+      "form": {
+        "kind": "take",
+        "title": "Take from an address",
+        "fields": [
+          {
+            "name": "amount",
+            "label": "Amount",
+            "unit": "PSI",
+            "value": "1",
+            "placeholder": "1,250.5000",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "account",
+            "label": "From account",
+            "unit": "",
+            "value": "bob",
+            "placeholder": "Account name",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "memo",
+            "label": "Memo (optional)",
+            "unit": "",
+            "value": "",
+            "placeholder": "",
+            "problem": "",
+            "optional": true,
+            "choices": [],
+            "fixed": null
+          }
+        ],
+        "note": "The issuer's right: takes tokens out of an address of this token into your own balance.",
+        "caution": "",
+        "problem": "",
+        "confirm": [],
+        "action": "Take",
+        "doing": "Taking",
+        "done": "Taken",
+        "failed": "Could not take",
+        "ready": true,
+        "draft": {
+          "kind": "take",
+          "token": 1,
+          "token_text": "psi",
+          "account": "bob",
+          "beneficiary": "",
+          "amount": "1.0000",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "keep",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false,
+          "fixed": null
+        },
+        "offers": [],
+        "names": [],
+        "asks": null,
+        "decline": null
+      },
+      "says": [
+        "Take from an address",
+        "Amount",
+        "1",
+        "Token",
+        "psi",
+        "From account",
+        "bob",
+        "Memo (optional)",
+        "The issuer's right: takes tokens out of an address of this token into your own balance.",
+        "Take"
+      ]
+    },
+    {
+      "name": "the issuer takes from what a keeper holds",
+      "asked": {
+        "kind": "take",
+        "token": 0,
+        "token_text": "psi",
+        "account": "",
+        "beneficiary": "",
+        "amount": "1",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "exchange",
+          "beneficiary": "bob",
+          "kind": 16,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false,
+        "fixed": null
+      },
+      "form": {
+        "kind": "take",
+        "title": "Take from an address",
+        "fields": [
+          {
+            "name": "amount",
+            "label": "Amount",
+            "unit": "PSI",
+            "value": "1",
+            "placeholder": "1,250.5000",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "memo",
+            "label": "Memo (optional)",
+            "unit": "",
+            "value": "",
+            "placeholder": "",
+            "problem": "",
+            "optional": true,
+            "choices": [],
+            "fixed": null
+          }
+        ],
+        "note": "The issuer's right: takes tokens out of an address of this token and destroys them.",
+        "caution": "",
+        "problem": "",
+        "confirm": [],
+        "action": "Take",
+        "doing": "Taking",
+        "done": "Taken",
+        "failed": "Could not take",
+        "ready": true,
+        "draft": {
+          "kind": "take",
+          "token": 1,
+          "token_text": "psi",
+          "account": "",
+          "beneficiary": "",
+          "amount": "1.0000",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "exchange",
+            "beneficiary": "bob",
+            "kind": 16,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false,
+          "fixed": null
+        },
+        "offers": [],
+        "names": [],
+        "asks": null,
+        "decline": null
+      },
+      "says": [
+        "Take from an address",
+        "Amount",
+        "1",
+        "Token",
+        "psi",
+        "Memo (optional)",
+        "The issuer's right: takes tokens out of an address of this token and destroys them.",
+        "Take"
+      ]
+    },
+    {
+      "name": "a take that says neither destroy nor keep",
+      "asked": {
+        "kind": "take",
+        "token": 0,
+        "token_text": "psi",
+        "account": "bob",
+        "beneficiary": "",
+        "amount": "1",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "burn",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false,
+        "fixed": null
+      },
+      "form": {
+        "kind": "take",
+        "title": "Take from an address",
+        "fields": [
+          {
+            "name": "amount",
+            "label": "Amount",
+            "unit": "PSI",
+            "value": "1",
+            "placeholder": "1,250.5000",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "account",
+            "label": "From account",
+            "unit": "",
+            "value": "bob",
+            "placeholder": "Account name",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "memo",
+            "label": "Memo (optional)",
+            "unit": "",
+            "value": "",
+            "placeholder": "",
+            "problem": "",
+            "optional": true,
+            "choices": [],
+            "fixed": null
+          }
+        ],
+        "note": "The issuer's right: takes tokens out of an address of this token and destroys them.",
+        "caution": "",
+        "problem": "What is taken is destroyed, or kept: destroy or keep.",
+        "confirm": [],
+        "action": "Take",
+        "doing": "Taking",
+        "done": "Taken",
+        "failed": "Could not take",
+        "ready": false,
+        "draft": {
+          "kind": "take",
+          "token": 1,
+          "token_text": "psi",
+          "account": "bob",
+          "beneficiary": "",
+          "amount": "1.0000",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "burn",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false,
+          "fixed": null
+        },
+        "offers": [],
+        "names": [],
+        "asks": null,
+        "decline": null
+      },
+      "says": [
+        "Take from an address",
+        "What is taken is destroyed, or kept: destroy or keep."
+      ]
+    },
+    {
+      "name": "a freeze that says neither on nor off",
+      "asked": {
+        "kind": "freeze",
+        "token": 0,
+        "token_text": "psi",
+        "account": "bob",
+        "beneficiary": "",
+        "amount": "",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false,
+        "fixed": null
+      },
+      "form": {
+        "kind": "freeze",
+        "title": "Freeze an address",
+        "fields": [
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "account",
+            "label": "Account",
+            "unit": "",
+            "value": "bob",
+            "placeholder": "Account name",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          }
+        ],
+        "note": "",
+        "caution": "",
+        "problem": "An address is frozen or unfrozen: on or off.",
+        "confirm": [],
+        "action": "Save",
+        "doing": "Saving",
+        "done": "Saved",
+        "failed": "Could not save",
+        "ready": false,
+        "draft": {
+          "kind": "freeze",
+          "token": 1,
+          "token_text": "psi",
+          "account": "bob",
+          "beneficiary": "",
+          "amount": "",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false,
+          "fixed": null
+        },
+        "offers": [],
+        "names": [],
+        "asks": null,
+        "decline": null
+      },
+      "says": [
+        "Freeze an address",
+        "An address is frozen or unfrozen: on or off."
+      ]
+    },
+    {
+      "name": "freezing a balance",
+      "asked": {
+        "kind": "freeze",
+        "token": 0,
+        "token_text": "psi",
+        "account": "bob",
+        "beneficiary": "",
+        "amount": "",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "on",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false,
+        "fixed": null
+      },
+      "form": {
+        "kind": "freeze",
+        "title": "Freeze an address",
+        "fields": [
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "account",
+            "label": "Account",
+            "unit": "",
+            "value": "bob",
+            "placeholder": "Account name",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          }
+        ],
+        "note": "Frozen, an address takes nothing in and lets nothing out, for everybody but the token's issuer.",
+        "caution": "",
+        "problem": "",
+        "confirm": [],
+        "action": "Save",
+        "doing": "Saving",
+        "done": "Saved",
+        "failed": "Could not save",
+        "ready": true,
+        "draft": {
+          "kind": "freeze",
+          "token": 1,
+          "token_text": "psi",
+          "account": "bob",
+          "beneficiary": "",
+          "amount": "",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "on",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false,
+          "fixed": null
+        },
+        "offers": [],
+        "names": [],
+        "asks": null,
+        "decline": null
+      },
+      "says": [
+        "Freeze an address",
+        "Token",
+        "psi",
+        "Account",
+        "bob",
+        "Frozen, an address takes nothing in and lets nothing out, for everybody but the token's issuer.",
+        "Save"
+      ]
+    },
+    {
+      "name": "unfreezing a balance",
+      "asked": {
+        "kind": "freeze",
+        "token": 0,
+        "token_text": "psi",
+        "account": "bob",
+        "beneficiary": "",
+        "amount": "",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "off",
+        "second": "",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false,
+        "fixed": null
+      },
+      "form": {
+        "kind": "freeze",
+        "title": "Freeze an address",
+        "fields": [
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "account",
+            "label": "Account",
+            "unit": "",
+            "value": "bob",
+            "placeholder": "Account name",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          }
+        ],
+        "note": "Unfrozen, the address takes and gives again.",
+        "caution": "",
+        "problem": "",
+        "confirm": [],
+        "action": "Save",
+        "doing": "Saving",
+        "done": "Saved",
+        "failed": "Could not save",
+        "ready": true,
+        "draft": {
+          "kind": "freeze",
+          "token": 1,
+          "token_text": "psi",
+          "account": "bob",
+          "beneficiary": "",
+          "amount": "",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "off",
+          "second": "",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false,
+          "fixed": null
+        },
+        "offers": [],
+        "names": [],
+        "asks": null,
+        "decline": null
+      },
+      "says": [
+        "Freeze an address",
+        "Token",
+        "psi",
+        "Account",
+        "bob",
+        "Unfrozen, the address takes and gives again.",
+        "Save"
       ]
     },
     {
@@ -16873,7 +18488,7 @@
           }
         ],
         "note": "",
-        "caution": "Give up taking this token back? Once set, it can never be recalled from its holders.",
+        "caution": "Give up taking this token back? Once set, it can never be taken from its holders.",
         "problem": "",
         "confirm": [],
         "action": "Save",
@@ -16929,7 +18544,143 @@
         "unrecallable",
         "On or off",
         "on",
-        "Give up taking this token back? Once set, it can never be recalled from its holders.",
+        "Give up taking this token back? Once set, it can never be taken from its holders.",
+        "Save"
+      ]
+    },
+    {
+      "name": "giving up freezing",
+      "asked": {
+        "kind": "flag",
+        "token": 0,
+        "token_text": "psi",
+        "account": "",
+        "beneficiary": "",
+        "amount": "",
+        "memo": "",
+        "name": "",
+        "other": "",
+        "type_text": "",
+        "tag": "",
+        "each": "",
+        "total": "",
+        "days": "",
+        "option": "unfreezable",
+        "second": "on",
+        "from": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "to": {
+          "trustee": "",
+          "beneficiary": "",
+          "kind": 0,
+          "tag": "",
+          "name": ""
+        },
+        "require_ack": false,
+        "from_now_on": false,
+        "fixed": null
+      },
+      "form": {
+        "kind": "flag",
+        "title": "A token's setting",
+        "fields": [
+          {
+            "name": "token",
+            "label": "Token",
+            "unit": "",
+            "value": "psi",
+            "placeholder": "Symbol or number",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "option",
+            "label": "Setting",
+            "unit": "",
+            "value": "unfreezable",
+            "placeholder": "",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          },
+          {
+            "name": "second",
+            "label": "On or off",
+            "unit": "",
+            "value": "on",
+            "placeholder": "",
+            "problem": "",
+            "optional": false,
+            "choices": [],
+            "fixed": null
+          }
+        ],
+        "note": "",
+        "caution": "Give up freezing? Once set, you can never freeze an address of this token again.",
+        "problem": "",
+        "confirm": [],
+        "action": "Save",
+        "doing": "Saving",
+        "done": "Saved",
+        "failed": "Could not save",
+        "ready": true,
+        "draft": {
+          "kind": "flag",
+          "token": 1,
+          "token_text": "psi",
+          "account": "",
+          "beneficiary": "",
+          "amount": "",
+          "memo": "",
+          "name": "",
+          "other": "",
+          "type_text": "",
+          "tag": "",
+          "each": "",
+          "total": "",
+          "days": "",
+          "option": "unfreezable",
+          "second": "on",
+          "from": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "to": {
+            "trustee": "",
+            "beneficiary": "",
+            "kind": 0,
+            "tag": "",
+            "name": ""
+          },
+          "require_ack": false,
+          "from_now_on": false,
+          "fixed": null
+        },
+        "offers": [],
+        "names": [],
+        "asks": null,
+        "decline": null
+      },
+      "says": [
+        "A token's setting",
+        "Token",
+        "psi",
+        "Setting",
+        "unfreezable",
+        "On or off",
+        "on",
+        "Give up freezing? Once set, you can never freeze an address of this token again.",
         "Save"
       ]
     },
@@ -18298,7 +20049,7 @@
           },
           {
             "name": "option",
-            "label": "Settings",
+            "label": "Terms",
             "unit": "",
             "value": "24",
             "placeholder": "",
@@ -18363,7 +20114,7 @@
         "psi",
         "Type",
         "16",
-        "Settings",
+        "Terms",
         "24",
         "Save"
       ]

@@ -14,15 +14,13 @@ const VIEW: &str = "tokens2/view";
 
 /// The user holds two tokens, so that an app can have two permissions.
 const SNAPSHOT: &str = r#"{"data":{
-  "holdings":{"edges":[
-    {"node":{"tokenId":1,"own":"1000000","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],
-      "token":{"id":1,"precision":4,"flags":0,"nft":1,"issued":"10000000","burned":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}},
-    {"node":{"tokenId":7,"own":"5000","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],
-      "token":{"id":7,"precision":2,"flags":0,"nft":9,"issued":"1000","burned":"0","maxIssued":"100000","iconHash":null,"symbol":"cat"}}}],
+  "mine":{"edges":[
+    {"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"1000000","terms":3,"orders":0,
+      "token":{"id":1,"precision":4,"flags":0,"nft":1,"issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}},
+    {"node":{"tokenId":7,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"5000","terms":3,"orders":0,
+      "token":{"id":7,"precision":2,"flags":0,"nft":9,"issued":"1000","retired":"0","maxIssued":"100000","iconHash":null,"symbol":"cat"}}}],
     "pageInfo":{"hasNextPage":false}},
-  "heldForMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
-  "waitingForMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
-  "waitingFromMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
+  "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
   "tokens":[]}}"#;
 
 /// The host: the persistent tables, and what the plugin told it.

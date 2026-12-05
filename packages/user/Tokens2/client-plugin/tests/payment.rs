@@ -13,12 +13,10 @@ use tokens2_client_plugin::api::{self, Address, Limits};
 const VIEW: &str = "tokens2/view";
 
 const SNAPSHOT: &str = r#"{"data":{
-  "holdings":{"edges":[{"node":{"tokenId":1,"own":"1000000","heldForOthers":"0","heldForMe":"0","state":0,"claimable":[],
-    "token":{"id":1,"precision":4,"flags":0,"nft":1,"issued":"10000000","burned":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}],
+  "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"1000000","terms":3,"orders":0,
+    "token":{"id":1,"precision":4,"flags":0,"nft":1,"issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}],
     "pageInfo":{"hasNextPage":false}},
-  "heldForMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
-  "waitingForMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
-  "waitingFromMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
+  "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
   "tokens":[]}}"#;
 
 fn sent() -> Vec<Envelope> {
@@ -216,7 +214,7 @@ fn transfer(from: &str, to: &str, units: u64, memo: &str) -> Vec<u8> {
     use psibase::ServiceWrapper;
     let memo = psibase::Memo::try_from(memo.to_string()).unwrap();
     let (from, to) = (tokens2::Address::own(account(from)), tokens2::Address::own(account(to)));
-    tokens2::Wrapper::pack().transfer(1, from, to, psibase::services::token_types::Quantity::new(units), memo, vec![], false).rawData.to_vec()
+    tokens2::Wrapper::pack().transfer(1, from, to, psibase::services::token_types::Quantity::new(units), memo, vec![], 0).rawData.to_vec()
 }
 
 /// The one action the wallet added to the caller's transaction.
@@ -711,7 +709,7 @@ fn a_sub_account_is_made_under_its_name_as_the_tag_and_a_longer_name_is_refused_
     use psibase::ServiceWrapper;
     let alice = account("alice");
     let to = tokens2::Address { trustee: alice, beneficiary: alice, kind: api::sub_account::PASSING, tag: "736176696e6773000000000000000000".to_string() };
-    let expected = tokens2::Wrapper::pack().transfer(1, tokens2::Address::own(alice), to, psibase::services::token_types::Quantity::new(50000), psibase::Memo::try_from(String::new()).unwrap(), vec![], false);
+    let expected = tokens2::Wrapper::pack().transfer(1, tokens2::Address::own(alice), to, psibase::services::token_types::Quantity::new(50000), psibase::Memo::try_from(String::new()).unwrap(), vec![], 0);
     assert_eq!(actions[1].data, expected.rawData.to_vec(), "the escrow's tag is the name's own bytes, zero padded: no hash");
 }
 

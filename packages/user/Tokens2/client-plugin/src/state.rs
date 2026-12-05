@@ -38,6 +38,7 @@ pub struct Balance {
     pub held_for_me: String,
     pub held_for_others: String,
     pub state: String,
+    pub frozen: bool,
 }
 table!(Balance, transient, u32, |row| row.token_id);
 
@@ -50,6 +51,7 @@ pub struct Waiting {
     pub tag: String,
     pub amount: String,
     pub memo: String,
+    pub frozen: bool,
 }
 table!(Waiting, transient, (u32, String, String, String), |row| (
     row.token_id,
@@ -68,6 +70,7 @@ pub struct HeldRow {
     pub amount: String,
     pub withdrawable: bool,
     pub whole_only: bool,
+    pub frozen: bool,
 }
 table!(HeldRow as "Held", transient, (u32, String, u8, String), |row| (
     row.token_id,
@@ -270,6 +273,10 @@ struct State {
     started: bool,
     /// The view the events are folded into. `None` until the first answer.
     view: Option<View>,
+    /// What the senders of the view's waiting transfers said: in no row,
+    /// read from the history when the view is read, and from each
+    /// transfer's own event after that.
+    memos: logic::Memos,
     /// The view as rows, as the tables now hold it.
     shown: Option<WalletData>,
     status: &'static str,
@@ -420,9 +427,10 @@ pub fn token_info(details: &logic::TokenDetails) -> api::TokenInfo {
         symbol: details.symbol.clone(),
         unrecallable: details.unrecallable,
         issued: details.issued.clone(),
-        burned: details.burned.clone(),
+        retired: details.retired.clone(),
         max_issued: details.max_issued.clone(),
         icon_hash: details.icon_hash.clone(),
+        unfreezable: details.unfreezable,
     }
 }
 
@@ -441,6 +449,7 @@ fn balance_row(line: &logic::BalanceLine) -> Balance {
         held_for_me: line.held_for_me.clone(),
         held_for_others: line.held_for_others.clone(),
         state: state_name(line.state).to_string(),
+        frozen: line.frozen,
     }
 }
 
@@ -452,6 +461,7 @@ fn waiting_row(line: &logic::PendingLine) -> Waiting {
         tag: line.tag.clone(),
         amount: line.amount.clone(),
         memo: line.memo.clone(),
+        frozen: line.frozen,
     }
 }
 
@@ -464,6 +474,7 @@ fn held_row(line: &logic::HeldLine) -> HeldRow {
         amount: line.amount.clone(),
         withdrawable: line.withdrawable,
         whole_only: line.whole_only,
+        frozen: line.frozen,
     }
 }
 
@@ -474,6 +485,7 @@ pub fn balance_line(balance: &Balance, token: api::TokenInfo) -> api::BalanceLin
         held_for_me: balance.held_for_me.clone(),
         held_for_others: balance.held_for_others.clone(),
         state: balance.state.clone(),
+        frozen: balance.frozen,
     }
 }
 
@@ -516,7 +528,7 @@ fn changes<R: pcp::Row + Clone + PartialEq>(
 async fn publish(block: u32) -> Result<()> {
     let Some((new, old)) = STATE.with(|s| {
         let s = s.borrow();
-        s.view.as_ref().map(|view| (logic::wallet(view), s.shown.clone()))
+        s.view.as_ref().map(|view| (logic::wallet(view, &s.memos), s.shown.clone()))
     }) else {
         return Ok(());
     };
@@ -572,7 +584,8 @@ async fn publish(block: u32) -> Result<()> {
         emit().balance_changed(balance_line(balance, info(balance.token_id)));
     }
     for balance in &balances_gone {
-        let zero = Balance { amount: "0".into(), held_for_me: "0".into(), held_for_others: "0".into(), ..balance.clone() };
+        let zero =
+            Balance { amount: "0".into(), held_for_me: "0".into(), held_for_others: "0".into(), frozen: false, ..balance.clone() };
         emit().balance_changed(balance_line(&zero, info(balance.token_id)));
     }
     let escrow_tokens: BTreeSet<u32> = waiting_changed
@@ -595,6 +608,22 @@ async fn publish(block: u32) -> Result<()> {
     tell_liveness();
     synced.notify_all();
     Ok(())
+}
+
+/// What the senders of these waiting transfers said: ONE query of the
+/// history for all of them. Nothing for a transfer whose sending event
+/// could not be read.
+pub async fn sent_memos(user: &str, waiting: &[logic::Waiting]) -> logic::Memos {
+    let Ok(Some(query)) = logic::sent_memos_query(user, waiting) else {
+        return logic::Memos::new();
+    };
+    match host::query(query).await {
+        Ok(answer) => logic::sent_memos_from_json(&answer, waiting).unwrap_or_default(),
+        Err(error) => {
+            pcp::log(&format!("the memos of the waiting transfers could not be read: {error}"));
+            logic::Memos::new()
+        }
+    }
 }
 
 /// Reads the details of the tokens the view has come to mention and does
@@ -656,9 +685,16 @@ async fn follow(answered: &mut bool) -> Result<String> {
                 let view = logic::view_from_snapshot(answer, me, update.block, &watch)
                     .map_err(|e| pcp::Error::of(pcp::kind::REFUSED, e.to_string()))?;
                 *answered = true;
+                // What the senders of the transfers that already wait
+                // said is in no row: ONE query of the history for all of
+                // them. A history that cannot be read (its index of
+                // addresses is still being built) leaves them without a
+                // memo and does not fail the wallet.
+                let memos = sent_memos(&user, &logic::waiting_in(&view)).await;
                 STATE.with(|s| {
                     let mut s = s.borrow_mut();
                     s.view = Some(view);
+                    s.memos = memos;
                     s.owned_stale = true;
                 });
             }
@@ -690,9 +726,16 @@ async fn follow(answered: &mut bool) -> Result<String> {
                     None => Vec::new(),
                 });
                 owned_set(owned, update.block).await?;
-                let complete = STATE.with(|s| match s.borrow_mut().view.as_mut() {
-                    Some(view) => logic::apply_bodies(view, update.block, &update.events),
-                    None => true,
+                let complete = STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let s = &mut *s;
+                    let Some(view) = s.view.as_mut() else { return true };
+                    // (A block the view already covers changes nothing.)
+                    let Some(events) = logic::block_events(view, update.block, &update.events) else { return true };
+                    let complete = view.apply_block(update.block, &events);
+                    // A transfer that was just sent says its memo itself.
+                    logic::keep_memos(&mut s.memos, view, &events);
+                    complete
                 });
                 if !complete {
                     return Ok("an event took more than the wallet held".to_string());
@@ -1010,14 +1053,7 @@ pub async fn owned_page(first: usize, after: &str) -> Result<(Vec<Owned>, bool)>
 /// Whether the service said the user has more rows of a list than the
 /// tables hold.
 pub fn more_of(list: logic::List) -> bool {
-    use logic::List;
-    STATE.with(|s| {
-        s.borrow().shown.as_ref().map_or(false, |w| match list {
-            List::Holdings => w.more_balances,
-            List::HeldForMe => w.more_held,
-            List::WaitingForMe | List::WaitingFromMe => w.more_pending,
-        })
-    })
+    held_through(list).is_some()
 }
 
 /// The service's cursor of the last key the plugin's view holds of a

@@ -68,12 +68,16 @@ pub struct TokenInfo {
     pub precision: u8,
     /// Its symbol, lower case; empty for none.
     pub symbol: String,
+    /// The issuer gave up its right to transfer from any address.
     pub unrecallable: bool,
     pub issued: String,
-    pub burned: String,
+    /// What was destroyed: the amount at the token's retired address.
+    pub retired: String,
     pub max_issued: String,
     /// Hex; empty for no icon.
     pub icon_hash: String,
+    /// The issuer gave up freezing addresses (it may still unfreeze).
+    pub unfreezable: bool,
 }
 
 impl TokenInfo {
@@ -103,6 +107,9 @@ pub struct BalanceLine {
     pub held_for_others: String,
     /// `state::*`
     pub state: String,
+    /// The token's issuer has frozen the user's balance: nothing arrives
+    /// and nothing leaves until it is unfrozen.
+    pub frozen: bool,
 }
 
 /// A transfer that waits to be accepted.
@@ -116,11 +123,17 @@ pub struct PendingTransfer {
     /// Who is to accept it.
     pub debitor: String,
     pub amount: String,
+    /// What its sender said it is for. It is in no row of the ledger: it
+    /// is read from the history's sending event, and is empty where that
+    /// could not be read.
     pub memo: String,
     /// Which of several between the same two accounts.
     pub tag: String,
     /// It waits for the user (true) or was sent by the user (false).
     pub incoming: bool,
+    /// The token's issuer has frozen it: it is neither accepted nor sent
+    /// back nor taken back until it is unfrozen.
+    pub frozen: bool,
 }
 
 /// What another account holds for the user.
@@ -134,6 +147,8 @@ pub struct Held {
     pub tag: String,
     pub withdrawable: bool,
     pub whole_only: bool,
+    /// The token's issuer has frozen it.
+    pub frozen: bool,
 }
 
 /// A sub-account: an amount of a token the user sets apart under a name,
@@ -161,16 +176,19 @@ pub struct SubAccount {
 }
 
 /// The types of escrow the wallet uses for the user's own sub-accounts,
-/// and what it offers for each (tokens2's `setOffer`; the settings are
-/// fixed when an escrow opens). Both let a part be taken out; neither
-/// lets anybody else open one in the user's name.
+/// and what it offers for each (tokens2's `setOffer`; the terms are
+/// fixed when an escrow opens). Both let a part be taken out, by the user
+/// as trustee and as beneficiary; neither takes a deposit from anybody
+/// else.
 pub mod sub_account {
-    /// Kept when empty (settings: partial + keep at zero).
+    /// Kept when empty (terms: both withdraw + keep at zero).
     pub const KEPT: u8 = 16;
-    /// Gone with its last unit (settings: partial).
+    /// Gone with its last unit (terms: both withdraw).
     pub const PASSING: u8 = 17;
-    pub const KEPT_SETTINGS: u8 = 16 | 8;
-    pub const PASSING_SETTINGS: u8 = 16;
+    /// `tokens2_core::terms`: TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS |
+    /// KEEP_ZERO, and the first two alone.
+    pub const KEPT_TERMS: u8 = 0x01 | 0x02 | 0x20;
+    pub const PASSING_TERMS: u8 = 0x01 | 0x02;
 }
 
 /// The most bytes of a name that is a tag.
@@ -379,8 +397,22 @@ pub struct Activity {
     /// "incoming", "outgoing" or "neither": what it did to the user's balance.
     pub effect: String,
     pub amount: String,
+    /// What whoever made this movement said. A transfer that waited is
+    /// two movements, each with its own memo.
     pub memo: String,
     pub time: String,
+    /// The kinds of the two addresses (2: unissued, 3: retired).
+    pub from_kind: u8,
+    pub to_kind: u8,
+    /// The tag of the waiting transfer this movement sent or ended; empty
+    /// for a movement of neither.
+    pub waiting_tag: String,
+    /// For a movement that ended a waiting transfer: what its sender said
+    /// when it was sent. Empty otherwise, or where not known.
+    pub sent_memo: String,
+    /// Whose act it was: a party of the address the funds left, or the
+    /// token's issuer taking by its right.
+    pub by: String,
 }
 
 /// Where a command is.
@@ -613,6 +645,9 @@ pub struct CustodyTerms {
     pub held: String,
     /// The block this was read at (0: the client gave no stamp).
     pub block: u32,
+    /// The token's issuer has frozen the escrow: nothing goes in and
+    /// nothing comes out.
+    pub frozen: bool,
 }
 
 /// What an account says of itself, as the wallet shows it beside the
@@ -629,8 +664,10 @@ pub struct Person {
 
 /// A token's settings an issuer may change.
 pub mod flag {
-    /// Once set the issuer can no longer recall the token from holders.
+    /// Once set the issuer can no longer take the token from holders.
     pub const UNRECALLABLE: &str = "unrecallable";
+    /// Once set the issuer can no longer freeze an address of the token.
+    pub const UNFREEZABLE: &str = "unfreezable";
 }
 
 // ---------------------------------------------------------------------
@@ -780,8 +817,14 @@ pub mod draft {
     pub const CREATE: &str = "create";
     /// amount, token, memo.
     pub const MINT: &str = "mint";
-    /// amount, token, account (from), memo.
-    pub const RECALL: &str = "recall";
+    /// amount, token, account (whose balance) or `from` (an address),
+    /// memo, option (`destroy`, the default; or `keep`: into the issuer's
+    /// own balance). The issuer's transfer out of any address of its
+    /// token.
+    pub const TAKE: &str = "take";
+    /// token, account (whose balance) or `from` (an address), option
+    /// (`on`/`off`). The issuer freezes or unfreezes an address.
+    pub const FREEZE: &str = "freeze";
     /// token, option (the flag), second (`on`/`off`).
     pub const FLAG: &str = "flag";
     /// token, second (a file's name). The view reads the file and calls
@@ -992,8 +1035,13 @@ pub struct ActivityRow {
     pub title: String,
     /// The accounts written `@name` in `title`.
     pub names: Vec<String>,
-    /// As it was written; never searched for names.
+    /// As it was written; never searched for names. What whoever made
+    /// this movement said.
     pub memo: String,
+    /// For a movement that ended a transfer that waited (accepted, sent
+    /// back, taken back): what its SENDER said when it was sent, as
+    /// written; a view shows it beside `memo`. Empty otherwise.
+    pub sent_memo: String,
     /// "5.0000 PSI", grouped, the token's places (the figure and
     /// `token_name` as one text, without the sign).
     pub amount: String,
@@ -1248,9 +1296,13 @@ interface! {
 
         // ---- commands: one transaction each ----
         fn send(token: u32, to: String, amount: String, memo: String, require_ack: bool) -> Receipt;
-        fn accept(token: u32, creditor: String, tag: String) -> Receipt;
-        fn decline(token: u32, creditor: String, tag: String) -> Receipt;
-        fn cancel(token: u32, debitor: String, tag: String) -> Receipt;
+        /// Each of these three is a transfer of its own, out of the
+        /// waiting transfer's temporary escrow, with the `memo` of whoever
+        /// makes it (empty for nothing): it is kept in both accounts'
+        /// history beside what the sender said.
+        fn accept(token: u32, creditor: String, tag: String, memo: String) -> Receipt;
+        fn decline(token: u32, creditor: String, tag: String, memo: String) -> Receipt;
+        fn cancel(token: u32, debitor: String, tag: String, memo: String) -> Receipt;
         fn withdraw(token: u32, custodian: String, kind: u8, tag: String, amount: String) -> Receipt;
         fn deposit(token: u32, custodian: String, kind: u8, amount: String, memo: String) -> Receipt;
         /// A deposit that `beneficiary`, not the user, will own.
@@ -1267,7 +1319,12 @@ interface! {
         /// step is the nft service's, added by its plugin).
         fn accept_ownership(token: u32) -> Receipt;
         fn mint(token: u32, amount: String, memo: String) -> Receipt;
-        fn recall(token: u32, from: String, amount: String, memo: String) -> Receipt;
+        /// The issuer's right to transfer from any address of its token
+        /// (what was "recall"): `amount` out of `from`, to the token's
+        /// retired address (`destroy`) or to the issuer's own balance.
+        fn take(token: u32, from: Address, amount: String, memo: String, destroy: bool) -> Receipt;
+        /// The issuer freezes or unfreezes an address of its token.
+        fn freeze(token: u32, address: Address, frozen: bool) -> Receipt;
         /// `flag::*`
         fn set_flag(token: u32, flag: String, enabled: bool) -> Receipt;
         /// The token's icon: the image's bytes (in JSON, hex digits; a
@@ -1317,8 +1374,8 @@ interface! {
         /// address); the name is then kept on this device.
         fn name_sub_account(token: u32, name: String) -> bool;
         /// What the user, as a trustee, offers for escrows of a type of
-        /// their own (tokens2's `setOffer`; `settings` none: no offer).
-        fn set_offer(token: u32, kind: u8, settings: Option<u8>) -> Receipt;
+        /// their own (tokens2's `setOffer`; `terms` none: no offer).
+        fn set_offer(token: u32, kind: u8, terms: Option<u8>) -> Receipt;
         /// Whether `custodian` would take a deposit of `token` from the
         /// signed-in user in its holding of type `kind` (16 and up), on
         /// what terms, and what it holds for them there now: one read at
@@ -1448,7 +1505,7 @@ interface! {
         fn withdraw_from(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
         /// For the network's resource app (`vserver`) only: adds, to the
         /// transaction `tx`, a deposit of the user's into their FUEL (what
-        /// the resource service holds for them, type 2): at most
+        /// the resource service holds for them, under its own kind): at most
         /// `at_most_units`, and no more than the user has, so that a
         /// refill the user cannot afford in full never fails the
         /// transaction it travels with. Answers how much was added, in
