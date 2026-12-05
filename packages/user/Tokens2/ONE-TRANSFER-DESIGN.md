@@ -451,10 +451,14 @@ Time is the block's, in seconds. Nothing happens at the release moment: no timer
    balance, the trustee of an escrow, the issuer for the retired address. The destination's
    arrival rule (accept, ask, reject, frozen, the third-party bit) is not consulted at the
    send, and the receiver's row is not read: arrival is decided when the receiver claims.
-3. **On a `TIMED` row the time picks which withdraw bit is live:** before `release_at` only
-   the trustee withdraws, and only to the origin row (a thief cannot "reclaim" to somewhere
-   else); at or after it only the beneficiary does, to where it likes. Whole only, as every
-   transfer that waits.
+3. **owner:** "the time delay makes the escrow 2 way... trustee can still recall if bene
+   never claims." The escrow opens with both withdraw bits, and the one rule line is:
+   **`BENEFICIARY_WITHDRAWS` is effective only when `release_at` is absent or has passed.**
+   The trustee's right does not change with time. Before release: one way, back to the
+   sender. After release: two way; the receiver may claim, and the sender may still recall
+   for as long as the receiver has not. The trustee's recall lands only at the origin row,
+   before and after release (a thief cannot "reclaim" to somewhere else). Whole only, as
+   every transfer that waits.
 4. **Reclaim and claim are ordinary transfers** out of that escrow (decision 9: two
    transfers, two memos, two history events, linked by the escrow's address).
 
@@ -484,14 +488,16 @@ today, and its `release_at` is the later of the two (they are equal).
 
 ### After release
 
-- Only the receiver claims (recommended). Nobody else lands the funds for it: the receiver's
-  consent stays what it is for any transfer that waits, and nothing has to be written when
-  the time passes. A receiver that does nothing leaves the funds claimable for ever; the
-  sender cannot take them back after `release_at`.
-- **Proof of irreversibility** for a delayed transfer is the merkle event of the claiming
-  transfer (the sender's `SET_ORDER` on the send puts its standing order on the temporary
-  escrow, so the claim is proven without the receiver asking). The sending event with the
-  passing of `release_at` proves only that the sender can no longer reclaim.
+- The funds are the receiver's only once claimed: until then the sender can recall them,
+  however long ago the release time passed. A receiver who wants them claims.
+- Only the receiver claims (recommended, to confirm). The alternative, anyone landing the
+  funds in the receiver's own balance after release where that balance accepts deposits,
+  would make a delayed transfer complete without the receiver acting, at the price of one
+  more line in the rule.
+- **Proof of irreversibility** for a delayed transfer is the merkle event of the CLAIMING
+  transfer, never the passing of the time (the sender's `SET_ORDER` on the send puts its
+  standing order on the temporary escrow, so the claim is proven without the receiver
+  asking).
 
 ### Cost
 
