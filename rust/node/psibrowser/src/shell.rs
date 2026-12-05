@@ -206,8 +206,16 @@ fn progress_line(progress: &Progress) -> String {
     )
 }
 
+/// Starts the recording of the store's segments (trace.rs), and says so.
+fn start_recording(reader: psinode_storage::HealthReader, path: &std::path::Path) {
+    match crate::trace::record(reader, path) {
+        Ok(_) => eprintln!("psibrowser: recording the store's segments to {}", path.display()),
+        Err(e) => eprintln!("psibrowser: {}: {e}", path.display()),
+    }
+}
+
 /// The node without a window. Returns the exit status.
-pub fn headless(config: NodeConfig) -> u8 {
+pub fn headless(config: NodeConfig, record: Option<std::path::PathBuf>) -> u8 {
     let network = Network { host: config.host.clone(), port: Some(config.port), secure: false };
     let (tx, rx) = mpsc::channel::<Result<Progress, Result<i32, String>>>();
     let tell = {
@@ -216,6 +224,14 @@ pub fn headless(config: NodeConfig) -> u8 {
         move |event| match event {
             NodeEvent::Started(handle) => {
                 println!("psibrowser: serving {home}");
+                if let Some(path) = record.clone() {
+                    let handle = handle.clone();
+                    std::thread::spawn(move || {
+                        if let Some(Some(reader)) = handle.blocking_call(|node| node::health_reader(node)) {
+                            start_recording(reader, &path);
+                        }
+                    });
+                }
                 let tx = tx.clone();
                 watch(handle, move |progress| {
                     let _ = tx.send(Ok(progress));
@@ -473,7 +489,7 @@ p{{opacity:.75;white-space:pre-wrap}}</style>\
 }
 
 /// The node with a window. Returns the exit status.
-pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
+pub fn window(config: NodeConfig, no_wait: bool, record: Option<std::path::PathBuf>) -> u8 {
     // Over TLS where the node serves it (tls.rs): the web view keeps a
     // `Secure` cookie only from a page it loaded over HTTPS.
     let network = match (&config.name, config.tls_port) {
@@ -852,6 +868,9 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
                 }
             }
             Event::UserEvent(UserEvent::Store(reader)) => {
+                if let Some(path) = &record {
+                    start_recording(reader.clone(), path);
+                }
                 store = Some(reader);
                 // Trace only: PSIBROWSER_MENU chooses a menu item at start
                 // (nobody is there to choose it when this is driven by script).

@@ -27,6 +27,12 @@ debug = false
 name = "psibrowser"
 path = "src/main.rs"
 
+# Replays a recording of a store's segments (src/trace.rs) under compaction
+# policies: what each would have copied and kept.
+[[bin]]
+name = "segment-sim"
+path = "src/bin/segment-sim.rs"
+
 [dependencies]
 psibase = { path = "../../psibase" }
 # `embedding`: what only a program that links the node may ask of it
