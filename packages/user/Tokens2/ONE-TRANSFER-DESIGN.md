@@ -501,6 +501,29 @@ All **chosen, to confirm**.
 - **Exchange:** it calls the old `tokens` service, not this one; nothing changes for it
   here. Its balances are the model for the long-lived escrow in the table.
 
+## As built: sizes
+
+The action service's wasm, built on this Mac (arm64, rustc 1.100.0), before at
+`bytemaster/head` a382f3f87 and after on this branch:
+
+| | before | after | |
+|---|---|---|---|
+| module | 242,990 | 225,177 | −17,813 |
+| code | 219,370 | 201,934 | −17,436 |
+| data (copied into memory at every start) | 22,568 | 22,192 | −376 |
+| pages declared, places that can grow memory | 17, 1 | 17, 1 | unchanged |
+
+The footprint test (`the_action_service_is_no_larger_than_it_was`; limits 220,000 code,
+23,000 data, 244,000 module, not edited) passes.
+
+What a transfer writes to disk, from the chain test `the_disk_a_transfer_uses_is_what_it_was`
+(bytes, key and value): a row is 96, the display index's entry 86. A transfer that waits:
+182 where it was 263 (and the receiver's row is not written). Its acceptance frees 96 and
+writes 96. A deposit that opens an escrow: 182 where it was 110 (the entry in the trustee's
+list is new: before, only waiting transfers were listed by trustee). The node does not show
+the display index's entry as freed when its row goes (it counts frees in the objective
+database only), so that entry's bytes are charged and not refunded: to look at with #2405.
+
 ## Withdraw delay (design only; not built)
 
 **owner:** "an extra feature on an escrow is a withdraw timelock; any funds moving out must

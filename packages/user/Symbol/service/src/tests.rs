@@ -238,7 +238,7 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     // Naming the token it already is changes nothing.
     own.setSaleToken(mine).get()?;
     assert_eq!(read_tokens.getOffer(net, Wrapper::SERVICE, crate::PAYMENT).get()?, None);
-    assert_eq!(read_tokens.getOffer(mine, Wrapper::SERVICE, crate::PAYMENT).get()?, Some(2 | 16));
+    assert_eq!(read_tokens.getOffer(mine, Wrapper::SERVICE, crate::PAYMENT).get()?, Some(1 | 2));
     own.setSaleToken(net).get()?;
     own.setSaleToken(net).get()?;
     assert_eq!(read_tokens.getOffer(mine, Wrapper::SERVICE, crate::PAYMENT).get()?, None);
@@ -253,7 +253,7 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     own.setSaleToken(net).get()?;
     assert_eq!(Wrapper::push(&chain).getSaleToken().get()?, net);
     let paid_in = Address { trustee: Wrapper::SERVICE, beneficiary: alice, kind: crate::PAYMENT, tag: String::new() };
-    assert_eq!(read_tokens.getOffer(net, Wrapper::SERVICE, crate::PAYMENT).get()?, Some(2 | 16));
+    assert_eq!(read_tokens.getOffer(net, Wrapper::SERVICE, crate::PAYMENT).get()?, Some(1 | 2));
 
     // Not without paying in: nothing is pulled from a balance.
     assert!(refusal(a.buyFor(mine, cfe, 5000.into())).contains("insufficient"));
