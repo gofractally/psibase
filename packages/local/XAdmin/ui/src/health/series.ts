@@ -215,6 +215,20 @@ export const operationRates = (points: Point[]): KindRate[] => {
 };
 
 /**
+ * Write amplification over the points: bytes the store synced for each of
+ * those bytes that was not a copy by the compactor. The compactor's copies
+ * are a part of the bytes synced, but are counted when copied, not when
+ * synced, so one record can have more copied than synced: the figure is of
+ * the whole time, and there is none where nothing is left after the copies.
+ */
+export const writeAmplification = (points: Point[]): number | undefined => {
+    const usable = points.filter((p) => !(p.mean.flags & FLAG.noStore));
+    const written = usable.reduce((sum, p) => sum + p.mean.store_written * p.count, 0);
+    const compacted = usable.reduce((sum, p) => sum + p.mean.store_compacted * p.count, 0);
+    return written - compacted > 0 ? written / (written - compacted) : undefined;
+};
+
+/**
  * The kinds for the page: `shown`, the ones with any operation in the time;
  * `quiet`, kinds the engine performs that had none; `never`, the ones it
  * never performs. A kind that is "never performed" and was counted all the

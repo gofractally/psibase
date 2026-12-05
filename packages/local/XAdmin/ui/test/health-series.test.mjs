@@ -28,6 +28,7 @@ import {
     peakLinesOf,
     pointsOfBuckets,
     pointsOfRecords,
+    writeAmplification,
     runsOf,
 } from "../src/health/series.ts";
 import { THRESHOLDS, judge } from "../src/health/thresholds.ts";
@@ -173,4 +174,21 @@ test("numbers in words", () => {
 test("no threshold is decided: nothing is judged", () => {
     assert.equal(THRESHOLDS.length, 0);
     assert.deepEqual(judge(record), []);
+});
+
+test("write amplification is of the whole time: synced over synced less the compactor's copies, and nothing where nothing is left", () => {
+    const point = (store_written, store_compacted, count = 1, flags = 0) => {
+        const mean = { flags, store_written, store_compacted };
+        return { time: 0, seconds: count, count, mean, min: mean, max: mean };
+    };
+    // One second has more copied than synced (the copies are synced later): the sum is what counts.
+    assert.equal(writeAmplification([point(100, 300), point(900, 200)]), 2);
+    assert.equal(writeAmplification([point(400, 0)]), 1);
+    // An interval's mean counts once for each of its records.
+    assert.equal(writeAmplification([point(300, 100, 10), point(0, 100, 5)]), 2);
+    // Records without the store's figures are left out.
+    assert.equal(writeAmplification([point(400, 200), point(5000, 0, 1, FLAG.noStore)]), 2);
+    assert.equal(writeAmplification([point(100, 100)]), undefined);
+    assert.equal(writeAmplification([point(100, 300)]), undefined);
+    assert.equal(writeAmplification([]), undefined);
 });

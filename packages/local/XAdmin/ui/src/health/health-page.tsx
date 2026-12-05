@@ -56,6 +56,7 @@ import {
     lineOf,
     memoryTotal,
     operationKinds,
+    writeAmplification,
     peakLinesOf,
     pointsOfBuckets,
     pointsOfRecords,
@@ -156,6 +157,7 @@ export const HealthPage = () => {
     const chart = (testId: string, title: string, metrics: Metric[], note?: string, colors?: (number | string)[]) =>
         drawn(testId, title, metrics[0].unit, metrics.map((m) => lineOf(m, view.points)), note, colors);
     const kinds = useMemo(() => operationKinds(view.points), [view.points]);
+    const amplification = useMemo(() => writeAmplification(view.points), [view.points]);
     const reclaim = useMemo(() => (stream.segments ? reclaimOf(stream.segments.segments, rules) : undefined), [stream.segments, rules]);
 
     if (recorder.isLoading) return null;
@@ -315,6 +317,16 @@ export const HealthPage = () => {
                         label="Oldest reader lag"
                         value={lag !== undefined ? formatCount(lag) : undefined}
                         detail={lag === 0 ? "no reader is behind" : "positions of the recycle queue a reader holds back"}
+                    />
+                    <Tile
+                        testId="tile-amplification"
+                        label="Write amplification"
+                        value={amplification !== undefined ? `${amplification.toFixed(2)}×` : undefined}
+                        detail={
+                            amplification !== undefined
+                                ? "bytes the store synced for each one that was not a copy by the compactor, over the time shown"
+                                : "nothing synced beyond the compactor's copies in the time shown"
+                        }
                     />
                     <Tile
                         testId="tile-memory"
