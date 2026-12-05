@@ -52,6 +52,15 @@ export type AddressArg = {
     tag: string;
 };
 
+/** An escrow's terms, each as a plain yes or no. */
+export type TermsArg = {
+    trusteeWithdraws: boolean;
+    beneficiaryWithdraws: boolean;
+    strangersDeposit: boolean;
+    keptAtZero: boolean;
+    allOrNothing: boolean;
+};
+
 /** An account's own balance, as an address. */
 export const ownAddress = (account: string): AddressArg => ({
     trustee: account,
@@ -185,6 +194,53 @@ export const commands = {
         }),
     ),
     removeIcon: command("remove_icon", (token: TID) => ({ token })),
+    // THE RULE between any two addresses, as the signed-in account: a
+    // withdrawal from what is held, a deposit into it, a release.
+    transfer: command(
+        "transfer",
+        (
+            token: TID,
+            from: AddressArg,
+            to: AddressArg,
+            amount: Decimal,
+            memo: string,
+        ) => ({ token, from: address(from), to: address(to), amount, memo }),
+    ),
+    // Places or withdraws the account's own standing order on an address
+    // it is a party of.
+    setOrder: command(
+        "set_order",
+        (token: TID, at: AddressArg, on: boolean) => ({
+            token,
+            address: address(at),
+            on,
+        }),
+    ),
+    // A trustee opens an escrow in its own name before it is funded.
+    setUpEscrow: command(
+        "set_up_escrow",
+        (
+            token: TID,
+            beneficiary: string,
+            kind: number,
+            tag: string,
+            terms: TermsArg,
+            order: boolean,
+        ) => ({
+            token,
+            beneficiary,
+            kind,
+            tag,
+            terms: {
+                trustee_withdraws: terms.trusteeWithdraws,
+                beneficiary_withdraws: terms.beneficiaryWithdraws,
+                strangers_deposit: terms.strangersDeposit,
+                kept_at_zero: terms.keptAtZero,
+                all_or_nothing: terms.allOrNothing,
+            },
+            order,
+        }),
+    ),
 };
 
 /** This page's app, as its host names it: the wallet, whatever it is installed as. */

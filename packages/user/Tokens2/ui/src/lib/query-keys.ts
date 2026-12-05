@@ -43,6 +43,32 @@ const QueryKey = {
             address.kind,
             address.tag,
         ] as const,
+    /** The user's rows of one token, from both of its lists. */
+    addresses: (user: OptionalUser, tokenId: number) =>
+        ["addresses", user, tokenId] as const,
+    /** Every address history of a user's of one token. */
+    addressHistoryOf: (user: OptionalUser, tokenId: number) =>
+        ["addressHistory", user, tokenId] as const,
+    /** The history of one address of a token. */
+    addressHistory: (
+        user: OptionalUser,
+        tokenId: number,
+        address: {
+            trustee: string;
+            beneficiary: string;
+            kind: number;
+            tag: string;
+        },
+    ) =>
+        [
+            "addressHistory",
+            user,
+            tokenId,
+            address.trustee,
+            address.beneficiary,
+            address.kind,
+            address.tag,
+        ] as const,
     /** What the user lets apps take without being asked each time. */
     standing: (user: OptionalUser) => ["standing", user] as const,
 } as const satisfies Record<string, QueryKeyGenerator>;

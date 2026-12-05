@@ -301,6 +301,18 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
             <WaitingForYou wallet={wallet} user={user} tokenId={tokenId} />
             <AwaitingAcceptance wallet={wallet} user={user} tokenId={tokenId} />
             <HeldForYou wallet={wallet} tokenId={tokenId} />
+            {/* Every address of this token the account is a party of:
+                what is held for it and by whom, what it holds for
+                others, its fuel, with what each one's terms allow. */}
+            <div className="px-5 pb-3 text-[13px]">
+                <Link
+                    to={`/token/${tokenId}/addresses`}
+                    className="underline underline-offset-2"
+                    data-testid="addresses-link"
+                >
+                    Addresses: what is held for you and by you
+                </Link>
+            </div>
             <Panel>
                 <ActivityList user={user} wallet={wallet} tokenId={tokenId} />
             </Panel>

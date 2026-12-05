@@ -66,6 +66,49 @@ export type Address = {
     tag: string;
 };
 
+/** An address's terms, each as a plain yes or no. */
+export type EscrowTerms = {
+    trusteeWithdraws: boolean;
+    beneficiaryWithdraws: boolean;
+    /** Somebody other than its two accounts may deposit. */
+    strangersDeposit: boolean;
+    /** The row stays when it is empty. */
+    keptAtZero: boolean;
+    /** Funds leave it only as the whole amount. */
+    allOrNothing: boolean;
+};
+
+/**
+ * One row of a token as its trustee and its beneficiary read it: an own
+ * balance, an escrow, or a transfer that waits (kind 1).
+ */
+export type AddressRow = {
+    tokenId: TID;
+    trustee: string;
+    beneficiary: string;
+    kind: number;
+    tag: string;
+    amount: Decimal;
+    terms: EscrowTerms;
+    /** The token's issuer has frozen it. */
+    frozen: boolean;
+    /** The standing orders for proofs of what leaves it. */
+    trusteeProves: boolean;
+    beneficiaryProves: boolean;
+    /** For a transfer that waits: what its sender said. */
+    memo: string;
+};
+
+/** A page of the user's rows of one token, from both of its lists. */
+export type AddressPage = {
+    rows: AddressRow[];
+    /** Where each list goes on; nothing: it was read to its end. */
+    nextMine?: string | null;
+    nextHeld?: string | null;
+    /** The block the page was read at. */
+    block: number;
+};
+
 /** What is at an address of a token. */
 export type AddressState = {
     amount: Decimal;
@@ -376,6 +419,33 @@ class Transfer extends PluginInterface {
             "burn",
         );
     }
+
+    /**
+     * Places (`on`) or withdraws the user's own standing order on an
+     * address the user is a party of.
+     */
+    get setOrder() {
+        return this._call<[tokenId: TID, at: Address, on: boolean]>(
+            "setOrder",
+        );
+    }
+
+    /**
+     * The user, as its trustee, opens an escrow before it is funded, on
+     * these terms and with the user's standing order (`order`).
+     */
+    get setUpEscrow() {
+        return this._call<
+            [
+                tokenId: TID,
+                beneficiary: Account,
+                kind: number,
+                tag: string,
+                terms: EscrowTerms,
+                order: boolean,
+            ]
+        >("setUpEscrow");
+    }
 }
 
 class Settings extends PluginInterface {
@@ -491,6 +561,31 @@ class Queries extends PluginInterface {
         return this._call<[tokenId: TID, at: Address], AddressState>(
             "addressAt",
         );
+    }
+
+    /**
+     * A page of the user's rows of one token, from both lists: `first` of
+     * each, each after its own cursor (empty: from the start; undefined:
+     * that list is not asked for).
+     */
+    get addresses() {
+        return this._call<
+            [
+                tokenId: TID,
+                first: number,
+                afterMine: string | undefined,
+                afterHeld: string | undefined,
+            ],
+            AddressPage
+        >("addresses");
+    }
+
+    /** The history of one address of a token the user is a party of. */
+    get addressHistory() {
+        return this._call<
+            [tokenId: TID, at: Address, first: number, after: string],
+            ActivityPage
+        >("addressHistory");
     }
 }
 

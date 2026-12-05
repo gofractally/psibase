@@ -137,6 +137,44 @@ export const zLiveView = z.object({
     restart: z.boolean(),
 });
 
+/** An address's terms, each as a plain yes or no. */
+export const zEscrowTerms = z.object({
+    trusteeWithdraws: z.boolean(),
+    beneficiaryWithdraws: z.boolean(),
+    /** Somebody other than its two accounts may deposit. */
+    strangersDeposit: z.boolean(),
+    keptAtZero: z.boolean(),
+    allOrNothing: z.boolean(),
+});
+
+/**
+ * One row of a token as its trustee and its beneficiary read it: an own
+ * balance, an escrow, or a payment that waits (kind 1).
+ */
+export const zAddressRow = z.object({
+    tokenId: z.number().int(),
+    trustee: z.string(),
+    beneficiary: z.string(),
+    kind: z.number().int(),
+    tag: z.string(),
+    amount: z.string(),
+    terms: zEscrowTerms,
+    frozen: z.boolean(),
+    trusteeProves: z.boolean(),
+    beneficiaryProves: z.boolean(),
+    /** For a payment that waits: what its sender said. */
+    memo: z.string(),
+});
+
+/** A page of the user's rows of one token, from both of its lists. */
+export const zAddressPage = z.object({
+    rows: zAddressRow.array(),
+    /** Where each list goes on; nothing: it was read to its end. */
+    nextMine: z.string().nullish(),
+    nextHeld: z.string().nullish(),
+    block: z.number().int(),
+});
+
 export const zActivity = z.object({
     cursor: z.string(),
     kind: z.string(),
@@ -185,6 +223,9 @@ export type Held = z.infer<typeof zHeld>;
 export type Custody = z.infer<typeof zCustody>;
 export type Address = z.infer<typeof zAddress>;
 export type AddressState = z.infer<typeof zAddressState>;
+export type EscrowTerms = z.infer<typeof zEscrowTerms>;
+export type AddressRow = z.infer<typeof zAddressRow>;
+export type AddressPage = z.infer<typeof zAddressPage>;
 export type Activity = z.infer<typeof zActivity>;
 export type ActivityPage = z.infer<typeof zActivityPage>;
 
