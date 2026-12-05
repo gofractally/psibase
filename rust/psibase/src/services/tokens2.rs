@@ -149,20 +149,20 @@ pub struct AddressRow {
 /// The number of the service's table of address rows.
 pub const ADDRESS_TABLE: u16 = 3;
 
-/// What is at an address of a token, read from the token service's row by
-/// its key: ONE GET, and the token service is not entered. For a service
-/// that needs what it holds as a trustee, or what is held for it, without
-/// the cost of an action (billing reads a payer's prepaid escrow this way
-/// before each transaction). The same answer as `getEscrow`, which checks
-/// who asks; this does not, so it is for a party of the address. `None`:
-/// the tag is not empty and not 32 hex digits. Not for the unissued and
-/// retired addresses, which are no rows.
+/// The key of an address's row within the service's table of address
+/// rows (the primary index, then beneficiary, token, trustee, kind, tag).
+/// `None`: the tag is not empty and not 32 hex digits.
 ///
+/// For a PRIVILEGED service that is a party of the address and reads the
+/// row itself, without entering the token service (billing reads a
+/// payer's prepaid escrow this way before each transaction). The platform
+/// does not let an ordinary service open another service's tables, and
+/// this is no way around that: an ordinary service asks `getEscrow`.
 /// The row's layout is the token service's own, and nothing checks this
 /// copy of it against the service's when either is built: the billing
 /// service's chain tests are what hold it (they buy fuel through the
 /// service and read it back through this; a wrong key reads nothing).
-pub fn held(token_id: u32, address: &Address) -> Option<u64> {
+pub fn address_key(token_id: u32, address: &Address) -> Option<Vec<u8>> {
     let tag = if address.tag.is_empty() {
         0
     } else if address.tag.len() == 32 {
@@ -170,8 +170,6 @@ pub fn held(token_id: u32, address: &Address) -> Option<u64> {
     } else {
         return None;
     };
-    let table = crate::KvHandle::new(crate::DbId::Service, &psio::to_key(&(SERVICE, ADDRESS_TABLE)), crate::KvMode::Read);
-    // The primary index (0), then the row's key.
     let mut key = psio::to_key(&0u8);
     key.extend_from_slice(&psio::to_key(&(
         address.beneficiary,
@@ -181,8 +179,7 @@ pub fn held(token_id: u32, address: &Address) -> Option<u64> {
         (tag >> 64) as u64,
         tag as u64,
     )));
-    let row = crate::kv_get_bytes(&table, &key).and_then(|bytes| psio::from_pssz::<AddressRow>(&bytes).ok());
-    Some(row.map_or(0, |row| row.amount))
+    Some(key)
 }
 
 #[crate::service(name = "tokens2", dispatch = false, psibase_mod = "crate")]

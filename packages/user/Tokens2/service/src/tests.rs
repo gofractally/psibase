@@ -1539,15 +1539,21 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
     note("settled", k.transfer(token, held_for(alice), Address::own(keeper), 30.into(), memo(""), vec![], 0))?;
     note("row to row", k.transfer(token, held_for(alice), held_for(bob), 20.into(), memo("moved"), vec![], 0))?;
     note("emptied", k.transfer(token, held_for(alice), Address::own(keeper), 50.into(), memo(""), vec![], 0))?;
+    // A row is 96 bytes with its key; the display index's entry 86.
+    // (The index's entry is not shown as freed when its row goes: the
+    // node counts what is freed in the objective database only.)
     let was = [
-        // The entry in the sender's list, the row, the receiver's record.
-        ("waits", "+84 +107 +72"),
-        // The row, then its entry.
-        ("accepted", "-107 -84"),
-        ("deposited", "+110"),
-        ("settled", ""),
-        ("row to row", "+111"),
-        // Kept at zero: the row stays.
+        // The temporary escrow's row, and its entry in the sender's list.
+        // The receiver's row is not written.
+        ("waits", "+96 +86"),
+        // The escrow's row goes; the receiver's balance row is made.
+        ("accepted", "-96 +96"),
+        // Opened under the keeper's offer: the row and its entry.
+        ("deposited", "+96 +86"),
+        // The keeper's own balance row, made by its first withdrawal.
+        ("settled", "+96"),
+        ("row to row", "+96 +86"),
+        // Kept at zero: the row stays; the keeper's balance exists.
         ("emptied", ""),
     ];
     assert_eq!(used, was.map(|(what, writes)| (what.to_string(), writes.to_string())));

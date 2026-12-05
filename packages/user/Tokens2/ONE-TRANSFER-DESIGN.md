@@ -483,7 +483,8 @@ All **chosen, to confirm**.
     which is the account's act made for it by the network's own service.)
   - Consumption is vserver's own withdrawal at settlement: one transfer per payer, its only
     entry into this service in a transaction. The check before the run reads that one row
-    itself (`psibase::services::tokens2::held`: one get, no action).
+    itself: one get, no action. It does so with its privilege (the platform lets no
+    ordinary service open another's tables), and only for rows it is the trustee of.
   - Its differential test's baseline is replaced on purpose in the commit after the change
     (a commit cannot name its own hash).
 - **Possible later, not proposed for now:** fuel as a number in vserver's own table, credited

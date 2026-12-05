@@ -141,9 +141,16 @@ callers' use of it), **large** (the storage layout or every caller).
     under vserver's standing offer: the trustee withdraws, anyone deposits, kept at zero,
     the beneficiary does not withdraw. Why the last: prepaid resources are not taken back,
     and then a stranger's deposit cannot be refused by an account that rejects the token.
-35. **The check before the run is vserver's own get of that row** (`tokens2::held`), which
-    does not ask who is reading. It is for a party of the address; another package reading
-    this package's table layout is held to `getEscrow` by a test.
+35. **The check before the run is vserver's own get of that row, made with vserver's
+    privilege.** The platform does not let a service open another service's tables (the
+    `db` service refuses it); vserver is a privileged system service and opens the token
+    service's table natively, for rows of addresses it is the trustee of only
+    (`VirtualServer/service/src/fuel.rs`, `balance`). Alternative: keep asking the token
+    service (`getEscrow`): one more entry into it per transaction, and no privilege used.
+    Why: the coordinator asked for a read of one row and not an action; it is what brings
+    billing to one entry per transaction. The layout it reads is the token service's and
+    is not checked across packages at build time; billing's chain tests hold it. Shows:
+    every transaction. Reverse: small (one function).
 36. **`genesis.welcome` accepts the network token as the new account** (it calls
     `setState(accept)` as the account) before paying its welcome balance, as it did before.
     Under the principle this is the network's service accepting the issuer's terms for the

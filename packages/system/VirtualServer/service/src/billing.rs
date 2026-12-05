@@ -118,8 +118,9 @@ pub fn reconcile() {
                 balance_cache::insufficient(*account, sub.clone());
             }
             // [DB WRITE] No allocation: the payer's escrow exists (it holds at
-            // least `cost`), and this service's balance record exists since
-            // `init_billing`, which stored its offers in it. Both keep their size.
+            // least `cost`), and this service's balance row exists since
+            // `init_billing`, which accepted the token (a row that is kept at
+            // zero). Both keep their size.
             // An account's main fuel is kept when it reaches zero; a named reserve
             // is not, and its row is freed here on the system account.
             if sub.is_some() {

@@ -283,9 +283,15 @@ mod service {
 
         BillingConfig::initialize(fee_receiver, token);
 
-        for (kind, settings) in fuel::offers() {
-            Tokens2::call().setOffer(token, kind, Some(settings));
+        for (kind, terms) in fuel::offers() {
+            Tokens2::call().setOffer(token, kind, Some(terms));
         }
+        // This service accepts the billing token: its own act, which opens
+        // its balance row and keeps it (a balance that says something
+        // other than "ask" is stored at zero too). Settlement moves each
+        // payer's charge into that balance and may allocate nothing: the
+        // row has to be there before the first settlement, and stay.
+        Tokens2::call().setState(token, psibase::services::tokens2::STATE_ACCEPT);
         // The row settlement adds this receiver's fees to
         FeesOwed::open(fee_receiver);
 

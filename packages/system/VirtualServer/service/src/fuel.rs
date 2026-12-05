@@ -59,9 +59,26 @@ pub fn fuel(account: AccountNumber, sub: &Option<String>) -> Address {
 /// What is at an escrow this service holds: ONE GET of the token
 /// service's row, by its key. The token service is not entered
 /// (gofractally/psibase#2404: billing enters it once a transaction, to
-/// settle). This service is the trustee of every address it asks about.
+/// settle).
+///
+/// THIS USES THIS SERVICE'S PRIVILEGE. An ordinary service may not open
+/// another service's tables (the `db` service refuses it); this one opens
+/// the table natively, as a privileged service can. It reads only rows of
+/// addresses it is the trustee of: what it holds, which `getEscrow` would
+/// tell it too, at the price of entering the token service.
 pub fn balance(token: u32, address: Address) -> u64 {
-    tokens2::held(token, &address).unwrap_or(0)
+    debug_assert!(address.trustee == crate::Wrapper::SERVICE);
+    let Some(key) = tokens2::address_key(token, &address) else {
+        return 0;
+    };
+    let table = psibase::KvHandle::open_direct(
+        psibase::DbId::Service,
+        &psio::to_key(&(tokens2::SERVICE, tokens2::ADDRESS_TABLE)),
+        psibase::KvMode::Read,
+    );
+    psibase::kv_get_bytes(&table, &key)
+        .and_then(|bytes| psio::from_pssz::<tokens2::AddressRow>(&bytes).ok())
+        .map_or(0, |row| row.amount)
 }
 
 /// One movement by the token service's one rule: this service's only
