@@ -164,3 +164,27 @@ callers' use of it), **large** (the storage layout or every caller).
 38. **The withdraw delay** (design only, in `ONE-TRANSFER-DESIGN.md`), with its own list of
     points to confirm.
 39. **Draw permissions (#2333)** are not addresses and are not built.
+
+## Found while building
+
+40. **A transaction that emitted a merkle event failed on a network that bills**
+    ("resource billing attempted during end-of-tx settlement"): the event indexer stores
+    the block's merkle tree after the transaction is settled, and the tree had grown.
+    Nothing emitted merkle events before, so nothing hit it. Chosen: `Transact` makes that
+    one write a system write (`saveEventMerkleRoot`, a `SystemWriteGuard`), so a merkle
+    event's bytes in the block's tree are billed to nobody. Alternative: bill them before
+    settlement, which needs the indexer's design (#2405, section 8: "merkle events get their
+    own billing"). This is a change to `Transact`, consensus code outside this package: for
+    review by itself. Shows: any proven transfer in the demo. Reverse: small.
+41. **Mint and burn cost 5 gets, 4 puts and 2 removes, as before, where the rule needs 2
+    and 2:** the token row's table has two more indexes and the table library rewrites both
+    on every put. Chosen: left as it is. Alternative: the token's three totals in a row of
+    their own. Reverse: n/a (not done).
+42. **The display index's entry (86 bytes) is charged when a row is opened and not shown as
+    refunded when it goes** (the node counts frees in the objective database only). Left;
+    for #2405.
+43. **`init_billing` accepts the billing token as vserver** (`setState`), which opens
+    vserver's own balance row and keeps it at zero: settlement may allocate nothing and
+    needs the row to be there. Reverse: small.
+44. **The model-vs-chain test leaves out tokens created by the chain's own service
+    accounts** (they take NFTs by hand, the model's accounts do not).

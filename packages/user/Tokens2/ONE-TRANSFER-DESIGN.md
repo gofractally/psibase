@@ -524,6 +524,47 @@ list is new: before, only waiting transfers were listed by trustee). The node do
 the display index's entry as freed when its row goes (it counts frees in the objective
 database only), so that entry's bytes are charged and not refunded: to look at with #2405.
 
+## As built: reads and writes, measured
+
+Measured on a node of this branch (C++ node, wasmtime, this Mac) with the instrumentation
+of `READ-PROFILE.md` (every store operation logged with the service and the action that
+made it; temporary, not committed), on a scratch chain with billing on: each case pushed as
+its own transaction, the run in the block counted. "Own gets" are the service's `kvGet`
+calls; the old row the node itself reads inside each put and remove is not counted (it is
+the node's, one per write, as before). Before: the same method at 950038802
+(`READ-PROFILE.md`, one pushed transfer) where it was measured, and counted from the code
+at a382f3f87 elsewhere.
+
+| case | counted in (f) | measured: own gets, puts, removes | display index |
+|---|---|---|---|
+| a transfer that lands, balance to balance | 2 g, 2 p | 2, 2, 0 | none |
+| a transfer that waits: the send | 3 g, 2 p | 3, 2, 0 | 1 put |
+| its acceptance | 2 g, 2 p | 2, 1, 1 | 1 remove |
+| its refusal; its cancellation | 2 g, 2 p | 2, 1, 1 | 1 remove |
+| a deposit that buys fuel (the escrow exists) | 2 g, 2 p | 2, 2, 0 | none |
+| `setOrder` on a row that exists | 1 g, 1 p | 1, 1, 0 | none |
+| mint | 2 g, 2 p | 5, 4, 2 (see below) | none |
+| burn | 2 g, 2 p | 5, 4, 2 (see below) | none |
+| billing, before the run | 1 g by billing | 1 get by `vserver` of the token service's row; the token service is not entered | |
+| billing, settlement | 2 g, 2 p | 2, 2, 0 | none |
+
+One pushed transfer that lands, per run, the token service's own operations:
+
+| | entered | own gets | writes |
+|---|---|---|---|
+| before, measured at 950038802 | 3 times (billing's `getEscrow`, the transfer, the settlement) | 10 | 4 |
+| before, counted at a382f3f87 (each row read once) | 3 times | 9 | 4 |
+| after, measured | 2 times (the transfer, the settlement) | 4, and 1 by billing itself | 4 |
+
+**Mint and burn cost more than counted, and no more than before.** The rule reads two rows
+and writes two, as counted. But one of them is the token row, whose table has two more
+indexes (by NFT, by symbol), and the table library's put of such a row reads the old row,
+looks each index's key up, removes both and writes both again, although neither changed:
+3 gets, 2 removes and 2 puts on top. That was so before (mint and burn wrote the token row
+then too). It would go if the token's three totals were a row of their own, keyed by the
+token alone: then a mint or a burn is 2 gets and 2 puts, as counted. Not done here: a
+layout change to decide.
+
 ## Withdraw delay (design only; not built)
 
 **owner:** "an extra feature on an escrow is a withdraw timelock; any funds moving out must

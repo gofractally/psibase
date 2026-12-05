@@ -1013,3 +1013,30 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
 
     Ok(())
 }
+
+/// A transfer that asks for a merkle event goes through on a network that
+/// bills. The event's tree is stored by the event indexer after the
+/// transaction is settled, where nothing can be billed to a user: that
+/// write is the system's (`Transact`, `saveEventMerkleRoot`). Without it
+/// the transaction failed with "resource billing attempted during
+/// end-of-tx settlement" (gofractally/psibase#2404).
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let token = initial_setup(&chain)?;
+    setup_enable_billing(&chain, token)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
+    chain.finish_block();
+    let proven = |flags: u8| {
+        Tokens2::push_from(&chain, alice).transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], flags)
+    };
+    // Without a merkle event, and with one (flag 1), twice in one block
+    // and again in the next.
+    proven(0).get()?;
+    proven(1).get()?;
+    proven(1).get()?;
+    chain.finish_block();
+    proven(1).get()?;
+    proven(0).get()?;
+    Ok(())
+}

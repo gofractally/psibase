@@ -971,8 +971,19 @@ namespace SystemService
    // records), a copy of it and the optional it comes in are two of them, and
    // in processTransactionImpl's frame they would be on the stack under
    // everything that function calls, the check of authority among it.
+   //
+   // A SYSTEM WRITE. The indexer stores the block's merkle tree, which has
+   // grown by the transaction's merkle events, and this runs after the
+   // transaction was settled (`finishTx`): a write that allocates there
+   // can be billed to nobody, and the billing service refuses it. Without
+   // this guard a transaction that emitted a merkle event failed on a
+   // network that bills (gofractally/psibase#2404, where the token
+   // service began to emit them). The tree is the block's and is emptied
+   // at the next block's start, itself a system write; what a merkle
+   // event should cost its sender is gofractally/psibase#2405's to say.
    [[gnu::noinline]] static void saveEventMerkleRoot(AccountNumber indexer)
    {
+      SystemWriteGuard sysWrite;
       auto mroot       = to<EventIndexerInterface>(indexer).saveMerkle();
       auto statusTable = Native::tables().open<StatusTable>();
       auto status      = statusTable.get({}).value();
