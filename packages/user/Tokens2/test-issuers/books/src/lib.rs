@@ -204,13 +204,21 @@ pub mod service {
     /// HANDLED: the balance in these books, for its account and for
     /// this issuer.
     #[action]
-    fn onRead(token_id: u32, asker: AccountNumber, address: Address) -> Option<Quantity> {
+    fn onRead(token_id: u32, asker: AccountNumber, address: Address) -> Option<tokens2::Escrow> {
         only_tokens();
         is_token(token_id);
         let account = own_balance(&address);
         check(asker == account || asker == get_service(), "bk-issuer: not authorized");
-        let amount = BalanceTable::read().get_index_pk().get(&(token_id, account)).map_or(0, |b| b.amount);
-        Some(Quantity::new(amount))
+        // The row as these books have it: an own balance that either party
+        // (the one account) takes from, with no orders; there is one for
+        // every account these books know.
+        let balance = BalanceTable::read().get_index_pk().get(&(token_id, account));
+        Some(tokens2::Escrow {
+            amount: Quantity::new(balance.as_ref().map_or(0, |b| b.amount)),
+            terms: tokens2::TRUSTEE_WITHDRAWS | tokens2::BENEFICIARY_WITHDRAWS,
+            orders: 0,
+            exists: balance.is_some(),
+        })
     }
 
     /// REFUSED: no escrows, no standing orders.

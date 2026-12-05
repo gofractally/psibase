@@ -1118,9 +1118,12 @@ fn a_deposit_that_states_its_terms_is_refused_where_the_rows_differ() {
     let (sender, action) = deposit(STRANGER, fresh, offered);
     l.push(sender, &action).unwrap();
     assert_eq!(l.row(t, &fresh).unwrap().terms, offered);
-    // In the sender's own namespace, to an own balance and to retired,
-    // what it states is not looked at.
+    // The row's own trustee is held to what it states too (one reading
+    // of the byte for everybody); to an own balance and to retired, what
+    // is stated is not looked at.
     let (sender, action) = deposit(TRUSTEE, addr, 0x7f);
+    assert_eq!(l.push(sender, &action), Err(Error::TermsDiffer));
+    let (sender, action) = deposit(TRUSTEE, addr, other);
     l.push(sender, &action).unwrap();
     let (sender, action) = deposit(BEN, own(STRANGER), 0x7f);
     l.push(sender, &action).unwrap();

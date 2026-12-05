@@ -214,7 +214,7 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
          // The escrows opened below take their settings from these offers
          openDeposits();
          auto deposit = depositOf(sender);
-         check(to<Tokens2>().getEscrow(token, deposit) >= resources, notEnoughDeposited.data());
+         check(to<Tokens2>().getEscrow(token, deposit).amount >= resources, notEnoughDeposited.data());
 
          // Reserve the exact amount needed for basic resource buffering for new accounts)
          auto resource_buffers_reserve =
@@ -279,7 +279,7 @@ void Invite::createAccount(AccountNumber newAccount, Spki newAccountKey)
    {
       auto token   = billingToken();
       auto held    = heldFor(invite->inviter, invite->id);
-      auto balance = to<Tokens2>().getEscrow(token, held);
+      auto balance = to<Tokens2>().getEscrow(token, held).amount;
 
       // If the amount needed to fill a standard buffer is less than the amount available
       // for the new account, only use what's needed - This leaves more resources available per
@@ -332,7 +332,7 @@ Quantity Invite::delInvite(uint32_t inviteId)
    {
       // What the invite still holds goes back to the inviter's deposit
       auto held = heldFor(invite->inviter, invite->id);
-      refund    = to<Tokens2>().getEscrow(*token, held);
+      refund    = to<Tokens2>().getEscrow(*token, held).amount;
       moveFunds(*token, held, depositOf(invite->inviter), refund, "Unused invite resources returned");
    }
 

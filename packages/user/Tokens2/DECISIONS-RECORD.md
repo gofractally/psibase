@@ -571,6 +571,29 @@ damage confined to the one token) are his and are in the design, not here.
     the test trustee `t2-hold` and its query service. Reverse: easy (remove the
     actions; one line in the read rule).
 
+91. **A trustee's opening transfer states the terms** (the owner's decision of 6
+    December, arising from gofractally/psibase#2410: "Yes"). Where the sender is the
+    trustee of the destination, the row does not exist and the trustee offers nothing
+    for the kind, a non-zero `terms` byte is what the row OPENS with (checked as
+    `setOrder`'s terms). **Chosen with it:** the byte has one reading for everybody,
+    so on a row that exists the trustee's stated terms are an expectation that must
+    equal the row's (before, they were not looked at in the sender's own namespace),
+    and under its own standing offer the trustee's stated terms must equal the
+    offer's (entry 46's rule, by the same check). Alternative: keep ignoring the byte
+    for the trustee on existing rows. Why: one meaning; a contract's mistake is
+    refused, not silently ignored. Where it shows: `core/src/actions.rs` (`arrive`),
+    `proxies::a_trustees_opening_transfer_states_the_terms_and_a_read_answers_the_row`,
+    the chain test `a_trustee_opens_an_escrow_on_stated_terms_and_reads_back_the_row`.
+    Reverse: easy.
+92. **The read action answers the row** (the owner's decision of 6 December, arising
+    from #2410): `getEscrow`, `baseGetEscrow`, `readAs` return amount, terms, orders
+    and whether a row exists. **Chosen with it:** `getBalance` keeps answering the
+    amount alone (alternative: the same shape; it has many callers that want a
+    number, and `getEscrow` of the own address gives the row); an issuer's `onRead`
+    answers in the same shape (alternative: the amount only, with terms 0: then a
+    contract could not check an own-books token's row). Reverse: easy; it changes a
+    return type, so every caller with it.
+
 ### Observed by an app built on tokens2 (gofractally/psibase#2410; recorded, not built)
 
 - A payer that funded `{T, B}` and is neither its trustee nor its beneficiary reads

@@ -271,6 +271,7 @@ pub mod service {
         // others' balances, so it is not answered as the issuer.
         let sponsor_fuel = Tokens2::call_from(sponsor)
             .getEscrow(token, fuel_address(sponsor, None))
+            .amount
             .value;
         let top_up = SPONSOR_FUEL.saturating_sub(sponsor_fuel);
         let welcome_fuel = VirtualServer::call().std_buffer_cost().value;

@@ -560,7 +560,7 @@ fn a_hostile_issuers_damage_stays_in_its_own_token(chain: psibase::Chain) -> Res
     as_issuer.freeze(token, Address::own(bob), false).get()?;
     assert_eq!(holds(&chain), (50, 33, 917));
     as_issuer.setProxies(token, PROXY_TRANSFER | PROXY_SET_UP | PROXY_READ).get()?;
-    assert_eq!(as_issuer.baseGetEscrow(token, Address::own(bob)).get()?.value, 50);
+    assert_eq!(as_issuer.baseGetEscrow(token, Address::own(bob)).get()?.amount.value, 50);
     as_issuer.baseSetOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT)).get()?;
     as_issuer.setProxies(token, PROXY_TRANSFER).get()?;
 
@@ -673,11 +673,11 @@ fn every_group_of_actions_is_proxied_with_every_outcome(chain: psibase::Chain) -
     a.setProxies(token, PROXY_READ).get()?;
     assert_eq!(b.getBalance(token, bob).get()?.value, 278 - 20);
     failed(b.getBalance(token, carol).trace.error_text(), "not authorized");
-    assert_eq!(b.getEscrow(token, pocket.clone()).get()?.value, 42);
+    assert_eq!(b.getEscrow(token, pocket.clone()).get()?.amount.value, 42);
     // The base read is of the built-in's rows, whatever the handler says.
-    assert_eq!(a.baseGetEscrow(token, pocket.clone()).get()?.value, 20);
+    assert_eq!(a.baseGetEscrow(token, pocket.clone()).get()?.amount.value, 20);
     a.setProxies(token, 0).get()?;
-    assert_eq!(b.getEscrow(token, pocket).get()?.value, 20);
+    assert_eq!(b.getEscrow(token, pocket).get()?.amount.value, 20);
 
     // THE RIGHT, GIVEN UP FOR GOOD, group by group; and what a proxied
     // token may not be.
@@ -838,7 +838,7 @@ fn a_cancelled_token_moves_no_more_and_is_swept(chain: psibase::Chain) -> Result
     failed(a.issuerEvent(token, Address::own(bob), Address::own(alice), 1.into(), "".into(), vec![]).trace.error_text(), cancelled);
     // What is there is still read.
     assert_eq!(balance(&chain, token, bob), 45);
-    assert_eq!(b.getEscrow(token, pocket.clone()).get()?.value, 5);
+    assert_eq!(b.getEscrow(token, pocket.clone()).get()?.amount.value, 5);
 
     // SWEEPING. Until the deadline only the issuer; an item that is not
     // there is nothing; a row swept takes what it held out of `issued`.
@@ -945,15 +945,15 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(chain:
     // THE ONE READ RULE, as an action: a trustee's sub-account asks as
     // the trustee; nobody else's does.
     let read = |who: AccountNumber, address: &Address| Wrapper::push_from(&chain, who).getEscrow(token, address.clone()).get();
-    assert_eq!(read(sub(hold), &for_bob).unwrap().value, 35);
-    assert_eq!(read(sub(hold), &for_carol).unwrap().value, 12);
+    assert_eq!(read(sub(hold), &for_bob).unwrap().amount.value, 35);
+    assert_eq!(read(sub(hold), &for_carol).unwrap().amount.value, 12);
     for nobody in [sub(other), other, sub(bob)] {
         let refused = format!("{:#}", read(nobody, &for_bob).unwrap_err());
         assert!(refused.contains("not authorized"), "{nobody}: {refused}");
     }
     let refused = format!("{:#}", read(sub(hold), &elsewhere).unwrap_err());
     assert!(refused.contains("not authorized"), "another trustee's address: {refused}");
-    assert_eq!(read(bob, &for_bob).unwrap().value, 35, "the beneficiary itself still reads");
+    assert_eq!(read(bob, &for_bob).unwrap().amount.value, 35, "the beneficiary itself still reads");
 
     // THE TRUSTEE'S QUERY SERVICE, serving a request, asks tokens2.
     let ask = |target: &str| -> Result<serde_json::Value, String> {
@@ -1022,5 +1022,63 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(chain:
         let refused = format!("{:#}", events.unwrap_err());
         assert!(refused.contains("permission denied"), "{nobody}: {refused}");
     }
+    Ok(())
+}
+
+/// ON A CHAIN (owner, gofractally/psibase#2410): a trustee's one transfer
+/// opens an escrow on the terms it states; and `getEscrow` answers the
+/// row (amount, terms, orders, whether there is one), so that a contract
+/// checks in its transaction what it set up. An issuer that keeps its own
+/// books answers in the same shape.
+#[psibase::test_case(packages("Tokens2", "T2Issuers"))]
+fn a_trustee_opens_an_escrow_on_stated_terms_and_reads_back_the_row(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let [alice, escrow, bob] = accounts(&chain, &["alice", "escrow", "bob"])[..] else { unreachable!() };
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(0).unwrap(), 1_000_000.into()).get()?;
+    a.mint(token, 1000.into(), "".into()).get()?;
+    open(&chain, token, escrow);
+    assert_eq!(pay(&chain, token, alice, escrow, 100), None);
+    let e = Wrapper::push_from(&chain, escrow);
+    let only_trustee = terms::TRUSTEE_WITHDRAWS;
+    let row = held(escrow, bob, kind::FIRST_FREE + 3);
+    let send = |terms: u8| {
+        e.transfer(token, Address::own(escrow), row.clone(), 10.into(), "".into(), vec![], 0, terms).trace.error_text()
+    };
+
+    // Nothing there yet: no row, which is not a row kept at zero.
+    let nothing = e.getEscrow(token, row.clone()).get()?;
+    assert_eq!((nothing.amount.value, nothing.terms, nothing.orders, nothing.exists), (0, 0, 0, false));
+    // One transfer opens it on the terms stated.
+    failed(send(terms::ANYONE_DEPOSITS), "no such escrow terms");
+    assert_eq!(send(only_trustee), None);
+    let there = e.getEscrow(token, row.clone()).get()?;
+    assert_eq!((there.amount.value, there.terms, there.orders, there.exists), (10, only_trustee, 0, true));
+    // On the row that exists, stated terms are an expectation.
+    failed(send(terms::DEFAULT), "not the terms");
+    assert_eq!(send(only_trustee), None);
+    assert_eq!(send(0), None);
+    // The orders are answered too; the beneficiary reads the same row.
+    e.setOrder(token, row.clone(), true, None).get()?;
+    let seen = Wrapper::push_from(&chain, bob).getEscrow(token, row.clone()).get()?;
+    assert_eq!((seen.amount.value, seen.terms, seen.orders, seen.exists), (30, only_trustee, 1, true));
+    // Where the trustee offers the kind, its transfer does not open a
+    // row on terms its public offer denies.
+    let offered = kind::FIRST_FREE + 4;
+    e.setOffer(token, offered, Some(terms::DEFAULT | terms::ANYONE_DEPOSITS)).get()?;
+    let public = held(escrow, bob, offered);
+    let open_with = |terms: u8| {
+        e.transfer(token, Address::own(escrow), public.clone(), 1.into(), "".into(), vec![], 0, terms).trace.error_text()
+    };
+    failed(open_with(only_trustee), "not the terms");
+    assert_eq!(open_with(terms::DEFAULT | terms::ANYONE_DEPOSITS), None);
+
+    // AN ISSUER THAT KEEPS ITS OWN BOOKS answers in the same shape.
+    let issuer = account!("bk-issuer");
+    let books = bk_issuer::Wrapper::push_from(&chain, issuer).newToken().get()?;
+    Wrapper::push_from(&chain, bob).accept(books).get()?;
+    bk_issuer::Wrapper::push_from(&chain, alice).fund(bob, 7.into()).get()?;
+    let kept = Wrapper::push_from(&chain, bob).getEscrow(books, Address::own(bob)).get()?;
+    assert_eq!((kept.amount.value, kept.orders, kept.exists), (7, 0, true));
+    assert_eq!(Wrapper::push_from(&chain, bob).getBalance(books, bob).get()?.value, 7);
     Ok(())
 }

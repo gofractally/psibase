@@ -179,6 +179,13 @@ impl MemLedger {
     pub fn read(&mut self, asker: Account, token: Tid, addr: &Addr) -> Result<Amount> {
         self.depth = 0;
         self.entered_at = self.writes;
+        self.read_row(asker, token, addr).map(|row| row.map_or(0, |row| row.amount))
+    }
+
+    /// The same, with the row's terms and orders: `None` is no row.
+    pub fn read_row(&mut self, asker: Account, token: Tid, addr: &Addr) -> Result<Option<Row>> {
+        self.depth = 0;
+        self.entered_at = self.writes;
         crate::actions::read(self, asker, token, addr, false)
     }
 

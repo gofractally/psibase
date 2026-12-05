@@ -480,8 +480,8 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     assert_eq!(read.getOffer(token, alice, 16).get()?, None);
 
     // An escrow is read by its two accounts and the token's owner.
-    assert_eq!(Wrapper::push_from(&chain, bob).getEscrow(token, escrow.clone()).get()?.value, 30);
-    assert_eq!(a.getEscrow(token, escrow.clone()).get()?.value, 30);
+    assert_eq!(Wrapper::push_from(&chain, bob).getEscrow(token, escrow.clone()).get()?.amount.value, 30);
+    assert_eq!(a.getEscrow(token, escrow.clone()).get()?.amount.value, 30);
     let refused = Wrapper::push_from(&chain, carol).getEscrow(token, escrow.clone());
     assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")));
 
@@ -510,7 +510,7 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
         tag: crate::tag_text(whole(waiting[0].tag_hi, waiting[0].tag_lo)),
     };
     assert!(a.getEscrow(token, between.clone()).trace.error_text().is_some_and(|e| e.contains("not authorized")));
-    assert_eq!(Wrapper::push_from(&chain, carol).getEscrow(token, between.clone()).get()?.value, 10);
+    assert_eq!(Wrapper::push_from(&chain, carol).getEscrow(token, between.clone()).get()?.amount.value, 10);
     let refused = Wrapper::push_from(&chain, dave).getEscrow(token, between);
     assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")));
 
@@ -1805,7 +1805,7 @@ fn the_declared_layout_of_an_address_row_is_this_services(chain: psibase::Chain)
             (own.beneficiary, own.trustee, own.kind, own.token, own.tag_hi, own.tag_lo, own.amount, own.terms, own.orders)
         );
         assert_eq!(psio::to_pssz(&row), bytes);
-        assert_eq!(row.amount, a.getEscrow(token, address.clone()).get()?.value, "{address:?}");
+        assert_eq!(row.amount, a.getEscrow(token, address.clone()).get()?.amount.value, "{address:?}");
     }
     // A tag that is not one has no key.
     let bad = declared::Address { trustee: alice, beneficiary: bob, kind: 40, tag: "xyz".into() };
