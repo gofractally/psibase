@@ -367,8 +367,10 @@ cancel an issuance. What follows are the choices made in building and designing 
     overrides": designed, not built). Its choices to confirm are listed in the section:
     the issuer account is the target (no policy name); four proxy bits (transfer, accept,
     set-up, read) in two bytes, `proxies` and `may_proxy`; the handler chooses abort /
-    continue / handled; `native(token, action)` for the built-in, for the issuer only,
-    with the issuer's built-in rights and no more; `issuerEvent` marked 0x80 and never a
+    continue / handled; the built-in reached by the handler's RE-ENTRANT call (the owner's rule: only a call
+    by the issuer made while its handler is being asked skips the proxy; an in-memory mark
+    per token on the call stack), which runs as the issuer with its built-in rights and no
+    more, beside "continue", which runs it for the original sender; `issuerEvent` marked 0x80 and never a
     merkle event; `may_proxy` given at registration and only shrinking; `approves-holders`
     and `open-to-all` become the `ACCEPT` bit; the billing token must have `may_proxy` 0.
 67. **Cancelling an issuance** (section of that name: designed, not built): `uncancellable`

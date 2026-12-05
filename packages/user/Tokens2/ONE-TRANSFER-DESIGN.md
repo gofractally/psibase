@@ -715,7 +715,7 @@ actions the issuer may still come to proxy; section g). One bit per group of act
 
 | bit | name | actions and queries it covers | the issuer's handler |
 |---|---|---|---|
-| 0x01 | `TRANSFER` | `transfer`, `deposit`, and `burn` (a transfer to retired), by anybody, the issuer included (section d) | `onTransfer(token, sender, from, to, amount, memo, data, flags)` |
+| 0x01 | `TRANSFER` | `transfer`, `deposit`, and `burn` (a transfer to retired), by anybody; the issuer's own top-level calls included, its re-entrant calls not (section d) | `onTransfer(token, sender, from, to, amount, memo, data, flags)` |
 | 0x02 | `ACCEPT` | `accept` by an account for which the issuer has recorded nothing | `onAccept(token, account)` (this is what `holderAsks` becomes) |
 | 0x04 | `SET_UP` | `setOrder` and `setOffer` | `onSetUp(token, sender, address or kind, ...)` |
 | 0x08 | `READ` | `getBalance`, `getEscrow`, and the query service's answers about one address | `onRead(token, asker, address)` |
@@ -752,59 +752,78 @@ for what could come), which is never proxied. What it cannot know in advance is 
 of the three the handler will choose: a token with the bit set is one whose issuer can
 do anything with that action (section i).
 
-### d. Re-entry, and asking for the built-in (the delicate part)
+### d. Re-entry (the delicate part)
 
-**owner (6 December), rejecting the first form of this section** (which said: when the
-sender is the token's issuer the proxy is skipped): "the re-entry is an issue, because
-the issuer can override everything and when it calls should still get its own override
-which would be needed *if* all the state of the overridden token were tracked in
-issuer's contract." So:
+**owner (6 December, final form):** "A proxy's own calls into the token contract need to
+follow the top level rules *unless* they are re-entrant calls.. issuer -> tokens.transfer
+-> issuer.proxy_transfer -> tokens.transfer -> skip proxy". (Two earlier forms of this
+section are replaced: "the proxy is skipped whenever the sender is the issuer", which he
+rejected because a token whose whole state is in its issuer's contract needs the issuer's
+own top-level calls proxied too; and an explicit `native(token, action)` action, which is
+removed.)
 
-- **A call from the issuer is proxied like anybody's.** Nothing is skipped implicitly. A
-  token whose state lives entirely in its issuer's contract has no rows here; a call by
-  the issuer that skipped the proxy would run the built-in on rows that do not exist.
-- **The built-in is asked for explicitly** (to confirm, the smallest form): one action,
-  `native(token, action)`, which wraps any proxied action of the token interface
-  (`transfer`, `deposit`, `accept`, `setOrder`, `setOffer`, the reads) and runs the
-  token service's own implementation of it without asking the issuer. It is honoured
-  only when its sender is that token's issuer, and it runs with the ISSUER as the sender
-  of the wrapped action: the issuer's built-in rights apply and no more (it moves others'
-  funds only if it kept the right to take; it accepts only for itself). Proposed, to
-  confirm: no policy-only move / mint / burn with wider authority than that.
-- So a handler has two ways to get built-in behaviour: return **continue** (the built-in
-  runs for the ORIGINAL sender, after the handler), or call `native(...)` itself (the
-  built-in runs for the issuer, at that point: before, after or around its own work).
-- **How a psibase service is re-entered.** The node does not forbid it. The service
-  library keeps a flag, "this service is running", set while an action runs, and aborts
-  a second entry; a service opts out with `recursive = true` on its service attribute
-  (Rust) or by calling through `recurse()` (C++). No cost at run time. The token service
-  would opt in. (The earlier text, "a service is not entered again while it runs",
-  described the default.)
+- **A TOP-LEVEL call follows the ordinary rule, whoever sends it.** The issuer calling
+  `transfer` for its token, with the token service not already inside a proxied action of
+  that token, is proxied like anyone: its handler is called.
+- **A RE-ENTRANT call by the issuer skips the proxy.** While the token service is inside a
+  proxied action of token T (it has called T's issuer and is waiting for the handler), a
+  call into the token service for token T whose SENDER is T's issuer runs the built-in,
+  with no further call to the handler. That is the handler's way to the built-in. No
+  action and no flag asks for it.
+- **How the token service knows it is inside a proxied action of T.** With `recursive =
+  true` the nested call runs in the instance that is waiting (the service library's own
+  re-entry guard is a flag in that instance's memory, which is how it detects re-entry
+  at all). The service keeps, in memory, the tokens being proxied on the current call
+  stack: T is put there immediately before the call out and taken off when the call
+  returns. It cannot leak: a call that aborts ends the whole transaction and the
+  instance's memory with it; a call that returns takes the mark off before anything else
+  runs; nothing of it is stored. To verify when built: that a nested entry shares the
+  waiting instance's memory in every engine, and that no later action of the same
+  transaction can observe a mark (the test below asserts both).
+- **Different tokens of one issuer.** The mark is per token. T's handler calling the
+  token service for token U of the same issuer is a top-level call for U: proxied if U's
+  bit is set, and U is then marked beside T.
+- **As whom the re-entrant built-in runs: the issuer.** Its built-in rights apply and no
+  more: it moves others' funds only if it kept the right to take, it accepts only for
+  itself. The two ways to the built-in therefore differ:
+  - the handler returns **continue**: the built-in runs for the ORIGINAL sender, with the
+    original arguments, after the handler. This is "do the transfer the user asked for",
+    and it works whatever rights the issuer gave up;
+  - the handler **re-enters**: the built-in runs for the ISSUER, at that point, with the
+    arguments the handler gives (a fee to itself, a movement to somebody else, the same
+    movement made by its right). An issuer that gave up taking cannot move the user's
+    funds this way; it returns "continue" instead.
+- **A third party the handler calls** (an exchange, another token's issuer) that calls the
+  token service for T is not the issuer: by the owner's sentence only the proxy's own
+  calls skip. It is proxied again, which calls the handler again, which may call the
+  third party again: that recursion is bounded by the node's call depth, where the
+  transaction aborts and nothing is kept.
+- **How a psibase service is re-entered.** The node does not forbid it; the service
+  library aborts a second entry unless the service opts in (`recursive = true` in Rust,
+  `recurse()` in C++). No cost at run time. The token service would opt in.
 - **THE INVARIANT.** At the moment the token service calls an issuer: (1) it has written
   nothing in this action; (2) nothing it read before the call is used after it: when the
   handler returns "continue" the action starts again from its first read (the token's
   record included), carrying over only "the issuer has been asked, do not ask again";
   (3) the call is the first thing a proxied action does after reading the token's record.
-  Whatever the issuer does while it is asked (moves the funds by `native`, freezes the
-  address, changes the token's settings, clears the proxy bit), the built-in then judges
-  the state as it is after the call.
-- **A handler that calls the native transfer and then returns "continue" moves funds
-  twice**: once as the issuer (if it has the right to take), once as the original sender
-  (if the sender still has the funds). The token service does not prevent it and cannot
-  know it was not meant (a fee is exactly a second movement). It is the issuer's own
-  bug, and it is bounded: each of the two movements is judged by the built-in rule on
-  the state it finds, in that token only; the totals add up; no other token is touched.
-- **Loops.** `native` never proxies, so the issuer's explicit calls end. An issuer whose
-  handler calls the PROXIED action of its own token is called again, and again: that
-  loop ends at the node's call depth and the transaction aborts. Likewise two tokens
-  whose handlers transfer each other.
-- **Test (to be written with the build):** a hostile issuer service that, asked about a
-  transfer, (i) takes the funds by `native` and returns "continue" (the built-in must
-  fail with "insufficient balance" or move what is left, never from a stale read), (ii)
-  freezes the source and returns "continue" (refused: frozen), (iii) calls the proxied
-  transfer again (aborts at the depth limit, nothing kept), (iv) clears its proxy bit in
-  the handler and returns "continue" (the built-in runs once, not asked again). After
-  each: the token's invariants hold.
+  Whatever the issuer does while it is asked, the built-in then judges the state as it
+  is after the call.
+- **A handler that re-enters with the same transfer and then returns "continue" moves
+  funds twice**: once as the issuer (if it has the right to take), once as the original
+  sender (if the sender still has them). Not prevented: a fee is exactly a second
+  movement, and the token service cannot tell. It is the issuer's own bug, bounded to its
+  token: each movement is judged by the built-in rule on the state it finds, and the
+  totals add up.
+- **Test (to be written with the build), a hostile issuer service whose handler:** (i)
+  re-enters and takes the funds, then returns "continue" (the built-in then fails with
+  "insufficient balance", or moves what is left; never from a stale read); (ii) re-enters
+  and freezes the source, then "continue" (refused: frozen); (iii) re-enters for ANOTHER
+  token of its own whose bit is set (that one's handler is called: it is top-level
+  there); (iv) clears its proxy bit while inside, then "continue" (the built-in runs
+  once and the handler is not asked again); (v) calls a third party that calls the token
+  service for the same token (proxied again; ends at the call depth, nothing kept). After
+  each: the token's invariants hold, and the next action of the same transaction for the
+  same token is proxied as a top-level call (the mark did not leak).
 
 ### e. Queries
 
