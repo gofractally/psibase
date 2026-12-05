@@ -416,11 +416,30 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
          // kilobytes, and a context is created for every service a
          // transaction touches; reading and unpacking it each time, to then
          // take the compiled module from the cache, was a fifth of the time
-         // a transfer spent in the chain. The record must still exist, so
-         // that a node with the module cached and one without agree.
-         const auto codeRecord =
-             psio::encode(psio::key{}, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
-         check(database.kvContains(db, codeRecord), "service code record is missing");
+         // a transfer spent in the chain.
+         //
+         // The code record (the CodeByHashRow the code row names) is looked
+         // at only when the compiled module is not in this node's cache:
+         // then it must exist, and if the module has to be compiled it is
+         // where the code is read from. With the module in the cache the
+         // open reads the code row and nothing else
+         // (gofractally/psibase#2402).
+         //
+         // This rests on an invariant of the chain's state that the node
+         // does not enforce: a code row with a hash has its record. The
+         // SetCode service keeps it (it counts the references to a record
+         // and removes it with the last), a genesis block and a snapshot
+         // carry both, and the states of the auth services are built with
+         // both. A privileged service can break it, by removing a record a
+         // row still names or by writing a row that names none. In that
+         // state, and only there, what an open does depends on the node: it
+         // fails with "service code record is missing" where the module is
+         // not cached and runs the code of that hash where it is, so nodes
+         // can disagree on a block. Before this the record's existence was
+         // checked at every open and the failure was the same everywhere.
+         // (On these engines a compiled module is checked out of the cache
+         // by one context at a time, so "not in the cache" is also the case
+         // of a service that another context of the node is running.)
          std::optional<CodeByHashRow> c;
          auto                         loadCode = [&]
          {
@@ -463,6 +482,10 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
                 std::optional<TransactionContext::BillingPause> unbilled;
                 if (!backend.backend)
                 {
+                   const auto codeRecord = psio::encode(
+                       psio::key{},
+                       codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
+                   check(database.kvContains(db, codeRecord), "service code record is missing");
                    unbilled.emplace(transactionContext);
                    // The node's rule for a module that is missing, the same
                    // on every engine: a producer's queued transaction is

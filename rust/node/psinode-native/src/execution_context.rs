@@ -78,14 +78,26 @@ impl ExecutionContext {
     ) -> Result<Rc<ExecutionContext>> {
         let database = &tc.block_context.db;
         let (mut code, db) = get_code(tc, service)?;
-        // The code itself is read only to compile it. The record must
-        // still exist, so that a node with the module cached and one
-        // without agree.
+        // The code record (the `CodeByHashRow` the code row names) is
+        // looked at only when the compiled module is not in this node's
+        // cache: then it must exist, and if the module has to be compiled
+        // it is where the code is read from. With the module in the cache
+        // the open reads the code row and nothing else
+        // (gofractally/psibase#2402).
+        //
+        // This rests on an invariant of the chain's state that the node
+        // does not enforce: a code row with a hash has its record. The
+        // SetCode service keeps it (it counts the references to a record
+        // and removes it with the last), a genesis block and a snapshot
+        // carry both, and the states of the auth services are built with
+        // both. A privileged service can break it, by removing a record a
+        // row still names or by writing a row that names none. In that
+        // state, and only there, what an open does depends on the node: it
+        // fails with "service code record is missing" where the module is
+        // not cached and runs the code of that hash where it is, so nodes
+        // can disagree on a block. Before this the record's existence was
+        // checked at every open and the failure was the same everywhere.
         let code_key = nt::code_by_hash_key(&code.codeHash, code.vmType, code.vmVersion);
-        check(
-            database.kv_contains(db, &psio::to_key(&code_key))?,
-            "service code record is missing",
-        )?;
         check(code.vmType == 0, "vmType is not 0")?;
         // The version a service was deployed under selects the execution
         // policy its code keeps until it is next deployed.
@@ -113,6 +125,12 @@ impl ExecutionContext {
         let compiled = match cache.get(&key) {
             Some(compiled) => compiled,
             None => {
+                // Whether or not the artifact store has the module: only
+                // the modules in memory stand in for the record.
+                check(
+                    database.kv_contains(db, &psio::to_key(&code_key))?,
+                    "service code record is missing",
+                )?;
                 if cache.defers() {
                     // This thread does not stop to load a module (plan
                     // T32): the run goes to a thread that does.

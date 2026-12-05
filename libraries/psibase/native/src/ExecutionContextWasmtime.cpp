@@ -544,11 +544,27 @@ namespace psibase::vm_wasmtime
          // kilobytes, and a context is created for every service a
          // transaction touches; reading and unpacking it each time, to then
          // take the compiled module from the cache, was a fifth of the time
-         // a transfer spent in the chain. The record must still exist, so
-         // that a node with the module cached and one without agree.
-         const auto codeRecord =
-             psio::encode(psio::key{}, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
-         check(database.kvContains(db, codeRecord), "service code record is missing");
+         // a transfer spent in the chain.
+         //
+         // The code record (the CodeByHashRow the code row names) is looked
+         // at only when the compiled module is not in this node's cache:
+         // then it must exist, and if the module has to be compiled it is
+         // where the code is read from. With the module in the cache the
+         // open reads the code row and nothing else
+         // (gofractally/psibase#2402).
+         //
+         // This rests on an invariant of the chain's state that the node
+         // does not enforce: a code row with a hash has its record. The
+         // SetCode service keeps it (it counts the references to a record
+         // and removes it with the last), a genesis block and a snapshot
+         // carry both, and the states of the auth services are built with
+         // both. A privileged service can break it, by removing a record a
+         // row still names or by writing a row that names none. In that
+         // state, and only there, what an open does depends on the node: it
+         // fails with "service code record is missing" where the module is
+         // not cached and runs the code of that hash where it is, so nodes
+         // can disagree on a block. Before this the record's existence was
+         // checked at every open and the failure was the same everywhere.
          std::optional<CodeByHashRow> c;
          auto                         loadCode = [&]
          {
@@ -579,7 +595,14 @@ namespace psibase::vm_wasmtime
          // Loading or compiling the code is not billed to the transaction.
          std::optional<TransactionContext::BillingPause> unbilled;
          if (!compiled)
+         {
+            // Whether or not the artifact store has the module: only the
+            // modules in memory stand in for the record.
+            const auto codeRecord = psio::encode(
+                psio::key{}, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
+            check(database.kvContains(db, codeRecord), "service code record is missing");
             unbilled.emplace(transactionContext);
+         }
          if (!compiled)
          {
             // The limits may have changed since the code was stored: it is
