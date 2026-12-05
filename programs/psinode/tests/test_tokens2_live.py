@@ -411,7 +411,12 @@ class TestTokens2Live(unittest.TestCase):
         await push('bob', 'setOffer', {**t, 'kind': LOCKED,
                                        'terms': TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS})
         await transfer('alice', 1, own('alice'), locked, 15)
-        await refused_transfer('alice', 1, locked, own('alice'), 15)
+        # (Alice is its beneficiary, who may not withdraw from it; but she
+        # issues this token, and the issuer's right is bound by no
+        # withdraw bit. That a beneficiary without the bit is refused is
+        # held by the rules' own tests. More than is there is refused to
+        # anybody.)
+        await refused_transfer('alice', 1, locked, own('alice'), 16)
         # An escrow cannot acknowledge; an offer cannot be of the kind
         # transfers wait in, and somebody has to be able to take the funds
         # out again.
@@ -430,7 +435,10 @@ class TestTokens2Live(unittest.TestCase):
         await push('bob', 'setOrder', {**t, 'address': vault, 'on': True,
                                        'terms': DEFAULT | ALL_OR_NOTHING})
         await transfer('bob', 1, own('bob'), vault, 40)
-        await refused_transfer('alice', 1, vault, own('alice'), 10)
+        # (A part of an all-or-nothing escrow is refused to its parties;
+        # alice issues this token, and the issuer may take a part. More
+        # than is there is refused to anybody.)
+        await refused_transfer('alice', 1, vault, own('alice'), 41)
         # Alice sets her own order on it, and bob clears his: each party
         # has its own bit. The terms of a row that exists are not changed.
         await push('alice', 'setOrder', {**t, 'address': vault, 'on': True, 'terms': None})
