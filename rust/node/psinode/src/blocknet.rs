@@ -536,7 +536,10 @@ impl Node {
         let accepted = self.on_accept_block_header(id);
         self.chain.inserting = None;
         if accepted.is_err() {
-            self.chain.erase(id);
+            // With whatever was inserted behind it meanwhile (a block that
+            // waited in the queue; a block refused when it comes has
+            // nothing behind it yet).
+            self.chain.erase_with_descendants(id);
         }
         accepted
     }
@@ -626,6 +629,8 @@ impl Node {
                 }
                 if let Err(e) = self.accept_block_header(&id) {
                     match e {
+                        // (The node stops on this: what is left of the
+                        // queue does not matter any more.)
                         psinode_native::fork_db::ForkError::ConsensusFailure => return Err(e),
                         psinode_native::fork_db::ForkError::Other(e) => log::warn!(target: "p2p", "{e}"),
                     }

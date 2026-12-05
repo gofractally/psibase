@@ -785,3 +785,89 @@ fn signed(frames: &Frames) -> bool {
     }
     signed
 }
+
+/// A block that is erased after others were inserted behind it (its header
+/// was refused when its turn in the queue came) takes them with it, and the
+/// node goes on when the blocks are sent again.
+#[test]
+fn a_block_erased_from_the_queue_takes_what_was_inserted_behind_it() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["single/tap-a.p2pcap"], false);
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = node(dir.path(), OpenMode::CreateNew, true);
+    let at = 30;
+    for (_, frame) in &frames.blocks[..at] {
+        node.feed(frame);
+    }
+    node.settle();
+    let head = node.harness.node.chain.get_head().blockNum;
+    assert_eq!(head, frames.blocks[at - 1].0);
+    // Three blocks inserted and not executed; the first is erased.
+    let ids: Vec<Checksum256> = frames.blocks[at..at + 3].iter().map(|(_, frame)| id_of(frame)).collect();
+    {
+        let chain = &mut node.harness.node.chain;
+        for (_, frame) in &frames.blocks[at..at + 3] {
+            let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+                panic!("a block");
+            };
+            assert!(chain.insert(m.block.bytes()).unwrap().1);
+        }
+        assert_eq!(chain.erase_with_descendants(&ids[0]), 3);
+        for id in &ids {
+            assert!(chain.get_state(id).is_none());
+        }
+        // Nothing is left that a fork switch could trip on.
+        chain.async_switch_fork(&mut |_, _| Ok(())).unwrap();
+        assert_eq!(chain.get_head().blockNum, head);
+    }
+    for (_, frame) in &frames.blocks[at..] {
+        node.feed(frame);
+    }
+    node.settle();
+    let (expected, _) = sync(&frames, frames.blocks.len(), false, false);
+    assert_eq!(*node.harness.node.chain.get_head_state().block_id(), expected.head);
+}
+
+/// A run whose every block has a wrong signature, cut after every block
+/// (slices of no time): the last block is verified before the first is
+/// executed, so nothing of it is executed or published, slice or no slice.
+#[test]
+fn a_forged_run_is_refused_before_its_first_slice() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["single/tap-a.p2pcap"], false);
+    if !signed(&frames) {
+        return;
+    }
+    let when = changes_the_consensus(&frames);
+    let start = (30..frames.blocks.len() - 10)
+        .find(|&i| when[i..i + 10].iter().all(|v| !v))
+        .expect("ten blocks in a row that change nothing of the consensus");
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = node(dir.path(), OpenMode::CreateNew, true);
+    for (_, frame) in &frames.blocks[..start] {
+        node.feed(frame);
+    }
+    node.settle();
+    let before = node.what();
+    let chain = &mut node.harness.node.chain;
+    let executed = chain.blocks_executed;
+    chain.follows = true;
+    chain.may_slice = true;
+    chain.slice_time = std::time::Duration::ZERO;
+    let mut ids = Vec::new();
+    for (_, frame) in &frames.blocks[start..start + 10] {
+        let Some(psinode_net::Message::Block(m)) = with_changed_signature(frame) else { panic!("a signed block") };
+        let (id, inserted) = chain.insert(m.block.bytes()).unwrap();
+        assert!(inserted);
+        assert!(!chain.signature_settled(&id.unwrap()), "taken on its hash link");
+        ids.push(id.unwrap());
+    }
+    chain.async_switch_fork(&mut |_, _| Ok(())).unwrap();
+    assert_eq!(chain.blocks_executed, executed, "nothing was executed");
+    assert!(!chain.more_waits);
+    for id in &ids {
+        assert!(chain.get_state(id).is_none_or(|state| state.invalid && state.revision.is_none()));
+    }
+    chain.may_slice = false;
+    assert_eq!(node.what(), before, "the head, the state and the commit point are where they were");
+}

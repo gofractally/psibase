@@ -308,7 +308,7 @@ impl Node {
         // while yet (`ForkDb::commit_what_the_run_asked_for`), and the
         // commit point this message then sees is an older one, which is a
         // true one.
-        if !matches!(message, Message::Block(_)) && self.catch_up_waiting.is_some() {
+        if !matches!(message, Message::Block(_)) && (self.catch_up_waiting.is_some() || !self.catch_up_unsettled.is_empty()) {
             loop {
                 self.execute_what_waits()?;
                 if !self.chain.more_to_execute {

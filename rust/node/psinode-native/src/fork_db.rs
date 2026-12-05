@@ -1270,6 +1270,33 @@ impl ForkDb {
         self.signature_settled.remove(id);
     }
 
+    /// Rust only (catch-up): [`ForkDb::erase`] for a block that other
+    /// blocks may already build on (a block that waited in the node's
+    /// queue while later ones were inserted behind it): they go with it.
+    /// A block left without the block it builds on would be chosen as a
+    /// head that cannot be reached. Returns how many blocks went.
+    pub fn erase_with_descendants(&mut self, id: &Checksum256) -> usize {
+        // (Ids sort by block number: one pass finds every descendant.)
+        let mut gone: BTreeSet<Checksum256> = BTreeSet::new();
+        gone.insert(*id);
+        let ids: Vec<Checksum256> = self
+            .states
+            .iter()
+            .filter_map(|(other, state)| {
+                (other == id || gone.contains(&state.info.header.previous)).then(|| {
+                    gone.insert(*other);
+                    *other
+                })
+            })
+            .collect();
+        for other in ids.iter().rev() {
+            self.erase(other);
+        }
+        // (A block that has no state yet only has its bytes.)
+        self.erase(id);
+        gone.len()
+    }
+
     /// \pre A fork switch is not required
     pub fn get_head(&self) -> &BlockHeader {
         &self.head_state().info.header
