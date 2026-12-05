@@ -340,7 +340,8 @@ enum Dest {
 /// - Any other address: the sender is its trustee and the row has
 ///   `TRUSTEE_WITHDRAWS`, or its beneficiary and the row has
 ///   `BENEFICIARY_WITHDRAWS`; the row is not `FROZEN`; and the amount is
-///   all of it unless the row has `PARTIAL`.
+///   all of it if the row is `ALL_OR_NOTHING` (which constrains what
+///   leaves, never what arrives).
 /// - Or the sender has the issuer's right (`Work::right`), which none of
 ///   those three binds. A stranger without it is refused before the row
 ///   is read.
@@ -361,7 +362,7 @@ fn leave<L: Ledger>(w: &mut Work<L>, sender: Account, from: &Addr, amount: Amoun
     let frozen = row.orders & orders::FROZEN != 0;
     let may = (sender == from.trustee && row.terms & terms::TRUSTEE_WITHDRAWS != 0)
         || (sender == from.beneficiary && row.terms & terms::BENEFICIARY_WITHDRAWS != 0);
-    let part = amount < row.amount && row.terms & terms::PARTIAL == 0;
+    let part = amount < row.amount && row.terms & terms::ALL_OR_NOTHING != 0;
     if (frozen || !may || part) && !w.right(sender) {
         require(!frozen, Error::Frozen)?;
         require(may, Error::MayNotWithdraw)?;
@@ -440,7 +441,7 @@ fn arrive<L: Ledger>(
         if w.rows[j].now.is_some_and(|r| r.orders & orders::FROZEN != 0) {
             require(w.right(sender), Error::Frozen)?;
         }
-        return Ok(Dest::Row(j, waiting, terms::DEFAULT));
+        return Ok(Dest::Row(j, waiting, terms::WAITING));
     }
     // An escrow cannot acknowledge by hand, and nothing waits forever.
     require(!wait, Error::NoAckHere)?;

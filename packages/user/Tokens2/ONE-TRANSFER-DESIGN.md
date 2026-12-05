@@ -52,7 +52,7 @@ of an account's own balance, which the account sets (`setState`):
 | 0x04 | `ANYONE_DEPOSITS` | **owner:** the third-party bit: somebody other than the trustee and the beneficiary may deposit. On an own balance this is **accept** |
 | 0x10 | `REFUSES` | own balance only: a deposit by anyone else is refused, even one that would wait. This is **reject** |
 | 0x20 | `KEEP_ZERO` | the row stays when it is empty |
-| 0x40 | `PARTIAL` | funds may leave in part; without it only all at once |
+| 0x40 | `ALL_OR_NOTHING` | **owner:** "all or nothing": funds leave this address only as the whole amount. Clear (the default, and what an own balance has), any part may be withdrawn. It constrains withdrawals only; a deposit of any amount arrives as the arrival rule says |
 
 **owner:** "there is also the 3rd party bit, whether an escrow allows anyone other than
 trustee or bene to deposit / withdraw", and then: "I mean stranger deposit, they cannot
@@ -82,8 +82,10 @@ with one difference: an own balance has somebody to ask, so "does not land" ther
 A row is removed when it is empty: amount 0, no `KEEP_ZERO`, not `FROZEN`, and (own
 balance) ask. A standing order does not keep an empty row; it goes with the row.
 
-Unissued and retired have fixed terms and no orders: unissued is `TRUSTEE_WITHDRAWS |
-PARTIAL`; retired is `ANYONE_DEPOSITS` with both withdraw bits 0.
+Unissued and retired have fixed terms and no orders: unissued is `TRUSTEE_WITHDRAWS`;
+retired is `ANYONE_DEPOSITS` with both withdraw bits 0. The temporary escrow of a transfer
+that waits is `TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | ALL_OR_NOTHING`: accepting,
+refusing and cancelling each take the whole of it.
 
 ## (b) The rule table
 
@@ -105,7 +107,7 @@ Checked in this order; the first that fails names the error.
      is just the issuer using a right to transfer from any escrow"; "issuer has implied
      rights unless the token settings have denied the issuer the right"). This reads the
      token row, which names the issuer, and only when the first two do not allow it.
-3. The amount is there; and it is the whole amount unless `PARTIAL` is set or S takes by
+3. The amount is there; and it is the whole amount if `ALL_OR_NOTHING` is set, unless S takes by
    the issuer's right (chosen, to confirm: as today's recall, the issuer may take part).
 
 ### Arriving at `to`
@@ -124,7 +126,7 @@ Checked in this order; the first that fails names the error.
 | an escrow that exists | the token's issuer, by its right | **lands**, whatever the third-party bit says |
 | an escrow that exists | anyone else | **lands** if `ANYONE_DEPOSITS`, else refused; refused also if the beneficiary could withdraw it and its own balance `REFUSES` the token |
 | an escrow that does not exist, of a kind its trustee offers | as the three rows above, by the offer's terms | **opens** with the trustee's terms, never the depositor's, and lands |
-| an escrow that does not exist and is not offered | its trustee | **opens** with `TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS`, and lands |
+| an escrow that does not exist and is not offered | its trustee | **opens** with `TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS` (any part may leave), and lands |
 | an escrow, with `WAIT` | anyone | **refused**: an escrow cannot acknowledge |
 | anything else | | **refused** |
 
@@ -372,7 +374,7 @@ All **chosen, to confirm**.
 10. **Nothing is deposited into unissued.** *Why:* a burn is then permanent, as today.
 11. **`requireAck` becomes the flag `WAIT`.** *Why:* one byte of the sender's wishes.
 12. **The issuer's rights:** no kind exempt; two token settings (`unrecallable`,
-    `unfreezable`), neither reversible; the issuer may take part of a whole-only escrow; the
+    `unfreezable`), neither reversible; the issuer may take part of an all-or-nothing escrow; the
     freeze does not bind the issuer in either direction (**owner**), on its own addresses
     as on others'; `unfreezable` still lets it unfreeze; an `unrecallable` token's issuer
     is, like anyone, still not bound by a freeze where it is a party with a withdraw bit. *Why:* section (b).

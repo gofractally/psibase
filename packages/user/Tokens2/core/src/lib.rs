@@ -55,7 +55,7 @@ pub mod kind {
     pub const NONE: u8 = 0;
     /// The temporary escrow of a transfer that waits to be accepted.
     /// Reserved: made only by a transfer that waits, never named as a
-    /// destination. Its terms are `terms::DEFAULT` and it has a tag.
+    /// destination. Its terms are `terms::WAITING` and it has a tag.
     pub const PENDING: u8 = 1;
     /// Fuel held by the resource service.
     pub const FUEL: u8 = 2;
@@ -87,24 +87,31 @@ pub mod terms {
     pub const REFUSES: u8 = 0x10;
     /// The row stays when it is empty.
     pub const KEEP_ZERO: u8 = 0x20;
-    /// Funds may leave in part. Without it, only all at once.
-    pub const PARTIAL: u8 = 0x40;
+    /// All or nothing: funds leave this address only as the whole
+    /// amount. Clear (the default, and what an own balance has), any
+    /// part may be withdrawn. It says nothing about deposits.
+    pub const ALL_OR_NOTHING: u8 = 0x40;
 
     /// What a trustee may offer.
-    pub const OFFERABLE: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | ANYONE_DEPOSITS | KEEP_ZERO | PARTIAL;
-    /// An escrow opened by its trustee with no offer, and every transfer
-    /// that waits: either party takes it, whole.
+    pub const OFFERABLE: u8 =
+        TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | ANYONE_DEPOSITS | KEEP_ZERO | ALL_OR_NOTHING;
+    /// An escrow opened by its trustee with no offer: either party
+    /// takes from it.
     pub const DEFAULT: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS;
+    /// The temporary escrow of a transfer that waits: either party takes
+    /// it, and only whole (accepting, refusing and cancelling each take
+    /// all of it).
+    pub const WAITING: u8 = DEFAULT | ALL_OR_NOTHING;
     /// What every own balance has besides its arrival bits.
-    pub const OWN: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | PARTIAL;
+    pub const OWN: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS;
     /// The arrival bits of an own balance: neither is "ask".
     pub const ARRIVAL: u8 = ANYONE_DEPOSITS | REFUSES;
     /// What the resource service offers for fuel.
-    pub const FUEL: u8 = TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS | KEEP_ZERO | PARTIAL;
+    pub const FUEL: u8 = TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS | KEEP_ZERO;
     /// What an exchange offers for deposits.
-    pub const EXCHANGE: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | KEEP_ZERO | PARTIAL;
+    pub const EXCHANGE: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | KEEP_ZERO;
     /// The fixed terms of unissued and of retired.
-    pub const UNISSUED: u8 = TRUSTEE_WITHDRAWS | PARTIAL;
+    pub const UNISSUED: u8 = TRUSTEE_WITHDRAWS;
     pub const RETIRED: u8 = ANYONE_DEPOSITS;
 }
 

@@ -146,7 +146,7 @@ impl MemLedger {
     ///   retired <= issued;
     /// - no row is stored that the removal rule says is empty;
     /// - an own balance has the own terms, a transfer that waits the
-    ///   default terms and a tag; no row is unissued or retired;
+    ///   waiting terms and a tag; no row is unissued or retired;
     /// - the display index holds exactly the rows whose trustee is not
     ///   their beneficiary.
     pub fn check(&self, token: Tid) {
@@ -165,7 +165,7 @@ impl MemLedger {
                 assert!(row.terms & terms::REFUSES == 0 && row.terms & terms::DEFAULT != 0, "{addr:?}: {row:?}");
             }
             if addr.is_pending() {
-                assert!(row.terms == terms::DEFAULT && addr.tag != 0, "{addr:?}: a waiting transfer");
+                assert!(row.terms == terms::WAITING && addr.tag != 0, "{addr:?}: a waiting transfer");
             }
             assert_eq!(
                 self.state.by_trustee.contains(&(token, addr)),
@@ -532,7 +532,7 @@ pub mod fuzz {
                 } else {
                     from.beneficiary
                 };
-                let whole = row.terms & terms::PARTIAL == 0 || r.below(2) == 0;
+                let whole = row.terms & terms::ALL_OR_NOTHING != 0 || r.below(2) == 0;
                 let to = match r.below(4) {
                     0 => Addr::own(from.trustee),
                     1 => Addr::own(r.pick(&c.users)),

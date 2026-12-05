@@ -46,7 +46,7 @@ const CAST: Cast = Cast {
 };
 
 /// Kinds the trustee of these tests offers.
-const ONE_WAY_OUT: u8 = 20; // only the beneficiary withdraws
+const ONE_WAY_OUT: u8 = 20; // only the beneficiary withdraws, all or nothing
 const ONE_WAY_IN: u8 = kind::FUEL; // only the trustee withdraws; anyone deposits
 const LONG_LIVED: u8 = 21; // an exchange balance
 const UNOFFERED: u8 = 22; // opened by its trustee with no offer
@@ -92,7 +92,7 @@ fn world() -> (MemLedger, Tid) {
         }
     }
     for (kind, offered) in [
-        (ONE_WAY_OUT, terms::BENEFICIARY_WITHDRAWS | terms::PARTIAL),
+        (ONE_WAY_OUT, terms::BENEFICIARY_WITHDRAWS | terms::ALL_OR_NOTHING),
         (ONE_WAY_IN, terms::FUEL),
         (LONG_LIVED, terms::EXCHANGE),
     ] {
@@ -212,15 +212,14 @@ fn may_take(kind: Kind, who: Who, whole: bool, recallable: bool, frozen: bool) -
         (OneWayIn, Who::Trustee) => true,
         _ => false,
     };
-    let partial = matches!(kind, Own | Treasury | OneWayOut | OneWayIn | LongLived);
+    // All or nothing: a transfer that waits, and what TRUSTEE offers so.
+    let partial = !matches!(kind, Waiting | OneWayOut);
     // The issuer's right: on every address of its token, unless the token
     // denied it. Not bound by the withdraw bits, the whole-only rule or
     // the freeze.
-    if who == Who::Issuer && recallable {
-        return OK;
-    }
-    // (The treasury's account is the issuer, whichever row of the table.)
-    if kind == Treasury && recallable {
+    // (The treasury's account is the issuer, under each of its roles.)
+    let issuer = who == Who::Issuer || (kind == Treasury && who != Who::Stranger);
+    if issuer && recallable {
         return OK;
     }
     if !party {
@@ -255,17 +254,22 @@ fn take_cell(kind: Kind, who: Who, whole: bool, recallable: bool, frozen: bool) 
     let sender = account(who, &addr);
     let have = l.at(t, &addr);
     let amount = if whole { if kind == Kind::Unissued { 500 } else { have } } else { 1 };
-    let before = l.own(sender, t);
-    let got = l.push(sender, &transfer(t, addr, own(sender), amount, 0)).map(|_| ());
+    // To the sender's own balance; out of that balance, to another's
+    // (which accepts the token, so it lands).
+    let home = if own(sender) == addr { own(STRANGER) } else { own(sender) };
+    let before = l.at(t, &home);
+    let got = l.push(sender, &transfer(t, addr, home, amount, 0)).map(|_| ());
     let cell = format!("take {kind:?} by {who:?}, whole {whole}, recallable {recallable}, frozen {frozen}");
     assert_eq!(got, may_take(kind, who, whole, recallable, frozen), "{cell}");
     if got.is_ok() {
         assert_eq!(l.at(t, &addr), have - amount, "{cell}");
-        assert_eq!(l.own(sender, t), before + amount, "{cell}");
+        assert_eq!(l.at(t, &home), before + amount, "{cell}");
         // The issuer's transfer out of a frozen address leaves it frozen
         // (while it is still a row).
-        if let Some(row) = l.row(t, &addr).filter(|_| frozen && !addr.is_of_token()) {
-            assert!(row.orders & orders::FROZEN != 0, "{cell}: no longer frozen");
+        if frozen && !addr.is_of_token() {
+            if let Some(row) = l.row(t, &addr) {
+                assert!(row.orders & orders::FROZEN != 0, "{cell}: no longer frozen");
+            }
         }
     } else {
         assert_eq!(l.at(t, &addr), have, "{cell}");
@@ -383,7 +387,7 @@ fn deposit_cell(kind: Kind, who: Who, state: State, opened: bool, wait: bool, re
         (Ok(_), Arrival::Waits) => {
             let at = rested(&l);
             assert_eq!((at.trustee, at.beneficiary, at.kind), (sender, addr.trustee, kind::PENDING), "{cell}");
-            assert_eq!(l.row(t, &at), Some(Row { amount: 7, terms: terms::DEFAULT, orders: 0 }), "{cell}");
+            assert_eq!(l.row(t, &at), Some(Row { amount: 7, terms: terms::WAITING, orders: 0 }), "{cell}");
             assert_eq!(l.at(t, &addr), have, "{cell}");
         }
         (Err(e), Arrival::Refused(expected)) => {
@@ -443,7 +447,7 @@ fn an_own_balance_takes_what_its_account_sends_it_and_what_comes_back_from_what_
 fn a_stranger_deposits_nothing_withdrawable_for_an_account_that_rejects_the_token() {
     let (mut l, t) = world();
     // An escrow anyone may deposit into and the beneficiary may withdraw.
-    let both = terms::DEFAULT | terms::ANYONE_DEPOSITS | terms::PARTIAL;
+    let both = terms::DEFAULT | terms::ANYONE_DEPOSITS;
     l.push(TRUSTEE, &Action::SetOffer { token: t, kind: 30, terms: Some(both) }).unwrap();
     l.push(BEN, &Action::SetState { token: t, state: State::Reject }).unwrap();
     let pot = Addr::escrow(TRUSTEE, BEN, 30);
@@ -1217,7 +1221,7 @@ fn counted(l: &mut MemLedger, sender: Account, action: &Action) -> (Result<Optio
 #[test]
 fn each_case_reads_and_writes_what_the_design_says() {
     let (mut l, t) = world();
-    let mut case = |l: &mut MemLedger, name: &str, sender: Account, action: Action, expected: (usize, usize, usize)| {
+    let case = |l: &mut MemLedger, name: &str, sender: Account, action: Action, expected: (usize, usize, usize)| {
         let (result, gets, writes, calls) = counted(l, sender, &action);
         result.unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert_eq!((gets, writes, calls), expected, "{name}: (gets, writes, calls to other services)");
@@ -1257,7 +1261,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
     case(&mut l, "fill", TRUSTEE, transfer(t, mine, theirs, 5, 0), (2, 2, 0));
     // The issuer by its right (what recall was): the token row too.
     case(&mut l, "the issuer takes", ISSUER, transfer(t, mine, Addr::retired(ISSUER), 5, 0), (2, 2, 0));
-    case(&mut l, "the issuer moves", ISSUER, transfer(t, mine, own(BEN), 1, 0), (3, 2, 0));
+    case(&mut l, "the issuer moves", ISSUER, transfer(t, mine, theirs, 1, 0), (3, 2, 0));
     // What is not a transfer.
     case(&mut l, "setState", BEN, Action::SetState { token: t, state: State::Accept }, (2, 1, 0));
     case(&mut l, "setOffer", BEN, Action::SetOffer { token: t, kind: 50, terms: Some(terms::DEFAULT) }, (2, 1, 0));
