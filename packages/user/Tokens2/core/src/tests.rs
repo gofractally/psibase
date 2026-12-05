@@ -10,7 +10,7 @@
 use crate::actions::Action;
 use crate::events::{self, Audience, Event, Kind};
 use crate::ledger::{mine_key, Addr, IconType, Ledger, LedgerRead, Slice};
-use crate::model::fuzz::{likely_action, random_action, Cast, Rng, SAVINGS, TRADING};
+use crate::model::fuzz::{likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS, TRADING};
 use crate::model::{MemLedger, NFT_SERVICE, SERVICE, SYMBOLS};
 use crate::owned::{self, held, moved, token_of, Entry};
 use crate::view::{read_token, snapshot, snapshot_first, snapshot_within, Reach, View};
@@ -61,8 +61,8 @@ fn token(l: &mut MemLedger, owner: Account, amount: Amount) -> Tid {
 fn world() -> (MemLedger, Tid) {
     let mut l = ledger();
     let t = token(&mut l, ALICE, 1000);
-    l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(terms::EXCHANGE) }).unwrap();
-    l.push(VSERVER, &Action::SetOffer { token: t, kind: kind::FUEL, terms: Some(terms::FUEL) }).unwrap();
+    l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(EXCHANGE_TERMS) }).unwrap();
+    l.push(VSERVER, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }).unwrap();
     (l, t)
 }
 
@@ -120,7 +120,7 @@ fn icons_and_the_system_token() {
 fn packed_events_carry_their_readers_and_read_back() {
     let (mut l, t) = world();
     send(&mut l, ALICE, t, own(ALICE), own(BOB), 30).unwrap();
-    send(&mut l, ALICE, t, own(ALICE), Addr::escrow(VSERVER, CAROL, kind::FUEL), 3).unwrap();
+    send(&mut l, ALICE, t, own(ALICE), Addr::escrow(VSERVER, CAROL, FUEL), 3).unwrap();
     let emitted = l.take_events();
     assert!(emitted.len() >= 6);
     for (audience, event) in &emitted {
@@ -147,7 +147,6 @@ fn packed_events_carry_their_readers_and_read_back() {
         from_terms: u8::MAX,
         to: Addr::tagged(4, 5, 6, u128::MAX),
         to_terms: u8::MAX,
-        to_orders: u8::MAX,
         amount: u64::MAX,
         flags: flag::ALL,
         memo: "é".repeat(40),
@@ -236,7 +235,7 @@ fn a_view_takes_the_blocks_after_the_one_it_was_read_at_each_in_as_many_parts_as
 #[test]
 fn a_view_counts_every_movement_that_names_its_reader_whatever_it_changes() {
     let (mut l, t) = world();
-    l.push(EXCHANGE, &Action::SetOffer { token: t, kind: SAVINGS, terms: Some(terms::EXCHANGE) }).unwrap();
+    l.push(EXCHANGE, &Action::SetOffer { token: t, kind: SAVINGS, terms: Some(EXCHANGE_TERMS) }).unwrap();
     // Bob accepts the token and deposits 20 with the exchange.
     l.push(BOB, &Action::SetState { token: t, state: State::Accept }).unwrap();
     send(&mut l, ALICE, t, own(ALICE), own(BOB), 50).unwrap();
@@ -309,7 +308,7 @@ fn a_view_sums_what_its_reader_holds_and_what_is_held_for_it_from_the_rows() {
     l.push(BOB, &Action::SetState { token: t, state: State::Accept }).unwrap();
     send(&mut l, ALICE, t, own(ALICE), own(BOB), 50).unwrap();
     send(&mut l, BOB, t, own(BOB), Addr::escrow(EXCHANGE, BOB, TRADING), 20).unwrap();
-    send(&mut l, BOB, t, own(BOB), Addr::escrow(VSERVER, BOB, kind::FUEL), 5).unwrap();
+    send(&mut l, BOB, t, own(BOB), Addr::escrow(VSERVER, BOB, FUEL), 5).unwrap();
     send(&mut l, BOB, t, own(BOB), own(CAROL), 4).unwrap(); // waits: bob holds it for carol
     let bob = snapshot(&l, BOB, 1, &BTreeSet::new()).holding(t);
     // Fuel is held for bob and he cannot withdraw it: not in "for me".
@@ -563,8 +562,8 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
     let mut l = ledger();
     let mut tokens = vec![token(&mut l, ALICE, 500), token(&mut l, BOB, 500), token(&mut l, ALICE, 500)];
     for t in tokens.clone() {
-        l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(terms::EXCHANGE) }).unwrap();
-        l.push(VSERVER, &Action::SetOffer { token: t, kind: kind::FUEL, terms: Some(terms::FUEL) }).unwrap();
+        l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(EXCHANGE_TERMS) }).unwrap();
+        l.push(VSERVER, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }).unwrap();
     }
     l.take_events();
 
@@ -619,7 +618,7 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
             }
             assert!(event.data().len() <= events::MAX_EVENT_DATA);
             assert_eq!(event.kind() == Kind::History, event.index() <= events::LAST_HISTORY);
-            if let Event::Transferred { from, to, to_orders, flags, .. } = event {
+            if let Event::Transferred { from, to, .. } = event {
                 let label = match (from.is_own(), to.is_own(), to.is_pending(), from.is_pending()) {
                     _ if from.kind == kind::UNISSUED => "minted",
                     _ if to.kind == kind::RETIRED => "retired",
@@ -631,13 +630,14 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
                     _ => "between-escrows",
                 };
                 *counts.entry(format!("moved:{label}")).or_default() += 1;
-                if *flags & flag::SET_ORDER != 0 && *to_orders & orders::PROVES != 0 {
-                    *counts.entry("ordered".to_string()).or_default() += 1;
-                }
             }
             if let Event::OrdersSet { orders, .. } = event {
-                let what = if *orders & orders::FROZEN != 0 { "frozen" } else { "orders-cleared" };
-                *counts.entry(what.to_string()).or_default() += 1;
+                if *orders & orders::FROZEN != 0 {
+                    *counts.entry("frozen".to_string()).or_default() += 1;
+                }
+                if *orders & orders::PROVES != 0 {
+                    *counts.entry("ordered".to_string()).or_default() += 1;
+                }
             }
         }
         // Every merkle event is of a transfer that happened in this block.
@@ -695,7 +695,7 @@ fn query_plus_events_is_the_next_query() {
     assert!(accepted > 20_000, "only {accepted} actions were accepted");
     for kind in [
         "Create", "Mint", "Burn", "Transfer", "SetState", "SetOffer", "SetTokenConf", "SetIcon", "RemoveIcon",
-        "SetSymbol", "Freeze", "ClearOrder",
+        "SetSymbol", "Freeze", "SetOrder",
     ] {
         let n = counts.get(kind).copied().unwrap_or(0);
         assert!(n >= 20, "{kind} succeeded only {n} times: {counts:?}");
@@ -703,7 +703,7 @@ fn query_plus_events_is_the_next_query() {
     // And many of the views held only part of what their reader had.
     let partial = counts.get("partial-views").copied().unwrap_or(0);
     assert!(partial >= 2_000, "only {partial} views held part of a list: {counts:?}");
-    for what in ["frozen", "orders-cleared", "ordered", "proven"] {
+    for what in ["frozen", "ordered", "proven"] {
         let n = counts.get(what).copied().unwrap_or(0);
         assert!(n >= 100, "{what} only {n} times: {counts:?}");
     }

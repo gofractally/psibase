@@ -1,6 +1,7 @@
-//! The service's rows (gofractally/psibase#2325, section 10). Absent means
-//! empty: a record or an escrow that is not stored holds nothing and has
-//! the default settings. Index numbers and key orders are final.
+//! The service's rows (gofractally/psibase#2404, `ONE-TRANSFER-DESIGN.md`
+//! section (f)). One form for every address: a row of `AddressTable`.
+//! Absent means empty: an address with no row holds nothing. Memo and
+//! data are in no row.
 
 #[psibase::service_tables]
 pub mod tables {
@@ -27,8 +28,14 @@ pub mod tables {
         pub precision: u8,
         pub flags: u8,
         pub nft: u32,
+        /// The issuer: the account that holds `nft`, as the `nft`
+        /// service last told this one; the account number 0 for nobody.
+        pub issuer: AccountNumber,
+        /// The token's totals, which the transfer rule reads: issued,
+        /// retired (what is at the retired address) and authorized
+        /// (`max_issued`; less `issued`, what is at the unissued address).
         pub issued: u64,
-        pub burned: u64,
+        pub retired: u64,
         pub max_issued: u64,
         /// The symbol the symbol service has put on the token; the
         /// account number 0 for none.
@@ -57,60 +64,18 @@ pub mod tables {
         pub hash: Checksum256,
     }
 
-    /// An escrow kept in its beneficiary's record: the beneficiary may
-    /// withdraw from it and it has no tag.
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct InlineEscrow {
-        pub trustee: AccountNumber,
-        pub kind: u8,
-        pub amount: u64,
-        pub settings: u8,
-    }
-
-    /// "Anyone may open an escrow of this type, in this token, for any
-    /// beneficiary, with these settings."
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct OfferRow {
-        pub kind: u8,
-        pub settings: u8,
-    }
-
-    /// One account's record for one token. Read by the account; its
-    /// offers are public.
-    #[table(name = "RecordTable", index = 3)]
+    /// THE ROW OF AN ADDRESS: every amount of a token is in exactly one
+    /// of these (or is the token row's unissued or retired). An
+    /// account's own balance is the row with the account as trustee and
+    /// beneficiary, kind 0 and no tag.
+    ///
+    /// The key starts with the beneficiary and then the token, so that
+    /// "what is mine" and "what of this token is mine" are each a range
+    /// of the one key for a query. An action never reads a range of it:
+    /// it gets by the whole key.
+    #[table(name = "AddressTable", index = 3)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct RecordRow {
-        pub account: AccountNumber,
-        pub token: u32,
-        /// What the account can spend itself.
-        pub own: u64,
-        /// The total of every escrow it is the trustee of.
-        pub held_for_others: u64,
-        /// The total of the escrows it is the beneficiary of and may
-        /// withdraw from.
-        pub held_for_me: u64,
-        /// 0 ask, 1 accept, 2 reject.
-        pub state: u8,
-        pub claimable: Vec<InlineEscrow>,
-        pub offers: Vec<OfferRow>,
-    }
-    impl RecordRow {
-        #[primary_key]
-        fn pk(&self) -> (AccountNumber, u32) {
-            (self.account, self.token)
-        }
-    }
-
-    /// An escrow with a row of its own that is not a waiting transfer:
-    /// one its beneficiary may not withdraw from (fuel), or one with a tag
-    /// (a credential's, an invite's). Read by its two accounts and the
-    /// token's owner. Beneficiary first, then the token: "what is held
-    /// for me", and "what of this token is held for me", are each a range
-    /// of the one key, read a page at a time, with no second index and
-    /// nothing filtered.
-    #[table(name = "EscrowTable", index = 4)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct EscrowRow {
+    pub struct AddressRow {
         pub beneficiary: AccountNumber,
         pub trustee: AccountNumber,
         pub kind: u8,
@@ -119,45 +84,55 @@ pub mod tables {
         pub tag_hi: u64,
         pub tag_lo: u64,
         pub amount: u64,
-        pub settings: u8,
-        pub memo: String,
-        pub data: Vec<u8>,
+        /// `tokens2_core::terms` bits.
+        pub terms: u8,
+        /// `tokens2_core::orders` bits.
+        pub orders: u8,
     }
-    impl EscrowRow {
+    impl AddressRow {
         #[primary_key]
         fn pk(&self) -> (AccountNumber, u32, AccountNumber, u8, u64, u64) {
             (self.beneficiary, self.token, self.trustee, self.kind, self.tag_hi, self.tag_lo)
         }
     }
 
-    /// A transfer that waits to be accepted: the sender (trustee) holds
-    /// it for the receiver (beneficiary). Its settings are the default
-    /// ones and are not stored. It has a table of its own so that the
-    /// transfers an account SENT can be listed too, which nothing else a
-    /// trustee holds needs. Both keys have the token after the account
-    /// whose list it is, so that either list, of all tokens or of one, is
-    /// a range.
-    #[table(name = "PendingTable", index = 5)]
+    /// "Anyone may open an escrow of this kind, in this token, with me as
+    /// its trustee, on these terms." Public.
+    #[table(name = "OfferTable", index = 4)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct PendingRow {
-        pub beneficiary: AccountNumber,
+    pub struct OfferRow {
         pub trustee: AccountNumber,
         pub token: u32,
+        pub kind: u8,
+        pub terms: u8,
+    }
+    impl OfferRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32, u8) {
+            (self.trustee, self.token, self.kind)
+        }
+    }
+
+    /// A DISPLAY INDEX, NOT OBJECTIVE STATE: the addresses a trustee
+    /// holds for somebody else, by trustee. It is in the write-only
+    /// database: this service writes it, when a row of `AddressTable`
+    /// with trustee and beneficiary different is made or removed, and
+    /// only queries read it. No action reads it and no rule depends on
+    /// it. (It stands in for the indexer of gofractally/psibase#2405.)
+    #[table(name = "ByTrusteeTable", index = 5, db = "WriteOnly")]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct ByTrusteeRow {
+        pub trustee: AccountNumber,
+        pub token: u32,
+        pub beneficiary: AccountNumber,
+        pub kind: u8,
         pub tag_hi: u64,
         pub tag_lo: u64,
-        pub amount: u64,
-        /// The memo and data of the transfer: what it is for.
-        pub memo: String,
-        pub data: Vec<u8>,
     }
-    impl PendingRow {
+    impl ByTrusteeRow {
         #[primary_key]
-        fn pk(&self) -> (AccountNumber, u32, AccountNumber, u64, u64) {
-            (self.beneficiary, self.token, self.trustee, self.tag_hi, self.tag_lo)
-        }
-        #[secondary_key(1)]
-        fn by_trustee(&self) -> (AccountNumber, u32, AccountNumber, u64, u64) {
-            (self.trustee, self.token, self.beneficiary, self.tag_hi, self.tag_lo)
+        fn pk(&self) -> (AccountNumber, u32, AccountNumber, u8, u64, u64) {
+            (self.trustee, self.token, self.beneficiary, self.kind, self.tag_hi, self.tag_lo)
         }
     }
 

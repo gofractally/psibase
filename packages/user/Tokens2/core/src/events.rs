@@ -39,15 +39,12 @@ pub enum Event {
     /// addresses where they are escrows, so that a reader who did not
     /// hold the row knows what it is; 0 for an own balance (whose arrival
     /// bits are its account's alone) and for unissued and retired.
-    /// `to_orders` are the orders of the row at `to` after the transfer
-    /// (the transfer's flags may have changed them); 0 for retired.
     Transferred {
         token: Tid,
         from: Addr,
         from_terms: u8,
         to: Addr,
         to_terms: u8,
-        to_orders: u8,
         amount: Amount,
         /// The transfer's `flag` bits, as it was sent.
         flags: u8,
@@ -75,8 +72,8 @@ pub enum Event {
     OwnedSet { account: Account, token: Tid, held: u8 },
     // UI, to the accounts of the address
     /// The orders of the row at `addr` are these from now on, changed
-    /// outside a transfer: the issuer froze or unfroze it, or a party
-    /// cleared its standing order.
+    /// (a transfer never changes them): the issuer froze or unfroze it,
+    /// or a party set or cleared its standing order.
     OrdersSet { token: Tid, addr: Addr, orders: u8 },
 }
 
@@ -130,12 +127,12 @@ impl Event {
             Event::TokenFlagsSet { token, flags } => {
                 w.u32(*token).u8(*flags);
             }
-            Event::Transferred { token, from, from_terms, to, to_terms, to_orders, amount, flags, memo, data } => {
+            Event::Transferred { token, from, from_terms, to, to_terms, amount, flags, memo, data } => {
                 w.u32(*token);
                 put_addr(&mut w, from);
                 w.u8(*from_terms);
                 put_addr(&mut w, to);
-                w.u8(*to_terms).u8(*to_orders).u64(*amount).u8(*flags).str(memo).bytes(data);
+                w.u8(*to_terms).u64(*amount).u8(*flags).str(memo).bytes(data);
             }
             Event::Supply { token, issued, retired } => {
                 w.u32(*token).u64(*issued).u64(*retired);
@@ -189,7 +186,6 @@ impl Event {
                 from_terms: r.u8()?,
                 to: get_addr(&mut r)?,
                 to_terms: r.u8()?,
-                to_orders: r.u8()?,
                 amount: r.u64()?,
                 flags: r.u8()?,
                 memo: r.str()?,

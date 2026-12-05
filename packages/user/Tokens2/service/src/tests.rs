@@ -14,9 +14,9 @@ use std::collections::BTreeSet;
 use tokens2_core::actions::Action;
 use tokens2_core::events::{self, Audience, Event, Kind};
 use tokens2_core::ledger::{Addr, Ledger};
-use tokens2_core::model::fuzz::{likely_action, random_action, Cast, Rng, TRADING};
+use tokens2_core::model::fuzz::{likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, TRADING};
 use tokens2_core::model::MemLedger;
-use tokens2_core::{kind, setting, Account, State, Tid};
+use tokens2_core::{flag, kind, orders, terms, Account, State, Tid};
 
 fn n(a: Account) -> AccountNumber {
     AccountNumber::new(a)
@@ -62,20 +62,19 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
         }
         Action::Mint { token, amount, memo } => done(w.mint(token, amount.into(), text(memo)?)),
         Action::Burn { token, amount, memo } => done(w.burn(token, amount.into(), text(memo)?)),
-        Action::Recall { token, from, amount, memo } => {
-            done(w.recall(token, Address::of(&from), amount.into(), text(memo)?))
-        }
-        Action::Transfer { token, from, to, amount, memo, data, require_ack } => done(w.transfer(
+        Action::Transfer { token, from, to, amount, memo, data, flags } => done(w.transfer(
             token,
             Address::of(&from),
             Address::of(&to),
             amount.into(),
             text(memo)?,
             data,
-            require_ack,
+            flags,
         )),
+        Action::SetOrder { token, addr, on } => done(w.setOrder(token, Address::of(&addr), on)),
+        Action::Freeze { token, addr, frozen } => done(w.freeze(token, Address::of(&addr), frozen)),
         Action::SetState { token, state } => done(w.setState(token, state as u8)),
-        Action::SetOffer { token, kind, settings } => done(w.setOffer(token, kind, settings)),
+        Action::SetOffer { token, kind, terms } => done(w.setOffer(token, kind, terms)),
         Action::SetTokenConf { token, index, enabled } => done(w.setTokenConf(token, index, enabled)),
         Action::SetIcon { token, hash, kind } => done(w.setIcon(token, hash, kind as u8)),
         Action::RemoveIcon { token } => done(w.removeIcon(token)),
@@ -122,13 +121,21 @@ fn assert_same_events(chain: &Chain, model: &mut MemLedger, at: usize) {
     }
 }
 
-/// The tags of the transfers that wait on the chain.
-fn waiting(chain: &Chain) -> BTreeSet<u128> {
-    chain.open::<_, PendingTable>().get_index_pk().iter().map(|r| whole(r.tag_hi, r.tag_lo)).collect()
+/// The rows of the transfers that wait on the chain.
+fn pending_rows(chain: &Chain) -> Vec<AddressRow> {
+    chain.open::<_, AddressTable>().get_index_pk().iter().filter(|r| r.kind == kind::PENDING).collect()
 }
 
-/// Every row the model has is on the chain with the same value, and the
-/// chain has no row the model lacks.
+/// The tags of the transfers that wait on the chain.
+fn waiting(chain: &Chain) -> BTreeSet<u128> {
+    pending_rows(chain).iter().map(|r| whole(r.tag_hi, r.tag_lo)).collect()
+}
+
+/// MODEL == CHAIN, ROW FOR ROW. Every row the model has is on the chain
+/// with the same value, and the chain has no row the model lacks: the
+/// tokens with their totals and their issuer, every address row, every
+/// offer, the display index of what trustees hold, the lists of who
+/// controls which token.
 fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     let s = &model.state;
 
@@ -137,59 +144,41 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     for row in tokens {
         let t = &s.tokens[&row.id];
         assert_eq!(
-            (row.precision, row.flags, row.issued, row.burned, row.max_issued, row.symbol.value),
-            (t.precision, t.flags, t.issued, t.burned, t.max_issued, t.symbol),
+            (row.precision, row.flags, row.issuer.value, row.issued, row.retired, row.max_issued, row.symbol.value),
+            (t.precision, t.flags, t.issuer, t.issued, t.retired, t.max_issued, t.symbol),
             "token {} at {at}",
             row.id
         );
     }
 
-    let records: Vec<_> = chain.open::<_, RecordTable>().get_index_pk().iter().collect();
-    assert_eq!(records.len(), s.records.len(), "balance records at {at}");
-    for row in records {
-        let r = s.records.get(&(row.account.value, row.token)).unwrap_or_else(|| {
-            panic!("the chain has a record of {} for token {} at {at}", row.account, row.token)
-        });
-        assert_eq!(
-            (row.own, row.held_for_others, row.held_for_me, row.state),
-            (r.own, r.held_for_others, r.held_for_me, r.state as u8),
-            "the record of {} for token {} at {at}",
-            row.account,
-            row.token
-        );
-        let inline: Vec<_> =
-            row.claimable.iter().map(|e| (e.trustee.value, e.kind, e.amount, e.settings)).collect();
-        let want: Vec<_> = r.claimable.iter().map(|e| (e.trustee, e.kind, e.amount, e.settings)).collect();
-        assert_eq!(inline, want, "the escrows in the record of {} at {at}", row.account);
-        let offers: Vec<_> = row.offers.iter().map(|o| (o.kind, o.settings)).collect();
-        let want: Vec<_> = r.offers.iter().map(|o| (o.kind, o.settings)).collect();
-        assert_eq!(offers, want, "the offers of {} at {at}", row.account);
-    }
-
-    let escrows: Vec<_> = chain.open::<_, EscrowTable>().get_index_pk().iter().collect();
-    let pending: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
-    assert_eq!(escrows.len() + pending.len(), s.rows.len(), "escrow rows at {at}");
-    for row in &escrows {
+    let rows: Vec<_> = chain.open::<_, AddressTable>().get_index_pk().iter().collect();
+    assert_eq!(rows.len(), s.rows.len(), "address rows at {at}");
+    for row in &rows {
         let addr = Addr {
             trustee: row.trustee.value,
             beneficiary: row.beneficiary.value,
             kind: row.kind,
             tag: whole(row.tag_hi, row.tag_lo),
         };
-        let want = s.rows.get(&(row.token, addr)).unwrap_or_else(|| panic!("{addr:?} at {at}"));
-        assert_eq!(
-            (row.amount, row.settings, &row.memo, &row.data),
-            (want.amount, want.settings, &want.memo, &want.data),
-            "{addr:?} at {at}"
-        );
+        let want = s.rows.get(&(row.token, addr)).unwrap_or_else(|| panic!("the chain has a row at {addr:?} at {at}"));
+        assert_eq!((row.amount, row.terms, row.orders), (want.amount, want.terms, want.orders), "{addr:?} at {at}");
     }
-    for row in &pending {
-        let addr = Addr::tagged(row.trustee.value, row.beneficiary.value, kind::PENDING, whole(row.tag_hi, row.tag_lo));
-        let want = s.rows.get(&(row.token, addr)).unwrap_or_else(|| panic!("{addr:?} at {at}"));
-        assert_eq!((row.amount, &row.memo, &row.data), (want.amount, &want.memo, &want.data), "{addr:?} at {at}");
+
+    let offers: Vec<_> = chain.open::<_, OfferTable>().get_index_pk().iter().collect();
+    assert_eq!(offers.len(), s.offers.len(), "offers at {at}");
+    for row in offers {
+        assert_eq!(s.offers.get(&(row.trustee.value, row.token, row.kind)), Some(&row.terms), "the offer of {} at {at}", row.trustee);
     }
-    // The second index has the same rows.
-    assert_eq!(chain.open::<_, PendingTable>().get_index_by_trustee().iter().count(), pending.len());
+
+    // The display index, in the write-only database: exactly the rows
+    // whose trustee is not their beneficiary.
+    let listed: BTreeSet<(Tid, Addr)> = chain
+        .open::<_, ByTrusteeTable>()
+        .get_index_pk()
+        .iter()
+        .map(|r| (r.token, Addr::tagged(r.trustee.value, r.beneficiary.value, r.kind, whole(r.tag_hi, r.tag_lo))))
+        .collect();
+    assert_eq!(listed, s.by_trustee, "what trustees hold, at {at}");
 
     // Who controls which token: the same records, the same entries.
     let owned: Vec<_> = chain.open::<_, OwnedTable>().get_index_pk().iter().collect();
@@ -260,9 +249,9 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
             let token = tokens[offered / 2];
             offered += 1;
             if offered % 2 == 1 {
-                (cast.exchange, Action::SetOffer { token, kind: TRADING, settings: Some(setting::EXCHANGE) })
+                (cast.exchange, Action::SetOffer { token, kind: TRADING, terms: Some(EXCHANGE_TERMS) })
             } else {
-                (cast.vserver, Action::SetOffer { token, kind: kind::FUEL, settings: Some(setting::FUEL) })
+                (cast.vserver, Action::SetOffer { token, kind: FUEL, terms: Some(FUEL_TERMS) })
             }
         } else {
             match (r.below(4) != 0).then(|| likely_action(&mut r, &cast, &model)).flatten() {
@@ -303,6 +292,8 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
                 own(&chain, n(sender), nft_id)?;
             }
             assert_eq!(model.nft_owner(model.token(id).unwrap().nft), Some(sender));
+            // The issuer follows the NFT, on the chain as in the model.
+            assert_eq!(Wrapper::push(&chain).getToken(id).get()?.unwrap().issuer, n(sender));
             if tokens.len() < 6 {
                 tokens.push(id);
             }
@@ -339,10 +330,11 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     a.mint(token, 100.into(), "".into()).get()?;
 
     // To bob, who has never seen the token: it waits.
-    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), "rent".into(), vec![], false).get()?;
-    let waiting: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), "rent".into(), vec![], 0).get()?;
+    let waiting: Vec<_> = pending_rows(&chain);
     assert_eq!(waiting.len(), 1);
-    assert_eq!((waiting[0].amount, waiting[0].memo.as_str()), (30, "rent"));
+    // The row holds the amount, the terms and the orders; not the memo.
+    assert_eq!((waiting[0].amount, waiting[0].terms, waiting[0].orders), (30, terms::WAITING, 0));
     let escrow = Address {
         trustee: alice,
         beneficiary: bob,
@@ -378,20 +370,20 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
 
     // Bob accepts: he moves the waiting transfer to his own balance.
     let b = Wrapper::push_from(&chain, bob);
-    b.transfer(token, escrow.clone(), Address::own(bob), 30.into(), "".into(), vec![], false).get()?;
+    b.transfer(token, escrow.clone(), Address::own(bob), 30.into(), "".into(), vec![], 0).get()?;
     assert_eq!(b.getBalance(token, bob).get()?.value, 30);
-    assert_eq!(chain.open::<_, PendingTable>().get_index_pk().iter().count(), 0);
+    assert_eq!(pending_rows(&chain).len(), 0);
 
     // Bob says he accepts the token: the next one lands.
     b.setState(token, State::Accept as u8).get()?;
-    a.transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], false).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], 0).get()?;
     assert_eq!(b.getBalance(token, bob).get()?.value, 35);
 
     // The token's owner reads an escrow it is no party to: what bob sent
     // carol, which waits for her. An account that is neither party nor
     // the owner is refused there too.
-    b.transfer(token, Address::own(bob), Address::own(carol), 10.into(), "".into(), vec![], false).get()?;
-    let waiting: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    b.transfer(token, Address::own(bob), Address::own(carol), 10.into(), "".into(), vec![], 0).get()?;
+    let waiting: Vec<_> = pending_rows(&chain);
     assert_eq!(waiting.len(), 1);
     let between = Address {
         trustee: bob,
@@ -405,10 +397,10 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")));
 
     // `data` has to be pjson, and a tag 32 hex digits.
-    let not_pjson = a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), vec![0xff; 5], false);
+    let not_pjson = a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), vec![0xff; 5], 0);
     assert!(not_pjson.trace.error_text().is_some_and(|e| e.contains("not valid pjson")), "{:?}", not_pjson.trace.error_text());
     let pjson = psio::pjson::to_pjson(&7u32);
-    a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), pjson, false).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), pjson, 0).get()?;
     let bad = Address { tag: "12".into(), ..escrow };
     let refused = a.getEscrow(token, bad);
     assert!(refused.trace.error_text().is_some_and(|e| e.contains("not an address")));
@@ -453,14 +445,14 @@ fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Re
     }
 
     let send = |to: AccountNumber, amount: u64, memo: &str| {
-        a.transfer(token, Address::own(alice), Address::own(to), amount.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()
+        a.transfer(token, Address::own(alice), Address::own(to), amount.into(), Memo::new(memo.into()).unwrap(), vec![], 0).get()
     };
     // Bob, who will be in nearly every row of the one token, is sent a
     // little of the other one before all that and again after it. (He has
     // said nothing about that token, so it waits for him: a movement that
     // names him all the same.)
     let rare = |memo: &str| {
-        a.transfer(other, Address::own(alice), Address::own(bob), 1.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()
+        a.transfer(other, Address::own(alice), Address::own(bob), 1.into(), Memo::new(memo.into()).unwrap(), vec![], 0).get()
     };
     rare("rare")?;
     // Carol's first movement comes before the others' traffic, her other
@@ -474,7 +466,7 @@ fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Re
     }
     send(carol, 200, "second")?;
     Wrapper::push_from(&chain, carol)
-        .transfer(token, Address::own(carol), Address::own(bob), 50.into(), Memo::new("back".into()).unwrap(), vec![], false)
+        .transfer(token, Address::own(carol), Address::own(bob), 50.into(), Memo::new("back".into()).unwrap(), vec![], 0)
         .get()?;
     rare("rare again")?;
     chain.finish_block();
@@ -558,10 +550,10 @@ fn transfers_in_one_transaction_wait_apart_unless_alike_in_everything(chain: psi
     a.mint(token, 500.into(), "".into()).get()?;
 
     let to_bob = |amount: u64| {
-        Wrapper::pack_from(alice).transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new("rent".into()).unwrap(), vec![], false)
+        Wrapper::pack_from(alice).transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new("rent".into()).unwrap(), vec![], 0)
     };
     let waiting = || -> Vec<u64> {
-        let mut amounts: Vec<u64> = chain.open::<_, PendingTable>().get_index_pk().iter().map(|row| row.amount).collect();
+        let mut amounts: Vec<u64> = pending_rows(&chain).iter().map(|row| row.amount).collect();
         amounts.sort_unstable();
         amounts
     };
@@ -577,10 +569,10 @@ fn transfers_in_one_transaction_wait_apart_unless_alike_in_everything(chain: psi
     assert_eq!(waiting(), [30, 40, 50]);
 
     // Each of the first two is taken by itself.
-    let rows: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    let rows: Vec<_> = pending_rows(&chain);
     let thirty = rows.iter().find(|row| row.amount == 30).unwrap();
     let from = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(whole(thirty.tag_hi, thirty.tag_lo)) };
-    Wrapper::push_from(&chain, bob).transfer(token, from, Address::own(bob), 30.into(), Memo::new("".into()).unwrap(), vec![], false).get()?;
+    Wrapper::push_from(&chain, bob).transfer(token, from, Address::own(bob), 30.into(), Memo::new("".into()).unwrap(), vec![], 0).get()?;
     assert_eq!(waiting(), [40, 50]);
     Ok(())
 }
@@ -605,17 +597,17 @@ fn history_keeps_a_waiting_transfers_own_tag_when_it_is_passed_on(chain: psibase
     a.mint(token, 100.into(), "".into()).get()?;
 
     // To bob, who has never seen the token: it waits under a tag.
-    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), Memo::new("first".into()).unwrap(), vec![], false).get()?;
-    let waiting: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), Memo::new("first".into()).unwrap(), vec![], 0).get()?;
+    let waiting: Vec<_> = pending_rows(&chain);
     assert_eq!(waiting.len(), 1);
     let first_tag = crate::tag_text(whole(waiting[0].tag_hi, waiting[0].tag_lo));
     // Bob passes it on to carol without taking it: it waits again, for
     // her, under a tag of its own.
     let from = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: first_tag.clone() };
     Wrapper::push_from(&chain, bob)
-        .transfer(token, from, Address::own(carol), 30.into(), Memo::new("on".into()).unwrap(), vec![], false)
+        .transfer(token, from, Address::own(carol), 30.into(), Memo::new("on".into()).unwrap(), vec![], 0)
         .get()?;
-    let waiting: Vec<_> = chain.open::<_, PendingTable>().get_index_pk().iter().collect();
+    let waiting: Vec<_> = pending_rows(&chain);
     assert_eq!(waiting.len(), 1);
     let second_tag = crate::tag_text(whole(waiting[0].tag_hi, waiting[0].tag_lo));
     assert_ne!(first_tag, second_tag);
@@ -649,41 +641,40 @@ fn history_keeps_a_waiting_transfers_own_tag_when_it_is_passed_on(chain: psibase
     Ok(())
 }
 
-/// An account's lists are connections: read a page at a time, forward
+/// An account's two lists are connections: read a page at a time, forward
 /// (`first`, `after`) and back (`last`, `before`), in the order of the
 /// list's key with the token first, each row with its token, a cursor a
 /// row's key, and one token's rows by themselves a range of the same key.
-/// The account's own only.
+/// `mine` is read from the address rows; `heldByMe` from the display
+/// index. The account's own only.
 #[psibase::test_case(packages("Tokens2"))]
-fn an_accounts_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let alice = account!("alice");
-    let bob = account!("bob");
-    for account in [alice, bob] {
+fn an_accounts_two_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob, carol) = (account!("alice"), account!("bob"), account!("carol"));
+    for account in [alice, bob, carol] {
         chain.new_account(account)?;
     }
     let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    let memo = |text: &str| Memo::new(text.into()).unwrap();
     let mut tokens = Vec::new();
-    for precision in [2u8, 0, 4] {
-        let token = a.create(Precision::new(precision).unwrap(), 1_000_000.into()).get()?;
+    for _ in 0..3 {
+        let token = a.create(Precision::new(4).unwrap(), 1_000_000.into()).get()?;
         let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
         own(&chain, alice, nft_id)?;
-        a.mint(token, 10_000.into(), "".into()).get()?;
+        a.mint(token, 1_000.into(), memo("")).get()?;
         tokens.push(token);
     }
-    // Four transfers wait for bob, who has said nothing about any token:
-    // two of the first token, one of each of the others.
-    let send = |token: u32, amount: u64, memo: &str| {
-        a.transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()
-    };
-    send(tokens[0], 11, "one")?;
-    send(tokens[0], 12, "two")?;
-    send(tokens[1], 21, "three")?;
-    send(tokens[2], 31, "four")?;
-    // And alice holds something for him under a tag, which has a row of
-    // its own.
-    let tag = "000000000000000000000000000000a7";
-    let kept = Address { trustee: alice, beneficiary: bob, kind: 16, tag: tag.into() };
-    a.transfer(tokens[1], Address::own(alice), kept, 5.into(), Memo::new("kept".into()).unwrap(), vec![], false).get()?;
+    // Bob accepts the first token and holds 11 of it; 12 and 13 of the
+    // second wait for him; alice holds 5 of the second for him in an
+    // escrow of her own kind, and 7 of the third.
+    b.setState(tokens[0], State::Accept as u8).get()?;
+    a.transfer(tokens[0], Address::own(alice), Address::own(bob), 11.into(), memo(""), vec![], 0).get()?;
+    a.transfer(tokens[1], Address::own(alice), Address::own(bob), 12.into(), memo("a"), vec![], 0).get()?;
+    a.transfer(tokens[1], Address::own(alice), Address::own(bob), 13.into(), memo("b"), vec![], 0).get()?;
+    let kept = |token: u32| Address { trustee: alice, beneficiary: bob, kind: kind::FIRST_FREE, tag: String::new() }.pipe(|addr| (token, addr));
+    for (token, amount) in [(tokens[1], 5u64), (tokens[2], 7)] {
+        a.transfer(token, Address::own(alice), kept(token).1, amount.into(), memo(""), vec![], 0).get()?;
+    }
     chain.finish_block();
 
     let ask = |user: AccountNumber, query: &str| -> serde_json::Value {
@@ -694,235 +685,122 @@ fn an_accounts_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(chain:
         let reply = ask(
             user,
             &format!(
-                "{field}(user: \"{user}\"{args}) {{ edges {{ cursor node {{ tokenId trustee beneficiary kind tag amount memo \
-                 token {{ id precision }} }} }} pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }}"
+                "{field}(user: \"{user}\"{args}) {{ edges {{ cursor node {{ tokenId trustee beneficiary kind tag amount terms orders token {{ precision }} }} }} pageInfo {{ hasNextPage hasPreviousPage endCursor startCursor }} }}"
             ),
         );
-        assert!(reply.get("errors").is_none(), "{user}'s {field}{args}: {reply}");
+        assert!(reply.get("errors").is_none(), "{field}{args}: {reply}");
         reply["data"][field].clone()
     };
-    let amounts = |page: &serde_json::Value| -> Vec<String> {
-        page["edges"].as_array().unwrap().iter().map(|edge| edge["node"]["amount"].as_str().unwrap().to_string()).collect()
+    let rows = |page: &serde_json::Value| -> Vec<(u64, String, u64, String)> {
+        page["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| {
+                let node = &edge["node"];
+                assert_eq!(node["token"]["precision"], 4, "each row comes with its token");
+                (
+                    node["tokenId"].as_u64().unwrap(),
+                    node["trustee"].as_str().unwrap().to_string(),
+                    node["kind"].as_u64().unwrap(),
+                    node["amount"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
     };
-    let more = |page: &serde_json::Value| {
-        (page["pageInfo"]["hasPreviousPage"].as_bool().unwrap(), page["pageInfo"]["hasNextPage"].as_bool().unwrap())
-    };
-    // The two of the first token come in the order of their tags.
-    let mut first_two = vec![(waiting_tag(&chain, 11), "11"), (waiting_tag(&chain, 12), "12")];
-    first_two.sort();
-    let in_order: Vec<String> =
-        first_two.iter().map(|(_, amount)| amount.to_string()).chain(["21".to_string(), "31".to_string()]).collect();
+    let more = |page: &serde_json::Value| (page["pageInfo"]["hasPreviousPage"] == true, page["pageInfo"]["hasNextPage"] == true);
+    let row = |token: u32, trustee: &str, kind: u8, amount: u64| (token as u64, trustee.to_string(), kind as u64, amount.to_string());
 
-    // Forward, two at a time.
-    let page = list(bob, "waitingForMe", ", first: 2");
-    assert_eq!(amounts(&page), in_order[..2]);
-    assert_eq!(more(&page), (false, true));
-    // A cursor is the row's key: token, sender, tag.
+    // `mine`: everything bob is the beneficiary of, by token, trustee,
+    // kind, tag: his own balance, what waits for him, what is held for him.
+    let all = rows(&list(bob, "mine", ""));
+    assert_eq!(all.len(), 5);
+    assert_eq!(all[0], row(tokens[0], "bob", 0, 11));
+    // The second token: the two that wait (kind 1) come before the escrow
+    // of alice's kind 16, all three hers as trustee; their own order is
+    // their tags'.
+    let mut waits: Vec<_> = all[1..3].iter().map(|r| r.3.clone()).collect();
+    waits.sort();
+    assert_eq!(waits, ["12", "13"]);
+    assert!(all[1..3].iter().all(|r| r.0 == tokens[1] as u64 && r.1 == "alice" && r.2 == 1));
+    assert_eq!(all[3], row(tokens[1], "alice", kind::FIRST_FREE, 5));
+    assert_eq!(all[4], row(tokens[2], "alice", kind::FIRST_FREE, 7));
+    // His own balance has the own terms and accept; a waiting transfer
+    // the waiting terms.
+    let page = list(bob, "mine", ", first: 2");
+    assert_eq!(page["edges"][0]["node"]["terms"], terms::OWN | terms::ANYONE_DEPOSITS);
+    assert_eq!(page["edges"][1]["node"]["terms"], terms::WAITING);
+    assert_eq!((rows(&page), more(&page)), (all[..2].to_vec(), (false, true)));
+    // Forward from a cursor, which is the last row's key; back from the end.
     let end = page["pageInfo"]["endCursor"].as_str().unwrap().to_string();
-    assert_eq!(end, format!("{}/alice/{}", tokens[0], crate::tag_text(first_two[1].0)));
-    // Each row has its token.
-    assert_eq!(page["edges"][0]["node"]["token"]["precision"], 2);
-    let page = list(bob, "waitingForMe", &format!(", first: 2, after: \"{end}\""));
-    assert_eq!(amounts(&page), in_order[2..]);
-    assert_eq!(more(&page), (true, false));
-    assert_eq!(page["edges"][1]["node"]["token"]["precision"], 4);
-    // Back from the end, one at a time.
-    let page = list(bob, "waitingForMe", ", last: 1");
-    assert_eq!(amounts(&page), ["31"]);
-    assert_eq!(more(&page), (true, false));
+    let page = list(bob, "mine", &format!(", first: 2, after: \"{end}\""));
+    assert_eq!((rows(&page), more(&page)), (all[2..4].to_vec(), (true, true)));
+    let page = list(bob, "mine", ", last: 1");
+    assert_eq!((rows(&page), more(&page)), (all[4..].to_vec(), (true, false)));
     let start = page["pageInfo"]["startCursor"].as_str().unwrap().to_string();
-    let page = list(bob, "waitingForMe", &format!(", last: 1, before: \"{start}\""));
-    assert_eq!(amounts(&page), ["21"]);
-    assert_eq!(more(&page), (true, true));
-    // With neither, the first hundred; here, all four.
-    let page = list(bob, "waitingForMe", "");
-    assert_eq!(amounts(&page), in_order);
-    assert_eq!(more(&page), (false, false));
-    // One token's, which is a range of the same key: no other token's
-    // rows are read to find them.
-    let page = list(bob, "waitingForMe", &format!(", tokenId: {}", tokens[0]));
-    assert_eq!(amounts(&page), in_order[..2]);
-    assert_eq!(more(&page), (false, false));
-    let page = list(bob, "waitingForMe", &format!(", tokenId: {}, first: 1", tokens[0]));
-    assert_eq!((amounts(&page), more(&page)), (vec![in_order[0].clone()], (false, true)));
-    let page = list(bob, "waitingForMe", &format!(", tokenId: {}", tokens[1]));
-    assert_eq!(amounts(&page), ["21"]);
-    // A cursor from another token's rows does not widen one token's page.
-    let page = list(bob, "waitingForMe", &format!(", tokenId: {}, after: \"{end}\"", tokens[2]));
-    assert_eq!(amounts(&page), ["31"]);
+    assert_eq!(start, format!("{}/alice/{}/", tokens[2], kind::FIRST_FREE));
+    let page = list(bob, "mine", &format!(", last: 2, before: \"{start}\""));
+    assert_eq!((rows(&page), more(&page)), (all[2..4].to_vec(), (true, true)));
+    // One token's rows are a range of the same key; one trustee's within it.
+    assert_eq!(rows(&list(bob, "mine", &format!(", tokenId: {}", tokens[1]))), all[1..4].to_vec());
+    assert_eq!(rows(&list(bob, "mine", &format!(", tokenId: {}, trustee: \"bob\"", tokens[0]))), all[..1].to_vec());
+    assert!(rows(&list(bob, "mine", &format!(", tokenId: {}, trustee: \"bob\"", tokens[1]))).is_empty());
+    assert_eq!(rows(&list(bob, "mine", &format!(", tokenId: {}, trustee: \"alice\", last: 1", tokens[1]))), all[3..4].to_vec());
 
-    // The same transfers from the sender's side, by token, receiver, tag.
-    let page = list(alice, "waitingFromMe", "");
-    assert_eq!(amounts(&page), in_order);
-    let page = list(alice, "waitingFromMe", &format!(", tokenId: {}, last: 1", tokens[0]));
-    assert_eq!((amounts(&page), more(&page)), (vec![in_order[1].clone()], (true, false)));
-    assert!(amounts(&list(alice, "waitingForMe", "")).is_empty());
+    // `heldByMe`: what alice is the trustee of for somebody else, by
+    // token, beneficiary, kind, tag: the two she sent that wait, and the
+    // two escrows. Her own balances are not in it.
+    let held = list(alice, "heldByMe", "");
+    assert_eq!(rows(&held).len(), 4);
+    assert!(held["edges"].as_array().unwrap().iter().all(|edge| edge["node"]["beneficiary"] == "bob" && edge["node"]["trustee"] == "alice"));
+    let page = list(alice, "heldByMe", &format!(", tokenId: {}, last: 1", tokens[1]));
+    assert_eq!((rows(&page), more(&page)), (vec![row(tokens[1], "alice", kind::FIRST_FREE, 5)], (true, false)));
+    assert!(rows(&list(bob, "heldByMe", "")).is_empty());
+    assert_eq!(rows(&list(alice, "mine", "")).len(), 3, "alice's own three balances");
 
-    // What is held for bob with a row of its own.
-    let page = list(bob, "heldForMe", "");
-    assert_eq!(amounts(&page), ["5"]);
-    assert_eq!(page["edges"][0]["cursor"], format!("{}/alice/16/{tag}", tokens[1]));
-    assert_eq!(page["edges"][0]["node"]["memo"], "kept");
-    assert!(amounts(&list(bob, "heldForMe", &format!(", tokenId: {}", tokens[0]))).is_empty());
-    // One trustee's, within a token: a range of the same key again.
-    let of = |trustee: &str| list(bob, "heldForMe", &format!(", tokenId: {}, trustee: \"{trustee}\"", tokens[1]));
-    assert_eq!((amounts(&of("alice")), more(&of("alice"))), (vec!["5".to_string()], (false, false)));
-    assert_eq!(amounts(&list(bob, "heldForMe", &format!(", tokenId: {}, trustee: \"alice\", last: 1", tokens[1]))), ["5"]);
-    assert!(amounts(&of("bob")).is_empty());
-    assert!(amounts(&of("symbol")).is_empty());
-    // A trustee is named with a token: across tokens one trustee's rows
-    // are not together.
-    let reply = ask(bob, "heldForMe(user: \"bob\", trustee: \"alice\") { edges { cursor } }");
-    assert!(reply["errors"][0]["message"].as_str().unwrap_or("").contains("needs `tokenId`"), "{reply}");
-
-    // One escrow by its address: for its trustee, its beneficiary and
-    // whoever controls the token, and nobody else.
-    let escrow = |user: AccountNumber, trustee: &str, beneficiary: &str, kind: u8, tag: &str| {
-        ask(
-            user,
-            &format!(
-                "escrow(tokenId: {}, trustee: \"{trustee}\", beneficiary: \"{beneficiary}\", kind: {kind}, tag: \"{tag}\") \
-                 {{ tokenId trustee beneficiary kind tag amount settings memo }}",
-                tokens[1]
-            ),
-        )
+    // One address by its key: for its two accounts and the token's issuer.
+    let address = |asker: AccountNumber, token: u32, trustee: &str, beneficiary: &str, kind: u8| {
+        ask(asker, &format!("address(tokenId: {token}, trustee: \"{trustee}\", beneficiary: \"{beneficiary}\", kind: {kind}, tag: \"\") {{ amount terms }}"))
     };
-    let kept_as = serde_json::json!({
-        "tokenId": tokens[1], "trustee": "alice", "beneficiary": "bob", "kind": 16, "tag": tag, "amount": "5", "settings": 0, "memo": "kept"
-    });
-    assert_eq!(escrow(bob, "alice", "bob", 16, tag)["data"]["escrow"], kept_as);
-    assert_eq!(escrow(alice, "alice", "bob", 16, tag)["data"]["escrow"], kept_as);
-    // None there: nothing, and no error.
-    let none = escrow(bob, "alice", "bob", 17, tag);
-    assert!(none.get("errors").is_none() && none["data"]["escrow"].is_null(), "{none}");
-    // Carol is neither party and does not control the token.
-    let carol = account!("carol");
-    chain.new_account(carol)?;
-    let refused = escrow(carol, "alice", "bob", 16, tag);
-    assert!(refused["errors"][0]["message"].as_str().unwrap_or("").contains("permission denied"), "{refused}");
-    for query in [
-        "escrow(tokenId: 1, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") { amount }",
-        "escrow(tokenId: 1, trustee: \"alice\", beneficiary: \"bob\", kind: 0, tag: \"000000000000000000000000000000a7\") { amount }",
-        "escrow(tokenId: 1, trustee: \"alice\", beneficiary: \"bob\", kind: 16, tag: \"a7\") { amount }",
-    ] {
-        let reply = ask(alice, query);
-        assert!(reply.get("errors").is_some(), "{query}: {reply}");
-    }
+    assert_eq!(address(bob, tokens[1], "alice", "bob", kind::FIRST_FREE)["data"]["address"]["amount"], "5");
+    assert_eq!(address(bob, tokens[0], "bob", "bob", 0)["data"]["address"]["amount"], "11");
+    // (Alice issues the token: she reads bob's balance. Carol does not.)
+    assert_eq!(address(alice, tokens[0], "bob", "bob", 0)["data"]["address"]["amount"], "11");
+    assert!(address(carol, tokens[0], "bob", "bob", 0)["errors"][0]["message"].as_str().unwrap().starts_with("permission denied"));
+    assert!(address(bob, tokens[0], "bob", "carol", kind::FIRST_FREE)["data"]["address"].is_null());
+    // The unissued address is the issuer's, and is the token's numbers.
+    assert_eq!(address(alice, tokens[0], "alice", "alice", kind::UNISSUED)["data"]["address"]["amount"], "999000");
 
-    // What a trustee offers for a type of escrow is public: anybody reads
-    // it, by token, account and type. Nothing where there is no offer.
-    let offer = |user: AccountNumber, token: u32, account: &str, kind: u8| {
-        ask(user, &format!("offer(tokenId: {token}, account: \"{account}\", kind: {kind})"))
-    };
-    let none = offer(carol, tokens[1], "alice", 16);
-    assert!(none.get("errors").is_none() && none["data"]["offer"].is_null(), "{none}");
-    a.setOffer(tokens[1], 16, Some(tokens2_core::setting::EXCHANGE)).get()?;
-    assert_eq!(offer(carol, tokens[1], "alice", 16)["data"]["offer"], tokens2_core::setting::EXCHANGE);
-    assert_eq!(offer(alice, tokens[1], "alice", 16)["data"]["offer"], tokens2_core::setting::EXCHANGE);
-    for (token, account, kind) in [(tokens[1], "alice", 17), (tokens[0], "alice", 16), (tokens[1], "bob", 16)] {
-        let reply = offer(carol, token, account, kind);
-        assert!(reply.get("errors").is_none() && reply["data"]["offer"].is_null(), "{token} {account} {kind}: {reply}");
-    }
-    // The escrow that was there before the offer keeps its own terms.
-    assert_eq!(escrow(bob, "alice", "bob", 16, tag)["data"]["escrow"]["settings"], 0);
+    // An offer is public.
+    a.setOffer(tokens[1], 16, Some(terms::DEFAULT | terms::KEEP_ZERO)).get()?;
+    let offer = ask(carol, &format!("offer(tokenId: {}, account: \"alice\", kind: 16)", tokens[1]));
+    assert_eq!(offer["data"]["offer"], terms::DEFAULT | terms::KEEP_ZERO);
 
-    // Bob's records, by token: what waits for him and what is kept for
-    // him are in each token's total.
-    let reply = ask(
-        bob,
-        "holdings(user: \"bob\", first: 2) { edges { cursor node { tokenId own heldForMe state claimable { trustee } token { precision } } } pageInfo { hasNextPage } }",
-    );
-    assert!(reply.get("errors").is_none(), "{reply}");
-    let page = &reply["data"]["holdings"];
-    let rows: Vec<(u64, String, String)> = page["edges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|edge| {
-            let node = &edge["node"];
-            (node["tokenId"].as_u64().unwrap(), node["heldForMe"].as_str().unwrap().into(), edge["cursor"].as_str().unwrap().into())
-        })
-        .collect();
-    assert_eq!(
-        rows,
-        [(tokens[0] as u64, "23".to_string(), tokens[0].to_string()), (tokens[1] as u64, "26".to_string(), tokens[1].to_string())]
-    );
-    assert_eq!(page["pageInfo"]["hasNextPage"], true);
-    // One record, by its key.
-    let reply = ask(bob, &format!("holding(user: \"bob\", tokenId: {}) {{ heldForMe own token {{ precision }} }}", tokens[2]));
-    assert_eq!(reply["data"]["holding"], serde_json::json!({ "heldForMe": "31", "own": "0", "token": { "precision": 4 } }));
-    let reply = ask(bob, "holding(user: \"bob\", tokenId: 999) { own }");
-    assert_eq!(reply["data"]["holding"], serde_json::Value::Null);
-
-    // The tokens an account owns, by number, a page at a time: alice
-    // made the three.
-    let owned = |user: AccountNumber, args: &str| -> serde_json::Value {
-        let reply = ask(
-            user,
-            &format!(
-                "ownedTokens(user: \"{user}\"{args}) {{ edges {{ cursor node {{ token {{ id precision }} ownershipPending }} }} \
-                 pageInfo {{ hasNextPage hasPreviousPage }} }}"
-            ),
-        );
-        assert!(reply.get("errors").is_none(), "{user}'s ownedTokens{args}: {reply}");
-        reply["data"]["ownedTokens"].clone()
-    };
-    let ids = |page: &serde_json::Value| -> Vec<u64> {
-        page["edges"].as_array().unwrap().iter().map(|edge| edge["node"]["token"]["id"].as_u64().unwrap()).collect()
-    };
-    let all: Vec<u64> = tokens.iter().map(|token| *token as u64).collect();
-    let page = owned(alice, ", first: 2");
-    assert_eq!((ids(&page), more(&page)), (all[..2].to_vec(), (false, true)));
-    assert_eq!(page["edges"][1]["cursor"], tokens[1].to_string());
-    assert_eq!(page["edges"][0]["node"]["ownershipPending"], false);
-    let page = owned(alice, &format!(", first: 2, after: \"{}\"", tokens[1]));
-    assert_eq!((ids(&page), more(&page)), (all[2..].to_vec(), (true, false)));
-    let page = owned(alice, ", last: 1");
-    assert_eq!((ids(&page), more(&page)), (all[2..].to_vec(), (true, false)));
-    assert_eq!(ids(&owned(alice, "")), all);
-    assert!(ids(&owned(bob, "")).is_empty());
-
-    // Nobody's lists but one's own; and what is not a cursor is refused,
-    // not taken for the start of the list.
-    for query in [
-        "ownedTokens(user: \"alice\") { edges { cursor } }",
-        "holdings(user: \"alice\") { edges { cursor } }",
-        "holding(user: \"alice\", tokenId: 1) { own }",
-        "heldForMe(user: \"alice\") { edges { cursor } }",
-        "waitingForMe(user: \"alice\") { edges { cursor } }",
-        "waitingFromMe(user: \"alice\") { edges { cursor } }",
-    ] {
+    // Nobody reads another account's lists; a cursor is a key of the list.
+    for query in ["mine(user: \"alice\") { edges { cursor } }", "heldByMe(user: \"alice\") { edges { cursor } }"] {
         let reply = ask(bob, query);
-        assert!(reply["errors"][0]["message"].as_str().unwrap_or("").contains("permission denied"), "{query}: {reply}");
+        assert!(reply["errors"][0]["message"].as_str().unwrap_or("").starts_with("permission denied"), "{query}: {reply}");
     }
     for query in [
-        "waitingForMe(user: \"bob\", after: \"nope\") { edges { cursor } }",
-        "holdings(user: \"bob\", before: \"1/alice\") { edges { cursor } }",
-        "waitingForMe(user: \"bob\", first: 1, last: 1) { edges { cursor } }",
+        "mine(user: \"bob\", after: \"nope\") { edges { cursor } }",
+        "mine(user: \"bob\", first: 1, last: 1) { edges { cursor } }",
+        "mine(user: \"bob\", trustee: \"alice\") { edges { cursor } }",
     ] {
-        let reply = ask(bob, query);
-        assert!(reply.get("errors").is_some(), "{query}: {reply}");
-    }
-    // Whoever controls the token reads an escrow it is no party of; and
-    // one with no tag that can be withdrawn from is kept in its
-    // beneficiary's record, where the same read finds it. Bob takes one
-    // of the transfers that wait for him and holds part of it for carol.
-    let b = Wrapper::push_from(&chain, bob);
-    let waiting = Address { trustee: alice, beneficiary: bob, kind: 1, tag: crate::tag_text(waiting_tag(&chain, 21)) };
-    b.transfer(tokens[1], waiting, Address::own(bob), 21.into(), Memo::new("".into()).unwrap(), vec![], false).get()?;
-    let for_carol = Address { trustee: bob, beneficiary: carol, kind: 16, tag: "".into() };
-    b.transfer(tokens[1], Address::own(bob), for_carol, 3.into(), Memo::new("hers".into()).unwrap(), vec![], false).get()?;
-    chain.finish_block();
-    for reader in [alice, bob, carol] {
-        let found = escrow(reader, "bob", "carol", 16, "");
-        assert_eq!(found["data"]["escrow"]["amount"], "3", "{reader}: {found}");
+        assert!(ask(bob, query).get("errors").is_some(), "{query}");
     }
     Ok(())
 }
 
-/// The tag of the waiting transfer of `amount`.
+/// `x.pipe(f)` is `f(x)`.
+trait Pipe: Sized {
+    fn pipe<R>(self, f: impl FnOnce(Self) -> R) -> R {
+        f(self)
+    }
+}
+impl<T> Pipe for T {}
+
 fn waiting_tag(chain: &Chain, amount: u64) -> u128 {
-    let row = chain.open::<_, PendingTable>().get_index_pk().iter().find(|row| row.amount == amount).unwrap();
+    let row = pending_rows(chain).into_iter().find(|row| row.amount == amount).unwrap();
     whole(row.tag_hi, row.tag_lo)
 }
 
@@ -952,7 +830,7 @@ fn a_transfers_data_is_well_formed_pjson(chain: psibase::Chain) -> Result<(), ps
     own(&chain, alice, nft_id)?;
     a.mint(token, 10_000.into(), "".into()).get()?;
     Wrapper::push_from(&chain, bob).setState(token, State::Accept as u8).get()?;
-    let send = |data: Vec<u8>| a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), data, false);
+    let send = |data: Vec<u8>| a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), data, 0);
     let bytes = |hex: &str| -> Vec<u8> { (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect() };
 
     // What the encoders write is canonical, and it is what the wallet's
@@ -1025,7 +903,7 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
     a.mint(token, 10_000.into(), "".into()).get()?;
     // Two transfers wait for bob, who has said nothing about the token.
     for (amount, memo) in [(30u64, "first"), (40, "second")] {
-        a.transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new(memo.into()).unwrap(), vec![], false).get()?;
+        a.transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new(memo.into()).unwrap(), vec![], 0).get()?;
     }
     chain.finish_block();
 
@@ -1069,16 +947,16 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
     // argument, a token that does not exist, a list with a hole in it, a
     // record with a computed field, and a connection.
     for (user, query) in [
-        (alice, format!("{{ token(tokenId: {token}) {{ id precision flags nft issued burned maxIssued iconHash symbol }} }}")),
+        (alice, format!("{{ token(tokenId: {token}) {{ id precision flags nft issued retired maxIssued iconHash symbol }} }}")),
         (alice, "{ token(tokenId: 999) { id precision } }".to_string()),
         (alice, format!("{{ tokens(ids: [{token}, 999]) {{ id maxIssued }} headBlock }}")),
-        (bob, format!("{{ holding(user: \"bob\", tokenId: {token}) {{ tokenId own heldForOthers heldForMe state claimable {{ trustee kind amount settings }} token {{ id precision }} }} }}")),
+        (bob, format!("{{ address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") {{ amount }} offer(tokenId: {token}, account: \"alice\", kind: 16) }}")),
         (
             bob,
-            "{ waitingForMe(user: \"bob\", first: 1) { edges { cursor node { tokenId trustee beneficiary kind tag amount settings memo data token { id maxIssued } } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }".to_string(),
+            "{ mine(user: \"bob\", first: 1) { edges { cursor node { tokenId trustee beneficiary kind tag amount terms orders token { id maxIssued } } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }".to_string(),
         ),
-        (bob, "{ holdings(user: \"bob\") { edges { cursor node { tokenId heldForMe } } pageInfo { hasNextPage } } heldForMe(user: \"bob\") { edges { cursor } } }".to_string()),
-        (alice, format!("{{ waitingFromMe(user: \"alice\", tokenId: {token}, last: 1) {{ edges {{ node {{ amount memo }} }} pageInfo {{ hasPreviousPage }} }} ownedTokens(user: \"alice\") {{ edges {{ cursor node {{ token {{ id }} ownershipPending }} }} }} }}")),
+        (bob, "{ mine(user: \"bob\") { edges { cursor node { tokenId amount } } pageInfo { hasNextPage } } heldByMe(user: \"bob\") { edges { cursor } } }".to_string()),
+        (alice, format!("{{ heldByMe(user: \"alice\", tokenId: {token}, last: 1) {{ edges {{ node {{ amount terms }} }} pageInfo {{ hasPreviousPage }} }} ownedTokens(user: \"alice\") {{ edges {{ cursor node {{ token {{ id }} ownershipPending }} }} }} }}")),
     ] {
         let (as_text, as_pql) = (text(user, &query), pql(user, &query));
         assert!(as_text.get("errors").is_none(), "{query}: {as_text}");
@@ -1093,15 +971,15 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
     // The same refusals. Another account's record, a bad cursor: refused
     // through either door, with the service's own words.
     for (query, words) in [
-        (format!("{{ holding(user: \"alice\", tokenId: {token}) {{ own }} }}"), "permission denied"),
-        ("{ holdings(user: \"alice\") { edges { cursor } } }".to_string(), "permission denied"),
+        (format!("{{ address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") {{ amount }} }}"), "permission denied"),
+        ("{ mine(user: \"alice\") { edges { cursor } } }".to_string(), "permission denied"),
         ("{ ownedTokens(user: \"alice\") { edges { cursor } } }".to_string(), "permission denied"),
-        ("{ waitingForMe(user: \"bob\", after: \"nope\") { edges { cursor } } }".to_string(), "not a cursor"),
+        ("{ mine(user: \"bob\", after: \"nope\") { edges { cursor } } }".to_string(), "not a cursor"),
     ] {
         for (door, answer) in [("text", text(bob, &query)), ("pql", pql(bob, &query))] {
             let said = answer["errors"][0]["message"].as_str().unwrap_or("");
             assert!(said.contains(words), "{door}, {query}: {answer}");
-            assert!(!answer.to_string().contains("\"own\":\""), "{door}, {query}: {answer}");
+            assert!(!answer.to_string().contains("\"amount\":\""), "{door}, {query}: {answer}");
         }
     }
     // What is not a compiled query is refused, not answered (1: refused,
@@ -1387,13 +1265,13 @@ fn one_accounts_activity_is_read_by_its_address(chain: psibase::Chain) -> Result
     let kept = Address { trustee: bob, beneficiary: alice, kind: kind::FIRST_FREE, tag: String::new() };
     let b = Wrapper::push_from(&chain, bob);
 
-    a.transfer(token, Address::own(alice), Address::own(bob), 5_000.into(), memo("to bob"), vec![], false).get()?;
-    a.transfer(token, Address::own(alice), savings.clone(), 300.into(), memo("save"), vec![], false).get()?;
-    b.transfer(token, Address::own(bob), kept.clone(), 70.into(), memo("kept for alice"), vec![], false).get()?;
-    a.transfer(token, Address::own(alice), savings.clone(), 200.into(), memo("save more"), vec![], false).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 5_000.into(), memo("to bob"), vec![], 0).get()?;
+    a.transfer(token, Address::own(alice), savings.clone(), 300.into(), memo("save"), vec![], 0).get()?;
+    b.transfer(token, Address::own(bob), kept.clone(), 70.into(), memo("kept for alice"), vec![], 0).get()?;
+    a.transfer(token, Address::own(alice), savings.clone(), 200.into(), memo("save more"), vec![], 0).get()?;
     // All of it: an account made by putting funds into it gives them back
     // only in full unless its holder offered it otherwise.
-    a.transfer(token, savings.clone(), Address::own(alice), 500.into(), memo("take out"), vec![], false).get()?;
+    a.transfer(token, savings.clone(), Address::own(alice), 500.into(), memo("take out"), vec![], 0).get()?;
     chain.finish_block();
 
     let ask = |asker: AccountNumber, args: &str| -> serde_json::Value {
@@ -1439,160 +1317,174 @@ fn one_accounts_activity_is_read_by_its_address(chain: psibase::Chain) -> Result
 }
 
 
-/// `PendingTable`'s second index as it is stored: each key after the
-/// index's own prefix, and the value under it (the key of the row it
-/// stands for). Read key by key, and NOT through the table library's
-/// iterator, which looks each row up and so could pass over an entry whose
-/// row is gone.
-fn stored_by_trustee(chain: &Chain) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let table = chain.open::<_, PendingTable>();
-    let mut prefix = table.prefix().to_owned();
-    prefix.extend_from_slice(&psio::to_key(&1u8));
-    let (mut next, mut found) = (prefix.clone(), Vec::new());
-    while let Some(value) = kv_greater_equal_bytes(table.handle(), &next, prefix.len() as u32) {
-        next = get_key_bytes();
-        found.push((next[prefix.len()..].to_vec(), value));
-        next.push(0);
+/// The actions of a transaction that are calls to the `events` service's
+/// `event`: its merkle events. (A history event and a UI event go to the
+/// node directly and are no action.)
+fn merkle_events(trace: &TransactionTrace) -> usize {
+    fn count(action: &ActionTrace) -> usize {
+        let here = (action.action.service == account!("events") && action.action.method == MethodNumber::from("event")) as usize;
+        here + action
+            .inner_traces
+            .iter()
+            .map(|inner| match &inner.inner {
+                InnerTraceEnum::ActionTrace(inner) => count(inner),
+                _ => 0,
+            })
+            .sum::<usize>()
     }
-    found
+    trace.action_traces.iter().map(count).sum()
 }
 
-/// What that index must hold for the rows of the table, read by their
-/// first key: one entry a row, its key the row's (trustee, token,
-/// beneficiary, tag), its value the key the row is stored under.
-fn expected_by_trustee(chain: &Chain) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let table = chain.open::<_, PendingTable>();
-    let mut expected: Vec<_> = table
-        .get_index_pk()
-        .iter()
-        .map(|row| {
-            let key = psio::to_key(&(row.trustee, row.token, row.beneficiary, row.tag_hi, row.tag_lo));
-            let mut stored_under = table.prefix().to_owned();
-            stored_under.extend_from_slice(&psio::to_key(&0u8));
-            stored_under.extend_from_slice(&psio::to_key(&(row.beneficiary, row.token, row.trustee, row.tag_hi, row.tag_lo)));
-            (key, stored_under)
-        })
-        .collect();
-    expected.sort();
-    expected
-}
-
-/// The service removes a transfer that waits with a row it makes from the
-/// address (`Table::remove`), where it used to have the table library
-/// look the row up (`Table::erase`): one read fewer
-/// (gofractally/psibase#2402). That takes the row's second key out with
-/// it only while every key of the row is made of the address and the
-/// token and of nothing else in the row, which is held here first. Then,
-/// on the chain: a waiting transfer accepted, one taken back by its
-/// sender and one recalled in full each leave nothing in the second
-/// index, read as it is stored, and the transfers that still wait (one
-/// of them recalled in part, which rewrites its row) keep their entries.
+/// A MERKLE EVENT ON THE CHAIN: emitted for a transfer that asks, for
+/// one that sets a standing order, and for every transfer out of a row
+/// with a standing order; and for no other.
 #[psibase::test_case(packages("Tokens2"))]
-fn a_waiting_transfer_that_ends_leaves_nothing_in_the_list_of_its_sender(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    // Every key of a row is the same whatever else the row holds. (A new
-    // field does not compile where the service makes the row it removes,
-    // `chain.rs`; a new KEY is counted here.)
-    assert_eq!(<PendingRow as TableRecord>::SECONDARY_KEYS, 1);
-    let row = |amount: u64, memo: &str, data: &[u8]| PendingRow {
-        beneficiary: account!("bob"),
-        trustee: account!("alice"),
-        token: 7,
-        tag_hi: 5,
-        tag_lo: 6,
-        amount,
-        memo: memo.into(),
-        data: data.into(),
-    };
-    let keys = |row: &PendingRow| {
-        let mut keys = vec![row.get_primary_key().data.clone()];
-        keys.extend(row.get_secondary_keys().iter().map(|key| key.data.clone()));
-        keys
-    };
-    let removed_with = keys(&row(0, "", &[]));
-    assert_eq!(removed_with.len(), 2);
-    for other in [row(9, "", &[]), row(0, "rent", &[]), row(0, "", &[1, 2]), row(u64::MAX, "rent", &[1, 2])] {
-        assert_eq!(keys(&other), removed_with);
-    }
-
-    let alice = account!("alice");
-    let bob = account!("bob");
+fn a_transfer_is_proven_by_a_merkle_event_when_its_flags_or_the_row_it_leaves_say_so(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob) = (account!("alice"), account!("bob"));
     for account in [alice, bob] {
         chain.new_account(account)?;
     }
     let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
     let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
     let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
     own(&chain, alice, nft_id)?;
     a.mint(token, 500.into(), "".into()).get()?;
-
-    // Five wait for bob, who has never seen the token.
-    for amount in [10u64, 20, 30, 40, 50] {
-        a.transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new("rent".into()).unwrap(), vec![], false).get()?;
-    }
-    let at = |amount: u64| Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(waiting_tag(&chain, amount)) };
-    let entry_of = |amount: u64| {
-        let tag = waiting_tag(&chain, amount);
-        psio::to_key(&(alice, token, bob, (tag >> 64) as u64, tag as u64))
+    let memo = |text: &str| Memo::new(text.into()).unwrap();
+    let to_bob = |flags: u8| a.transfer(token, Address::own(alice), Address::own(bob), 10.into(), memo("m"), vec![], flags);
+    let proven = |result: ChainEmptyResult| -> usize {
+        assert!(result.trace.error.is_none(), "{:?}", result.trace.error);
+        merkle_events(&result.trace)
     };
-    let amounts = || -> Vec<u64> {
-        let mut amounts: Vec<u64> = chain.open::<_, PendingTable>().get_index_pk().iter().map(|row| row.amount).collect();
-        amounts.sort_unstable();
-        amounts
-    };
-    // What is stored in the second index is what the rows say, and the
-    // entry of the transfer that ended is not among it.
-    let check = |ended: &[u8], left: &[u64]| {
-        assert_eq!(amounts(), left);
-        let stored = stored_by_trustee(&chain);
-        assert_eq!(stored.len(), left.len());
-        assert!(stored.iter().all(|(key, _)| key != ended), "an entry was left behind");
-        assert_eq!(stored, expected_by_trustee(&chain));
-        // And each entry's row is there, by the key the entry gives.
-        let table = chain.open::<_, PendingTable>();
-        for (_, stored_under) in &stored {
-            assert!(kv_get_bytes(table.handle(), stored_under).is_some());
-        }
-    };
-    check(&[], &[10, 20, 30, 40, 50]);
-    let no_memo = || Memo::new("".into()).unwrap();
 
-    // Accepted by the receiver.
-    let (from, ended) = (at(10), entry_of(10));
-    Wrapper::push_from(&chain, bob).transfer(token, from, Address::own(bob), 10.into(), no_memo(), vec![], false).get()?;
-    check(&ended, &[20, 30, 40, 50]);
-
-    // Taken back by its sender.
-    let (from, ended) = (at(20), entry_of(20));
-    a.transfer(token, from, Address::own(alice), 20.into(), no_memo(), vec![], false).get()?;
-    check(&ended, &[30, 40, 50]);
-
-    // Recalled in full by the token's owner.
-    let (from, ended) = (at(30), entry_of(30));
-    a.recall(token, from, 30.into(), no_memo()).get()?;
-    check(&ended, &[40, 50]);
-
-    // Recalled in part: the row is rewritten and keeps its entry.
-    let (from, kept) = (at(40), entry_of(40));
-    a.recall(token, from, 5.into(), no_memo()).get()?;
-    check(&[], &[35, 50]);
-    assert!(stored_by_trustee(&chain).iter().any(|(key, _)| *key == kept));
-
-    // The list the index is for still reads the two that wait.
-    assert_eq!(chain.open::<_, PendingTable>().get_index_by_trustee().iter().count(), 2);
+    assert_eq!(proven(to_bob(0)), 0);
+    assert_eq!(proven(to_bob(flag::PROVE)), 1);
+    // THE SENDER OF A TRANSFER THAT WAITS HAS ITS ACCEPTANCE PROVEN: two
+    // actions in one transaction, the transfer and then its standing
+    // order on the temporary escrow, whose address it learns from the
+    // transfer's event (here: read back). Bob asks, so all three wait.
+    let waiting = pending_rows(&chain);
+    assert_eq!(waiting.len(), 2);
+    let escrow_of = |row: &AddressRow| Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(whole(row.tag_hi, row.tag_lo)) };
+    a.setOrder(token, escrow_of(&waiting[0]), true).get()?;
+    let rows = pending_rows(&chain);
+    assert_eq!((rows[0].orders, rows[1].orders), (orders::TRUSTEE_PROVES, 0));
+    // Bob accepts, asking for nothing: proven, by alice's order.
+    assert_eq!(proven(b.transfer(token, escrow_of(&waiting[0]), Address::own(bob), 10.into(), memo("thanks"), vec![], 0)), 1);
+    // The other, with no order on it: not proven.
+    assert_eq!(proven(b.transfer(token, escrow_of(&waiting[1]), Address::own(bob), 10.into(), memo(""), vec![], 0)), 0);
+    // An order on a balance covers every transfer out of it, until it is
+    // withdrawn. Nobody but a party sets one.
+    let refused = a.setOrder(token, Address::own(bob), true);
+    assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")));
+    b.setOrder(token, Address::own(bob), true).get()?;
+    let back = |flags: u8| b.transfer(token, Address::own(bob), Address::own(alice), 1.into(), memo(""), vec![], flags);
+    assert_eq!(proven(back(0)), 1);
+    b.setOrder(token, Address::own(bob), false).get()?;
+    assert_eq!(proven(back(0)), 0);
+    // Flags that are none are refused.
+    let bad = to_bob(4);
+    assert!(bad.trace.error_text().is_some_and(|e| e.contains("no such transfer flags")));
     Ok(())
 }
 
-/// What the writes of the ways a transfer changes an escrow's row use of
-/// disk, as the chain's own trace of each transaction tells it: the change
-/// in size of each write the service makes, in the order it makes them,
-/// which is what the chain tells the resource service of. A row is now
-/// written once at the end of the action where it was written as the
-/// action went (gofractally/psibase#2402); the numbers here are those of
-/// the service as it was before that (built at 7a6126898 and run with
-/// this test), and it must go on writing the same.
-///
-/// (Billing is off on this chain: what is held is what would be billed
-/// for, not the fees.)
+/// MEMO AND DATA ARE IN NO ROW, of any table in any database this service
+/// writes. A transfer that waits, one that opens an escrow, one that
+/// lands, a mint and a burn each carry a marker memo and marker data;
+/// every row of every table is then searched for both. They are in the
+/// history events, and a transfer that waits and is accepted is two of
+/// those, each with its own memo, found together by the address of its
+/// temporary escrow.
+#[psibase::test_case(packages("Tokens2"))]
+fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob, carol) = (account!("alice"), account!("bob"), account!("carol"));
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    const MARK: &str = "MARKER-MEMO-7f3a";
+    // pjson of a string: the marker is in the bytes as it is.
+    let data = psio::pjson::to_pjson(&"MARKER-DATA-91c2".to_string());
+    assert!(data.windows(16).any(|w| w == b"MARKER-DATA-91c2"));
+    let mark = || Memo::new(MARK.into()).unwrap();
+    a.mint(token, 500.into(), mark()).get()?;
+    Wrapper::push_from(&chain, carol).setState(token, State::Accept as u8).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), mark(), data.clone(), flag::PROVE).get()?;
+    a.transfer(token, Address::own(alice), Address::own(carol), 5.into(), mark(), data.clone(), 0).get()?;
+    let pocket = Address { trustee: alice, beneficiary: bob, kind: 20, tag: "00000000000000000000000000000007".into() };
+    a.transfer(token, Address::own(alice), pocket, 5.into(), mark(), data.clone(), 0).get()?;
+    a.burn(token, 5.into(), mark()).get()?;
+
+    // Every row of every table, as its stored value.
+    let mut stored: Vec<Vec<u8>> = Vec::new();
+    stored.extend(chain.open::<_, SettingsTable>().get_index_pk().iter().map(|row| psio::to_pssz(&row)));
+    stored.extend(chain.open::<_, TokenTable>().get_index_pk().iter().map(|row| psio::to_pssz(&row)));
+    stored.extend(chain.open::<_, IconTable>().get_index_pk().iter().map(|row| psio::to_pssz(&row)));
+    stored.extend(chain.open::<_, AddressTable>().get_index_pk().iter().map(|row| psio::to_pssz(&row)));
+    stored.extend(chain.open::<_, OfferTable>().get_index_pk().iter().map(|row| psio::to_pssz(&row)));
+    stored.extend(chain.open::<_, ByTrusteeTable>().get_index_pk().iter().map(|row| psio::to_pssz(&row)));
+    stored.extend(chain.open::<_, OwnedTable>().get_index_pk().iter().map(|row| psio::to_pssz(&row)));
+    assert!(stored.len() >= 8, "only {} rows were read", stored.len());
+    for row in &stored {
+        assert!(!row.windows(MARK.len()).any(|w| w == MARK.as_bytes()), "a row holds the memo: {row:?}");
+        assert!(!row.windows(16).any(|w| w == b"MARKER-DATA-91c2"), "a row holds the data: {row:?}");
+    }
+    // The waiting row is there, and is ten bytes of value beside its key.
+    let waiting = pending_rows(&chain);
+    assert_eq!(waiting.len(), 1);
+    assert_eq!((waiting[0].amount, waiting[0].terms, waiting[0].orders), (30, terms::WAITING, 0));
+    let tag = crate::tag_text(whole(waiting[0].tag_hi, waiting[0].tag_lo));
+
+    // Bob accepts, with a memo of his own.
+    let escrow = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: tag.clone() };
+    b.transfer(token, escrow, Address::own(bob), 30.into(), Memo::new("received, thanks".into()).unwrap(), vec![], 0).get()?;
+    chain.finish_block();
+
+    // THE LINK: the activity of the temporary escrow's address is the two
+    // events of the one waiting transfer, each with its own memo, and the
+    // sender's data is in the first.
+    let login = chain.login(bob, Wrapper::SERVICE)?;
+    let query = format!(
+        r#"query {{ history(user: "bob", tokenId: {token}, trustee: "alice", kind: 1, tag: "{tag}", last: 25) {{ edges {{ node {{ a b c d fromKind toKind fromTag toTag amount flags memo data }} }} }} }}"#
+    );
+    let reply: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, &query, &login)?;
+    assert!(reply.get("errors").is_none(), "{reply}");
+    let events: Vec<&serde_json::Value> = reply["data"]["history"]["edges"].as_array().unwrap().iter().map(|edge| &edge["node"]).collect();
+    assert_eq!(events.len(), 2, "{reply}");
+    let (sent, accepted) = (events[0], events[1]);
+    assert_eq!((sent["memo"].as_str(), accepted["memo"].as_str()), (Some(MARK), Some("received, thanks")));
+    assert_eq!(sent["data"].as_str().map(str::to_lowercase), Some(psio::to_hex(&data).to_lowercase()));
+    assert_eq!((sent["a"].as_str(), sent["b"].as_str(), sent["fromKind"].as_u64()), (Some("alice"), Some("alice"), Some(0)));
+    assert_eq!((sent["c"].as_str(), sent["d"].as_str(), sent["toKind"].as_u64(), sent["toTag"].as_str()), (Some("alice"), Some("bob"), Some(1), Some(tag.as_str())));
+    assert_eq!(
+        (accepted["a"].as_str(), accepted["b"].as_str(), accepted["fromKind"].as_u64(), accepted["fromTag"].as_str()),
+        (Some("alice"), Some("bob"), Some(1), Some(tag.as_str()))
+    );
+    assert_eq!((accepted["c"].as_str(), accepted["d"].as_str(), accepted["toKind"].as_u64()), (Some("bob"), Some("bob"), Some(0)));
+    assert_eq!(sent["flags"].as_u64(), Some(flag::PROVE as u64));
+    // A mint and a burn are entries like any other: out of unissued,
+    // into retired.
+    let login = chain.login(alice, Wrapper::SERVICE)?;
+    let reply: serde_json::Value = chain.graphql_auth(
+        Wrapper::SERVICE,
+        r#"query { history(user: "alice", last: 25) { edges { node { fromKind toKind amount memo } } } }"#,
+        &login,
+    )?;
+    let kinds: Vec<(u64, u64)> = reply["data"]["history"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| (edge["node"]["fromKind"].as_u64().unwrap(), edge["node"]["toKind"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(kinds.first(), Some(&(kind::UNISSUED as u64, 0)), "{reply}");
+    assert!(kinds.contains(&(0, kind::RETIRED as u64)), "{reply}");
+    Ok(())
+}
+
 #[psibase::test_case(packages("Tokens2"))]
 fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let alice = account!("alice");
@@ -1607,7 +1499,7 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
     own(&chain, alice, nft_id)?;
     a.mint(token, 500.into(), "".into()).get()?;
     let k = Wrapper::push_from(&chain, keeper);
-    k.setOffer(token, kind::FIRST_FREE, Some(setting::FUEL)).get()?;
+    k.setOffer(token, kind::FIRST_FREE, Some(FUEL_TERMS)).get()?;
     let memo = |text: &str| Memo::new(text.into()).unwrap();
     let held_for = |account| Address { trustee: keeper, beneficiary: account, kind: kind::FIRST_FREE, tag: String::new() };
     let mut used: Vec<(String, String)> = Vec::new();
@@ -1622,13 +1514,13 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
         Ok(())
     };
 
-    note("waits", a.transfer(token, Address::own(alice), Address::own(bob), 10.into(), memo("rent"), vec![], false))?;
+    note("waits", a.transfer(token, Address::own(alice), Address::own(bob), 10.into(), memo("rent"), vec![], 0))?;
     let waiting = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(waiting_tag(&chain, 10)) };
-    note("accepted", Wrapper::push_from(&chain, bob).transfer(token, waiting, Address::own(bob), 10.into(), memo(""), vec![], false))?;
-    note("deposited", a.transfer(token, Address::own(alice), held_for(alice), 100.into(), memo("fuel"), vec![], false))?;
-    note("settled", k.transfer(token, held_for(alice), Address::own(keeper), 30.into(), memo(""), vec![], false))?;
-    note("row to row", k.transfer(token, held_for(alice), held_for(bob), 20.into(), memo("moved"), vec![], false))?;
-    note("emptied", k.transfer(token, held_for(alice), Address::own(keeper), 50.into(), memo(""), vec![], false))?;
+    note("accepted", Wrapper::push_from(&chain, bob).transfer(token, waiting, Address::own(bob), 10.into(), memo(""), vec![], 0))?;
+    note("deposited", a.transfer(token, Address::own(alice), held_for(alice), 100.into(), memo("fuel"), vec![], 0))?;
+    note("settled", k.transfer(token, held_for(alice), Address::own(keeper), 30.into(), memo(""), vec![], 0))?;
+    note("row to row", k.transfer(token, held_for(alice), held_for(bob), 20.into(), memo("moved"), vec![], 0))?;
+    note("emptied", k.transfer(token, held_for(alice), Address::own(keeper), 50.into(), memo(""), vec![], 0))?;
     let was = [
         // The entry in the sender's list, the row, the receiver's record.
         ("waits", "+84 +107 +72"),

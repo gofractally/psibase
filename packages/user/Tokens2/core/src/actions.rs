@@ -49,9 +49,10 @@ pub enum Action {
     /// kind in this token to anyone, on these terms; `None` withdraws the
     /// offer. Escrows already opened keep the terms they opened with.
     SetOffer { token: Tid, kind: u8, terms: Option<u8> },
-    /// Not a transfer. Clears the sender's own standing order for merkle
-    /// events on the row at `addr`.
-    ClearOrder { token: Tid, addr: Addr },
+    /// Not a transfer. Sets or clears the sender's own standing order
+    /// for merkle events on the row at `addr`: the trustee the
+    /// trustee's, the beneficiary the beneficiary's.
+    SetOrder { token: Tid, addr: Addr, on: bool },
     /// Not a transfer. The issuer sets or clears the freeze bit of the
     /// row at `addr`.
     Freeze { token: Tid, addr: Addr, frozen: bool },
@@ -86,7 +87,7 @@ pub fn execute<L: Ledger>(l: &mut L, service: Account, sender: Account, action: 
         Action::NftMoved { nft, what, from, to } => nft_moved(l, sender, *nft, *what, *from, *to),
         Action::SetState { token, state } => set_state(l, sender, *token, *state),
         Action::SetOffer { token, kind, terms } => set_offer(l, sender, *token, *kind, *terms),
-        Action::ClearOrder { token, addr } => clear_order(l, sender, *token, addr),
+        Action::SetOrder { token, addr, on } => set_order(l, sender, *token, addr, *on),
         Action::Freeze { token, addr, frozen } => freeze(l, sender, *token, addr, *frozen),
         Action::SetTokenConf { token, index, enabled } => set_token_conf(l, sender, *token, *index, *enabled),
         Action::SetIcon { token, hash, kind } => set_icon(l, sender, *token, hash, *kind),
@@ -484,16 +485,13 @@ fn arrive<L: Ledger>(
 /// THE RULE. Every movement of funds is this function and nothing else.
 ///
 /// THE FLAGS (`flag`): `PROVE` asks for a merkle event of this transfer;
-/// `SET_ORDER` and `CLEAR_ORDER` set and clear the sender's own standing
-/// order on the row the funds ARRIVE at, if the sender is a party of it
-/// (the trustee its `TRUSTEE_PROVES`, the beneficiary its
-/// `BENEFICIARY_PROVES`); `WAIT` asks for the receiver's acknowledgement.
-/// The row the funds leave is never changed by the flags.
+/// `WAIT` asks for the receiver's acknowledgement. A transfer changes no
+/// row's orders.
 ///
-/// THE MERKLE EVENT is emitted when any of these holds: `PROVE`;
-/// `SET_ORDER` (the transfer that sets a standing order is itself
-/// proven; the one that clears it adds none); `TRUSTEE_PROVES` or
-/// `BENEFICIARY_PROVES` on the row the funds left.
+/// THE MERKLE EVENT is emitted when any of three bits is set: the
+/// transfer's own `PROVE`; `TRUSTEE_PROVES` on the row the funds LEAVE;
+/// `BENEFICIARY_PROVES` on that row. (The two standing orders are set
+/// and cleared by `set_order` alone.)
 ///
 /// `t` is the token row if the caller has read it already.
 #[allow(clippy::too_many_arguments)]
@@ -514,7 +512,6 @@ fn transfer<L: Ledger>(
     require(data.len() <= MAX_DATA, Error::DataTooLong)?;
     require(data.is_empty() || l.data_ok(data), Error::BadData)?;
     require(flags & !flag::ALL == 0, Error::BadFlags)?;
-    require(flags & flag::SET_ORDER == 0 || flags & flag::CLEAR_ORDER == 0, Error::BadFlags)?;
     check_addr(from)?;
     check_addr(to)?;
     require(from != to, Error::SameAddress)?;
@@ -540,27 +537,17 @@ fn transfer<L: Ledger>(
             (if from.is_own() { 0 } else { row.terms }, row.orders)
         }
     };
-    let (now_at, to_terms, to_orders) = match dest {
+    let (now_at, to_terms) = match dest {
         Dest::Retired => {
             let mut t = w.tok()?;
             t.retired = t.retired.checked_add(amount).ok_or(Error::Overflow)?;
             w.set_tok(t);
-            (*to, 0, 0)
+            (*to, 0)
         }
         Dest::Row(i, at, opens_with) => {
             let row = w.rows[i].now.get_or_insert(Row { amount: 0, terms: opens_with, orders: 0 });
             row.amount = row.amount.checked_add(amount).ok_or(Error::Overflow)?;
-            // The sender's own standing order on the row the funds are
-            // at now: each party only its own bit.
-            let mine = if at.trustee == sender { orders::TRUSTEE_PROVES } else { 0 }
-                | if at.beneficiary == sender { orders::BENEFICIARY_PROVES } else { 0 };
-            if flags & flag::SET_ORDER != 0 {
-                row.orders |= mine;
-            }
-            if flags & flag::CLEAR_ORDER != 0 {
-                row.orders &= !mine;
-            }
-            (at, if at.is_own() { 0 } else { row.terms }, row.orders)
+            (at, if at.is_own() { 0 } else { row.terms })
         }
     };
     let supply = if w.t_changed { w.t.flatten() } else { None };
@@ -573,7 +560,6 @@ fn transfer<L: Ledger>(
             from_terms,
             to: now_at,
             to_terms,
-            to_orders,
             amount,
             flags,
             memo: memo.into(),
@@ -583,7 +569,7 @@ fn transfer<L: Ledger>(
     if let Some(t) = supply {
         emit_supply(l, &t);
     }
-    if flags & (flag::PROVE | flag::SET_ORDER) != 0 || from_orders & orders::PROVES != 0 {
+    if flags & flag::PROVE != 0 || from_orders & orders::PROVES != 0 {
         l.prove(token, from, &now_at, amount, memo, data);
     }
     Ok(None)
@@ -624,25 +610,30 @@ fn set_offer<L: Ledger>(l: &mut L, sender: Account, token: Tid, kind_: u8, offer
     Ok(None)
 }
 
-/// A party withdraws its own standing order. No token row is read: a
-/// row that is not there has no order.
-fn clear_order<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr) -> Result<Option<Tid>> {
+/// THE STANDING ORDERS are set and cleared here and nowhere else: a
+/// party of an address sets or clears ITS OWN bit on that row (the
+/// trustee `TRUSTEE_PROVES`, the beneficiary `BENEFICIARY_PROVES`; an
+/// account that is both, both), without moving funds. Anybody else is
+/// refused, the issuer too: it has no bit, and uses `PROVE` on its own
+/// transfers. The row is the state: an order cannot be set where there
+/// is no row (clearing there is nothing). One get, one put; the token
+/// row is not read.
+fn set_order<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, on: bool) -> Result<Option<Tid>> {
     check_addr(addr)?;
     require(addr.has(sender), Error::Unauthorized)?;
-    if addr.is_of_token() {
-        return Ok(None);
-    }
+    require(!addr.is_of_token(), Error::BadAddress)?;
     let mine = if addr.trustee == sender { orders::TRUSTEE_PROVES } else { 0 }
         | if addr.beneficiary == sender { orders::BENEFICIARY_PROVES } else { 0 };
     let mut w = Work::new(l, token, None);
     let i = w.slot(addr);
-    if let Some(row) = w.rows[i].now.as_mut() {
-        if row.orders & mine != 0 {
-            row.orders &= !mine;
-            let orders = row.orders;
-            w.finish();
-            l.emit(readers(&[addr]), Event::OrdersSet { token, addr: *addr, orders });
-        }
+    let Some(row) = w.rows[i].now.as_mut() else {
+        return require(!on, Error::NotOpen).map(|_| None);
+    };
+    let orders = if on { row.orders | mine } else { row.orders & !mine };
+    if orders != row.orders {
+        row.orders = orders;
+        w.finish();
+        l.emit(readers(&[addr]), Event::OrdersSet { token, addr: *addr, orders });
     }
     Ok(None)
 }

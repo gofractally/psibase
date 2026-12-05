@@ -129,13 +129,16 @@ pub struct Row {
 
 impl Row {
     /// THE REMOVAL RULE. Whether a row at `addr` like this one need not
-    /// be stored: nothing in it, not kept at zero, not frozen, and, for
-    /// an own balance, the default arrival (ask). A standing order for
-    /// merkle events does not keep an empty row.
+    /// be stored: nothing in it, not kept at zero, not frozen, no
+    /// standing order on it, and, for an own balance, the default
+    /// arrival (ask). One exception: the temporary escrow of a transfer
+    /// that waits goes when it is empty whatever standing order it had
+    /// (it is taken whole, once, and nobody reads it again).
     pub const fn is_empty(&self, addr: &Addr) -> bool {
         self.amount == 0
             && self.terms & terms::KEEP_ZERO == 0
             && self.orders & orders::FROZEN == 0
+            && (self.orders & orders::PROVES == 0 || addr.is_pending())
             && !(addr.is_own() && self.terms & terms::ARRIVAL != 0)
     }
     /// The row an own balance starts as: nothing, and ask.

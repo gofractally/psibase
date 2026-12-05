@@ -358,8 +358,15 @@ pub mod fuzz {
         pub data: &'static [u8],
     }
 
-    /// The type the model's exchange offers.
+    /// The kind the model's exchange offers, and its terms: both
+    /// parties withdraw, kept at zero.
     pub const TRADING: u8 = kind::FIRST_FREE;
+    pub const EXCHANGE_TERMS: u8 = terms::DEFAULT | terms::KEEP_ZERO;
+    /// The kind the model's resource service offers, and its terms: only
+    /// the trustee withdraws, anyone deposits, kept at zero. (A caller's
+    /// kind like any other: the rules know nothing of fuel.)
+    pub const FUEL: u8 = kind::FIRST_FREE + 2;
+    pub const FUEL_TERMS: u8 = terms::TRUSTEE_WITHDRAWS | terms::ANYONE_DEPOSITS | terms::KEEP_ZERO;
     /// A type nobody offers.
     pub const SAVINGS: u8 = kind::FIRST_FREE + 1;
 
@@ -419,9 +426,7 @@ pub mod fuzz {
         match r.below(12) {
             0 => flag::WAIT,
             1 => flag::PROVE,
-            2 => flag::SET_ORDER,
-            3 => flag::CLEAR_ORDER,
-            4 => r.below(32) as u8,
+            2 => r.below(8) as u8,
             _ => 0,
         }
     }
@@ -432,7 +437,7 @@ pub mod fuzz {
         match r.below(10) {
             0..=3 => Addr::own(a),
             4 => Addr::escrow(c.exchange, a, TRADING),
-            5 => Addr::escrow(c.vserver, a, kind::FUEL),
+            5 => Addr::escrow(c.vserver, a, FUEL),
             6 => Addr::escrow(a, account(r, c), SAVINGS),
             7 => Addr::tagged(a, account(r, c), r.pick(&[TRADING, SAVINGS, kind::PENDING]), 7),
             8 => {
@@ -456,16 +461,16 @@ pub mod fuzz {
             1 | 2 => Action::Mint { token, amount: amount(r), memo: memo(r) },
             3 => Action::Burn { token, amount: amount(r), memo: memo(r) },
             4 => Action::Freeze { token, addr: address(r, c), frozen: r.below(3) != 0 },
-            5 => Action::ClearOrder { token, addr: address(r, c) },
+            5 => Action::SetOrder { token, addr: address(r, c), on: r.below(2) == 0 },
             6 => Action::SetState { token, state: r.pick(&[State::Ask, State::Accept, State::Reject]) },
             7 => Action::SetOffer {
                 token,
-                kind: r.pick(&[TRADING, SAVINGS, kind::FUEL, kind::PENDING, kind::NONE]),
+                kind: r.pick(&[TRADING, SAVINGS, FUEL, kind::PENDING, kind::NONE]),
                 terms: match r.below(4) {
                     0 => None,
                     1 => Some(r.below(128) as u8),
-                    2 => Some(terms::EXCHANGE),
-                    _ => Some(terms::FUEL),
+                    2 => Some(EXCHANGE_TERMS),
+                    _ => Some(FUEL_TERMS),
                 },
             },
             8 => Action::SetTokenConf { token, index: r.below(3) as u8, enabled: r.below(2) == 0 },
@@ -538,7 +543,7 @@ pub mod fuzz {
                     1 => Addr::own(r.pick(&c.users)),
                     _ => Addr::own(sender),
                 };
-                let flags = r.pick(&[0, 0, 0, flag::PROVE, flag::SET_ORDER, flag::CLEAR_ORDER]);
+                let flags = r.pick(&[0, 0, 0, flag::PROVE]);
                 Some((sender, transfer(from, to, if whole { row.amount } else { 1 + r.below(row.amount) }, flags)))
             }
             // Out of a balance.
@@ -556,12 +561,12 @@ pub mod fuzz {
                 let others: Vec<Account> = c.users.iter().copied().filter(|u| *u != sender).collect();
                 let to = match r.below(9) {
                     0 => Addr::escrow(c.exchange, sender, TRADING),
-                    1 => Addr::escrow(c.vserver, r.pick(&c.users), kind::FUEL),
+                    1 => Addr::escrow(c.vserver, r.pick(&c.users), FUEL),
                     2 => Addr::escrow(sender, r.pick(&others), SAVINGS),
                     3 if issuer != 0 => Addr::retired(issuer),
                     _ => Addr::own(r.pick(&others)),
                 };
-                let flags = r.pick(&[0, 0, 0, 0, flag::WAIT, flag::PROVE, flag::SET_ORDER, flag::SET_ORDER | flag::PROVE]);
+                let flags = r.pick(&[0, 0, 0, 0, flag::WAIT, flag::PROVE, flag::WAIT | flag::PROVE]);
                 let flags = if to.is_own() { flags } else { flags & !flag::WAIT };
                 let mut action = transfer(Addr::own(sender), to, 1 + r.below(have.min(50)), flags);
                 if let (Action::Transfer { data, .. }, 0) = (&mut action, r.below(4)) {
@@ -584,15 +589,17 @@ pub mod fuzz {
                 let frozen = row.orders & orders::FROZEN == 0 && r.below(4) == 0;
                 Some((issuer, Action::Freeze { token, addr, frozen }))
             }
-            // A party withdraws a standing order it has.
+            // A party sets a standing order on a row it is a party of, or
+            // withdraws one it has.
             _ => {
-                let rows: Vec<_> = l.rows_of(token).into_iter().filter(|(_, row)| row.orders & orders::PROVES != 0).collect();
+                let rows = l.rows_of(token);
                 if rows.is_empty() {
                     return None;
                 }
                 let (addr, row) = r.pick(&rows);
-                let sender = if row.orders & orders::TRUSTEE_PROVES != 0 { addr.trustee } else { addr.beneficiary };
-                Some((sender, Action::ClearOrder { token, addr }))
+                let sender = if r.below(2) == 0 { addr.trustee } else { addr.beneficiary };
+                let has = row.orders & orders::PROVES != 0;
+                Some((sender, Action::SetOrder { token, addr, on: !has || r.below(3) == 0 }))
             }
         }
     }

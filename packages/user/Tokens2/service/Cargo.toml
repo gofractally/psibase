@@ -26,12 +26,14 @@ postinstall = [
     # (Sites), word for word: a policy is set whole.
     { sender = "tokens2", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
     # One address's activity is read from an index (the query service's
-    # `history` with a trustee, a type or a tag): the stored `activity`
-    # event's from-side (columns 2, 3, 6, 8: trustee, beneficiary, type,
-    # tag) or its to-side (4, 5, 7, 9), with the token (column 0). Declared
+    # `history` with a trustee, a kind or a tag): the stored `transferred`
+    # event's from-side (columns 1, 2, 5, 7: trustee, beneficiary, kind,
+    # tag) or its to-side (3, 4, 6, 8), with the token (column 0). This is
+    # also how the two events of one waiting transfer are found together:
+    # they are the activity of its temporary escrow's address. Declared
     # here, at install, and not in `init`: it costs the action service no
     # code. (`db = 0` is the history events.)
-    { sender = "tokens2", service = "events", method = "addGroupIndex", data = { db = 0, service = "tokens2", event = "activity", name = "any_address", members = [[2, 3, 6, 8], [4, 5, 7, 9]], second = 0 } },
+    { sender = "tokens2", service = "events", method = "addGroupIndex", data = { db = 0, service = "tokens2", event = "transferred", name = "any_address", members = [[1, 2, 5, 7], [3, 4, 6, 8]], second = 0 } },
 ]
 
 [dependencies]

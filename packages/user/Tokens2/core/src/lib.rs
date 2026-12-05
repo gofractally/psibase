@@ -57,16 +57,16 @@ pub mod kind {
     /// Reserved: made only by a transfer that waits, never named as a
     /// destination. Its terms are `terms::WAITING` and it has a tag.
     pub const PENDING: u8 = 1;
-    /// Fuel held by the resource service.
-    pub const FUEL: u8 = 2;
     /// `{issuer, issuer, UNISSUED}`: what may still be issued, which is
     /// authorized less issued. Not a row: the token row's own numbers.
     /// Only the issuer takes from it (a mint); nothing is put into it.
-    pub const UNISSUED: u8 = 3;
+    pub const UNISSUED: u8 = 2;
     /// `{issuer, issuer, RETIRED}`: what was destroyed. Not a row: the
     /// token row's `retired`. Anyone deposits (a burn); nothing leaves.
-    pub const RETIRED: u8 = 4;
-    /// From here up a trustee gives the kinds its own meaning.
+    pub const RETIRED: u8 = 3;
+    /// From here up a trustee gives the kinds its own meaning. The
+    /// kinds below are only what the token rule itself needs; this
+    /// service knows no caller's kind (not an exchange's, not billing's).
     pub const FIRST_FREE: u8 = 16;
 }
 
@@ -106,10 +106,6 @@ pub mod terms {
     pub const OWN: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS;
     /// The arrival bits of an own balance: neither is "ask".
     pub const ARRIVAL: u8 = ANYONE_DEPOSITS | REFUSES;
-    /// What the resource service offers for fuel.
-    pub const FUEL: u8 = TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS | KEEP_ZERO;
-    /// What an exchange offers for deposits.
-    pub const EXCHANGE: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | KEEP_ZERO;
     /// The fixed terms of unissued and of retired.
     pub const UNISSUED: u8 = TRUSTEE_WITHDRAWS;
     pub const RETIRED: u8 = ANYONE_DEPOSITS;
@@ -132,15 +128,10 @@ pub mod orders {
 pub mod flag {
     /// A merkle event for this transfer only.
     pub const PROVE: u8 = 0x01;
-    /// Set the sender's standing order on the row the funds arrive at,
-    /// if the sender is a party of it. Implies `PROVE` for this transfer.
-    pub const SET_ORDER: u8 = 0x02;
-    /// Clear it there.
-    pub const CLEAR_ORDER: u8 = 0x04;
     /// Wait for the receiver's acknowledgement even where the transfer
     /// would have landed at once.
-    pub const WAIT: u8 = 0x08;
-    pub const ALL: u8 = PROVE | SET_ORDER | CLEAR_ORDER | WAIT;
+    pub const WAIT: u8 = 0x02;
+    pub const ALL: u8 = PROVE | WAIT;
 }
 
 /// What an account does with deposits of one token to its own balance.

@@ -294,15 +294,13 @@ impl View {
     }
 
     /// `amount` arrived at `addr`, whose row has these terms if it is an
-    /// escrow, and these orders now.
-    fn arrive(&mut self, token: Tid, addr: &Addr, terms: u8, orders: u8, amount: Amount) {
+    /// escrow. (A transfer changes no orders; a new row has none.)
+    fn arrive(&mut self, token: Tid, addr: &Addr, terms: u8, amount: Amount) {
         if !self.holds(token, addr) {
             return;
         }
-        let opens = if addr.is_own() { Row::own() } else { Row { amount: 0, terms, orders } };
-        let row = self.rows.entry((token, *addr)).or_insert(opens);
-        row.amount += amount;
-        row.orders = orders;
+        let opens = if addr.is_own() { Row::own() } else { Row { amount: 0, terms, orders: 0 } };
+        self.rows.entry((token, *addr)).or_insert(opens).amount += amount;
     }
 
     /// Changes the row at `addr` that the view holds, which starts as
@@ -382,9 +380,9 @@ impl View {
                     t.symbol = *symbol;
                 }
             }
-            Event::Transferred { token, from, to, to_terms, to_orders, amount, .. } => {
+            Event::Transferred { token, from, to, to_terms, amount, .. } => {
                 ok &= self.leave(*token, from, *amount);
-                self.arrive(*token, to, *to_terms, *to_orders, *amount);
+                self.arrive(*token, to, *to_terms, *amount);
                 if me != 0 && (from.has(me) || to.has(me)) {
                     self.moves = self.moves.wrapping_add(1);
                 }

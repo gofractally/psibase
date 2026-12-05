@@ -4,8 +4,8 @@
 //!
 //! - `the_rule_table_*`: every kind of address × leaving / arriving × who;
 //! - `the_issuer_*`, `a_freeze_*`: the issuer's rights and the freeze bit;
-//! - `a_merkle_event_*`, `a_standing_order_*`: the flags byte and the
-//!   row's orders;
+//! - `a_merkle_event_*`, `a_standing_order_*`: the flags byte, the row's
+//!   orders and the one action that sets them;
 //! - `a_transfer_that_waits_*`: two transfers, two memos, one link;
 //! - `the_totals_*`, `retired_*`: the invariants of the token's totals;
 //! - `memo_and_data_are_in_no_row`;
@@ -15,7 +15,7 @@
 use crate::actions::{self, Action};
 use crate::events::{Audience, Event};
 use crate::ledger::{Addr, Config, IconType, Ledger, Row, Token};
-use crate::model::fuzz::{likely_action, random_action, Cast, Rng, SAVINGS, TRADING};
+use crate::model::fuzz::{likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS, TRADING};
 use crate::model::{MemLedger, NFT_SERVICE, SERVICE, SYMBOLS};
 use crate::owned::{moved, Entry};
 use crate::{flag, kind, orders, terms, token_flag, Account, Amount, Error, Hash, Nid, Result, State, Tid};
@@ -47,7 +47,7 @@ const CAST: Cast = Cast {
 
 /// Kinds the trustee of these tests offers.
 const ONE_WAY_OUT: u8 = 20; // only the beneficiary withdraws, all or nothing
-const ONE_WAY_IN: u8 = kind::FUEL; // only the trustee withdraws; anyone deposits
+const ONE_WAY_IN: u8 = FUEL; // only the trustee withdraws; anyone deposits
 const LONG_LIVED: u8 = 21; // an exchange balance
 const UNOFFERED: u8 = 22; // opened by its trustee with no offer
 
@@ -93,8 +93,8 @@ fn world() -> (MemLedger, Tid) {
     }
     for (kind, offered) in [
         (ONE_WAY_OUT, terms::BENEFICIARY_WITHDRAWS | terms::ALL_OR_NOTHING),
-        (ONE_WAY_IN, terms::FUEL),
-        (LONG_LIVED, terms::EXCHANGE),
+        (ONE_WAY_IN, FUEL_TERMS),
+        (LONG_LIVED, EXCHANGE_TERMS),
     ] {
         l.push(TRUSTEE, &Action::SetOffer { token: t, kind, terms: Some(offered) }).unwrap();
     }
@@ -489,7 +489,7 @@ fn an_offer_names_who_may_withdraw_and_only_what_can_be_offered() {
     // An escrow keeps the terms it opened with when the offer changes.
     let addr = Addr::escrow(TRUSTEE, BEN, 40);
     l.push(BEN, &transfer(t, own(BEN), addr, 9, 0)).unwrap();
-    l.push(TRUSTEE, &offer(terms::EXCHANGE)).unwrap();
+    l.push(TRUSTEE, &offer(EXCHANGE_TERMS)).unwrap();
     assert_eq!(l.row(t, &addr).unwrap().terms, terms::TRUSTEE_WITHDRAWS);
     l.push(TRUSTEE, &Action::SetOffer { token: t, kind: 40, terms: None }).unwrap();
     assert_eq!(l.offer(TRUSTEE, t, 40), None);
@@ -534,7 +534,7 @@ fn only_the_issuer_sets_and_clears_the_freeze_bit() {
     for other in [TRUSTEE, BEN, STRANGER] {
         assert_eq!(l.push(other, &Action::Freeze { token: t, addr, frozen: false }), Err(Error::NotOwner));
         // Nor does a party's own action over its orders touch it.
-        let _ = l.push(other, &Action::ClearOrder { token: t, addr });
+        let _ = l.push(other, &Action::SetOrder { token: t, addr, on: false });
     }
     assert_eq!(l.row(t, &addr).unwrap().orders, orders::FROZEN);
 }
@@ -665,8 +665,13 @@ fn the_issuer_is_whoever_holds_the_nft_and_the_rights_move_with_it() {
 fn ordered(trustee_proves: bool, beneficiary_proves: bool) -> (MemLedger, Tid, Addr) {
     let (mut l, t) = world();
     let addr = Addr::escrow(TRUSTEE, BEN, LONG_LIVED);
-    l.push(BEN, &transfer(t, own(BEN), addr, 50, if beneficiary_proves { flag::SET_ORDER } else { 0 })).unwrap();
-    l.push(TRUSTEE, &transfer(t, own(TRUSTEE), addr, 50, if trustee_proves { flag::SET_ORDER } else { 0 })).unwrap();
+    l.push(BEN, &transfer(t, own(BEN), addr, 100, 0)).unwrap();
+    if trustee_proves {
+        l.push(TRUSTEE, &Action::SetOrder { token: t, addr, on: true }).unwrap();
+    }
+    if beneficiary_proves {
+        l.push(BEN, &Action::SetOrder { token: t, addr, on: true }).unwrap();
+    }
     let expected = if trustee_proves { orders::TRUSTEE_PROVES } else { 0 }
         | if beneficiary_proves { orders::BENEFICIARY_PROVES } else { 0 };
     assert_eq!(l.row(t, &addr).unwrap().orders, expected);
@@ -718,74 +723,97 @@ fn a_standing_order_covers_transfers_from_the_row_whoever_makes_them_and_not_tra
 }
 
 #[test]
-fn a_standing_order_is_set_and_cleared_by_each_party_for_itself_alone() {
+fn a_standing_order_is_set_and_cleared_by_the_dedicated_action_each_party_its_own_bit() {
     let (mut l, t) = world();
     let addr = Addr::escrow(TRUSTEE, BEN, ONE_WAY_IN); // anyone deposits
+    let order = |on| Action::SetOrder { token: t, addr, on };
+    // The row is the state: no row, no order to set (and none to clear).
+    assert_eq!(l.push(BEN, &order(true)), Err(Error::NotOpen));
+    l.push(BEN, &order(false)).unwrap();
+    l.push(BEN, &transfer(t, own(BEN), addr, 50, 0)).unwrap();
     let orders_of = |l: &MemLedger| l.row(t, &addr).unwrap().orders;
-    let deposit = |l: &mut MemLedger, who: Account, flags: u8| {
-        l.proofs.clear();
-        l.push(who, &transfer(t, own(who), addr, 5, flags)).unwrap();
-        l.proofs.len()
-    };
-    // The transfer that sets a standing order is itself proven.
-    assert_eq!(deposit(&mut l, BEN, flag::SET_ORDER), 1);
-    assert_eq!(orders_of(&l), orders::BENEFICIARY_PROVES);
-    assert_eq!(deposit(&mut l, TRUSTEE, flag::SET_ORDER), 1);
-    assert_eq!(orders_of(&l), orders::PROVES);
-    // A stranger has no bit there: it sets nothing, clears nothing, and
-    // its own transfer is proven all the same.
-    assert_eq!(deposit(&mut l, STRANGER, flag::CLEAR_ORDER), 0);
-    assert_eq!(orders_of(&l), orders::PROVES);
-    assert_eq!(deposit(&mut l, STRANGER, flag::SET_ORDER), 1);
-    assert_eq!(orders_of(&l), orders::PROVES);
-    // The transfer that clears one is the first not proven, and clears
-    // the sender's bit only.
-    assert_eq!(deposit(&mut l, BEN, flag::CLEAR_ORDER), 0);
-    assert_eq!(orders_of(&l), orders::TRUSTEE_PROVES);
-    assert_eq!(deposit(&mut l, BEN, flag::CLEAR_ORDER | flag::PROVE), 1);
-    // The separate action: each party its own, nobody else any.
-    assert_eq!(deposit(&mut l, BEN, flag::SET_ORDER), 1);
-    assert_eq!(l.push(STRANGER, &Action::ClearOrder { token: t, addr }), Err(Error::Unauthorized));
-    assert_eq!(l.push(ISSUER, &Action::ClearOrder { token: t, addr }), Err(Error::Unauthorized));
+    // Each party its own bit, and both are told.
     l.events.clear();
-    l.push(TRUSTEE, &Action::ClearOrder { token: t, addr }).unwrap();
+    l.push(BEN, &order(true)).unwrap();
     assert_eq!(orders_of(&l), orders::BENEFICIARY_PROVES);
     assert_eq!(
         l.events,
         vec![(Audience::of(&[TRUSTEE, BEN]), Event::OrdersSet { token: t, addr, orders: orders::BENEFICIARY_PROVES })]
     );
-    // Again: nothing to clear, nobody told.
+    l.push(TRUSTEE, &order(true)).unwrap();
+    assert_eq!(orders_of(&l), orders::PROVES);
+    // The same again: nothing changes, nobody is told.
     l.events.clear();
-    l.push(TRUSTEE, &Action::ClearOrder { token: t, addr }).unwrap();
+    l.push(TRUSTEE, &order(true)).unwrap();
     assert!(l.events.is_empty());
-    l.push(BEN, &Action::ClearOrder { token: t, addr }).unwrap();
+    // A stranger is refused, and so is the issuer: it has no bit, and
+    // uses PROVE on its own transfers.
+    for other in [STRANGER, ISSUER] {
+        for on in [true, false] {
+            assert_eq!(l.push(other, &order(on)), Err(Error::Unauthorized));
+        }
+    }
+    assert_eq!(orders_of(&l), orders::PROVES);
+    // Clearing clears the sender's bit only.
+    l.push(TRUSTEE, &order(false)).unwrap();
+    assert_eq!(orders_of(&l), orders::BENEFICIARY_PROVES);
+    l.push(BEN, &order(false)).unwrap();
     assert_eq!(orders_of(&l), 0);
-    // Set and clear together, and bits that are no flag, are refused.
-    for bad in [flag::SET_ORDER | flag::CLEAR_ORDER, 0x10, 0x80] {
+    // A TRANSFER CHANGES NO ORDERS, whatever its flags; and the only
+    // flags are PROVE and WAIT.
+    l.push(BEN, &order(true)).unwrap();
+    for flags in [0, flag::PROVE] {
+        l.push(TRUSTEE, &transfer(t, own(TRUSTEE), addr, 5, flags)).unwrap();
+        l.push(TRUSTEE, &transfer(t, addr, own(TRUSTEE), 5, flags)).unwrap();
+        assert_eq!(orders_of(&l), orders::BENEFICIARY_PROVES);
+    }
+    for bad in [0x04, 0x08, 0x10, 0x80] {
         assert_eq!(l.push(BEN, &transfer(t, own(BEN), addr, 5, bad)), Err(Error::BadFlags));
     }
-    // An account that is both parties (its own balance) has both bits.
-    l.push(TRUSTEE, &transfer(t, own(TRUSTEE), own(BEN), 5, 0)).unwrap();
-    l.push(BEN, &transfer(t, addr, own(BEN), 5, 0)).unwrap_err(); // (one way in)
-    l.push(TRUSTEE, &transfer(t, addr, own(TRUSTEE), 5, flag::SET_ORDER)).unwrap();
+    // An account that is both parties (its own balance) has both bits:
+    // every transfer out of its balance is then proven.
+    l.push(TRUSTEE, &Action::SetOrder { token: t, addr: own(TRUSTEE), on: true }).unwrap();
     assert_eq!(l.row(t, &own(TRUSTEE)).unwrap().orders, orders::PROVES);
     l.proofs.clear();
     l.push(TRUSTEE, &transfer(t, own(TRUSTEE), own(BEN), 5, 0)).unwrap();
-    assert_eq!(l.proofs.len(), 1, "every transfer from a balance with a standing order is proven");
-    l.push(TRUSTEE, &Action::ClearOrder { token: t, addr: own(TRUSTEE) }).unwrap();
+    assert_eq!(l.proofs.len(), 1);
+    l.push(TRUSTEE, &Action::SetOrder { token: t, addr: own(TRUSTEE), on: false }).unwrap();
     assert_eq!(l.row(t, &own(TRUSTEE)).unwrap().orders, 0);
+    // Unissued and retired carry no order.
+    assert_eq!(l.push(ISSUER, &Action::SetOrder { token: t, addr: Addr::retired(ISSUER), on: true }), Err(Error::BadAddress));
     l.check(t);
 }
 
 #[test]
-fn a_standing_order_goes_with_a_row_that_empties() {
+fn a_standing_order_keeps_its_row_at_zero_but_not_a_waiting_transfers_escrow() {
     let (mut l, t) = world();
+    // An escrow that would go when empty: with an order on it, it stays,
+    // and the order with it, until the order is withdrawn.
     let addr = Addr::escrow(TRUSTEE, BEN, UNOFFERED);
-    l.push(TRUSTEE, &transfer(t, own(TRUSTEE), addr, 5, flag::SET_ORDER)).unwrap();
-    l.push(BEN, &transfer(t, addr, own(BEN), 5, 0)).unwrap();
-    assert_eq!(l.row(t, &addr), None);
     l.push(TRUSTEE, &transfer(t, own(TRUSTEE), addr, 5, 0)).unwrap();
-    assert_eq!(l.row(t, &addr).unwrap().orders, 0);
+    l.push(TRUSTEE, &Action::SetOrder { token: t, addr, on: true }).unwrap();
+    l.push(BEN, &transfer(t, addr, own(BEN), 5, 0)).unwrap();
+    assert_eq!(l.row(t, &addr), Some(Row { amount: 0, terms: terms::DEFAULT, orders: orders::TRUSTEE_PROVES }));
+    l.proofs.clear();
+    l.push(TRUSTEE, &transfer(t, own(TRUSTEE), addr, 5, 0)).unwrap();
+    l.push(BEN, &transfer(t, addr, own(BEN), 5, 0)).unwrap();
+    assert_eq!(l.proofs.len(), 1, "the order survived the balance touching zero");
+    l.push(TRUSTEE, &Action::SetOrder { token: t, addr, on: false }).unwrap();
+    assert_eq!(l.row(t, &addr), None);
+    // An own balance likewise.
+    l.push(VSERVER, &Action::SetState { token: t, state: State::Accept }).unwrap();
+    l.push(BEN, &transfer(t, own(BEN), own(VSERVER), 5, 0)).unwrap();
+    l.push(VSERVER, &Action::SetState { token: t, state: State::Ask }).unwrap();
+    l.push(VSERVER, &Action::SetOrder { token: t, addr: own(VSERVER), on: true }).unwrap();
+    l.push(VSERVER, &transfer(t, own(VSERVER), own(BEN), 5, 0)).unwrap();
+    assert_eq!(l.row(t, &own(VSERVER)), Some(Row { amount: 0, terms: terms::OWN, orders: orders::PROVES }));
+    // The temporary escrow of a transfer that waits is the exception: it
+    // goes when it is taken, order and all.
+    let waiting = open(&mut l, t, Kind::Waiting);
+    l.push(TRUSTEE, &Action::SetOrder { token: t, addr: waiting, on: true }).unwrap();
+    l.push(BEN, &transfer(t, waiting, own(BEN), 100, 0)).unwrap();
+    assert_eq!(l.row(t, &waiting), None);
+    l.check(t);
 }
 
 // ---- a transfer that waits is two transfers ----
@@ -847,21 +875,38 @@ fn a_transfer_that_waits_is_two_transfers_with_a_memo_each_linked_by_its_escrow(
 }
 
 #[test]
-fn the_sender_of_a_transfer_that_waits_has_its_acceptance_proven_with_the_one_flag() {
+fn the_sender_of_a_transfer_that_waits_has_its_acceptance_proven_by_ordering_it_on_the_escrow() {
     let (mut l, t) = world();
     l.push(BEN, &Action::SetState { token: t, state: State::Ask }).unwrap();
-    l.push(TRUSTEE, &transfer(t, own(TRUSTEE), own(BEN), 30, flag::SET_ORDER)).unwrap();
+    // Two actions of one transaction: the transfer, then the standing
+    // order on the temporary escrow it made, whose trustee the sender is.
+    let service = l.service;
+    l.transaction += 1;
+    actions::execute(&mut l, service, TRUSTEE, &transfer(t, own(TRUSTEE), own(BEN), 30, 0)).unwrap();
     let escrow = rested(&l);
-    // The sender is the temporary escrow's trustee: its bit, on that row,
-    // and on no other.
+    let (order, gets, writes, calls) = {
+        let mut counting = Counting { l: &mut l, reads: RefCell::new(BTreeMap::new()), writes: Vec::new() };
+        let done = actions::execute(&mut counting, service, TRUSTEE, &Action::SetOrder { token: t, addr: escrow, on: true });
+        let reads = counting.reads.into_inner();
+        (done, reads.keys().filter(|k| k.is_row()).count(), counting.writes.len(), reads.keys().filter(|k| !k.is_row()).count())
+    };
+    order.unwrap();
+    assert_eq!((gets, writes, calls), (1, 1, 0), "what the order costs");
+    // The sender's bit, on that row and on no other; the send itself was
+    // not proven (it did not ask).
     assert_eq!(l.row(t, &escrow).unwrap().orders, orders::TRUSTEE_PROVES);
     assert_eq!(l.row(t, &own(TRUSTEE)).unwrap().orders, 0);
-    assert_eq!(l.proofs, vec![(t, own(TRUSTEE), escrow, 30, "m".to_string(), Vec::new())]);
+    assert!(l.proofs.is_empty());
     // The acceptance is proven without BEN asking.
     l.push(BEN, &transfer(t, escrow, own(BEN), 30, 0)).unwrap();
-    assert_eq!(l.proofs.len(), 2);
-    assert_eq!(l.proofs[1], (t, escrow, own(BEN), 30, "m".to_string(), Vec::new()));
+    assert_eq!(l.proofs, vec![(t, escrow, own(BEN), 30, "m".to_string(), Vec::new())]);
     assert_eq!(l.row(t, &own(BEN)).unwrap().orders, 0);
+    // The receiver cannot set the sender's bit, only its own.
+    l.push(TRUSTEE, &transfer(t, own(TRUSTEE), own(BEN), 30, 0)).unwrap();
+    let escrow = rested(&l);
+    l.push(BEN, &Action::SetOrder { token: t, addr: escrow, on: true }).unwrap();
+    assert_eq!(l.row(t, &escrow).unwrap().orders, orders::BENEFICIARY_PROVES);
+    l.check(t);
 }
 
 #[test]
@@ -890,8 +935,8 @@ fn the_totals_add_up_over_every_way_funds_move() {
     for seed in 1..=60u64 {
         let mut r = Rng(seed * 0x9E37_79B9_7F4A_7C15);
         let (mut l, t) = world();
-        l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(terms::EXCHANGE) }).unwrap();
-        l.push(VSERVER, &Action::SetOffer { token: t, kind: kind::FUEL, terms: Some(terms::FUEL) }).unwrap();
+        l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(EXCHANGE_TERMS) }).unwrap();
+        l.push(VSERVER, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }).unwrap();
         let mut retired = 0;
         for _ in 0..400 {
             let (sender, action) = match (r.below(4) != 0).then(|| likely_action(&mut r, &CAST, &l)).flatten() {
@@ -930,7 +975,7 @@ fn retired_never_pays_out() {
     // carries an order.
     assert_eq!(l.push(ISSUER, &transfer(t, own(ISSUER), Addr::unissued(ISSUER), 1, 0)), Err(Error::ReservedType));
     assert_eq!(l.push(ISSUER, &Action::Freeze { token: t, addr: retired, frozen: true }), Err(Error::BadAddress));
-    l.push(ISSUER, &Action::ClearOrder { token: t, addr: retired }).unwrap();
+    assert_eq!(l.push(ISSUER, &Action::SetOrder { token: t, addr: retired, on: true }), Err(Error::BadAddress));
     assert_eq!(l.at(t, &retired), 100);
     assert_eq!(l.token(t).unwrap().retired, 100);
     // No more is minted than is authorized, whatever was retired.
@@ -953,7 +998,6 @@ fn mint_and_burn_are_transfers_and_emit_a_transfers_events() {
         from_terms: 0,
         to: own(ISSUER),
         to_terms: 0,
-        to_orders: 0,
         amount: 7,
         flags: 0,
         memo: "new".into(),
@@ -1007,7 +1051,7 @@ fn a_token_that_does_not_exist_is_not_read_to_say_so() {
     assert_eq!(l.push(BEN, &Action::SetState { token: 99, state: State::Accept }), Err(Error::TokenNotFound));
     assert_eq!(l.push(BEN, &Action::SetOffer { token: 99, kind: 20, terms: Some(terms::DEFAULT) }), Err(Error::TokenNotFound));
     // Clearing an order of a row that is not there is nothing.
-    l.push(BEN, &Action::ClearOrder { token: 99, addr: own(BEN) }).unwrap();
+    l.push(BEN, &Action::SetOrder { token: 99, addr: own(BEN), on: false }).unwrap();
     assert_eq!(l.state, crate::model::State::default());
 }
 
@@ -1026,7 +1070,7 @@ fn memo_and_data_are_in_no_row() {
         amount,
         memo: MARK.into(),
         data: DATA.to_vec(),
-        flags: flag::SET_ORDER,
+        flags: flag::PROVE,
     };
     // One that waits, one into an escrow that opens, one that lands, a
     // burn: every way a row is made or changed.
@@ -1266,8 +1310,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
     case(&mut l, "setState", BEN, Action::SetState { token: t, state: State::Accept }, (2, 1, 0));
     case(&mut l, "setOffer", BEN, Action::SetOffer { token: t, kind: 50, terms: Some(terms::DEFAULT) }, (2, 1, 0));
     case(&mut l, "freeze", ISSUER, Action::Freeze { token: t, addr: mine, frozen: true }, (2, 1, 0));
-    l.push(TRUSTEE, &transfer(t, own(TRUSTEE), theirs, 1, flag::SET_ORDER)).unwrap();
-    case(&mut l, "clearOrder", TRUSTEE, Action::ClearOrder { token: t, addr: theirs }, (1, 1, 0));
+    case(&mut l, "setOrder", TRUSTEE, Action::SetOrder { token: t, addr: theirs, on: true }, (1, 1, 0));
 }
 
 #[test]
@@ -1278,8 +1321,8 @@ fn no_key_is_read_twice_and_no_row_written_twice_in_any_action() {
         let mut r = Rng(seed * 0x9E37_79B9_7F4A_7C15);
         let (mut l, t) = world();
         let mut tokens = vec![t];
-        l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(terms::EXCHANGE) }).unwrap();
-        l.push(VSERVER, &Action::SetOffer { token: t, kind: kind::FUEL, terms: Some(terms::FUEL) }).unwrap();
+        l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(EXCHANGE_TERMS) }).unwrap();
+        l.push(VSERVER, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }).unwrap();
         l.push(EXCHANGE, &Action::SetOffer { token: t, kind: SAVINGS, terms: Some(terms::DEFAULT) }).unwrap();
         for _ in 0..300 {
             let (sender, action) = match (r.below(3) != 0).then(|| likely_action(&mut r, &CAST, &l)).flatten() {

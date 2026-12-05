@@ -1,4 +1,4 @@
-//! The token service (gofractally/psibase#2325). The rules are in
+//! The token service (gofractally/psibase#2404). The rules are in
 //! `tokens2-core`; this is their binding to the chain: tables, calls to
 //! other services, and events.
 #![allow(non_snake_case)]
@@ -16,8 +16,8 @@ use tokens2_core::ledger::Addr;
 pub struct Address {
     pub trustee: AccountNumber,
     pub beneficiary: AccountNumber,
-    /// The escrow's type: 0 none, 1 a transfer that waits, 2 fuel; from
-    /// 16 up, whatever the trustee means by it.
+    /// The address's kind: 0 none, 1 a transfer that waits, 2 unissued,
+    /// 3 retired; from 16 up, whatever the trustee means by it.
     pub kind: u8,
     /// Empty, or the 32 hex digits of a 16-byte tag.
     pub tag: String,
@@ -97,27 +97,18 @@ pub mod service {
         }
     }
 
-    /// What is at an address of a token, for whoever may know: an
-    /// account's own balance for the account, an escrow for its trustee
-    /// and its beneficiary, and either for the token's owner (who can
-    /// recall it). Anybody else is refused. The one check behind
-    /// `getBalance` and `getEscrow`.
+    /// What is at an address of a token, for whoever may know: its
+    /// trustee, its beneficiary, and the token's issuer. Anybody else is
+    /// refused. The one check behind `getBalance` and `getEscrow`.
     fn held_at(token_id: u32, a: &Addr) -> Quantity {
         let chain = reading();
         let sender = get_sender().value;
-        // `nft` is asked who owns the token only for a caller that is
-        // neither party: a trustee reading what it holds (an exchange
-        // does, in every one of its actions) pays for no call into `nft`.
-        if sender != a.trustee
-            && sender != a.beneficiary
-            && chain.token(token_id).and_then(|t| chain.nft_owner(t.nft)) != Some(sender)
-        {
+        // The token row is read only for a caller that is neither party:
+        // a trustee reading what it holds makes one get.
+        if !a.has(sender) && chain.token(token_id).map(|t| t.issuer) != Some(sender) {
             abort_message(Error::Unauthorized.message());
         }
-        if a.is_own() {
-            return chain.record(a.trustee, token_id).map_or(0, |r| r.own).into();
-        }
-        tokens2_core::ledger::escrow_at(&chain, token_id, a).map_or(0, |r| r.amount).into()
+        chain.at(token_id, a).map_or(0, |r| r.amount).into()
     }
 
     /// Declares the indexes of the stored history. Run once at install.
@@ -134,15 +125,15 @@ pub mod service {
                     column,
                 );
             };
-            for column in 2..=5 {
-                add_index("activity", column);
+            for column in 1..=4 {
+                add_index("transferred", column);
                 // And over the same column with the token (column 0), so
                 // that an account's history in ONE token is read from an
                 // index too, however much the account did in others.
                 events::Wrapper::call().addCompositeIndex(
                     EventDb::HistoryEvent,
                     Wrapper::SERVICE,
-                    MethodNumber::from("activity"),
+                    MethodNumber::from("transferred"),
                     column,
                     0,
                 );
@@ -163,57 +154,50 @@ pub mod service {
         run(Action::Create { precision: precision.value(), max_issued: max_issued.value }).unwrap()
     }
 
-    /// The owner makes `amount` new tokens, into its own balance.
+    /// ALIAS of `transfer`: from `{sender, sender, unissued}` to the
+    /// sender's own balance. Only the token's issuer is that address's
+    /// trustee, and no more leaves it than is authorized and not issued.
     #[action]
     fn mint(token_id: u32, amount: Quantity, memo: Memo) {
         run(Action::Mint { token: token_id, amount: amount.value, memo: memo.to_string() });
     }
 
-    /// Destroys `amount` of the sender's own balance.
+    /// ALIAS of `transfer`: from the sender's own balance to `{issuer,
+    /// issuer, retired}`, which nothing leaves.
     #[action]
     fn burn(token_id: u32, amount: Quantity, memo: Memo) {
         run(Action::Burn { token: token_id, amount: amount.value, memo: memo.to_string() });
     }
 
-    /// The token's owner destroys `amount` at an address: a balance or an
-    /// escrow. Refused once the token is unrecallable.
-    #[action]
-    fn recall(token_id: u32, from: Address, amount: Quantity, memo: Memo) {
-        run(Action::Recall {
-            token: token_id,
-            from: addr(&from),
-            amount: amount.value,
-            memo: memo.to_string(),
-        });
-    }
-
-    /// Moves `amount` of a token from one address to another.
+    /// THE ONE RULE THAT MOVES FUNDS: `amount` of a token from one
+    /// address to another (`ONE-TRANSFER-DESIGN.md`, section (b)).
     ///
-    /// The funds may leave `from` if the sender is its trustee, or its
-    /// beneficiary where the escrow lets the beneficiary withdraw; an
-    /// escrow that moves only in full gives up all of itself or nothing.
+    /// The funds may leave `from` if the sender is its trustee and the
+    /// address lets the trustee withdraw, or its beneficiary and it lets
+    /// the beneficiary withdraw; an all-or-nothing address gives up all
+    /// of itself or nothing; a frozen address gives up nothing. The
+    /// token's issuer may take from any address of its token, frozen or
+    /// not, unless the token has denied it the right.
     ///
     /// Arriving at an account's balance, they land if that account sent
-    /// them or already held them, or if it accepts the token and
-    /// `requireAck` is false; they fail if it rejects the token; and
-    /// otherwise they wait, in an escrow the sender holds for the
-    /// receiver, until the receiver transfers that escrow to its balance
-    /// (accepts) or either side transfers it back. Arriving at an escrow,
-    /// they land if its trustee sent them, if it takes deposits from the
-    /// sender, or if the trustee's offer opens it; anything else fails.
+    /// them or held them as trustee, or if it accepts the token and
+    /// `flags` does not ask to wait; they fail if it rejects the token;
+    /// and otherwise they wait, in a temporary escrow the sender holds
+    /// for the receiver, until the receiver transfers that escrow to its
+    /// balance (accepts) or either side transfers it back. Arriving at
+    /// an escrow, they land if its trustee or its beneficiary sent them,
+    /// if it takes deposits from anyone, or if the trustee's offer opens
+    /// it; anything else fails. A frozen address takes nothing.
+    ///
+    /// `flags`: 1 a merkle event for this transfer (one is also emitted
+    /// where the address the funds leave has a standing order, see
+    /// `setOrder`); 2 wait for the receiver's acknowledgement.
     ///
     /// `memo` is text for people, at most 80 bytes. `data` is at most 256
-    /// bytes of pjson, for the page that shows the transfer.
+    /// bytes of pjson, for the page that shows the transfer. Both are in
+    /// the transfer's events and in no row.
     #[action]
-    fn transfer(
-        token_id: u32,
-        from: Address,
-        to: Address,
-        amount: Quantity,
-        memo: Memo,
-        data: Vec<u8>,
-        requireAck: bool,
-    ) {
+    fn transfer(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>, flags: u8) {
         run(Action::Transfer {
             token: token_id,
             from: addr(&from),
@@ -221,8 +205,26 @@ pub mod service {
             amount: amount.value,
             memo: memo.to_string(),
             data,
-            require_ack: requireAck,
+            flags,
         });
+    }
+
+    /// Sets or clears the sender's own standing order for merkle events
+    /// on an address it is the trustee or the beneficiary of: while it
+    /// is set, every transfer out of that address emits a merkle event,
+    /// whoever makes it. The address must have a row. Not a transfer.
+    #[action]
+    fn setOrder(token_id: u32, address: Address, on: bool) {
+        run(Action::SetOrder { token: token_id, addr: addr(&address), on });
+    }
+
+    /// The token's issuer freezes or unfreezes an address: frozen, it
+    /// takes nothing in and lets nothing out, for everybody but the
+    /// issuer. Freezing is refused once the token is unfreezable;
+    /// unfreezing never is.
+    #[action]
+    fn freeze(token_id: u32, address: Address, frozen: bool) {
+        run(Action::Freeze { token: token_id, addr: addr(&address), frozen });
     }
 
     /// What the sender does with deposits of this token to its balance
@@ -238,18 +240,20 @@ pub mod service {
         run(Action::SetState { token: token_id, state });
     }
 
-    /// The sender, as a trustee, offers escrows of type `kind` in this
-    /// token to anyone, for any beneficiary, with these settings (bits:
-    /// 1 the beneficiary may not withdraw, 2 deposits land, 4 anyone may
-    /// deposit, 8 kept when empty, 16 may leave in part). No settings
+    /// The sender, as a trustee, offers escrows of `kind` in this token
+    /// to anyone, for any beneficiary, on these terms (bits: 1 the
+    /// trustee may withdraw, 2 the beneficiary may withdraw, 4 anyone
+    /// may deposit, 32 kept when empty, 64 all or nothing). No terms
     /// withdraws the offer. Escrows already open keep theirs.
     #[action]
-    fn setOffer(token_id: u32, kind: u8, settings: Option<u8>) {
-        run(Action::SetOffer { token: token_id, kind, settings });
+    fn setOffer(token_id: u32, kind: u8, terms: Option<u8>) {
+        run(Action::SetOffer { token: token_id, kind, terms });
     }
 
-    /// Turns one of a token's settings on or off, by number: 0
-    /// unrecallable, which cannot be turned off. Owner only.
+    /// Turns one of a token's settings on, by number: 0 unrecallable
+    /// (the issuer gives up its right to transfer from any address), 1
+    /// unfreezable (it gives up freezing). Neither can be turned off.
+    /// Issuer only.
     #[action]
     fn setTokenConf(token_id: u32, index: u8, enabled: bool) {
         run(Action::SetTokenConf { token: token_id, index, enabled });
@@ -288,27 +292,25 @@ pub mod service {
         TokenTable::read().get_index_pk().get(&token_id)
     }
 
-    /// What `account` can spend itself. For the account and the token's
-    /// owner; nobody else is told. (What a wallet shows of a balance comes
-    /// from the query service, which asks who is asking; an action that
-    /// answered anybody was that same balance one push away.)
+    /// ALIAS of `getEscrow` for an account's own balance. For the
+    /// account and the token's issuer; nobody else is told.
     #[action]
     fn getBalance(token_id: u32, account: AccountNumber) -> Quantity {
         held_at(token_id, &Addr::own(account.value))
     }
 
-    /// What is in an escrow. For its trustee, its beneficiary and the
-    /// token's owner; nobody else is told.
+    /// What is at an address. For its trustee, its beneficiary and the
+    /// token's issuer; nobody else is told.
     #[action]
     fn getEscrow(token_id: u32, address: Address) -> Quantity {
         held_at(token_id, &addr(&address))
     }
 
-    /// What `account` offers as a trustee for a type of escrow in a
-    /// token: its settings, or nothing. Public.
+    /// What `account` offers as a trustee for a kind of escrow in a
+    /// token: its terms, or nothing. Public.
     #[action]
     fn getOffer(token_id: u32, account: AccountNumber, kind: u8) -> Option<u8> {
-        reading().record(account.value, token_id).and_then(|r| r.offer(kind))
+        reading().offer(account.value, token_id, kind)
     }
 
     /// From the `nft` service and nobody else: an NFT this service
@@ -325,19 +327,44 @@ pub mod service {
     // The stored history, until the node's own history index is fed from
     // the events it is given.
 
-    /// One movement of funds. `kind` is the number of the event in
-    /// `tokens2_core::events`. `a` and `b` are the trustee and the
-    /// beneficiary of the address the funds left, `c` and `d` of the
-    /// address they are at now, with the type and the tag of each of the
-    /// two addresses; an address that does not apply (what was minted came
-    /// from nowhere) is empty accounts and an empty tag. Each address is
-    /// recorded whole: a transfer that waited keeps its tag in the entry
-    /// that ends it wherever it goes next, so the two can be told to be
-    /// the same transfer.
+    /// THE HISTORY EVENT OF A MOVEMENT: one per transfer, with the
+    /// transfer's memo and data, which are in no row. `a` and `b` are the
+    /// trustee and the beneficiary of the address the funds left, `c` and
+    /// `d` of the address they are at now, with the kind and the tag of
+    /// each. A mint has `from_kind` 2 (unissued), a burn `to_kind` 3
+    /// (retired). A transfer that waits is two of these: the one that
+    /// sent it has the temporary escrow as its `to` (kind 1, `to_tag`),
+    /// the one that ends it has the same address as its `from`: the tag
+    /// links them.
     #[event(history)]
-    pub fn activity(
+    pub fn transferred(
         token_id: u32,
-        kind: u8,
+        a: AccountNumber,
+        b: AccountNumber,
+        c: AccountNumber,
+        d: AccountNumber,
+        from_kind: u8,
+        to_kind: u8,
+        from_tag: String,
+        to_tag: String,
+        amount: u64,
+        flags: u8,
+        memo: String,
+        data: Vec<u8>,
+    ) {
+    }
+
+    /// One change to a token itself: created, settings.
+    #[event(history)]
+    pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {}
+
+    /// THE MERKLE EVENT OF A MOVEMENT (`proven`: a service's events
+    /// share one namespace), emitted when the transfer asked
+    /// for it or a standing order on the address it left does.
+    /// The columns are those of the history event, less the flags.
+    #[event(merkle)]
+    pub fn proven(
+        token_id: u32,
         a: AccountNumber,
         b: AccountNumber,
         c: AccountNumber,
@@ -348,12 +375,9 @@ pub mod service {
         to_tag: String,
         amount: u64,
         memo: String,
+        data: Vec<u8>,
     ) {
     }
-
-    /// One change to a token itself: created, settings.
-    #[event(history)]
-    pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {}
 }
 
 /// Writes a history event to the stored history.
@@ -373,37 +397,9 @@ pub(crate) mod stored {
             Event::TokenFlagsSet { token, flags } => {
                 log.tokenLog(token, kind, flags as u64, n(0));
             }
-            Event::Minted { token, to, amount, memo } => {
-                log.activity(token, kind, n(0), n(0), n(to), n(to), 0, 0, String::new(), String::new(), amount, memo);
-            }
-            Event::Burned { token, account, amount, memo } => {
-                log.activity(token, kind, n(account), n(account), n(0), n(0), 0, 0, String::new(), String::new(), amount, memo);
-            }
-            Event::Recalled { token, from, amount, memo, .. } => {
-                log.activity(
+            Event::Transferred { token, from, to, amount, flags, memo, data, .. } => {
+                log.transferred(
                     token,
-                    kind,
-                    n(from.trustee),
-                    n(from.beneficiary),
-                    n(0),
-                    n(0),
-                    from.kind,
-                    0,
-                    tag_text(from.tag),
-                    String::new(),
-                    amount,
-                    memo,
-                );
-            }
-            Event::Transferred { token, from, to, amount, memo, .. } => {
-                // Both tags, each with its own address. (One column held
-                // the destination's if it had one: a waiting transfer
-                // passed on into a tagged holding, or on to somebody it
-                // waits for again, was then recorded under the new tag
-                // and its own was lost.)
-                log.activity(
-                    token,
-                    kind,
                     n(from.trustee),
                     n(from.beneficiary),
                     n(to.trustee),
@@ -413,7 +409,9 @@ pub(crate) mod stored {
                     tag_text(from.tag),
                     tag_text(to.tag),
                     amount,
+                    flags,
                     memo,
+                    data,
                 );
             }
             _ => {}

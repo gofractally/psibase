@@ -1,14 +1,15 @@
 //! The token ledger's queries.
 //!
-//! An account's wallet is four lists, each a root field and each a
-//! connection read a page at a time in the order of its key: `holdings`
-//! (the account's record for each token), `heldForMe` (escrows with rows
-//! of their own), `waitingForMe` and `waitingFromMe` (transfers that
-//! wait). A page's plugin asks for the first page of each in one query,
+//! An account's wallet is two lists, each a root field and each a
+//! connection read a page at a time in the order of its key: `mine` (the
+//! rows the account is the beneficiary of: its own balances, what is held
+//! for it, what waits for it) and `heldByMe` (the rows it is the trustee
+//! of for somebody else: what it holds for others, what it sent that
+//! waits). A page's plugin asks for the first page of each in one query,
 //! builds a `tokens2_core::view::View` from the answer and keeps it
-//! current by applying the service's events. No list has a count: that
-//! would be a read of all of it; `pageInfo.hasNextPage` says there is
-//! more.
+//! current by applying the service's events. No list has a count and no
+//! row a total: those would be reads of all of a list (the view sums what
+//! it holds); `pageInfo.hasNextPage` says there is more.
 //!
 //! Amounts are the stored integers, written as decimal digits in a
 //! string because a JSON number cannot hold a u64; the plugin formats
@@ -32,17 +33,18 @@ pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
     request.headers.iter().any(|header| header.matches(VIA_HEADER))
 }
 
-/// Added to the history's condition to leave out the use of an account's
-/// own fuel. That is a movement out of what is held for the account as
-/// fuel (`b` is the beneficiary of where the funds were, type 2), unless
-/// it went to the account's own balance, which is the account taking its
-/// fuel out; and a movement into the account's fuel out of the balance of
-/// the service that holds it (`a`, `b` and `c` are then that service),
-/// which is the service giving part of a price back. Four parameters,
-/// each the account.
-pub const NOT_OWN_FUEL_USE: &str = concat!(
-    " AND NOT (from_kind = 2 AND b = ? AND NOT (c = ? AND d = ? AND to_kind = 0))",
-    " AND NOT (to_kind = 2 AND d = ? AND from_kind = 0 AND a = c AND b = c)",
+/// Added to the history's condition to leave out what one trustee's
+/// service did, by itself, with what it holds for the account under one
+/// of its kinds (a billing service taking the price of each transaction
+/// out of what the account prepaid, and giving part back). That is a
+/// movement out of `{trustee, account, kind}`, unless it went to the
+/// account's own balance (the account taking it out); and a movement
+/// into it out of the trustee's own balance. Which trustee and kind is
+/// the asker's to say: this service knows none. Eight parameters: kind,
+/// trustee, account, account, account, kind, trustee, account.
+pub const NOT_HELD_USE: &str = concat!(
+    " AND NOT (from_kind = ? AND a = ? AND b = ? AND NOT (c = ? AND d = ? AND to_kind = 0))",
+    " AND NOT (to_kind = ? AND c = ? AND d = ? AND from_kind = 0 AND a = c AND b = c)",
 );
 
 /// The condition for the activity of ONE address (trustee, beneficiary,
@@ -92,7 +94,7 @@ pub fn page_size(asked: Option<i32>) -> Option<i32> {
 #[allow(non_snake_case)]
 mod service {
     use crate::pages::{self, connection, cursor};
-    use crate::types::{Activity, Escrow, Holding, OwnedToken, Token};
+    use crate::types::{Activity, AddressRow, OwnedToken, Token};
     use crate::{page_size, DEFAULT_PAGE, MAX_IDS};
     use async_graphql::connection::Connection;
     use async_graphql::*;
@@ -101,7 +103,6 @@ mod service {
     use psibase::*;
     use tokens2::chain::Chain;
     use tokens2::tables::tables::TokenTable;
-    use tokens2_core::kind;
     use tokens2_core::ledger::{Addr, Ledger, LedgerRead};
     use tokens2_core::view;
 
@@ -146,52 +147,20 @@ mod service {
     #[psio::graphql_object]
     #[Object]
     impl Query {
-        /// `user`'s record for each token it has anything in or has said
-        /// something about, by the token's number: what it can spend, the
-        /// totals it holds for others and that are held for it, its state
-        /// for the token, and the escrows kept in the record. The user
-        /// only.
+        /// The rows `user` is the beneficiary of: its own balances, what
+        /// is held for it, and the transfers that wait for it; by token,
+        /// trustee, kind, tag. With `tokenId`, that token's only; with
+        /// `trustee` as well, only those that trustee holds (with `user`
+        /// itself as the trustee: its own balance and its own pockets).
+        /// `trustee` needs `tokenId`. The user only.
         ///
-        /// This and the three lists below are the start of a live view:
-        /// asked together in one query they are read at one block, which
+        /// This and `heldByMe` are the start of a live view: asked
+        /// together in one query they are read at one block, which
         /// whoever runs the query knows (the node's event socket says,
         /// with the answer, and sends the events of the blocks after
         /// it). Each is in the order of its key and can be asked for in
         /// no other; a cursor is a row's key.
-        async fn holdings(
-            &self,
-            user: AccountNumber,
-            first: Option<i32>,
-            last: Option<i32>,
-            before: Option<String>,
-            after: Option<String>,
-        ) -> async_graphql::Result<Connection<String, Holding>> {
-            self.check_user_auth(user)?;
-            let (after, before) =
-                (cursor(&after, pages::token_from_cursor)?, cursor(&before, pages::token_from_cursor)?);
-            let slice = pages::slice(first, last, after, before, (Bound::Unbounded, Bound::Unbounded))?;
-            let rows = ledger().records_of(user.value, &slice);
-            Ok(connection(rows, slice.from_end, after.is_some(), before.is_some(), pages::token_cursor, |token, record| {
-                Holding::new(token, &record)
-            }))
-        }
-
-        /// `user`'s record for one token, looked up by its key; null if
-        /// it has none. The user only.
-        async fn holding(&self, user: AccountNumber, tokenId: u32) -> async_graphql::Result<Option<Holding>> {
-            self.check_user_auth(user)?;
-            Ok(ledger().record(user.value, tokenId).map(|record| Holding::new(tokenId, &record)))
-        }
-
-        /// The escrows with rows of their own that are held for `user`
-        /// (those it may not withdraw from, and those with a tag), other
-        /// than transfers that wait: by token, trustee, type, tag. With
-        /// `tokenId`, that token's only; with `trustee` as well, only
-        /// those that trustee holds (the user's own pockets are the
-        /// ones it holds for itself). `trustee` needs `tokenId`: the
-        /// list is in the order of the tokens, so one trustee's escrows
-        /// are together only within a token. The user only.
-        async fn heldForMe(
+        async fn mine(
             &self,
             user: AccountNumber,
             tokenId: Option<u32>,
@@ -200,10 +169,9 @@ mod service {
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<Connection<String, Escrow>> {
+        ) -> async_graphql::Result<Connection<String, AddressRow>> {
             self.check_user_auth(user)?;
-            let (after, before) =
-                (cursor(&after, pages::held_from_cursor)?, cursor(&before, pages::held_from_cursor)?);
+            let (after, before) = (cursor(&after, pages::row_from_cursor)?, cursor(&before, pages::row_from_cursor)?);
             let within = match (tokenId, trustee.map(|trustee| trustee.value)) {
                 // From after the last key a lower account could have (an
                 // account's number is never 0) to this trustee's last.
@@ -211,138 +179,101 @@ mod service {
                     Bound::Excluded((token, trustee.saturating_sub(1), u8::MAX, u128::MAX)),
                     Bound::Included((token, trustee, u8::MAX, u128::MAX)),
                 ),
-                (Some(token), None) => (
-                    Bound::Included((token, 0, 0, 0)),
-                    Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)),
-                ),
+                (Some(token), None) => {
+                    (Bound::Included((token, 0, 0, 0)), Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)))
+                }
                 (None, Some(_)) => return Err(async_graphql::Error::new("`trustee` needs `tokenId`")),
                 (None, None) => (Bound::Unbounded, Bound::Unbounded),
             };
             let slice = pages::slice(first, last, after, before, within)?;
-            let rows = ledger().held_for(user.value, &slice);
+            let rows = ledger().mine(user.value, &slice);
             Ok(connection(
                 rows,
                 slice.from_end,
                 after.is_some(),
                 before.is_some(),
-                pages::held_cursor,
-                |(token, trustee, kind, tag), row| Escrow::new(token, &Addr::tagged(trustee, user.value, kind, tag), &row),
+                pages::row_cursor,
+                |(token, trustee, kind, tag), row| {
+                    AddressRow::new(token, &Addr::tagged(trustee, user.value, kind, tag), &row)
+                },
             ))
         }
 
-        /// One escrow, by its address: what `trustee` holds for
-        /// `beneficiary` of a token under a type and a tag (the tag
-        /// empty, or 32 hex digits). Nothing if there is none. For its
-        /// trustee, its beneficiary and whoever controls the token, as
-        /// the service's own `getEscrow`; anybody else is refused. One
-        /// read by key (two for one without a tag, which may be kept in
-        /// its beneficiary's record).
-        async fn escrow(
+        /// The rows `user` is the trustee of for somebody else: what it
+        /// holds for others, and the transfers it sent that still wait;
+        /// by token, beneficiary, kind, tag. With `tokenId`, that token's
+        /// only. Read from a display index outside the chain's objective
+        /// state. The user only.
+        async fn heldByMe(
+            &self,
+            user: AccountNumber,
+            tokenId: Option<u32>,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<Connection<String, AddressRow>> {
+            self.check_user_auth(user)?;
+            let (after, before) = (cursor(&after, pages::row_from_cursor)?, cursor(&before, pages::row_from_cursor)?);
+            let within = match tokenId {
+                Some(token) => {
+                    (Bound::Included((token, 0, 0, 0)), Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)))
+                }
+                None => (Bound::Unbounded, Bound::Unbounded),
+            };
+            let slice = pages::slice(first, last, after, before, within)?;
+            let rows = ledger().held_by(user.value, &slice);
+            Ok(connection(
+                rows,
+                slice.from_end,
+                after.is_some(),
+                before.is_some(),
+                pages::row_cursor,
+                |(token, beneficiary, kind, tag), row| {
+                    AddressRow::new(token, &Addr::tagged(user.value, beneficiary, kind, tag), &row)
+                },
+            ))
+        }
+
+        /// What is at one address of a token: what `trustee` holds for
+        /// `beneficiary` under a kind and a tag (the tag empty, or 32 hex
+        /// digits); an account's own balance is the address with the
+        /// account as both, kind 0 and no tag. Nothing if there is no
+        /// row. For its trustee, its beneficiary and the token's issuer,
+        /// as the service's own `getEscrow`; anybody else is refused. One
+        /// read by key.
+        async fn address(
             &self,
             tokenId: u32,
             trustee: AccountNumber,
             beneficiary: AccountNumber,
             kind: u8,
             tag: String,
-        ) -> async_graphql::Result<Option<Escrow>> {
+        ) -> async_graphql::Result<Option<AddressRow>> {
             let tag = tokens2::tag_value(&tag).ok_or_else(|| async_graphql::Error::new("a tag is empty or 32 hex digits"))?;
             let addr = Addr::tagged(trustee.value, beneficiary.value, kind, tag);
-            if addr.is_own() || (tag != 0 && kind == kind::NONE) {
-                return Err(async_graphql::Error::new("not an escrow's address"));
+            if tag != 0 && kind == tokens2_core::kind::NONE {
+                return Err(async_graphql::Error::new("not an address"));
             }
             let chain = ledger();
             let asker = self.user.map(|user| user.value);
-            // Who controls a token has it in its own list, not as an offer.
-            let controls = |account: u64| {
-                let exactly = tokens2_core::ledger::Slice {
-                    from: Bound::Included(tokenId),
-                    to: Bound::Included(tokenId),
-                    limit: 1,
-                    from_end: false,
-                };
-                chain.owned_of(account, &exactly).rows.first().is_some_and(|(_, offered)| !offered)
-            };
-            if !asker.is_some_and(|asker| asker == addr.trustee || asker == addr.beneficiary || controls(asker)) {
+            let issues = |account: u64| chain.token(tokenId).is_some_and(|t| t.issuer == account);
+            if !asker.is_some_and(|asker| addr.has(asker) || issues(asker)) {
                 return Err(async_graphql::Error::new(
-                    "permission denied: an escrow is read by its trustee, its beneficiary and the token's owner",
+                    "permission denied: an address is read by its trustee, its beneficiary and the token's issuer",
                 ));
             }
-            Ok(chain.escrow(tokenId, &addr).map(|row| Escrow::new(tokenId, &addr, &row)))
+            Ok(chain.at(tokenId, &addr).map(|row| AddressRow::new(tokenId, &addr, &row)))
         }
 
-        /// What `account` offers, as a trustee, for a type of escrow in
-        /// a token: the settings (`tokens2_core::setting` bits) an escrow
-        /// of that type opens with when somebody deposits with it, or
-        /// nothing if it takes none of that type. Public, as the
+        /// What `account` offers, as a trustee, for a kind of escrow in
+        /// a token: the terms (`tokens2_core::terms` bits) an escrow of
+        /// that kind opens with when somebody deposits with it, or
+        /// nothing if it takes none of that kind. Public, as the
         /// service's own `getOffer`: an offer is made to everybody. One
         /// read by key.
         async fn offer(&self, tokenId: u32, account: AccountNumber, kind: u8) -> Option<u8> {
-            ledger().record(account.value, tokenId).and_then(|record| record.offer(kind))
-        }
-
-        /// The transfers that wait for `user` to accept them: by token,
-        /// sender, tag. With `tokenId`, that token's only. The user only.
-        async fn waitingForMe(
-            &self,
-            user: AccountNumber,
-            tokenId: Option<u32>,
-            first: Option<i32>,
-            last: Option<i32>,
-            before: Option<String>,
-            after: Option<String>,
-        ) -> async_graphql::Result<Connection<String, Escrow>> {
-            self.check_user_auth(user)?;
-            let (after, before) =
-                (cursor(&after, pages::wait_from_cursor)?, cursor(&before, pages::wait_from_cursor)?);
-            let within = match tokenId {
-                Some(token) => (Bound::Included((token, 0, 0)), Bound::Included((token, u64::MAX, u128::MAX))),
-                None => (Bound::Unbounded, Bound::Unbounded),
-            };
-            let slice = pages::slice(first, last, after, before, within)?;
-            let rows = ledger().waiting_for(user.value, &slice);
-            Ok(connection(
-                rows,
-                slice.from_end,
-                after.is_some(),
-                before.is_some(),
-                pages::wait_cursor,
-                |(token, trustee, tag), row| {
-                    Escrow::new(token, &Addr::tagged(trustee, user.value, kind::PENDING, tag), &row)
-                },
-            ))
-        }
-
-        /// The transfers `user` sent to others that still wait: by
-        /// token, receiver, tag. With `tokenId`, that token's only. The
-        /// user only.
-        async fn waitingFromMe(
-            &self,
-            user: AccountNumber,
-            tokenId: Option<u32>,
-            first: Option<i32>,
-            last: Option<i32>,
-            before: Option<String>,
-            after: Option<String>,
-        ) -> async_graphql::Result<Connection<String, Escrow>> {
-            self.check_user_auth(user)?;
-            let (after, before) =
-                (cursor(&after, pages::wait_from_cursor)?, cursor(&before, pages::wait_from_cursor)?);
-            let within = match tokenId {
-                Some(token) => (Bound::Included((token, 0, 0)), Bound::Included((token, u64::MAX, u128::MAX))),
-                None => (Bound::Unbounded, Bound::Unbounded),
-            };
-            let slice = pages::slice(first, last, after, before, within)?;
-            let rows = ledger().waiting_from(user.value, &slice);
-            Ok(connection(
-                rows,
-                slice.from_end,
-                after.is_some(),
-                before.is_some(),
-                pages::wait_cursor,
-                |(token, beneficiary, tag), row| {
-                    Escrow::new(token, &Addr::tagged(user.value, beneficiary, kind::PENDING, tag), &row)
-                },
-            ))
+            ledger().offer(account.value, tokenId, kind)
         }
 
         /// A token's public details.
@@ -427,13 +358,13 @@ mod service {
         /// newest, and with neither `first` nor `last` the newest 50 are
         /// returned. At most 100 a page. The user only.
         ///
-        /// What `user`'s own fuel was used for is left out unless `fuelUse`
-        /// is true: on a network that bills, every transaction an account
-        /// sends takes its price out of the fuel held for the account,
-        /// which is one more movement for each thing the account does,
-        /// and one more when the service gives part of a price back.
-        /// (Fuel bought or given, and fuel the account takes out, are
-        /// always there.)
+        /// With `withoutTrustee` and `withoutKind`, what that trustee
+        /// did by itself with what it holds for `user` under that kind
+        /// is left out: on a network that bills, every transaction an
+        /// account sends takes its price out of what the account prepaid
+        /// with the billing service, one more movement for each thing
+        /// the account does. (What the account pays in and takes out
+        /// itself is always there.)
         ///
         /// ONE ACCOUNT'S ACTIVITY. With any of `trustee`, `beneficiary`,
         /// `kind`, `tag`, the answer is the movements in and out of that
@@ -452,7 +383,8 @@ mod service {
             &self,
             user: AccountNumber,
             tokenId: Option<u32>,
-            fuelUse: Option<bool>,
+            withoutTrustee: Option<AccountNumber>,
+            withoutKind: Option<u8>,
             trustee: Option<AccountNumber>,
             beneficiary: Option<AccountNumber>,
             kind: Option<u8>,
@@ -478,7 +410,7 @@ mod service {
                 let Some(token) = tokenId else {
                     return Err(async_graphql::Error::new("an account's activity is of one token: give `tokenId`"));
                 };
-                return EventQuery::new("history.tokens2.activity")
+                return EventQuery::new("history.tokens2.transferred")
                     .condition_with_params(
                         format!("{} AND token_id = {token}", crate::ONE_ADDRESS),
                         vec![trustee.to_string(), beneficiary.to_string(), kind.to_string(), tag],
@@ -500,11 +432,12 @@ mod service {
             if let Some(token) = tokenId {
                 condition.push_str(&format!(" AND token_id = {token}"));
             }
-            if !fuelUse.unwrap_or(false) {
-                condition.push_str(crate::NOT_OWN_FUEL_USE);
-                params.extend(vec![user.to_string(); 4]);
+            if let (Some(trustee), Some(kind)) = (withoutTrustee, withoutKind) {
+                condition.push_str(crate::NOT_HELD_USE);
+                let (t, k, u) = (trustee.to_string(), kind.to_string(), user.to_string());
+                params.extend([k.clone(), t.clone(), u.clone(), u.clone(), u.clone(), k, t, u]);
             }
-            EventQuery::new("history.tokens2.activity")
+            EventQuery::new("history.tokens2.transferred")
                 .condition_with_params(condition, params)
                 .first(first)
                 .last(last)
@@ -573,12 +506,9 @@ mod tests {
     }
 
     #[test]
-    fn the_condition_that_leaves_fuel_use_out_takes_four_parameters_and_is_about_fuel() {
-        assert_eq!(NOT_OWN_FUEL_USE.matches('?').count(), 4);
-        // Type 2 is fuel, and 0 a balance (tokens2_core::kind).
-        assert_eq!(tokens2_core::kind::FUEL, 2);
+    fn the_condition_that_leaves_a_trustees_own_use_out_takes_eight_parameters() {
+        assert_eq!(NOT_HELD_USE.matches('?').count(), 8);
         assert_eq!(tokens2_core::kind::NONE, 0);
-        assert!(NOT_OWN_FUEL_USE.contains("from_kind = 2") && NOT_OWN_FUEL_USE.contains("to_kind = 0"));
     }
 
     #[test]

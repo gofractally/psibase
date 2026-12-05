@@ -22,11 +22,10 @@ an address to an address, without exception.
 | 0 none | `{a, a, 0}` | **a's own balance**. For the token's issuer this is its **treasury** (**owner**) |
 | 0 none | `{t, b, 0}`, t ≠ b | an escrow with no type |
 | 1 waiting | `{sender, receiver, 1, tag}` | **the temporary escrow of a transfer that waits**. Made only by a transfer that waits; never named as a destination |
-| 2 fuel | `{vserver, account, 2}` | **billing's fuel**: only the trustee takes out, anyone pays in |
-| 3 unissued | `{issuer, issuer, 3}` | **unissued** = authorized − issued (**owner**). Mint takes from it |
-| 4 retired | `{issuer, issuer, 4}` | **retired** (**owner**): both withdraw bits 0, nothing leaves it. Burn deposits into it |
-| 5 to 15 | | reserved |
-| 16 up | `{t, b, kind[, tag]}` | whatever its trustee means by it, on the terms of the trustee's offer: a **long-lived escrow** (an exchange balance: both may withdraw, the beneficiary deposits, kept at zero, partial), a **one-way escrow** (one withdraw bit only), the symbol service's payments, an invite's deposit, billing's reserves and fees |
+| 2 unissued | `{issuer, issuer, 2}` | **unissued** = authorized − issued (**owner**). Mint takes from it |
+| 3 retired | `{issuer, issuer, 3}` | **retired** (**owner**): both withdraw bits 0, nothing leaves it. Burn deposits into it |
+| 4 to 15 | | reserved |
+| 16 up | `{t, b, kind[, tag]}` | whatever its trustee means by it, on the terms of the trustee's offer. **owner:** "tokens doesn't know about fuel when designing it": the kinds below 16 are only what the token rule itself needs, and no caller (an exchange, a billing service, a symbol service) has a kind, a rule or a name here. A **long-lived escrow** (both may withdraw, kept at zero) and a **one-way escrow** (one withdraw bit only; with the third-party bit, anyone pays in and only the trustee takes out, which is the form a billing service uses for prepaid resources) are terms a trustee offers |
 
 The issuer of a token is whoever owns the token's NFT. The token row keeps that account
 (`issuer`), written when the token is created and whenever `nft` tells this service the NFT
@@ -52,7 +51,7 @@ of an account's own balance, which the account sets (`setState`):
 | 0x04 | `ANYONE_DEPOSITS` | **owner:** the third-party bit: somebody other than the trustee and the beneficiary may deposit. On an own balance this is **accept** |
 | 0x10 | `REFUSES` | own balance only: a deposit by anyone else is refused, even one that would wait. This is **reject** |
 | 0x20 | `KEEP_ZERO` | the row stays when it is empty |
-| 0x40 | `ALL_OR_NOTHING` | **owner:** "all or nothing": funds leave this address only as the whole amount. Clear (the default, and what an own balance has), any part may be withdrawn. It constrains withdrawals only; a deposit of any amount arrives as the arrival rule says |
+| 0x40 | `ALL_OR_NOTHING` | **owner:** "all or nothing": funds leave this address only as the whole amount. Clear (the default, and what an own balance has), any part may be withdrawn. **Confirmed:** it constrains withdrawals only; a deposit of any amount arrives as the arrival rule says |
 
 **owner:** "there is also the 3rd party bit, whether an escrow allows anyone other than
 trustee or bene to deposit / withdraw", and then: "I mean stranger deposit, they cannot
@@ -84,8 +83,8 @@ balance) ask. A standing order does not keep an empty row; it goes with the row.
 
 Unissued and retired have fixed terms and no orders: unissued is `TRUSTEE_WITHDRAWS`;
 retired is `ANYONE_DEPOSITS` with both withdraw bits 0. The temporary escrow of a transfer
-that waits is `TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | ALL_OR_NOTHING`: accepting,
-refusing and cancelling each take the whole of it.
+that waits is `TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | ALL_OR_NOTHING` (**owner,
+confirmed**): accepting, refusing and cancelling each take the whole of it.
 
 ## (b) The rule table
 
@@ -108,7 +107,8 @@ Checked in this order; the first that fails names the error.
      rights unless the token settings have denied the issuer the right"). This reads the
      token row, which names the issuer, and only when the first two do not allow it.
 3. The amount is there; and it is the whole amount if `ALL_OR_NOTHING` is set, unless S takes by
-   the issuer's right (chosen, to confirm: as today's recall, the issuer may take part).
+   the issuer's right (**owner, confirmed:** the issuer, by its own right, may take part of
+   an all-or-nothing escrow).
 
 ### Arriving at `to`
 
@@ -120,8 +120,8 @@ Checked in this order; the first that fails names the error.
 | own balance of X, `ANYONE_DEPOSITS`, transfer flag `WAIT` clear | anyone else | **lands** |
 | own balance of X otherwise (ask, or `WAIT` set) | anyone else | **waits**: the funds go to `{S, X, waiting, tag}` |
 | waiting (kind 1) | anyone | **refused**: made only by a transfer that waits |
-| unissued (kind 3) | anyone | **refused**: nothing is un-issued (chosen, to confirm) |
-| retired `{issuer, issuer, 4}` | anyone who may take from `from` | **lands**; `issuer` must be the token's issuer |
+| unissued (kind 2) | anyone | **refused**: nothing is un-issued (chosen, to confirm) |
+| retired `{issuer, issuer, 3}` | anyone who may take from `from` | **lands**; `issuer` must be the token's issuer |
 | an escrow that exists | its trustee or its beneficiary | **lands** |
 | an escrow that exists | the token's issuer, by its right | **lands**, whatever the third-party bit says |
 | an escrow that exists | anyone else | **lands** if `ANYONE_DEPOSITS`, else refused; refused also if the beneficiary could withdraw it and its own balance `REFUSES` the token |
@@ -140,8 +140,8 @@ Checked in this order; the first that fails names the error.
 | retired | nobody, the issuer included | anyone who may take from the source | lands | none: not frozen, nothing leaves |
 | waiting | the sender (trustee) and the receiver (beneficiary), whole only | nobody; it is made by the transfer that waits | n/a | transfer from it; freeze and unfreeze it. Frozen, it can be neither accepted nor refused nor taken back by its parties until unfrozen (the issuer could move it) |
 | one-way escrow | the one party whose withdraw bit is set | by its terms | lands or refused | transfer from it; freeze and unfreeze |
-| long-lived escrow (exchange) | both parties, in part | trustee; beneficiary | lands or refused | transfer from it; freeze and unfreeze |
-| fuel | the trustee (billing), in part | anyone | lands | transfer from it; freeze and unfreeze: **no exemption** (chosen, to confirm) |
+| long-lived escrow (both withdraw, kept at zero) | both parties, any part | trustee; beneficiary | lands or refused | transfer from it; freeze and unfreeze |
+| one-way escrow with the third-party bit (only the trustee withdraws) | the trustee, any part | anyone | lands, without the beneficiary having accepted the token: it cannot withdraw it, so it is given nothing it could refuse | transfer from it; freeze and unfreeze: **no exemption** (chosen, to confirm) |
 
 The issuer's rights are implied on every address of its token unless the token has denied
 them (**owner**): to transfer from any address whatever its withdraw bits and its freeze
@@ -155,8 +155,9 @@ waits or is refused like anybody's.
 what its trustee says, and kind 2 can be offered by any trustee, so an exemption by kind
 would be a place to put funds out of the issuer's reach. The token a network bills in must
 therefore be one whose issuer has given both rights up, or is trusted not to use them: a
-frozen fuel escrow fails that account's every transaction at settlement, and a frozen
-balance of the billing service fails everybody's.
+frozen prepaid escrow fails that account's every transaction at settlement, and a frozen
+balance of the billing service fails everybody's. That is the billing service's choice of
+token to make, not a rule of this one.
 
 **A token gives the issuer's rights up with two settings, each of which cannot be turned
 off again** (chosen, to confirm: two, since freezing and taking are different powers and a
@@ -179,7 +180,7 @@ holder may rely on one without the other):
 | refuse / send back | transfer from the waiting escrow to the sender's balance, by the receiver, with the refuser's memo |
 | cancel | the same transfer, by the sender |
 | deposit, withdraw, release, a fill between two holdings | transfer |
-| buy fuel; billing's settlement and refund | transfer |
+| a caller's prepayment, settlement and refund (billing does these) | transfer |
 | `getBalance(token, account)` | alias: `getEscrow(token, own balance of account)` |
 | `setState(token, state)` | **not a transfer**: sets the arrival bits of S's own balance |
 | `setOffer(token, kind, terms)` | **not a transfer**: the terms S offers as a trustee |
@@ -224,7 +225,7 @@ Other bits, and `SET_ORDER` with `CLEAR_ORDER`, are refused.
   address the sender is putting funds into and wants followed from then on: the temporary
   escrow of its own waiting transfer (the sender is its trustee, so its acceptance, its
   refusal and its cancellation are then all proven, which is the proof of receipt the flag
-  was first asked for), or its exchange balance on a deposit. The row a transfer leaves is
+  was first asked for), or a long-lived escrow on a deposit. The row a transfer leaves is
   not changed by the transfer's flags, so "the bits of the row it leaves" above has one
   meaning.
 - **Is the transfer that sets a standing order itself proven: yes** (chosen, to confirm,
@@ -324,7 +325,7 @@ the code with the read-once change in; phase 2 measures both on a node.
 | mint | 2 g (token, record) + a call to `nft`, 2 p | **2 g** (token, treasury), **no call**, 2 p |
 | burn | 2 g, 2 p | 2 g, 2 p |
 | deposit into an escrow that exists | 3 g, 2 p | **2 g, 2 p** |
-| billing, before the run: can the payer pay | an action into tokens2 (`getEscrow`): 2 g | **1 g by billing itself**, of the fuel row; tokens2 is not entered |
+| billing, before the run: can the payer pay | an action into tokens2 (`getEscrow`): 2 g | **1 g by billing itself**, of the row it is trustee of; tokens2 is not entered |
 | billing, settlement | an action into tokens2: 4 g, 2 p | an action into tokens2: **2 g, 2 p** |
 | billing in one transaction | tokens2 entered **2** times by billing (3 with the user's own transfer), 6 g | entered **1** time by billing (2 with the user's), 3 g |
 
@@ -374,12 +375,13 @@ All **chosen, to confirm**.
 10. **Nothing is deposited into unissued.** *Why:* a burn is then permanent, as today.
 11. **`requireAck` becomes the flag `WAIT`.** *Why:* one byte of the sender's wishes.
 12. **The issuer's rights:** no kind exempt; two token settings (`unrecallable`,
-    `unfreezable`), neither reversible; the issuer may take part of an all-or-nothing escrow; the
+    `unfreezable`), neither reversible; the
     freeze does not bind the issuer in either direction (**owner**), on its own addresses
     as on others'; `unfreezable` still lets it unfreeze; an `unrecallable` token's issuer
     is, like anyone, still not bound by a freeze where it is a party with a withdraw bit. *Why:* section (b).
-13. **A frozen address that is empty keeps its row** while frozen, and freezing an address
-    with no row makes one. *Why:* otherwise a freeze would not hold against the next
+13. **A frozen address that is empty keeps its row** while frozen. Freezing an own balance
+    that has no row makes one; an escrow that is not open has no terms to keep and cannot
+    be frozen until it is opened. *Why:* otherwise a freeze would not hold against the next
     deposit.
 14. **Draws (#2333) are not addresses.** Section (a).
 15. **The by-trustee list is in the write-only database**, not objective state, until the
@@ -404,7 +406,8 @@ All **chosen, to confirm**.
   recall becomes a transfer from the address to retired, and freeze / unfreeze is new; the
   receiver's memo on accept and the refuser's on decline are new inputs; the two memos of a
   completed waiting transfer are shown from its two events.
-- **VirtualServer (billing):** the check before the run reads the fuel row itself (one get);
+- **VirtualServer (billing):** its fuel is an escrow of a kind of its own (16 up), no longer a
+  kind of this service; the check before the run reads that row itself (one get);
   settlement stays one transfer per payer; its offers are restated in terms bits. The
   differential test's baseline is replaced on purpose in the commit after the change.
 - **Symbol:** `setOffer` terms restated; `transfer` with `flags`; `getToken` field name.
@@ -469,16 +472,14 @@ Time is the block's, in seconds. Nothing happens at the release moment: no timer
 | attempt | answer |
 |---|---|
 | shorten or remove the delay, then withdraw | line 1: the change waits out the old delay; the owner sees `next_delay` and cancels it by setting the delay again |
-| leave by another door: a deposit into an escrow, fuel, a burn, an offer of its own | line 2 covers every transfer whose `from` is the row, whatever `to` is. An offer moves no funds |
+| leave by another door: a deposit into an escrow, a burn, an offer of its own | line 2 covers every transfer whose `from` is the row, whatever `to` is. An offer moves no funds |
 | reclaim a delayed transfer to an address of its own | line 3: a reclaim lands only at the origin row |
 | move the funds before the owner notices by sending to itself | the send is delayed like any other; the owner reclaims with the same key, or a recovered one |
-| spend the balance on fees | billing takes fuel from the fuel escrow, whose trustee is the billing service; that row has no delay. What can be burnt this way is what was already bought as fuel |
 
-**Fees.** Buying fuel from a delayed row is itself delayed. Recommended: no exemption in the
-rule. An account puts the delay on a savings pocket `{a, a, savings}` and keeps an own
-balance for spending and fuel; a wallet that puts a delay on an own balance keeps the fuel
-topped up from it ahead of need. An exemption "for the fuel kind, up to an amount" would be
-a door of exactly the kind line 2 closes.
+**No exemptions.** A row that delays delays every transfer out of it, whatever the
+destination and whoever the trustee there is. An account that needs to pay something
+without delay keeps a balance that has none: the delay goes on a savings pocket
+`{a, a, savings}`, the own balance stays for spending.
 
 **The issuer** is not bound by the delay or by `release_at`, as with the freeze bit, unless
 the token has denied it the right. **A freeze** binds a `TIMED` row like any other: frozen,
@@ -522,7 +523,7 @@ today, and its `release_at` is the later of the two (they are equal).
 4. Arrival is decided at the claim, not at the send; so a send from a delayed row to an
    account that rejects the token succeeds and can never be claimed into that balance (the
    receiver can pass it on, or the sender reclaims in time).
-5. No fuel exemption; no permissionless landing after release.
+5. No exemption of any kind; no permissionless landing after release.
 6. Times in seconds as u32; the delay capped (a year?) so that a mistyped delay cannot lock
    funds for ever.
 7. Lengthening is immediate and also cancels a pending shortening.

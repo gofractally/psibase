@@ -12,7 +12,7 @@ use async_graphql::connection::{Connection, Edge};
 use async_graphql::OutputType;
 use core::ops::Bound;
 use psibase::AccountNumber;
-use tokens2_core::ledger::{HeldKey, Rows, Slice, WaitKey};
+use tokens2_core::ledger::{RowKey, Rows, Slice};
 use tokens2_core::Tid;
 
 /// The rows of a page when neither `first` nor `last` is given.
@@ -112,34 +112,18 @@ fn account_from_cursor(text: &str) -> Option<u64> {
     Some(account.value)
 }
 
-/// `token/trustee/type/tag`: an escrow with a row of its own, in its
-/// beneficiary's list.
-pub fn held_cursor(key: &HeldKey) -> String {
+/// `token/account/kind/tag`: a row in one of its two accounts' lists;
+/// the account is the other one of the address.
+pub fn row_cursor(key: &RowKey) -> String {
     format!("{}/{}/{}/{}", key.0, AccountNumber::new(key.1), key.2, tokens2::tag_text(key.3))
 }
 
-pub fn held_from_cursor(text: &str) -> Option<HeldKey> {
+pub fn row_from_cursor(text: &str) -> Option<RowKey> {
     let mut parts = text.split('/');
     let key = (
         token_from_cursor(parts.next()?)?,
         account_from_cursor(parts.next()?)?,
         parts.next()?.parse::<u8>().ok()?,
-        tokens2::tag_value(parts.next()?)?,
-    );
-    parts.next().is_none().then_some(key)
-}
-
-/// `token/account/tag`: a transfer that waits, in the list of one of its
-/// two accounts; the account is the other one.
-pub fn wait_cursor(key: &WaitKey) -> String {
-    format!("{}/{}/{}", key.0, AccountNumber::new(key.1), tokens2::tag_text(key.2))
-}
-
-pub fn wait_from_cursor(text: &str) -> Option<WaitKey> {
-    let mut parts = text.split('/');
-    let key = (
-        token_from_cursor(parts.next()?)?,
-        account_from_cursor(parts.next()?)?,
         tokens2::tag_value(parts.next()?)?,
     );
     parts.next().is_none().then_some(key)
@@ -163,16 +147,14 @@ mod tests {
         let bob = psibase::account!("bob").value;
         let tag = 0xfeed_u128 << 64 | 7;
         assert_eq!(token_from_cursor(&token_cursor(&7)), Some(7));
-        assert_eq!(held_cursor(&(7, bob, 2, 0)), "7/bob/2/");
-        assert_eq!(held_from_cursor("7/bob/2/"), Some((7, bob, 2, 0)));
-        assert_eq!(held_from_cursor(&held_cursor(&(7, bob, 33, tag))), Some((7, bob, 33, tag)));
-        assert_eq!(wait_from_cursor(&wait_cursor(&(1, bob, tag))), Some((1, bob, tag)));
+        assert_eq!(row_cursor(&(7, bob, 2, 0)), "7/bob/2/");
+        assert_eq!(row_from_cursor("7/bob/2/"), Some((7, bob, 2, 0)));
+        assert_eq!(row_from_cursor(&row_cursor(&(7, bob, 33, tag))), Some((7, bob, 33, tag)));
         // What is not a key is not a cursor.
         for bad in ["", "x", "-1", "+1", "7/bob", "7/bob/2", "7/bob/2//", "7/Bob/2/", "7/bob/300/", "7/bob/2/zz", "99999999999/bob/2/"] {
-            assert_eq!(held_from_cursor(bad), None, "{bad}");
+            assert_eq!(row_from_cursor(bad), None, "{bad}");
         }
         assert_eq!(token_from_cursor("+1"), None);
-        assert_eq!(wait_from_cursor("1/bob"), None);
         assert_eq!(cursor(&Some("nope".to_string()), token_from_cursor), Err("not a cursor of this list"));
         assert_eq!(cursor(&None, token_from_cursor), Ok(None));
     }
