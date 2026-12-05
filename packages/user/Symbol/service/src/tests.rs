@@ -355,7 +355,7 @@ fn a_symbol_is_bought_with_no_token_to_put_it_on(chain: psibase::Chain) -> Resul
 
     // Not without paying in: nothing is pulled from alice's balance.
     let paid_in = |who: AccountNumber| Address { trustee: Wrapper::SERVICE, beneficiary: who, kind: crate::PAYMENT, tag: String::new() };
-    let held = |who: AccountNumber| ::tokens2::Wrapper::push_from(&chain, who).getEscrow(net, paid_in(who)).get().unwrap().value;
+    let held = |who: AccountNumber| ::tokens2::Wrapper::push_from(&chain, who).getEscrow(net, paid_in(who)).get().unwrap().amount.value;
     assert!(refusal(a.create(abc)).contains("insufficient"));
     assert_eq!(tokens.getBalance(net, alice).get()?.value, 100_000);
 

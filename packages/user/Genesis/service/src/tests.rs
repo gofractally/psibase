@@ -29,8 +29,9 @@ fn fuel(chain: &Chain, token: u32, account: AccountNumber) -> u64 {
         Tokens2::pack_from(account).getEscrow(token, fuel_address(account, None)),
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
-    psio::from_pssz::<Quantity>(&trace.action_traces[0].raw_retval)
+    psio::from_pssz::<psibase::services::tokens2::Escrow>(&trace.action_traces[0].raw_retval)
         .unwrap()
+        .amount
         .value
 }
 

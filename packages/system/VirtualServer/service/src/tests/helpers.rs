@@ -221,8 +221,9 @@ pub(super) fn escrow_balance(chain: &psibase::Chain, token_id: TID, address: Add
         Tokens2::pack_from(address.beneficiary).getEscrow(token_id, address),
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
-    psio::from_pssz::<Quantity>(&trace.action_traces[0].raw_retval)
+    psio::from_pssz::<psibase::services::tokens2::Escrow>(&trace.action_traces[0].raw_retval)
         .unwrap()
+        .amount
         .value
 }
 

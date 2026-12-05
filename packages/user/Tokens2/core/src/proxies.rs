@@ -235,7 +235,7 @@ fn a_proxied_read_is_answered_by_the_issuer_or_by_the_built_in_for_the_one_who_a
     // The base read: the issuer's alone, of the built-in rows, asking
     // nobody; only while reads are proxied.
     l.asked.clear();
-    assert_eq!(crate::actions::read(&mut l, ISSUER, t, &own(BOB), true), Ok(100));
+    assert_eq!(crate::actions::read(&mut l, ISSUER, t, &own(BOB), true).map(|row| row.map(|row| row.amount)), Ok(Some(100)));
     assert_eq!(crate::actions::read(&mut l, BOB, t, &own(BOB), true), Err(Error::NotOwner));
     assert_eq!(crate::actions::read(&mut l, OTHER, t, &own(BOB), true), Err(Error::NotOwner));
     assert_eq!(crate::actions::read(&mut l, ISSUER, 99, &own(BOB), true), Err(Error::TokenNotFound));
@@ -855,4 +855,89 @@ fn a_trustees_own_sub_account_reads_what_its_trustee_holds() {
     assert_eq!(l.read(other + 1, t, &held), Err(Error::Unauthorized), "another account's sub-account");
     assert_eq!(l.read(other, t, &held), Err(Error::Unauthorized));
     assert_eq!(l.read(issuer + 1, t, &held), Err(Error::Unauthorized), "the issuer's sub-account, of a token that does not see all");
+}
+
+/// A TRUSTEE'S OPENING TRANSFER STATES THE TERMS (owner, #2410), and the
+/// one byte has one reading for everybody: "the terms this transfer
+/// expects the destination to have, creating it so if the sender is the
+/// one who creates it". And A READ ANSWERS THE ROW: amount, terms,
+/// orders, or nothing where no row is stored.
+#[test]
+fn a_trustees_opening_transfer_states_the_terms_and_a_read_answers_the_row() {
+    use crate::actions::Action;
+    use crate::ledger::{Addr, Ledger, Row};
+    use crate::model::MemLedger;
+    use crate::{kind, orders, terms, Error};
+    let (issuer, trustee, ben, other) = (0x1000, 0x2000, 0x3000, 0x4000);
+    let mut l = MemLedger::default();
+    l.accounts.extend([issuer, trustee, ben, other]);
+    let t = l.push(issuer, &Action::Create { precision: 0, max_issued: 1000, flags: 0, may_proxy: 0 }).unwrap().unwrap();
+    l.push(issuer, &Action::Mint { token: t, amount: 500, memo: String::new() }).unwrap();
+    for account in [trustee, ben] {
+        l.push(account, &Action::Accept { token: t }).unwrap();
+        l.push(account, &Action::SetState { token: t, state: crate::State::Accept }).unwrap();
+        l.push(issuer, &Action::Transfer { token: t, from: Addr::own(issuer), to: Addr::own(account), amount: 100, memo: String::new(), data: vec![], flags: 0, terms: 0 }).unwrap();
+    }
+    let pay = |l: &mut MemLedger, sender: u64, to: Addr, amount: u64, terms: u8| {
+        l.push(sender, &Action::Transfer { token: t, from: Addr::own(sender), to, amount, memo: String::new(), data: vec![], flags: 0, terms })
+    };
+    let only_trustee = terms::TRUSTEE_WITHDRAWS;
+    let unoffered = kind::FIRST_FREE + 5;
+    let offered = kind::FIRST_FREE + 6;
+
+    // ONE TRANSFER OPENS A ROW ON CHOSEN TERMS, where the trustee offers
+    // nothing for the kind.
+    let a = Addr::escrow(trustee, ben, unoffered);
+    assert_eq!(l.read_row(trustee, t, &a), Ok(None), "no row: not the same as a row kept at zero");
+    pay(&mut l, trustee, a, 10, only_trustee).unwrap();
+    assert_eq!(l.read_row(trustee, t, &a), Ok(Some(Row { amount: 10, terms: only_trustee, orders: 0 })));
+    assert_eq!(l.read_row(ben, t, &a), Ok(Some(Row { amount: 10, terms: only_trustee, orders: 0 })));
+    // (The beneficiary cannot take from it: the terms are the row's.)
+    assert_eq!(
+        l.push(ben, &Action::Transfer { token: t, from: a, to: Addr::own(ben), amount: 1, memo: String::new(), data: vec![], flags: 0, terms: 0 }),
+        Err(Error::MayNotWithdraw)
+    );
+    // Nothing stated: either party takes from it, as before.
+    let b = Addr::tagged(trustee, ben, unoffered, 9);
+    pay(&mut l, trustee, b, 10, 0).unwrap();
+    assert_eq!(l.row(t, &b).unwrap().terms, terms::DEFAULT);
+    // Terms no escrow can have are refused: neither party withdraws; a
+    // bit that is not a term.
+    for bad in [terms::ANYONE_DEPOSITS, terms::KEEP_ZERO, terms::TRUSTEE_WITHDRAWS | terms::REFUSES, 0x80 | terms::DEFAULT] {
+        assert_eq!(pay(&mut l, trustee, Addr::tagged(trustee, ben, unoffered, 10), 1, bad), Err(Error::BadSettings), "{bad:#x}");
+    }
+
+    // ON A ROW THAT EXISTS, stated terms are an expectation, for its
+    // trustee as for a depositor.
+    assert_eq!(pay(&mut l, trustee, a, 1, terms::DEFAULT), Err(Error::TermsDiffer));
+    pay(&mut l, trustee, a, 1, only_trustee).unwrap();
+    pay(&mut l, trustee, a, 1, 0).unwrap();
+    assert_eq!(l.read_row(trustee, t, &a).unwrap().unwrap().amount, 12);
+
+    // WHERE THE TRUSTEE OFFERS THE KIND, its own opening transfer may not
+    // contradict its public offer.
+    let public = terms::DEFAULT | terms::ANYONE_DEPOSITS;
+    l.push(trustee, &Action::SetOffer { token: t, kind: offered, terms: Some(public) }).unwrap();
+    let c = Addr::escrow(trustee, ben, offered);
+    assert_eq!(pay(&mut l, trustee, c, 5, only_trustee), Err(Error::TermsDiffer));
+    pay(&mut l, trustee, c, 5, public).unwrap();
+    assert_eq!(l.row(t, &c).unwrap().terms, public);
+
+    // A NON-TRUSTEE'S STATED TERMS mean what they did: an expectation;
+    // it creates nothing on terms of its own.
+    assert_eq!(pay(&mut l, ben, c, 1, only_trustee), Err(Error::TermsDiffer));
+    pay(&mut l, ben, c, 1, public).unwrap();
+    assert_eq!(pay(&mut l, ben, Addr::tagged(trustee, ben, unoffered, 11), 1, only_trustee), Err(Error::NotOpen));
+    let d = Addr::tagged(trustee, other, offered, 12);
+    assert_eq!(pay(&mut l, ben, d, 1, only_trustee), Err(Error::TermsDiffer));
+    pay(&mut l, ben, d, 1, public).unwrap();
+
+    // To an own balance the byte is not looked at.
+    pay(&mut l, trustee, Addr::own(ben), 1, only_trustee).unwrap();
+
+    // THE READ ANSWERS THE ORDERS TOO, and who may read is unchanged.
+    l.push(trustee, &Action::SetOrder { token: t, addr: a, on: true, terms: None }).unwrap();
+    assert_eq!(l.read_row(ben, t, &a), Ok(Some(Row { amount: 12, terms: only_trustee, orders: orders::TRUSTEE_PROVES })));
+    assert_eq!(l.read_row(other, t, &a), Err(Error::Unauthorized));
+    l.check(t);
 }

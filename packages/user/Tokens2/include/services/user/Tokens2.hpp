@@ -80,6 +80,18 @@ namespace UserService
    };
    PSIO_REFLECT(Tokens2Token, id, precision, flags, proxies, may_proxy, issuer, issued, retired, max_issued, symbol, cancelled)
 
+   /// What is at an address, as `getEscrow` answers it: the row.
+   struct Tokens2Escrow
+   {
+      Quantity     amount;
+      /// The row's terms and its orders.
+      std::uint8_t terms  = 0;
+      std::uint8_t orders = 0;
+      /// Whether a row is stored at the address at all.
+      bool         exists = false;
+   };
+   PSIO_REFLECT(Tokens2Escrow, amount, terms, orders, exists)
+
    /// The key of an offer, as `sweep` takes it.
    struct Tokens2OfferKey
    {
@@ -224,7 +236,7 @@ namespace UserService
                         bool                        on,
                         std::optional<std::uint8_t> terms);
       void baseSetOffer(std::uint32_t token_id, std::uint8_t kind, std::optional<std::uint8_t> terms);
-      Quantity baseGetEscrow(std::uint32_t token_id, Tokens2Address address);
+      Tokens2Escrow baseGetEscrow(std::uint32_t token_id, Tokens2Address address);
       /// The issuer's own account of a movement of a token whose transfers
       /// its service runs: emitted as this service's transfer event with
       /// flag 128. Changes nothing stored; never a merkle event.
@@ -287,9 +299,9 @@ namespace UserService
       Quantity                    getBalance(std::uint32_t token_id, psibase::AccountNumber account);
       /// What is at an address; answered to its trustee and its beneficiary,
       /// and to the issuer of a token created with `issuerSeesAll`.
-      Quantity getEscrow(std::uint32_t token_id, Tokens2Address address);
+      Tokens2Escrow getEscrow(std::uint32_t token_id, Tokens2Address address);
       /// `getEscrow` asked for `asker`: only this service's query service.
-      Quantity readAs(std::uint32_t token_id, psibase::AccountNumber asker, Tokens2Address address);
+      Tokens2Escrow readAs(std::uint32_t token_id, psibase::AccountNumber asker, Tokens2Address address);
       std::optional<std::uint8_t> getOffer(std::uint32_t          token_id,
                                            psibase::AccountNumber account,
                                            std::uint8_t           kind);

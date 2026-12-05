@@ -71,6 +71,27 @@ impl From<Address> for psibase::services::tokens2::Address {
     }
 }
 
+/// WHAT IS AT AN ADDRESS, as `getEscrow` answers it: the row. A contract
+/// reads here, in its transaction, what it set up.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct Escrow {
+    pub amount: psibase::services::token_types::Quantity,
+    /// The row's terms (the bits of `setOffer`) and its orders (1 the
+    /// trustee's standing order, 2 the beneficiary's, 4 frozen). For an
+    /// account's own balance the terms carry its arrival bits.
+    pub terms: u8,
+    pub orders: u8,
+    /// Whether a row is stored at the address at all: an escrow kept at
+    /// zero exists, an address nobody opened does not.
+    pub exists: bool,
+}
+
+impl From<psibase::services::tokens2::Escrow> for Escrow {
+    fn from(e: psibase::services::tokens2::Escrow) -> Self {
+        Escrow { amount: e.amount, terms: e.terms, orders: e.orders, exists: e.exists }
+    }
+}
+
 /// The key of an offer, for `sweep`.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct OfferKey {
@@ -123,10 +144,15 @@ pub mod service {
     /// What is at an address of a token, for `asker` (the one rule behind
     /// `getBalance`, `getEscrow`, `readAs` and `baseGetEscrow`:
     /// `tokens2_core::actions::read`).
-    fn held_at(asker: AccountNumber, token_id: u32, a: &Addr, base: bool) -> Quantity {
+    fn held_at(asker: AccountNumber, token_id: u32, a: &Addr, base: bool) -> crate::Escrow {
         let mut chain = reading();
         match tokens2_core::actions::read(&mut chain, asker.value, token_id, a, base) {
-            Ok(amount) => amount.into(),
+            Ok(row) => crate::Escrow {
+                amount: row.map_or(0, |r| r.amount).into(),
+                terms: row.map_or(0, |r| r.terms),
+                orders: row.map_or(0, |r| r.orders),
+                exists: row.is_some(),
+            },
             Err(error) => abort_message(error.message()),
         }
     }
@@ -315,7 +341,7 @@ pub mod service {
     /// What this service's own ledger holds at any address of the token,
     /// for the token's issuer, while the token proxies reads.
     #[action]
-    fn baseGetEscrow(token_id: u32, address: Address) -> Quantity {
+    fn baseGetEscrow(token_id: u32, address: Address) -> crate::Escrow {
         held_at(get_sender(), token_id, &addr(&address), true)
     }
 
@@ -529,16 +555,19 @@ pub mod service {
     /// ALIAS of `getEscrow` for an account's own balance.
     #[action]
     fn getBalance(token_id: u32, account: AccountNumber) -> Quantity {
-        held_at(get_sender(), token_id, &Addr::own(account.value), false)
+        held_at(get_sender(), token_id, &Addr::own(account.value), false).amount
     }
 
-    /// What is at an address. For its trustee, its beneficiary and the
-    /// issuer of a token that lets its issuer see all; nobody else is
-    /// told. PROXIED where the token routes reads to its issuer's
-    /// service (`proxies & 8`): the issuer's `onRead` answers, or lets
-    /// this service answer.
+    /// What is at an address: THE ROW (its amount, its terms, its orders,
+    /// and whether a row is stored there at all), so that a contract can
+    /// check in its transaction what it set up. For its trustee (and the
+    /// trustee's own sub-accounts), its beneficiary and the issuer of a
+    /// token that lets its issuer see all; nobody else is told. PROXIED
+    /// where the token routes reads to its issuer's service (`proxies &
+    /// 8`): the issuer's `onRead` answers with the same shape (the row
+    /// as ITS books have it), or lets this service answer.
     #[action]
-    fn getEscrow(token_id: u32, address: Address) -> Quantity {
+    fn getEscrow(token_id: u32, address: Address) -> crate::Escrow {
         held_at(get_sender(), token_id, &addr(&address), false)
     }
 
@@ -547,7 +576,7 @@ pub mod service {
     /// that a query about a token whose reads are proxied is answered by
     /// its issuer like any other read.
     #[action]
-    fn readAs(token_id: u32, asker: AccountNumber, address: Address) -> Quantity {
+    fn readAs(token_id: u32, asker: AccountNumber, address: Address) -> crate::Escrow {
         if get_sender() != crate::QUERY_SERVICE {
             abort_message(Error::Unauthorized.message());
         }

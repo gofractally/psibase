@@ -256,7 +256,10 @@ impl Ledger for Chain {
             Ask::SetOffer { sender, kind, terms } => to.onSetOffer(token, acct(sender), kind, terms),
             Ask::Read { asker, addr } => {
                 return Ok(match to.onRead(token, acct(asker), Address::of(&addr).into()) {
-                    Some(amount) => Reply::Handled(amount.value),
+                    // (The row as the issuer's books have it.)
+                    Some(e) => Reply::Answered(
+                        e.exists.then_some(Row { amount: e.amount.value, terms: e.terms, orders: e.orders }),
+                    ),
                     None => Reply::Continue,
                 })
             }

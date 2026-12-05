@@ -1613,7 +1613,7 @@ await step("3j.1", "the plugin's helpers: B's balances with what is needed to sh
 // one account buys another fuel.
 if (cli) {
     await step("3j.2", `the plugin's deposit-for: B puts 0.25 into what ${custodian} holds for A; it leaves B's balance and is A's there; into a holding that takes no third-party deposits it is refused`, b, async (page) => {
-        const heldForA = () => Number(pushed([{ sender: custodian, service: "tokens2", method: "getEscrow", data: { token_id: token, address: escrow(custodian, A, LOCKED) } }], "tokens2", "getEscrow")?.value ?? -1);
+        const heldForA = () => Number(pushed([{ sender: custodian, service: "tokens2", method: "getEscrow", data: { token_id: token, address: escrow(custodian, A, LOCKED) } }], "tokens2", "getEscrow")?.amount?.value ?? -1);
         const before = heldForA();
         const call = (kind) =>
             page.evaluate(
@@ -1651,7 +1651,7 @@ if (cli) {
     const WHOLE = 19;
     const asCustodian = (method, data) => cli.push([{ sender: custodian, service: "tokens2", method, data }]);
     const heldForB = (kind) =>
-        Number(pushed([{ sender: custodian, service: "tokens2", method: "getEscrow", data: { token_id: token, address: escrow(custodian, B, kind) } }], "tokens2", "getEscrow")?.value ?? -1);
+        Number(pushed([{ sender: custodian, service: "tokens2", method: "getEscrow", data: { token_id: token, address: escrow(custodian, B, kind) } }], "tokens2", "getEscrow")?.amount?.value ?? -1);
     const part = (page, name) => main(page).locator(`[data-testid="custody-${name}"]`);
     const custodyPage = (way, query) => `${APP}/${way}?custodian=${custodian}&token=${token}&${query}`;
     const button = (page, name) => main(page).getByRole("button", { name });

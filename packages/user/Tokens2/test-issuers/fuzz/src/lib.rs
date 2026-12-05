@@ -89,13 +89,13 @@ pub mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn onRead(token_id: u32, asker: AccountNumber, address: Address) -> Option<Quantity> {
+    fn onRead(token_id: u32, asker: AccountNumber, address: Address) -> Option<tokens2::Escrow> {
         only_tokens();
         let own = address.trustee == address.beneficiary && address.kind == tokens2::KIND_NONE && address.tag.is_empty();
         if own {
             None
         } else {
-            Some(Quantity::new(42))
+            Some(tokens2::Escrow { amount: Quantity::new(42), terms: 0, orders: 0, exists: true })
         }
     }
 }

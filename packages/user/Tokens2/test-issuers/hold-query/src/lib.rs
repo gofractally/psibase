@@ -66,7 +66,7 @@ mod service {
                     tag: q.get("tag").cloned().unwrap_or_default(),
                 };
                 let amount = tokens2::Wrapper::call().getEscrow(number(&q, "token").unwrap_or(0), address);
-                amount.value.to_string()
+                amount.amount.value.to_string()
             }
             _ => return None,
         };

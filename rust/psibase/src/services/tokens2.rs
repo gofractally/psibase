@@ -91,6 +91,28 @@ pub struct TokenRow {
     pub cancelled: u32,
 }
 
+/// What is at an address, as `getEscrow` answers it: the row.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Escrow {
+    pub amount: crate::services::token_types::Quantity,
+    /// The row's terms and its orders.
+    pub terms: u8,
+    pub orders: u8,
+    /// Whether a row is stored at the address at all.
+    pub exists: bool,
+}
+
 /// The key of an offer, as `sweep` takes it.
 #[derive(
     Debug,
@@ -240,7 +262,7 @@ pub fn address_key(token_id: u32, address: &Address) -> Option<Vec<u8>> {
 #[crate::service(name = "tokens2", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
 pub mod Service {
-    use super::{Address, OfferKey, TokenRow};
+    use super::{Address, Escrow, OfferKey, TokenRow};
     use crate::services::token_types::{Precision, Quantity};
     use crate::{AccountNumber, Checksum256, Memo};
 
@@ -327,7 +349,7 @@ pub mod Service {
     }
 
     #[action]
-    fn baseGetEscrow(token_id: u32, address: Address) -> Quantity {
+    fn baseGetEscrow(token_id: u32, address: Address) -> Escrow {
         unimplemented!()
     }
 
@@ -450,14 +472,14 @@ pub mod Service {
     /// for the issuer of a token that was created letting it see all;
     /// nobody else is told.
     #[action]
-    fn getEscrow(token_id: u32, address: Address) -> Quantity {
+    fn getEscrow(token_id: u32, address: Address) -> Escrow {
         unimplemented!()
     }
 
     /// What `account` offers as a trustee for a type of escrow in a
     /// token: its settings, or nothing. Public.
     #[action]
-    fn readAs(token_id: u32, asker: AccountNumber, address: Address) -> Quantity {
+    fn readAs(token_id: u32, asker: AccountNumber, address: Address) -> Escrow {
         unimplemented!()
     }
 
@@ -569,7 +591,7 @@ pub mod issuer {
     #[crate::service(name = "issuer", dispatch = false, psibase_mod = "crate")]
     #[allow(unused_variables)]
     pub mod Service {
-        use super::super::Address;
+        use super::super::{Address, Escrow};
         use crate::services::token_types::Quantity;
         use crate::AccountNumber;
 
@@ -608,8 +630,11 @@ pub mod issuer {
         }
 
         /// `asker` asks what is at `address` (`getBalance`, `getEscrow`).
+        /// `Some`: the row as the issuer's books have it, in the shape
+        /// `getEscrow` answers (amount, terms, orders, whether there is
+        /// one); `None`: "continue", the token service answers.
         #[action]
-        fn onRead(token_id: u32, asker: AccountNumber, address: Address) -> Option<Quantity> {
+        fn onRead(token_id: u32, asker: AccountNumber, address: Address) -> Option<Escrow> {
             unimplemented!()
         }
     }

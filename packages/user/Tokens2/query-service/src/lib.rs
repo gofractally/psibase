@@ -351,9 +351,9 @@ mod service {
                 (asker, chain.token(tokenId).is_some_and(|t| t.proxies & tokens2_core::proxy::READ != 0))
             {
                 let address = tokens2::Address::of(&addr);
-                let amount = tokens2::Wrapper::call().readAs(tokenId, AccountNumber::new(asker), address);
-                let row = tokens2_core::ledger::Row { amount: amount.value, terms: 0, orders: 0 };
-                return Ok(Some(AddressRow::new(tokenId, &addr, &row)));
+                let held = tokens2::Wrapper::call().readAs(tokenId, AccountNumber::new(asker), address);
+                let row = tokens2_core::ledger::Row { amount: held.amount.value, terms: held.terms, orders: held.orders };
+                return Ok(held.exists.then(|| AddressRow::new(tokenId, &addr, &row)));
             }
             if !asker.is_some_and(|asker| addr.has(asker) || sees_all(&chain, tokenId, asker)) {
                 return Err(async_graphql::Error::new(

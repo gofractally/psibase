@@ -67,17 +67,20 @@ pub enum Action {
     /// THE RULE. Moves `amount` of `token` from one address to another;
     /// `flags` are `flag` bits.
     ///
-    /// `terms`: THE TERMS THE SENDER EXPECTS of the address the funds
-    /// arrive at; 0 states nothing (no row has the terms 0: an escrow
-    /// lets at least one party withdraw, and only retired has neither).
-    /// Stated, the transfer is refused where `to` is an escrow in
-    /// somebody else's namespace (its trustee is not the sender) whose
-    /// terms, the row's or those it would open with, are not exactly
-    /// these: what a depositor was shown is what is enforced, and a
-    /// trustee cannot have changed the row's terms under its public
-    /// offer between the look and the deposit. To an own balance, to
-    /// retired, or into an escrow the sender is the trustee of, it is
-    /// not looked at.
+    /// `terms`: THE TERMS THIS TRANSFER EXPECTS THE DESTINATION TO HAVE,
+    /// creating it so if the sender is the one who creates it; 0 states
+    /// nothing (no row has the terms 0: an escrow lets at least one
+    /// party withdraw, and only retired has neither). Stated, and `to`
+    /// an escrow:
+    /// - a row that exists must have exactly these terms;
+    /// - a row a deposit opens under its trustee's offer must open with
+    ///   exactly these (what a depositor was shown is what is enforced;
+    ///   and a trustee does not open a row on terms its own offer
+    ///   denies);
+    /// - a row its TRUSTEE opens where it offers nothing for the kind
+    ///   OPENS WITH THESE TERMS (with none stated: either party takes
+    ///   from it). One transfer sets an escrow up on chosen terms.
+    /// To an own balance or to retired it is not looked at.
     Transfer { token: Tid, from: Addr, to: Addr, amount: Amount, memo: String, data: Vec<u8>, flags: u8, terms: u8 },
     /// ACCEPTING A TOKEN: the sender agrees to the token's issuer's
     /// terms. It is what lets an account hold the token as a trustee at
@@ -574,23 +577,36 @@ fn arrive<L: Ledger>(
             // prior act: its standing offer for the kind.
             match w.l.offer(to.trustee, w.token, to.kind) {
                 // Opened under the trustee's offer, on the trustee's
-                // terms, never the depositor's.
+                // terms, never the depositor's (and never, by the trustee
+                // itself, on terms its public offer denies: stated terms
+                // must be the offer's, which the check below holds).
                 Some(offered) => offered,
                 // No offer: only its trustee opens it, by its own act;
                 // and a trustee holds only a token it has accepted. (A
                 // trustee with an offer accepted before it could offer.)
+                // IT OPENS ON THE TERMS THE TRUSTEE'S TRANSFER STATES
+                // (owner, #2410: one transfer opens an escrow on chosen
+                // terms), which must be terms an escrow can have; with
+                // none stated, either party takes from it.
                 None => {
                     require(sender == to.trustee, Error::NotOpen)?;
                     require(w.row(&Addr::own(to.trustee)).is_some(), Error::NotAccepted)?;
-                    terms::DEFAULT
+                    if expect != 0 {
+                        check_terms(expect)?;
+                        expect
+                    } else {
+                        terms::DEFAULT
+                    }
                 }
             }
         }
     };
-    // THE TERMS THE DEPOSITOR EXPECTS, where it states them and pays into
-    // somebody else's namespace: the row's own, or those it opens with.
+    // THE TERMS THE SENDER EXPECTS OF THE DESTINATION, where it states
+    // them: the row's own, or those it opens with. ONE READING FOR
+    // EVERYBODY: "the terms this transfer expects the destination to
+    // have, creating it so if the sender is the one who creates it".
     if expect != 0 {
-        require(sender == to.trustee || opens_with == expect, Error::TermsDiffer)?;
+        require(opens_with == expect, Error::TermsDiffer)?;
     }
     // The trustee and the beneficiary always deposit. Anybody else only
     // where the third-party bit says so, or by the issuer's right.
@@ -675,7 +691,7 @@ fn transfer<L: Ledger>(
         terms: expect,
     })?;
     match asked {
-        Some(Reply::Handled(_)) => return Ok(None),
+        Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
         // FROM THE FIRST READ: the issuer may have changed anything.
         // (The addresses are carried: an issuer is for good.)
         Some(Reply::Continue) => {
@@ -776,7 +792,7 @@ fn accept<L: Ledger>(l: &mut L, sender: Account, token: Tid, mode: Mode) -> Resu
             Some(Holder::Approved) => {}
             None => match gate(l, &t, sender, proxy::ACCEPT, mode, || Ask::Accept { account: sender })? {
                 // (The issuer keeps its own record of who holds.)
-                Some(Reply::Handled(_)) => return Ok(None),
+                Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
                 // From the first read: the issuer may have recorded
                 // something for the account while it was asked.
                 Some(Reply::Continue) => return accept(l, sender, token, Mode::Plain),
@@ -864,7 +880,7 @@ fn set_offer<L: Ledger>(
 ) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
     match gate(l, &t, sender, proxy::SET_UP, mode, || Ask::SetOffer { sender, kind: kind_, terms: offered })? {
-        Some(Reply::Handled(_)) => return Ok(None),
+        Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
         Some(Reply::Continue) => return set_offer(l, sender, token, kind_, offered, Mode::Plain),
         None => {}
     }
@@ -923,7 +939,7 @@ fn set_order<L: Ledger>(
     require(!addr.is_of_token(), Error::BadAddress)?;
     let t = get_token(l, token)?;
     match gate(l, &t, sender, proxy::SET_UP, mode, || Ask::SetOrder { sender, addr: *addr, on, terms: given })? {
-        Some(Reply::Handled(_)) => return Ok(None),
+        Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
         Some(Reply::Continue) => return set_order(l, sender, token, addr, on, given, Mode::Plain),
         None => {}
     }
@@ -1152,18 +1168,24 @@ fn issuer_event<L: Ledger>(
 /// service is asked, and may answer in the built-in's place (a token
 /// whose balances are in its issuer's own tables). `base`: the issuer's
 /// base read of the built-in rows, of any address of its token.
-pub fn read<L: Ledger>(l: &mut L, asker: Account, token: Tid, addr: &Addr, base: bool) -> Result<Amount> {
+///
+/// THE ANSWER IS THE ROW: its amount, its terms and its orders, so that a
+/// contract can check, in the transaction, what it set up; `None` where
+/// nothing is stored at the address (which is not the same as a row kept
+/// at zero). The row is what was read anyway: no read more.
+pub fn read<L: Ledger>(l: &mut L, asker: Account, token: Tid, addr: &Addr, base: bool) -> Result<Option<Row>> {
     read_as(l, asker, token, addr, if base { Mode::Base } else { Mode::Ask })
 }
 
-fn read_as<L: Ledger>(l: &mut L, asker: Account, token: Tid, addr: &Addr, mode: Mode) -> Result<Amount> {
+fn read_as<L: Ledger>(l: &mut L, asker: Account, token: Tid, addr: &Addr, mode: Mode) -> Result<Option<Row>> {
     check_addr(addr)?;
     // (A cancelled token is still read. One that does not exist holds
     // nothing, and a party of the address is told so.)
     let t = l.token(token);
     if let Some(t) = &t {
         match gate(l, t, asker, proxy::READ, mode, || Ask::Read { asker, addr: *addr })? {
-            Some(Reply::Handled(amount)) => return Ok(amount),
+            Some(Reply::Handled(amount)) => return Ok(Some(Row { amount, terms: 0, orders: 0 })),
+            Some(Reply::Answered(row)) => return Ok(row),
             Some(Reply::Continue) => return read_as(l, asker, token, addr, Mode::Plain),
             None => {}
         }
@@ -1175,7 +1197,7 @@ fn read_as<L: Ledger>(l: &mut L, asker: Account, token: Tid, addr: &Addr, mode: 
     // `trustee+1`: only an account makes its own sub-accounts). The
     // trustee's, as the owner said; a beneficiary's sub-account is nobody.
     require(addr.has(asker) || addr.trustee == crate::parent(asker) || sees_all, Error::Unauthorized)?;
-    Ok(crate::ledger::at(l, token, addr).map_or(0, |row| row.amount))
+    Ok(crate::ledger::at(l, token, addr))
 }
 
 // ---- cancelling an issuance ----

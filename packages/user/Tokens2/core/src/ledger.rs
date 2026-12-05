@@ -99,6 +99,10 @@ pub enum Reply {
     /// The issuer did it: the built-in does not run. The amount is the
     /// answer of a read and nothing otherwise.
     Handled(Amount),
+    /// The issuer's answer to a READ in full: the row it says is at the
+    /// address (amount, terms, orders), or `None` for "nothing there".
+    /// (`Handled(amount)` answers a read with that amount and no terms.)
+    Answered(Option<Row>),
 }
 
 /// Where funds are: `trustee.beneficiary[.kind[.tag]]`. The trustee holds
