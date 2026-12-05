@@ -299,7 +299,9 @@ fn frames_of(backtrace: Option<&WasmBacktrace>) -> Vec<Frame> {
 /// What a store holds (the shim's `Data`, with the host object in place of
 /// a pointer to it).
 pub struct StoreData<T> {
-    host: T,
+    /// Dropped by [`Held`], on the thread that used the instance, before
+    /// the store goes to be taken down.
+    host: std::mem::ManuallyDrop<T>,
     memory: Option<Memory>,
     native_stack: usize,
     limits: StoreLimits,
@@ -390,7 +392,7 @@ impl<T: 'static> Runtime<T> {
         let engine = &self.handle.engine;
         let native_stack = self.handle.options.native_stack as usize;
         let data = StoreData {
-            host,
+            host: std::mem::ManuallyDrop::new(host),
             memory: None,
             native_stack,
             limits: StoreLimitsBuilder::new()
@@ -407,7 +409,7 @@ impl<T: 'static> Runtime<T> {
             entry_funcs: [None; ENTRY_COUNT],
             failure_backtrace: Vec::new(),
         };
-        let mut store = Store::new(engine, data);
+        let mut store = Held::new(Store::new(engine, data));
         store.limiter(|d| &mut d.limits);
         // How a store is interrupted (`Interrupter::fire`): its flag is
         // raised, then the engine's epoch is incremented once. Every tick
@@ -427,21 +429,21 @@ impl<T: 'static> Runtime<T> {
             }
         });
         let outcome = on_native_stack(native_stack, || {
-            self.linker.instantiate(&mut store, &module.0.module)
+            self.linker.instantiate(&mut *store, &module.0.module)
         });
         match outcome {
             Ok(instance) => {
                 // Host functions take pointers into the module's memory
                 // whether or not the module exports it.
                 let memory = instance
-                    .get_memory(&mut store, "memory")
-                    .or_else(|| instance.psizam_memory0(&store).map(|(memory, _)| memory));
+                    .get_memory(&mut *store, "memory")
+                    .or_else(|| instance.psizam_memory0(&*store).map(|(memory, _)| memory));
                 // A memory outside a pool is mapped for this instance
                 // alone; a pool's slots are known since the engine was made
                 // and nothing is done here for them (`ranges.rs`).
                 let live_memory = match memory {
                     Some(memory) if self.handle.pool.is_none() => Some(
-                        crate::engine::ranges::LiveMemory::new(memory.data_ptr(&store) as usize),
+                        crate::engine::ranges::LiveMemory::new(memory.data_ptr(&*store) as usize),
                     ),
                     _ => None,
                 };
@@ -675,8 +677,130 @@ pub struct Instance<T: 'static> {
     /// Before `store`: the memory leaves the statistics, then is unmapped.
     #[allow(dead_code)] // held for its `Drop`
     pub(crate) live_memory: Option<crate::engine::ranges::LiveMemory>,
-    store: Store<StoreData<T>>,
+    store: Held<T>,
     initialized: bool,
+}
+
+/// A store, and what happens to it when its instance is done with.
+///
+/// Taking a store down is the expensive part of an instance's life: the
+/// engine gives the instance's memory back (a pool's slot is cleared by
+/// mapping fresh pages over it, a memory outside a pool is unmapped), and
+/// the node does that for every service of every transaction. None of it
+/// is observable by what runs next, so it is not done on the thread that
+/// executes: the host object is dropped here, where it lives, and the rest
+/// of the store goes to one thread that takes stores down
+/// ([`teardown`]). The thread that executes takes its next instance from
+/// the pool's other slots meanwhile.
+struct Held<T: 'static>(std::mem::ManuallyDrop<Store<StoreData<T>>>);
+
+impl<T: 'static> Held<T> {
+    fn new(store: Store<StoreData<T>>) -> Held<T> {
+        Held(std::mem::ManuallyDrop::new(store))
+    }
+}
+
+impl<T: 'static> std::ops::Deref for Held<T> {
+    type Target = Store<StoreData<T>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T: 'static> std::ops::DerefMut for Held<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<T: 'static> Drop for Held<T> {
+    fn drop(&mut self) {
+        // SAFETY: the host object and the store are each dropped once, here
+        // (`self.0` and `host` are `ManuallyDrop` and nothing else drops
+        // them), the host first and on this thread.
+        let store = unsafe {
+            std::mem::ManuallyDrop::drop(&mut self.0.data_mut().host);
+            std::mem::ManuallyDrop::take(&mut self.0)
+        };
+        teardown::give(store);
+    }
+}
+
+/// How many stores were taken down by the thread that does that, and how
+/// many by the thread that dropped them because too many waited.
+pub fn teardown_counts() -> (u64, u64) {
+    use std::sync::atomic::Ordering;
+    (teardown::GIVEN.load(Ordering::Relaxed), teardown::INLINE.load(Ordering::Relaxed))
+}
+
+/// The thread that takes stores down.
+mod teardown {
+    use super::StoreData;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+    use std::sync::OnceLock;
+    use wasmtime::Store;
+
+    /// How many stores may wait. Each holds a slot of its pool (256 by
+    /// default) until it is taken down; past this the thread that drops
+    /// takes its store down itself, which is what bounds the slots in use.
+    const WAITING: usize = 64;
+
+    /// A store whose host object has been dropped.
+    struct Dead(Box<dyn Send>);
+
+    /// What is left of a `Store<StoreData<T>>` once `host` is dropped: the
+    /// bytes of a `T` that nothing reads or drops again (`ManuallyDrop`).
+    struct Husk<T: 'static>(Store<StoreData<T>>);
+    // SAFETY: the only part of a `Store<StoreData<T>>` that is not `Send`
+    // for every `T` is the `T` in it. It is dead: dropped by `Held::drop`,
+    // never read again (the store is only dropped from here on, dropping a
+    // store runs no wasm and calls no host function, and `StoreData` drops
+    // `host` as a `ManuallyDrop`, that is, not at all). The other fields of
+    // `StoreData` are `Send`, which `assert_rest_is_send` holds the
+    // compiler to.
+    unsafe impl<T: 'static> Send for Husk<T> {}
+
+    #[allow(dead_code)]
+    fn assert_rest_is_send() {
+        fn send<S: Send>() {}
+        // `StoreData<()>` has every field of `StoreData<T>` but the `T`.
+        send::<Store<StoreData<()>>>();
+    }
+
+    fn sender() -> &'static SyncSender<Dead> {
+        static SENDER: OnceLock<SyncSender<Dead>> = OnceLock::new();
+        SENDER.get_or_init(|| {
+            let (sender, receiver) = sync_channel::<Dead>(WAITING);
+            std::thread::Builder::new()
+                .name("wasm-teardown".into())
+                .spawn(move || {
+                    for dead in receiver {
+                        drop(dead);
+                    }
+                })
+                .expect("the thread that takes stores down");
+            sender
+        })
+    }
+
+    /// Stores given to the thread, and stores the dropping thread took
+    /// down itself because too many waited.
+    pub(super) static GIVEN: AtomicU64 = AtomicU64::new(0);
+    pub(super) static INLINE: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn give<T: 'static>(store: Store<StoreData<T>>) {
+        match sender().try_send(Dead(Box::new(Husk(store)))) {
+            Ok(()) => {
+                GIVEN.fetch_add(1, Ordering::Relaxed);
+            }
+            // Too many wait, or the thread is gone: taken down here.
+            Err(TrySendError::Full(dead)) | Err(TrySendError::Disconnected(dead)) => {
+                INLINE.fetch_add(1, Ordering::Relaxed);
+                drop(dead)
+            }
+        }
+    }
 }
 
 impl<T: 'static> Instance<T> {
@@ -768,14 +892,14 @@ impl<T: 'static> Instance<T> {
     /// The instance's linear memory; empty if it has none.
     pub fn memory(&self) -> &[u8] {
         match self.store.data().memory {
-            Some(memory) => memory.data(&self.store),
+            Some(memory) => memory.data(&*self.store),
             None => &[],
         }
     }
 
     pub fn memory_mut(&mut self) -> &mut [u8] {
         match self.store.data().memory {
-            Some(memory) => memory.data_mut(&mut self.store),
+            Some(memory) => memory.data_mut(&mut *self.store),
             None => &mut [],
         }
     }
