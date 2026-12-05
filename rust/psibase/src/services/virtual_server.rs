@@ -564,9 +564,6 @@ mod service {
     #[event(history)]
     fn block_summary(net_usage_ppm: u32, cpu_usage_ppm: u32, disk_usage_ppm: u32) {}
 
-    /// Billing was set up in `token` (emitted by `init_billing`).
-    #[event(merkle)]
-    fn billing_token(token: u32) {}
 }
 
 /// The escrow kind, of this service's own, of an account's fuel

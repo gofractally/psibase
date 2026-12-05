@@ -1700,3 +1700,33 @@ TEST_CASE("events: a group declared at the start; what its indexes cost")
       std::cout << "escrow: " << n << " rows emitted, stored and indexed with " << what[config]
                 << ": " << seconds[config] * 1e6 / n << " us a row" << std::endl;
 }
+
+// A FIRST EVENT MAY COME FROM A CONTEXT THAT MAY NOT ALLOCATE (the billing
+// service settling a transaction: gofractally/psibase#2404, where a payer's
+// standing order made a settlement emit the chain's first merkle event and
+// the transaction failed on the row that event made). So every row this
+// service makes on a first emit is there after `init`: the number of the
+// next event, for the merkle events and for the history events. A first
+// event then changes a row; it makes none.
+TEST_CASE("events: a first event makes no row: init made them")
+{
+   DefaultTestChain chain;
+   // EventNumberTable is the service's table 1 (EventsTables.hpp), keyed by the event database.
+   auto next = [&](EventDb db)
+   {
+      return chain.kvGet<EventNumberRecord>(
+          psibase::DbId::service,
+          std::tuple{Events::service, std::uint16_t{1}, std::uint8_t{0}, db});
+   };
+   auto merkle = next(EventDb::merkleEvent);
+   REQUIRE(!!merkle);
+   CHECK(merkle->nextEventNumber == 1);
+   REQUIRE(!!next(EventDb::historyEvent));
+
+   // The first merkle event of the chain: the row is changed where it is.
+   auto alice = chain.from(chain.addAccount("alice"));
+   expect(alice.to<Events>()
+              .event(EventDb::merkleEvent, MethodNumber{"first"}, std::vector<char>{})
+              .trace());
+   CHECK(next(EventDb::merkleEvent)->nextEventNumber == 2);
+}

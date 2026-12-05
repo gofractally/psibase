@@ -248,15 +248,17 @@ callers' use of it), **large** (the storage layout or every caller).
     (their own empty icon, `data:,`, against `default-src 'none'`): their policy now allows
     `img-src data:`. A change to `x-signup`, outside this package.
 
-53. **R4 found a fault: the chain's first merkle event, if emitted by a settlement,
-    failed the transaction.** The events service keeps the number of the next merkle event
-    in a row the first merkle event makes, and a settlement may allocate nothing. A payer
-    with a standing order on its fuel made every settlement emit one; the test of exactly
-    that failed ("resource billing attempted during end-of-tx settlement"). Chosen:
-    `init_billing` emits one merkle event of its own (`billing_token`), so the row exists
-    before billing is on; no cost per transaction. Alternative: a system-write budget
-    around every settlement transfer (two more calls per transaction). After it, the test
-    passes on the main fuel and on a named reserve.
+53. **R4 found a fault, fixed where it belongs, in the events service.** The chain's
+    first merkle event, if a settlement emitted it, made the row that numbers merkle
+    events, where nothing may be allocated, and the transaction failed. A payer with a
+    standing order on its fuel made exactly that happen. `Events::init` now makes every
+    row a first emit would make (the number of the next merkle event and of the next
+    history event; the merkle tree's row it made already). The test in t-Events failed
+    before the fix at "the row is there after init". (A first attempt worked around it in
+    billing, by having `init_billing` emit a merkle event of its own; that is removed: a
+    spurious provable event is not wanted.) Billing's test of a payer with a standing
+    order on its fuel, on a chain whose first merkle event is that settlement, passes
+    with the workaround gone. A change to `events`, outside this package.
 
 ### From the review, not fixed
 

@@ -306,17 +306,6 @@ mod service {
         // The row settlement adds this receiver's fees to
         FeesOwed::open(fee_receiver);
 
-        // ONE MERKLE EVENT, NOW, so that no settlement is ever the first
-        // to emit one. The events service keeps the number of the next
-        // merkle event in a row that the first merkle event of the chain
-        // makes. A payer may place its own standing order on its fuel
-        // (it is that row's beneficiary), and every settlement of its
-        // transactions then emits a merkle event: were that the chain's
-        // first, the row would be allocated during settlement, where
-        // nothing may be allocated, and the transaction would fail. Made
-        // here, the row is there before billing is on.
-        Wrapper::emit().merkle().billing_token(token);
-
         let mut pricing = CapacityPricing::get_assert(Disk);
         pricing.reduce_reserve_budget(pricing.max_reserve - max_supply);
     }
@@ -1002,10 +991,6 @@ mod service {
     #[event(history)]
     fn block_summary(net_usage_ppm: u32, cpu_usage_ppm: u32, disk_usage_ppm: u32) {}
 
-    /// Billing was set up in `token`. See `init_billing` for why this is
-    /// a merkle event.
-    #[event(merkle)]
-    fn billing_token(token: u32) {}
 }
 
 #[cfg(test)]
