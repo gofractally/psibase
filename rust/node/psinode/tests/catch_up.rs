@@ -1,0 +1,242 @@
+//! Catch-up (`ForkDb::execute_fork`, `blocknet::recv_block`): a node that is
+//! given blocks of the past keeps no state per block below the irreversible
+//! point. What it is left with must be what a node that stores every block
+//! has: the same head, the same state (by its checksum, which is over every
+//! row of the consensus databases), the same checksums computed and verified
+//! for the blocks with a scheduled snapshot, at any height it is stopped at,
+//! and after it is killed in the middle.
+//!
+//! The blocks are those of C++ nodes, recorded by `capture_chain.py`. Needs a
+//! full capture: `PSINODE_DIFFTEST_CORPUS=<dir>` (see
+//! `../psinode-difftest/NOTES.md`). Without it the tests print SKIPPED; with
+//! `PSINODE_REQUIRE=1` they fail.
+
+mod common;
+
+use common::{open, Harness};
+use psibase::StateChecksum;
+use psibase::Checksum256;
+use psinode_difftest::capture::{self, Dir};
+use psinode_native::fork_db::{build_state_checksum, ForkDb};
+use psinode_native::system_context::SystemContext;
+use psinode_storage::OpenMode;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+fn corpus() -> Option<PathBuf> {
+    let corpus = psinode_difftest::corpus::full_corpus();
+    if corpus.is_none() {
+        eprintln!("SKIPPED: PSINODE_DIFFTEST_CORPUS is not set");
+    }
+    corpus
+}
+
+/// The frames of recordings, each once: the blocks (with their numbers), in
+/// the order they were sent, and everything else.
+struct Frames {
+    blocks: Vec<(u32, Vec<u8>)>,
+    rest: Vec<Vec<u8>>,
+}
+
+fn frames(corpus: &Path, files: &[&str], both_directions: bool) -> Frames {
+    let mut seen = BTreeSet::new();
+    let mut out = Frames { blocks: Vec::new(), rest: Vec::new() };
+    for file in files {
+        for record in capture::read(&corpus.join(file)).unwrap() {
+            if !record.is_frame() || !(both_directions || record.dir == Dir::ToClient) {
+                continue;
+            }
+            let Ok(psinode_net::Frame::Native(message)) = psinode_net::decode_frame(&record.payload) else {
+                continue;
+            };
+            if let psinode_net::Message::Block(m) = &message {
+                if seen.insert(record.payload.clone()) {
+                    let num = m.block.decode().unwrap().block.header.blockNum;
+                    out.blocks.push((num, record.payload));
+                }
+            } else {
+                out.rest.push(record.payload);
+            }
+        }
+    }
+    out
+}
+
+struct Node {
+    harness: Harness,
+    system_context: Rc<SystemContext>,
+}
+
+fn node(dir: &Path, mode: OpenMode, catch_up: bool) -> Node {
+    let (system_context, _shared) = open(dir, mode);
+    let mut chain = ForkDb::new(system_context.clone()).unwrap();
+    chain.catch_up = catch_up;
+    let mut harness = Harness::with(chain);
+    harness.connect(0).unwrap();
+    Node { harness, system_context }
+}
+
+impl Node {
+    fn feed(&mut self, frame: &[u8]) {
+        self.harness.recv_frame(0, frame).unwrap();
+    }
+
+    /// What the node's timer does when no more blocks come: the blocks that
+    /// waited are executed.
+    fn settle(&mut self) {
+        std::thread::sleep(psinode::blocknet::CATCH_UP_WAIT + std::time::Duration::from_millis(20));
+        self.harness.node.poll_timers();
+        self.harness.drain().unwrap();
+    }
+
+    fn what(&self) -> What {
+        let chain = &self.harness.node.chain;
+        assert!(
+            self.harness.disconnected.is_empty(),
+            "the node disconnected its peer: {:?}",
+            self.harness.node.stats.last_peer_error
+        );
+        What {
+            head: *chain.get_head_state().block_id(),
+            head_num: chain.get_head().blockNum,
+            state: build_state_checksum(&self.system_context, &chain.get_head_revision()).unwrap(),
+            committed: chain.commit_index(),
+            checksums_computed: chain.checksums_computed,
+            checksums_verified: chain.checksums_verified,
+        }
+    }
+}
+
+/// What must not depend on catch-up.
+#[derive(Debug, PartialEq)]
+struct What {
+    head: Checksum256,
+    head_num: u32,
+    state: StateChecksum,
+    committed: u32,
+    checksums_computed: u64,
+    checksums_verified: u64,
+}
+
+/// A node given the first `blocks` blocks and then, if `rest`, everything
+/// else that was recorded (the signatures of state checksums are in it).
+fn sync(frames: &Frames, blocks: usize, rest: bool, catch_up: bool) -> (What, u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = node(dir.path(), OpenMode::CreateNew, catch_up);
+    for (_, frame) in &frames.blocks[..blocks] {
+        node.feed(frame);
+    }
+    node.settle();
+    if rest {
+        for frame in &frames.rest {
+            node.feed(frame);
+        }
+        node.settle();
+    }
+    (node.what(), node.harness.node.chain.blocks_not_stored)
+}
+
+/// `exact`: whether the commit point must be the same too. Under BFT it can
+/// be one block behind after a run (see `ForkDb::commit`), and with it the
+/// checksum of that block, until the next block comes.
+fn same_with_and_without(frames: &Frames, what: &str, rest: bool, exact: bool) {
+    let all = frames.blocks.len();
+    let mut not_stored_most = 0;
+    // (The signatures are of blocks up to the last: a node that has fewer
+    // blocks refuses them, with or without catch-up.)
+    let heights = if rest { vec![all] } else { vec![all / 10, all / 3, all / 2, all - 1, all] };
+    for blocks in heights {
+        let (plain, none) = sync(frames, blocks, rest, false);
+        let (mut caught_up, not_stored) = sync(frames, blocks, rest, true);
+        assert_eq!(none, 0, "a node without catch-up stores every block");
+        if !exact && caught_up.committed + 1 == plain.committed {
+            assert!(plain.checksums_computed - caught_up.checksums_computed <= 1);
+            eprintln!("{what}: {blocks} blocks: the commit point is one behind ({})", caught_up.committed);
+            caught_up.committed = plain.committed;
+            caught_up.checksums_computed = plain.checksums_computed;
+        }
+        assert_eq!(caught_up, plain, "{what}: after {blocks} blocks");
+        eprintln!(
+            "{what}: {blocks} blocks: head {}, committed {}, {} checksums computed, {} verified; {not_stored} blocks not stored",
+            plain.head_num, plain.committed, plain.checksums_computed, plain.checksums_verified
+        );
+        not_stored_most = not_stored_most.max(not_stored);
+    }
+    assert!(not_stored_most > 0, "{what}: catch-up was not exercised");
+}
+
+/// One producer; from block 13 on nearly every block has a scheduled
+/// snapshot, so this is mostly the blocks that are stored after all.
+#[test]
+fn a_single_producers_chain_ends_the_same() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["single/tap-a.p2pcap"], false);
+    same_with_and_without(&frames, "single, blocks only", false, true);
+    same_with_and_without(&frames, "single, then the signatures", true, true);
+}
+
+/// Four producers: CFT, BFT (irreversibility proofs in the blocks), view
+/// changes, back to CFT. Few scheduled snapshots.
+#[test]
+fn a_clusters_chain_ends_the_same() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["cluster/relay-c-b.p2pcap", "cluster/relay-c-a.p2pcap"], true);
+    same_with_and_without(&frames, "cluster, blocks only", false, false);
+}
+
+/// A node that is stopped without warning (what is in memory is lost: the
+/// blocks that wait, and the state of every block since the head was last
+/// published) starts from a head it has the state of, and what it is sent
+/// from there on takes it to where the node that was never stopped is.
+#[test]
+fn a_node_killed_in_catch_up_resumes_from_a_published_head() {
+    let Some(corpus) = corpus() else { return };
+    for (what, files, both) in [
+        ("single", &["single/tap-a.p2pcap"][..], false),
+        ("cluster", &["cluster/relay-c-b.p2pcap", "cluster/relay-c-a.p2pcap"][..], true),
+    ] {
+        let frames = frames(&corpus, files, both);
+        let all = frames.blocks.len();
+        let (expected, _) = sync(&frames, all, false, false);
+        // Killed with blocks waiting (nothing of the run was executed), and
+        // killed after a run (the head is a block whose predecessors'
+        // states were never stored).
+        for settle_before_kill in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut at = 0;
+            let mut restarts = 0;
+            for stop in [all / 4, all / 2, all * 3 / 4, all] {
+                let mode = if restarts == 0 { OpenMode::CreateNew } else { OpenMode::ReadWrite };
+                let mut node = node(dir.path(), mode, true);
+                // A peer sends what follows the head the node names.
+                let head = node.harness.node.chain.get_head().blockNum;
+                assert!(restarts == 0 || head >= 2, "{what}: a node that had a chain has a head");
+                at = frames.blocks.iter().position(|(num, _)| *num > head).unwrap_or(all);
+                while at < stop {
+                    node.feed(&frames.blocks[at].1);
+                    at += 1;
+                }
+                if settle_before_kill || stop == all {
+                    node.settle();
+                }
+                if stop == all {
+                    // (The counters are the process's.)
+                    let mut got = node.what();
+                    got.checksums_computed = expected.checksums_computed;
+                    got.checksums_verified = expected.checksums_verified;
+                    if both && got.committed + 1 == expected.committed {
+                        got.committed = expected.committed;
+                    }
+                    assert_eq!(got, expected, "{what}: after {restarts} restarts");
+                    eprintln!(
+                        "{what}: {restarts} restarts (settled before each: {settle_before_kill}), head {}",
+                        expected.head_num
+                    );
+                }
+                restarts += 1;
+                // Dropped here: the process is gone.
+            }
+        }
+    }
+}

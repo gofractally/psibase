@@ -24,6 +24,7 @@ use psibase::{
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 // Snapshots (plan T26): `LightHeaderState`, `SnapshotLoader`,
@@ -613,6 +614,10 @@ pub fn validate_transaction_signatures(
     Ok(traces)
 }
 
+/// Catch-up ([`ForkDb::execute_fork`]) is for a path with at least this
+/// many blocks that its last header says are irreversible.
+pub const CATCH_UP_MIN: usize = 4;
+
 /// What executing a block produced.
 pub struct ExecutedBlock {
     /// The state of the block, its revision set.
@@ -655,7 +660,7 @@ pub fn execute_block(
         BlockHeaderState::next(system_context, writer, prev, info, None)
     })();
     match state {
-        Ok(state) => execute_block_state(system_context, writer, prev, state, block),
+        Ok(state) => execute_block_state(system_context, writer, prev, state, block, true),
         Err(error) => Err(BlockFailure {
             error,
             traces: Vec::new(),
@@ -689,6 +694,9 @@ pub fn execute_block_state(
     prev: &BlockHeaderState,
     mut state: BlockHeaderState,
     block: &SignedBlock,
+    // Rust only: whether the block's state is stored under its id (not in
+    // catch-up: see [`ForkDb::execute_fork`]).
+    store_revision: bool,
 ) -> std::result::Result<ExecutedBlock, BlockFailure> {
     let mut traces = Vec::new();
     let result = (|| -> Result<ExecutedBlock> {
@@ -696,6 +704,7 @@ pub fn execute_block_state(
             return Err(Error::msg("the block before has not been executed"));
         };
         let ctx = BlockContext::new(system_context, prev_revision.clone(), writer.clone(), false)?;
+        ctx.store_revision.set(store_revision);
         // C++ `ctx.keepUiEvents = true`
         ctx.keep_ui_events.set(true);
         let claim = validate_block_signature(system_context, prev, &state.info, &block.signature)?;
@@ -884,6 +893,25 @@ pub struct ForkDb {
     pub last_rejected: Option<(Checksum256, String)>,
     /// Counters for whoever reports on the node.
     pub blocks_executed: u64,
+    /// Rust only: catch-up (see [`ForkDb::execute_fork`]). On unless a
+    /// test compares with the node that stores every block.
+    pub catch_up: bool,
+    /// Executed blocks whose state is not stored under their id and was
+    /// not published as the head: they are below the irreversible point,
+    /// and their state is this process's memory only.
+    unstored: BTreeSet<Checksum256>,
+    /// Blocks executed without their state being stored, for the status
+    /// report and the tests.
+    pub blocks_not_stored: u64,
+    /// The number of the block `execute_fork` is executing, when the path
+    /// has more than one block (catch-up only), and the highest block that
+    /// was asked to be committed meanwhile: see [`ForkDb::commit`].
+    executing: Option<BlockNum>,
+    commit_wanted: BlockNum,
+    /// Set by the node (psinode `blocknet::recv_block`) while it does what
+    /// the header of a block it has inserted asks for: that block's number.
+    /// See [`ForkDb::commit`].
+    pub inserting: Option<BlockNum>,
     pub checksums_computed: u64,
     pub checksums_verified: u64,
     pub state_signatures: u64,
@@ -924,6 +952,12 @@ impl ForkDb {
             block_id_cache: RefCell::new(BTreeMap::new()),
             last_rejected: None,
             blocks_executed: 0,
+            catch_up: true,
+            unstored: BTreeSet::new(),
+            blocks_not_stored: 0,
+            executing: None,
+            commit_wanted: 0,
+            inserting: None,
             checksums_computed: 0,
             checksums_verified: 0,
             state_signatures: 0,
@@ -1401,11 +1435,18 @@ impl ForkDb {
                 return Err(Error::msg("no common block with the current chain").into());
             };
             if current == id {
-                return if self.execute_fork(num, on_accept_block)? {
+                let executed = self.execute_fork(num, on_accept_block);
+                if executed.is_err() {
+                    self.executing = None;
+                    self.commit_wanted = 0;
+                }
+                return if executed? {
                     self.head = new_head;
                     debug_assert!(self.head_state().revision.is_some());
+                    self.commit_what_the_run_asked_for()?;
                     Ok(true)
                 } else {
+                    self.commit_what_the_run_asked_for()?;
                     Ok(false)
                 };
             }
@@ -1418,12 +1459,24 @@ impl ForkDb {
         }
     }
 
+    /// See [`ForkDb::commit`]: the head is now the last block of the run
+    /// that was executed.
+    fn commit_what_the_run_asked_for(&mut self) -> ForkResult<()> {
+        self.executing = None;
+        let wanted = std::mem::take(&mut self.commit_wanted);
+        if wanted > self.commit_index {
+            self.commit(wanted)?;
+        }
+        Ok(())
+    }
+
     /// \pre the state of prev has been set
     fn execute_block(
         &mut self,
         prev: &Checksum256,
         id: &Checksum256,
         on_accept_block: OnAcceptBlock<'_>,
+        store_revision: bool,
     ) -> ForkResult<bool> {
         let state = self.states[id].clone();
         if state.revision.is_some() {
@@ -1447,6 +1500,7 @@ impl ForkDb {
                 &prev_state,
                 state,
                 &stored.block,
+                store_revision,
             )
             .map(|executed| {
                 // For execute_fork, which makes the block the head
@@ -1463,6 +1517,23 @@ impl ForkDb {
                 }
                 self.states.get_mut(id).expect("state").revision = executed.revision.clone();
                 self.blocks_executed += 1;
+                if !store_revision && self.test_executor.is_none() {
+                    // A block with a scheduled snapshot is kept after
+                    // all: its state is read by id from when a signature
+                    // of it comes (`on_state_signature`), which can be
+                    // before this node commits the block.
+                    let state = &self.states[id];
+                    if self.should_make_snapshot(state).unwrap_or(true) {
+                        let revision = state.revision.clone().expect("executed");
+                        if let Err(e) = self.system_context.shared_database.write_revision(&self.writer, id, &revision) {
+                            log::error!(target: "chain", "{}: storing the state failed: {e}", id_text(id));
+                            self.unstored.insert(*id);
+                        }
+                    } else {
+                        self.unstored.insert(*id);
+                        self.blocks_not_stored += 1;
+                    }
+                }
                 // Node-local: the health sampler's counters (this thread's
                 // own block of them; no lock, nothing shared is written).
                 crate::health::counters::node().block_applied(
@@ -1489,7 +1560,51 @@ impl ForkDb {
         }
     }
 
+    /// Stores the state of an executed block that was left unstored
+    /// (catch-up) under its id and publishes it as the head, and gives the
+    /// node's hub the events that waited for that.
+    fn publish_unstored(&mut self, id: &Checksum256, events: &mut Vec<(Checksum256, Vec<crate::block_context::EmittedEvent>)>) -> ForkResult<()> {
+        let revision = self.states[id].revision.clone().expect("executed");
+        if self.unstored.remove(id) {
+            self.system_context
+                .shared_database
+                .write_revision(&self.writer, id, &revision)?;
+        }
+        self.system_context
+            .shared_database
+            .set_head(&self.writer, revision)?;
+        for (id, events) in events.drain(..) {
+            self.executed_ui_events = Some((id, events));
+            self.publish_ui_events(&id);
+        }
+        Ok(())
+    }
+
     // TODO (C++): run this in a separate thread and make it interruptable
+    //
+    // # Catch-up (Rust only)
+    //
+    // The headers of the path were validated when the blocks were inserted
+    // (hash link and producer's signature), and the last of them says which
+    // block was irreversible when it was made (`commitNum`). A block of the
+    // path at or below that number cannot be forked away from: nothing will
+    // ever ask for the state before it. So for such blocks the node keeps
+    // no revision per block and does not publish each as the head: the
+    // state moves on in memory, and it is stored under its id and published
+    // as the head
+    //
+    // * at the last such block of the path (after which every block is
+    //   executed as it always was: a revision each, the head after each);
+    // * at a block that has a scheduled snapshot (when it is committed:
+    //   `on_commit`);
+    // * at the block before one that fails.
+    //
+    // What a reader of the database sees meanwhile is the head that was
+    // last published: a whole block's state, an older one. A node that is
+    // stopped in the middle starts again from that block and is sent the
+    // rest again. The blocks' events reach the hub when their state is
+    // published, in order, so that state read after an event is at least
+    // as new as the event.
     fn execute_fork(&mut self, from: BlockNum, on_accept_block: OnAcceptBlock<'_>) -> ForkResult<bool> {
         let Some(mut prev) = self.by_blocknum_index.get(&from).copied() else {
             return Ok(true);
@@ -1500,19 +1615,54 @@ impl ForkDb {
             .range(from + 1..)
             .map(|(num, id)| (*num, *id))
             .collect();
+        // The last block of the path that is irreversible by the path's own
+        // last header. Catch-up is for a run of them, not for the one block
+        // a node at the head executes.
+        let irreversible = match path.last() {
+            Some((_, last)) if self.catch_up && self.test_executor.is_none() => self.states[last].info.header.commitNum,
+            _ => 0,
+        };
+        let moving = path.iter().filter(|(num, _)| *num <= irreversible).count();
+        let last_moving = if moving >= CATCH_UP_MIN { irreversible } else { 0 };
+        let mut events: Vec<(Checksum256, Vec<crate::block_context::EmittedEvent>)> = Vec::new();
+        let run = self.catch_up && self.test_executor.is_none() && path.len() > 1;
+        let mut prev_published = true;
         for (num, id) in path {
-            if !self.execute_block(&prev, &id, on_accept_block)? {
+            if run {
+                self.executing = Some(num);
+            }
+            // Below the last irreversible block of the path: not stored.
+            let store = num >= last_moving;
+            if !self.execute_block(&prev, &id, on_accept_block, store)? {
+                // The head is the block before: published now if it was
+                // not (whether or not its state was stored: a block with a
+                // scheduled snapshot is, without being published).
+                if !prev_published {
+                    self.publish_unstored(&prev, &mut events)?;
+                }
                 self.by_blocknum_index.split_off(&num);
                 self.blacklist_subtree(&id);
                 self.head = prev;
                 return Ok(false);
             }
-            let revision = self.states[&id].revision.clone().expect("executed");
-            self.system_context
-                .shared_database
-                .set_head(&self.writer, revision)?;
-            self.publish_ui_events(&id);
+            if store {
+                let revision = self.states[&id].revision.clone().expect("executed");
+                self.system_context
+                    .shared_database
+                    .set_head(&self.writer, revision)?;
+                // The events of the blocks before it that waited, then its own.
+                let own = self.executed_ui_events.take();
+                for (id, events) in events.drain(..) {
+                    self.executed_ui_events = Some((id, events));
+                    self.publish_ui_events(&id);
+                }
+                self.executed_ui_events = own;
+                self.publish_ui_events(&id);
+            } else if let Some((event_id, block_events)) = self.executed_ui_events.take() {
+                events.push((event_id, block_events));
+            }
             prev = id;
+            prev_published = store;
         }
         Ok(true)
     }
@@ -1572,6 +1722,27 @@ impl ForkDb {
     /// C++ `ForkDb::commit`. For each block passed, the commit callback of
     /// `blocknet::load_producers` runs here (see [`ForkDb::on_commit`]).
     pub fn commit(&mut self, num: BlockNum) -> ForkResult<bool> {
+        // Rust only (catch-up). What is asked for is clamped to the head.
+        // For a block that comes alone that loses nothing: the head is the
+        // block before it. In a run of blocks the head is still the block
+        // the run started from, both when their headers are inserted (they
+        // wait to be executed: `inserting`) and when each is executed (the
+        // accept callback: `executing`), and every request would be lost.
+        // So the highest is kept and applied when the head is the end of
+        // the run (`try_set_head`), each clamped as it would have been had
+        // the blocks come one at a time: to the block before the one that
+        // asks. (A single producer's block names itself as committed; it
+        // is not until the next block is here.)
+        //
+        // One request is still lost in a run: a BFT block that a later
+        // header proves committed is committed by that header when it is
+        // already executed, and otherwise when it is executed (psinode
+        // `bft::on_accept_block`), where the clamp leaves the block before
+        // it. The commit point is then one block behind until the next
+        // block comes.
+        if let Some(asking) = self.executing.or(self.inserting) {
+            self.commit_wanted = self.commit_wanted.max(num.min(asking.saturating_sub(1)));
+        }
         let head_num = self.head_state().block_num();
         let new_commit_index = num.min(head_num).max(self.commit_index);
         let result = new_commit_index != self.commit_index;
@@ -1622,6 +1793,13 @@ impl ForkDb {
         if self.should_make_snapshot(state)? {
             log::info!(target: "chain", "{}: Calculating state checksum", block_text(&state.info.header, state.block_id()));
             let revision = state.revision.clone().ok_or_else(|| Error::msg("no state"))?;
+            // A block of a catch-up: its state is kept after all (the
+            // checksum's signatures and a snapshot are read from it by id).
+            if self.unstored.remove(state.block_id()) {
+                self.system_context
+                    .shared_database
+                    .write_revision(&self.writer, state.block_id(), &revision)?;
+            }
             let checksum = build_state_checksum(&self.system_context, &revision)?;
             self.checksums_computed += 1;
             if let Some(sig) = self.on_state_checksum(state.block_id(), &checksum)? {
@@ -1681,6 +1859,7 @@ impl ForkDb {
             if let Some(msg) = msg {
                 log::debug!(target: "block", "block {} {}: GC {msg}", block_num, id_text(&id));
                 removed.push(id);
+                self.unstored.remove(&id);
                 if let Some(state) = self.states.remove(&id) {
                     // TODO (C++): is removal from byOrderIndex still needed
                     // here now that commit updates byOrderIndex?
@@ -1693,9 +1872,12 @@ impl ForkDb {
         let kept = self.by_blocknum_index.split_off(&self.commit_index);
         self.by_blocknum_index = kept;
         if let Some(irreversible) = self.by_blocknum_index.get(&self.commit_index) {
+            // What is left in `states` is the committed block and what
+            // builds on it: none of it is a fork that died, whether or not
+            // the state before it was stored (catch-up).
             self.system_context
                 .shared_database
-                .remove_revisions(&self.writer, irreversible)?;
+                .remove_revisions_keeping(&self.writer, irreversible, &|id| self.states.contains_key(id))?;
         }
         Ok(removed)
     }
