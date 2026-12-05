@@ -10,7 +10,8 @@
 //! seen as they happen and not as a number that moved between two polls.
 //!
 //! What is drawn is what the header holds and no more: a segment's state
-//! and freed bytes, not what is in it. The figures of one frame are loaded
+//! (whether the store keeps it in RAM among it: a pinned segment has a
+//! bright frame) and freed bytes, not what is in it. The figures of one frame are loaded
 //! one after another and may disagree by what happened in between.
 
 use psinode_storage::{HealthReader, SegmentHealth, StoreHealth};
@@ -19,6 +20,8 @@ use std::time::Instant;
 
 /// `segment_meta::segment_flags`
 const READ_ONLY: u32 = 1;
+/// Kept in RAM by the store (`mlock`): it is not paged out.
+const PINNED: u32 = 2;
 const ACTIVE: u32 = 4;
 const PENDING: u32 = 8;
 const FREE: u32 = 16;
@@ -37,6 +40,8 @@ const QUEUED_COLOUR: u32 = 0x4f8ef7;
 /// A read-only segment full of live data, and one that is all freed.
 const LIVE_COLOUR: u32 = 0x2f9e6b;
 const FREED_COLOUR: u32 = 0x8a4b3a;
+/// The frame of a segment that is pinned in RAM.
+const PINNED_COLOUR: u32 = 0x7fd4ff;
 const RATE_COLOUR: u32 = 0x5fb3a1;
 const WRITE_COLOUR: u32 = 0xf2a93b;
 
@@ -473,12 +478,18 @@ impl View {
             (PENDING_COLOUR, "Pending", said.segments_pending),
             (QUEUED_COLOUR, "Queued", said.segments_queued),
             (FREE_COLOUR, "Free", said.segments_free),
+            (PINNED_COLOUR, "Pinned in RAM", said.segments_pinned),
         ];
         let all: String = legend.iter().map(|(_, name, _)| format!("MM{name} 00000MM")).collect();
         let tall = fit(canvas.face, &all, inner, 11, k);
         let mut x = margin;
         for (colour, name, count) in legend {
             canvas.fill(x, y, tall, tall, colour);
+            if colour == PINNED_COLOUR {
+                // Pinned is a frame around a segment of any state.
+                let edge = (tall / 5).max(1);
+                canvas.fill(x + edge, y + edge, tall - 2 * edge, tall - 2 * edge, BACKGROUND);
+            }
             let after = canvas.text(x + tall + tall / 2, y, tall, DIM, name) + tall / 2;
             canvas.text(after, y, tall, TEXT, &count.to_string());
             x = after + canvas.face.width("00000", tall) + tall;
@@ -496,8 +507,13 @@ impl View {
             // being written) keeps the colour of its state.
             let light = u32::from(self.light.get(index).copied().unwrap_or(0)) * 150 / 255;
             let (x, top) = (margin + (index % columns) * cell, y + (index / columns) * cell);
+            let pinned = segment.flags & PINNED != 0;
             if cell < 14 * k {
                 canvas.fill(x, top, side, side, mix(colour_of(segment), 0xffffff, light));
+                // Too small for a frame: a pinned segment has a bright corner.
+                if pinned {
+                    canvas.fill(x, top, side.div_ceil(2), side.div_ceil(2), PINNED_COLOUR);
+                }
                 continue;
             }
             let holds_data = segment.flags & FREE == 0;
@@ -510,6 +526,13 @@ impl View {
             if holds_data {
                 let freed = (u64::from(segment.freed).min(SEGMENT_BYTES) * side as u64 / SEGMENT_BYTES) as usize;
                 canvas.fill(x, top, side, freed, mix(FREED_COLOUR, 0xffffff, light));
+            }
+            if pinned {
+                let edge = (cell / 16).max(2 * k);
+                canvas.fill(x, top, side, edge, PINNED_COLOUR);
+                canvas.fill(x, top + side - edge, side, edge, PINNED_COLOUR);
+                canvas.fill(x, top, edge, side, PINNED_COLOUR);
+                canvas.fill(x + side - edge, top, edge, side, PINNED_COLOUR);
             }
             if cell >= 36 * k {
                 let tall = (cell / 7).clamp(7 * k, 14 * k);
@@ -612,7 +635,7 @@ mod tests {
     fn a_frame_is_drawn_within_its_picture() {
         let mut view = View::default();
         let segments: Vec<SegmentHealth> =
-            (0..500).map(|i| segment([FREE, ACTIVE, READ_ONLY, READ_ONLY | PENDING][i % 4], (i * 60000) as u32)).collect();
+            (0..500).map(|i| segment([FREE, ACTIVE, READ_ONLY | PINNED, READ_ONLY | PENDING][i % 4], (i * 60000) as u32)).collect();
         view.update(&segments);
         view.update(&segments[..499]);
         for i in 0..400 {
@@ -636,7 +659,7 @@ mod tests {
         let (width, height) = (900usize, 600usize);
         let mut pixels = vec![0u32; width * height];
         view.draw(&health, &mut Canvas { pixels: &mut pixels, width, height, face: &mut Typeface::plain() }, 2);
-        for colour in [FREE_COLOUR, ACTIVE_COLOUR, PENDING_COLOUR, LIVE_COLOUR] {
+        for colour in [FREE_COLOUR, ACTIVE_COLOUR, PENDING_COLOUR, LIVE_COLOUR, PINNED_COLOUR] {
             assert!(pixels.contains(&colour), "{colour:06x}");
         }
     }
@@ -680,7 +703,7 @@ mod tests {
         assert_eq!(bytes_text(1536), "1.5 KiB");
         assert_eq!(bytes_text(3 << 30), "3.0 GiB");
         // Every letter the monitor writes has a shape where there is no font.
-        for c in "Store of Reclaimable Segments Compactor running idle cannot grow Operations / s Written / s Oldest reader behind emptied Active Read-only Compactable Pending Queued Free KiB MiB GiB TiB 0123456789.".chars() {
+        for c in "Store of Reclaimable Segments Compactor running idle cannot grow Operations / s Written / s Oldest reader behind emptied Active Read-only Compactable Pending Queued Free Pinned in RAM KiB MiB GiB TiB 0123456789.".chars() {
             assert!(c == ' ' || glyph(c) != [0; 5], "{c}");
         }
     }

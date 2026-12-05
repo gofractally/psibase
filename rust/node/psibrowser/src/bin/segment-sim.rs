@@ -1,0 +1,596 @@
+//! `segment-sim <recording> [policy ...]`: replays a recording of a store's
+//! segments (`../trace.rs`) under compaction policies and says what each
+//! would have cost and kept.
+//!
+//! # What is replayed
+//!
+//! The recording has, four times a second, the bytes freed in every
+//! segment. A segment's *life* runs from its being taken for writing to
+//! its being free again; over a life the freed bytes only grow, and that
+//! curve is what the data in it did, wherever a compactor might have put
+//! it: when a byte dies does not depend on which segment holds it.
+//!
+//! A policy looks at every sealed segment at every frame and says "move it
+//! now" or not. Moving costs a write of what is still live in it; the
+//! survivors go to a segment of the compactor's own, where they keep dying
+//! as their source's curve says (a survivor's share of its source's later
+//! frees). Those segments are judged by the same policy in their turn. A
+//! segment with nothing live in it is released at no cost by any policy.
+//!
+//! # What comes out, per policy
+//!
+//! * **copied**: bytes the compactor wrote; and the write amplification,
+//!   (written + copied) / written, `written` being the sealed lives'.
+//! * **dead held**: bytes that were dead and still held, on average over
+//!   the recording and at their peak; and as a share of what was held.
+//! * **segments held**: at the end and at the peak.
+//!
+//! # What this cannot say
+//!
+//! The recording was made with a compactor running. A life that the real
+//! compactor ended (it moved the survivors away) shows as "all freed" from
+//! then on, which makes every policy look cheaper and the data look
+//! shorter-lived than it was. A recording made with the compactor taking
+//! only wholly freed segments (threshold = segment size) has no such
+//! lives; the report counts the lives that ended with data in them so that
+//! one can tell. The compactor is also taken to be instant and unlimited,
+//! and a sealed segment is taken to be full.
+
+#[path = "../trace.rs"]
+mod trace;
+
+use std::collections::BTreeMap;
+use trace::{Reader, STATE_ACTIVE, STATE_FREE, STATE_PENDING, STATE_READ_ONLY};
+
+/// What a policy is shown of a segment.
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    /// Bytes dead in it now
+    dead: f64,
+    /// Bytes it held when it was sealed
+    capacity: f64,
+    /// Bytes freed a second lately (an average over [`Rates::fast_s`])
+    fast: f64,
+    /// and over [`Rates::slow_s`]
+    slow: f64,
+    /// Seconds since it was sealed
+    sealed_for: f64,
+    /// Seconds since its dead bytes last grew
+    quiet_for: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Policy {
+    /// Move a segment once this share of it is dead (today's rule: 0.5).
+    Fixed { share: f64 },
+    /// The share falls in a line from `from` to `to` over `over_s` seconds
+    /// of quiet (no byte freed in it).
+    Quiet { from: f64, to: f64, over_s: f64 },
+    /// Move it when what is dead in it is more than its present rate of
+    /// freeing would free in `patience_s` seconds, and at least `floor` of
+    /// it is dead.
+    Rate { patience_s: f64, floor: f64 },
+}
+
+impl Policy {
+    fn moves(&self, s: &Seen) -> bool {
+        let share = s.dead / s.capacity.max(1.0);
+        match *self {
+            Policy::Fixed { share: at } => share >= at,
+            Policy::Quiet { from, to, over_s } => {
+                let t = (s.quiet_for / over_s).clamp(0.0, 1.0);
+                share >= from + (to - from) * t
+            }
+            Policy::Rate { patience_s, floor } => share >= floor && s.dead >= patience_s * s.fast.max(s.slow),
+        }
+    }
+
+    fn parse(text: &str) -> Result<Policy, String> {
+        let (name, rest) = text.split_once(':').unwrap_or((text, ""));
+        let mut values = BTreeMap::new();
+        for part in rest.split(',').filter(|p| !p.is_empty()) {
+            let (key, value) = part.split_once('=').ok_or(format!("{text}: {part} is not key=value"))?;
+            values.insert(key, value.parse::<f64>().map_err(|e| format!("{text}: {key}: {e}"))?);
+        }
+        let mut take = |key: &str, default: f64| values.remove(key).unwrap_or(default);
+        let policy = match name {
+            "fixed" => Policy::Fixed { share: take("share", 0.5) },
+            "quiet" => Policy::Quiet { from: take("from", 0.5), to: take("to", 0.05), over_s: take("over", 86400.0) },
+            "rate" => Policy::Rate { patience_s: take("patience", 600.0), floor: take("floor", 0.05) },
+            _ => return Err(format!("{text}: no policy named {name} (fixed, quiet, rate)")),
+        };
+        match values.keys().next() {
+            Some(key) => Err(format!("{text}: {name} has no {key}")),
+            None => Ok(policy),
+        }
+    }
+}
+
+/// How the averages of the rate are kept.
+#[derive(Debug, Clone, Copy)]
+struct Rates {
+    fast_s: f64,
+    slow_s: f64,
+}
+
+/// One life of a recorded segment: its freed bytes at each frame from
+/// `first` on (the last value holds after the recording's view of it ends).
+struct Life {
+    first: usize,
+    freed: Vec<u32>,
+    /// The frame it became read-only at, if it did
+    sealed: Option<usize>,
+    /// It was free again with data still in it by the recording's count:
+    /// the real compactor moved its survivors.
+    ended_live: bool,
+}
+
+impl Life {
+    fn freed_at(&self, frame: usize, segment_bytes: f64) -> f64 {
+        if frame < self.first {
+            return 0.0;
+        }
+        match self.freed.get(frame - self.first) {
+            Some(freed) => f64::from(*freed),
+            // After its end: all of it is dead (it was released).
+            None => segment_bytes,
+        }
+    }
+}
+
+struct Recording {
+    segment_bytes: f64,
+    times_ms: Vec<u64>,
+    lives: Vec<Life>,
+    bytes_written: (u64, u64),
+}
+
+fn read(path: &str) -> Result<Recording, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut reader = Reader::new(std::io::BufReader::with_capacity(1 << 20, file)).map_err(|e| format!("{path}: {e}"))?;
+    let segment_bytes = reader.header.segment_bytes as f64;
+    let mut times_ms = Vec::new();
+    let mut lives: Vec<Life> = Vec::new();
+    // The life each segment's place is in now.
+    let mut current: Vec<Option<usize>> = Vec::new();
+    let mut written = None;
+    let mut last_written = 0;
+    while let Some(store) = reader.next_frame().map_err(|e| format!("{path}: {e}"))? {
+        let frame = times_ms.len();
+        times_ms.push(store.time_ms);
+        written.get_or_insert(store.bytes_written);
+        last_written = store.bytes_written;
+        current.resize(reader.segments.len(), None);
+        for (place, segment) in reader.segments.iter().enumerate() {
+            let free = segment.state & STATE_FREE != 0;
+            let emptied = segment.state & STATE_PENDING != 0;
+            match current[place] {
+                Some(life) if free || emptied => {
+                    // The end of a life. With data in it by the count, the
+                    // real compactor took the rest away.
+                    let last = lives[life].freed.last().copied().unwrap_or(0);
+                    lives[life].ended_live = f64::from(last) < segment_bytes * 0.999;
+                    current[place] = None;
+                }
+                Some(life) => {
+                    let life = &mut lives[life];
+                    // Freed bytes do not shrink within a life; a smaller
+                    // number is a new life the frames did not show the
+                    // start of.
+                    if life.freed.last().is_some_and(|last| segment.freed < *last) {
+                        current[place] = None;
+                    } else {
+                        life.freed.push(segment.freed);
+                        if life.sealed.is_none() && segment.state & STATE_READ_ONLY != 0 {
+                            life.sealed = Some(frame);
+                        }
+                        continue;
+                    }
+                }
+                None => {}
+            }
+            if current[place].is_none() && !free && !emptied && segment.state & (STATE_ACTIVE | STATE_READ_ONLY) != 0 {
+                current[place] = Some(lives.len());
+                lives.push(Life {
+                    first: frame,
+                    freed: vec![segment.freed],
+                    sealed: (segment.state & STATE_READ_ONLY != 0).then_some(frame),
+                    ended_live: false,
+                });
+            }
+        }
+        // A life still running keeps its place in step with the frames.
+        for life in current.iter().flatten() {
+            let life = &mut lives[*life];
+            if life.first + life.freed.len() <= frame {
+                let last = *life.freed.last().expect("a life has a first value");
+                life.freed.push(last);
+            }
+        }
+    }
+    // A life the recording ended in the middle of holds its last value.
+    for life in current.iter().flatten() {
+        let life = &mut lives[*life];
+        let last = *life.freed.last().expect("a life has a first value");
+        life.freed.resize(times_ms.len() - life.first + 1, last);
+    }
+    for (index, life) in lives.iter_mut().enumerate() {
+        if !current.contains(&Some(index)) {
+            continue;
+        }
+        // (marks a life that is still running at the end: its curve holds)
+        let _ = life;
+    }
+    if times_ms.len() < 2 {
+        return Err(format!("{path}: fewer than two frames"));
+    }
+    Ok(Recording { segment_bytes, times_ms, lives, bytes_written: (written.unwrap_or(0), last_written) })
+}
+
+/// A share of a recorded life's survivors, wherever they are now.
+#[derive(Clone, Copy)]
+struct Part {
+    life: usize,
+    share: f64,
+}
+
+/// A segment the simulation holds: a recorded one that was not moved (one
+/// part, the whole life), or one of the compactor's own.
+struct Held {
+    parts: Vec<Part>,
+    /// What it held when it was sealed (live bytes then)
+    capacity: f64,
+    sealed_at: Option<usize>,
+    fast: f64,
+    slow: f64,
+    dead_before: f64,
+    quiet_since: usize,
+}
+
+#[derive(Debug, Default, Clone)]
+struct Outcome {
+    copied: f64,
+    written: f64,
+    dead_sum: f64,
+    dead_peak: f64,
+    held_sum: f64,
+    held_peak: usize,
+    held_end: usize,
+    moves: u64,
+    frames: usize,
+}
+
+fn simulate(recording: &Recording, policy: Policy, rates: Rates) -> Outcome {
+    let size = recording.segment_bytes;
+    let live_of = |part: &Part, frame: usize| part.share * (size - recording.lives[part.life].freed_at(frame, size)).max(0.0);
+    let mut held: Vec<Held> = Vec::new();
+    let mut outcome = Outcome::default();
+    // The compactor's segment being filled.
+    let mut filling: Vec<Part> = Vec::new();
+    let mut filled = 0.0;
+    let mut next_life = 0;
+    let mut by_start: Vec<usize> = (0..recording.lives.len()).collect();
+    by_start.sort_by_key(|&life| recording.lives[life].first);
+    for frame in 0..recording.times_ms.len() {
+        let dt = if frame == 0 { 0.25 } else { (recording.times_ms[frame] - recording.times_ms[frame - 1]) as f64 / 1000.0 }.max(0.001);
+        while next_life < by_start.len() && recording.lives[by_start[next_life]].first <= frame {
+            let life = by_start[next_life];
+            next_life += 1;
+            held.push(Held {
+                parts: vec![Part { life, share: 1.0 }],
+                capacity: size,
+                sealed_at: None,
+                fast: 0.0,
+                slow: 0.0,
+                dead_before: 0.0,
+                quiet_since: frame,
+            });
+        }
+        let mut moved: Vec<Part> = Vec::new();
+        held.retain_mut(|segment| {
+            let live: f64 = segment.parts.iter().map(|part| live_of(part, frame)).sum();
+            if live <= 0.5 {
+                // Nothing live: released, at no cost.
+                return false;
+            }
+            // A recorded segment is sealed when the recording says so.
+            if segment.sealed_at.is_none() {
+                let life = &recording.lives[segment.parts[0].life];
+                if life.sealed.is_some_and(|at| at <= frame) {
+                    segment.sealed_at = Some(frame);
+                    outcome.written += size;
+                }
+            }
+            let dead = (segment.capacity - live).max(0.0);
+            let rate = (dead - segment.dead_before).max(0.0) / dt;
+            segment.fast += (rate - segment.fast) * (dt / rates.fast_s).min(1.0);
+            segment.slow += (rate - segment.slow) * (dt / rates.slow_s).min(1.0);
+            if dead > segment.dead_before {
+                segment.quiet_since = frame;
+            }
+            segment.dead_before = dead;
+            let Some(sealed_at) = segment.sealed_at else {
+                return true;
+            };
+            let seconds = |from: usize| (recording.times_ms[frame] - recording.times_ms[from]) as f64 / 1000.0;
+            let seen = Seen {
+                dead,
+                capacity: segment.capacity,
+                fast: segment.fast,
+                slow: segment.slow,
+                sealed_for: seconds(sealed_at),
+                quiet_for: seconds(segment.quiet_since),
+            };
+            let _ = seen.sealed_for;
+            if dead > 0.0 && policy.moves(&seen) {
+                outcome.copied += live;
+                outcome.moves += 1;
+                moved.extend(segment.parts.iter().copied());
+                return false;
+            }
+            true
+        });
+        // What was moved fills the compactor's segments, in order; a part
+        // that does not fit is split.
+        for part in moved {
+            let mut left = part;
+            loop {
+                let live = live_of(&left, frame);
+                if live <= 0.5 {
+                    break;
+                }
+                let room = size - filled;
+                if live <= room {
+                    filling.push(left);
+                    filled += live;
+                    break;
+                }
+                let fits = room / live;
+                filling.push(Part { life: left.life, share: left.share * fits });
+                left.share *= 1.0 - fits;
+                held.push(Held {
+                    parts: std::mem::take(&mut filling),
+                    capacity: size,
+                    sealed_at: Some(frame),
+                    fast: 0.0,
+                    slow: 0.0,
+                    dead_before: 0.0,
+                    quiet_since: frame,
+                });
+                filled = 0.0;
+            }
+        }
+        // What is held and how much of it is dead, this frame. The segment
+        // being filled is held too.
+        let mut dead = 0.0;
+        for segment in &held {
+            let live: f64 = segment.parts.iter().map(|part| live_of(part, frame)).sum();
+            dead += (segment.capacity - live).max(0.0);
+        }
+        // (A segment being filled whose every part has died is released too.)
+        filling.retain(|part| live_of(part, frame) > 0.5);
+        if filling.is_empty() {
+            filled = 0.0;
+        }
+        let filling_live: f64 = filling.iter().map(|part| live_of(part, frame)).sum();
+        dead += (filled - filling_live).max(0.0);
+        let count = held.len() + usize::from(!filling.is_empty());
+        outcome.dead_sum += dead;
+        outcome.dead_peak = outcome.dead_peak.max(dead);
+        outcome.held_sum += count as f64;
+        outcome.held_peak = outcome.held_peak.max(count);
+        outcome.held_end = count;
+        outcome.frames += 1;
+    }
+    outcome
+}
+
+fn mib(bytes: f64) -> String {
+    format!("{:.1}", bytes / (1 << 20) as f64)
+}
+
+fn report(recording: &Recording, policies: &[(String, Policy)], rates: Rates) -> String {
+    let size = recording.segment_bytes;
+    let seconds = (recording.times_ms[recording.times_ms.len() - 1] - recording.times_ms[0]) as f64 / 1000.0;
+    let sealed = recording.lives.iter().filter(|life| life.sealed.is_some()).count();
+    let ended_live = recording.lives.iter().filter(|life| life.ended_live).count();
+    let mut out = format!(
+        "{} frames over {:.0} s; segments of {} MiB; {} lives, {} sealed; the store wrote {} MiB while recorded\n",
+        recording.times_ms.len(),
+        seconds,
+        mib(size),
+        recording.lives.len(),
+        sealed,
+        mib((recording.bytes_written.1.saturating_sub(recording.bytes_written.0)) as f64),
+    );
+    if ended_live > 0 {
+        out.push_str(&format!(
+            "NOTE: {ended_live} lives ended with data still in them: the recorded compactor moved their survivors, and from then on they count as dead here. Costs below are too low and data looks shorter-lived than it was; record with the compactor's threshold at the segment size to avoid it.\n"
+        ));
+    }
+    out.push_str(&format!(
+        "\n{:<34} {:>11} {:>7} {:>7} {:>13} {:>13} {:>8} {:>9} {:>9}\n",
+        "policy", "copied MiB", "moves", "amp", "dead avg MiB", "dead peak MiB", "dead %", "held end", "held peak"
+    ));
+    for (name, policy) in policies {
+        let o = simulate(recording, *policy, rates);
+        let frames = o.frames.max(1) as f64;
+        let amp = if o.written > 0.0 { (o.written + o.copied) / o.written } else { 1.0 };
+        let held_bytes = (o.held_sum / frames) * size;
+        out.push_str(&format!(
+            "{:<34} {:>11} {:>7} {:>7.3} {:>13} {:>13} {:>7.1}% {:>9} {:>9}\n",
+            name,
+            mib(o.copied),
+            o.moves,
+            amp,
+            mib(o.dead_sum / frames),
+            mib(o.dead_peak),
+            if held_bytes > 0.0 { 100.0 * (o.dead_sum / frames) / held_bytes } else { 0.0 },
+            o.held_end,
+            o.held_peak,
+        ));
+    }
+    out
+}
+
+const USAGE: &str = "\
+Usage: segment-sim <recording> [--fast <s>] [--slow <s>] [policy ...]
+
+  A policy is a name and its numbers:
+    fixed:share=0.5                    move a segment once this share of it is dead
+    quiet:from=0.5,to=0.05,over=86400  the share falls with the seconds nothing was freed in it
+    rate:patience=600,floor=0.05       move it when what is dead exceeds `patience` seconds of
+                                       its present rate of freeing, and at least `floor` is dead
+  --fast, --slow  the seconds the two averages of the rate look back over (30, 3600)
+
+  With no policy: never, fixed at 0.5, quiet, and rate at four patiences.
+";
+
+fn main() -> std::process::ExitCode {
+    let mut args = std::env::args().skip(1);
+    let (mut path, mut policies, mut rates) = (None, Vec::new(), Rates { fast_s: 30.0, slow_s: 3600.0 });
+    while let Some(arg) = args.next() {
+        let mut number = |name: &str| args.next().and_then(|v| v.parse::<f64>().ok()).ok_or(format!("{name} needs a number"));
+        let step = match arg.as_str() {
+            "--help" | "-h" => {
+                print!("{USAGE}");
+                return std::process::ExitCode::SUCCESS;
+            }
+            "--fast" => number("--fast").map(|v| rates.fast_s = v.max(0.25)),
+            "--slow" => number("--slow").map(|v| rates.slow_s = v.max(0.25)),
+            _ if path.is_none() => {
+                path = Some(arg);
+                Ok(())
+            }
+            _ => Policy::parse(&arg).map(|policy| policies.push((arg.clone(), policy))),
+        };
+        if let Err(message) = step {
+            eprintln!("segment-sim: {message}\n\n{USAGE}");
+            return std::process::ExitCode::FAILURE;
+        }
+    }
+    let Some(path) = path else {
+        eprint!("{USAGE}");
+        return std::process::ExitCode::FAILURE;
+    };
+    if policies.is_empty() {
+        for text in
+            ["fixed:share=1.0", "fixed:share=0.5", "quiet", "rate:patience=30", "rate:patience=120", "rate:patience=600", "rate:patience=3600"]
+        {
+            policies.push((text.to_string(), Policy::parse(text).expect("a default policy")));
+        }
+    }
+    match read(&path) {
+        Ok(recording) => {
+            print!("{}", report(&recording, &policies, rates));
+            std::process::ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("segment-sim: {message}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trace::{Header, Segment, Store, Writer};
+
+    const SIZE: u32 = 32 << 20;
+
+    /// A recording of `frames` frames, four a second, of segments whose
+    /// freed bytes are `freed(segment, seconds)`; all are sealed from the
+    /// second frame on.
+    fn recording(frames: usize, segments: usize, freed: impl Fn(usize, f64) -> u32) -> Recording {
+        let mut file = Vec::new();
+        let mut writer = Writer::new(&mut file, Header { interval_ms: 250, segment_bytes: u64::from(SIZE), started_ms: 0 }).unwrap();
+        for frame in 0..frames {
+            let now: Vec<Segment> = (0..segments)
+                .map(|s| Segment {
+                    freed: freed(s, frame as f64 / 4.0).min(SIZE),
+                    state: if frame == 0 { STATE_ACTIVE } else { STATE_READ_ONLY },
+                    age: 0,
+                })
+                .collect();
+            writer.frame(Store { time_ms: frame as u64 * 250, bytes_written: frame as u64, ..Default::default() }, &now).unwrap();
+        }
+        drop(writer);
+        let path = std::env::temp_dir().join(format!("segment-sim-{}-{frames}-{segments}", std::process::id()));
+        std::fs::write(&path, &file).unwrap();
+        let recording = read(path.to_str().unwrap()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        recording
+    }
+
+    const RATES: Rates = Rates { fast_s: 5.0, slow_s: 60.0 };
+
+    #[test]
+    fn a_segment_that_is_emptying_is_left_to_empty() {
+        // Dies at 1 MiB a second: half dead after 16 s, all dead after 32 s.
+        let r = recording(4 * 40, 1, |_, s| (s * (1 << 20) as f64) as u32);
+        assert_eq!(r.lives.len(), 1);
+        // Today's rule moves it at half, and writes 16 MiB for nothing.
+        let fixed = simulate(&r, Policy::Fixed { share: 0.5 }, RATES);
+        assert_eq!(fixed.moves, 1);
+        assert!((fixed.copied - 16.0 * (1 << 20) as f64).abs() < (1 << 20) as f64, "{}", fixed.copied);
+        // The rate rule sees that 16 MiB dead is far less than a minute of
+        // its rate would free, and waits: nothing is copied.
+        let rate = simulate(&r, Policy::Rate { patience_s: 60.0, floor: 0.05 }, RATES);
+        assert_eq!((rate.moves, rate.copied), (0, 0.0));
+        // Both end with nothing held.
+        assert_eq!((fixed.held_end, rate.held_end), (0, 0));
+    }
+
+    #[test]
+    fn a_segment_that_went_quiet_is_moved_once_its_rate_has_fallen() {
+        // Frees 8 MiB in the first 8 seconds and then nothing.
+        let r = recording(4 * 600, 1, |_, s| (s.min(8.0) * (1 << 20) as f64) as u32);
+        // A quarter dead: today's rule never moves it, and 8 MiB stay dead.
+        let fixed = simulate(&r, Policy::Fixed { share: 0.5 }, RATES);
+        assert_eq!(fixed.moves, 0);
+        assert!((fixed.dead_peak - 8.0 * (1 << 20) as f64).abs() < 1024.0);
+        // The rate rule moves it when the averages have decayed: after the
+        // freeing stopped, not during it; once.
+        let rate = simulate(&r, Policy::Rate { patience_s: 60.0, floor: 0.05 }, RATES);
+        assert_eq!(rate.moves, 1);
+        assert!((rate.copied - 24.0 * (1 << 20) as f64).abs() < 1024.0, "{}", rate.copied);
+        assert!(rate.dead_sum < fixed.dead_sum, "less dead space held over the recording");
+        // The survivors are in one segment of the compactor's, with nothing dead in it.
+        assert_eq!(rate.held_end, 1);
+        // The quiet rule does the same in its own time.
+        let quiet = simulate(&r, Policy::Quiet { from: 0.5, to: 0.05, over_s: 300.0 }, RATES);
+        assert_eq!(quiet.moves, 1);
+    }
+
+    #[test]
+    fn survivors_keep_dying_where_they_were_moved_to() {
+        // Two segments that each free half at once, sit, and then free the rest.
+        let r = recording(4 * 200, 2, |_, s| if s < 1.0 { 0 } else if s < 100.0 { SIZE / 2 } else { SIZE });
+        let fixed = simulate(&r, Policy::Fixed { share: 0.5 }, RATES);
+        // Both are moved at half: 32 MiB copied into one segment of the
+        // compactor's, which is all dead at 100 s and is released.
+        assert_eq!(fixed.moves, 2);
+        assert!((fixed.copied - f64::from(SIZE)).abs() < 1024.0);
+        assert_eq!(fixed.held_end, 0, "the compactor's segment died with its sources' curves");
+        assert_eq!(fixed.held_peak, 2);
+        // Never moving costs nothing and holds both until they are dead.
+        let never = simulate(&r, Policy::Fixed { share: 1.0 }, RATES);
+        assert_eq!((never.moves, never.copied, never.held_end), (0, 0.0, 0));
+        assert!(never.dead_sum > fixed.dead_sum);
+    }
+
+    #[test]
+    fn policies_are_read_from_their_names() {
+        assert!(matches!(Policy::parse("fixed").unwrap(), Policy::Fixed { share } if share == 0.5));
+        assert!(matches!(Policy::parse("rate:patience=30,floor=0.1").unwrap(), Policy::Rate { patience_s, floor } if patience_s == 30.0 && floor == 0.1));
+        assert!(matches!(Policy::parse("quiet:over=60").unwrap(), Policy::Quiet { over_s, .. } if over_s == 60.0));
+        for bad in ["other", "fixed:share", "fixed:patience=1", "rate:floor=x"] {
+            assert!(Policy::parse(bad).is_err(), "{bad}");
+        }
+        let r = recording(8, 1, |_, _| 0);
+        let text = report(&r, &[("fixed".to_string(), Policy::parse("fixed").unwrap())], RATES);
+        assert!(text.contains("1 lives, 1 sealed") && text.contains("fixed"), "{text}");
+        assert!(!text.contains("NOTE"));
+    }
+}

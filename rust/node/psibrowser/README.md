@@ -29,7 +29,8 @@ one process
 | Menu bar | Node Settings… (⌘,) opens the node's own administration app (`x-admin`) from the node of this process. Since gofractally/psibase#2395 a node that listens on a port is administered with a passkey: the first time, the page asks for the one-time password this program made (`<data>/admin-enroll-password`) and enrols a passkey (this program's own: `passkeys.rs`); after that the passkey signs in. Tools use the node's socket (`<data>/socket`), which is the operator's way in with no sign-in. Edit (without it a macOS window has no Copy or Paste), View (Home, Back, Forward, Reload, Storage Monitor), and a Quit that stops the node first |
 | The network's own name | `src/proxy.rs`, `--name <domain>`: WebKit counts every `*.localhost` name as a site of its own (gofractally/psibase#2376), so under local names the supervisor's frame in an app's page gets none of its cookies. With `--name` the window shows the network as `https://<app>.<domain>/`: its data store is given a proxy inside this program (a public setting, macOS 14+). A connection to the name or a subdomain of it is joined to this node and to nothing else: the name is never looked up, and what the network's pages are made of cannot come from another machine. Any other connection (an app calling a service of somebody else's: a Bitcoin API, a price feed) is passed on to where it was going, untouched, as from any browser. The pages are the ones any browser gets, unchanged |
 | Who is signed in | `src/session.rs`: the window's title starts with the account the node gives for the session of the page in the window, then the page's host, then the head block; the page's own title is last, cut. The node is asked by this program (with the cookies the web view holds for that host, on the loopback port), on each page load and every few seconds: a page is not asked, and cannot write the part that is vouched for |
-| Storage monitor | `src/monitor.rs`, View › Storage Monitor (⇧⌘M): a window drawn by this program, about 60 times a second, from the storage engine's passive health reader (`sal::HealthReader`, through the node's `SharedDatabase::health_reader`): one copy of the segments' meta a frame (16 bytes a segment), no lock a writer or the compactor takes, nothing asked of the node's thread, nothing serialized. What the store is made of by bytes, operations and bytes written a second, how far the oldest read lock is behind the recycle queue's end (a reader that stays, a long query or a pause, holds emptied segments back and shows as a plateau), and every segment as a square with how much of it is freed; what changed since the frame before is lit for a moment. The numbers are averaged over about a second and put up anew twice a second, each at a place that does not depend on its value (digits of one width). The system's font, 3 by 5 letters where there is none |
+| Storage monitor | `src/monitor.rs`, View › Storage Monitor (⇧⌘M): a window drawn by this program, about 60 times a second, from the storage engine's passive health reader (`sal::HealthReader`, through the node's `SharedDatabase::health_reader`): one copy of the segments' meta a frame (16 bytes a segment), no lock a writer or the compactor takes, nothing asked of the node's thread, nothing serialized. What the store is made of by bytes, operations and bytes written a second, how far the oldest read lock is behind the recycle queue's end (a reader that stays, a long query or a pause, holds emptied segments back and shows as a plateau), and every segment as a square with how much of it is freed, with a bright frame if the store keeps it pinned in RAM; what changed since the frame before is lit for a moment. The numbers are averaged over about a second and put up anew twice a second, each at a place that does not depend on its value (digits of one width). The system's font, 3 by 5 letters where there is none |
+| Segment recordings | `src/trace.rs`, `--record-segments <file>`: four times a second, what changed in the segments' meta (freed bytes, state) and the store's counters, in a binary file of fixed-size parts (a key frame a minute). `segment-sim <file> [policy ...]` (`src/bin/segment-sim.rs`) replays compaction policies over one: bytes copied, write amplification, dead space held |
 | Light mode | `--light`: the proofs of the transactions in received blocks are not verified (`SystemContext::verify_transaction_proofs`, off). Blocks still need the producers' signatures and are still executed here |
 | Headless | `--headless`: the node only, with progress on standard output |
 
@@ -179,6 +180,20 @@ Two things head's packages needed of this program (both in): the node does
 not start without a one-time password to enrol an admin passkey with, and
 it sends a plain HTTP request for the network's name on to HTTPS, so who
 is signed in is asked over the node's socket.
+
+A recording and its replay (2026-12-04): a headless node syncing 75,791
+blocks in about 150 s wrote a 66 KB recording (672 frames); `segment-sim`
+read and replayed it under seven policies in 0.3 s. The numbers of that run
+decide nothing: 226 of its 235 segment lives were ended by the compactor
+that was running (threshold 16 MiB), so what the data would have done had
+it been left is not in it, and the report says so. Recordings that can
+judge a policy need the compactor to take only wholly freed segments
+(psitri#52's run-time threshold, not in head yet). The store wrote 7.4 GiB
+in that sync for a store of 288 MiB.
+
+Pinned segments: the Rust engine pins nothing (its health figures say 0),
+so on this node no segment is framed; the frame is drawn from the flag a
+store that pins sets.
 
 Known wrong: "the head is recent" is judged by the head block's time alone,
 so on a chain a minute old the window opened the home page while the boot
