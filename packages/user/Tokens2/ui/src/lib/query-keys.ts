@@ -25,6 +25,24 @@ const QueryKey = {
         custodian: string,
         kind: number,
     ) => ["custody", user, tokenId, custodian, kind] as const,
+    /** What is at one address of a token, and whether it is frozen. */
+    addressState: (
+        tokenId: number,
+        address: {
+            trustee: string;
+            beneficiary: string;
+            kind: number;
+            tag: string;
+        },
+    ) =>
+        [
+            "addressState",
+            tokenId,
+            address.trustee,
+            address.beneficiary,
+            address.kind,
+            address.tag,
+        ] as const,
     /** What the user lets apps take without being asked each time. */
     standing: (user: OptionalUser) => ["standing", user] as const,
 } as const satisfies Record<string, QueryKeyGenerator>;

@@ -94,7 +94,7 @@ const watchPage = (p, page) => {
     page.on("request", (r) => {
         if (r.method() !== "POST" || !r.url().includes("/graphql")) return;
         const body = r.postData() ?? "";
-        if (/\b(holdings|heldForMe|waitingForMe|waitingFromMe)\s*\(/.test(body)) p.walletOverHttp.push(`${r.url()} ${body.slice(0, 80)}`);
+        if (/\b(mine|heldByMe)\s*\(/.test(body)) p.walletOverHttp.push(`${r.url()} ${body.slice(0, 80)}`);
     });
     page.on("response", (r) => {
         if (r.status() >= 400)
@@ -498,8 +498,8 @@ await step("4a", "the supervisor's frame, not the page, opens the socket to x-ev
     const q = readQuery(out[1]);
     if (!q || q.service !== TOKENS2 || q.target !== "/graphql")
         throw new Error("the second message is not one query to tokens2: " + describeFrames(sock));
-    // The wallet: the first page of each of A's four lists, in one query.
-    for (const list of ["holdings", "heldForMe", "waitingForMe", "waitingFromMe"])
+    // The wallet: the first page of each of A's two lists, in one query.
+    for (const list of ["mine", "heldByMe"])
         if (!q.body.includes(`${list}(user: "${A}", first: 100)`)) throw new Error(`the query does not ask for A's ${list}: ` + q.body.slice(0, 160));
     if (q.body.includes(readToken(out[0]))) throw new Error("the query carries the token");
     // The node's answer (a packed QueryResult: [u32 14], the size of its
@@ -1043,9 +1043,10 @@ const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag
 const escrow = (trustee, beneficiary, kind) => ({ trustee, beneficiary, kind, tag: "" });
 const SAVINGS = 16;
 const LOCKED = 17;
-// An escrow's settings: the beneficiary may not withdraw, deposits land,
-// anyone may deposit, it may leave in part.
-const ONE_WAY = 1, AUTO_DEPOSIT = 2, THIRD_PARTY = 4, PARTIAL = 16;
+// An escrow's terms (tokens2_core::terms): who may take funds out, whether
+// somebody other than its two accounts may deposit, whether it stays when
+// empty, and whether it leaves only whole.
+const TRUSTEE_WITHDRAWS = 1, BENEFICIARY_WITHDRAWS = 2, ANYONE_DEPOSITS = 4, KEEP_ZERO = 32, ALL_OR_NOTHING = 64;
 const ORDER_PJSON = "c0006f72646572276974656d73b501020303006e6f74659074776f206f66206561636879f88e0005060511040300";
 
 // A trustee is a service. Here it is an account nobody signs for, which
@@ -1064,7 +1065,7 @@ if (!cli) {
     // encoder writes). No page sends data, so this is where a transfer
     // with some goes through the node, the event and the live view.
     const move = (from, to, units, memo = "") =>
-        asCustodian("transfer", { token_id: token, from, to, amount: { value: units }, memo, data: ORDER_PJSON, requireAck: false });
+        asCustodian("transfer", { token_id: token, from, to, amount: { value: units }, memo, data: ORDER_PJSON, flags: 0 });
     const held = (page) => card(page, "Held for you").locator('[data-testid="held"]');
     await step("3f.2", `a custodian, ${custodian}, says it accepts the token and is sent 11 by A, which lands`, a, async (page) => {
         cliAccount(custodian);
@@ -1132,16 +1133,17 @@ if (!cli) {
     });
     await liveStep("3f.5", "the custodian holds 2 more that B may not take (as fuel is): it is shown with no button", b, async (page, { reloaded } = {}) => {
         if (!reloaded) {
-            asCustodian("setOffer", { token_id: token, kind: LOCKED, settings: ONE_WAY | AUTO_DEPOSIT | THIRD_PARTY | PARTIAL });
+            asCustodian("setOffer", { token_id: token, kind: LOCKED, terms: TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS });
             move(own(custodian), escrow(custodian, B, LOCKED), 20000, "locked");
         }
         await held(page).getByText(`2.0000 more is held for you by ${custodian}.`).waitFor({ timeout: T });
         await held(page).getByText(`only ${custodian} can move it`).waitFor({ timeout: T });
         if (await card(page, "Held for you").getByRole("button").count()) throw new Error("there is a button for what B may not take");
-        // An escrow with a row of its own keeps the data of the transfer
-        // that opened it: the service gives B the bytes as they were sent.
-        const kept = await askService(`{ heldForMe(user: "${B}", tokenId: ${token}) { edges { node { kind data } } } }`, await b.context.cookies(`${APP}/`));
-        if (!kept.body.toLowerCase().includes(`"data":"${ORDER_PJSON}"`)) throw new Error("the escrow does not hold the data its opening transfer carried: " + kept.body.slice(0, 300));
+        // Memo and data are in no row: the transfer that opened the escrow
+        // carries them in its history event, which the service gives B, the
+        // bytes as they were sent, by the escrow's address.
+        const kept = await askService(`{ history(user: "${B}", tokenId: ${token}, trustee: "${custodian}", kind: ${LOCKED}, tag: "") { edges { node { toKind data } } } }`, await b.context.cookies(`${APP}/`));
+        if (!kept.body.toLowerCase().includes(`"data":"${ORDER_PJSON}"`)) throw new Error("the history of the escrow does not have the data its opening transfer carried: " + kept.body.slice(0, 300));
         await balanceIs(page, amount(bal.b));
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         return await snap(b, "held-locked");
@@ -1191,7 +1193,7 @@ if (!cli) {
         ]);
         cli.push([
             as("tokens2", "mint", { token_id: sym, amount: { value: 50000 }, memo: "" }),
-            as("tokens2", "transfer", { token_id: sym, from: own(issuer), to: own(B), amount: { value: 400 }, memo: "with a symbol", data: "", requireAck: false }),
+            as("tokens2", "transfer", { token_id: sym, from: own(issuer), to: own(B), amount: { value: 400 }, memo: "with a symbol", data: "", flags: 0 }),
         ]);
         return `Token #${sym} is ${NAME}`;
     });
@@ -1578,17 +1580,16 @@ if (cli) {
     // chain's, and nothing moves before the wallet's own button.
     const HELD = 18;
     const WHOLE = 19;
-    const KEEP_ZERO = 8;
     const asCustodian = (method, data) => cli.push([{ sender: custodian, service: "tokens2", method, data }]);
     const heldForB = (kind) =>
         Number(pushed([{ sender: custodian, service: "tokens2", method: "getEscrow", data: { token_id: token, address: escrow(custodian, B, kind) } }], "tokens2", "getEscrow")?.value ?? -1);
     const part = (page, name) => main(page).locator(`[data-testid="custody-${name}"]`);
     const custodyPage = (way, query) => `${APP}/${way}?custodian=${custodian}&token=${token}&${query}`;
     const button = (page, name) => main(page).getByRole("button", { name });
-    await step("3k.1", "the deposit page refuses, before any button, what cannot be: a holding that is the network's own (fuel), a custodian that has not opened one to deposits, B's own account, and an address that names nobody; the withdraw page offers nothing where nothing is held", b, async (page) => {
-        await page.goto(custodyPage("deposit", "kind=2&amount=1"));
+    await step("3k.1", "the deposit page refuses, before any button, what cannot be: a holding that is the token rule's own (a transfer that waits), a custodian that has not opened one to deposits, B's own account, and an address that names nobody; the withdraw page offers nothing where nothing is held", b, async (page) => {
+        await page.goto(custodyPage("deposit", "kind=1&amount=1"));
         await part(page, "problem").getByText("not a custodian's").waitFor({ timeout: 60000 });
-        if (await button(page, /^Deposit/).count()) throw new Error("the deposit page offers to deposit into fuel");
+        if (await button(page, /^Deposit/).count()) throw new Error("the deposit page offers to deposit into a transfer that waits");
         await page.goto(custodyPage("deposit", `kind=${HELD}&amount=1`));
         await part(page, "problem").getByText(`${custodian} has not opened this holding to deposits`).waitFor({ timeout: 60000 });
         if (await button(page, /^Deposit/).count()) throw new Error("a deposit is offered where the custodian takes none");
@@ -1608,7 +1609,7 @@ if (cli) {
     });
     const back = `https://${custodian}.${root}/market?pair=7`;
     await step("3k.2", `${custodian} opens a holding to deposits, as an exchange does: the page says, from the chain, who will hold it and that B can take it back in part; the amount the address suggested is B's to change; no text of the address is shown; more than B has cannot be deposited; nothing has moved`, b, async (page) => {
-        asCustodian("setOffer", { token_id: token, kind: HELD, settings: AUTO_DEPOSIT | KEEP_ZERO | PARTIAL });
+        asCustodian("setOffer", { token_id: token, kind: HELD, terms: TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | KEEP_ZERO });
         await page.goto(custodyPage("deposit", `kind=${HELD}&amount=2&memo=TEXTFROMTHEADDRESS&return=${encodeURIComponent(back)}`));
         await part(page, "custodian").getByText(custodian, { exact: true }).waitFor({ timeout: 60000 });
         // Who that is: the page says what to do about a name anybody could have made; it has no profile, so nothing is said of what it calls itself.
@@ -1635,7 +1636,7 @@ if (cli) {
     });
     await step("3k.2b", "what was sent to B and waits to be accepted is not B's to deposit yet: the page says how much waits and leads to where B accepts it; accepted, it is in the balance the page shows when B comes back", b, async (page) => {
         // The custodian sends B 0.1 and asks that B accept it by hand.
-        asCustodian("transfer", { token_id: token, from: own(custodian), to: own(B), amount: { value: 1000 }, memo: "to accept", data: "", requireAck: true });
+        asCustodian("transfer", { token_id: token, from: own(custodian), to: own(B), amount: { value: 1000 }, memo: "to accept", data: "", flags: 2 });
         const note = part(page, "waiting");
         await note.getByText("0.1000").waitFor({ timeout: T });
         await part(page, "balance").getByText(amount(bal.b)).waitFor({ timeout: T });
@@ -1713,8 +1714,9 @@ if (cli) {
         return await snap(b, "withdraw-done");
     });
     await step("3k.5", "a holding that leaves only all at once is taken back whole, whatever amount the address suggested, and an address to go elsewhere afterwards is not followed; then the rest of the first holding, by the button on the token's screen: nothing is held any more", b, async (page) => {
-        // Opened by the custodian itself under no offer: B may take it, all or nothing.
-        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 3000 }, memo: "", data: "", requireAck: false });
+        // Opened by the custodian under its offer of all or nothing: B may take it, whole.
+        asCustodian("setOffer", { token_id: token, kind: WHOLE, terms: TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | ALL_OR_NOTHING });
+        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 3000 }, memo: "", data: "", flags: 0 });
         await page.goto(custodyPage("withdraw", `kind=${WHOLE}&amount=0.1&return=${encodeURIComponent("https://example.com/next")}`));
         await part(page, "whole").getByText("leaves only all at once").waitFor({ timeout: 60000 });
         await part(page, "return").getByText("is not followed").waitFor({ timeout: T });
@@ -1727,13 +1729,14 @@ if (cli) {
         bal.b += 3000;
         const href = await part(page, "back").getAttribute("href");
         if (!href || new URL(href).host !== `${custodian}.${root}`) throw new Error("the way back is " + href);
-        // Such a holding takes no deposit either: the page says so of it.
-        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 1000 }, memo: "", data: "", requireAck: false });
+        // A holding that exists takes its beneficiary's own deposit, whatever
+        // its terms say of taking out: the page offers it.
+        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 1000 }, memo: "", data: "", flags: 0 });
         await page.goto(custodyPage("deposit", `kind=${WHOLE}`));
         await part(page, "held").getByText("0.1000").waitFor({ timeout: 60000 });
         // What it holds for B in its other holding is said beside its name.
         await part(page, "also-holds").getByText("It also holds 1.5000").waitFor({ timeout: T });
-        await part(page, "problem").getByText("has not opened this holding to deposits").waitFor({ timeout: T });
+        if (await part(page, "problem").count()) throw new Error("the deposit page refuses a holding that exists: " + (await part(page, "problem").innerText()));
         // What is left of both, by the buttons on the token's screen.
         await page.goto(`${APP}/token/${token}`);
         await balanceIs(page, amount(bal.b), 60000);
@@ -1760,9 +1763,9 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
     for (const secret of [B, A, "lunch on friday", amount(bal.b)])
         if (text.includes(secret)) throw new Error(`a signed-out page shows "${secret}"`);
     await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-V-signed-out.png`, fullPage: true });
-    const w = await askService(`{ holdings(user: "${B}") { edges { node { tokenId own } } } }`);
+    const w = await askService(`{ mine(user: "${B}") { edges { node { tokenId amount } } } }`);
     const h = await askService(`{ history(user: "${B}") { edges { node { amount memo } } } }`);
-    for (const r of [w, h]) if (/"own"|"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
+    for (const r of [w, h]) if (/"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
     // And it is refused for what it asks, not for how it is written: by
     // the node, which asks a visitor with no session to sign in before
     // the service is reached, or by the service.
@@ -1781,8 +1784,8 @@ await step("3g.2", "B signs out from the account menu; nothing of B's is left on
     const text = await page.locator("body").innerText();
     for (const secret of ["lunch on friday", "Your tokens", "Waiting for you"])
         if (text.includes(secret)) throw new Error(`after signing out the page shows "${secret}"`);
-    const r = await askService(`{ holdings(user: "${B}") { edges { node { tokenId own } } } }`, await b.context.cookies(`${APP}/`));
-    if (/"own"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
+    const r = await askService(`{ mine(user: "${B}") { edges { node { tokenId amount } } } }`, await b.context.cookies(`${APP}/`));
+    if (/"amount"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
     if (!/permission denied/.test(r.body)) throw new Error("the wallet query was not refused as private: " + r.body.slice(0, 200));
     const where = new URL(page.url());
     return `page is ${where.host}${where.pathname}; wallet query with what cookies are left -> ${r.status} ${r.body.slice(0, 80)}; ${await snap(b, "signed-out")}`;

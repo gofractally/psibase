@@ -208,7 +208,8 @@ describe("describeActivity", () => {
         effect,
         amount: "5.0000",
     });
-    const nowhere: Place = ["", ""];
+    // The token's own two addresses (unissued, retired) are its issuer's.
+    const issuers: Place = ["carol", "carol"];
     /** As alice reads it. */
     const say = (...args: Parameters<typeof entry>) =>
         describeActivity(entry(...args), "alice");
@@ -223,12 +224,16 @@ describe("describeActivity", () => {
             title: "Received from bob",
             effect: "in",
         });
-        expect(say("minted", nowhere, "alice", "incoming").title).toBe(
+        expect(say("minted", issuers, "alice", "incoming").title).toBe(
             "Minted",
         );
-        expect(say("burned", "alice", nowhere, "outgoing").title).toBe(
+        expect(say("burned", "alice", issuers, "outgoing").title).toBe(
             "Burned",
         );
+        // As the issuer reads a holder's burn.
+        expect(
+            describeActivity(entry("burned", "bob", issuers), "carol").title,
+        ).toBe("Burned by bob");
     });
 
     it("words a transfer that waits from each side", () => {
@@ -276,22 +281,22 @@ describe("describeActivity", () => {
         );
     });
 
-    it("words a recall by where it was taken from", () => {
-        expect(say("recalled", "alice", nowhere, "outgoing")).toEqual({
-            title: "Recalled by issuer",
+    it("words what the issuer took by where it was taken from", () => {
+        expect(say("taken", "alice", issuers, "outgoing")).toEqual({
+            title: "Taken by the issuer",
             effect: "out",
         });
-        expect(title("recalled", "bob", nowhere)).toBe("Recalled from bob");
+        expect(title("taken", "bob", issuers)).toBe("Taken from bob");
         // Not from a balance: nobody's balance moves.
-        expect(say("recalled", ["alice", "bob"], nowhere)).toEqual({
-            title: "The issuer recalled 5.0000 you held for bob",
+        expect(say("taken", ["alice", "bob"], issuers)).toEqual({
+            title: "The issuer took 5.0000 you held for bob",
             effect: "none",
         });
-        expect(title("recalled", ["exchange", "alice"], nowhere)).toBe(
-            "The issuer recalled 5.0000 that exchange held for you",
+        expect(title("taken", ["exchange", "alice"], issuers)).toBe(
+            "The issuer took 5.0000 that exchange held for you",
         );
-        expect(title("recalled", ["exchange", "bob"], nowhere)).toBe(
-            "Recalled from what exchange held for bob",
+        expect(title("taken", ["exchange", "bob"], issuers)).toBe(
+            "Taken from what exchange held for bob",
         );
     });
 
@@ -529,8 +534,9 @@ describe("the wallet a plugin answers with", () => {
         precision: 4,
         symbol,
         unrecallable: false,
+        unfreezable: false,
         issued: "100.0000",
-        burned: "0.0000",
+        retired: "0.0000",
         maxIssued: "1000.0000",
         iconHash: "",
     });
@@ -540,6 +546,7 @@ describe("the wallet a plugin answers with", () => {
         heldForMe: "0.0000",
         heldForOthers: "0.0000",
         state,
+        frozen: false,
     });
     const answer = (balances: unknown[]) => ({
         user: "alice",

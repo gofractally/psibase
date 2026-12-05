@@ -1,11 +1,9 @@
 // A history entry in plain words, from the point of view of the user.
 //
-// The ledger records where funds were and where they went, not who moved
-// them, and an entry is worded from exactly that: the kind of movement,
-// and the two places. A place is "holder held it for owner"; the same
-// account twice is that account's own balance. Where the record does not
-// say who acted (funds leaving an escrow can be moved by its holder or,
-// if it lets them, by its owner), the words do not either.
+// An entry is worded from the kind of movement (the plugin's, which tells
+// the issuer's taking apart from a party's own act) and the two places. A
+// place is "holder held it for owner"; the same account twice is that
+// account's own balance.
 //
 // What the entry did to the user's own balance is not worked out here:
 // the plugin says (`effect`), from the same two places.
@@ -40,22 +38,27 @@ function title(a: ActivityLike, me: string): string {
     switch (a.kind) {
         case "minted":
             return "Minted";
+        // Into the issuer's retired address, by a party of the address it
+        // left: the user's own, or (as the issuer reads it) a holder's.
         case "burned":
-            return "Burned";
+            return from.holder === me || from.owner === me
+                ? "Burned"
+                : `Burned by ${from.holder}`;
 
-        case "recalled":
+        // Out of an address by the token's issuer, using its right.
+        case "taken":
             if (from.holder === from.owner) {
                 return from.holder === me
-                    ? "Recalled by issuer"
-                    : `Recalled from ${from.holder}`;
+                    ? "Taken by the issuer"
+                    : `Taken from ${from.holder}`;
             }
             // Not from a balance: from what one account held for another,
             // or had sent it and it was waiting.
             if (from.holder === me)
-                return `The issuer recalled ${amount} you held for ${from.owner}`;
+                return `The issuer took ${amount} you held for ${from.owner}`;
             if (from.owner === me)
-                return `The issuer recalled ${amount} that ${from.holder} held for you`;
-            return `Recalled from what ${from.holder} held for ${from.owner}`;
+                return `The issuer took ${amount} that ${from.holder} held for you`;
+            return `Taken from what ${from.holder} held for ${from.owner}`;
 
         case "transferred":
             return from.holder === me

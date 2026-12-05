@@ -12,9 +12,9 @@ const Fact = ({ label, value }: { label: string; value: string }) => (
 /** What is left of what was minted. */
 const circulating = (token: TokenInfo) => {
     const issued = toUnits(token.issued, token.precision);
-    const burned = toUnits(token.burned, token.precision);
-    if (issued === null || burned === null || burned > issued) return null;
-    return fromUnits(issued - burned, token.precision);
+    const retired = toUnits(token.retired, token.precision);
+    if (issued === null || retired === null || retired > issued) return null;
+    return fromUnits(issued - retired, token.precision);
 };
 
 /** A token's rules, as sentences. */
@@ -23,6 +23,9 @@ export const tokenRules = (token: TokenInfo): string[] => [
     token.unrecallable
         ? "The issuer can never take it back from holders."
         : "The issuer can take it back from holders.",
+    token.unfreezable
+        ? "The issuer can never freeze what somebody holds."
+        : "The issuer can freeze what somebody holds: frozen, it cannot be moved.",
 ];
 
 /** A token's public details: supply and rules. */
@@ -36,8 +39,8 @@ export const TokenFacts = ({ token }: { token: TokenInfo }) => {
                 )}
                 <Fact label="Ever minted" value={formatAmount(token.issued)} />
                 <Fact
-                    label="Destroyed (burned or recalled)"
-                    value={formatAmount(token.burned)}
+                    label="Destroyed (burned, or taken by the issuer)"
+                    value={formatAmount(token.retired)}
                 />
                 <Fact
                     label="Most that can ever be minted"

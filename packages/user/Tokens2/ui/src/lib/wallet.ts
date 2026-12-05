@@ -63,6 +63,17 @@ export const listedBalances = (wallet: Wallet) =>
 export const spendable = (wallet: Wallet) =>
     wallet.balances.filter((b) => nonZero(b.amount));
 
+// FUEL is not the token service's: it is the escrow the network's billing
+// service holds for an account under a kind of its own
+// (`psibase::services::virtual_server`: SERVICE, KIND_FUEL). The wallet
+// tells that one escrow apart by both, to word it.
+export const BILLING_SERVICE = "vserver";
+export const FUEL_KIND = 31;
+
+/** Whether an escrow is the fuel the billing service holds for an account. */
+export const isFuel = (held: { custodian: string; kind: number }) =>
+    held.custodian === BILLING_SERVICE && held.kind === FUEL_KIND;
+
 /** Zero, written as this token writes amounts. */
 export const zeroOf = (token: TokenInfo | undefined) =>
     fromUnits(0n, token?.precision ?? 0);

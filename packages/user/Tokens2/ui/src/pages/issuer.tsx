@@ -7,10 +7,11 @@ import { TokenFacts } from "@/components/token-facts";
 import { TokenIcon } from "@/components/token-icon";
 import { TokenSymbol } from "@/components/token-symbol";
 
+import { useAddressState } from "@/hooks/use-address-state";
 import { useCommand } from "@/hooks/use-command";
 import { useOwnedTokens } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
-import { commands } from "@/lib/commands";
+import { commands, ownAddress } from "@/lib/commands";
 import {
     MAX_ICON_BYTES,
     MAX_PRECISION,
@@ -26,7 +27,7 @@ import {
 } from "@/lib/decimal";
 import QueryKey from "@/lib/query-keys";
 import { type TokenInfo } from "@/lib/schemas";
-import { tokenName } from "@/lib/wallet";
+import { ACCOUNT_PATTERN, tokenName } from "@/lib/wallet";
 
 import { PageContainer } from "@shared/components/page-container";
 import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
@@ -246,7 +247,7 @@ const PendingToken = ({ token, user }: { token: TokenInfo; user: string }) => {
 };
 
 /** Something an owner can do once and never undo. */
-type Permanent = "unrecallable";
+type Permanent = "unrecallable" | "unfreezable";
 
 const PERMANENT: Record<
     Permanent,
@@ -254,9 +255,82 @@ const PERMANENT: Record<
 > = {
     unrecallable: {
         title: "Give up taking this token back?",
-        body: "After this you can never recall this token from anyone who holds it, whatever happens. This cannot be undone, by you or by anyone else.",
+        body: "After this you can never take this token from anyone who holds it, whatever happens. This cannot be undone, by you or by anyone else.",
         confirm: "Give it up for good",
     },
+    unfreezable: {
+        title: "Give up freezing?",
+        body: "After this you can never freeze what anyone holds of this token. What is frozen now you can still unfreeze. This cannot be undone, by you or by anyone else.",
+        confirm: "Give it up for good",
+    },
+};
+
+/**
+ * The issuer freezes or unfreezes an account's balance of its token:
+ * frozen, nothing arrives there and nothing leaves, for everybody but the
+ * issuer. The account's balance and whether it is frozen now are read
+ * when an account is named (the node tells the token's issuer).
+ */
+const FreezeBalance = ({ token }: { token: TokenInfo }) => {
+    const [account, setAccount] = useState("");
+    const name = account.trim();
+    const named = ACCOUNT_PATTERN.test(name);
+    const at = useAddressState(token.id, ownAddress(name), named);
+    const freeze = useCommand(commands.freeze, {
+        toast: {
+            loading: "Saving",
+            success: "Saved",
+            error: "Could not save",
+        },
+        onSuccess: () => void at.refetch(),
+    });
+    const frozen = at.data?.frozen ?? false;
+    return (
+        <div className="space-y-2" data-testid="freeze-balance">
+            <Label htmlFor={`freeze-${token.id}`}>
+                Freeze an account's balance
+            </Label>
+            <div className="flex flex-wrap items-center gap-2">
+                <Input
+                    id={`freeze-${token.id}`}
+                    value={account}
+                    onChange={(e) => setAccount(e.target.value)}
+                    placeholder="account"
+                    autoComplete="off"
+                    className="max-w-xs"
+                />
+                <Button
+                    variant="outline"
+                    disabled={
+                        !named ||
+                        !at.isSuccess ||
+                        freeze.isPending ||
+                        (!frozen && token.unfreezable)
+                    }
+                    onClick={() =>
+                        freeze.mutate([token.id, ownAddress(name), !frozen])
+                    }
+                >
+                    {frozen ? "Unfreeze" : "Freeze"}
+                </Button>
+            </div>
+            <p className="text-muted-foreground text-sm" data-testid="freeze-state">
+                {!named
+                    ? "Frozen, a balance takes nothing in and lets nothing out, for everybody but you."
+                    : at.isPending
+                      ? "Looking it up"
+                      : at.isError
+                        ? "That account's balance could not be read."
+                        : `${name} holds ${formatAmount(at.data.amount)}. ${
+                              frozen
+                                  ? "Its balance is frozen."
+                                  : token.unfreezable
+                                    ? "Its balance is not frozen, and you gave up freezing."
+                                    : "Its balance is not frozen."
+                          }`}
+            </p>
+        </div>
+    );
 };
 
 const IconUpload = ({
@@ -354,7 +428,9 @@ const IconUpload = ({
 const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
     const refreshOwned = useRefreshOwned(user);
     const refresh = () => refreshOwned(token.id);
-    const [dialog, setDialog] = useState<"mint" | "recall" | null>(null);
+    const [dialog, setDialog] = useState<
+        "mint" | "take-back" | "destroy" | null
+    >(null);
     const [confirming, setConfirming] = useState<Permanent | null>(null);
 
     const mint = useCommand(commands.mint, {
@@ -368,11 +444,14 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
             refresh();
         },
     });
-    const recall = useCommand(commands.recall, {
+    // What was "recall": the issuer's own transfer out of a holder's
+    // balance, into its own balance (take back) or to the token's retired
+    // address (destroy).
+    const take = useCommand(commands.take, {
         toast: {
-            loading: "Recalling",
-            success: "Recalled and destroyed",
-            error: "Could not recall",
+            loading: "Taking",
+            success: "Taken",
+            error: "Could not take",
         },
         onSuccess: () => {
             setDialog(null);
@@ -416,13 +495,22 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
                         Mint
                     </Button>
                     {!token.unrecallable && (
-                        <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setDialog("recall")}
-                        >
-                            Recall
-                        </Button>
+                        <>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setDialog("take-back")}
+                            >
+                                Take back
+                            </Button>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setDialog("destroy")}
+                            >
+                                Destroy
+                            </Button>
+                        </>
                     )}
                 </div>
             </CardHeader>
@@ -437,10 +525,22 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
                         onClick={() => setConfirming("unrecallable")}
                     >
                         {token.unrecallable
-                            ? "Can never be recalled"
-                            : "Give up recalling, for good"}
+                            ? "Can never be taken back"
+                            : "Give up taking back, for good"}
+                    </Button>
+                    <Button
+                        variant="destructive"
+                        size="sm"
+                        disabled={token.unfreezable}
+                        onClick={() => setConfirming("unfreezable")}
+                    >
+                        {token.unfreezable
+                            ? "Can never be frozen"
+                            : "Give up freezing, for good"}
                     </Button>
                 </div>
+
+                <FreezeBalance token={token} />
 
                 <TokenSymbol token={token} user={user} onDone={refresh} />
 
@@ -462,18 +562,45 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
                 }
             />
             <AmountDialog
-                open={dialog === "recall"}
+                open={dialog === "take-back"}
                 onOpenChange={(open) => !open && setDialog(null)}
-                title={`Recall ${tokenName(token.id)}`}
+                title={`Take back ${tokenName(token.id)}`}
+                description="This takes tokens out of a holder's balance into your own. The holder sees that you did it."
+                precision={token.precision}
+                accountLabel="From account"
+                askMemo
+                confirmLabel="Take back"
+                destructive
+                pending={take.isPending}
+                onSubmit={({ amount, account, memo }) =>
+                    take.mutate([
+                        token.id,
+                        ownAddress(account),
+                        amount,
+                        memo,
+                        false,
+                    ])
+                }
+            />
+            <AmountDialog
+                open={dialog === "destroy"}
+                onOpenChange={(open) => !open && setDialog(null)}
+                title={`Destroy ${tokenName(token.id)}`}
                 description="This takes tokens out of a holder's balance and destroys them. The holder sees that you did it."
                 precision={token.precision}
                 accountLabel="From account"
                 askMemo
-                confirmLabel="Recall and destroy"
+                confirmLabel="Take and destroy"
                 destructive
-                pending={recall.isPending}
+                pending={take.isPending}
                 onSubmit={({ amount, account, memo }) =>
-                    recall.mutate([token.id, account, amount, memo])
+                    take.mutate([
+                        token.id,
+                        ownAddress(account),
+                        amount,
+                        memo,
+                        true,
+                    ])
                 }
             />
             <AlertDialog

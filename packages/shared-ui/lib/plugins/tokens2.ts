@@ -15,9 +15,13 @@ export type TokenInfo = {
     precision: number;
     /** The token's symbol ("cfe"); empty if it has none. */
     symbol: string;
+    /** The issuer gave up taking it from holders. */
     unrecallable: boolean;
+    /** The issuer gave up freezing addresses. */
+    unfreezable: boolean;
     issued: Decimal;
-    burned: Decimal;
+    /** What was destroyed: the amount at the token's retired address. */
+    retired: Decimal;
     maxIssued: Decimal;
     /** Hex sha-256 of the icon; empty for none. */
     iconHash: string;
@@ -45,6 +49,29 @@ export type Balance = {
     /** The total the user holds for others. */
     heldForOthers: Decimal;
     state: TokenState;
+    /** The token's issuer has frozen the user's balance. */
+    frozen: boolean;
+};
+
+/**
+ * Where funds are: `trustee` holds them for `beneficiary`. The same
+ * account as both, kind 0 and no tag is that account's own balance.
+ */
+export type Address = {
+    trustee: string;
+    beneficiary: string;
+    /** 0 none, 1 a transfer that waits; from 16 up, the trustee's. */
+    kind: number;
+    /** Empty, or 32 hex digits. */
+    tag: string;
+};
+
+/** What is at an address of a token. */
+export type AddressState = {
+    amount: Decimal;
+    /** There is a row there. */
+    exists: boolean;
+    frozen: boolean;
 };
 
 /** A transfer that waits: `creditor` sent it, `debitor` has not accepted it. */
@@ -53,10 +80,12 @@ export type PendingTransfer = {
     creditor: string;
     debitor: string;
     amount: Decimal;
-    /** What the sender said it is for. */
+    /** What the sender said it is for; read from the history. */
     memo: string;
     /** Which transfer this is, for `accept`, `decline` and `cancel`. */
     tag: string;
+    /** The token's issuer has frozen it. */
+    frozen: boolean;
 };
 
 /**
@@ -112,7 +141,7 @@ export type Held = {
     account: string;
     tokenId: TID;
     amount: Decimal;
-    /** The type of the escrow: 2 is fuel. */
+    /** The kind of the escrow: whatever its custodian means by it. */
     kind: number;
     /** Which of several escrows this is; empty for the one without a tag. */
     tag: string;
@@ -120,6 +149,8 @@ export type Held = {
     withdrawable: boolean;
     /** They leave only all at once. */
     wholeOnly: boolean;
+    /** The token's issuer has frozen it. */
+    frozen: boolean;
 };
 
 /**
@@ -136,6 +167,8 @@ export type Custody = {
     wholeOnly: boolean;
     /** There is an escrow there already (it may hold nothing). */
     opened: boolean;
+    /** The token's issuer has frozen it: nothing goes in or out. */
+    frozen: boolean;
     /** What is held for the user there now. */
     held: Decimal;
 };
@@ -161,7 +194,7 @@ export type LiveView = {
 export type ActivityKind =
     | "minted"
     | "burned"
-    | "recalled"
+    | "taken"
     | "transferred"
     | "credited"
     | "debited"
@@ -176,17 +209,27 @@ export type Activity = {
     tokenId: TID;
     /**
      * Where the funds were: `fromHolder` held them for `fromOwner` (the
-     * same account twice is that account's own balance). Empty for minted.
+     * same account twice is that account's own balance), under `fromKind`.
+     * For minted both are the issuer (its unissued address, kind 2).
      */
     fromHolder: string;
     fromOwner: string;
-    /** Where they went, likewise. Empty for burned and recalled. */
+    fromKind: number;
+    /** Where they went, likewise. For burned both are the issuer (kind 3). */
     toHolder: string;
     toOwner: string;
+    toKind: number;
     /** What it did to the user's own balance. */
     effect: "neither" | "incoming" | "outgoing";
     amount: Decimal;
+    /** What whoever made this movement said. */
     memo: string;
+    /** The tag of the waiting transfer it sent or ended; else empty. */
+    waitingTag: string;
+    /** For one that ended a waiting transfer: what its sender said. */
+    sentMemo: string;
+    /** Whose act it was: a party of the address it left, or the issuer. */
+    by: string;
     /** ISO-8601; empty if not known. */
     time: string;
 };
@@ -197,7 +240,7 @@ export type ActivityPage = {
     next: string;
 };
 
-export type TokenFlag = "unrecallable";
+export type TokenFlag = "unrecallable" | "unfreezable";
 
 class Live extends PluginInterface {
     protected override readonly _intf = "live" as const;
@@ -242,22 +285,43 @@ class Transfer extends PluginInterface {
         >("send");
     }
 
-    /** Accepts the waiting transfer `tag`: all of it, which is `amount`. */
+    /**
+     * Accepts the waiting transfer `tag`: all of it, which is `amount`.
+     * `memo` is what the user says on accepting (empty for nothing).
+     */
     get accept() {
         return this._call<
-            [tokenId: TID, creditor: Account, tag: string, amount: Decimal]
+            [
+                tokenId: TID,
+                creditor: Account,
+                tag: string,
+                amount: Decimal,
+                memo: string,
+            ]
         >("accept");
     }
 
     get decline() {
         return this._call<
-            [tokenId: TID, creditor: Account, tag: string, amount: Decimal]
+            [
+                tokenId: TID,
+                creditor: Account,
+                tag: string,
+                amount: Decimal,
+                memo: string,
+            ]
         >("decline");
     }
 
     get cancel() {
         return this._call<
-            [tokenId: TID, debitor: Account, tag: string, amount: Decimal]
+            [
+                tokenId: TID,
+                debitor: Account,
+                tag: string,
+                amount: Decimal,
+                memo: string,
+            ]
         >("cancel");
     }
 
@@ -339,10 +403,27 @@ class Issuer extends PluginInterface {
         );
     }
 
-    get recall() {
+    /**
+     * The issuer's transfer out of any address of its token (what was
+     * "recall"): to the retired address (`destroy`), or to its own balance.
+     */
+    get take() {
         return this._call<
-            [tokenId: TID, from: Account, amount: Decimal, memo: string]
-        >("recall");
+            [
+                tokenId: TID,
+                from: Address,
+                amount: Decimal,
+                memo: string,
+                destroy: boolean,
+            ]
+        >("take");
+    }
+
+    /** The issuer freezes or unfreezes an address of its token. */
+    get freeze() {
+        return this._call<[tokenId: TID, at: Address, frozen: boolean]>(
+            "freeze",
+        );
     }
 
     get setFlag() {
@@ -400,6 +481,16 @@ class Queries extends PluginInterface {
             [tokenId: TID, custodian: Account, kind: number],
             Custody
         >("custody");
+    }
+
+    /**
+     * What is at one address of a token, and whether it is frozen: for its
+     * two accounts and the token's issuer.
+     */
+    get addressAt() {
+        return this._call<[tokenId: TID, at: Address], AddressState>(
+            "addressAt",
+        );
     }
 }
 

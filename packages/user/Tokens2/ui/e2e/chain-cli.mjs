@@ -11,6 +11,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+/**
+ * The kind the network's billing service (`vserver`) holds an account's
+ * fuel under: its own (`psibase::services::virtual_server::KIND_FUEL`),
+ * and no kind of the token service.
+ */
+export const FUEL_KIND = 31;
+
 /** The client for the node behind `port`; `null` if it or the node's socket cannot be found. */
 export function findCli(port) {
     const bin = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens2-build/rust/release/psibase");
@@ -93,7 +100,7 @@ export function findCli(port) {
                 sender: "prod",
                 service: "tokens2",
                 method: "transfer",
-                data: { token_id: token, from: own("prod"), to: { trustee: "vserver", beneficiary: account, kind: 2, tag: "" }, amount: { value: units }, memo: "fuel for a test", data: "", requireAck: false },
+                data: { token_id: token, from: own("prod"), to: { trustee: "vserver", beneficiary: account, kind: FUEL_KIND, tag: "" }, amount: { value: units }, memo: "fuel for a test", data: "", flags: 0 },
             },
         ]);
     };

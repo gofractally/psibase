@@ -44,6 +44,31 @@ const command = <P extends unknown[]>(
 type TID = number;
 type Decimal = string;
 
+/** Where funds are: `trustee` holds them for `beneficiary`. */
+export type AddressArg = {
+    trustee: string;
+    beneficiary: string;
+    kind: number;
+    tag: string;
+};
+
+/** An account's own balance, as an address. */
+export const ownAddress = (account: string): AddressArg => ({
+    trustee: account,
+    beneficiary: account,
+    kind: 0,
+    tag: "",
+});
+
+/** An address as the client plugin takes it (it writes `name` itself). */
+const address = (a: AddressArg) => ({
+    trustee: a.trustee,
+    beneficiary: a.beneficiary,
+    kind: a.kind,
+    tag: a.tag,
+    name: "",
+});
+
 export const commands = {
     send: command(
         "send",
@@ -56,30 +81,37 @@ export const commands = {
         ) => ({ token, to, amount, memo, require_ack: requireAck }),
     ),
     // A waiting transfer is settled whole: the amount a page shows with it
-    // is not the plugin's to be told.
+    // is not the plugin's to be told. Each of the three is a transfer of
+    // its own, with the memo of whoever makes it (empty: nothing said).
     accept: command(
         "accept",
-        (token: TID, creditor: string, tag: string, _amount: Decimal) => ({
-            token,
-            creditor,
-            tag,
-        }),
+        (
+            token: TID,
+            creditor: string,
+            tag: string,
+            _amount: Decimal,
+            memo: string = "",
+        ) => ({ token, creditor, tag, memo }),
     ),
     decline: command(
         "decline",
-        (token: TID, creditor: string, tag: string, _amount: Decimal) => ({
-            token,
-            creditor,
-            tag,
-        }),
+        (
+            token: TID,
+            creditor: string,
+            tag: string,
+            _amount: Decimal,
+            memo: string = "",
+        ) => ({ token, creditor, tag, memo }),
     ),
     cancel: command(
         "cancel",
-        (token: TID, debitor: string, tag: string, _amount: Decimal) => ({
-            token,
-            debitor,
-            tag,
-        }),
+        (
+            token: TID,
+            debitor: string,
+            tag: string,
+            _amount: Decimal,
+            memo: string = "",
+        ) => ({ token, debitor, tag, memo }),
     ),
     deposit: command(
         "deposit",
@@ -119,18 +151,34 @@ export const commands = {
         amount,
         memo,
     })),
-    recall: command(
-        "recall",
-        (token: TID, from: string, amount: Decimal, memo: string) => ({
+    // The issuer's right to transfer out of any address of its token (what
+    // was "recall"): destroyed, or into the issuer's own balance.
+    take: command(
+        "take",
+        (
+            token: TID,
+            from: AddressArg,
+            amount: Decimal,
+            memo: string,
+            destroy: boolean,
+        ) => ({ token, from: address(from), amount, memo, destroy }),
+    ),
+    // The issuer freezes or unfreezes an address of its token.
+    freeze: command(
+        "freeze",
+        (token: TID, at: AddressArg, frozen: boolean) => ({
             token,
-            from,
-            amount,
-            memo,
+            address: address(at),
+            frozen,
         }),
     ),
     setFlag: command(
         "set_flag",
-        (token: TID, flag: "unrecallable", enabled: boolean) => ({
+        (
+            token: TID,
+            flag: "unrecallable" | "unfreezable",
+            enabled: boolean,
+        ) => ({
             token,
             flag,
             enabled,

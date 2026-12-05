@@ -6,9 +6,13 @@ export const zTokenInfo = z.object({
     precision: z.number().int(),
     /** The token's symbol ("cfe"); empty if it has none. */
     symbol: z.string(),
+    /** The issuer gave up taking it from holders. */
     unrecallable: z.boolean(),
+    /** The issuer gave up freezing addresses. */
+    unfreezable: z.boolean(),
     issued: z.string(),
-    burned: z.string(),
+    /** What was destroyed: the amount at the token's retired address. */
+    retired: z.string(),
     maxIssued: z.string(),
     iconHash: z.string(),
 });
@@ -40,6 +44,8 @@ const zBalance = z.object({
     /** The total the user holds for others. */
     heldForOthers: z.string(),
     state: zTokenState,
+    /** The token's issuer has frozen the user's balance. */
+    frozen: z.boolean(),
 });
 
 /** A transfer that waits: `creditor` sent it, `debitor` has not accepted it. */
@@ -48,10 +54,12 @@ const zPendingTransfer = z.object({
     creditor: z.string(),
     debitor: z.string(),
     amount: z.string(),
-    /** What the sender said it is for. */
+    /** What the sender said it is for; read from the history. */
     memo: z.string(),
     /** Which transfer this is. */
     tag: z.string(),
+    /** The token's issuer has frozen it: nobody moves it until unfrozen. */
+    frozen: z.boolean(),
 });
 
 /** Tokens `custodian` holds for `account`. */
@@ -60,7 +68,7 @@ const zHeld = z.object({
     account: z.string(),
     tokenId: z.number().int(),
     amount: z.string(),
-    /** The type of the escrow: 2 is fuel. */
+    /** The kind of the escrow: whatever its custodian means by it. */
     kind: z.number().int(),
     /** Which of several escrows this is; empty for the one without a tag. */
     tag: z.string(),
@@ -68,6 +76,8 @@ const zHeld = z.object({
     withdrawable: z.boolean(),
     /** They leave only all at once. */
     wholeOnly: z.boolean(),
+    /** The token's issuer has frozen it. */
+    frozen: z.boolean(),
 });
 
 /** What a custodian would take from the user and holds for them. */
@@ -77,7 +87,25 @@ export const zCustody = z.object({
     wholeOnly: z.boolean(),
     /** There is a holding there already; it may be empty. */
     opened: z.boolean(),
+    /** The token's issuer has frozen it: nothing goes in or out. */
+    frozen: z.boolean(),
     held: z.string(),
+});
+
+/** Where funds are: `trustee` holds them for `beneficiary`. */
+export const zAddress = z.object({
+    trustee: z.string(),
+    beneficiary: z.string(),
+    kind: z.number().int(),
+    /** Empty, or 32 hex digits. */
+    tag: z.string(),
+});
+
+/** What is at an address of a token. */
+export const zAddressState = z.object({
+    amount: z.string(),
+    exists: z.boolean(),
+    frozen: z.boolean(),
 });
 
 export const zWallet = z.object({
@@ -119,12 +147,24 @@ export const zActivity = z.object({
      */
     fromHolder: z.string(),
     fromOwner: z.string(),
+    fromKind: z.number().int(),
     toHolder: z.string(),
     toOwner: z.string(),
+    toKind: z.number().int(),
     /** What it did to the user's own balance. */
     effect: z.enum(["neither", "incoming", "outgoing"]),
     amount: z.string(),
+    /** What whoever made this movement said. */
     memo: z.string(),
+    /** The tag of the waiting transfer it sent or ended; else empty. */
+    waitingTag: z.string(),
+    /**
+     * For an entry that ended a waiting transfer: what its sender said
+     * when it was sent. Empty otherwise.
+     */
+    sentMemo: z.string(),
+    /** Whose act it was. */
+    by: z.string(),
     time: z.string(),
 });
 
@@ -143,6 +183,8 @@ export type TokenState = z.infer<typeof zTokenState>;
 export type PendingTransfer = z.infer<typeof zPendingTransfer>;
 export type Held = z.infer<typeof zHeld>;
 export type Custody = z.infer<typeof zCustody>;
+export type Address = z.infer<typeof zAddress>;
+export type AddressState = z.infer<typeof zAddressState>;
 export type Activity = z.infer<typeof zActivity>;
 export type ActivityPage = z.infer<typeof zActivityPage>;
 

@@ -6,7 +6,7 @@ import { useCommand } from "@/hooks/use-command";
 import { commands } from "@/lib/commands";
 import { formatAmount, isZero } from "@/lib/decimal";
 import { FIRST_CUSTODIAN_KIND, custodyLink } from "@/lib/request-link";
-import { tokenName } from "@/lib/wallet";
+import { isFuel, tokenName } from "@/lib/wallet";
 
 import { Button } from "@shared/shadcn/ui/button";
 
@@ -15,16 +15,15 @@ import { Button } from "@shared/shadcn/ui/button";
 // they spend from. Some of it they can take back themselves; some only
 // its holder moves.
 
-/** The type the resource service holds fuel in. */
-const FUEL = 2;
-
 /** How to get it back, in one sentence. */
 const way = (held: Held) =>
-    held.withdrawable
-        ? `It is yours, and ${held.custodian} keeps it until you take it back.`
-        : held.kind === FUEL
-          ? `It pays for this account's transactions. Only ${held.custodian} moves it.`
-          : `It is yours, but only ${held.custodian} can move it.`;
+    held.frozen
+        ? "The token's issuer has frozen it: nothing goes in or out until it is unfrozen."
+        : held.withdrawable
+          ? `It is yours, and ${held.custodian} keeps it until you take it back.`
+          : isFuel(held)
+            ? `It pays for this account's transactions. Only ${held.custodian} moves it.`
+            : `It is yours, but only ${held.custodian} can move it.`;
 
 /**
  * What others hold for the user, of one token or of all. Shown only when
@@ -67,11 +66,11 @@ export const HeldForYou = ({
                         </span>
                         {tokenId === undefined &&
                             ` ${tokenName(held.tokenId)}`}{" "}
-                        {held.kind === FUEL ? "of fuel is" : "more is"} held
+                        {isFuel(held) ? "of fuel is" : "more is"} held
                         for you by {held.custodian}.
                     </div>
                     <div className="text-muted-foreground">{way(held)}</div>
-                    {held.withdrawable && (
+                    {held.withdrawable && !held.frozen && (
                         <Button
                             size="sm"
                             variant="secondary"

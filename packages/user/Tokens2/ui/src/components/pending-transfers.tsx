@@ -54,8 +54,19 @@ const Waiting = ({
                 “{transfer.memo}”
             </div>
         )}
-        {note && <div className="mt-1 text-xs">{note}</div>}
-        <div className="mt-2.5 flex flex-wrap gap-2">{children}</div>
+        {transfer.frozen ? (
+            // Frozen by the token's issuer: neither of its two accounts
+            // moves it until it is unfrozen, so nothing is offered.
+            <div className="mt-1 text-xs" data-testid="pending-frozen">
+                The token's issuer has frozen this transfer: it can be
+                neither accepted nor sent back until it is unfrozen.
+            </div>
+        ) : (
+            <>
+                {note && <div className="mt-1 text-xs">{note}</div>}
+                <div className="mt-2.5 flex flex-wrap gap-2">{children}</div>
+            </>
+        )}
     </div>
 );
 
