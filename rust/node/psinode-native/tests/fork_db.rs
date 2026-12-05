@@ -465,3 +465,19 @@ fn a_node_verifies_transaction_proofs_and_cannot_be_told_not_to() {
     assert!(manifest.contains("\nembedding = []\n"), "the feature enables nothing by itself");
     assert!(!manifest.contains("default = ["), "and is in no default set");
 }
+
+/// Which blocks a node in catch-up takes on their hash links: those ten
+/// seconds old or older by their header's time.
+#[test]
+fn a_block_is_of_the_past_from_ten_seconds() {
+    use psinode_native::fork_db::old_enough;
+    let now = 1_800_000_000_000_000i64;
+    assert!(!old_enough(now - 9_900_000, now));
+    assert!(!old_enough(now - 9_999_999, now));
+    assert!(old_enough(now - 10_000_000, now));
+    assert!(old_enough(now - 10_100_000, now));
+    // A header from the future, and times at the ends of the range.
+    assert!(!old_enough(now + 60_000_000, now));
+    assert!(!old_enough(i64::MAX, now));
+    assert!(old_enough(i64::MIN, now));
+}
