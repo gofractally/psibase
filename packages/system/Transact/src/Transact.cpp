@@ -69,6 +69,28 @@ namespace SystemService
          SystemWriteGuard& operator=(const SystemWriteGuard&) = delete;
       };
 
+      // The same for a scope that may write at most `numBytes` net bytes on
+      // the system account. What goes past the budget is attributed to the
+      // normal sender (`chargeSystemWrite`), as with `systemWrite`.
+      struct SystemWriteBudget
+      {
+         explicit SystemWriteBudget(uint64_t numBytes)
+         {
+            check(systemWriteBudget == 0, "system write already active");
+            systemWriteBudget = numBytes;
+         }
+         ~SystemWriteBudget() { systemWriteBudget = 0; }
+         SystemWriteBudget(const SystemWriteBudget&)            = delete;
+         SystemWriteBudget& operator=(const SystemWriteBudget&) = delete;
+      };
+
+      // The most the block's merkle tree may grow in one transaction on
+      // the system account. The stored tree is a frontier: about 32 bytes
+      // for each level, log2 of the events of the block, emptied at every
+      // block's start: some 2 KB at the most. A faulty indexer cannot
+      // write free state under it.
+      constexpr uint64_t merkleTreeBudget = 4096;
+
       // Returns true if a write of net size `delta` should be attributed to the
       // system account
       bool chargeSystemWrite(int64_t delta)
@@ -976,14 +998,14 @@ namespace SystemService
    // grown by the transaction's merkle events, and this runs after the
    // transaction was settled (`finishTx`): a write that allocates there
    // can be billed to nobody, and the billing service refuses it. Without
-   // this guard a transaction that emitted a merkle event failed on a
+   // this a transaction that emitted a merkle event failed on a
    // network that bills (gofractally/psibase#2404, where the token
    // service began to emit them). The tree is the block's and is emptied
    // at the next block's start, itself a system write; what a merkle
    // event should cost its sender is gofractally/psibase#2405's to say.
    [[gnu::noinline]] static void saveEventMerkleRoot(AccountNumber indexer)
    {
-      SystemWriteGuard sysWrite;
+      SystemWriteBudget sysWrite{merkleTreeBudget};
       auto mroot       = to<EventIndexerInterface>(indexer).saveMerkle();
       auto statusTable = Native::tables().open<StatusTable>();
       auto status      = statusTable.get({}).value();

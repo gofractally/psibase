@@ -190,6 +190,19 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
     assert!(before - after >= WELCOME_BALANCE + given);
     assert!(before - after < WELCOME_BALANCE + given + 20 * PSI);
 
+    // THE NETWORK TOKEN'S ISSUER (this service) HAS GIVEN UP BOTH RIGHTS:
+    // the token says so, for good, and nobody freezes an address of it.
+    let psi = Tokens2::push_from(&chain, PRODUCER_ACCOUNT).getToken(token).get()?.unwrap();
+    assert_eq!(psi.flags & 3, 3, "PSI is not unrecallable and unfreezable");
+    assert_eq!(psi.issuer, Wrapper::SERVICE);
+    for (who, address) in [
+        (PRODUCER_ACCOUNT, Address::own(account!("vserver"))),
+        (carol, fuel_address(carol, None)),
+        (sponsor, Address::own(carol)),
+    ] {
+        assert!(Tokens2::push_from(&chain, who).freeze(token, address, true).trace.error.is_some());
+    }
+
     // Carol pays the producer one PSI: it lands (the producer accepts PSI),
     // and her fuel pays for the transaction.
     Tokens2::push_from(&chain, carol)

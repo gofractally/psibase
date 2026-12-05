@@ -276,10 +276,21 @@ mod service {
     fn init_billing(fee_receiver: AccountNumber, token: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
         assert!(Accounts::call().exists(fee_receiver), "Fee_receiver DNE");
-        let max_supply = Tokens2::call()
-            .getToken(token)
-            .expect("Billing token not found")
-            .max_issued;
+        let billing_token = Tokens2::call().getToken(token).expect("Billing token not found");
+        // THE BILLING TOKEN'S ISSUER MUST HAVE GIVEN UP BOTH ITS RIGHTS, for
+        // good: to freeze an address and to transfer from any address. An
+        // issuer that kept either could halt the chain: with this
+        // service's balance frozen every settlement fails, the
+        // transaction that would unfreeze it among them. (Both settings
+        // are irreversible in the token service, so this holds from here
+        // on.)
+        const UNRECALLABLE: u8 = 1;
+        const UNFREEZABLE: u8 = 2;
+        assert!(
+            billing_token.flags & (UNRECALLABLE | UNFREEZABLE) == UNRECALLABLE | UNFREEZABLE,
+            "the billing token's issuer must have given up freezing and transferring from any address (unrecallable and unfreezable)"
+        );
+        let max_supply = billing_token.max_issued;
 
         BillingConfig::initialize(fee_receiver, token);
 
@@ -294,6 +305,17 @@ mod service {
         Tokens2::call().setState(token, psibase::services::tokens2::STATE_ACCEPT);
         // The row settlement adds this receiver's fees to
         FeesOwed::open(fee_receiver);
+
+        // ONE MERKLE EVENT, NOW, so that no settlement is ever the first
+        // to emit one. The events service keeps the number of the next
+        // merkle event in a row that the first merkle event of the chain
+        // makes. A payer may place its own standing order on its fuel
+        // (it is that row's beneficiary), and every settlement of its
+        // transactions then emits a merkle event: were that the chain's
+        // first, the row would be allocated during settlement, where
+        // nothing may be allocated, and the transaction would fail. Made
+        // here, the row is there before billing is on.
+        Wrapper::emit().merkle().billing_token(token);
 
         let mut pricing = CapacityPricing::get_assert(Disk);
         pricing.reduce_reserve_budget(pricing.max_reserve - max_supply);
@@ -979,6 +1001,11 @@ mod service {
 
     #[event(history)]
     fn block_summary(net_usage_ppm: u32, cpu_usage_ppm: u32, disk_usage_ppm: u32) {}
+
+    /// Billing was set up in `token`. See `init_billing` for why this is
+    /// a merkle event.
+    #[event(merkle)]
+    fn billing_token(token: u32) {}
 }
 
 #[cfg(test)]

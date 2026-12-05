@@ -129,6 +129,8 @@ pub(crate) fn require_owner(token: &Token, account: Account) -> Result<()> {
 pub(crate) fn check_addr(a: &Addr) -> Result<()> {
     require(a.trustee != 0 && a.beneficiary != 0, Error::BadAddress)?;
     require(a.tag == 0 || a.kind != kind::NONE, Error::BadAddress)?;
+    // (Kinds between the rule's own and the trustees' are reserved.)
+    require(a.kind <= kind::RETIRED || a.kind >= kind::FIRST_FREE, Error::BadAddress)?;
     require(!a.is_of_token() || (a.trustee == a.beneficiary && a.tag == 0), Error::BadAddress)
 }
 
@@ -199,6 +201,13 @@ impl<'a, L: Ledger> Work<'a, L> {
     }
     /// Whether the account has an own balance of this token, or exists
     /// at all: funds are not sent to a name that is nobody's.
+    /// WHOM A FREEZE BINDS: everybody but the issuer acting by its
+    /// right; and nobody once the token has no issuer (its NFT was
+    /// burned), since nobody could unfreeze. Asked only when a frozen
+    /// row is met.
+    fn freeze_binds(&mut self, sender: Account) -> bool {
+        !self.right(sender) && self.peek_token().is_some_and(|t| t.issuer != 0)
+    }
     fn known(&mut self, account: Account) -> bool {
         self.row(&Addr::own(account)).is_some() || self.l.account_exists(account)
     }
@@ -368,6 +377,7 @@ fn leave<L: Ledger>(w: &mut Work<L>, sender: Account, from: &Addr, amount: Amoun
     let may = (sender == from.trustee && row.terms & terms::TRUSTEE_WITHDRAWS != 0)
         || (sender == from.beneficiary && row.terms & terms::BENEFICIARY_WITHDRAWS != 0);
     let part = amount < row.amount && row.terms & terms::ALL_OR_NOTHING != 0;
+    let frozen = frozen && w.freeze_binds(sender);
     if (frozen || !may || part) && !w.right(sender) {
         require(!frozen, Error::Frozen)?;
         require(may, Error::MayNotWithdraw)?;
@@ -406,7 +416,7 @@ fn arrive<L: Ledger>(
     // A frozen address takes nothing in, from anybody but the issuer:
     // refused, never left waiting.
     if row.is_some_and(|r| r.orders & orders::FROZEN != 0) {
-        require(w.right(sender), Error::Frozen)?;
+        require(!w.freeze_binds(sender), Error::Frozen)?;
     }
     if to.is_own() {
         let account = to.trustee;
@@ -444,7 +454,7 @@ fn arrive<L: Ledger>(
         let j = w.slot(&waiting);
         // (One alike in everything in this transaction, frozen since.)
         if w.rows[j].now.is_some_and(|r| r.orders & orders::FROZEN != 0) {
-            require(w.right(sender), Error::Frozen)?;
+            require(!w.freeze_binds(sender), Error::Frozen)?;
         }
         return Ok(Dest::Row(j, waiting, terms::WAITING));
     }
@@ -604,7 +614,7 @@ fn set_state<L: Ledger>(l: &mut L, sender: Account, token: Tid, state: State) ->
 
 fn set_offer<L: Ledger>(l: &mut L, sender: Account, token: Tid, kind_: u8, offered: Option<u8>) -> Result<Option<Tid>> {
     get_token(l, token)?;
-    require(!matches!(kind_, kind::PENDING | kind::UNISSUED | kind::RETIRED), Error::ReservedType)?;
+    require(kind_ == kind::NONE || kind_ >= kind::FIRST_FREE, Error::ReservedType)?;
     if let Some(offered) = offered {
         check_terms(offered)?;
     }
@@ -676,12 +686,21 @@ fn set_order<L: Ledger>(
             } else {
                 require(sender == addr.trustee, Error::NotOpen)?;
                 require(w.known(addr.beneficiary), Error::NoSuchAccount)?;
-                match given {
-                    Some(given) => {
+                // WHERE THE TRUSTEE OFFERS THIS KIND, THE ROW OPENS ON THE
+                // OFFER'S TERMS AND NO OTHER: a depositor relies on the
+                // public offer, and the row's terms govern from then on.
+                // A trustee that wants other terms uses another kind, or
+                // changes its public offer first.
+                match (w.l.offer(addr.trustee, token, addr.kind), given) {
+                    (Some(offered), given) => {
+                        require(given.is_none_or(|given| given == offered), Error::BadSettings)?;
+                        offered
+                    }
+                    (None, Some(given)) => {
                         check_terms(given)?;
                         given
                     }
-                    None => w.l.offer(addr.trustee, token, addr.kind).unwrap_or(terms::DEFAULT),
+                    (None, None) => terms::DEFAULT,
                 }
             };
             Row { amount: 0, terms: opens_with, orders: 0 }

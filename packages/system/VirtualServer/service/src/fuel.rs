@@ -66,8 +66,17 @@ pub fn fuel(account: AccountNumber, sub: &Option<String>) -> Address {
 /// the table natively, as a privileged service can. It reads only rows of
 /// addresses it is the trustee of: what it holds, which `getEscrow` would
 /// tell it too, at the price of entering the token service.
+///
+/// The row's freeze bit is not looked at, here or anywhere in billing:
+/// `init_billing` takes only a token that is unfreezable, so no row of
+/// the billing token can be frozen and this check and settlement agree
+/// (a chain test holds that a freeze of a payer's fuel is refused).
 pub fn balance(token: u32, address: Address) -> u64 {
-    debug_assert!(address.trustee == crate::Wrapper::SERVICE);
+    // Only what this service is the trustee of: its privilege is not a
+    // way to read anybody else's rows.
+    if address.trustee != crate::Wrapper::SERVICE {
+        psibase::abort_message("billing reads only what it holds");
+    }
     let Some(key) = tokens2::address_key(token, &address) else {
         return 0;
     };

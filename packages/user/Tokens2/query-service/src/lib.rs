@@ -40,12 +40,22 @@ pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
 /// movement out of `{trustee, account, kind}`, unless it went to the
 /// account's own balance (the account taking it out); and a movement
 /// into it out of the trustee's own balance. Which trustee and kind is
-/// the asker's to say: this service knows none. Eight parameters: kind,
-/// trustee, account, account, account, kind, trustee, account.
-pub const NOT_HELD_USE: &str = concat!(
-    " AND NOT (from_kind = ? AND a = ? AND b = ? AND NOT (c = ? AND d = ? AND to_kind = 0))",
-    " AND NOT (to_kind = ? AND c = ? AND d = ? AND from_kind = 0 AND a = c AND b = c)",
-);
+/// the asker's to say: this service knows none.
+///
+/// The kind is written into the text as a number (it is a `u8`; a number
+/// given as a parameter is text to the events reader and equals no
+/// number: with the kind as a parameter this left nothing out). Six
+/// parameters follow: trustee, account, account, account, trustee,
+/// account.
+pub fn not_held_use(kind: u8) -> String {
+    format!(
+        concat!(
+            " AND NOT (from_kind = {kind} AND a = ? AND b = ? AND NOT (c = ? AND d = ? AND to_kind = 0))",
+            " AND NOT (to_kind = {kind} AND c = ? AND d = ? AND from_kind = 0 AND a = c AND b = c)",
+        ),
+        kind = kind
+    )
+}
 
 /// The condition for the activity of ONE address (trustee, beneficiary,
 /// type, tag) in one token. `any_address` is a column group the token
@@ -433,9 +443,9 @@ mod service {
                 condition.push_str(&format!(" AND token_id = {token}"));
             }
             if let (Some(trustee), Some(kind)) = (withoutTrustee, withoutKind) {
-                condition.push_str(crate::NOT_HELD_USE);
-                let (t, k, u) = (trustee.to_string(), kind.to_string(), user.to_string());
-                params.extend([k.clone(), t.clone(), u.clone(), u.clone(), u.clone(), k, t, u]);
+                condition.push_str(&crate::not_held_use(kind));
+                let (t, u) = (trustee.to_string(), user.to_string());
+                params.extend([t.clone(), u.clone(), u.clone(), u.clone(), t, u]);
             }
             EventQuery::new("history.tokens2.transferred")
                 .condition_with_params(condition, params)
@@ -506,8 +516,10 @@ mod tests {
     }
 
     #[test]
-    fn the_condition_that_leaves_a_trustees_own_use_out_takes_eight_parameters() {
-        assert_eq!(NOT_HELD_USE.matches('?').count(), 8);
+    fn the_condition_that_leaves_a_trustees_own_use_out_names_the_kind_as_a_number() {
+        let condition = not_held_use(31);
+        assert_eq!(condition.matches('?').count(), 6);
+        assert!(condition.contains("from_kind = 31 ") && condition.contains("to_kind = 31 "), "{condition}");
         assert_eq!(tokens2_core::kind::NONE, 0);
     }
 

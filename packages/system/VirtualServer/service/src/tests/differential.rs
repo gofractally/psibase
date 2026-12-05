@@ -36,6 +36,21 @@
 //! commit after the change and not the same commit: a commit cannot name
 //! its own hash.)
 //!
+//! WHAT #2404 CHANGED IN THE BILLING OF ONE AND THE SAME TRANSACTION, none
+//! of which this test can show any more, since it now compares the branch
+//! with itself: (1) billing enters the token service once a transaction
+//! where it entered twice (the check before the run is a read of one
+//! row), so the measured CPU a transaction is charged is less; (2) fuel is
+//! at kind 31 of this service where it was at the token service's kind 2;
+//! (3) the token service's rows have other sizes (an address row is 96
+//! bytes with its key; a transfer that waits writes 182 bytes where it
+//! wrote 263; an escrow opened by a deposit 182 where it was 110), so the
+//! disk charged to a transaction that opens rows differs.
+//!
+//! A LANDING RUN sets `VSERVER_BASELINE_REQUIRED=1` beside
+//! `VSERVER_BASELINE_WASM`: without the baseline the test then FAILS
+//! where it otherwise says so and does nothing.
+//!
 //! THE CLOCK: a transaction is billed for the CPU time it took, which is
 //! never the same twice. Both copies run the mock `cpu-limit` service of
 //! the tree's tests (packages/psibase_tests/src/MockCpuLimit.cpp), which
@@ -69,7 +84,13 @@ fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
         format!(
             "VSERVER_BASELINE_WASM is not set (the service at {BASELINE_COMMIT}, built by tools/vserver-baseline.sh)"
         )
-    })?;
+    });
+    // A LANDING RUN sets VSERVER_BASELINE_REQUIRED=1: then the test may
+    // not be skipped for want of the baseline, it fails.
+    if let (Err(why), Ok(strict)) = (&baseline, std::env::var("VSERVER_BASELINE_REQUIRED")) {
+        assert!(strict != "1", "{why}; and VSERVER_BASELINE_REQUIRED=1 says this run may not skip it");
+    }
+    let baseline = baseline?;
     // From here on the test was asked for: what is wrong is an error.
     let old = std::fs::read(&baseline)
         .unwrap_or_else(|e| panic!("VSERVER_BASELINE_WASM={baseline}: {e}"));

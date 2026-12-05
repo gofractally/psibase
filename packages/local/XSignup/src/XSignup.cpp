@@ -1963,9 +1963,13 @@ namespace
 
    // What the service's two pages may do: load this host's scripts and
    // styles and ask this host, and nothing else. They are framed by nobody
-   // and post no forms.
+   // and post no forms. (`img-src data:` is for the pages' own empty icon,
+   // `<link rel="icon" href="data:,">`, which keeps a browser from asking
+   // for /favicon.ico: without it every load of either page logged a
+   // policy violation. An image from a data: address loads nothing from
+   // anywhere.)
    constexpr auto pagePolicy =
-       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; "
        "form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
 
    // The pages and what they load (ui/src, written into SignupPages.hpp by

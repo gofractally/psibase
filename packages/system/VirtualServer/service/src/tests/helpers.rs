@@ -115,6 +115,11 @@ pub(super) fn initial_setup(chain: &psibase::Chain) -> Result<TID, psibase::Erro
         .mint(token, Quantity::from(supply), "".into())
         .get()?;
 
+    // Billing takes only a token whose issuer gave up both its rights.
+    for setting in [0u8, 1] {
+        Tokens2::push_from(chain, ISSUER).setTokenConf(token, setting, true).get()?;
+    }
+
     for account in [alice, bob, FEES, PRODUCER_ACCOUNT] {
         accept(chain, token, account);
     }

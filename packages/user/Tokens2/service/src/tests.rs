@@ -1484,6 +1484,33 @@ fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(cha
     );
     assert_eq!((accepted["c"].as_str(), accepted["d"].as_str(), accepted["toKind"].as_u64()), (Some("bob"), Some("bob"), Some(0)));
     assert_eq!(sent["flags"].as_u64(), Some(flag::PROVE as u64));
+    // WHAT A TRUSTEE DID BY ITSELF with what it holds for the account under
+    // one kind is left out of the account's history when asked (how a
+    // wallet hides a billing service's charges): carol holds 20 of
+    // kind 31 for bob on her offer and takes 3 of it into her own
+    // balance. (Given as a parameter the kind matched nothing, and the
+    // charges were listed: the wallet's history had two entries too many.)
+    let c = Wrapper::push_from(&chain, carol);
+    c.setOffer(token, 31, Some(terms::TRUSTEE_WITHDRAWS | terms::ANYONE_DEPOSITS | terms::KEEP_ZERO)).get()?;
+    let prepaid = Address { trustee: carol, beneficiary: bob, kind: 31, tag: String::new() };
+    b.transfer(token, Address::own(bob), prepaid.clone(), 20.into(), Memo::new("prepaid".into()).unwrap(), vec![], 0).get()?;
+    c.transfer(token, prepaid, Address::own(carol), 3.into(), Memo::new("charge".into()).unwrap(), vec![], 0).get()?;
+    chain.finish_block();
+    let login = chain.login(bob, Wrapper::SERVICE)?;
+    let memos = |args: &str| -> Vec<String> {
+        let query = format!(r#"query {{ history(user: "bob", tokenId: {token}{args}, last: 25) {{ edges {{ node {{ memo }} }} }} }}"#);
+        let reply: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, &query, &login).unwrap();
+        assert!(reply.get("errors").is_none(), "{reply}");
+        reply["data"]["history"]["edges"].as_array().unwrap().iter().map(|e| e["node"]["memo"].as_str().unwrap().to_string()).collect()
+    };
+    let all = memos("");
+    assert!(all.contains(&"charge".to_string()) && all.contains(&"prepaid".to_string()), "{all:?}");
+    let quiet = memos(r#", withoutTrustee: "carol", withoutKind: 31"#);
+    assert!(!quiet.contains(&"charge".to_string()), "the trustee's own use is listed: {quiet:?}");
+    // What the account paid in itself is always there.
+    assert!(quiet.contains(&"prepaid".to_string()), "{quiet:?}");
+    assert_eq!(quiet.len() + 1, all.len());
+
     // A mint and a burn are entries like any other: out of unissued,
     // into retired.
     let login = chain.login(alice, Wrapper::SERVICE)?;
@@ -1557,5 +1584,69 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
         ("emptied", ""),
     ];
     assert_eq!(used, was.map(|(what, writes)| (what.to_string(), writes.to_string())));
+    Ok(())
+}
+
+/// THE ADDRESS ROW'S LAYOUT, AS OTHER CODE DECLARES IT, IS THIS SERVICE'S.
+/// The billing service reads a payer's prepaid row itself, by its key,
+/// through a copy of the row and of its key in the shared declarations
+/// (`psibase::services::tokens2`: `AddressRow`, `ADDRESS_TABLE`,
+/// `address_key`). If that copy and this service's table came apart,
+/// every payer would read as having nothing and every transaction be
+/// refused, the one that fixed it among them. So: the table's number is
+/// the declared one; the declared key finds the row this service wrote;
+/// the bytes stored are the bytes of the declared row; and what the
+/// declared row says is what `getEscrow` says.
+#[psibase::test_case(packages("Tokens2"))]
+fn the_declared_layout_of_an_address_row_is_this_services(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use psibase::services::tokens2 as declared;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    for account in [alice, bob] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 5_000.into(), "".into()).get()?;
+    // A balance, an escrow with a kind, and one with a tag and an order.
+    let tag = "00000000000000ab00000000000000cd";
+    let kept = Address { trustee: alice, beneficiary: bob, kind: 31, tag: String::new() };
+    let tagged = Address { trustee: alice, beneficiary: bob, kind: 40, tag: tag.into() };
+    a.setOffer(token, 31, Some(terms::TRUSTEE_WITHDRAWS | terms::ANYONE_DEPOSITS | terms::KEEP_ZERO)).get()?;
+    a.transfer(token, Address::own(alice), kept.clone(), 70.into(), "".into(), vec![], 0).get()?;
+    a.transfer(token, Address::own(alice), tagged.clone(), 9.into(), "".into(), vec![], 0).get()?;
+    a.setOrder(token, tagged.clone(), true, None).get()?;
+
+    assert_eq!(declared::ADDRESS_TABLE, <AddressTable as Table<AddressRow>>::TABLE_INDEX);
+    assert_eq!(declared::SERVICE, Wrapper::SERVICE);
+    let stored: Vec<AddressRow> = chain.open::<_, AddressTable>().get_index_pk().iter().collect();
+    assert_eq!(stored.len(), 3);
+    for address in [Address::own(alice), kept, tagged] {
+        let as_declared = declared::Address {
+            trustee: address.trustee,
+            beneficiary: address.beneficiary,
+            kind: address.kind,
+            tag: address.tag.clone(),
+        };
+        let mut key = psio::to_key(&(declared::SERVICE, declared::ADDRESS_TABLE));
+        key.extend_from_slice(&declared::address_key(token, &as_declared).expect("a tag of 32 hex digits"));
+        let bytes = chain.kv_get_bytes(DbId::Service, &key).unwrap_or_else(|| panic!("the declared key finds no row for {address:?}"));
+        let row: declared::AddressRow = psio::from_pssz(&bytes).expect("the stored bytes are a declared row");
+        let own = stored
+            .iter()
+            .find(|r| (r.trustee, r.beneficiary, r.kind) == (address.trustee, address.beneficiary, address.kind))
+            .unwrap();
+        assert_eq!(bytes, psio::to_pssz(own), "{address:?}");
+        assert_eq!(
+            (row.beneficiary, row.trustee, row.kind, row.token, row.tag_hi, row.tag_lo, row.amount, row.terms, row.orders),
+            (own.beneficiary, own.trustee, own.kind, own.token, own.tag_hi, own.tag_lo, own.amount, own.terms, own.orders)
+        );
+        assert_eq!(psio::to_pssz(&row), bytes);
+        assert_eq!(row.amount, a.getEscrow(token, address.clone()).get()?.value, "{address:?}");
+    }
+    // A tag that is not one has no key.
+    let bad = declared::Address { trustee: alice, beneficiary: bob, kind: 40, tag: "xyz".into() };
+    assert!(declared::address_key(token, &bad).is_none());
     Ok(())
 }

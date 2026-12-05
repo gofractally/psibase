@@ -1032,11 +1032,102 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(chain: psibase:
     };
     // Without a merkle event, and with one (flag 1), twice in one block
     // and again in the next.
-    proven(0).get()?;
-    proven(1).get()?;
+    let plain = proven(0);
+    plain.get()?;
+    // A TRANSACTION WITH NO MERKLE EVENT WRITES NOTHING ON THE SYSTEM'S
+    // ACCOUNT for the tree: the tree's row keeps its size, so the budget
+    // the system write is given is not drawn on.
+    assert!(system_writes(&plain.trace).iter().all(|bytes| *bytes <= 0), "{:?}", system_writes(&plain.trace));
+    let first = proven(1);
+    first.get()?;
+    // With one, what the system writes for it is the tree's growth, and
+    // well inside the budget (`Transact`, `merkleTreeBudget`).
+    let grown: i64 = system_writes(&first.trace).iter().filter(|bytes| **bytes > 0).sum();
+    assert!(grown > 0 && grown <= 4096, "the tree grew by {grown} bytes");
     proven(1).get()?;
     chain.finish_block();
     proven(1).get()?;
     proven(0).get()?;
+    Ok(())
+}
+
+/// THE BILLING TOKEN'S ISSUER CANNOT HALT THE CHAIN (review of 16c1b1bbe,
+/// B1). `init_billing` takes only a token whose issuer has given up, for
+/// good, both freezing and transferring from any address; so no account's
+/// action can block a settlement: not a freeze of this service's balance,
+/// not a freeze of a payer's fuel, not the issuer taking a payer's fuel.
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let token = initial_setup(&chain)?;
+    Wrapper::push(&chain).init().get()?;
+    chain.finish_block();
+    // Three more tokens of the issuer's: with both rights, and with one
+    // of the two given up. None is taken.
+    let issuer = super::helpers::ISSUER;
+    for given_up in [None, Some(0u8), Some(1)] {
+        let other = Tokens2::push_from(&chain, issuer)
+            .create(psibase::services::token_types::Precision::new(4).unwrap(), 1_000_000u64.into())
+            .get()?;
+        if let Some(setting) = given_up {
+            Tokens2::push_from(&chain, issuer).setTokenConf(other, setting, true).get()?;
+        }
+        let refused = chain.propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE).init_billing(FEES, other);
+        let said = refused.trace.error_text().unwrap_or_default();
+        assert!(said.contains("unrecallable and unfreezable"), "a token with {given_up:?} given up was taken: {said}");
+    }
+    // The one with both given up is.
+    setup_enable_billing(&chain, token)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    for payer in [alice, bob, issuer] {
+        buy_fuel(&chain, token, PRODUCER_ACCOUNT, payer, 1_000_0000).get()?;
+    }
+    chain.finish_block();
+    // The issuer can freeze nothing: not this service's balance, not a
+    // payer's fuel, not a payer's balance. Nor take from any of them.
+    let issuer_as = Tokens2::push_from(&chain, issuer);
+    for address in [Address::own(Wrapper::SERVICE), fuel_address(alice, None), Address::own(alice)] {
+        assert_error(issuer_as.freeze(token, address.clone(), true), "token is unfreezable");
+        assert_error(
+            issuer_as.transfer(token, address, Address::own(issuer), 1.into(), "".into(), vec![], 0),
+            "not authorized",
+        );
+    }
+    // Nobody else freezes anything either, and a payer cannot take its
+    // fuel out or put a hold on settlement.
+    for other in [alice, bob, PRODUCER_ACCOUNT] {
+        assert_error(Tokens2::push_from(&chain, other).freeze(token, Address::own(Wrapper::SERVICE), true), "only the token's owner");
+    }
+    // And settlement goes on.
+    send(&chain, token, alice, bob, 1).get()?;
+    Ok(())
+}
+
+/// A PAYER MAY PLACE ITS OWN STANDING ORDER ON ITS FUEL (it is the row's
+/// beneficiary): every settlement then emits a merkle event. It settles
+/// all the same, on the main fuel and on a named reserve.
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let token = initial_setup(&chain)?;
+    setup_enable_billing(&chain, token)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
+    chain.finish_block();
+    let fuel = fuel_address(alice, None);
+    let before = escrow_balance(&chain, token, fuel.clone());
+    Tokens2::push_from(&chain, alice).setOrder(token, fuel.clone(), true, None).get()?;
+    send(&chain, token, alice, bob, 1).get()?;
+    send(&chain, token, alice, bob, 1).get()?;
+    chain.finish_block();
+    send(&chain, token, alice, bob, 1).get()?;
+    assert!(escrow_balance(&chain, token, fuel.clone()) < before, "nothing was charged");
+    // A named reserve, with the order on it too.
+    let games = fuel_address(alice, Some("games"));
+    Tokens2::push_from(&chain, alice)
+        .transfer(token, Address::own(alice), games.clone(), 500_0000u64.into(), "".into(), vec![], 0)
+        .get()?;
+    Tokens2::push_from(&chain, alice).setOrder(token, games.clone(), true, None).get()?;
+    let held = escrow_balance(&chain, token, games.clone());
+    Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string()).get()?;
+    assert!(escrow_balance(&chain, token, games) < held, "the reserve was not charged");
     Ok(())
 }

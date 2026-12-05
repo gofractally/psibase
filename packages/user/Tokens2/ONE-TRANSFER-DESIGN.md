@@ -24,7 +24,7 @@ an address to an address, without exception.
 | 1 waiting | `{sender, receiver, 1, tag}` | **the temporary escrow of a transfer that waits**. Made only by a transfer that waits; never named as a destination |
 | 2 unissued | `{issuer, issuer, 2}` | **unissued** = authorized − issued (**owner**). Mint takes from it |
 | 3 retired | `{issuer, issuer, 3}` | **retired** (**owner**): both withdraw bits 0, nothing leaves it. Burn deposits into it |
-| 4 to 15 | | reserved |
+| 4 to 15 | | reserved: refused in an address and in an offer |
 | 16 up | `{t, b, kind[, tag]}` | whatever its trustee means by it, on the terms of the trustee's offer. **owner:** "tokens doesn't know about fuel when designing it": the kinds below 16 are only what the token rule itself needs, and no caller (an exchange, a billing service, a symbol service) has a kind, a rule or a name here. A **long-lived escrow** (both may withdraw, kept at zero) and a **one-way escrow** (one withdraw bit only; with the third-party bit, anyone pays in and only the trustee takes out, which is the form a billing service uses for prepaid resources) are terms a trustee offers |
 
 The issuer of a token is whoever owns the token's NFT. The token row keeps that account
@@ -193,10 +193,11 @@ accept, ask or reject of the token on its own balance, which is the account's co
 holding the token and not a term of an escrow; the issuer's transfer to a balance lands,
 waits or is refused like anybody's.
 
-**No kind is exempt from the issuer's rights** (chosen, to confirm). A kind above 15 means
+**No kind is exempt from the issuer's rights.** A kind above 15 means
 what its trustee says, and kind 2 can be offered by any trustee, so an exemption by kind
 would be a place to put funds out of the issuer's reach. The token a network bills in must
-therefore be one whose issuer has given both rights up, or is trusted not to use them: a
+therefore be one whose issuer has given both rights up, and the billing service takes no
+other (`init_billing` refuses it; the network's own token is created with both given up): a
 frozen prepaid escrow fails that account's every transaction at settlement, and a frozen
 balance of the billing service fails everybody's. That is the billing service's choice of
 token to make, not a rule of this one.
@@ -272,9 +273,10 @@ Other bits are refused.
   principle of section (b) the caller must be the address's trustee (an account, for its
   own balance); a beneficiary is refused there, and on a row that exists sets or clears
   only its own bit.
-- **The terms such a row opens with** (to confirm): the `terms` the trustee gives in the
-  action; with none given, the terms the trustee offers for that kind; with no offer,
-  both withdraw bits. So the action is the general "set an escrow up" action, and an
+- **The terms such a row opens with**: where the trustee offers that kind, the offer's, and
+  terms given in the action must equal them (a depositor relies on the public offer; a
+  trustee that wants other terms uses another kind or changes its offer first). With no
+  offer for the kind: the `terms` the trustee gives; with none given, both withdraw bits. So the action is the general "set an escrow up" action, and an
   escrow set up this way and one opened by a first deposit under the same offer are the
   same row. On a row that exists `terms` is left out (or equal): terms are fixed at
   opening. An own balance takes none: it opens as ask. The offer table is still needed: it
@@ -435,7 +437,8 @@ All **chosen, to confirm**.
     `unfreezable`), neither reversible; the
     freeze does not bind the issuer in either direction (**owner**), on its own addresses
     as on others'; `unfreezable` still lets it unfreeze; an `unrecallable` token's issuer
-    is, like anyone, still not bound by a freeze where it is a party with a withdraw bit. *Why:* section (b).
+    is bound by a freeze like anyone, on its own addresses too (it can still clear the bit
+    where the token lets it). A freeze binds nobody once the token has no issuer. *Why:* section (b).
 13. **A frozen address that is empty keeps its row** while frozen. Freezing an own balance
     that has no row makes one; an escrow that is not open has no terms to keep and cannot
     be frozen until it is opened. *Why:* otherwise a freeze would not hold against the next

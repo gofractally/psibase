@@ -180,11 +180,85 @@ callers' use of it), **large** (the storage layout or every caller).
     and 2:** the token row's table has two more indexes and the table library rewrites both
     on every put. Chosen: left as it is. Alternative: the token's three totals in a row of
     their own. Reverse: n/a (not done).
-42. **The display index's entry (86 bytes) is charged when a row is opened and not shown as
-    refunded when it goes** (the node counts frees in the objective database only). Left;
-    for #2405.
+42. **The display index's entry (86 bytes) is not charged at all.** (Corrected after the
+    review: this said "charged and not refunded".) The display index is in the write-only
+    database, which the billing service does not bill (`useDiskSys` returns for it); the
+    chain test's trace shows the bytes written, not a charge. What a merkle event should
+    cost its sender, and what the write-only database should, is #2405's to say, which
+    gives merkle events their own billing.
 43. **`init_billing` accepts the billing token as vserver** (`setState`), which opens
     vserver's own balance row and keeps it at zero: settlement may allocate nothing and
     needs the row to be there. Reverse: small.
 44. **The model-vs-chain test leaves out tokens created by the chain's own service
     accounts** (they take NFTs by hand, the model's accounts do not).
+
+## From the review of 16c1b1bbe
+
+45. **B1, fixed. The billing token's issuer could halt the chain for good**: freezing
+    `{vserver, vserver}` failed every settlement, the unfreeze among them, and PSI's issuer
+    (`genesis`) had both rights. Now `genesis.create_token` sets `unrecallable` and
+    `unfreezable` on the network's token, and `init_billing` refuses a token whose issuer
+    kept either. (The new tests were written with the fix and were not run against the
+    code before it; before it nothing checked the token's settings.) Tests:
+    `billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking` (VirtualServer),
+    and Genesis's boot test. This replaces decision 10's "should be": it is enforced.
+    Consequence for the demo: on PSI nobody can freeze or take; the issuer's freeze and
+    take are shown on a token the user issues.
+46. **B2, fixed. A trustee could open a row on terms its public offer denies** and take a
+    depositor's funds. Chosen: where the trustee offers the kind, terms given to `setOrder`
+    must equal the offer's (a trustee that wants other terms uses another kind, or changes
+    its public offer first). Before the fix the test's first line returned Ok where it
+    expects "no such escrow terms". Test:
+    `an_escrow_is_not_set_up_on_terms_its_trustees_offer_denies`. Corrects decision 17.
+    **Not done, from the review's "consider":** a transfer that carries the terms its
+    depositor expects, refused if the row's differ. Without it one sequence remains: the
+    trustee withdraws its offer, sets the row up on other terms, and publishes the offer
+    again; a later deposit lands on the row's terms. A depositor (the wallet does) reads
+    the row's terms, which are what govern, before paying in. To decide whether the
+    carried terms are wanted: it costs one byte in every transfer and no read.
+47. **R1 to R6, done.** The declared layout of an address row is held to the service's by a
+    test in this package (`the_declared_layout_of_an_address_row_is_this_services`: table
+    number, key, bytes, and `getEscrow`). Billing's privileged read refuses, in release
+    too, an address it is not the trustee of. The check before the run and settlement
+    agree about a frozen fuel row because none can exist on a billing token (B1), and a
+    test holds that the freeze is refused. A payer's own standing order on its fuel, main
+    or reserve, settles (`a_payer_with_a_standing_order_on_its_fuel_is_settled`).
+    `Transact`'s system write for the merkle tree has a budget of 4,096 bytes where it had
+    none, and a transaction with no merkle event writes nothing under it. The differential
+    test fails where it skipped when `VSERVER_BASELINE_REQUIRED=1`, and its header says
+    what #2404 changed in the billing of one transaction, since it now compares the branch
+    with itself. Its baseline is re-pinned once more: `init_billing` and the privileged
+    read changed.
+48. **Kinds 4 to 15 are refused** in an address and in an offer (they were only said to be
+    reserved).
+49. **A freeze binds nobody once the token has no issuer** (its NFT was burned): nobody
+    could unfreeze, so funds would be stranded. One clause in the rule (`freeze_binds`).
+    The alternative, refusing to burn the NFT while any row is frozen, needs a count of
+    frozen rows. Corrects decision 8.
+50. **The issuer moving funds from `{X, B, k}` to X's own balance lands whatever X says of
+    the token** (kept, stated): they are funds X held as trustee coming back to X, the same
+    clause as a refusal. An issuer that wanted to force a token on an account that rejects
+    it would first have to get that account to hold some as a trustee.
+51. **The wallet's history listed the billing service's charges** ("Paid from your fuel"),
+    which is what the wallet e2e's count of 32 for 30 was: the query's filter compared the
+    kind with a number given as a parameter, which is text to the events reader and equals
+    no number. The kind is now written into the condition. Held by the chain test of the
+    history (written with the fix; the fault itself was seen in the browser run).
+52. **The sign-up service's two pages logged a content-policy violation on every load**
+    (their own empty icon, `data:,`, against `default-src 'none'`): their policy now allows
+    `img-src data:`. A change to `x-signup`, outside this package.
+
+53. **R4 found a fault: the chain's first merkle event, if emitted by a settlement,
+    failed the transaction.** The events service keeps the number of the next merkle event
+    in a row the first merkle event makes, and a settlement may allocate nothing. A payer
+    with a standing order on its fuel made every settlement emit one; the test of exactly
+    that failed ("resource billing attempted during end-of-tx settlement"). Chosen:
+    `init_billing` emits one merkle event of its own (`billing_token`), so the row exists
+    before billing is on; no cost per transaction. Alternative: a system-write budget
+    around every settlement transfer (two more calls per transaction). After it, the test
+    passes on the main fuel and on a named reserve.
+
+### From the review, not fixed
+
+- The carried-terms flag of 46.
+- Mint and burn's cost (41).

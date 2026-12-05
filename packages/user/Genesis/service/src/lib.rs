@@ -123,6 +123,14 @@ pub mod service {
             Nft::call().debit(nft, "".into());
         }
         Tokens2::call().mint(token, MAX_ISSUED.into(), "initial issue".into());
+        // THE NETWORK'S TOKEN IS BILLED IN, so its issuer (this service)
+        // gives up, for good, both rights an issuer has over other
+        // accounts' addresses: to transfer from them (0, unrecallable)
+        // and to freeze them (1, unfreezable). An issuer that kept either
+        // could halt the chain by freezing the billing service's balance;
+        // `init_billing` takes no token whose issuer kept one.
+        Tokens2::call().setTokenConf(token, 0, true);
+        Tokens2::call().setTokenConf(token, 1, true);
         table.put(&ConfigRow { token, started: false }).unwrap();
     }
 

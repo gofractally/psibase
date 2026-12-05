@@ -775,6 +775,71 @@ fn the_issuer_is_whoever_holds_the_nft_and_the_rights_move_with_it() {
     l.check(t);
 }
 
+/// A TRUSTEE CANNOT OPEN A ROW ON TERMS ITS PUBLIC OFFER DENIES (review
+/// of 16c1b1bbe, B2). It offers a kind as "only the beneficiary
+/// withdraws"; it may not then set that address up, before the
+/// beneficiary's first deposit or after the row emptied and went, with a
+/// withdraw bit of its own, and take what the beneficiary pays in on the
+/// faith of the offer. Where an offer exists for the kind, the terms
+/// given to the set-up action are the offer's or it is refused.
+#[test]
+fn an_escrow_is_not_set_up_on_terms_its_trustees_offer_denies() {
+    let (mut l, t) = world();
+    let addr = Addr::escrow(TRUSTEE, BEN, ONE_WAY_OUT);
+    let offered = l.offer(TRUSTEE, t, ONE_WAY_OUT).unwrap();
+    assert_eq!(offered & terms::TRUSTEE_WITHDRAWS, 0);
+    let set_up = |terms: Option<u8>| Action::SetOrder { token: t, addr, on: true, terms };
+    // Before the beneficiary's first deposit.
+    assert_eq!(l.push(TRUSTEE, &set_up(Some(offered | terms::TRUSTEE_WITHDRAWS))), Err(Error::BadSettings));
+    assert_eq!(l.push(TRUSTEE, &set_up(Some(terms::DEFAULT))), Err(Error::BadSettings));
+    assert_eq!(l.row(t, &addr), None);
+    // So the beneficiary's deposit opens it on the offer's terms, and the
+    // trustee cannot take it.
+    l.push(BEN, &transfer(t, own(BEN), addr, 50, 0)).unwrap();
+    assert_eq!(l.row(t, &addr).unwrap().terms, offered);
+    assert_eq!(l.push(TRUSTEE, &transfer(t, addr, own(TRUSTEE), 50, 0)), Err(Error::MayNotWithdraw));
+    // After the row emptied and went: the same.
+    l.push(BEN, &transfer(t, addr, own(BEN), 50, 0)).unwrap();
+    assert_eq!(l.row(t, &addr), None);
+    assert_eq!(l.push(TRUSTEE, &set_up(Some(offered | terms::TRUSTEE_WITHDRAWS))), Err(Error::BadSettings));
+    // The offer's own terms, given or not, are taken.
+    l.push(TRUSTEE, &set_up(Some(offered))).unwrap();
+    assert_eq!(l.row(t, &addr).unwrap().terms, offered);
+    l.check(t);
+}
+
+/// Kinds 4 to 15 are reserved: no address of them, no offer.
+#[test]
+fn the_kinds_the_rule_does_not_use_below_sixteen_are_reserved() {
+    let (mut l, t) = world();
+    for reserved in 4..kind::FIRST_FREE {
+        let addr = Addr::escrow(TRUSTEE, BEN, reserved);
+        assert_eq!(l.push(TRUSTEE, &transfer(t, own(TRUSTEE), addr, 1, 0)), Err(Error::BadAddress), "{reserved}");
+        assert_eq!(l.push(TRUSTEE, &Action::SetOrder { token: t, addr, on: true, terms: None }), Err(Error::BadAddress));
+        let offer = Action::SetOffer { token: t, kind: reserved, terms: Some(terms::DEFAULT) };
+        assert_eq!(l.push(TRUSTEE, &offer), Err(Error::ReservedType), "{reserved}");
+    }
+}
+
+/// A FREEZE BINDS NOBODY ONCE THE TOKEN HAS NO ISSUER: when the token's
+/// NFT is burned there is nobody left who could unfreeze, so the frozen
+/// bits stop binding and funds are not stranded.
+#[test]
+fn a_freeze_stops_binding_when_the_token_has_no_issuer() {
+    let (mut l, t) = world();
+    let addr = open(&mut l, t, Kind::LongLived);
+    l.push(ISSUER, &Action::Freeze { token: t, addr, frozen: true }).unwrap();
+    l.push(ISSUER, &Action::Freeze { token: t, addr: own(BEN), frozen: true }).unwrap();
+    assert_eq!(l.push(BEN, &transfer(t, addr, own(BEN), 1, 0)), Err(Error::Frozen));
+    let nft = l.token(t).unwrap().nft;
+    l.push(NFT_SERVICE, &Action::NftMoved { nft, what: moved::BURNED, from: ISSUER, to: 0 }).unwrap();
+    // Out of the frozen escrow, into the frozen balance, and out of it.
+    l.push(BEN, &transfer(t, addr, own(BEN), 1, 0)).unwrap();
+    l.push(TRUSTEE, &transfer(t, own(TRUSTEE), own(BEN), 1, 0)).unwrap();
+    l.push(BEN, &transfer(t, own(BEN), own(TRUSTEE), 1, 0)).unwrap();
+    l.check(t);
+}
+
 // ---- the flags byte and the standing orders ----
 
 /// A long-lived escrow of 100 with these orders on its row.
