@@ -257,7 +257,7 @@ for (const theme of ["light", "dark"]) {
         });
         expect(Math.abs(tick - 0.5) < 0.03, `the tick is at ${tick} of the block's height`);
         same(await map.locator(".viz-block").nth(21).getAttribute("title"), "Segment 21: free", "a free segment's words (the stand-in's still says 32 MiB freed, 54 s old)");
-        expect(/^Segment 13: prepared; 0 B freed$/.test(await map.locator(".viz-block").nth(13).getAttribute("title")), `a prepared segment's words: ${await map.locator(".viz-block").nth(13).getAttribute("title")}`);
+        same(await map.locator(".viz-block").nth(13).getAttribute("title"), "Segment 13: prepared", "a prepared segment's words: nothing about freed space, as for a free one");
         same(
             await text("segment-map-rule"),
             "The compactor takes a read-only segment only once at least 16 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. 0 of the 9 read-only segments are over it.",
