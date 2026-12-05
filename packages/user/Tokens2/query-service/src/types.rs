@@ -143,8 +143,25 @@ pub struct Activity {
     #[serde(deserialize_with = "deserialize_number_from_string")]
     pub flags: u8,
     pub memo: String,
-    /// Hex of the pjson the transfer carried.
+    /// Hex of the pjson the transfer carried; empty for none.
+    #[serde(deserialize_with = "bytes_as_hex")]
     pub data: String,
     /// The account whose act it was.
     pub by: AccountNumber,
+}
+
+/// A column of bytes as the events reader gives it (nothing for none, a
+/// string of hex, or the bytes as numbers), as hex.
+fn bytes_as_hex<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    use serde::de::Error;
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Null => Ok(String::new()),
+        serde_json::Value::String(text) => Ok(text),
+        serde_json::Value::Array(bytes) => bytes
+            .iter()
+            .map(|b| b.as_u64().filter(|b| *b < 256).map(|b| format!("{b:02x}")))
+            .collect::<Option<String>>()
+            .ok_or_else(|| D::Error::custom("not bytes")),
+        other => Err(D::Error::custom(format!("not bytes: {other}"))),
+    }
 }

@@ -718,6 +718,8 @@ fn freeze<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, frozen
         None if !frozen => return Ok(None),
         None => {
             require(addr.is_own(), Error::NotOpen)?;
+            // (No row is made for a name that is nobody's.)
+            require(w.l.account_exists(addr.trustee), Error::NoSuchAccount)?;
             Row::own()
         }
     };

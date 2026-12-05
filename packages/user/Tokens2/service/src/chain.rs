@@ -153,7 +153,9 @@ impl Ledger for Chain {
         // here.
         if addr.trustee != addr.beneficiary && existed != row.is_some() {
             let listed = ByTrusteeRow { trustee, token, beneficiary, kind: addr.kind, tag_hi, tag_lo };
-            let index = table!(self, ByTrusteeTable);
+            // Opened for writing only: an action may not read the
+            // write-only database, and this one never does.
+            let index = ByTrusteeTable::with_mode(psibase::KvMode::Write);
             if row.is_some() {
                 index.put(&listed).unwrap();
             } else {

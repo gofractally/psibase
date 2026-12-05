@@ -115,6 +115,14 @@ fn assert_same_events(chain: &Chain, model: &mut MemLedger, at: usize) {
         .collect();
     let expected: Vec<(Audience, Event)> =
         model.take_events().into_iter().map(|(a, e)| (a, without_nft(e))).collect();
+    if emitted.len() != expected.len() {
+        for (i, event) in emitted.iter().enumerate() {
+            println!("chain {i}: {event:?}");
+        }
+        for (i, event) in expected.iter().enumerate() {
+            println!("model {i}: {event:?}");
+        }
+    }
     assert_eq!(emitted.len(), expected.len(), "number of events at {at}");
     for (i, (got, want)) in emitted.iter().zip(&expected).enumerate() {
         assert_eq!(got, want, "event {i} at {at}");
@@ -259,6 +267,16 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
                 None => random_action(&mut r, &cast, &tokens),
             }
         };
+
+        // A token created by one of the chain's own service accounts is
+        // left out: such an account may take NFTs by hand (the resource
+        // service does), which the model's accounts do not, and the list
+        // of who controls what would be told in two steps on the chain
+        // and one in the model. (`an_accounts_tokens_follow_the_nft_as_it_moves`
+        // is the test of that.)
+        if matches!(action, Action::Create { .. }) && !cast.users.contains(&sender) {
+            continue;
+        }
 
         // The chain goes first: a transfer that waits is named by a tag
         // made from the transaction's id, which only the chain has. The
@@ -950,7 +968,7 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
         (alice, format!("{{ token(tokenId: {token}) {{ id precision flags nft issued retired maxIssued iconHash symbol }} }}")),
         (alice, "{ token(tokenId: 999) { id precision } }".to_string()),
         (alice, format!("{{ tokens(ids: [{token}, 999]) {{ id maxIssued }} headBlock }}")),
-        (bob, format!("{{ address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") {{ amount }} offer(tokenId: {token}, account: \"alice\", kind: 16) }}")),
+        (alice, format!("{{ address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") {{ amount terms orders }} offer(tokenId: {token}, account: \"alice\", kind: 16) }}")),
         (
             bob,
             "{ mine(user: \"bob\", first: 1) { edges { cursor node { tokenId trustee beneficiary kind tag amount terms orders token { id maxIssued } } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }".to_string(),
