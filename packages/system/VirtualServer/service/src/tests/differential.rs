@@ -10,7 +10,7 @@
 //! transaction trace, every event.
 //!
 //! THE OLD SERVICE is not in the repository. It is this crate at commit
-//! 950038802 (the parent of the first #2402 change, e38905be1), built by
+//! 1dbd938be, built by
 //! `tools/vserver-baseline.sh <build-dir>`, which prints the file's path;
 //! the test is given that path in the environment variable
 //! `VSERVER_BASELINE_WASM` and checks the file against `BASELINE_SHA256`
@@ -23,6 +23,18 @@
 //! then the script's commit and the sha256 here are moved to the revision
 //! just before the next change that is meant to alter nothing, in one
 //! commit that says so.
+//!
+//! REPLACED ON PURPOSE for gofractally/psibase#2404 (the baseline was
+//! 950038802, the parent of the first #2402 change). #2404 changes what
+//! billing does: its fuel is an escrow of a kind of its own, on terms it
+//! offers; it reads a payer's fuel row itself where it asked the token
+//! service; it accepts its token at `init_billing`. The service of
+//! 950038802 cannot run against the token service of #2404 at all (other
+//! actions, other terms), so there is nothing to compare it with. The
+//! baseline is now the service as #2404 left it, 1dbd938be: the guard is
+//! armed for the next change that is meant to alter nothing. (It is one
+//! commit after the change and not the same commit: a commit cannot name
+//! its own hash.)
 //!
 //! THE CLOCK: a transaction is billed for the CPU time it took, which is
 //! never the same twice. Both copies run the mock `cpu-limit` service of
@@ -48,8 +60,8 @@ use psibase::{
 
 /// The commit the baseline is built from and the sha256 of the build
 /// (`tools/vserver-baseline.sh`).
-const BASELINE_COMMIT: &str = "950038802";
-const BASELINE_SHA256: &str = "01D4D0DE2DA59E35B94775A5695B48B86EBFE7EBFE7AB42698ED08CB8FE3DB96";
+const BASELINE_COMMIT: &str = "1dbd938be";
+const BASELINE_SHA256: &str = "3FB086DF7E9BC079067700EFCCFE0851F469955823E0D99BD388B6D56C479606";
 
 /// The old service and the mock clock, or why the test cannot run.
 fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
