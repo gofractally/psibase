@@ -104,17 +104,17 @@ describe("tokens2's transfer arguments", () => {
         expect(transferOf(fromHex(fixture.transfer))).toEqual({
             token: 1,
             from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: "" },
-            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 2, tag: "" },
+            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: "" },
             amount: 801n,
             memo: "Refilling resource buffer",
             data: new Uint8Array(0),
-            requireAck: false,
+            flags: 0,
         });
         expect(transferOf(fromHex(fixture.transfer_big))).toMatchObject({ amount: 2n ** 64n - 2n, memo: "", from: { trustee: n("bob-2") } });
         expect(transferOf(fromHex(fixture.transfer_data))).toMatchObject({
             to: { kind: 16, tag: "00112233445566778899aabbccddeeff" },
             data: Uint8Array.of(1, 2),
-            requireAck: true,
+            flags: 1,
             memo: "m",
         });
     });

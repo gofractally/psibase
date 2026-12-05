@@ -252,7 +252,7 @@ const pushedClaims = (body) => {
     const proofs = items(body.subarray(4 + u32(body, 8)));
     return { claims, proofs };
 };
-/** tokens2's transfer(token_id, from, to, amount, memo, data, requireAck), from its packed arguments. */
+/** tokens2's transfer(token_id, from, to, amount, memo, data, flags), from its packed arguments. */
 const transferArgs = (d) => {
     const at = (i) => 4 + u32(d, 8 + 4 * i); // from, to, amount, memo, data
     const address = (from, to) => {
@@ -266,7 +266,7 @@ const transferArgs = (d) => {
         amount: u64(d, at(2) + 1),
         memo: d.subarray(at(3), at(4)).toString("utf8"),
         data: d.subarray(at(4)),
-        requireAck: d[28] !== 0,
+        flags: d[28],
     };
 };
 // An account's name as the chain's number (rust/psibase_names; the same arithmetic as the chain's).
@@ -337,7 +337,7 @@ const told = (a, user) => {
     const method = Object.entries(METHOD).find(([, n]) => n === a.method)?.[0] ?? `method#${a.method}`;
     if (service !== "tokens2" || method !== "transfer") return `${service}.${method}`;
     const t = transferArgs(a.data);
-    const fuel = t.to.trustee === accountNumber("vserver") && t.to.beneficiary === accountNumber(user) && t.to.kind === 2;
+    const fuel = t.to.trustee === accountNumber("vserver") && t.to.beneficiary === accountNumber(user) && t.to.kind === 31;
     return `tokens2.transfer(${fuel ? `to ${user}'s own fuel` : "to another account"}, ${t.amount} units, memo "${t.memo}")`;
 };
 
@@ -862,7 +862,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     const isRefill = (a) => {
         if (a.service !== TOKENS2 || a.method !== METHOD.transfer) return false;
         const t = transferArgs(a.data);
-        return t.to.trustee === VSERVER && t.to.beneficiary === ME && t.to.kind === 2;
+        return t.to.trustee === VSERVER && t.to.beneficiary === ME && t.to.kind === 31;
     };
     const isRefresh = (a) => a.service === VSERVER && a.method === METHOD.refresh_res;
     /** Runs `act` and answers the transactions pushed meanwhile, once the node has answered each. */
@@ -972,8 +972,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 const refill = transferArgs(actions[0].data);
                 expect(actions[0].service === TOKENS2 && actions[0].method === METHOD.transfer, `the first action is ${told(actions[0], A)}`);
                 expect(refill.from.trustee === ME && refill.from.beneficiary === ME && refill.from.kind === 0 && refill.from.tag === "", `it is not from the user's own balance: ${JSON.stringify(refill.from, (_, v) => (typeof v === "bigint" ? String(v) : v))}`);
-                expect(refill.to.trustee === VSERVER && refill.to.beneficiary === ME && refill.to.kind === 2 && refill.to.tag === "", "it is not to the user's own fuel");
-                expect(refill.token === low.token && refill.memo === "Refilling resource buffer" && refill.data.length === 0 && refill.requireAck === false, `the refill is ${told(actions[0], A)}, token ${refill.token}`);
+                expect(refill.to.trustee === VSERVER && refill.to.beneficiary === ME && refill.to.kind === 31 && refill.to.tag === "", "it is not to the user's own fuel");
+                expect(refill.token === low.token && refill.memo === "Refilling resource buffer" && refill.data.length === 0 && refill.flags === 0, `the refill is ${told(actions[0], A)}, token ${refill.token}`);
                 expect(refill.amount > 0n && refill.amount <= BigInt(low.capacity), `the refill of ${refill.amount} is not within the capacity ${low.capacity}`);
                 // 2. vserver.refresh_res with no arguments: the one byte 00.
                 expect(isRefresh(actions[1]) && actions[1].data.length === 1 && actions[1].data[0] === 0, `the second action is ${told(actions[1], A)} with ${actions[1].data.toString("hex")}`);
@@ -1178,8 +1178,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             // Its page's files are paid from its own fuel: more of it, from the treasury (as tools/tokens2-demo/fuel.sh).
             const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
             const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
-            const fuel = { trustee: "vserver", beneficiary: app, kind: 2, tag: "" };
-            P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: own, to: fuel, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", requireAck: false } }]));
+            const fuel = { trustee: "vserver", beneficiary: app, kind: 31, tag: "" };
+            P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: own, to: fuel, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0 } }]));
             P(["upload", "-S", app, "-t", "application/wasm", shopPlugin, "/client-plugin.wasm"]);
             const served = await context.request.get(`https://${app}.${root}/client-plugin.wasm`);
             // (A network that lets nobody in unidentified answers 401 to a request with no token: the file is there.)
@@ -1505,8 +1505,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                     // signs with no key). On a chain that bills, its sender pays: fuel for it from the treasury first, as the shop got.
                     const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
                     const treasury = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
-                    const fuel = { trustee: "vserver", beneficiary: "setcode", kind: 2, tag: "" };
-                    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: treasury, to: fuel, amount: { value: 5000000 }, memo: "fuel from the treasury", data: "", requireAck: false } }]));
+                    const fuel = { trustee: "vserver", beneficiary: "setcode", kind: 31, tag: "" };
+                    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: treasury, to: fuel, amount: { value: 5000000 }, memo: "fuel from the treasury", data: "", flags: 0 } }]));
                     P(["push", "-"], JSON.stringify([{ sender: "setcode", service: "setcode", method: "setFlags", data: { service: SHOP, flags: IS_VERIFY } }]));
                 }
                 const { result, sent } = await prove(SHOP, CLAIM, PROOF);

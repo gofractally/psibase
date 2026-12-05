@@ -22,7 +22,7 @@ accounts whose keys are in clpsi's vault, and checks, through `clpsi call`,
       VIEW to the front, which explains the request and takes the answer;
       the permission is kept, shown and revoked; and the same without a
       view to present (the request stays on record, the caller asks again)
-  C4  the wallet complete: a token created, minted, sent, recalled; a symbol
+  C4  the wallet complete: a token created, minted, sent, taken back; a symbol
       bought and put on it in ONE transaction with the payment (through
       symbol's plugin); its icon (through sites' plugin); ownership accepted
       (through nft's plugin); deposits and withdrawals; standing permissions
@@ -354,7 +354,7 @@ def give(account, units):
     own = lambda who: {'trustee': who, 'beneficiary': who, 'kind': 0, 'tag': ''}
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
            'data': {'token_id': 1, 'from': own('prod'), 'to': own(account), 'amount': {'value': units},
-                    'memo': 'from the treasury', 'data': '', 'requireAck': False}}])
+                    'memo': 'from the treasury', 'data': '', 'flags': 0}}])
 
 
 def m1_runtime(alice):
@@ -657,8 +657,8 @@ def c4b_symbol_pages():
     names = ['pg' + x + y for x in 'abcd' for y in 'abcdefghijklmnopqrstuvwxyz'][:103]
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
-                    'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 2, 'tag': ''},
-                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'requireAck': False}}])
+                    'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 31, 'tag': ''},
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0}}])
     for i in range(0, len(names), 10):
         push([{'sender': 'symbol', 'service': 'symbol', 'method': 'admin_create', 'data': {'symbol': name, 'recipient': 'paige'}}
               for name in names[i:i + 10]])
@@ -791,8 +791,8 @@ def c4_issuer(alice, bob):
     # (Billing is on: the account `symbol` needs fuel to send an action.)
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
-                    'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 2, 'tag': ''},
-                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'requireAck': False}}])
+                    'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 31, 'tag': ''},
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0}}])
     push([{'sender': 'symbol', 'service': 'symbol', 'method': 'admin_create', 'data': {'symbol': 'gift', 'recipient': 'alice'}}])
 
     def offered_to(user):
@@ -851,15 +851,16 @@ def c4_issuer(alice, bob):
     stray = alice.clpsi('call', 'sites', 'store', json.dumps({'tx': 1, 'path': '/x', 'mime': 'text/plain', 'content': '00'}), ok=False)
     check(stray.returncode != 0 and 'called by a plugin' in stray.stderr, 'sites\' store is another plugin\'s to call, not a view\'s')
 
-    # Sent, and recalled by its issuer.
+    # Sent, and taken back by its issuer.
     b.call('set_token_state', {'token': token, 'state': 'accept'})
     a.call('send', {'token': token, 'to': 'bob', 'amount': '10', 'memo': '', 'require_ack': False})
     until_token(b, token, '10.00', 'send: bob has 10.00 CAT')
-    a.call('recall', {'token': token, 'from': 'bob', 'amount': '4', 'memo': 'back'})
-    until_token(b, token, '6.00', 'recall: the issuer took 4.00 back')
+    bobs = {'trustee': 'bob', 'beneficiary': 'bob', 'kind': 0, 'tag': '', 'name': ''}
+    a.call('take', {'token': token, 'from': bobs, 'amount': '4', 'memo': 'back', 'destroy': False})
+    until_token(b, token, '6.00', 'take: the issuer took 4.00 back')
     a.call('set_flag', {'token': token, 'flag': 'unrecallable', 'enabled': True})
     check(a.call('token', {'id': token})['unrecallable'], 'set_flag: unrecallable')
-    check(a.fails('recall', {'token': token, 'from': 'bob', 'amount': '1', 'memo': ''}) is not None, 'which the chain then refuses')
+    check(a.fails('take', {'token': token, 'from': bobs, 'amount': '1', 'memo': '', 'destroy': False}) is not None, 'which the chain then refuses')
     failed = a.call('requests', {'page': {'first': 1}})['edges'][0]['node']
     check(failed['status'] == 'failed' and failed['kind'] == 'chain' and failed['error'],
           'the failure has a kind: refused by the chain, with the service\'s sentence: ' + failed['error'][:50])
@@ -1577,7 +1578,7 @@ def c13_sub_accounts(alice):
 
     def raw(source, to, units):
         action = [{'sender': 'alice', 'service': 'tokens2', 'method': 'transfer',
-                   'data': {'token_id': 1, 'from': source, 'to': to, 'amount': {'value': units}, 'memo': 'raw', 'data': '', 'requireAck': False}}]
+                   'data': {'token_id': 1, 'from': source, 'to': to, 'amount': {'value': units}, 'memo': 'raw', 'data': '', 'flags': 0}}]
         return subprocess.run([PSIBASE, 'push', '-s', pem, '-', *API], input=json.dumps(action), capture_output=True, text=True)
 
     w = alice.session('tokens2')
@@ -1597,16 +1598,16 @@ def c13_sub_accounts(alice):
         return got
 
     # WITHOUT the user's offer for a type, the service still lets the user
-    # open such an escrow, with no settings: it leaves only whole, and is
-    # gone when empty. Shown with the service itself (the wallet never
-    # makes one this way).
+    # open such an escrow, on terms 3 (the trustee and the beneficiary may
+    # withdraw): it leaves in part, and is gone when empty. Shown with the
+    # service itself (the wallet never makes one this way).
     bare = own(30, tag_of('bare'))
     check(raw(own(), bare, 30000).returncode == 0, 'the service: alice.alice.30.<tag> opens without an offer')
     part = raw(bare, own(), 10000)
-    check(part.returncode != 0, 'the service: without the offer a PART cannot be taken out: ' + part.stderr.strip().splitlines()[-1][-70:])
-    check(raw(bare, own(), 30000).returncode == 0, 'the service: all of it can')
+    check(part.returncode == 0, 'the service: without the offer a PART can be taken out')
+    check(raw(bare, own(), 20000).returncode == 0, 'the service: and the rest')
 
-    # The wallet's sub-accounts: the offer (partial; keep at zero or not) and the first deposit, one transaction.
+    # The wallet's sub-accounts: the offer (both may withdraw; keep at zero or not) and the first deposit, one transaction.
     spendable = float(balance_of(w))
     receipt = w.call('create_sub_account', {'token': 1, 'name': 'rent', 'amount': '10', 'keep_when_empty': True})
     check(len(receipt['transaction']) == 64, 'create_sub_account: one transaction')
@@ -1630,7 +1631,7 @@ def c13_sub_accounts(alice):
     until_sub('trip', '7.0000', 'sub_move: from one sub-account to another')
     until_sub('rent', '10.0000', 'and out of the first')
     # One token's sub-accounts: the service's own list of exactly those
-    # (heldForMe within the token and the trustee), a page at a time.
+    # (`mine` within the token and the trustee), a page at a time.
     of_one = w.call('sub_accounts_of', {'token': 1, 'page': {'first': 1}})
     names = [e['node']['name'] for e in of_one['edges']]
     check(len(names) == 1 and of_one['pageInfo']['hasNextPage'], 'sub_accounts_of(1), first 1: one row and more to follow: %s' % names)
@@ -1676,8 +1677,8 @@ def c13_sub_accounts(alice):
     w.call('sub_withdraw', {'token': 1, 'name': 'old', 'amount': '2'})
     until_sub('old', '0.0000', 'and emptied by that name (its type is the one that stays at 0)')
     # The offer itself, for a type of the user's own.
-    check(len(w.call('set_offer', {'token': 1, 'kind': 40, 'settings': 24})['transaction']) == 64, 'set_offer: what the user offers for a type of their own')
-    error = w.fails('set_offer', {'token': 1, 'kind': 2, 'settings': 24})
+    check(len(w.call('set_offer', {'token': 1, 'kind': 40, 'terms': 35})['transaction']) == 64, 'set_offer: what the user offers for a type of their own')
+    error = w.fails('set_offer', {'token': 1, 'kind': 2, 'terms': 35})
     check(error and '16 or more' in error, 'not for the service\'s own types')
     w.close()
     # The terminal: screen 7.
@@ -1849,13 +1850,13 @@ def payment_requests(alice, bob):
 
 def c13b_custody(alice, bob):
     print('C13b: what a custodian would do with a deposit, and what it holds: one read of the wallet\'s plugin')
-    # alice offered type 40 in C13 (settings 24: kept at zero, leaves in part; deposits do NOT land unasked).
+    # alice offered type 40 in C13 (terms 35: its trustee and its beneficiary may withdraw, kept at zero; a beneficiary may always deposit).
     terms = bob.call('tokens2', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 40})
-    check(terms['takes_deposits'] is False and terms['withdrawable'] is True and terms['whole_only'] is False
+    check(terms['takes_deposits'] is True and terms['withdrawable'] is True and terms['whole_only'] is False
           and terms['opened'] is False and terms['held'] == '0.0000' and terms['block'] > 0,
           'custody(alice, 40) for bob: the offer\'s terms, nothing opened, nothing held, read at block %d' % terms['block'])
-    # An offer that takes deposits (18: they land, and leave in part), read by bob no earlier than its block.
-    receipt, block = alice.call_applied('tokens2', 'set_offer', {'token': 1, 'kind': 41, 'settings': 18})
+    # A new offer (3: its trustee and its beneficiary may withdraw, in part), read by bob no earlier than its block.
+    receipt, block = alice.call_applied('tokens2', 'set_offer', {'token': 1, 'kind': 41, 'terms': 3})
     terms = bob.call('tokens2', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 41}, at_least=block)
     check(terms['takes_deposits'] is True and terms['withdrawable'] is True and terms['whole_only'] is False and terms['opened'] is False
           and terms['block'] >= block > 0, 'an offer that takes deposits is said so, as of its block or later (%d >= %d)' % (terms['block'], block))
@@ -2303,8 +2304,8 @@ def served(alice):
     # Billing is on: the app's account needs fuel to store its files.
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
-                    'to': {'trustee': 'vserver', 'beneficiary': 'tokens2', 'kind': 2, 'tag': ''},
-                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'requireAck': False}}])
+                    'to': {'trustee': 'vserver', 'beneficiary': 'tokens2', 'kind': 31, 'tag': ''},
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0}}])
     for name in ['client-plugin.wasm', 'cli.view.wasm']:
         psibase('upload', '-S', 'tokens2', '-t', 'application/wasm', DEV + '/' + name, '/' + name)
     alice.dev = [arg for i, arg in enumerate(alice.dev) if 'tokens2=' not in arg and

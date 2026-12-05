@@ -399,7 +399,7 @@ arguments, whoever made them:
 
 | # | service | method | arguments (pssz) | what is required |
 |---|---|---|---|---|
-| 1 | `tokens2` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, requireAck: bool`, with `Address { trustee: Account, beneficiary: Account, kind: u8, tag: String }` | `from` = `{ u, u, 0, "" }` (the user's own balance); `to` = `{ vserver, u, 2, "" }` (the user's OWN fuel escrow); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `memo` EXACTLY `Refilling resource buffer` (the text the resource app's plugin writes: no text a page chose); `data` empty; `requireAck` false; the bytes are the canonical packing of those arguments |
+| 1 | `tokens2` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, flags: u8` (1 a merkle event is asked for, 2 the transfer waits), with `Address { trustee: Account, beneficiary: Account, kind: u8, tag: String }` | `from` = `{ u, u, 0, "" }` (the user's own balance); `to` = `{ vserver, u, 31, "" }` (the user's OWN fuel: the billing service's kind for it); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `memo` EXACTLY `Refilling resource buffer` (the text the resource app's plugin writes: no text a page chose); `data` empty; `flags` 0; the bytes are the canonical packing of those arguments |
 | 2 | `vserver` | `refresh_res` | none: the one byte `00` that packing no arguments gives | exactly that byte |
 
 Exactly these two, in this order, each sent by `u`; and no other action of `vserver` later
@@ -1366,8 +1366,8 @@ tests):
   as a new instance that rebuilds from the node, its view is started again, and the frame
   says so.
 
-- tokens2's node queries are connections (landed in e74e0cce0 and 6dc0f9d60): `holdings`,
-  `heldForMe`, `waitingForMe`, `waitingFromMe` and `ownedTokens`, with stored keys token-first;
+- tokens2's node queries are connections (landed in e74e0cce0 and 6dc0f9d60): `mine`,
+  `heldByMe` and `ownedTokens`, with stored keys token-first;
   a view holds the first page of each list and knows how far it reaches. The client plugin's
   subscription is that first page, kept current by events; what is beyond it is read with
   `host.query` from the same connections. Two known shortcuts: a live view does not yet read
@@ -1417,7 +1417,7 @@ tests):
   the user, to the user's own balance; the custodian is never an argument) and
   `balance_of_user(token)` (one balance, under the same decision as `balances_of_user`).
   `sub_accounts_of(token, page)` lists one token's sub-accounts with the service's
-  `heldForMe(user, tokenId, trustee: user)`; a sub-account is looked up with `escrow(...)`.
+  `mine(user, tokenId, trustee: user)`; a sub-account is looked up with `address(...)`.
 - An app whose plugin holds no subscription is not said to be "connecting": the title bar
   says nothing of a connection until one is opened. `exchange` is among the apps the
   landing page lists where its modules exist (a candidate without modules is not listed).

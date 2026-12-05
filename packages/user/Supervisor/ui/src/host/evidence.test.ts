@@ -155,11 +155,11 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
         const refill: Transfer = {
             token: 1,
             from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: "" },
-            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 2, tag: "" },
+            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: "" },
             amount: 801n,
             memo: "Refilling resource buffer",
             data: new Uint8Array(0),
-            requireAck: false,
+            flags: 0,
         };
         const actions = [act("tokens2", "transfer", packTransfer(refill)), act("vserver", "refresh_res", NO_ARGUMENTS), act("bridge", "deposit")];
         expect(await why(actions, { fuel: 2, evidence: [piece()] })).toBe("SIGNED");

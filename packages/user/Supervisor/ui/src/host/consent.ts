@@ -57,12 +57,12 @@
 // SHAPE, checked from the bytes alone:
 //   exactly two actions, in this order, each sent by `u`:
 //     1. tokens2 `transfer(token_id, from, to, amount, memo, data,
-//        requireAck)` with from = { u, u, kind 0, tag "" } (the user's
-//        own balance), to = { vserver, u, kind 2, tag "" } (the user's
+//        flags)` with from = { u, u, kind 0, tag "" } (the user's
+//        own balance), to = { vserver, u, kind 31, tag "" } (the user's
 //        OWN fuel escrow), 0 < amount <= the capacity of the user's own
 //        auto-fill setting on the chain, which must be ON (threshold
 //        percent not 0), token_id = the network's billing token,
-//        data empty, requireAck false, the memo EXACTLY `FUEL_MEMO` (the
+//        data empty, flags 0, the memo EXACTLY `FUEL_MEMO` (the
 //        text the resource app's plugin writes: no text a page chose);
 //     2. vserver `refresh_res()` with no arguments (the one byte 00
 //        that packing no arguments gives);
@@ -234,8 +234,8 @@ export const FUEL_SHAPE = [
     { service: WALLET_APP, method: "transfer" },
     { service: FUEL_APP, method: "refresh_res" },
 ] as const;
-/** tokens2's escrow type for fuel (packages/user/Tokens2/service/src/lib.rs, `Address::kind`). */
-const KIND_FUEL = 2;
+/** The billing service's own kind for an account's fuel (rust/psibase/src/services/virtual_server.rs, `KIND_FUEL`: tokens2's first free kind, 16, + 15). */
+const KIND_FUEL = 31;
 /**
  * The memo of a refill's transfer, exactly: what the resource app's client
  * plugin writes, its ONE constant `REFILL_MEMO`
@@ -280,7 +280,7 @@ const fuelShape = (prefix: PackedAction[], user: bigint, read: AutoFillRead): st
     if (to.trustee !== number(FUEL_APP) || to.beneficiary !== user || to.kind !== KIND_FUEL || to.tag !== "") return "the fuel transfer is not to the user's own fuel";
     if (transfer.token !== bound.token) return "the fuel transfer is not of the billing token";
     if (transfer.amount <= 0n || transfer.amount > bound.capacity) return "the fuel transfer is more than the user's auto-fill setting allows";
-    if (transfer.data.length !== 0 || transfer.requireAck) return "the fuel transfer carries what a refill does not";
+    if (transfer.data.length !== 0 || transfer.flags !== 0) return "the fuel transfer carries what a refill does not";
     if (transfer.memo !== FUEL_MEMO) return "the fuel transfer's memo is not a refill's";
     if (!same(prefix[1].data, NO_ARGUMENTS)) return "refresh_res has no arguments";
     return undefined;
