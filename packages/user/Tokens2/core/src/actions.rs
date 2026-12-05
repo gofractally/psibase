@@ -185,6 +185,20 @@ impl<'a, L: Ledger> Work<'a, L> {
     }
     /// Writes what changed: the rows in the order they were first looked
     /// for (where the funds left, then where they went), then the records.
+    ///
+    /// Each row is written once, as it is at the end. That is every write
+    /// the rules made when they wrote a row as they went, but for one
+    /// case: a transfer that leaves a row and arrives at the same row.
+    /// Then the row was removed and made again (two writes), and is now
+    /// written once. This service's rows and its event are the same; what
+    /// the chain makes of the writes is not (each write that changes what
+    /// is stored is told to the resource service, which charges and frees
+    /// by it: a row freed and a row made are not one row that changed
+    /// size). The case cannot arise: `from` and `to` differ, so it is only
+    /// a transfer that waits under the tag of the transfer it leaves, and
+    /// a tag is the first 16 bytes of sha256(transaction id, `about`),
+    /// where `about` holds `from` and with it that very tag: a hash that
+    /// contains itself, 2^-128 a try.
     fn finish(self) {
         for (addr, row, changed) in &self.rows {
             if *changed {

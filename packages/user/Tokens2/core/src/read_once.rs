@@ -458,6 +458,54 @@ fn shapes() -> Vec<Shape> {
             reads: [(6, 2), (4, 1)],
         },
         Shape {
+            name: "escrow in a row -> own, waits (a new row)",
+            setup: vec![sends(ALICE, own(ALICE), FUEL_OF_ALICE, 100)],
+            measured: |_, t| (VSERVER, transfer(t, FUEL_OF_ALICE, own(BOB), 30)),
+            source: Left::Row(70),
+            destination: Left::Row(30),
+            reads: [(8, 2), (6, 1)],
+        },
+        Shape {
+            name: "waiting -> escrow in a row, new",
+            setup: vec![sends(ALICE, own(ALICE), own(BOB), 10)],
+            measured: |l, t| (BOB, transfer(t, waiting(l), FUEL_OF_BOB, 10)),
+            source: Left::Gone,
+            destination: Left::Row(10),
+            reads: [(7, 2), (6, 1)],
+        },
+        Shape {
+            name: "recall from a waiting transfer, part",
+            setup: vec![sends(ALICE, own(ALICE), own(BOB), 10)],
+            measured: |l, t| (ALICE, Action::Recall { token: t, from: waiting(l), amount: 4, memo: String::new() }),
+            source: Left::Row(6),
+            destination: Left::Any,
+            reads: [(6, 2), (4, 1)],
+        },
+        Shape {
+            name: "recall from a waiting transfer, all",
+            setup: vec![sends(ALICE, own(ALICE), own(BOB), 10)],
+            measured: |l, t| (ALICE, Action::Recall { token: t, from: waiting(l), amount: 10, memo: String::new() }),
+            source: Left::Gone,
+            destination: Left::Any,
+            reads: [(5, 2), (4, 1)],
+        },
+        Shape {
+            name: "recall from an escrow in a row, all, the row removed",
+            setup: vec![sends(ALICE, own(ALICE), POCKET_FOR_BOB, 40)],
+            measured: |_, t| (ALICE, Action::Recall { token: t, from: POCKET_FOR_BOB, amount: 40, memo: String::new() }),
+            source: Left::Gone,
+            destination: Left::Any,
+            reads: [(5, 2), (4, 1)],
+        },
+        Shape {
+            name: "recall from an escrow in a row, all, kept at zero",
+            setup: vec![sends(ALICE, own(ALICE), FUEL_OF_ALICE, 100)],
+            measured: |_, t| (ALICE, Action::Recall { token: t, from: FUEL_OF_ALICE, amount: 100, memo: String::new() }),
+            source: Left::Row(0),
+            destination: Left::Any,
+            reads: [(6, 2), (4, 1)],
+        },
+        Shape {
             name: "recall from a balance",
             setup: vec![accepts(BOB), sends(ALICE, own(ALICE), own(BOB), 10)],
             measured: |_, t| (ALICE, Action::Recall { token: t, from: own(BOB), amount: 4, memo: String::new() }),
@@ -555,14 +603,49 @@ fn an_escrow_in_a_row_because_its_record_was_full_is_read_once_too() {
     new.check(T);
 }
 
+/// A transfer that is refused where the funds arrive, after they were
+/// taken from where they left: the destination's row cannot hold more.
+/// (No ledger the rules made has such a row: the amounts of a token add
+/// up to what was issued. This one is given it.) The rules as they were
+/// had written the source's row by then and the rules as they are have
+/// written nothing; a refused action keeps nothing either way, and the
+/// refusal is the same.
+#[test]
+fn a_transfer_refused_on_arriving_after_it_left_is_refused_the_same() {
+    let mut old = ledger();
+    assert_eq!(token(&mut old, ALICE, 1000), T);
+    old.push(ALICE, &transfer(T, own(ALICE), FUEL_OF_ALICE, 100)).unwrap();
+    old.push(ALICE, &transfer(T, own(ALICE), FUEL_OF_BOB, 100)).unwrap();
+    old.state.rows.get_mut(&(T, FUEL_OF_BOB)).unwrap().amount = Amount::MAX;
+    let mut new = old.clone();
+    let kept = new.state.clone();
+    let action = transfer(T, FUEL_OF_ALICE, FUEL_OF_BOB, 30);
+    // Under the old rules the source's row was written before the refusal.
+    let mut counting = Counting { l: &mut old.clone(), reads: RefCell::new(BTreeMap::new()), writes: Vec::new() };
+    assert_eq!(before(&mut counting, SERVICE, VSERVER, &action), Err(Error::Overflow));
+    let taken = Row { amount: 70, ..kept.rows[&(T, FUEL_OF_ALICE)].clone() };
+    assert_eq!(counting.writes, [Write::Row(T, FUEL_OF_ALICE, Some(taken))]);
+    let mut counting = Counting { l: &mut new.clone(), reads: RefCell::new(BTreeMap::new()), writes: Vec::new() };
+    assert_eq!(after(&mut counting, SERVICE, VSERVER, &action), Err(Error::Overflow));
+    assert_eq!(counting.writes, []);
+
+    let (did, reads_before, reads_after) = both(&mut old, &mut new, VSERVER, &action);
+    assert_eq!(did, Did { result: Err(Error::Overflow), writes: Vec::new(), events: Vec::new() });
+    assert_eq!(new.state, kept);
+    assert_eq!((rows_read(&reads_before), rows_read(&reads_after)), ((8, 2), (6, 1)));
+}
+
 /// A transfer out of a transfer that waits, to the account it waits for,
 /// that waits again under the very tag it had: the row it leaves and the
 /// row it arrives at are one row. On chain a tag is a hash of what the
 /// transfer is about, its source with it, so this takes a tag that is a
 /// hash of itself; here the tag is given. It is the one case in which the
 /// rules as they were read a row they had just written, and where they
-/// wrote one row twice (removed, then made again) it is now written once:
-/// the ledger and the event are the same.
+/// wrote one row twice (removed, then made again) it is now written once.
+/// This service's ledger and its event are the same. What the chain does
+/// with each write is not: the old two writes were a row freed and a row
+/// made, each told to the resource service, and the one write is told as
+/// one row changing size. It cannot happen on chain (`Work::finish`).
 #[test]
 fn a_row_that_is_left_and_arrived_at_in_one_action_ends_the_same() {
     let mut old = ledger();
