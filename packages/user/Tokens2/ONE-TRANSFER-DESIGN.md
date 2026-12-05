@@ -1,0 +1,390 @@
+# tokens2: one transfer rule over addresses
+
+The design of gofractally/psibase#2404, written before the code. Lines marked **owner** are
+decisions of the owner and are not this document's to change. Lines marked **chosen, to
+confirm** are this document's choices where the owner has not decided; each has its reason
+in section (g). Related: #2402 (few reads, gets not range calls), #2405 (indexers), #2333
+(draws), #2341, #2325 (the design this replaces in part), #2332.
+
+Project rules that bind it: there are no existing chains (no migration, no compatibility
+code); a row nobody reads again is not kept; the action service's memory is limited and its
+footprint test must pass unchanged.
+
+## (a) The address
+
+`{trustee, beneficiary, kind, tag}` in one token: the trustee holds the funds for the
+beneficiary. `kind` is one byte, `tag` 16 bytes (0 for none; a tag needs a kind). Every
+amount of a token is at exactly one address. **owner:** every movement is a transfer from
+an address to an address, without exception.
+
+| kind | address | what it is |
+|---|---|---|
+| 0 none | `{a, a, 0}` | **a's own balance**. For the token's issuer this is its **treasury** (**owner**) |
+| 0 none | `{t, b, 0}`, t ≠ b | an escrow with no type |
+| 1 waiting | `{sender, receiver, 1, tag}` | **the temporary escrow of a transfer that waits**. Made only by a transfer that waits; never named as a destination |
+| 2 fuel | `{vserver, account, 2}` | **billing's fuel**: only the trustee takes out, anyone pays in |
+| 3 unissued | `{issuer, issuer, 3}` | **unissued** = authorized − issued (**owner**). Mint takes from it |
+| 4 retired | `{issuer, issuer, 4}` | **retired** (**owner**): both withdraw bits 0, nothing leaves it. Burn deposits into it |
+| 5 to 15 | | reserved |
+| 16 up | `{t, b, kind[, tag]}` | whatever its trustee means by it, on the terms of the trustee's offer: a **long-lived escrow** (an exchange balance: both may withdraw, the beneficiary deposits, kept at zero, partial), a **one-way escrow** (one withdraw bit only), the symbol service's payments, an invite's deposit, billing's reserves and fees |
+
+The issuer of a token is whoever owns the token's NFT now (the `nft` service is asked, as
+today). **Draw permissions (#2333) are not addresses** (chosen, to confirm): a draw holds
+no funds. It is a right of a named drawer to make a transfer out of the owner's address
+"as if the owner had made it now", within limits; in the rule table it would be one more
+line under "who may take". Not built here.
+
+### What a row of an address holds
+
+`amount` (u64), `terms` (u8) and `orders` (u8). Nothing else: **owner:** memo and data are
+in no row.
+
+`terms`, fixed when an escrow opens (from its trustee's offer), except the two arrival bits
+of an account's own balance, which the account sets (`setState`):
+
+| bit | name | set means |
+|---|---|---|
+| 0x01 | `TRUSTEE_WITHDRAWS` | the trustee may take funds out (**owner:** two withdraw bits) |
+| 0x02 | `BENEFICIARY_WITHDRAWS` | the beneficiary may take funds out |
+| 0x04 | `BENEFICIARY_DEPOSITS` | a deposit by the beneficiary lands (chosen, to confirm) |
+| 0x08 | `ANYONE_DEPOSITS` | a deposit by anyone lands (chosen, to confirm). On an own balance this is **accept** |
+| 0x10 | `REFUSES` | own balance only: a deposit by anyone else is refused, even one that would wait. This is **reject** |
+| 0x20 | `KEEP_ZERO` | the row stays when it is empty |
+| 0x40 | `PARTIAL` | funds may leave in part; without it only all at once |
+
+An own balance with neither arrival bit is **ask** (the default; an absent row is amount 0
+and ask). So accept / ask / reject are settings of the receiving address, and they are the
+same two questions an escrow answers (does a third party's deposit land; is it refused),
+with one difference: an own balance has somebody to ask, so "does not land" there means
+"waits"; an escrow has nobody to ask, so there it means "refused".
+
+`orders`, changed after the row exists:
+
+| bit | name | who sets and clears it |
+|---|---|---|
+| 0x01 | `TRUSTEE_PROVES` | the trustee: its standing order for merkle events (**owner**) |
+| 0x02 | `BENEFICIARY_PROVES` | the beneficiary: likewise (**owner**) |
+| 0x04 | `FROZEN` | the token's issuer only (**owner:** "issuer control bit", "can be unfrozen") |
+
+A row is removed when it is empty: amount 0, no `KEEP_ZERO`, not `FROZEN`, and (own
+balance) ask. A standing order does not keep an empty row; it goes with the row.
+
+Unissued and retired have fixed terms and no orders: unissued is `TRUSTEE_WITHDRAWS |
+PARTIAL`; retired is `ANYONE_DEPOSITS | BENEFICIARY_DEPOSITS` with both withdraw bits 0.
+
+## (b) The rule table
+
+One rule, in two halves that do not know of each other: may the funds LEAVE `from`, and what
+happens when they ARRIVE at `to`. `S` is the sender of the action.
+
+### Leaving `from`
+
+Checked in this order; the first that fails names the error.
+
+1. `from` is `FROZEN` and S is not the token's issuer: refused (**owner:** "a freeze bit
+   blocks incoming and outgoing tokens to that escrow"; "issuer not bound by freeze bit,
+   freeze bit only binds the other parties"). The issuer's transfer goes through and the
+   bit stays set. (Whether S is the issuer is asked only when a frozen row is met.)
+2. S may take if any of:
+   - S is the trustee and `TRUSTEE_WITHDRAWS` is set;
+   - S is the beneficiary and `BENEFICIARY_WITHDRAWS` is set;
+   - S is the token's issuer and the token has not given the right up (**owner:** "recall
+     is just the issuer using a right to transfer from any escrow"). This reads the token
+     row and asks `nft`, and only when the first two do not already allow it.
+3. The amount is there; and it is the whole amount unless `PARTIAL` is set or S takes by
+   the issuer's right (chosen, to confirm: as today's recall, the issuer may take part).
+
+### Arriving at `to`
+
+| `to` is | from S | result |
+|---|---|---|
+| any address that is `FROZEN` | anyone but the token's issuer | **refused** ("this address is frozen"), never left waiting (**owner**). The issuer's deposit is treated as if the row were not frozen, and the row stays frozen |
+| own balance of X | X itself, or funds leaving an address whose trustee is X | **lands** (accepting, taking back, a release: nobody to ask) |
+| own balance of X, `REFUSES` | anyone else | **refused** |
+| own balance of X, `ANYONE_DEPOSITS`, transfer flag `WAIT` clear | anyone else | **lands** |
+| own balance of X otherwise (ask, or `WAIT` set) | anyone else | **waits**: the funds go to `{S, X, waiting, tag}` |
+| waiting (kind 1) | anyone | **refused**: made only by a transfer that waits |
+| unissued (kind 3) | anyone | **refused**: nothing is un-issued (chosen, to confirm) |
+| retired `{issuer, issuer, 4}` | anyone who may take from `from` | **lands**; `issuer` must be the token's issuer |
+| an escrow that exists | its trustee | **lands** |
+| an escrow that exists | its beneficiary | **lands** if `BENEFICIARY_DEPOSITS`, else refused |
+| an escrow that exists | anyone else | **lands** if `ANYONE_DEPOSITS`, else refused; refused also if the beneficiary could withdraw it and its own balance `REFUSES` the token |
+| an escrow that does not exist, of a kind its trustee offers | as the three rows above, by the offer's terms | **opens** with the trustee's terms, never the depositor's, and lands |
+| an escrow that does not exist and is not offered | its trustee | **opens** with `TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS`, and lands |
+| an escrow, with `WAIT` | anyone | **refused**: an escrow cannot acknowledge |
+| anything else | | **refused** |
+
+### By kind
+
+| kind | who may take | who may deposit | arrival | the issuer, beyond that |
+|---|---|---|---|---|
+| own balance `{a,a,0}` | a | anyone | lands / waits / refused by a's accept, ask, reject; lands from a itself or from what a held | transfer from it; freeze and unfreeze it |
+| treasury (the issuer's own balance) | the issuer | anyone | as any own balance | (it is the issuer's) |
+| unissued | the issuer (its trustee) | nobody | refused | none: not frozen, nothing else to take |
+| retired | nobody, the issuer included | anyone who may take from the source | lands | none: not frozen, nothing leaves |
+| waiting | the sender (trustee) and the receiver (beneficiary), whole only | nobody; it is made by the transfer that waits | n/a | transfer from it; freeze and unfreeze it. Frozen, it can be neither accepted nor refused nor taken back by its parties until unfrozen (the issuer could move it) |
+| one-way escrow | the one party whose withdraw bit is set | by its terms | lands or refused | transfer from it; freeze and unfreeze |
+| long-lived escrow (exchange) | both parties, in part | trustee; beneficiary | lands or refused | transfer from it; freeze and unfreeze |
+| fuel | the trustee (billing), in part | anyone | lands | transfer from it; freeze and unfreeze: **no exemption** (chosen, to confirm) |
+
+**No kind is exempt from the issuer's rights** (chosen, to confirm). A kind above 15 means
+what its trustee says, and kind 2 can be offered by any trustee, so an exemption by kind
+would be a place to put funds out of the issuer's reach. The token a network bills in must
+therefore be one whose issuer has given both rights up, or is trusted not to use them: a
+frozen fuel escrow fails that account's every transaction at settlement, and a frozen
+balance of the billing service fails everybody's.
+
+**A token gives the issuer's rights up with two settings, each of which cannot be turned
+off again** (chosen, to confirm: two, since freezing and taking are different powers and a
+holder may rely on one without the other):
+
+| `setTokenConf` index | name | once set |
+|---|---|---|
+| 0 | `unrecallable` (as today) | the issuer no longer transfers from an address by the issuer's right |
+| 1 | `unfreezable` | the issuer no longer sets `FROZEN`. It may still clear it, so nothing stays frozen for ever |
+
+### Every action, as a transfer or not
+
+| today | after |
+|---|---|
+| `transfer(token, from, to, amount, memo, data, requireAck)` | `transfer(token, from, to, amount, memo, data, flags)`: THE rule. `requireAck` is the flag `WAIT` (chosen, to confirm) |
+| `mint(token, amount, memo)` | alias: transfer from `{S, S, unissued}` to S's own balance. Only the issuer is that address's trustee |
+| `burn(token, amount, memo)` | alias: transfer from S's own balance to `{issuer, issuer, retired}` |
+| `recall(token, from, amount, memo)` | **gone** (**owner**). The issuer makes an ordinary `transfer` from the address, to where it likes (to retired, to destroy as recall did) |
+| accept a waiting transfer | transfer from the waiting escrow to the receiver's balance, by the receiver, with the receiver's memo |
+| refuse / send back | transfer from the waiting escrow to the sender's balance, by the receiver, with the refuser's memo |
+| cancel | the same transfer, by the sender |
+| deposit, withdraw, release, a fill between two holdings | transfer |
+| buy fuel; billing's settlement and refund | transfer |
+| `getBalance(token, account)` | alias: `getEscrow(token, own balance of account)` |
+| `setState(token, state)` | **not a transfer**: sets the arrival bits of S's own balance |
+| `setOffer(token, kind, terms)` | **not a transfer**: the terms S offers as a trustee |
+| (new) `clearOrder(token, address)` | **not a transfer**: clears S's own standing order on the row (**owner:** "a separate independent action") |
+| (new) `freeze(token, address, frozen)` | **not a transfer**: the issuer sets or clears `FROZEN` |
+| `create`, `setTokenConf`, `setIcon`, `removeIcon`, `setSymbol`, `nftMoved`, `init`, `getToken`, `getOffer` | not transfers; unchanged in what they do |
+
+### Errors that change
+
+| case | today | after |
+|---|---|---|
+| transfer of a token that does not exist, from the sender's own balance | "token not found" | "insufficient balance" (the token row is not read; no row, no funds) |
+| transfer of a token that does not exist, from an escrow the sender is a party of | "token not found" | "insufficient balance" |
+| transfer from an address the sender is no party of, token missing or not | "token not found", else "insufficient balance" (escrow absent), else "not authorized" | "not authorized", unless the sender is the issuer (the token row is read only for this) |
+| a party without its withdraw bit | "only the trustee may move these funds" | "the sender may not take from this address" |
+| flags with an unknown bit, or set and clear together | n/a | "no such transfer flags" |
+| either address frozen, sender not the issuer | n/a | "this address is frozen" |
+| retired or unissued named with an account that is not the issuer | n/a | "not an address" |
+| `mint`, `burn`, `setState`, `setOffer`, `freeze`, `setTokenConf`, icons, `setSymbol` on a missing token | "token not found" | the same: these read the token row (one get), since `setState` and `setOffer` would otherwise make rows for a token that is not there |
+| `recall` | its own errors | no such action |
+
+## (c) The flags byte of a transfer, and the row's bits
+
+| flag | name | meaning |
+|---|---|---|
+| 0x01 | `PROVE` | **owner:** a merkle event for this transfer only |
+| 0x02 | `SET_ORDER` | **owner:** set the sender's standing order on the escrow row |
+| 0x04 | `CLEAR_ORDER` | **owner:** clear it |
+| 0x08 | `WAIT` | the transfer waits for acknowledgement even where it would land (today's `requireAck`; chosen, to confirm that it lives here) |
+
+Other bits, and `SET_ORDER` with `CLEAR_ORDER`, are refused.
+
+- **owner:** the row keeps the trustee's standing order and the beneficiary's; the standing
+  order covers transfers FROM the escrow, whoever makes them; a separate action also clears
+  one. Each party changes only its own bit (a sender who is both sets or clears both).
+- **A transfer emits a merkle event when any of these is set** (**owner:** "OR all the
+  bits"): its own `PROVE`; `TRUSTEE_PROVES` on the row it leaves; `BENEFICIARY_PROVES` on
+  the row it leaves. And one more, which is this document's reading of the open question:
+  its own `SET_ORDER` (below).
+- **Which row `SET_ORDER` and `CLEAR_ORDER` act on: the row the funds arrive at** (chosen,
+  to confirm), if the sender is a party of it; otherwise they change no row. That is the
+  address the sender is putting funds into and wants followed from then on: the temporary
+  escrow of its own waiting transfer (the sender is its trustee, so its acceptance, its
+  refusal and its cancellation are then all proven, which is the proof of receipt the flag
+  was first asked for), or its exchange balance on a deposit. The row a transfer leaves is
+  not changed by the transfer's flags, so "the bits of the row it leaves" above has one
+  meaning.
+- **Is the transfer that sets a standing order itself proven: yes** (chosen, to confirm,
+  the literal reading: the bit's new value applies to the transfer that carries it). So
+  `SET_ORDER` implies a merkle event for its own transfer, also where the sender is no
+  party of the destination and no bit is set (a transfer that landed in somebody's own
+  balance: the proof is the one event).
+- **The transfer that clears one is the first not proven** (chosen, to confirm, the same
+  reading): `CLEAR_ORDER` adds no event; that transfer is proven only by its own `PROVE` or
+  by the orders on the row it leaves.
+- A party that cannot deposit into a row sets no standing order on it by a transfer. Whether
+  the separate action should also set is in (g).
+
+## (d) Events
+
+- **owner:** every transfer emits one history event and one UI event; both carry the memo
+  and the data; no row does.
+- The history event `transferred`: token, the two addresses whole (trustee, beneficiary,
+  kind, tag of each), amount, flags, memo, data. `to` is where the funds are after the
+  transfer: for one that waits, the temporary escrow, not the receiver's balance.
+- The UI event `Transferred` is the same plus the terms and orders of both rows as they
+  are after the transfer, so that a page holding part of an account's lists applies it
+  without asking.
+- The merkle event `transferred` (when (c) says so): token, both addresses, amount, memo,
+  data.
+- Mint, burn and what was recall are transfers and emit exactly these; the separate
+  `Minted`, `Burned` and `Recalled` events are gone. A transfer that touches unissued or
+  retired also emits the public UI event `Supply` (issued, retired).
+- **owner:** a waiting transfer is two transfers, each with its own memo and its own
+  history event: the send (sender's memo) and the acceptance (receiver's memo). A refusal
+  is a transfer back with the refuser's memo. A transfer that lands at once is one event.
+- **What links the two events of one waiting transfer: the temporary escrow's address**
+  (chosen, to confirm): token, sender, receiver, tag. It is `to` of the sending event and
+  `from` of the event that ends it (accepted, refused, cancelled, or passed on), and no
+  other transfer has it. The tag is the first 16 bytes of sha256(transaction id ‖ from ‖ to
+  ‖ token ‖ amount ‖ memo ‖ data), as today. The history index gets an index over the
+  destination tag, so a page finds the sending event of a waiting row, and with it the
+  sender's memo, by one indexed read. (Two transfers alike in every one of those within one
+  transaction share the escrow, as today: two sending events, one row of the sum.)
+- Settings changes outside a transfer keep their UI events (`StateSet`, `OfferSet`, and a
+  new `OrdersSet` to the row's parties when `freeze` or `clearOrder` changes a row).
+
+## (e) Totals
+
+**owner:** totals are kept; **owner (5 December):** those no action reads back are kept out
+of the block thread, by the indexer of #2405, which is not built.
+
+| total | where | why | cost per transfer |
+|---|---|---|---|
+| authorized (`max_issued`), per token | the token row, objective | the rule reads it: unissued = authorized − issued bounds a mint | none, unless the transfer leaves unissued: the token row, 1 get and 1 put |
+| issued, per token | the token row, objective | the rule reads and writes it on a mint | as above |
+| retired, per token | the token row, objective | it is the amount at the retired address, which is an address like any other and must add up; the token row is already read on a burn (it names the NFT whose owner the retired address belongs to) | none, unless the transfer arrives at retired: 1 get and 1 put |
+| per account and token: what it holds as trustee, what is held for it | **not in objective state** | no action reads them | none |
+
+Until the indexer exists the per-account figures are derived where they are shown: the
+query service returns an account's rows (its own key range, and the by-trustee list below),
+a page at a time, and the view sums what it holds and keeps the sum current from the UI
+events, which carry each row's terms. For an account whose lists fit a page (a hundred
+rows) the totals are exact; for a longer list the wallet says "and more", as it already
+does for the lists themselves. An exact total for a trustee of thousands (an exchange)
+waits for the indexer. This is workable without touching the transfer path; it is the one
+place where the interim answer is weaker than a stored total.
+
+Invariants, held by the tests after every action: the sum of every address of a token other
+than unissued and retired = issued − retired; unissued = authorized − issued ≥ 0; retired
+only grows.
+
+## (f) Storage, and the reads and writes
+
+| table | key | value | database |
+|---|---|---|---|
+| Settings | | last token number | objective |
+| Token | id (also by NFT, by symbol) | precision, flags, nft, issued, retired, max_issued, symbol | objective |
+| Icon | token | hash | objective |
+| **Address** | (beneficiary, token, trustee, kind, tag) | amount, terms, orders | objective |
+| Offer | (trustee, token, kind) | terms | objective |
+| Owned | (account, lowest token) | as today | objective |
+| ByTrustee | (trustee, token, beneficiary, kind, tag) | nothing | **write-only database**: a display index, written when a row with trustee ≠ beneficiary is made or removed, read by queries only, never by an action |
+
+One form for every address: an own balance is the Address row `(a, token, a, 0, 0)`. There
+is no balance record, no escrows packed into a record, no pending table, no second index in
+objective state. Unissued and retired are not rows: they are the token row's own numbers,
+named as addresses (see (g)). The key starts with the beneficiary and then the token, so
+"everything of mine" and "everything of mine in this token" are each one range for a query;
+an action only ever gets by the whole key.
+
+Reads and writes of the service's own rows (g = get, p = put or remove; no range call on
+any of these paths, today or after). "Today" is `bytemaster/head` a382f3f87, counted from
+the code with the read-once change in; phase 2 measures both on a node.
+
+| case | today | after |
+|---|---|---|
+| a transfer that lands, balance to balance | 3 g (token, 2 records), 2 p | **2 g, 2 p** |
+| a transfer that waits: the send | 4 g (token, 2 records, pending row), 4 p (2 records, the row under 2 keys) + the transaction's id | **3 g** (from, to, the waiting row), **2 p** + 1 display-index put + the transaction's id |
+| its acceptance | 4 g, 4 p | **2 g, 2 p** + 1 display-index remove |
+| its refusal or cancellation | 4 g, 4 p | **2 g, 2 p** + 1 display-index remove |
+| mint | 2 g (token, record) + `nft`, 2 p | 2 g (token, treasury) + `nft`, 2 p |
+| burn | 2 g, 2 p | 2 g, 2 p **+ `nft`** (the retired address is the issuer's; see (g)) |
+| deposit into an escrow that exists | 3 g, 2 p | **2 g, 2 p** |
+| billing, before the run: can the payer pay | an action into tokens2 (`getEscrow`): 2 g | **1 g by billing itself**, of the fuel row; tokens2 is not entered |
+| billing, settlement | an action into tokens2: 4 g, 2 p | an action into tokens2: **2 g, 2 p** |
+| billing in one transaction | tokens2 entered **2** times by billing (3 with the user's own transfer), 6 g | entered **1** time by billing (2 with the user's), 3 g |
+
+No transfer reads the token row unless it leaves unissued, arrives at retired, or is made
+by the issuer's right. The existence of the token is implied: an address has funds only if
+a mint put them into circulation.
+
+## (g) Open questions, each with a recommendation
+
+All **chosen, to confirm**.
+
+1. **Which totals.** Objective: authorized, issued, retired, per token, in the token row.
+   Per account: none objective; derived (section (e)). *Why:* only those three are read by
+   the rule; #2405 keeps the rest off the block thread.
+2. **Do unissued and retired belong to the token or to the issuer account.** To the token:
+   they are numbers of the token row, named `{issuer, issuer, kind}` with the issuer being
+   the NFT's owner at that moment. Nothing moves at `nftMoved`; the new owner is the trustee
+   of both from then on and the old one of neither. *Why:* no rows to move, no window in
+   which they are the wrong account's, and the token row is read by mint and burn anyway.
+   Consequence: `burn` asks `nft` who the issuer is (one call more than today), and a token
+   whose NFT was burned has no issuer, so nothing can be minted (as today) and nothing can
+   be retired (new). Alternative if that matters: keep the issuer's account in the token
+   row, written at `nftMoved`, which also saves the `nft` call on mint and burn.
+3. **What "irreversibly" means where the issuer may take.** The owner decided freeze, and
+   the issuer's transfer from any address as an ordinary transfer. So: funds are
+   irreversibly with the receiver when they are at an address the sender has no withdraw
+   right over (the receiver's balance, or an escrow whose trustee bit is clear when the
+   sender is its trustee), on a token that is `unrecallable`. On a token that is not, a
+   proof says where the funds went, and the issuer's later transfer is itself a transfer
+   with its own events (and a merkle event where a standing order asks). A reader of a
+   proof checks the token's setting. *Why:* the proof is of a movement, not of a balance.
+4. **The setting transfer is itself proven; the clearing one is the first not proven.** The
+   literal reading, section (c).
+5. **`SET_ORDER` / `CLEAR_ORDER` act on the row the funds arrive at.** *Why:* it is the only
+   reading under which the sender of a waiting transfer gets the acceptance proven with the
+   one flag, without also ordering proof of everything it ever sends from its own balance.
+6. **Should the separate action also set a standing order.** Built as clear only, as
+   decided. Recommended: let it set too (`setOrder(token, address, on)`), since a party that
+   cannot deposit into a row (the fee receiver of billing's fees escrow) otherwise cannot
+   order proof of what leaves it.
+7. **What links the two events of a waiting transfer:** the temporary escrow's address.
+   *Why:* it is already in both events and unique; an id would be a second name for it.
+8. **Deposit rights** as two bits, `BENEFICIARY_DEPOSITS` and `ANYONE_DEPOSITS`, the second
+   being "accept" on an own balance; `REFUSES` for reject. *Why:* one meaning for accept on
+   every address; reject needs a bit of its own because "not accept" on a balance is ask.
+9. **An offer with both withdraw bits clear is refused.** Only retired has neither. *Why:*
+   funds nobody can take are retired funds that the totals would not count as retired.
+10. **Nothing is deposited into unissued.** *Why:* a burn is then permanent, as today.
+11. **`requireAck` becomes the flag `WAIT`.** *Why:* one byte of the sender's wishes.
+12. **The issuer's rights:** no kind exempt; two token settings (`unrecallable`,
+    `unfreezable`), neither reversible; the issuer may take part of a whole-only escrow; the
+    freeze does not bind the issuer in either direction (**owner**), on its own addresses
+    as on others'; `unfreezable` still lets it unfreeze; an `unrecallable` token's issuer
+    is, like anyone, still not bound by a freeze where it is a party with a withdraw bit. *Why:* section (b).
+13. **A frozen address that is empty keeps its row** while frozen, and freezing an address
+    with no row makes one. *Why:* otherwise a freeze would not hold against the next
+    deposit.
+14. **Draws (#2333) are not addresses.** Section (a).
+15. **The by-trustee list is in the write-only database**, not objective state, until the
+    indexer takes it. *Why:* it is a display index; an action never reads it.
+16. **A third party's deposit into an escrow its beneficiary could withdraw is refused when
+    the beneficiary rejects the token** (kept from today; costs a third get on that path).
+
+## (h) What changes for callers
+
+- **Declarations** (`rust/psibase/src/services/tokens2.rs`, `include/services/user/Tokens2.hpp`):
+  `transfer` takes `flags` for `requireAck`; `recall` goes; `clearOrder` and `freeze` come;
+  the settings constants become the terms bits; `TokenRow.burned` is `retired`; a reader of
+  one address row by key, for a trustee that needs its own holding without entering the
+  service.
+- **Query service and views:** one list of an account's rows by key range (own balance,
+  what is held for it, what waits for it: told apart by the key) and one by-trustee list
+  (what it holds for others, what it sent that waits); no totals in any row, the view sums;
+  a waiting row has no memo, the query attaches the sending event's from history by the
+  tag. History is one event, `transferred`; a mint is a row whose `from` is unissued, a burn
+  one whose `to` is retired.
+- **Plugin and pages:** `transfer.*` build the same transfers with `flags`; the issuer's
+  recall becomes a transfer from the address to retired, and freeze / unfreeze is new; the
+  receiver's memo on accept and the refuser's on decline are new inputs; the two memos of a
+  completed waiting transfer are shown from its two events.
+- **VirtualServer (billing):** the check before the run reads the fuel row itself (one get);
+  settlement stays one transfer per payer; its offers are restated in terms bits. The
+  differential test's baseline is replaced on purpose in the commit after the change.
+- **Symbol:** `setOffer` terms restated; `transfer` with `flags`; `getToken` field name.
+- **Genesis, Invite, Credentials' test:** the same three mechanical changes.
+- **Exchange:** it calls the old `tokens` service, not this one; nothing changes for it
+  here. Its balances are the model for the long-lived escrow in the table.
