@@ -597,8 +597,17 @@ impl Node {
         // below. No other caller of `switch_fork` does, and for them the
         // whole path is executed.)
         self.chain.may_slice = true;
-        let result = self.switch_fork();
+        self.chain.more_to_execute = false;
+        let committed = self.chain.commit_index();
+        let head = *self.chain.get_head_state().block_id();
+        let mut result = self.switch_fork();
         self.chain.may_slice = false;
+        // Commits that were owed and made with the head where it was: what
+        // `switch_fork` does after a new head (the state signatures go
+        // out, what is behind the commit point is let go).
+        if result.is_ok() && self.chain.commit_index() != committed && *self.chain.get_head_state().block_id() == head {
+            result = self.do_gc();
+        }
         if self.chain.blocks_executed != before.0 {
             self.catch_up_pace = before;
         }

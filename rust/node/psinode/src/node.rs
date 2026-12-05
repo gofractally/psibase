@@ -299,9 +299,16 @@ impl Node {
         // into this function, so what it carries is covered too).
         // (All of them: a run is executed a slice at a time, and what
         // this message is about may be in its last slice.)
-        if !matches!(message, Message::Block(_)) {
-            while self.catch_up_waiting.is_some() {
+        // Executed, not committed: the commits of a run can be owed for a
+        // while yet (`ForkDb::commit_what_the_run_asked_for`), and the
+        // commit point this message then sees is an older one, which is a
+        // true one.
+        if !matches!(message, Message::Block(_)) && self.catch_up_waiting.is_some() {
+            loop {
                 self.execute_what_waits()?;
+                if !self.chain.more_to_execute {
+                    break;
+                }
             }
         }
         match message {

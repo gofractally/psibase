@@ -916,6 +916,9 @@ pub struct ForkDb {
     /// node takes it and switches forks again as soon as it has looked at
     /// what else waits for its thread.
     pub more_waits: bool,
+    /// Whether the last fork switch left blocks of its path unexecuted (a
+    /// slice ended), as against commits only.
+    pub more_to_execute: bool,
     /// Set by a caller around a fork switch whose rest it will come back
     /// for (psinode `blocknet::execute_what_waits`). Every other caller
     /// has the whole path executed, as before there were slices.
@@ -981,6 +984,7 @@ impl ForkDb {
             execute_time: std::time::Duration::ZERO,
             slice_end: None,
             more_waits: false,
+            more_to_execute: false,
             may_slice: false,
             slice_time: CATCH_UP_SLICE,
             state_signatures_not_taken: 0,
@@ -1435,6 +1439,10 @@ impl ForkDb {
 
     fn try_set_head(&mut self, new_head: Checksum256, on_accept_block: OnAcceptBlock<'_>) -> ForkResult<bool> {
         if self.head == new_head {
+            // (Commits of a run that are still owed: `commit_what_the_run_asked_for`.)
+            if !self.commit_wanted.is_empty() {
+                self.commit_what_the_run_asked_for()?;
+            }
             return Ok(true);
         }
         let new_num = self.states[&new_head].block_num();
@@ -1511,9 +1519,31 @@ impl ForkDb {
             .into_iter()
             .filter(|(_, asker)| self.states.get(asker).is_some_and(|state| state.revision.is_none() && !state.invalid))
             .collect();
-        if let Some(wanted) = wanted {
+        let Some(wanted) = wanted else { return Ok(()) };
+        let wanted = wanted.min(self.head_state().block_num());
+        if !self.may_slice {
             if wanted > self.commit_index {
                 self.commit(wanted)?;
+            }
+            return Ok(());
+        }
+        // For the caller that comes back for the rest, committing has a
+        // budget of its own: a block with a scheduled snapshot has its
+        // state checksum computed when it is committed, which can cost
+        // many times what executing it did, and a slice that executed
+        // half a second of blocks would otherwise commit them all before
+        // it returned. One block at a time, the clock looked at between
+        // them: past `slice_time`, what is left is asked for again by the
+        // head (a block of this chain, executed) and `more_waits` is set.
+        // So a call returns at most one block's execution and one block's
+        // commit past two budgets.
+        let started = std::time::Instant::now();
+        while self.commit_index < wanted {
+            self.commit(self.commit_index + 1)?;
+            if self.commit_index < wanted && started.elapsed() >= self.slice_time {
+                self.commit_wanted.push((wanted, self.head));
+                self.more_waits = true;
+                break;
             }
         }
         Ok(())
@@ -1744,6 +1774,7 @@ impl ForkDb {
                 self.by_blocknum_index.split_off(&(num + 1));
                 self.slice_end = Some(id);
                 self.more_waits = true;
+                self.more_to_execute = true;
                 return Ok(true);
             }
             prev = id;
