@@ -501,7 +501,7 @@ impl Node {
             let id = state.expect("inserted");
             // (Catch-up: `ForkDb::commit` keeps what the header asks to
             // commit, for when the block has been executed.)
-            self.chain.inserting = Some(psinode_native::fork_db::get_block_num(&id));
+            self.chain.inserting = Some(id);
             let accepted = self.on_accept_block_header(&id);
             self.chain.inserting = None;
             if let Err(e) = accepted {

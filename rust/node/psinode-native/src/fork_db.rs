@@ -903,15 +903,18 @@ pub struct ForkDb {
     /// Blocks executed without their state being stored, for the status
     /// report and the tests.
     pub blocks_not_stored: u64,
+    /// State signatures of blocks whose state was not kept.
+    pub state_signatures_not_taken: u64,
     /// The number of the block `execute_fork` is executing, when the path
     /// has more than one block (catch-up only), and the highest block that
     /// was asked to be committed meanwhile: see [`ForkDb::commit`].
-    executing: Option<BlockNum>,
-    commit_wanted: BlockNum,
+    executing: Option<Checksum256>,
+    /// (block to commit, the block that asked)
+    commit_wanted: Vec<(BlockNum, Checksum256)>,
     /// Set by the node (psinode `blocknet::recv_block`) while it does what
     /// the header of a block it has inserted asks for: that block's number.
     /// See [`ForkDb::commit`].
-    pub inserting: Option<BlockNum>,
+    pub inserting: Option<Checksum256>,
     pub checksums_computed: u64,
     pub checksums_verified: u64,
     pub state_signatures: u64,
@@ -955,8 +958,9 @@ impl ForkDb {
             catch_up: true,
             unstored: BTreeSet::new(),
             blocks_not_stored: 0,
+            state_signatures_not_taken: 0,
             executing: None,
-            commit_wanted: 0,
+            commit_wanted: Vec::new(),
             inserting: None,
             checksums_computed: 0,
             checksums_verified: 0,
@@ -1438,7 +1442,7 @@ impl ForkDb {
                 let executed = self.execute_fork(num, on_accept_block);
                 if executed.is_err() {
                     self.executing = None;
-                    self.commit_wanted = 0;
+                    self.commit_wanted.clear();
                 }
                 return if executed? {
                     self.head = new_head;
@@ -1463,9 +1467,18 @@ impl ForkDb {
     /// that was executed.
     fn commit_what_the_run_asked_for(&mut self) -> ForkResult<()> {
         self.executing = None;
-        let wanted = std::mem::take(&mut self.commit_wanted);
-        if wanted > self.commit_index {
-            self.commit(wanted)?;
+        // Only what a block of the chain that won asked for: a commit is
+        // by number, and a request of a block on another fork is about
+        // that fork's block of the number.
+        let wanted = std::mem::take(&mut self.commit_wanted)
+            .into_iter()
+            .filter(|(_, asker)| self.in_best_chain_id(asker))
+            .map(|(num, _)| num)
+            .max();
+        if let Some(wanted) = wanted {
+            if wanted > self.commit_index {
+                self.commit(wanted)?;
+            }
         }
         Ok(())
     }
@@ -1647,7 +1660,7 @@ impl ForkDb {
         let mut prev_published = true;
         for (num, id) in path {
             if run {
-                self.executing = Some(num);
+                self.executing = Some(id);
             }
             // Below the last irreversible block of the path: not stored.
             let store = num >= last_moving;
@@ -1759,7 +1772,10 @@ impl ForkDb {
         // it. The commit point is then one block behind until the next
         // block comes.
         if let Some(asking) = self.executing.or(self.inserting) {
-            self.commit_wanted = self.commit_wanted.max(num.min(asking.saturating_sub(1)));
+            let num = num.min(get_block_num(&asking).saturating_sub(1));
+            if num > self.commit_index {
+                self.commit_wanted.push((num, asking));
+            }
         }
         let head_num = self.head_state().block_num();
         let new_commit_index = num.min(head_num).max(self.commit_index);
@@ -2121,6 +2137,16 @@ impl ForkDb {
             .system_context
             .shared_database
             .get_revision(&self.writer, id)?;
+        // Rust only (catch-up): a block that this node is past and whose
+        // state it did not keep (it was executed without being stored, or
+        // the node started again after it: `execute_fork`). Whoever
+        // relays a signature of it did nothing wrong, and there is
+        // nothing to verify it against: it is not taken.
+        if revision.is_none() && self.test_executor.is_none() && get_block_num(id) <= self.commit_index {
+            log::debug!(target: "chain", "block {} {}: state signature not taken, the state of the block was not kept", get_block_num(id), id_text(id));
+            self.state_signatures_not_taken += 1;
+            return Ok(false);
+        }
         let status = self.get_status(revision.clone())?;
         let revision = revision.expect("checked by get_status");
         let producers = ProducerSet::new(&status.consensus.current.data);
