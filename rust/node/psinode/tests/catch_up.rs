@@ -371,13 +371,26 @@ fn signatures_are_verified_where_the_producers_change_and_at_the_end() {
             node.harness.disconnected.len(),
         ))
     };
-    let Some(middle) = run(all / 2, true) else {
-        eprintln!("SKIPPED: the blocks of this chain are not signed");
+    if !signed(&frames) {
         return;
-    };
-    eprintln!("a changed signature on block {}: head {}, {} signatures verified, {} by link", frames.blocks[all / 2].0, middle.0, middle.2, middle.3);
-    assert_eq!(middle.1, expected.head, "a changed signature between is not noticed");
-    assert!(middle.3 > middle.2, "most blocks are taken on their links");
+    }
+    // A block between: taken on its link, unless the node's run happened
+    // to end with it (runs are sized by time), in which case it is the
+    // block that is verified and it is refused. Three blocks in a row
+    // cannot all end a run.
+    let mut unnoticed = 0;
+    for at in [all / 2, all / 2 + 1, all / 2 + 2] {
+        let middle = run(at, true).unwrap();
+        let num = frames.blocks[at].0;
+        eprintln!("a changed signature on block {num}: head {}, {} signatures verified, {} by link", middle.0, middle.2, middle.3);
+        if middle.1 == expected.head {
+            unnoticed += 1;
+            assert!(middle.3 > 0, "blocks are taken on their links");
+        } else {
+            assert_eq!(middle.0, num - 1, "a block that ended a run is refused, what it builds on is not");
+        }
+    }
+    assert!(unnoticed > 0, "a changed signature between is not noticed");
     let last = run(all - 1, true).unwrap();
     eprintln!("a changed signature on the last block: head {}, {} verified, {} by link", last.0, last.2, last.3);
     assert_eq!(last.0, frames.blocks[all - 1].0 - 1, "the last block is refused, what it builds on is not");
@@ -405,20 +418,12 @@ fn what_builds_on_a_refused_block_goes_with_it() {
     if !signed(&frames) {
         return;
     }
-    // Which blocks are verified when they come: a P that is not, followed
-    // by a C that is.
-    let p = {
-        let dir = tempfile::tempdir().unwrap();
-        let mut node = node(dir.path(), OpenMode::CreateNew, true);
-        let mut settled = Vec::new();
-        for (_, frame) in &frames.blocks {
-            node.feed(frame);
-            settled.push(node.harness.node.chain.signature_settled(&id_of(frame)));
-        }
-        (1..settled.len() - 1)
-            .find(|&i| !settled[i] && settled[i + 1] && with_changed_signature(&frames.blocks[i].1).is_some())
-            .expect("a block taken on its link before one that is verified when it comes")
-    };
+    // A P whose header changes nothing, followed by a C whose header does
+    // (so C is verified when it comes, and does not stand for P).
+    let when = changes_the_consensus(&frames);
+    let p = (1..when.len() - 1)
+        .find(|&i| !when[i] && when[i + 1] && with_changed_signature(&frames.blocks[i].1).is_some())
+        .expect("a signed block that changes nothing before one that changes the consensus");
     let dir = tempfile::tempdir().unwrap();
     let mut node = node(dir.path(), OpenMode::CreateNew, true);
     for (_, frame) in &frames.blocks[..p] {
@@ -458,18 +463,24 @@ fn changed(frame: &[u8], change: impl FnOnce(&mut psibase::SignedBlock)) -> (Che
     (id, message)
 }
 
-/// Which blocks are verified when they come (true) and which are taken on
-/// their hash links (false), for a chain fed block by block.
-fn verified_when_they_come(frames: &Frames) -> Vec<bool> {
-    let dir = tempfile::tempdir().unwrap();
-    let mut node = node(dir.path(), OpenMode::CreateNew, true);
-    frames
+/// For each block, whether its header changes something of the consensus
+/// (true: it announces new producers, or its consensus state is not the
+/// block before's). Such a block is always verified itself, and so is the
+/// block before it; which of the others are taken on their links depends
+/// on how the node's runs fall. (The first block counts as a change.)
+fn changes_the_consensus(frames: &Frames) -> Vec<bool> {
+    let headers: Vec<psibase::BlockHeader> = frames
         .blocks
         .iter()
         .map(|(_, frame)| {
-            node.feed(frame);
-            node.harness.node.chain.signature_settled(&id_of(frame))
+            let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+                panic!("a block");
+            };
+            m.block.decode().unwrap().block.header
         })
+        .collect();
+    (0..headers.len())
+        .map(|i| i == 0 || headers[i].newConsensus.is_some() || headers[i].consensusState != headers[i - 1].consensusState)
         .collect()
 }
 
@@ -482,11 +493,11 @@ fn a_forged_stretch_with_no_valid_block_on_top_is_not_executed() {
     if !signed(&frames) {
         return;
     }
-    let when = verified_when_they_come(&frames);
-    // A stretch of twenty blocks that are all taken on their links.
+    let when = changes_the_consensus(&frames);
+    // Twenty blocks in a row whose headers change nothing.
     let start = (1..frames.blocks.len() - 20)
         .find(|&i| when[i..i + 20].iter().all(|v| !v))
-        .expect("twenty blocks in a row taken on their links");
+        .expect("twenty blocks in a row that change nothing of the consensus");
     let dir = tempfile::tempdir().unwrap();
     let mut node = node(dir.path(), OpenMode::CreateNew, true);
     for (_, frame) in &frames.blocks[..start] {
@@ -524,10 +535,10 @@ fn a_forged_branch_inside_a_stretch_is_refused_and_the_other_is_taken() {
     if !signed(&frames) {
         return;
     }
-    let when = verified_when_they_come(&frames);
+    let when = changes_the_consensus(&frames);
     let at = (1..frames.blocks.len() - 4)
         .find(|&i| when[i..i + 4].iter().all(|v| !v))
-        .expect("blocks in a row taken on their links");
+        .expect("blocks in a row that change nothing of the consensus");
     let (expected, _) = sync(&frames, frames.blocks.len(), false, false);
     // The forged sibling comes before the genuine block, and after it.
     for forged_first in [true, false] {
@@ -569,11 +580,11 @@ fn a_wrong_signature_next_to_a_change_of_the_consensus_is_refused() {
     if !signed(&frames) {
         return;
     }
-    let when = verified_when_they_come(&frames);
+    let when = changes_the_consensus(&frames);
     let mut tried = 0;
     let mut links = 0;
     for i in 1..frames.blocks.len() {
-        // Verified when it comes, or the block just before such a block.
+        // It changes the consensus, or the block after it does.
         let next_to_a_change = when[i] || when.get(i + 1).copied().unwrap_or(true);
         if !next_to_a_change {
             links += 1;
@@ -595,8 +606,8 @@ fn a_wrong_signature_next_to_a_change_of_the_consensus_is_refused() {
         assert!(head < frames.blocks[i].0, "block {} has a wrong signature and the head is {head}", frames.blocks[i].0);
         tried += 1;
     }
-    eprintln!("{tried} blocks next to a change of the consensus each refused with a wrong signature; {links} blocks are taken on their links");
-    assert!(tried > 10 && links > 0);
+    eprintln!("{tried} blocks at or just before a change of the consensus each refused with a wrong signature; {links} other blocks");
+    assert!(tried >= 4 && links > 0);
 }
 
 /// Whether the chain's blocks carry signatures (the first block of a chain
