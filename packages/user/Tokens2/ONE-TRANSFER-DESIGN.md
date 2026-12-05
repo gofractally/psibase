@@ -27,11 +27,9 @@ an address to an address, without exception.
 | 4 to 15 | | reserved: refused in an address and in an offer |
 | 16 up | `{t, b, kind[, tag]}` | whatever its trustee means by it, on the terms of the trustee's offer. **owner:** "tokens doesn't know about fuel when designing it": the kinds below 16 are only what the token rule itself needs, and no caller (an exchange, a billing service, a symbol service) has a kind, a rule or a name here. A **long-lived escrow** (both may withdraw, kept at zero) and a **one-way escrow** (one withdraw bit only; with the third-party bit, anyone pays in and only the trustee takes out, which is the form a billing service uses for prepaid resources) are terms a trustee offers |
 
-The issuer of a token is whoever owns the token's NFT. The token row keeps that account
-(`issuer`), written when the token is created and whenever `nft` tells this service the NFT
-was taken or burned (it is told of every move), so no action asks `nft` who the issuer is.
-When the NFT is burned the issuer is cleared: nobody has the issuer's rights, nothing is
-minted, and nothing can be retired into, since the retired address is the issuer's. **Draw permissions (#2333) are not addresses** (chosen, to confirm): a draw holds
+**owner (6 December):** the issuer of a token is the ACCOUNT THAT CREATED IT, for good
+(section "The issuer is an account"). The token row names it, written once at creation;
+there is no NFT and no action changes it. **Draw permissions (#2333) are not addresses** (chosen, to confirm): a draw holds
 no funds. It is a right of a named drawer to make a transfer out of the owner's address
 "as if the owner had made it now", within limits; in the rule table it would be one more
 line under "who may take". Not built here.
@@ -92,6 +90,11 @@ confirmed**): accepting, refusing and cancelling each take the whole of it.
 One rule, in two halves that do not know of each other: may the funds LEAVE `from`, and what
 happens when they ARRIVE at `to`. `S` is the sender of the action.
 
+**owner (6 December): every transfer reads the token's record first** (issuer, settings,
+and the override masks to come). Where the text below says the token row is read "only
+when" something, that was the earlier shape: it is now always in hand, read once, and a
+transfer of a token that does not exist says "token not found".
+
 ### Who creates a row
 
 **owner:** "the principle, in general, only the trustee can create new escrows in their
@@ -116,7 +119,10 @@ its trustee, with no exception for own balances:
 - **Where an account's accept / ask / reject lives when it has no row** (to confirm):
   nowhere. No row is ask. There is no per-account default across tokens: accepting a token
   is the act that opens the balance for it.
-- Two acts of somebody else that do make an own-balance row, both **to confirm**: funds
+- **(Replaced by "Accepting a token": an own balance is opened only by its account's
+  `accept`, or by creating the token. The two cases below no longer make a row: a
+  sender's balance is never removed, and an account that has not accepted cannot be
+  frozen.)** Two acts of somebody else that did make an own-balance row: funds
   that leave an address whose trustee is X and go back to X's own balance (a receiver
   refusing a transfer returns it to its sender, whose balance may have been emptied by
   that very transfer) make X's balance if it is not there; and the issuer freezing an
@@ -235,14 +241,15 @@ holder may rely on one without the other):
 
 | case | today | after |
 |---|---|---|
-| transfer of a token that does not exist, from the sender's own balance | "token not found" | "insufficient balance" (the token row is not read; no row, no funds) |
-| transfer of a token that does not exist, from an escrow the sender is a party of | "token not found" | "insufficient balance" |
-| transfer from an address the sender is no party of, token missing or not | "token not found", else "insufficient balance" (escrow absent), else "not authorized" | "not authorized", unless the sender is the issuer (the token row is read only for this) |
+| transfer of a token that does not exist | "token not found" | "token not found" (every transfer reads the token's record; for a while this said "insufficient balance" or "not authorized") |
+| transfer from an address the sender is no party of | "insufficient balance" (escrow absent), else "not authorized" | "not authorized", unless the sender is the issuer acting by its right |
+| a claim, a payment, `setState`, `setOffer`, opening a row, a freeze, for an account that has not accepted the token | n/a | "the account has not accepted this token" |
+| `accept` by an account the issuer rejected, or did not approve | n/a | "the issuer has rejected this account"; "the issuer has not approved this account" (or the issuer's own message) |
 | a party without its withdraw bit | "only the trustee may move these funds" | "the sender may not take from this address" |
 | flags with an unknown bit | n/a | "no such transfer flags" |
 | either address frozen, sender not the issuer | n/a | "this address is frozen" |
 | retired or unissued named with an account that is not the issuer | n/a | "not an address" |
-| `mint`, `burn`, `setState`, `setOffer`, `freeze`, `setTokenConf`, icons, `setSymbol` on a missing token | "token not found" | the same: these read the token row (one get), since `setState` and `setOffer` would otherwise make rows for a token that is not there |
+| `mint`, `burn`, `accept`, `setOffer`, `freeze`, `setTokenConf`, icons, `setSymbol` on a missing token | "token not found" | the same. `setState` says "the account has not accepted this token": it is set on the balance row, which is the record of acceptance, and reads nothing else |
 | `recall` | its own errors | no such action |
 
 ## (c) The flags byte of a transfer, the row's orders, and setting an escrow up
@@ -356,11 +363,13 @@ only grows.
 | table | key | value | database |
 |---|---|---|---|
 | Settings | | last token number | objective |
-| Token | id (also by NFT, by symbol) | precision, flags, nft, issuer, issued, retired, max_issued, symbol | objective |
+| Token | id (also by symbol) | precision, flags, issuer, issued, retired, max_issued, symbol | objective |
 | Icon | token | hash | objective |
 | **Address** | (beneficiary, token, trustee, kind, tag) | amount, terms, orders | objective |
 | Offer | (trustee, token, kind) | terms | objective |
-| Owned | (account, lowest token) | as today | objective |
+| Holder | (token, account) | approved or rejected: what the issuer recorded in advance | objective |
+| Issued | (issuer, token) | nothing | **write-only database**: the tokens an account issues, written once at creation |
+| Accepted | (token, account) | nothing | **write-only database**: who accepted a token whose issuer sees all, written at acceptance |
 | ByTrustee | (trustee, token, beneficiary, kind, tag) | nothing | **write-only database**: a display index, written when a row with trustee ≠ beneficiary is made or removed, read by queries only, never by an action |
 
 One form for every address: an own balance is the Address row `(a, token, a, 0, 0)`. There
@@ -376,7 +385,7 @@ the code with the read-once change in; phase 2 measures both on a node.
 
 | case | today | after |
 |---|---|---|
-| a transfer that lands, balance to balance | 3 g (token, 2 records), 2 p | **2 g, 2 p** |
+| a transfer that lands, balance to balance | 3 g (token, 2 records), 2 p | **3 g** (the token's record, the two rows; it was 2 until the owner decided every transfer reads the record), **2 p** |
 | a transfer that waits: the send | 4 g (token, 2 records, pending row), 4 p (2 records, the row under 2 keys) + the transaction's id | **3 g** (from, to, the waiting row), **2 p** + 1 display-index put + the transaction's id |
 | its acceptance | 4 g, 4 p | **2 g, 2 p** + 1 display-index remove |
 | its refusal or cancellation | 4 g, 4 p | **2 g, 2 p** + 1 display-index remove |
@@ -387,9 +396,9 @@ the code with the read-once change in; phase 2 measures both on a node.
 | billing, settlement | an action into tokens2: 4 g, 2 p | an action into tokens2: **2 g, 2 p** |
 | billing in one transaction | tokens2 entered **2** times by billing (3 with the user's own transfer), 6 g | entered **1** time by billing (2 with the user's), 3 g |
 
-No transfer reads the token row unless it leaves unissued, arrives at retired, or is made
-by the issuer's right. The existence of the token is implied: an address has funds only if
-a mint put them into circulation.
+(Until 6 December no transfer read the token row unless it left unissued, arrived at
+retired, or was made by the issuer's right. Every transfer now reads it, once, first: add
+one get to each transfer line above that did not already count it.)
 
 ## (g) Open questions, each with a recommendation
 
@@ -523,9 +532,10 @@ what lets the account HOLD K as a trustee at all: its own balance `{a, a}` and a
   `{a, a}` at zero, and an own-balance row is never removed again (it was removed when
   empty and "ask"). So no transfer pays for the fact: a transfer that lands reads the two
   rows it read before, and "the receiver has a row" is "the receiver has accepted".
-- It emits its own history event, `accepted(token, account)`, public (who holds a token by
-  its terms is the token's public record), and the UI event `Accepted` to the account, so
-  a page that shows the token follows.
+- It emits its own event, `Accepted(token, account)`: stored as history
+  (`accepted`), and streamed to the account, and to the issuer only where the token was
+  created letting its issuer see all. (This said "public": changed, since the chain's
+  content is private by default; chosen, to confirm.)
 - **A claim no longer accepts by itself.** A transfer that would land funds in `{a, a}`
   where there is no row is refused ("the account has not accepted this token"), whoever
   sends it: the account's own claim, funds coming back to it, the issuer's move. The
@@ -547,40 +557,38 @@ never on a transfer between rows that exist.
   now `accept`). A fuel escrow's BENEFICIARY has accepted nothing and need not: it is not a
   trustee, and cannot withdraw.
 - The issuer has accepted its own token by being its issuer: `create` opens the creator's
-  balance row. **When the NFT moves, the account that takes it accepts by taking it**
-  (chosen, to confirm): `nftMoved(taken)` opens the new issuer's row if it has none. The
-  alternative, refusing the NFT's move to an account that has not accepted, would let this
-  service block the `nft` service's transfer.
+  balance row. (There is no NFT and no change of issuer any more.)
 
-### C. The issuer's say (designed; built last, after this section was sent for review)
+### C. The issuer's say (built in the core and the service; to become the proxy of `accept`)
 
 Reading of "a call back to issuer who can accept or reject a specific account in advance":
 
 1. **In advance.** A table `Holder`, keyed (token, account), value: approved or rejected. Set
-   and cleared by the token's issuer (`setHolder(token, account, approved | rejected |
-   none)`). Read only by `accept`.
-2. **The callback.** When an account accepts K and the issuer has recorded nothing for it,
+   and cleared by the token's issuer (`setHolder(token, account, 0 none | 1 approved | 2
+   rejected)`). Read only by `accept`. UI event `HolderSet` to the account and the issuer.
+2. **The callback.** When an account accepts K, the issuer has recorded nothing for it,
    and the token has the setting below, the service calls the issuer:
    `holderAsks(token, account)` on the issuer's account. Returning is approval; aborting is
-   rejection (the `accept` fails with the issuer's message). The row is written AFTER the
-   call returns. The callback cannot re-enter this service (a service is not entered again
-   while it runs), so it cannot change the account's rows mid-action; what it can do is
-   record a `Holder` entry afterwards by a later action, which is the intended use.
+   rejection (the `accept` fails with the issuer's message). The balance row is written
+   AFTER the call returns. It carries the token's number: one account may issue several
+   tokens. **An issuer's author must check that the caller is the token service**: anybody
+   can call that action.
 3. **A token setting says whether holders need the issuer at all**: `setTokenConf` index 2,
    `approves-holders`. Off (the default): anyone accepts, unless rejected in advance; no
-   call is made, so a plain token costs `accept` 2 gets (the `Holder` row, the balance row)
-   and 1 put. On: an account accepts only if approved in advance, or, where the issuer is a
-   service, if the callback approves. An issuer that is a plain account (no service code)
-   has no callback: with the setting on it runs an allow-list by (1) alone, and an account
-   with no entry is refused ("the issuer has not approved this account"). Whether the
-   issuer has code is not asked: the call to an account with no service aborts, which is
-   the refusal.
-4. **It is a third right, with its own irreversible denial**: the setting can be turned on
-   and off by the issuer until the issuer sets `open-to-all` (index 3), after which it is
-   off for good and `setHolder` is refused: holders of an open token know the issuer can
-   never start choosing who may hold it. (Chosen, to confirm. `unrecallable` and
-   `unfreezable` say nothing about it.)
-5. **Cost:** once per account and token. The transfer path gains no read and no call.
+   call is made. On: an account accepts only if approved in advance, or, where the issuer is
+   a service, if the callback approves. An issuer that is a plain account has no callback:
+   with the setting on it runs an allow-list by (1) alone (the call to an account with no
+   service cannot be made, which is the refusal).
+4. **It is a third right, with its own irreversible denial**: the setting is turned on and
+   off by the issuer until it sets `open-to-all` (index 3), after which it is off for good,
+   recorded rejections stop binding, and `setHolder` only takes records away (that is how
+   they are removed: one action cannot sweep a table). (Chosen, to confirm.)
+5. **Cost:** `accept` reads the token's record, the balance row and the `Holder` record: 3
+   gets, 1 put (2 gets where the token is open to all), and the one call where the setting
+   is on and nothing is recorded. Once per account and token.
+6. **With "Issuer overrides" built**, `approves-holders` becomes the `ACCEPT` bit of
+   `proxies`, `open-to-all` the `ACCEPT` bit cleared from `may_proxy`, and `holderAsks`
+   the handler `onAccept`.
 
 ### D. A rejection in advance does nothing to what an account already holds
 
@@ -612,53 +620,67 @@ billing token when it opens its offers); an invited account holds nothing until 
 or not; whether it chooses its holders); a token the issuer has rejected the account for
 says so.
 
-## The issuer is an account (owner, 5 December; designed, NOT built)
+## The issuer is an account (owner, 5 and 6 December; built in the core and the service)
 
 **owner:** "an issuer must be an account and not an NFT; the reason falls out when you
-look where the mint and retired tokens are stored and how overrides of tokens flows." The
-unissued and retired addresses are `{issuer, issuer, kind}`; the issuer's rights (take,
-freeze, approve holders) and the acceptance callback go to that account. None of it hangs
-on who owns an NFT.
+look where the mint and retired tokens are stored and how overrides of tokens flows." And
+(6 December): "The reason changing issuer account is a problem because the terms of the
+token are baked into that account's smart contract; and the human readable explanation is
+hosted on tokenissuer.psibase.localhost." And: "Ownership of the issuer account is governed
+by its own auth service; a concern outside of the token contract."
 
-- **The token row's `issuer` is the source of truth.** Today it is a copy kept in step with
-  the token's NFT; the NFT goes. `create` makes no NFT: the creator is the issuer. The
-  token row loses `nft` and its index by NFT; `nftMoved`, the notify mask set at `init`, the
-  `Owned` table and the `OwnedSet` event go with it. This service then calls the `nft`
-  service nowhere.
-- **"Tokens I issue"** is a list by issuer. It is read by queries only, so it goes where the
-  by-trustee list is: the write-only database, keyed (issuer, token), written at `create`
-  and when the issuer changes. No objective secondary index, and nothing on the transfer
-  path. (Chosen, to confirm; the alternative is an objective index on the token row, which
-  would put back the cost the NFT index has today.)
-- **Changing the issuer is two acts**, so that nobody is made an issuer unasked:
-  `offerIssuer(token, account)` by the issuer (an account, or none to withdraw the offer),
-  kept in the token row; `takeIssuer(token)` by the account offered, which must have
-  ACCEPTED the token (it becomes the trustee of unissued, retired and its own treasury).
-  Event `IssuerSet(token, issuer)`, public, and a history entry. **What moves: one name in
-  the token row.** Unissued and retired are the token row's numbers; the old issuer's
-  treasury is its own balance and stays its own.
-- **Renouncing** is the issuer's explicit act (`renounce(token)`: the issuer becomes none),
-  replacing "the NFT was burned". After it: nothing more is minted; no take; no freeze, and
-  frozen bits stop binding (as built); no approving of holders (the token is open to all);
-  the symbol stays. **Burning** (chosen, to confirm): still possible. With no issuer the
-  retired address is named with the token service's own account, `{tokens, tokens,
-  retired}`, so a holder can always destroy what it holds; it was refused when the issuer
-  was gone, which strands nothing but lets nobody reduce supply. Irreversible.
+- **A token's issuer is the account that created it, FOR GOOD.** The token row's `issuer`
+  is written once, at `create`, and no action changes it. The issuer account's service is
+  the token's terms (it answers when an account asks to hold the token) and its site,
+  `https://<issuer>.<root>/`, hosts the readable explanation. There is no `offerIssuer`,
+  no `takeIssuer`, no `IssuerSet` event (an earlier version of this section designed
+  them; removed).
+- **Control of a token changes hands without the token service knowing:** by whoever
+  controls the issuer ACCOUNT, which is that account's auth service's business. Nothing
+  in this service is about it.
+- **No NFT.** `create` makes none; the token row has no `nft` and no index by NFT;
+  `nftMoved`, the notify mask set at `init`, the `Owned` table and the `OwnedSet` event
+  are gone. This service calls the `nft` service nowhere.
+- **"Tokens I issue"** is a list by issuer in the write-only database, keyed (issuer,
+  token), written once at `create`, read by queries only (`issuedTokens`).
+- **No renouncing, and no "no issuer" state** (chosen, to confirm). An issuer gives its
+  rights up one by one with the irreversible settings (`unrecallable`, `unfreezable`,
+  `open-to-all`), and stops minting by not minting. **What does not exist: a way to lower
+  what is authorized** (`max_issued` is fixed at creation), so an issuer that walks away
+  cannot prove that it will never mint the rest; the alternative is a setting
+  "mints no more" (irreversible), or `renounce`. With no "no issuer" state the earlier
+  rules "a freeze binds nobody once the token has no issuer" and "burn with no issuer goes
+  to `{tokens, tokens, retired}`" are moot and are removed (decisions 8 and 49).
 - **Creation is an acceptance**: the creator's balance row is opened, and the `Accepted`
   event is emitted for it like any other.
-- **With acceptance:** the callback of section C goes to the issuer account.
-- **Mint and burn** then read the token row and write it with one index less (by symbol
-  only): expected 2 gets and the token row's put with one secondary index rewritten where
-  it rewrites two today (measured today: 5 gets, 4 puts, 2 removes; expected after: 4 gets,
-  3 puts, 1 remove; to measure when built). No call to `nft` on any path (already so since
-  the issuer was cached).
-- **Symbol** asks who may put a symbol on a token: it reads the token's `nft` and asks the
-  `nft` service for its owner (`symbol.assign`, `newToken`, `buyFor`); that becomes
-  `getToken(token).issuer`. `newToken` creates the token as the sender (`call_as`), who is
-  then its issuer with no NFT to hand over. Nothing else in the tree uses a tokens2
-  token's NFT as authority (Exchange, Fractals and the rest call the old `tokens`).
-- **Replaces** decisions 7, 8 and 29 of `DECISIONS-FOR-REVIEW.md` and every "NFT burned"
-  clause in this document.
+- **The issuer's right to READ is fixed at registration** (**owner**: "does the token
+  issuer have the right to read all events and all balances? that would have to be a
+  setting on the token registration, and it would have to be a non-revokable setting").
+  `createWith(precision, max_issued, settings)` with `issuer-sees-all` (16); no action
+  sets it or clears it afterwards (to confirm: not even giving it up; his word was
+  non-revokable). SET: `getBalance` / `getEscrow` / the query `address` answer the issuer
+  for any address of the token; the queries `holders` and `tokenHistory` list its holders
+  (from a display index written at acceptance) and its whole history; the issuer is in
+  the audience of the token's `Accepted` and `Transferred` events. CLEAR: the issuer is
+  answered only as a party, is not in the audience of others' events, and those queries
+  refuse it though the rows and stored events exist. The token's supply numbers are public
+  in both cases. **What an issuer with the setting clear still learns from its own acts:**
+  a take (while it kept that right) succeeds or fails with "insufficient balance", so it
+  can find out any balance by trying; and it sees the addresses it is a party of. The
+  setting restricts the query and event interface, not what an issuer with the right to
+  take can probe.
+- **Mint and burn** read the token row and write it with one index less (by symbol
+  only): expected 4 gets, 3 puts, 1 remove against 5, 4, 2 (to measure).
+- **Symbol** asks who may put a symbol on a token: `getToken(token).issuer`. `newToken`
+  creates the token as the sender (`call_as`), who is then its issuer.
+- **The network's token (PSI)** is issued by `genesis`. Its registration: `unrecallable`,
+  `unfreezable` (review B1), `approves-holders` off, `issuer-sees-all` off (chosen: the
+  network's own service has no reason to read everybody's balances, and default deny).
+  Question for the owner: "a PSI token sale would be hosted from that issuer's subdomain":
+  should the network token be issued by an account whose site and service are meant for
+  that (the terms page, a sale) rather than by `genesis`?
+- **Replaces** decisions 7, 8, 29 and 49 of `DECISIONS-FOR-REVIEW.md` and every "NFT
+  burned" clause in this document.
 
 ## Issuer overrides (owner, 6 December; DESIGNED, NOT BUILT; restored from #2325 section 11)
 
@@ -693,7 +715,7 @@ actions the issuer may still come to proxy; section g). One bit per group of act
 
 | bit | name | actions and queries it covers | the issuer's handler |
 |---|---|---|---|
-| 0x01 | `TRANSFER` | `transfer`, `deposit`, and `burn` (a transfer to retired) by anybody but the issuer | `onTransfer(token, sender, from, to, amount, memo, data, flags)` |
+| 0x01 | `TRANSFER` | `transfer`, `deposit`, and `burn` (a transfer to retired), by anybody, the issuer included (section d) | `onTransfer(token, sender, from, to, amount, memo, data, flags)` |
 | 0x02 | `ACCEPT` | `accept` by an account for which the issuer has recorded nothing | `onAccept(token, account)` (this is what `holderAsks` becomes) |
 | 0x04 | `SET_UP` | `setOrder` and `setOffer` | `onSetUp(token, sender, address or kind, ...)` |
 | 0x08 | `READ` | `getBalance`, `getEscrow`, and the query service's answers about one address | `onRead(token, asker, address)` |
@@ -706,7 +728,7 @@ actions the issuer may still come to proxy; section g). One bit per group of act
 | `setProxies`, `setTokenConf` (setting the masks and the settings) | the issuer's own acts; a handler could otherwise make itself permanent |
 | `create`, `createWith` | the token service's own |
 | `setState` (what happens to strangers' deposits into an account's balance) | it protects the account from the token (#2325). Reconciled with acceptance: the issuer's say over WHO HOLDS the token is the proxy of `accept`; what an account that holds it does with deposits stays the account's alone |
-| `freeze`, `setHolder`, `setIcon`, `removeIcon`, `mint` | only the issuer calls them, and the issuer is never proxied to itself (section d) |
+| `freeze`, `setHolder`, `setIcon`, `removeIcon`, `mint` | the issuer's own acts over the built-in ledger |
 | `setSymbol`, `getOffer` | the symbol service's; public |
 
 (To confirm: the grouping into four bits; that `setOffer` rides with `setOrder`; that
@@ -730,41 +752,59 @@ for what could come), which is never proxied. What it cannot know in advance is 
 of the three the handler will choose: a token with the bit set is one whose issuer can
 do anything with that action (section i).
 
-### d. Re-entry (the delicate part)
+### d. Re-entry, and asking for the built-in (the delicate part)
 
-When the SENDER of a token action is that token's issuer, the proxy is skipped and the
-built-in code runs: inside its handler or outside it. That is how an overriding issuer
-gets the default behaviour for part of its work.
+**owner (6 December), rejecting the first form of this section** (which said: when the
+sender is the token's issuer the proxy is skipped): "the re-entry is an issue, because
+the issuer can override everything and when it calls should still get its own override
+which would be needed *if* all the state of the overridden token were tracked in
+issuer's contract." So:
 
+- **A call from the issuer is proxied like anybody's.** Nothing is skipped implicitly. A
+  token whose state lives entirely in its issuer's contract has no rows here; a call by
+  the issuer that skipped the proxy would run the built-in on rows that do not exist.
+- **The built-in is asked for explicitly** (to confirm, the smallest form): one action,
+  `native(token, action)`, which wraps any proxied action of the token interface
+  (`transfer`, `deposit`, `accept`, `setOrder`, `setOffer`, the reads) and runs the
+  token service's own implementation of it without asking the issuer. It is honoured
+  only when its sender is that token's issuer, and it runs with the ISSUER as the sender
+  of the wrapped action: the issuer's built-in rights apply and no more (it moves others'
+  funds only if it kept the right to take; it accepts only for itself). Proposed, to
+  confirm: no policy-only move / mint / burn with wider authority than that.
+- So a handler has two ways to get built-in behaviour: return **continue** (the built-in
+  runs for the ORIGINAL sender, after the handler), or call `native(...)` itself (the
+  built-in runs for the issuer, at that point: before, after or around its own work).
 - **How a psibase service is re-entered.** The node does not forbid it. The service
   library keeps a flag, "this service is running", set while an action runs, and aborts
-  a second entry; a service opts out of that with `recursive = true` on its service
-  attribute (Rust) or by calling through `recurse()` (C++). It costs nothing at run time.
-  The token service would opt in. (The earlier text of this document, "a service is not
-  entered again while it runs", described the default, which stops applying.)
-- **THE INVARIANT.** At the moment the token service calls an issuer: (1) it has
-  written nothing in this action; (2) nothing it read before the call is used after it:
-  when the handler returns "continue" the action starts again from its first read, as if
-  it had just been called (the only thing carried over the call is "the issuer has been
-  asked: do not ask again"); (3) the call is the first thing a proxied action does after
-  learning that it is proxied. So whatever the issuer does while it is asked (moves the
-  funds itself, freezes the address, changes the token's settings, clears the proxy bit)
-  the built-in code then judges the state as it is after the call.
-- **Whose authority the issuer's own calls have.** #2325 gave the policy `polMove`,
-  `polMint`, `polBurn` with full authority. Here the issuer already has `mint`, and the
-  right to move funds from any address unless it gave that up (`unrecallable`). Proposed,
-  to confirm: NO separate policy-only actions. An issuer that has given up taking and
-  proxies `transfer` can still let a transfer through (it returns "continue" and the
-  built-in runs as the original sender); it cannot move others' funds itself, which is
-  what `unrecallable` promised.
-- **Loops.** The issuer's own calls are never proxied, so one token cannot loop. Two
-  tokens whose handlers each transfer the other loop until the node's call depth ends
-  the transaction: it aborts, nothing is kept.
+  a second entry; a service opts out with `recursive = true` on its service attribute
+  (Rust) or by calling through `recurse()` (C++). No cost at run time. The token service
+  would opt in. (The earlier text, "a service is not entered again while it runs",
+  described the default.)
+- **THE INVARIANT.** At the moment the token service calls an issuer: (1) it has written
+  nothing in this action; (2) nothing it read before the call is used after it: when the
+  handler returns "continue" the action starts again from its first read (the token's
+  record included), carrying over only "the issuer has been asked, do not ask again";
+  (3) the call is the first thing a proxied action does after reading the token's record.
+  Whatever the issuer does while it is asked (moves the funds by `native`, freezes the
+  address, changes the token's settings, clears the proxy bit), the built-in then judges
+  the state as it is after the call.
+- **A handler that calls the native transfer and then returns "continue" moves funds
+  twice**: once as the issuer (if it has the right to take), once as the original sender
+  (if the sender still has the funds). The token service does not prevent it and cannot
+  know it was not meant (a fee is exactly a second movement). It is the issuer's own
+  bug, and it is bounded: each of the two movements is judged by the built-in rule on
+  the state it finds, in that token only; the totals add up; no other token is touched.
+- **Loops.** `native` never proxies, so the issuer's explicit calls end. An issuer whose
+  handler calls the PROXIED action of its own token is called again, and again: that
+  loop ends at the node's call depth and the transaction aborts. Likewise two tokens
+  whose handlers transfer each other.
 - **Test (to be written with the build):** a hostile issuer service that, asked about a
-  transfer, moves the funds away itself, or freezes the source, or re-enters with the
-  same transfer, and then returns "continue": the built-in must then fail or succeed
-  exactly as it would on the state the issuer left, the token's totals must add up, and
-  no row may be written from a stale read.
+  transfer, (i) takes the funds by `native` and returns "continue" (the built-in must
+  fail with "insufficient balance" or move what is left, never from a stale read), (ii)
+  freezes the source and returns "continue" (refused: frozen), (iii) calls the proxied
+  transfer again (aborts at the depth limit, nothing kept), (iv) clears its proxy bit in
+  the handler and returns "continue" (the built-in runs once, not asked again). After
+  each: the token's invariants hold.
 
 ### e. Queries
 
@@ -873,6 +913,69 @@ that account. An issuer that makes its service abort everything therefore stops 
 acceptances of that token and nothing else: transfers call nobody. With this section
 built the answer becomes the table of section g: only a token registered with
 `TRANSFER` in `may_proxy` can be frozen globally by its issuer's service.
+
+## Cancelling an issuance (owner, 6 December; DESIGNED, NOT BUILT)
+
+**owner:** "An issuer can set a bit to cancel the issuance (if they haven't revoked their
+right to do so)... and cancelling the token issuance is effectively a permanent freeze of
+all tokens and the issuer can then close all escrows in their token type, and reclaim the
+storage. An issuer cannot reissue that token type, and if the issuer doesn't clean up all
+tokens within a set time, anyone may clean up the issuer's tokens in exchange for the fuel
+returned to their account by freeing space.. on cancelling of the token the issuer can set
+a deadline of 0 to 30 days before it is handed over to the community to recover."
+
+Where this section chooses, it is **to confirm**.
+
+- **The right.** The issuer has it unless it gave it up: one more irreversible setting,
+  `uncancellable`, beside `unrecallable` and `unfreezable`. The acceptance step shows
+  it: "the issuer can cancel this token; balances are then gone" / "gave that up".
+- **`cancel(token, days)`**, by the issuer, `days` 0 to 30: writes into the token's
+  record a cancelled mark and the deadline (the block's time + `days`). From that block
+  on, for everybody, the issuer included: every transfer, deposit, mint, burn, accept,
+  set-up, offer, freeze and setting of that token is refused ("this token is
+  cancelled"). Every action reads the token's record, so this costs no read. It cannot
+  be undone.
+- **The number is never used again.** Token numbers are allotted from one counter (the
+  settings row's `last_token`), which only grows: no number is ever given twice, with or
+  without the token's record. So the record can be removed in the clean-up, last
+  (chosen, to confirm: no tombstone; after it is gone `getToken` says there is no such
+  token, and its symbol is free again by the symbol service's own rule).
+- **Clean-up.** `sweep(token, rows)`: removes rows of a cancelled token, a bounded batch
+  per call; the caller NAMES the rows (address rows of any account by their address,
+  offers by trustee and kind, holder records by account), since an action never ranges
+  over a table; the query service lists what is left (the issuer's by-trustee and holder
+  lists, each account's own rows, and for the rest the history). Each address row
+  removed lowers the token's `issued` by its amount; the token's record itself is
+  removed by a last call, accepted only when issued − retired is 0, which is how the
+  service knows nothing is left without counting rows. The display-index entries of a
+  removed row go with it.
+- **Who may sweep:** the issuer from the moment it cancels; ANYONE once the deadline
+  has passed.
+- **Who gets the storage back.** As billing works today (read from the code, to be
+  held by a test when this is built): the node reports each removal to the billing
+  service as freed bytes for the account the running transaction is billed to, whoever
+  first paid for the row, and billing credits that account's fuel with the refund for
+  those bytes, less the share it keeps as a fee (half, as configured at boot). So the
+  existing rule already pays whoever sends the sweep. What does NOT pay: the
+  display-index entries (the write-only database is neither billed nor refunded).
+- **Holders lose what they held.** There is no payout: a cancelled token's balances are
+  removed. A holder knew when it accepted (the acceptance step says whether the issuer
+  kept the right).
+- **The billing token must be uncancellable**: `init_billing` requires `uncancellable`
+  with `unrecallable`, `unfreezable` and `may_proxy` = 0.
+- **The wallet** shows a cancelled token's rows under "cancelled, to be removed", with
+  no action but (after the deadline, or for the issuer) "remove".
+- **Tests (with the build):** cancel refused where the right was given up, and for
+  anybody but the issuer; after cancel nothing moves, for the issuer too; the issuer
+  sweeps before the deadline and a stranger is refused; after the deadline a stranger
+  sweeps and its fuel grows by the refund; the record goes only when nothing is left;
+  the next token created gets a new number; the wallet's view.
+- **To confirm:** no tombstone; that the sweep names its rows; that an offer and a
+  holder record (which hold no funds) may be left behind when the record goes, or must
+  be swept first (they cannot be counted without a counter: proposed, a count of such
+  rows per token in the token's record, kept by setOffer and setHolder, so that "nothing
+  is left" is exact); whether `retired` and the rest of history stay readable after the
+  record is gone (the stored events do).
 
 ## As built: sizes
 

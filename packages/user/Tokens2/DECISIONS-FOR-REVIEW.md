@@ -39,12 +39,12 @@ callers' use of it), **large** (the storage layout or every caller).
 
 ## The issuer
 
-7. **The token row names the issuer, written when `nft` says the NFT was taken or burned.**
+7. **(REPLACED by the owner's decision of 6 December and entry 54: the issuer is the account that created the token; there is no NFT.)** **The token row names the issuer, written when `nft` says the NFT was taken or burned.**
    (The coordinator's steer.) Alternative: ask `nft` on every issuer's act. Why: no call to
    `nft` on mint, burn, freeze or an issuer's transfer. Risk: it relies on `nft` telling
    this service of every move, as the list of who controls which token already does.
    Shows: mint and burn. Reverse: small.
-8. **A token whose NFT was burned has no issuer:** nothing is minted (as before), nothing
+8. **(REPLACED, entry 56: there is no "no issuer" state.)** **A token whose NFT was burned has no issuer:** nothing is minted (as before), nothing
    can be retired into (new: burn fails), nothing frozen, no issuer's right. Alternative:
    keep the last issuer for the retired address. Reverse: small.
 9. **Two settings deny the issuer's rights, each for good:** `unrecallable` (no transfer by
@@ -59,7 +59,7 @@ callers' use of it), **large** (the storage layout or every caller).
     balance:** the issuer's payment to a balance lands, waits or is refused like anybody's.
     Its right to deposit applies to escrows (the strangers'-deposit bit and the freeze).
     Why: that setting is the account's consent to holding the token. Reverse: small.
-12. **The issuer may freeze an account's balance that has no row, which makes the row
+12. **(REPLACED, entry 58: an account that has not accepted cannot be frozen.)** **The issuer may freeze an account's balance that has no row, which makes the row
     (frozen, empty).** This is another's act making a balance row. Alternative: an unopened
     balance cannot be frozen. Why: otherwise an account could not be frozen before it is
     first paid. Shows: freeze on the issuer's page. Reverse: small.
@@ -93,7 +93,7 @@ callers' use of it), **large** (the storage layout or every caller).
 
 ## Who creates a row
 
-21. **A refusal returns the funds to the sender's own balance and makes that row if the
+21. **(MOOT, entry 57: an own balance is never removed, so the sender's row is always there.)** **A refusal returns the funds to the sender's own balance and makes that row if the
     send had emptied it.** This is another's act making a balance row. Alternative: the
     refusal fails and only the sender can take the transfer back. Why: a receiver must be
     able to decline; the funds return to where the sender's own act took them from. Shows:
@@ -121,7 +121,7 @@ callers' use of it), **large** (the storage layout or every caller).
     no exact total until the indexer of #2405. Alternative: totals in the write-only
     database (not possible there: a total needs a read). Reverse: medium.
 29. **Unissued and retired are the token row's numbers, named `{issuer, issuer, kind}`**;
-    nothing moves when the NFT does. Reverse: medium.
+    (the NFT clause is REPLACED: the issuer never changes, entry 54). Reverse: medium.
 30. **The by-trustee list is a display index in the write-only database**, written only
     when a row with trustee ≠ beneficiary is made or removed. Reverse: medium.
 31. **The address row's value repeats its key** (the standard table form: 47 bytes with
@@ -130,7 +130,7 @@ callers' use of it), **large** (the storage layout or every caller).
     Reverse: medium.
 32. **Kinds 2 and 3 are unissued and retired** (the old kind 2, fuel, is gone); 4 to 15
     are reserved.
-33. **Errors:** a transfer of a token that does not exist says "insufficient balance" (a
+33. **(REPLACED, entry 65: every transfer reads the token's record and says "token not found".)** **Errors:** a transfer of a token that does not exist says "insufficient balance" (a
     party) or "not authorized" (a stranger); the token row is not read to say "token not
     found". `setState`, `setOffer`, `setOrder` opening a row, mint, burn and `freeze` still
     read it and say so.
@@ -151,7 +151,7 @@ callers' use of it), **large** (the storage layout or every caller).
     billing to one entry per transaction. The layout it reads is the token service's and
     is not checked across packages at build time; billing's chain tests hold it. Shows:
     every transaction. Reverse: small (one function).
-36. **`genesis.welcome` accepts the network token as the new account** (it calls
+36. **`genesis.welcome` accepts the network token as the new account** (now by `accept`, then `setState`: entry 62; it called
     `setState(accept)` as the account) before paying its welcome balance, as it did before.
     Under the principle this is the network's service accepting the issuer's terms for the
     account. Alternative: the welcome balance is held until the account claims it.
@@ -189,7 +189,7 @@ callers' use of it), **large** (the storage layout or every caller).
 43. **`init_billing` accepts the billing token as vserver** (`setState`), which opens
     vserver's own balance row and keeps it at zero: settlement may allocate nothing and
     needs the row to be there. Reverse: small.
-44. **The model-vs-chain test leaves out tokens created by the chain's own service
+44. **(GONE: with no NFT the model-vs-chain test leaves nothing out.)** **The model-vs-chain test leaves out tokens created by the chain's own service
     accounts** (they take NFTs by hand, the model's accounts do not).
 
 ## From the review of 16c1b1bbe
@@ -246,7 +246,7 @@ callers' use of it), **large** (the storage layout or every caller).
     read changed.
 48. **Kinds 4 to 15 are refused** in an address and in an offer (they were only said to be
     reserved).
-49. **A freeze binds nobody once the token has no issuer** (its NFT was burned): nobody
+49. **(REMOVED, entry 56: a token always has its issuer.)** **A freeze binds nobody once the token has no issuer** (its NFT was burned): nobody
     could unfreeze, so funds would be stranded. One clause in the rule (`freeze_binds`).
     The alternative, refusing to burn the NFT while any row is frozen, needs a count of
     frozen rows. Corrects decision 8.
@@ -274,6 +274,112 @@ callers' use of it), **large** (the storage layout or every caller).
     spurious provable event is not wanted.) Billing's test of a payer with a standing
     order on its fuel, on a chain whose first merkle event is that settlement, passes
     with the workaround gone. A change to `events`, outside this package.
+
+## Acceptance, the issuer as an account, the issuer's say, the right to read (5 and 6 December)
+
+The owner's own decisions here (recorded in #2404 and in `ONE-TRANSFER-DESIGN.md`, not
+choices of this file): acceptance is a separate act with its own event and a callback to
+the issuer, who can accept or reject an account in advance; the issuer is an account, not
+an NFT; the issuer is the account that created the token, for good, because the token's
+terms are that account's service and its site; ownership of the issuer account is its auth
+service's business; whether the issuer reads all balances and events is a setting of the
+token's registration and cannot be changed; every transfer reads the token's record; a
+token can proxy its actions to its issuer (restored from #2325 section 11); an issuer can
+cancel an issuance. What follows are the choices made in building and designing them.
+
+54. **No NFT anywhere in tokens2.** The token row has no `nft`; `nftMoved`, the `Owned`
+    table, the `OwnedSet` event and the query `ownedTokens` are gone; "tokens I issue" is a
+    write-only list (issuer, token) written once at `create` (query `issuedTokens`).
+    Alternative: an objective index by issuer on the token row. Why: nothing reads it but
+    queries. The `nft` service's notify mask, built for tokens2, is left in `nft` and
+    still used by `symbol`. Shows: the issuer's page. Reverse: medium.
+55. **`create(precision, max_issued)` stays, and `createWith(precision, max_issued,
+    settings)` is new**, taking the settings a token starts with. Alternative: one
+    `create` with a third argument (every typed caller changes). Why: the right to read
+    must be given at creation and nowhere else. Shows: "create a token". Reverse: small.
+56. **No renounce and no "no issuer" state.** An issuer gives rights up one by one
+    (`unrecallable`, `unfreezable`, `open-to-all`) and stops minting by not minting.
+    WHAT EXISTS: nothing lowers `max_issued`; so an issuer cannot prove it will mint no
+    more. Alternative: an irreversible "mints no more" setting, or `renounce`. With no such
+    state, "frozen bits stop binding with no issuer" (49) and "burn with no issuer goes to
+    `{tokens, tokens, retired}`" are removed. Reverse: small.
+57. **The balance row is the record of acceptance and is never removed** (it was removed
+    when empty and "ask"). Alternative: a separate Accepted table (one more read on every
+    landing transfer). Cost: one row per (account, token) accepted, kept at zero for good,
+    paid by the account that accepted. Shows: an emptied balance stays listed at 0.
+    Reverse: medium.
+58. **An account that has not accepted a token:** what is sent to its balance is held
+    under the sender, WHOEVER sends it (the issuer by its right too: it is then held
+    under the issuer); its claim is refused; `setState`, `setOffer`, `setOrder` opening a
+    row and a transfer opening an escrow in its namespace are refused; the issuer's
+    freeze of its balance is refused ("the account has not accepted this token"). It can
+    be the BENEFICIARY of what another account holds (fuel). Reverse: small each.
+59. **`Accepted` is told to the account, and to the issuer only where the token lets its
+    issuer see all** (the design first said "public"). Why: the chain's content is private
+    by default. It is stored as history (`accepted`), indexed by token and by account.
+    NOT VERIFIED on a chain: that the stored `accepted` event is read back (the chain test
+    checks the live event's audience only). Reverse: small.
+60. **`setState` no longer reads the token row** (1 get, 1 put): it is set on the balance
+    row, which exists only if the account accepted an existing token. So `setState` of a
+    token that does not exist says "the account has not accepted this token". Reverse:
+    small.
+61. **The issuer's say (to become the proxy of `accept`):** records in a `Holder` table by
+    `setHolder(token, account, 0 | 1 | 2)`; UI event `HolderSet` to the account and the
+    issuer (event number 9, which `OwnedSet` had); with `approves-holders` off anyone
+    accepts unless rejected in advance; on, approved in advance or the one call
+    `holderAsks(token, account)` to the issuer's account, the balance row written after
+    it returns; a plain-account issuer runs an allow-list (the call cannot be made: the
+    refusal's text is then the node's, not this service's). `open-to-all` is irreversible:
+    recorded rejections stop binding and `setHolder` only takes records away (one action
+    cannot sweep a table, so the issuer removes them one by one, or leaves them).
+    Alternative for the last: rejections bind for ever. `setHolder` needs the account to
+    exist. NOT VERIFIED on a chain: an issuer that IS a service answering `holderAsks`
+    (tested in the core with a mock; on the chain only the plain-account issuer).
+    Shows: the issuer's holder screen, the wallet's accept step. Reverse: small.
+62. **Callers:** `genesis.welcome` and the boot's treasury payment call `accept` then
+    `setState` as the account; `init_billing` and `Invite::openDeposits` call `accept`
+    before their offers; `symbol` asks `getToken(token).issuer` where it asked `nft`.
+    Reverse: small.
+63. **The issuer's right to read (`issuer-sees-all`, 16):** given by `createWith` or
+    never; `setTokenConf` refuses index 4 both ways ("this setting is fixed when the token
+    is created"). To confirm: it cannot even be given up later (his word: non-revokable).
+    Set: `getBalance`, `getEscrow` and the query `address` answer the issuer for any
+    address; queries `holders` (from a write-only list (token, account) written at
+    acceptance) and `tokenHistory`; the issuer is in the audience of the token's
+    `Accepted` and `Transferred` events. Clear: none of those; `holders` lists own
+    balances only (escrows are reached through `address` or the trustee's own list).
+    An issuer with it clear still learns a balance by trying to take it, while it kept
+    that right. PSI on the demo: clear. Shows: the accept step ("the issuer can see your
+    balance and transfers" / "cannot"), the issuer's page. Reverse: medium.
+64. **The issuer of a token that sees all is in the audience of its live transfer
+    events.** (For some hours this was decided the other way, to keep the token row off
+    the transfer path; the owner's decision that every transfer reads the token's record
+    made it free, and it replaces that.) Reverse: small.
+65. **Every transfer reads the token's record** (the owner's decision; it replaces this
+    file's entry 33 and the brief's "the transfer path must not gain a read"). A landing
+    transfer is 3 gets, 2 puts (was 2, 2); "token not found" again for a token that does
+    not exist. The record is read once per action. **Recommended, not built:** `issued`
+    and `retired` in a second row keyed by the token, so that the record every transfer
+    reads is never rewritten by a mint or a burn and those become 3 gets, 2 puts with no
+    index rewrite (entry 41). Reverse: n/a.
+66. **The override design was missing from the first version of `ONE-TRANSFER-DESIGN.md`**
+    and was restored from #2325 section 11 on the owner's instruction (section "Issuer
+    overrides": designed, not built). Its choices to confirm are listed in the section:
+    the issuer account is the target (no policy name); four proxy bits (transfer, accept,
+    set-up, read) in two bytes, `proxies` and `may_proxy`; the handler chooses abort /
+    continue / handled; `native(token, action)` for the built-in, for the issuer only,
+    with the issuer's built-in rights and no more; `issuerEvent` marked 0x80 and never a
+    merkle event; `may_proxy` given at registration and only shrinking; `approves-holders`
+    and `open-to-all` become the `ACCEPT` bit; the billing token must have `may_proxy` 0.
+67. **Cancelling an issuance** (section of that name: designed, not built): `uncancellable`
+    as a third irreversible setting; `cancel(token, days 0..30)`; no tombstone (numbers
+    come from a counter that only grows); `sweep` names its rows; the record goes when
+    issued − retired is 0; the sweeper is refunded by billing's existing rule (the
+    transaction's payer is credited for freed bytes, less the 50% fee share: read from the
+    code, not tested).
+68. **Wallet and plugin** (built by a sub-agent of this work; its own choices are listed
+    in the final report of this change and are to be added here when its work is
+    reviewed).
 
 ### From the review, not fixed
 
