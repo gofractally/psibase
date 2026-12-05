@@ -533,10 +533,14 @@ fn signatures_are_verified_where_the_producers_change_and_at_the_end() {
     }
     // A block between: taken on its link, unless the node's run happened
     // to end with it (runs are sized by time), in which case it is the
-    // block that is verified and it is refused. Three blocks in a row
-    // cannot all end a run.
+    // block that is verified and it is refused. On a machine that is busy
+    // a run can be a block or two, so several blocks in a row are tried,
+    // until one is taken on its link.
     let mut unnoticed = 0;
-    for at in [all / 2, all / 2 + 1, all / 2 + 2] {
+    for at in all / 2..all / 2 + 12 {
+        if unnoticed > 0 {
+            break;
+        }
         let middle = run(at, true).unwrap();
         let num = frames.blocks[at].0;
         eprintln!("a changed signature on block {num}: head {}, {} signatures verified, {} by link", middle.0, middle.2, middle.3);

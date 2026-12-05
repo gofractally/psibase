@@ -504,12 +504,16 @@ impl Node {
         let (state, inserted) = self.chain.insert(request.block.bytes())?;
         if inserted {
             let id = state.expect("inserted");
-            if self.chain.signature_settled(&id) {
+            if self.chain.signature_settled(&id) && self.catch_up_unsettled.is_empty() {
                 self.accept_block_header(&id)?;
             } else {
                 // Taken on its hash link: nothing its header asks for is
                 // done before its signature is settled
-                // (`execute_what_waits`).
+                // (`execute_what_waits`). And a block that was verified
+                // when it came waits its turn behind such blocks: it may
+                // build on one of them, and what its header asks for (the
+                // fork to follow, a commit) must not be done for a block
+                // whose parent is then refused.
                 self.catch_up_unsettled.push(id);
             }
             self.update_last_received(origin, &Xid::of(id))?;
