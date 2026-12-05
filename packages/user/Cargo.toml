@@ -84,6 +84,7 @@ members = [
     "Tokens/plugin",
     "Tokens/query-service",
     "EventWire",
+    "Escrow/core",
     "Tokens2",
     "Tokens2/core",
     "Tokens2/service",
