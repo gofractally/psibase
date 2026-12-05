@@ -1593,6 +1593,9 @@ impl ForkDb {
     // state moves on in memory, and it is stored under its id and published
     // as the head
     //
+    // (That is under CFT. Under BFT, and while the producers change, every
+    // block is stored as before.)
+    //
     // * at the last such block of the path (after which every block is
     //   executed as it always was: a revision each, the head after each);
     // * at a block that has a scheduled snapshot (when it is committed:
@@ -1618,8 +1621,23 @@ impl ForkDb {
         // The last block of the path that is irreversible by the path's own
         // last header. Catch-up is for a run of them, not for the one block
         // a node at the head executes.
+        //
+        // Only under CFT, where the leader's header is what commits (psinode
+        // `bft::on_accept_block`): a BFT header's commitNum is one
+        // producer's word that nothing here checks, and a node that left
+        // states unstored on it could be left, after a restart and a view
+        // change, without the states the real chain builds on. And never
+        // past the last block of the path (a single producer names its own
+        // block; a number beyond it would leave the new head unpublished).
         let irreversible = match path.last() {
-            Some((_, last)) if self.catch_up && self.test_executor.is_none() => self.states[last].info.header.commitNum,
+            Some((num, last)) if self.catch_up && self.test_executor.is_none() => {
+                let state = &self.states[last];
+                if state.producers.algorithm == ConsensusAlgorithm::Cft && state.next_producers.is_none() {
+                    state.info.header.commitNum.min(*num)
+                } else {
+                    0
+                }
+            }
             _ => 0,
         };
         let moving = path.iter().filter(|(num, _)| *num <= irreversible).count();
