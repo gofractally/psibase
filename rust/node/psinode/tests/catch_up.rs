@@ -240,3 +240,84 @@ fn a_node_killed_in_catch_up_resumes_from_a_published_head() {
         }
     }
 }
+
+/// A signature of the state of a block that this node is past and did not
+/// keep the state of (catch-up) is not taken, and whoever sent it is not
+/// disconnected for it: it did nothing wrong.
+#[test]
+fn a_state_signature_of_a_block_whose_state_was_not_kept_is_not_taken() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["single/tap-a.p2pcap"], false);
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = node(dir.path(), OpenMode::CreateNew, true);
+    for (_, frame) in &frames.blocks {
+        node.feed(frame);
+    }
+    node.settle();
+    assert!(node.harness.node.chain.blocks_not_stored > 0);
+    // Block 5: executed in the run, no scheduled snapshot, not stored.
+    let (_, block5) = frames.blocks.iter().find(|(num, _)| *num == 5).unwrap();
+    let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(block5) else {
+        panic!("a block");
+    };
+    let id = psibase::block_id(&m.block.decode().unwrap().block.header);
+    assert!(node.harness.node.chain.get_revision(&id).unwrap().is_none(), "the state of block 5 was not kept");
+    // A recorded signature of another block's state, said to be of block 5.
+    let mut message = frames
+        .rest
+        .iter()
+        .find_map(|frame| match psinode_net::decode_frame(frame) {
+            Ok(psinode_net::Frame::Native(psinode_net::Message::StateChecksum(m))) => Some(m),
+            _ => None,
+        })
+        .expect("a recorded state signature");
+    message.blockId = id;
+    node.harness.recv(0, psinode_net::Message::StateChecksum(message)).unwrap();
+    assert!(node.harness.disconnected.is_empty(), "{:?}", node.harness.node.stats.last_peer_error);
+    assert_eq!(node.harness.node.chain.state_signatures_not_taken, 1);
+}
+
+/// Killed when a block with a scheduled snapshot is the published head and
+/// is not committed yet (its commit comes with the next block): the node
+/// starts from it, is sent the rest, and ends with the head and the state
+/// of the node that was never stopped.
+#[test]
+fn a_node_killed_between_the_publish_and_the_commit_of_a_snapshot_block() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["single/tap-a.p2pcap"], false);
+    let all = frames.blocks.len();
+    let (expected, _) = sync(&frames, all, false, false);
+    let dir = tempfile::tempdir().unwrap();
+    let stop = all / 2;
+    let snapshot_block = {
+        let mut node = node(dir.path(), OpenMode::CreateNew, true);
+        for (_, frame) in &frames.blocks[..stop] {
+            node.feed(frame);
+        }
+        node.settle();
+        let chain = &node.harness.node.chain;
+        let head = chain.get_head_state().clone();
+        assert!(chain.should_make_snapshot(&head).unwrap(), "the head has a scheduled snapshot");
+        assert!(chain.commit_index() < head.block_num(), "and is not committed");
+        assert!(chain.get_snapshot_info(head.block_id()).unwrap().state.is_none());
+        *head.block_id()
+        // Dropped here: the process is gone.
+    };
+    let mut node = node(dir.path(), OpenMode::ReadWrite, true);
+    assert_eq!(*node.harness.node.chain.get_head_state().block_id(), snapshot_block, "the node starts from the block");
+    for (_, frame) in &frames.blocks[stop..] {
+        node.feed(frame);
+    }
+    node.settle();
+    let mut got = node.what();
+    let computed_here = got.checksums_computed;
+    got.checksums_computed = expected.checksums_computed;
+    got.checksums_verified = expected.checksums_verified;
+    assert_eq!(got, expected);
+    let row = node.harness.node.chain.get_snapshot_info(&snapshot_block).unwrap();
+    eprintln!(
+        "killed at block {}: after the restart {computed_here} checksums computed; the block's own: {}",
+        psinode_native::fork_db::get_block_num(&snapshot_block),
+        if row.state.is_some() { "computed" } else { "not computed" }
+    );
+}
