@@ -916,6 +916,13 @@ pub struct ForkDb {
     /// node takes it and switches forks again as soon as it has looked at
     /// what else waits for its thread.
     pub more_waits: bool,
+    /// Set by a caller around a fork switch whose rest it will come back
+    /// for (psinode `blocknet::execute_what_waits`). Every other caller
+    /// has the whole path executed, as before there were slices.
+    pub may_slice: bool,
+    /// How long a slice is ([`CATCH_UP_SLICE`]; zero in tests: a slice per
+    /// block).
+    pub slice_time: std::time::Duration,
     /// State signatures of blocks whose state was not kept.
     pub state_signatures_not_taken: u64,
     /// The number of the block `execute_fork` is executing, when the path
@@ -974,6 +981,8 @@ impl ForkDb {
             execute_time: std::time::Duration::ZERO,
             slice_end: None,
             more_waits: false,
+            may_slice: false,
+            slice_time: CATCH_UP_SLICE,
             state_signatures_not_taken: 0,
             executing: None,
             commit_wanted: Vec::new(),
@@ -1489,11 +1498,19 @@ impl ForkDb {
         // Only what a block of the chain that won asked for: a commit is
         // by number, and a request of a block on another fork is about
         // that fork's block of the number.
-        let wanted = std::mem::take(&mut self.commit_wanted)
-            .into_iter()
+        // (A request of a block that has not been executed yet is kept
+        // for when it has: a slice of a run ends before such blocks, and
+        // their headers asked when they were inserted.)
+        let all = std::mem::take(&mut self.commit_wanted);
+        let wanted = all
+            .iter()
             .filter(|(_, asker)| self.in_best_chain_id(asker))
-            .map(|(num, _)| num)
+            .map(|(num, _)| *num)
             .max();
+        self.commit_wanted = all
+            .into_iter()
+            .filter(|(_, asker)| self.states.get(asker).is_some_and(|state| state.revision.is_none() && !state.invalid))
+            .collect();
         if let Some(wanted) = wanted {
             if wanted > self.commit_index {
                 self.commit(wanted)?;
@@ -1684,12 +1701,15 @@ impl ForkDb {
             if run {
                 self.executing = Some(id);
             }
-            // A run is executed a slice at a time: after `CATCH_UP_SLICE`
-            // the block in hand is stored and published and the caller
-            // gets its thread back (a node that is told to stop, or asked
-            // something, is not kept waiting for a run of heavy blocks),
-            // with `more_waits` saying that there is more to execute.
-            let slice_ends = run && i + 1 < blocks && started.elapsed() >= CATCH_UP_SLICE;
+            // A caller that can come back for the rest (`may_slice`) has
+            // a run executed a slice at a time: after `slice_time` the
+            // block in hand is stored and published and the call returns,
+            // with `more_waits` saying that there is more to execute. What
+            // that buys is narrow: the node's loop looks at its signals
+            // (a node told to stop is not kept for a run of heavy blocks)
+            // and readers get a newer head; the rest of the run is due at
+            // once and goes before everything else the loop has.
+            let slice_ends = run && self.may_slice && i + 1 < blocks && started.elapsed() >= self.slice_time;
             // Below the last irreversible block of the path: not stored.
             let store = num >= last_moving || slice_ends;
             if !self.execute_block(&prev, &id, on_accept_block, store)? {

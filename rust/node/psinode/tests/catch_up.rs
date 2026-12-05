@@ -63,6 +63,13 @@ fn frames(corpus: &Path, files: &[&str], both_directions: bool) -> Frames {
     out
 }
 
+thread_local! {
+    /// The nodes this test thread makes cut a run after every block (a
+    /// slice of zero time), which publishes each block and comes back for
+    /// the next.
+    static SLICE_PER_BLOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 struct Node {
     harness: Harness,
     system_context: Rc<SystemContext>,
@@ -72,6 +79,9 @@ fn node(dir: &Path, mode: OpenMode, catch_up: bool) -> Node {
     let (system_context, _shared) = open(dir, mode);
     let mut chain = ForkDb::new(system_context.clone()).unwrap();
     chain.catch_up = catch_up;
+    if SLICE_PER_BLOCK.with(|slice| slice.get()) {
+        chain.slice_time = std::time::Duration::ZERO;
+    }
     let mut harness = Harness::with(chain);
     harness.connect(0).unwrap();
     Node { harness, system_context }
@@ -322,4 +332,81 @@ fn a_node_killed_between_the_publish_and_the_commit_of_a_snapshot_block() {
         psinode_native::fork_db::get_block_num(&snapshot_block),
         if row.state.is_some() { "computed" } else { "not computed" }
     );
+}
+
+/// A run cut after every block (the node comes back for the rest each
+/// time) ends where a run executed in one piece ends: the same head, state
+/// checksum, commit point and checksums, on both chains; and a node killed
+/// between two slices resumes from the block it had published.
+#[test]
+fn a_run_executed_a_slice_at_a_time_ends_the_same() {
+    let Some(corpus) = corpus() else { return };
+    for (what, files, both) in [
+        ("single", &["single/tap-a.p2pcap"][..], false),
+        ("cluster", &["cluster/relay-c-b.p2pcap", "cluster/relay-c-a.p2pcap"][..], true),
+    ] {
+        let frames = frames(&corpus, files, both);
+        let all = frames.blocks.len();
+        let (whole, _) = sync(&frames, all, false, true);
+        SLICE_PER_BLOCK.with(|slice| slice.set(true));
+        let (sliced, _) = sync(&frames, all, false, true);
+        assert_eq!(sliced.head, whole.head, "{what}");
+        assert_eq!(sliced.state, whole.state, "{what}");
+        // (Under BFT the commit point of a run can be a block behind:
+        // `ForkDb::commit`.)
+        assert!(sliced.committed == whole.committed || (both && sliced.committed + 1 >= whole.committed), "{what}: commit point {} / {}", sliced.committed, whole.committed);
+        // Killed between slices, at three places.
+        let dir = tempfile::tempdir().unwrap();
+        let mut restarts = 0;
+        for stop in [all / 4, all / 2, all] {
+            let mode = if restarts == 0 { OpenMode::CreateNew } else { OpenMode::ReadWrite };
+            let mut node = node(dir.path(), mode, true);
+            let head = node.harness.node.chain.get_head().blockNum;
+            let from = frames.blocks.iter().position(|(num, _)| *num > head).unwrap_or(all);
+            for (_, frame) in &frames.blocks[from..stop] {
+                node.feed(frame);
+            }
+            if stop == all {
+                node.settle();
+                let got = node.what();
+                assert_eq!((got.head, &got.state), (whole.head, &whole.state), "{what}: after {restarts} kills between slices");
+            } else {
+                // Some slices, not all: one deadline's worth.
+                if node.harness.node.catch_up_deadline().is_some() {
+                    node.harness.node.on_deadline().unwrap();
+                }
+            }
+            restarts += 1;
+        }
+        SLICE_PER_BLOCK.with(|slice| slice.set(false));
+        eprintln!("{what}: sliced per block and whole: head {}, committed {} / {}", whole.head_num, sliced.committed, whole.committed);
+    }
+}
+
+/// A caller of the fork switch that does not come back for the rest of a
+/// run (everything but the node's catch-up deadline: a commit or a view
+/// change under BFT, a leader stepping down, the end of a snapshot load)
+/// has the whole path executed in the one call, whatever the slice time.
+#[test]
+fn a_fork_switch_that_is_not_resumed_executes_the_whole_path() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["single/tap-a.p2pcap"], false);
+    let dir = tempfile::tempdir().unwrap();
+    SLICE_PER_BLOCK.with(|slice| slice.set(true));
+    let mut node = node(dir.path(), OpenMode::CreateNew, true);
+    SLICE_PER_BLOCK.with(|slice| slice.set(false));
+    let chain = &mut node.harness.node.chain;
+    assert!(chain.slice_time.is_zero() && !chain.may_slice);
+    let blocks = 40;
+    for (_, frame) in &frames.blocks[..blocks] {
+        let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+            panic!("a block");
+        };
+        chain.insert(m.block.bytes()).unwrap();
+    }
+    // (The node sets the term from the headers it accepts.)
+    chain.set_term(1000);
+    chain.async_switch_fork(&mut |_, _| Ok(())).unwrap();
+    assert_eq!(chain.get_head().blockNum, frames.blocks[blocks - 1].0, "the tip, with no further block and no deadline");
+    assert!(!chain.more_waits);
 }

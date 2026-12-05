@@ -593,7 +593,12 @@ impl Node {
         self.catch_up_waiting = None;
         // The pace is that of the run before this one.
         let before = (self.chain.blocks_executed, self.chain.execute_time);
+        // (This caller comes back for the rest of a run: the deadline
+        // below. No other caller of `switch_fork` does, and for them the
+        // whole path is executed.)
+        self.chain.may_slice = true;
         let result = self.switch_fork();
+        self.chain.may_slice = false;
         if self.chain.blocks_executed != before.0 {
             self.catch_up_pace = before;
         }
