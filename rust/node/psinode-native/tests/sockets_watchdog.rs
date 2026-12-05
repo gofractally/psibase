@@ -398,11 +398,12 @@ fn a_posted_run_is_limited_and_its_continuation_runs() {
 
 /// A continuation that fails is final for its row (gofractally/psibase#2409):
 /// the action is run once, the continuation is tried once more with the
-/// outcome alone (a cut trace), and the row, which is still in the queue
-/// because only its continuation removes it, is not run again. Before, it
-/// was run again every time the queue came round.
+/// outcome alone (a cut trace), and then the node removes the row, which
+/// only its continuation would have. Nothing is remembered: the same id
+/// posted again (as x-run's cancel puts a row back) runs. Before, the row
+/// stayed and was run again every time the queue came round.
 #[test]
-fn a_run_whose_continuation_fails_is_run_once() {
+fn a_run_whose_continuation_fails_is_run_once_and_removed() {
     let node = Node::new("run-final");
     node.install("x-cont", true, NOTHING);
     let shared = &node.system.shared_database;
@@ -411,14 +412,21 @@ fn a_run_whose_continuation_fails_is_run_once() {
             .kv_put_subjective(&node.writer, RunRow::DB, &psio::to_key(&row.key()), &psio::to_pssz(row))
             .unwrap()
     };
-    // Its continuation is a service that does not exist.
-    put(&RunRow {
-        id: 5,
+    let there = |id: u64| {
+        shared
+            .kv_get_subjective(&node.writer, RunRow::DB, &psio::to_key(&psibase::run_key(id)))
+            .unwrap()
+            .is_some()
+    };
+    let row = |id: u64, continuation: &str| RunRow {
+        id,
         mode: RunMode::RPC,
         maxTime: psibase::MicroSeconds::from_ticks(5_000_000),
         action: action("x-cont"),
-        continuation: ServiceMethod::new(account("x-absent"), MethodNumber::from("done")),
-    });
+        continuation: ServiceMethod::new(account(continuation), MethodNumber::from("done")),
+    };
+    // Its continuation is a service that does not exist.
+    put(&row(5, "x-absent"));
     let reports = Rc::new(RefCell::new(Vec::new()));
     let mut queue = RunQueue::new(None);
     queue.report = Some(Box::new({
@@ -434,11 +442,8 @@ fn a_run_whose_continuation_fails_is_run_once() {
             ("async continuation x-absent::done failed".to_string(), true),
         ]
     );
-    // The row is there, and the queue does not give it out again.
-    assert!(shared
-        .kv_get_subjective(&node.writer, RunRow::DB, &psio::to_key(&psibase::run_key(5)))
-        .unwrap()
-        .is_some());
+    // The row is gone and the queue is idle.
+    assert!(!there(5));
     reports.borrow_mut().clear();
     for _ in 0..3 {
         assert_eq!(
@@ -449,14 +454,9 @@ fn a_run_whose_continuation_fails_is_run_once() {
     assert!(reports.borrow().is_empty());
     assert_eq!(queue.running(), 0);
 
-    // A row beside it runs as ever.
-    put(&RunRow {
-        id: 6,
-        mode: RunMode::RPC,
-        maxTime: psibase::MicroSeconds::from_ticks(5_000_000),
-        action: action("x-cont"),
-        continuation: ServiceMethod::new(account("x-cont"), MethodNumber::from("done")),
-    });
+    // The same id again, as a cancel writes it: it runs, and with a
+    // continuation that works the row is its continuation's to remove.
+    put(&row(5, "x-cont"));
     assert_eq!(queue.run_one(&node.system, &node.writer).unwrap(), Polled::Ran);
     assert_eq!(
         *reports.borrow(),
@@ -465,6 +465,14 @@ fn a_run_whose_continuation_fails_is_run_once() {
             ("async continuation x-cont::done succeeded".to_string(), false),
         ]
     );
+    assert!(there(5));
+    // And again with the failing one: removed again, nothing was kept
+    // about the id.
+    put(&row(5, "x-absent"));
+    reports.borrow_mut().clear();
+    assert_eq!(queue.run_one(&node.system, &node.writer).unwrap(), Polled::Ran);
+    assert_eq!(reports.borrow().len(), 3);
+    assert!(!there(5));
 }
 
 /// The two halves of a posted run (`run_queue.rs`, "Threads"): the node

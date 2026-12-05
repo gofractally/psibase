@@ -169,3 +169,28 @@ fn a_config_row_stored_before_the_call_limits_reads_their_defaults() {
     assert_eq!(back.call_depth_limit(), 9);
     assert_eq!(back.services_limit(), 17);
 }
+
+#[test]
+fn the_call_limits_have_a_range() {
+    let with = |depth: Option<u32>, services: Option<u32>| {
+        ConfigRow { maxCallDepth: depth, maxServicesPerTransaction: services, ..ConfigRow::default() }
+            .call_limits_error()
+    };
+    let (d0, d1) = (ConfigRow::CALL_DEPTH_FLOOR, ConfigRow::CALL_DEPTH_CEILING);
+    let (s0, s1) =
+        (ConfigRow::SERVICES_PER_TRANSACTION_FLOOR, ConfigRow::SERVICES_PER_TRANSACTION_CEILING);
+    assert_eq!(with(None, None), None);
+    assert_eq!(with(Some(d0), Some(s0)), None);
+    assert_eq!(with(Some(d1), Some(s1)), None);
+    for depth in [0, 1, d0 - 1] {
+        assert_eq!(with(Some(depth), None), Some("maxCallDepth too small for the transaction that sets it"));
+    }
+    assert_eq!(with(Some(d1 + 1), None), Some("maxCallDepth too big for a trace to be encoded"));
+    for services in [0, 1, s0 - 1] {
+        assert_eq!(
+            with(None, Some(services)),
+            Some("maxServicesPerTransaction too small for the transaction that sets it")
+        );
+    }
+    assert_eq!(with(None, Some(s1 + 1)), Some("maxServicesPerTransaction too big"));
+}

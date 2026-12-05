@@ -17,6 +17,7 @@ DEEPEST = CEILING + 1   # the action traces a trace nests at most
 DEPTH = 'call depth exceeded: at most %d nested calls'
 WIDTH = 'service limit exceeded: at most %d services in one transaction'
 PEERS = 10              # nesta .. nestj
+MOST = 12               # the deepest nest(n) applied, traces on or off
 
 def action_depth(trace):
     def of(action):
@@ -77,8 +78,11 @@ class TestCallLimits(unittest.TestCase):
                 self.assertIn(DEPTH % CEILING, e.trace['error'])
                 break
             most += 1
-        self.assertGreaterEqual(most, 1)
-        self.assertLess(most, 20)
+        # The number, held: on this chain a service's first action runs
+        # at call depth 1, nest(n)'s bottom at n + 1, and its write is one
+        # call more (kvNotify): 12 + 2 = 14. If it changes, transactions
+        # that were applied may no longer be.
+        self.assertEqual(most, MOST)
         return most
 
     @testutil.psinode_test
@@ -123,7 +127,7 @@ class TestCallLimits(unittest.TestCase):
         self.healthy(a)
 
         # The producers set it, within the range
-        for depth in [0, 7, CEILING + 1, 1000]:
+        for depth in [0, 1, 7, CEILING + 1, 1000]:
             with self.assertRaises(TransactionError):
                 a.push_action('transact', 'transact', 'setMaxCallDepth', {'depth': depth})
         with self.assertRaises(TransactionError):

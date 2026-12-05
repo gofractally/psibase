@@ -611,3 +611,80 @@ TEST_CASE("Services compiled for debugging are stored apart from those that are 
    }
    CHECK(stored() == 2 * debugged);
 }
+
+// A posted run whose continuation fails (gofractally/psibase#2409). The
+// continuation is what takes the run's row out of the queue; before, a
+// continuation that threw left the row there and the action was run again
+// each time the queue came round (a transaction's trial, thousands of times
+// until it expired). Now it is given the outcome alone once more, and then
+// the node removes the row itself and remembers nothing: the same id put
+// again, as x-run's cancel puts a row back, is a run like any other.
+TEST_CASE("A run whose continuation fails is run once and its row removed")
+{
+   Chain chain{false};
+   auto  key = [](std::uint64_t id) { return psio::encode(psio::key{}, runKey(id)); };
+   auto  put = [&](std::uint64_t id, AccountNumber continuation)
+   {
+      RunRow row{.id           = id,
+                 .mode         = RunMode::rpc,
+                 .maxTime      = MicroSeconds{5'000'000},
+                 .action       = Action{.sender  = AccountNumber{},
+                                        .service = chain.peer,
+                                        .rawData = Chain::marked(Mode::write, 'r')},
+                 .continuation = {.service = continuation, .method = MethodNumber{"done"}}};
+      auto   bytes = psio::to_pssz(row);
+      chain.database.kvPutSubjective(*chain.writer, RunRow::db, key(id), bytes);
+      return bytes;
+   };
+   auto there = [&](std::uint64_t id)
+   { return chain.database.kvGetSubjective(*chain.writer, RunRow::db, key(id)).has_value(); };
+   auto count = [](const std::string& text, std::string_view what)
+   {
+      std::size_t n = 0;
+      for (auto pos = text.find(what); pos != std::string::npos; pos = text.find(what, pos + 1))
+         ++n;
+      return n;
+   };
+   auto run = [&](const std::vector<char>& row)
+   {
+      BlockContext bc{chain.system, chain.database.getHead(), chain.writer, true};
+      bc.start();
+      return bc.callRun(psio::pssz_view<RunRow>(row));
+   };
+
+   // Its continuation is a service that does not exist.
+   auto absent = AccountNumber{"absent"};
+   {
+      LogCapture log;
+      auto       row = put(5, absent);
+      REQUIRE(there(5));
+      CHECK(!run(row));
+      auto text = log.text();
+      INFO(text);
+      // The action once, the continuation twice, and the row is gone.
+      CHECK(count(text, "async debug-peer::") == 1);
+      CHECK(count(text, "async continuation absent::done failed") == 2);
+      CHECK(count(text, "failed with the outcome alone: the run is removed") == 1);
+      CHECK(!there(5));
+   }
+   // The same id again, as a cancel writes it: nothing was kept about it.
+   {
+      LogCapture log;
+      auto       row = put(5, absent);
+      CHECK(!run(row));
+      CHECK(count(log.text(), "async debug-peer::") == 1);
+      CHECK(!there(5));
+   }
+   // A run whose continuation is there keeps its row: it is the
+   // continuation's to remove.
+   {
+      LogCapture log;
+      auto       row = put(6, chain.peer);
+      auto       ok  = run(row);
+      auto       text = log.text();
+      INFO(text);
+      CHECK(count(text, "async debug-peer::") == 1);
+      if (ok)
+         CHECK(there(6));
+   }
+}

@@ -1,6 +1,8 @@
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/testerApi.hpp>
 
+#include <services/local/XRun.hpp>
 #include <services/system/RTransact.hpp>
 #include <services/system/Transact.hpp>
 #include <services/test/Nest.hpp>
@@ -201,7 +203,7 @@ TEST_CASE("the producers set the call depth")
    // above it a trace has no encoding.
    CHECK(c.asTransact().setMaxCallDepth(ConfigRow::callDepthCeiling + 1).failed(
        "maxCallDepth must be at most 14"));
-   CHECK(c.asTransact().setMaxCallDepth(Transact::minCallDepth - 1).failed(
+   CHECK(c.asTransact().setMaxCallDepth(ConfigRow::callDepthFloor - 1).failed(
        "maxCallDepth must be at least 8"));
    CHECK(c.asTransact().setMaxCallDepth(0).failed("maxCallDepth must be at least 8"));
    // Only the chain itself
@@ -222,7 +224,7 @@ TEST_CASE("the producers set the call depth")
          std::string::npos);
 
    // At the least it may be set to, the transaction that raises it runs.
-   REQUIRE(c.asTransact().setMaxCallDepth(Transact::minCallDepth).succeeded());
+   REQUIRE(c.asTransact().setMaxCallDepth(ConfigRow::callDepthFloor).succeeded());
    REQUIRE(c.asTransact().setMaxCallDepth(ConfigRow::callDepthCeiling).succeeded());
    CHECK(!c.push(most).error);
 }
@@ -231,7 +233,7 @@ TEST_CASE("a transaction opens no more services than the producers allow")
 {
    constexpr std::uint32_t width = 10;
    NestChain               c{width};
-   auto                    limit = Transact::minServicesPerTransaction;
+   auto                    limit = ConfigRow::servicesPerTransactionFloor;
 
    CHECK(c.asTransact().setMaxServicesPerTransaction(limit - 1).failed(
        "maxServicesPerTransaction must be at least 16"));
@@ -294,6 +296,116 @@ TEST_CASE("a transaction opens no more services than the producers allow")
                .succeeded());
    c.t.finishBlock();
    CHECK(!c.push(width, width).error);
+}
+
+// The numbers, held: on the tester's default chain (billing off) the
+// service's first action runs at call depth 1 (the transaction service
+// calls it), so nest(n)'s bottom runs at depth n + 1. A write is a call
+// (the node tells the transaction service: kvNotify), one level below the
+// service that writes, so a bottom that writes its row again runs down to
+// depth 13 and nest(12) is the deepest applied. A write that changes how
+// much the account stores (the first: it makes the row) goes two levels
+// further: kvNotify calls the resource service, whose own write is a
+// kvNotify again. It is applied at depth 11 and not at 12: three levels
+// below the service that writes. (VirtualServer's tests hold the same
+// numbers with billing on and off.) If these change, a transaction that was applied may no longer
+// be, which is a consensus change to announce, not to absorb.
+TEST_CASE("how deep a service's own calls go is a number")
+{
+   // Where nest(0) ran, as a call depth
+   auto bottom = [](const TransactionTrace& t)
+   {
+      std::size_t result = 0;
+      auto        walk   = [&](this auto&& self, const ActionTrace& a, std::size_t at) -> void
+      {
+         if (a.action.service == Nest::service)
+            result = std::max(result, at);
+         for (const auto& inner : a.innerTraces)
+            if (auto* child = std::get_if<ActionTrace>(&inner.inner))
+               self(*child, at + 1);
+      };
+      for (const auto& a : t.actionTraces)
+         walk(a, 0);
+      return result;
+   };
+   {
+      // A write that makes a row, at depths 11 to 14
+      for (auto [n, depth, applied] :
+           {std::tuple{10u, 11u, true}, std::tuple{11u, 12u, false}, std::tuple{12u, 13u, false},
+            std::tuple{13u, 14u, false}})
+      {
+         INFO("a write at call depth " << depth);
+         NestChain c;
+         auto      trace = c.push(n);
+         CHECK(bottom(trace) == depth);
+         CHECK(!trace.error == applied);
+         if (!applied)
+            CHECK(trace.error->find("call depth exceeded: at most 14 nested calls") !=
+                  std::string::npos);
+         CHECK(c.runs() == (applied ? 1 : 0));
+      }
+   }
+   NestChain c;
+   CHECK(c.most() == 12);
+   auto atLimit = c.push(12);
+   REQUIRE(!atLimit.error);
+   CHECK(bottom(atLimit) == 13);
+   CHECK(actionDepth(atLimit) == deepest);
+   CHECK(c.runs() == 13);
+
+   // Calls that have returned do not count: two actions in one
+   // transaction, each as deep as the limit, and the second is not
+   // refused for what the first did.
+   c.t.startBlock();
+   auto both = c.t.pushTransaction(c.t.makeTransaction(
+       {c.nest.nest(12, false, false, 0), c.nest.nest(12, true, false, 0)}));
+   REQUIRE(!both.error);
+   CHECK(actionDepth(both) == deepest);
+   CHECK(c.runs() == 15);
+   // And a transaction after one that was refused starts from nothing.
+   REQUIRE(c.push(13).error);
+   CHECK(!c.push(12).error);
+   // (A caller cannot catch the refusal and go on: it is the node's
+   // failure, like running out of stack, not a service's abort, and ends
+   // the transaction whatever the callers above would do.)
+}
+
+// At the defaults a transaction may open 32 services and the node has 32
+// memories for them (WasmConfigRow::numExecutionMemories). Which is
+// reached first: the memories, because the services that calls in another
+// run mode open take theirs from the same pool. That refusal is the
+// producer's ("exceeded maximum number of running services"): the
+// transaction is not put in a block. With the limit on services below what
+// the pool gives, it is the limit that is reached, and says so.
+TEST_CASE("which limit on services is reached")
+{
+   constexpr std::uint32_t width = 26;
+   NestChain               c{width};
+   // One action for each copy: each opens one service more.
+   auto wide = [&]
+   {
+      std::vector<Action> actions;
+      for (std::uint32_t i = 0; i < width; ++i)
+         actions.push_back(
+             transactor<Nest>{Nest::service, Nest::peer(i)}.nest(0, false, false, 0));
+      c.t.startBlock();
+      return c.t.pushTransaction(c.t.makeTransaction(std::move(actions)));
+   };
+   auto atDefaults = wide();
+   REQUIRE(atDefaults.error);
+   INFO(*atDefaults.error);
+   CHECK(atDefaults.error->find("exceeded maximum number of running services") !=
+         std::string::npos);
+   CHECK(packs(atDefaults));
+
+   REQUIRE(c.asTransact().setMaxServicesPerTransaction(24).succeeded());
+   c.t.finishBlock();
+   auto limited = wide();
+   REQUIRE(limited.error);
+   INFO(*limited.error);
+   CHECK(limited.error->find("service limit exceeded: at most 24 services in one transaction") !=
+         std::string::npos);
+   CHECK(packs(limited));
 }
 
 // The transaction service takes a trace apart and packs it again for the
@@ -388,6 +500,38 @@ TEST_CASE("the transaction service answers for the deepest transaction and for o
    CHECK(!applied(1, false).error);
    CHECK(!final_(1, true).error);
    CHECK(c.runs() == expectedRuns + 2);
+}
+
+// A run whose continuation fails for good is removed by the node (its row
+// is otherwise the continuation's to remove). Whoever posted it finds no
+// row when it cancels: that is "cancelled", not an error, and no row is put
+// back to run a continuation after all. (A transaction that expires cancels
+// its trial run from the transaction service's block callback: an error
+// there would be an error at every block.)
+TEST_CASE("cancelling a run that the node removed is not an error")
+{
+   DefaultTestChain t;
+   auto             cancel = [&](AccountNumber sender, std::uint64_t id)
+   {
+      return psibase::tester::runAction(
+          t.nativeHandle(), RunMode::rpc, true,
+          transactor<LocalService::XRun>{sender, LocalService::XRun::service}.cancel(
+              id, MethodNumber{"onSpecTrx"}));
+   };
+   auto rows = [&]
+   {
+      return t.kvGreaterEqual<RunRow>(RunRow::db, runPrefix(), psio::key_size(runPrefix()))
+          .has_value();
+   };
+   REQUIRE(!rows());
+   auto gone = cancel(RTransact::service, 123456);
+   INFO(gone.error.value_or(""));
+   CHECK(!gone.error);
+   CHECK(!rows());
+   // Still only for those who may post
+   auto other = cancel(Nest::service, 123456);
+   REQUIRE(other.error);
+   CHECK(other.error->find("not allowed to post async actions") != std::string::npos);
 }
 
 // Probe: one transaction, chosen by the environment. NOT run by default

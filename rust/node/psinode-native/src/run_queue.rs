@@ -173,10 +173,6 @@ pub struct RunQueue {
     /// C++ `Impl::running`: the rows that were taken and whose continuation
     /// has not run. Only the node thread takes rows, so no lock.
     running: RefCell<Vec<u64>>,
-    /// C++ `Impl::failed`: rows whose continuation failed for good
-    /// ([`deliver`]). They are in the queue until whoever posted them
-    /// cancels them, and are not run again by this process.
-    failed: RefCell<Vec<u64>>,
     timer_running: Cell<bool>,
     /// Operator policy for asynchronous context-free proof admission only.
     proof_timeout: Option<Duration>,
@@ -195,7 +191,6 @@ impl RunQueue {
         RunQueue {
             next: Cell::new(0),
             running: RefCell::new(Vec::new()),
-            failed: RefCell::new(Vec::new()),
             timer_running: Cell::new(false),
             proof_timeout,
             report: None,
@@ -229,10 +224,6 @@ impl RunQueue {
             }
             let row: RunRow = psio::from_pssz_trusted(&kv.value);
             if psio::to_key(&nt::run_key(row.id)) != kv.key {
-                search_key = skip(&kv.key);
-                continue;
-            }
-            if self.failed.borrow().contains(&row.id) {
                 search_key = skip(&kv.key);
                 continue;
             }
@@ -370,10 +361,7 @@ impl RunQueue {
                 None => run_action(&bc, row, self.proof_timeout, usage.as_ref()),
             };
             self.report(action_report(row, &done), done.trace.clone());
-            let delivered = deliver(&bc, row, done, usage.as_ref(), &|what, trace| self.report(what, trace));
-            if !delivered {
-                self.failed.borrow_mut().push(row.id);
-            }
+            deliver(&bc, row, done, usage.as_ref(), &|what, trace| self.report(what, trace));
             Ok(())
         })();
         self.running.borrow_mut().retain(|id| *id != row.id);
@@ -639,7 +627,9 @@ pub fn call_run(
 /// transaction expires, with nobody told why (gofractally/psibase#2409). So
 /// a continuation is given a second chance with the outcome alone (the
 /// token is of the outcome; a trace it could not take is cut). False if it
-/// fails again: the row is done with and is not to be run again.
+/// fails again: the node then removes the row itself. Nothing is remembered,
+/// and whoever posted the run finds no row (x-run's cancel takes that as
+/// cancelled).
 pub fn deliver(
     bc: &Rc<BlockContext>,
     row: &RunRow,
@@ -674,7 +664,24 @@ pub fn deliver(
         return true;
     };
     let cut = outcome.cut(&format!("was refused by the continuation of its run ({failed})"));
-    attempt(ActionResult { trace: cut, token: Ok(token) }).is_none()
+    if attempt(ActionResult { trace: cut, token: Ok(token) }).is_none() {
+        return true;
+    }
+    // "... failed with the outcome alone: the run is removed"
+    if let Some(writer) = &bc.writer {
+        let removed = bc.system_context.shared_database.kv_remove_subjective(
+            writer,
+            RunRow::DB,
+            &psio::to_key(&nt::run_key(row.id)),
+        );
+        if let Err(e) = removed {
+            report(
+                format!("run {} could not be removed: {e}", row.id),
+                TransactionTrace { action_traces: vec![empty_action_trace()], error: Some(e.to_string().into()) },
+            );
+        }
+    }
+    false
 }
 
 /// C++ `BlockContext::callTimer`.

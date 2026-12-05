@@ -192,7 +192,7 @@ namespace psibase
       // errors) will be set to zero.
       std::vector<Checksum256>                 callPreverify(const SignedTransaction& trx);
       // False if the row's continuation failed, also when given the
-      // outcome alone: the row is then not to be run again (RunQueue).
+      // outcome alone: the row is then removed, by the node.
       bool callRun(psio::pssz_view<RunRow> row,
                    std::optional<std::chrono::microseconds> proofTimeout = std::nullopt);
       void reportSpeculativeCompile(std::uint64_t run, std::chrono::nanoseconds time);

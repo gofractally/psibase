@@ -652,8 +652,9 @@ namespace psibase
       // trial run, until the transaction expires, with nobody told why
       // (gofractally/psibase#2409). So a continuation is given a second
       // chance with the outcome alone (the token is of the outcome; a
-      // trace it could not take is cut), and if it fails again the row is
-      // done with: the caller does not run it again.
+      // trace it could not take is cut), and if it fails again the node
+      // removes the row itself: nothing is remembered, and whoever posted
+      // the run finds no row (x-run's cancel takes that as cancelled).
       auto continuation = [&](const TransactionTrace& result) -> std::optional<std::string>
       {
          TransactionTrace trace;
@@ -709,7 +710,17 @@ namespace psibase
       PSIBASE_LOG(trxLogger, error)
           << "async continuation " << row.continuation().service().unpack().str()
           << "::" << row.continuation().method().unpack().str() << " of run "
-          << std::uint64_t{row.id()} << " failed with the outcome alone: the run is not run again";
+          << std::uint64_t{row.id()} << " failed with the outcome alone: the run is removed";
+      try
+      {
+         systemContext.sharedDatabase.kvRemoveSubjective(
+             *writer, RunRow::db, psio::encode(psio::key{}, runKey(row.id())));
+      }
+      catch (std::exception& e)
+      {
+         PSIBASE_LOG(trxLogger, error) << "run " << std::uint64_t{row.id()}
+                                       << " could not be removed: " << e.what();
+      }
       return false;
    }
 

@@ -249,15 +249,13 @@ namespace SystemService
       auto _      = recurse();
       auto table  = Native::tables(KvMode::readWrite).open<ConfigTable>();
       auto config = table.get({}).value_or(ConfigRow{});
-      // The transaction that sets it again nests calls too (the producers'
-      // staged transaction, this service, the services that authorize and
-      // bill it): below this, no transaction could raise it.
-      check(depth >= minCallDepth,
-            "maxCallDepth must be at least " + std::to_string(minCallDepth));
+      // The node checks the range when the row is written; these say it
+      // with the numbers.
+      check(depth >= ConfigRow::callDepthFloor,
+            "maxCallDepth must be at least " + std::to_string(ConfigRow::callDepthFloor));
       check(depth <= ConfigRow::callDepthCeiling,
             "maxCallDepth must be at most " + std::to_string(ConfigRow::callDepthCeiling));
       config.maxCallDepth = depth;
-      // The node checks the range too when the row is written.
       table.put(config);
    }
 
@@ -267,15 +265,13 @@ namespace SystemService
       auto _      = recurse();
       auto table  = Native::tables(KvMode::readWrite).open<ConfigTable>();
       auto config = table.get({}).value_or(ConfigRow{});
-      // As for the depth: the transaction that sets it again opens services.
-      check(count >= minServicesPerTransaction,
+      check(count >= ConfigRow::servicesPerTransactionFloor,
             "maxServicesPerTransaction must be at least " +
-                std::to_string(minServicesPerTransaction));
+                std::to_string(ConfigRow::servicesPerTransactionFloor));
       check(count <= ConfigRow::servicesPerTransactionCeiling,
             "maxServicesPerTransaction must be at most " +
                 std::to_string(ConfigRow::servicesPerTransactionCeiling));
       config.maxServicesPerTransaction = count;
-      // The node checks the range too when the row is written.
       table.put(config);
    }
 

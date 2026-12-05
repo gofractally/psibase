@@ -106,8 +106,28 @@ impl ConfigRow {
     /// With the action the node started that is 15 ActionTraces; the test
     /// `deepest_trace_packs` builds it.
     pub const CALL_DEPTH_CEILING: u32 = 14;
+    /// The least it may be: what the transaction that sets it again needs.
+    pub const CALL_DEPTH_FLOOR: u32 = 8;
+    pub const SERVICES_PER_TRANSACTION_FLOOR: u32 = 16;
     pub const SERVICES_PER_TRANSACTION_CEILING: u32 = 1024;
     pub const DEFAULT_SERVICES_PER_TRANSACTION: u32 = 32;
+
+    /// Why the two limits on calls are not ones a chain may have: checked
+    /// by the node whenever the row is written, whoever writes it. C++
+    /// `ConfigRow::callLimitsError`.
+    pub fn call_limits_error(&self) -> Option<&'static str> {
+        if self.call_depth_limit() < Self::CALL_DEPTH_FLOOR {
+            Some("maxCallDepth too small for the transaction that sets it")
+        } else if self.call_depth_limit() > Self::CALL_DEPTH_CEILING {
+            Some("maxCallDepth too big for a trace to be encoded")
+        } else if self.services_limit() < Self::SERVICES_PER_TRANSACTION_FLOOR {
+            Some("maxServicesPerTransaction too small for the transaction that sets it")
+        } else if self.services_limit() > Self::SERVICES_PER_TRANSACTION_CEILING {
+            Some("maxServicesPerTransaction too big")
+        } else {
+            None
+        }
+    }
 
     pub fn call_depth_limit(&self) -> u32 {
         self.maxCallDepth.unwrap_or(Self::CALL_DEPTH_CEILING)

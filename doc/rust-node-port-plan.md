@@ -889,7 +889,7 @@ number, one zero byte, then the rest in key encoding
 | 4 | (removed) | | | | writes rejected as unrecognized |
 | 5 | transactionWasmConfig | native | — | `WasmConfigRow{numExecutionMemories, vmOptions}` | strict; key; every member ≤ its ceiling; `max_pages ≤ 65536`; `max_stack_bytes ≤ i32::MAX` (`:241-260`, `PsizamPolicy.cpp:122-137`, `:174-181`) |
 | 6 | proofWasmConfig | native | — | same | same |
-| 7 | config | native | — | `ConfigRow{maxKeySize, maxValueSize, maxBlockSize, maxUiEvents, maxHistoryEvents, maxCallDepth?, maxServicesPerTransaction?}` | strict; key; `1 ≤ maxCallDepth ≤ 14`; `1 ≤ maxServicesPerTransaction ≤ 1024` (absent: 14 and 32); `maxKeySize ≤ 128`; `maxValueSize ≤ 15 MiB`; `1024 ≤ maxBlockSize ≤ 8 MiB`; `maxUiEvents + maxHistoryEvents ≤ 2^20` (`:212-239`) |
+| 7 | config | native | — | `ConfigRow{maxKeySize, maxValueSize, maxBlockSize, maxUiEvents, maxHistoryEvents, maxCallDepth?, maxServicesPerTransaction?}` | strict; key; `8 ≤ maxCallDepth ≤ 14`; `16 ≤ maxServicesPerTransaction ≤ 1024` (absent: 14 and 32); `maxKeySize ≤ 128`; `maxValueSize ≤ 15 MiB`; `1024 ≤ maxBlockSize ≤ 8 MiB`; `maxUiEvents + maxHistoryEvents ≤ 2^20` (`:212-239`) |
 | 8 | notify | native; nativeSubjective | `NotifyType: u32` (4 bytes BE) | `NotifyRow{type, actions}` | none in native; in nativeSubjective a valid row of type `nextTransaction` wakes the producer loop (`:262-281`) |
 | 9 | blockData | nativeSubjective | block id | `BlockDataRow{blockId, auxConsensusData}` | written by native only |
 | 10 | consensusChange | nativeSubjective | `u32` start | `ConsensusChangeRow{start, commit, end}` | native only |

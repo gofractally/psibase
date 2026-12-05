@@ -2114,7 +2114,7 @@ class Live(cc.Capture):
                 break
             most += 1
         applied = most
-        self.check(1 <= most < 20 and depth_text % ceiling in (error or ''),
+        self.check(most == 12 and depth_text % ceiling in (error or ''),
                    'nest(%d) is the deepest applied on the Rust producer; nest(%d) fails with %r' % (most, most + 1, (error or '')[:80]))
         trace, error = nest(a, most, console=True)
         applied += error is None

@@ -99,6 +99,16 @@ namespace psibase
       // call, so this bounds the trace too: it may not be set above
       // callDepthCeiling, the deepest whose trace still has an encoding.
       static constexpr uint32_t callDepthCeiling = 14;
+      // The least it may be: what the transaction that sets it again
+      // needs, so that no row the node accepts leaves the chain unable to
+      // change it (callLimitsError). Measured with billing on: the
+      // producers' staged transaction runs the setter at depth 2 and the
+      // write of a row that grows is three calls below it (kvNotify, the
+      // resource service, the kvNotify of its write): 5, also when a
+      // producer's authority is delegated; plus 3 to spare.
+      // (packages/system/VirtualServer/service/src/tests/call_limits.rs
+      // holds the numbers.)
+      static constexpr uint32_t callDepthFloor = 8;
       std::optional<uint32_t>   maxCallDepth;
       uint32_t callDepthLimit() const { return maxCallDepth.value_or(callDepthCeiling); }
       // maxServicesPerTransaction: how many distinct services (wasm
@@ -112,10 +122,28 @@ namespace psibase
       // bounds this from above and is not this.)
       static constexpr uint32_t servicesPerTransactionCeiling = 1024;
       static constexpr uint32_t defaultServicesPerTransaction = 32;
+      // The same transaction opens 11 services; plus 5 to spare.
+      static constexpr uint32_t servicesPerTransactionFloor = 16;
       std::optional<uint32_t>   maxServicesPerTransaction;
       uint32_t                  servicesLimit() const
       {
          return maxServicesPerTransaction.value_or(defaultServicesPerTransaction);
+      }
+
+      // Why the two limits on calls are not ones a chain may have, or
+      // nullptr: checked by the node whenever the row is written, whoever
+      // writes it. (The twin is ConfigRow::call_limits_error.)
+      constexpr const char* callLimitsError() const
+      {
+         if (callDepthLimit() < callDepthFloor)
+            return "maxCallDepth too small for the transaction that sets it";
+         if (callDepthLimit() > callDepthCeiling)
+            return "maxCallDepth too big for a trace to be encoded";
+         if (servicesLimit() < servicesPerTransactionFloor)
+            return "maxServicesPerTransaction too small for the transaction that sets it";
+         if (servicesLimit() > servicesPerTransactionCeiling)
+            return "maxServicesPerTransaction too big";
+         return nullptr;
       }
 
       static constexpr auto db = psibase::DbId::native;

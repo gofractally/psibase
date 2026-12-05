@@ -236,19 +236,11 @@ namespace psibase
          // block of more than 65536 events is indexed with 32 bits.)
          check(std::uint64_t{row.maxUiEvents} + row.maxHistoryEvents <= (1u << 20),
                "maxUiEvents and maxHistoryEvents too big");
-         // A trace nests one ActionTrace for each open call, four levels
-         // of the encoding each, and the encoding has 64 levels: above the
-         // ceiling a transaction could run whose trace cannot be packed
-         // (ConfigRow::callDepthCeiling). At 0 no transaction could run:
-         // the transaction service is called by the node and calls the
-         // action.
-         check(row.callDepthLimit() >= 1, "maxCallDepth too small to run a transaction");
-         check(row.callDepthLimit() <= ConfigRow::callDepthCeiling,
-               "maxCallDepth too big for a trace to be encoded");
-         check(row.servicesLimit() >= 1,
-               "maxServicesPerTransaction too small to run a transaction");
-         check(row.servicesLimit() <= ConfigRow::servicesPerTransactionCeiling,
-               "maxServicesPerTransaction too big");
+         // The limits on calls (gofractally/psibase#2409): no deeper than
+         // a trace can be encoded, and no lower than the transaction that
+         // sets them again needs, whoever writes the row.
+         if (auto error = row.callLimitsError())
+            abortMessage(error);
       }
 
       void verifyWasmConfigRow(NativeTableNum     table,

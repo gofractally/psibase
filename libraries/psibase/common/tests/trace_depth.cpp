@@ -199,3 +199,48 @@ TEST_CASE("a ConfigRow stored before the call limits reads their defaults")
    CHECK(back.callDepthLimit() == 9);
    CHECK(back.servicesLimit() == 17);
 }
+
+TEST_CASE("the call limits have a range the node holds every writer to")
+{
+   auto with = [](std::optional<std::uint32_t> depth, std::optional<std::uint32_t> services)
+   {
+      ConfigRow row;
+      row.maxCallDepth              = depth;
+      row.maxServicesPerTransaction = services;
+      return std::string_view{row.callLimitsError() ? row.callLimitsError() : ""};
+   };
+   auto d0 = ConfigRow::callDepthFloor, d1 = ConfigRow::callDepthCeiling;
+   auto s0 = ConfigRow::servicesPerTransactionFloor, s1 = ConfigRow::servicesPerTransactionCeiling;
+   CHECK(with({}, {}) == "");
+   CHECK(with(d0, s0) == "");
+   CHECK(with(d1, s1) == "");
+   for (std::uint32_t depth : {0u, 1u, d0 - 1})
+      CHECK(with(depth, {}) == "maxCallDepth too small for the transaction that sets it");
+   CHECK(with(d1 + 1, {}) == "maxCallDepth too big for a trace to be encoded");
+   for (std::uint32_t services : {0u, 1u, s0 - 1})
+      CHECK(with({}, services) ==
+            "maxServicesPerTransaction too small for the transaction that sets it");
+   CHECK(with({}, s1 + 1) == "maxServicesPerTransaction too big");
+   // The defaults are within the range.
+   CHECK(d0 <= ConfigRow{}.callDepthLimit());
+   CHECK(s0 <= ConfigRow{}.servicesLimit());
+}
+
+TEST_CASE("a ConfigRow has one encoding")
+{
+   auto strict = [](const std::vector<char>& bytes)
+   { return psio::validate_strict<ConfigRow>(psio::pssz{}, std::span<const char>(bytes)).ok(); };
+   auto canonical = psio::to_pssz(ConfigRow{});
+   REQUIRE(canonical.at(0) == 0x14);
+   CHECK(strict(canonical));
+   // The two absent members spelled out
+   auto spelled = canonical;
+   spelled[0]   = 0x16;
+   spelled.push_back(0x16);
+   spelled.push_back(0x16);
+   CHECK(!strict(spelled));
+   // Bytes after the row
+   auto longer = canonical;
+   longer.push_back(0);
+   CHECK(!strict(longer));
+}

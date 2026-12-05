@@ -307,19 +307,25 @@ namespace SystemService
       ///
       /// The depth is that of the chain of calls open at once below the
       /// action the node started (this service's, for a transaction): a
-      /// service calling a service, itself included. It is not the number
-      /// of calls. The call that would be one deeper fails, and with it
+      /// service calling a service, itself included, and the calls the
+      /// node makes for a service. It is not the number of calls. A write
+      /// is such a call (`kvNotify`), one level below the service that
+      /// writes; and on a chain that meters storage a write that changes
+      /// how much the account stores goes two levels further (`kvNotify`
+      /// calls the resource service, whose own write is a `kvNotify`
+      /// again): a service that writes uses up to three levels below
+      /// itself. The call that would be one deeper fails, and with it
       /// the transaction: "call depth exceeded: at most N nested calls".
       /// The same limit holds for everything else a node runs: callbacks,
       /// signature verification, queries.
       ///
-      /// At most `ConfigRow::callDepthCeiling` (14): a trace nests once for
-      /// each open call and deeper than that it has no encoding. At least
-      /// `minCallDepth`, which the transaction that changes it again needs.
-      /// This is a consensus rule; the new limit applies from the next
-      /// transaction.
+      /// From `ConfigRow::callDepthFloor` to `ConfigRow::callDepthCeiling`
+      /// (14): deeper than that a trace has no encoding, and lower than
+      /// the floor the producers' own transaction that sets it could not
+      /// run again. The node refuses a row outside the range whoever
+      /// writes it. This is a consensus rule; the new limit applies from
+      /// the next transaction.
       void setMaxCallDepth(uint32_t depth);
-      static constexpr uint32_t minCallDepth = 8;
 
       /// Sets how many distinct services one transaction may open
       ///
@@ -330,13 +336,12 @@ namespace SystemService
       /// "service limit exceeded: at most N services in one transaction".
       /// The same limit holds for everything else a node runs.
       ///
-      /// At most `ConfigRow::servicesPerTransactionCeiling` (1024), and no
+      /// From `ConfigRow::servicesPerTransactionFloor` to
+      /// `ConfigRow::servicesPerTransactionCeiling` (1024), and no
       /// transaction opens more than the chain's `numExecutionMemories`
-      /// whatever this says. At least `minServicesPerTransaction`, which
-      /// the transaction that changes it again needs. This is a consensus
-      /// rule; the new limit applies from the next transaction.
+      /// whatever this says. This is a consensus rule; the new limit
+      /// applies from the next transaction.
       void setMaxServicesPerTransaction(uint32_t count);
-      static constexpr uint32_t minServicesPerTransaction = 16;
 
       /// Adds a callback that will be run whenever the trigger happens.
       /// - onTransaction is run at the end of every transaction

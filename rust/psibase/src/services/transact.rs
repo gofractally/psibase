@@ -246,9 +246,13 @@ mod service {
     /// The depth of the chain of calls open at once below the action the
     /// node started, not the number of calls. The call that would be one
     /// deeper fails, and with it the transaction: "call depth exceeded: at
-    /// most N nested calls". From 8 to `ConfigRow::CALL_DEPTH_CEILING` (14):
-    /// deeper than that a trace has no encoding. This is a consensus rule
-    /// and applies from the next transaction.
+    /// most N nested calls". A write is a call too, and one that changes how
+    /// much the account stores uses up to three levels below the service
+    /// that writes. From `ConfigRow::CALL_DEPTH_FLOOR` (8, which the
+    /// producers' own transaction that sets it needs) to
+    /// `ConfigRow::CALL_DEPTH_CEILING` (14, deeper than which a trace has no
+    /// encoding); the node refuses a row outside that whoever writes it.
+    /// This is a consensus rule and applies from the next transaction.
     #[action]
     fn setMaxCallDepth(depth: u32) {
         unimplemented!()
@@ -258,9 +262,9 @@ mod service {
     ///
     /// The service that would be one more is not opened and the
     /// transaction fails: "service limit exceeded: at most N services in
-    /// one transaction". From 16 to
-    /// `ConfigRow::SERVICES_PER_TRANSACTION_CEILING` (1024). This is a
-    /// consensus rule and applies from the next transaction.
+    /// one transaction". From `ConfigRow::SERVICES_PER_TRANSACTION_FLOOR`
+    /// (16) to `ConfigRow::SERVICES_PER_TRANSACTION_CEILING` (1024). This is
+    /// a consensus rule and applies from the next transaction.
     #[action]
     fn setMaxServicesPerTransaction(count: u32) {
         unimplemented!()

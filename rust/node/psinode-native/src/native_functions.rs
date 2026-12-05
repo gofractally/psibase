@@ -204,26 +204,13 @@ fn verify_config_row(key: &[u8], value: &[u8]) -> Result<()> {
         u64::from(row.maxUiEvents) + u64::from(row.maxHistoryEvents) <= (1u64 << 20),
         "maxUiEvents and maxHistoryEvents too big",
     )?;
-    // A trace nests one ActionTrace for each open call, four levels of the
-    // encoding each, and the encoding has 64 levels: above the ceiling a
-    // transaction could run whose trace cannot be packed
-    // (ConfigRow::CALL_DEPTH_CEILING). At 0 no transaction could run.
-    check(
-        row.call_depth_limit() >= 1,
-        "maxCallDepth too small to run a transaction",
-    )?;
-    check(
-        row.call_depth_limit() <= ConfigRow::CALL_DEPTH_CEILING,
-        "maxCallDepth too big for a trace to be encoded",
-    )?;
-    check(
-        row.services_limit() >= 1,
-        "maxServicesPerTransaction too small to run a transaction",
-    )?;
-    check(
-        row.services_limit() <= ConfigRow::SERVICES_PER_TRANSACTION_CEILING,
-        "maxServicesPerTransaction too big",
-    )
+    // The limits on calls (gofractally/psibase#2409): no deeper than a trace
+    // can be encoded, and no lower than the transaction that sets them
+    // again needs, whoever writes the row.
+    match row.call_limits_error() {
+        Some(error) => Err(Error::msg(error)),
+        None => Ok(()),
+    }
 }
 
 /// `psibase::VMOptions` as the admission crate's type: the same 28 members
@@ -1517,12 +1504,16 @@ impl NativeFunctions {
 mod config_row_tests {
     use super::*;
 
+    fn verify_bytes(row: &ConfigRow, bytes: &[u8]) -> std::result::Result<(), String> {
+        verify_config_row(&psio::to_key(&row.key()), bytes).map_err(|e| e.what())
+    }
     fn verify(row: &ConfigRow) -> std::result::Result<(), String> {
-        verify_config_row(&psio::to_key(&row.key()), &psio::to_pssz(row)).map_err(|e| e.what())
+        verify_bytes(row, &psio::to_pssz(row))
     }
 
     /// The range of the two call limits (gofractally/psibase#2409), checked
-    /// when the row is written whoever writes it.
+    /// when the row is written whoever writes it: nothing the node accepts
+    /// leaves the chain unable to set them again.
     #[test]
     fn the_call_limits_have_a_range() {
         let with = |depth: Option<u32>, services: Option<u32>| ConfigRow {
@@ -1530,24 +1521,52 @@ mod config_row_tests {
             maxServicesPerTransaction: services,
             ..ConfigRow::default()
         };
+        let (d0, d1) = (ConfigRow::CALL_DEPTH_FLOOR, ConfigRow::CALL_DEPTH_CEILING);
+        let (s0, s1) =
+            (ConfigRow::SERVICES_PER_TRANSACTION_FLOOR, ConfigRow::SERVICES_PER_TRANSACTION_CEILING);
         assert_eq!(verify(&ConfigRow::default()), Ok(()));
-        assert_eq!(verify(&with(Some(1), Some(1))), Ok(()));
-        assert_eq!(verify(&with(Some(14), Some(1024))), Ok(()));
+        assert_eq!(verify(&with(Some(d0), Some(s0))), Ok(()));
+        assert_eq!(verify(&with(Some(d1), Some(s1))), Ok(()));
+        for depth in [0, 1, d0 - 1] {
+            assert_eq!(
+                verify(&with(Some(depth), None)),
+                Err("maxCallDepth too small for the transaction that sets it".to_string())
+            );
+        }
         assert_eq!(
-            verify(&with(Some(0), None)),
-            Err("maxCallDepth too small to run a transaction".to_string())
-        );
-        assert_eq!(
-            verify(&with(Some(15), None)),
+            verify(&with(Some(d1 + 1), None)),
             Err("maxCallDepth too big for a trace to be encoded".to_string())
         );
+        for services in [0, 1, s0 - 1] {
+            assert_eq!(
+                verify(&with(None, Some(services))),
+                Err("maxServicesPerTransaction too small for the transaction that sets it".to_string())
+            );
+        }
         assert_eq!(
-            verify(&with(None, Some(0))),
-            Err("maxServicesPerTransaction too small to run a transaction".to_string())
-        );
-        assert_eq!(
-            verify(&with(None, Some(1025))),
+            verify(&with(None, Some(s1 + 1))),
             Err("maxServicesPerTransaction too big".to_string())
         );
+    }
+
+    /// A row has one encoding: the default row written with its two absent
+    /// members spelled out is refused.
+    #[test]
+    fn a_config_row_that_is_not_canonical_is_refused() {
+        let row = ConfigRow::default();
+        let canonical = psio::to_pssz(&row);
+        assert_eq!(canonical[0], 0x14);
+        let mut spelled = canonical.clone();
+        spelled[0] = 0x16;
+        spelled.extend_from_slice(&[0x16, 0x16]);
+        assert_eq!(
+            verify_bytes(&row, &spelled),
+            Err("ConfigRow has invalid format".to_string())
+        );
+        // and bytes after the row
+        let mut longer = canonical.clone();
+        longer.push(0);
+        assert_eq!(verify_bytes(&row, &longer), Err("ConfigRow has invalid format".to_string()));
+        assert_eq!(verify_bytes(&row, &canonical), Ok(()));
     }
 }
