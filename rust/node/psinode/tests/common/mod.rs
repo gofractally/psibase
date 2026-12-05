@@ -77,7 +77,17 @@ pub struct Harness {
 }
 
 impl Harness {
-    pub fn new(chain: ForkDb) -> Harness {
+    pub fn new(mut chain: ForkDb) -> Harness {
+        // These tests compare with a C++ node block for block (the head
+        // after each frame, a restart between any two frames). Catch-up
+        // takes blocks of the past in runs: `tests/catch_up.rs` turns it on
+        // and compares what it leaves with this.
+        chain.catch_up = false;
+        Harness::with(chain)
+    }
+
+    /// The node as it runs: catch-up as the chain has it.
+    pub fn with(chain: ForkDb) -> Harness {
         let mut harness = Harness {
             node: Node::new(chain).expect("node"),
             sent: Vec::new(),

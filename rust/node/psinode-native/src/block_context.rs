@@ -163,6 +163,10 @@ pub struct BlockContext {
     /// C++ `indexing`: the block's history events are indexed when it is
     /// complete (`begin_indexing`).
     indexing: Cell<bool>,
+    /// Rust only: whether `write_revision` stores the block's state under
+    /// its id (true, always, but for a block `ForkDb` executes in catch-up:
+    /// `fork_db`, "Catch-up").
+    pub store_revision: Cell<bool>,
     /// C++ `indexerFinished`: set by `eventsWait` in the context the
     /// indexer's service runs in, once it has been given every event.
     pub indexer_finished: Cell<bool>,
@@ -242,6 +246,7 @@ impl BlockContext {
             usage: RefCell::new(None),
             keep_ui_events: Cell::new(false),
             indexing: Cell::new(false),
+            store_revision: Cell::new(true),
             indexer_finished: Cell::new(false),
             this: this.clone(),
         })
@@ -865,7 +870,11 @@ impl BlockContext {
         let Some(session) = self.session.borrow_mut().take() else {
             return Err(Error::msg("Session ended; can not create revision"));
         };
-        Ok((session.write_revision(&block_id)?, block_id))
+        if self.store_revision.get() {
+            Ok((session.write_revision(&block_id)?, block_id))
+        } else {
+            Ok((session.finish_revision()?, block_id))
+        }
     }
 
     /// C++ `beginIndexing` (a tester calls it itself, once the block is

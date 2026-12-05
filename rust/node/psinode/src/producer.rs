@@ -849,11 +849,17 @@ impl Node {
         take(self.cft.election_timer.deadline());
         take(self.bft_next_deadline());
         take(self.record_next_deadline());
+        // Catch-up (`blocknet::recv_block`): blocks of the past that wait
+        // for more of them, or for the rest of their run.
+        take(self.catch_up_deadline());
         next
     }
 
     /// Runs every timer that is due.
     pub fn on_deadline(&mut self) -> ForkResult<()> {
+        if self.catch_up_deadline().is_some_and(|at| at <= Instant::now()) {
+            self.execute_what_waits()?;
+        }
         if self
             .production
             .block_timer
