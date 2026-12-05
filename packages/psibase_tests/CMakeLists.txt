@@ -39,6 +39,7 @@ function(add suffix)
 
     set(TEST_GENERATE_SCHEMA 1)
     service(MockCpuLimit "${suffix}" src/MockCpuLimit.cpp)
+    service(Nest "${suffix}" src/Nest.cpp)
     service(PSubjectiveService "${suffix}" src/ParallelSubjectiveService.cpp)
     service(CounterService "${suffix}" src/CounterService.cpp)
     service(AsyncQueryService "${suffix}" src/AsyncQueryService.cpp)
