@@ -209,6 +209,38 @@ pub mod service {
         });
     }
 
+    /// `transfer`, STATING THE TERMS THE DEPOSITOR EXPECTS of the escrow
+    /// it pays into (the bits of `setOffer`). Where `to` is an escrow
+    /// whose trustee is not the sender, the transfer is refused unless
+    /// the escrow's terms, the row's or those it would open with under
+    /// its trustee's offer, are exactly `terms`: what the depositor was
+    /// shown is what it gets. Everything else is `transfer`'s; to an own
+    /// balance, to retired, or into an escrow the sender is the trustee
+    /// of, `terms` is not looked at.
+    #[action]
+    #[allow(clippy::too_many_arguments)]
+    fn deposit(
+        token_id: u32,
+        from: Address,
+        to: Address,
+        amount: Quantity,
+        memo: Memo,
+        data: Vec<u8>,
+        flags: u8,
+        terms: u8,
+    ) {
+        run(Action::Deposit {
+            token: token_id,
+            from: addr(&from),
+            to: addr(&to),
+            amount: amount.value,
+            memo: memo.to_string(),
+            data,
+            flags,
+            terms,
+        });
+    }
+
     /// Sets or clears the sender's own standing order for merkle events
     /// on an address it is the trustee or the beneficiary of: while it
     /// is set, every transfer out of that address emits a merkle event,

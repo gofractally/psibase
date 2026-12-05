@@ -407,7 +407,22 @@ fn deposit_into(
     let to = Address { trustee: account(custodian)?, beneficiary, kind, tag: String::new() };
     let amount = amount_of(token_id, &amount)?;
     let memo_text = memo(memo_text)?;
-    Tokens2::add_to_tx().transfer(token_id, Address::own(me()?), to, units(amount), memo_text, vec![], 0);
+    let user = me()?;
+    // THE USER'S OWN DEPOSIT STATES THE TERMS IT EXPECTS: the escrow's
+    // terms as this plugin reads them now (the row's, else the
+    // custodian's offer), which are what the wallet's pages show. The
+    // service refuses the deposit if the row's terms are not those when
+    // it arrives: a custodian cannot have changed them in between. (For
+    // somebody else's escrow the row is not this user's to read: that
+    // deposit states nothing, and gets whatever the row has.)
+    if beneficiary == user && user.to_string() != custodian {
+        let query = logic::custody_query(&user.to_string(), token_id, custodian, kind)?;
+        if let Some(terms) = logic::custody_from_json(&server::post_graphql_get_json(&query)?)?.terms {
+            Tokens2::add_to_tx().deposit(token_id, Address::own(user), to, units(amount), memo_text, vec![], 0, terms);
+            return Ok(());
+        }
+    }
+    Tokens2::add_to_tx().transfer(token_id, Address::own(user), to, units(amount), memo_text, vec![], 0);
     Ok(())
 }
 

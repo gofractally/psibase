@@ -808,6 +808,62 @@ fn an_escrow_is_not_set_up_on_terms_its_trustees_offer_denies() {
     l.check(t);
 }
 
+/// THE TERMS A DEPOSITOR EXPECTS ARE THE TERMS IT GETS (review of
+/// 16c1b1bbe, the remainder of B2). A trustee withdraws its public offer,
+/// sets the row up on other terms (it may: there is no offer then), and
+/// publishes the offer again: the offer says "only the beneficiary
+/// withdraws", the row says the trustee does. A depositor that states the
+/// terms it was shown is refused; one that states none gets whatever the
+/// row has, as before.
+#[test]
+fn a_deposit_that_states_its_terms_is_refused_where_the_rows_differ() {
+    let (mut l, t) = world();
+    let addr = Addr::escrow(TRUSTEE, BEN, ONE_WAY_OUT);
+    let offered = l.offer(TRUSTEE, t, ONE_WAY_OUT).unwrap();
+    let offer = |terms| Action::SetOffer { token: t, kind: ONE_WAY_OUT, terms };
+    let deposit = |sender: Account, to: Addr, terms: u8| {
+        (sender, Action::Deposit { token: t, from: own(sender), to, amount: 5, memo: "m".into(), data: Vec::new(), flags: 0, terms })
+    };
+    let other = terms::TRUSTEE_WITHDRAWS | terms::KEEP_ZERO;
+    l.push(TRUSTEE, &offer(None)).unwrap();
+    l.push(TRUSTEE, &Action::SetOrder { token: t, addr, on: true, terms: Some(other) }).unwrap();
+    l.push(TRUSTEE, &offer(Some(offered))).unwrap();
+    assert_eq!((l.row(t, &addr).unwrap().terms, l.offer(TRUSTEE, t, ONE_WAY_OUT)), (other, Some(offered)));
+    // Stating the terms of the public offer: refused, by the beneficiary
+    // and by a stranger.
+    for sender in [BEN, STRANGER] {
+        let (sender, action) = deposit(sender, addr, offered);
+        assert_eq!(l.push(sender, &action), Err(Error::TermsDiffer), "{sender}");
+    }
+    // Stating none: as before, it lands on the row's terms, and the
+    // trustee can take it. (This is what stating them prevents.)
+    l.push(BEN, &transfer(t, own(BEN), addr, 5, 0)).unwrap();
+    l.push(TRUSTEE, &transfer(t, addr, own(TRUSTEE), 5, 0)).unwrap();
+    // Stating the row's own terms: lands.
+    let (sender, action) = deposit(BEN, addr, other);
+    l.push(sender, &action).unwrap();
+    // A row that a deposit opens gets the offer's terms: those are what
+    // is compared.
+    let fresh = Addr::escrow(TRUSTEE, STRANGER, ONE_WAY_OUT);
+    let (sender, action) = deposit(STRANGER, fresh, other);
+    assert_eq!(l.push(sender, &action), Err(Error::TermsDiffer));
+    let (sender, action) = deposit(STRANGER, fresh, offered);
+    l.push(sender, &action).unwrap();
+    assert_eq!(l.row(t, &fresh).unwrap().terms, offered);
+    // In the sender's own namespace, to an own balance and to retired,
+    // what it states is not looked at.
+    let (sender, action) = deposit(TRUSTEE, addr, 0x7f);
+    l.push(sender, &action).unwrap();
+    let (sender, action) = deposit(BEN, own(STRANGER), 0x7f);
+    l.push(sender, &action).unwrap();
+    let (sender, action) = deposit(BEN, Addr::retired(ISSUER), 0x7f);
+    l.push(sender, &action).unwrap();
+    // It is the one rule otherwise: the same checks, the same event.
+    let (sender, action) = deposit(STRANGER, Addr::escrow(TRUSTEE, BEN, UNOFFERED), terms::DEFAULT);
+    assert_eq!(l.push(sender, &action), Err(Error::NotOpen));
+    l.check(t);
+}
+
 /// Kinds 4 to 15 are reserved: no address of them, no offer.
 #[test]
 fn the_kinds_the_rule_does_not_use_below_sixteen_are_reserved() {

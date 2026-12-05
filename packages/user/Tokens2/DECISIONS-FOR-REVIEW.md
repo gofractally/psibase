@@ -210,12 +210,27 @@ callers' use of it), **large** (the storage layout or every caller).
     its public offer first). Before the fix the test's first line returned Ok where it
     expects "no such escrow terms". Test:
     `an_escrow_is_not_set_up_on_terms_its_trustees_offer_denies`. Corrects decision 17.
-    **Not done, from the review's "consider":** a transfer that carries the terms its
-    depositor expects, refused if the row's differ. Without it one sequence remains: the
-    trustee withdraws its offer, sets the row up on other terms, and publishes the offer
-    again; a later deposit lands on the row's terms. A depositor (the wallet does) reads
-    the row's terms, which are what govern, before paying in. To decide whether the
-    carried terms are wanted: it costs one byte in every transfer and no read.
+    **The remainder, built for the owner to choose (the reviewer holds landing on this
+    choice):** the trustee withdraws its offer, sets the row up on other terms, and
+    publishes the offer again; the public offer then says one thing and the row another,
+    and a deposit lands on the row's terms. Built: an action `deposit(.., flags, terms)`,
+    which is `transfer` stating the terms the depositor expects; where the destination is
+    an escrow in somebody else's namespace it is refused ("the address's terms are not the
+    terms the depositor expects") unless the row's terms, or those it would open with
+    under the offer, are exactly those. `transfer` is unchanged (it states nothing and
+    gets whatever the row has), so no existing caller changes; a transfer into the
+    sender's own namespace, to an own balance or to retired ignores it. It is a separate
+    action and not a trailing argument of `transfer`: the typed callers (Rust, C++) would
+    all have had to change for an argument. The wallet's own deposit (`transfer.deposit`
+    for the signed-in user) sends it with the terms its plugin reads when the user presses
+    (the row's, else the offer: the same read its pages show the terms from). Not done:
+    carrying the byte from the page's render to the press (a change to the plugin's
+    interface), and `deposit-for` (somebody else's escrow, which the user cannot read).
+    Test: `a_deposit_that_states_its_terms_is_refused_where_the_rows_differ`; in that test
+    the plain transfer after the same sequence still lands and the trustee takes it, which
+    is the state before. **Alternative:** the trustee is the custodian and is trusted with
+    what it holds; no expected terms. **To reverse:** delete the `deposit` action and the
+    one clause in `arrive` (and the plugin goes back to `transfer`).
 47. **R1 to R6, done.** The declared layout of an address row is held to the service's by a
     test in this package (`the_declared_layout_of_an_address_row_is_this_services`: table
     number, key, bytes, and `getEscrow`). Billing's privileged read refuses, in release
@@ -262,5 +277,5 @@ callers' use of it), **large** (the storage layout or every caller).
 
 ### From the review, not fixed
 
-- The carried-terms flag of 46.
+- The page-to-press carrying of the terms a deposit states (46).
 - Mint and burn's cost (41).

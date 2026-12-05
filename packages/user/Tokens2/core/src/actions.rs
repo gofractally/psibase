@@ -37,6 +37,15 @@ pub enum Action {
     /// THE RULE. Moves `amount` of `token` from one address to another;
     /// `flags` are `flag` bits.
     Transfer { token: Tid, from: Addr, to: Addr, amount: Amount, memo: String, data: Vec<u8>, flags: u8 },
+    /// THE RULE, WITH THE TERMS THE DEPOSITOR EXPECTS: a `Transfer` that
+    /// is refused where `to` is an escrow in somebody else's namespace
+    /// (its trustee is not the sender) whose terms, the row's or those it
+    /// would open with, are not exactly `terms`. What a depositor was
+    /// shown is then what is enforced: a trustee cannot have changed the
+    /// row's terms under its public offer between the look and the
+    /// deposit. To an own balance, to retired, or into an escrow the
+    /// sender is the trustee of, `terms` is not looked at.
+    Deposit { token: Tid, from: Addr, to: Addr, amount: Amount, memo: String, data: Vec<u8>, flags: u8, terms: u8 },
     /// From the `nft` service and nobody else: an NFT this service issued
     /// moved, by somebody else's act. `what` is one of `owned::moved`.
     /// Keeps the token's issuer and the lists of who controls which token.
@@ -77,16 +86,19 @@ pub fn execute<L: Ledger>(l: &mut L, service: Account, sender: Account, action: 
     match action {
         Action::Create { precision, max_issued } => create(l, service, sender, *precision, *max_issued).map(Some),
         Action::Mint { token, amount, memo } => {
-            transfer(l, sender, *token, None, &Addr::unissued(sender), &Addr::own(sender), *amount, memo, &[], 0)
+            transfer(l, sender, *token, None, &Addr::unissued(sender), &Addr::own(sender), *amount, memo, &[], 0, None)
         }
         Action::Burn { token, amount, memo } => {
             // The retired address is the issuer's, and the token row says
             // who that is. The row is handed on: it is read once.
             let t = get_token(l, *token)?;
-            transfer(l, sender, *token, Some(t), &Addr::own(sender), &Addr::retired(t.issuer), *amount, memo, &[], 0)
+            transfer(l, sender, *token, Some(t), &Addr::own(sender), &Addr::retired(t.issuer), *amount, memo, &[], 0, None)
         }
         Action::Transfer { token, from, to, amount, memo, data, flags } => {
-            transfer(l, sender, *token, None, from, to, *amount, memo, data, *flags)
+            transfer(l, sender, *token, None, from, to, *amount, memo, data, *flags, None)
+        }
+        Action::Deposit { token, from, to, amount, memo, data, flags, terms } => {
+            transfer(l, sender, *token, None, from, to, *amount, memo, data, *flags, Some(*terms))
         }
         Action::NftMoved { nft, what, from, to } => nft_moved(l, sender, *nft, *what, *from, *to),
         Action::SetState { token, state } => set_state(l, sender, *token, *state),
@@ -401,6 +413,7 @@ fn arrive<L: Ledger>(
     memo: &str,
     data: &[u8],
     flags: u8,
+    expect: Option<u8>,
 ) -> Result<Dest> {
     let wait = flags & flag::WAIT != 0;
     if to.kind == kind::RETIRED {
@@ -481,6 +494,11 @@ fn arrive<L: Ledger>(
             }
         }
     };
+    // THE TERMS THE DEPOSITOR EXPECTS, where it states them and pays into
+    // somebody else's namespace: the row's own, or those it opens with.
+    if let Some(expected) = expect {
+        require(sender == to.trustee || opens_with == expected, Error::TermsDiffer)?;
+    }
     // The trustee and the beneficiary always deposit. Anybody else only
     // where the third-party bit says so, or by the issuer's right.
     if !to.has(sender) {
@@ -510,7 +528,9 @@ fn arrive<L: Ledger>(
 /// `BENEFICIARY_PROVES` on that row. (The two standing orders are set
 /// and cleared by `set_order` alone.)
 ///
-/// `t` is the token row if the caller has read it already.
+/// `t` is the token row if the caller has read it already. `expect`:
+/// the terms a depositor expects of the escrow it pays into
+/// (`Action::Deposit`).
 #[allow(clippy::too_many_arguments)]
 fn transfer<L: Ledger>(
     l: &mut L,
@@ -523,6 +543,7 @@ fn transfer<L: Ledger>(
     memo: &str,
     data: &[u8],
     flags: u8,
+    expect: Option<u8>,
 ) -> Result<Option<Tid>> {
     require(amount > 0, Error::ZeroAmount)?;
     check_memo(memo)?;
@@ -538,7 +559,7 @@ fn transfer<L: Ledger>(
 
     let mut w = Work::new(l, token, t);
     let source = leave(&mut w, sender, from, amount)?;
-    let dest = arrive(&mut w, sender, from, to, amount, memo, data, flags)?;
+    let dest = arrive(&mut w, sender, from, to, amount, memo, data, flags, expect)?;
 
     // ---- move them ----
     let (from_terms, from_orders) = match source {

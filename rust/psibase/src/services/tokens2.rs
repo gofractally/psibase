@@ -247,6 +247,15 @@ pub mod Service {
         unimplemented!()
     }
 
+    /// `transfer`, stating the terms the depositor expects of the escrow
+    /// it pays into: refused where `to` is an escrow in somebody else's
+    /// namespace whose terms (the row's, or those it would open with)
+    /// are not exactly `terms`.
+    #[action]
+    fn deposit(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>, flags: u8, terms: u8) {
+        unimplemented!()
+    }
+
     /// Sets or clears the sender's own standing order for merkle events
     /// on an address it is a party of. Where the address has no row, its
     /// trustee's call opens it, empty, with `terms` (or the trustee's

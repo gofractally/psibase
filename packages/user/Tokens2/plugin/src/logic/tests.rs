@@ -792,8 +792,20 @@ fn what_a_custodian_would_take_and_holds_is_one_query_and_the_escrows_own_terms_
     assert!(custody_query("carol", 7, "exchange\" } evil", 16).is_err());
     assert!(custody_query("Car ol", 7, "exchange", 16).is_err());
 
-    let read = |answer: &str| custody_from_json(&format!(r#"{{"data":{answer}}}"#)).unwrap();
+    let terms_read = |answer: &str| custody_from_json(&format!(r#"{{"data":{answer}}}"#)).unwrap().terms;
+    // (The raw terms are checked by themselves, just below; the cases
+    // after that compare everything else.)
+    let read = |answer: &str| Custody { terms: None, ..custody_from_json(&format!(r#"{{"data":{answer}}}"#)).unwrap() };
     let exchange = EXCHANGE_TERMS;
+    // THE TERMS A DEPOSIT STATES THAT IT EXPECTS: the row's where there is
+    // a row, whatever is offered now; else the offer's; else none.
+    let row_terms = terms::TRUSTEE_WITHDRAWS | terms::KEEP_ZERO;
+    assert_eq!(terms_read(&format!(r#"{{"offer":{exchange},"address":null,"token":{{"precision":2}}}}"#)), Some(exchange));
+    assert_eq!(
+        terms_read(&format!(r#"{{"offer":{exchange},"address":{{"amount":"0","terms":{row_terms},"orders":0}},"token":{{"precision":2}}}}"#)),
+        Some(row_terms)
+    );
+    assert_eq!(terms_read(r#"{"offer":null,"address":null,"token":{"precision":2}}"#), None);
     let custody = |takes_deposits, withdrawable, whole_only, opened, held: &str| Custody {
         takes_deposits,
         withdrawable,
@@ -801,6 +813,7 @@ fn what_a_custodian_would_take_and_holds_is_one_query_and_the_escrows_own_terms_
         opened,
         frozen: false,
         held: held.into(),
+        terms: None,
     };
     // No escrow yet: the offer's terms. An exchange's: taken, the user's
     // to take back, in part.

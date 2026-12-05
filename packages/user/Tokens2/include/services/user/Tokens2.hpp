@@ -142,6 +142,17 @@ namespace UserService
                     psibase::Memo             memo,
                     std::vector<std::uint8_t> data,
                     std::uint8_t              flags);
+      /// `transfer`, stating the terms the depositor expects of the escrow it
+      /// pays into: refused where `to` is an escrow in somebody else's
+      /// namespace whose terms are not exactly `terms`.
+      void deposit(std::uint32_t             token_id,
+                   Tokens2Address            from,
+                   Tokens2Address            to,
+                   Quantity                  amount,
+                   psibase::Memo             memo,
+                   std::vector<std::uint8_t> data,
+                   std::uint8_t              flags,
+                   std::uint8_t              terms);
       /// Sets or clears the sender's own standing order for merkle events on
       /// an address it is a party of; where the address has no row, its
       /// trustee's call opens it, empty, with `terms`.
@@ -219,6 +230,7 @@ namespace UserService
       method(mint, token_id, amount, memo),
       method(burn, token_id, amount, memo),
       method(transfer, token_id, from, to, amount, memo, data, flags),
+      method(deposit, token_id, from, to, amount, memo, data, flags, terms),
       method(setOrder, token_id, address, on, terms),
       method(freeze, token_id, address, frozen),
       method(setState, token_id, state),

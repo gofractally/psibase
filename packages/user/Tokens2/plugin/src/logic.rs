@@ -301,6 +301,10 @@ pub struct Custody {
     pub frozen: bool,
     /// What is held for the user there now, as the token writes amounts.
     pub held: String,
+    /// The escrow's terms as the service keeps them (`tokens2_core::terms`):
+    /// the row's if there is one, else the custodian's offer; none if
+    /// neither. What a deposit states that it expects.
+    pub terms: Option<u8>,
 }
 
 /// One query for [`Custody`]: what `custodian` offers for the kind, the
@@ -366,6 +370,7 @@ pub fn custody_from_json(json: &str) -> Result<Custody> {
         opened: data.address.is_some(),
         frozen,
         held: decimal::format(held, precision),
+        terms,
     })
 }
 
