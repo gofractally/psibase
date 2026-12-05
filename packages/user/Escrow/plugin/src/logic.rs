@@ -6,9 +6,8 @@ use escrow_core::{MAX_DESCRIPTION, MAX_EXPIRY, MAX_MEMO};
 use psibase::AccountNumber;
 use serde::Deserialize;
 
-/// A SEED FOR A NEW TICKET from a random number: any but 0 (the buyer's
-/// funding row under seed 0 would be the address with no tag). `None`:
-/// draw again. The escrow makes the ticket's id at `open`, from the
+/// A SEED FOR A NEW TICKET, as the caller drew it: any number but 0 (the
+/// buyer's funding row under seed 0 would be the address with no tag). The escrow makes the ticket's id at `open`, from the
 /// block's time, the buyer's account and this seed.
 pub fn seed_from(random: u32) -> Option<u32> {
     (random != 0).then_some(random)
@@ -83,6 +82,17 @@ pub fn term(seconds: u32) -> Result<u32, ErrorType> {
         return Err(ErrorType::TermTooLong);
     }
     Ok(seconds)
+}
+
+/// A funding row's tag as a page gave it: 32 hex digits, not all zero.
+pub fn funding_tag(text: &str) -> Result<String, ErrorType> {
+    ticket(text)
+}
+
+/// Whether a row the user holds for somebody is one it set aside for the
+/// escrow: `{user, escrow, FUNDING, a tag}`.
+pub fn is_set_aside(me: &str, escrow: &str, trustee: &str, beneficiary: &str, kind: u8, tag: &str) -> bool {
+    trustee == me && beneficiary == escrow && kind == escrow_core::KIND_FUNDING && !tag.is_empty()
 }
 
 /// The three accounts of a deal: all different.
@@ -219,6 +229,18 @@ mod tests {
         for bad in ["", "xyz", &"0".repeat(32), &"g".repeat(32), &"1".repeat(31), &"1".repeat(33)] {
             assert!(matches!(ticket(bad), Err(ErrorType::InvalidTicket(_))), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_row_set_aside_for_the_escrow_is_the_users_own_under_a_tag() {
+        let tag = seed_tag(7);
+        assert!(is_set_aside("alice", "escrow", "alice", "escrow", 16, &tag));
+        assert!(!is_set_aside("alice", "escrow", "alice", "escrow", 17, &tag), "another kind");
+        assert!(!is_set_aside("alice", "escrow", "alice", "exchange", 16, &tag), "for another app");
+        assert!(!is_set_aside("alice", "escrow", "escrow", "alice", 16, &tag), "a row the escrow holds for the user");
+        assert!(!is_set_aside("alice", "escrow", "alice", "escrow", 16, ""), "no tag");
+        assert_eq!(funding_tag(&tag), Ok(tag));
+        assert!(funding_tag("7").is_err());
     }
 
     #[test]

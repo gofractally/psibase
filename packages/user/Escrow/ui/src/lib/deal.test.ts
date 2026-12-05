@@ -6,6 +6,7 @@ import {
     durationText,
     formatUnits,
     memoBytes,
+    newSeed,
     statesOf,
     stepsOf,
     termSeconds,
@@ -163,6 +164,12 @@ describe("small things", () => {
         expect(termSeconds("366", "days")).toBeNull();
         expect(termSeconds("1.5", "days")).toBeNull();
         expect(termSeconds("3", "weeks")).toBeNull();
+    });
+    it("a seed is 32 bits and never 0", () => {
+        const draws = [0, 0, 7];
+        expect(newSeed(() => draws.shift()!)).toBe(7);
+        expect(newSeed(() => 0xffffffff)).toBe(0xffffffff);
+        expect(newSeed(() => -1)).toBe(0xffffffff);
     });
     it("a memo is counted in bytes", () => {
         expect(memoBytes("abc")).toBe(3);

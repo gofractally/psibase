@@ -17,7 +17,6 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 wit-bindgen-rt.workspace = true
-rand = "0.9.1"
 psibase-user-workspace-hack.workspace = true
 
 [lib]

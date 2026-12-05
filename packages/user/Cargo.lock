@@ -1477,7 +1477,6 @@ dependencies = [
  "psibase-user-workspace-hack",
  "psibase_plugin",
  "psio",
- "rand 0.9.2",
  "serde",
  "serde_json",
  "thiserror 2.0.18",

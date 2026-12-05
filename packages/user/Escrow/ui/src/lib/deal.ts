@@ -184,3 +184,18 @@ export const memoBytes = (text: string): number =>
 export function walletRowsUrl(root: string, tokenId: number): string {
     return `${root}/token/${tokenId}/addresses`;
 }
+
+/**
+ * A NEW DEAL'S SEED: 32 random bits, not 0. THE ONE PLACE a deal's seed is
+ * made. The escrow makes the ticket's id from the block's time, the buyer
+ * and this seed. (Drawn by the page and handed to the plugin: the host
+ * runs a plugin call again after asking the key vault, and a plugin that
+ * drew a new number each run would never build the transaction that was
+ * signed.)
+ */
+export function newSeed(random: () => number = () => crypto.getRandomValues(new Uint32Array(1))[0]!): number {
+    for (;;) {
+        const seed = random() >>> 0;
+        if (seed !== 0) return seed;
+    }
+}

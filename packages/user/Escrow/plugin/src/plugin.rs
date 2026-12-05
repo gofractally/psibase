@@ -32,6 +32,7 @@ impl TrustConfig for EscrowPlugin {
                 "Releasing what the escrow holds for a deal to the seller, or refunding it to the buyer",
                 "Accepting a settlement, and dividing a disputed deal you are the agent of",
                 "Claiming a deal's funds after its expiry, taking back a release the seller did not collect, and collecting what was released to you",
+                "Seeing what you set aside for the escrow and opened no deal with, and taking it back",
             ],
         }
     }
@@ -66,17 +67,6 @@ fn set_aside(token_id: u32, seed_tag: &str, amount: &str, memo: &str) -> Result<
     wallet::transfer::set_aside(token_id, &Escrow::SERVICE.to_string(), KIND_FUNDING, seed_tag, amount, memo, None)
 }
 
-/// A NEW TICKET'S SEED, drawn here at random. (The one place: the escrow
-/// makes the id itself at `open`, from the block's time, the buyer and
-/// this seed, so the id is not known while the transaction is built.)
-fn new_seed() -> u32 {
-    loop {
-        if let Some(seed) = logic::seed_from(rand::random()) {
-            return seed;
-        }
-    }
-}
-
 impl Agents for EscrowPlugin {
     #[psibase_plugin::authorized(Medium)]
     fn register(description: String) -> Result<(), Error> {
@@ -94,14 +84,17 @@ impl Agents for EscrowPlugin {
 
 impl Deals for EscrowPlugin {
     #[psibase_plugin::authorized(High)]
-    fn open_deal(seller: String, agent: String, token_id: u32, amount: String, term_seconds: u32, memo: String) -> Result<String, Error> {
+    fn open_deal(seller: String, agent: String, token_id: u32, amount: String, term_seconds: u32, memo: String, seed: u32) -> Result<String, Error> {
         let buyer = logic::account(&me()?)?;
         let (seller, agent) = (logic::account(&seller)?, logic::account(&agent)?);
         logic::parties(buyer, seller, agent)?;
         let term = logic::term(term_seconds)?;
         let units_asked = logic::nonzero(&amount, precision_of(token_id)?)?;
         let memo_checked = logic::memo(&memo)?;
-        let seed = new_seed();
+        // (Nothing here may differ between two runs of this call: the
+        // host runs it again after asking the key vault, and signs what
+        // one run built. So the seed is the caller's.)
+        let seed = logic::seed_from(seed).ok_or(ErrorType::ZeroSeed)?;
         // ONE TRANSACTION: the buyer's transfer into its funding row
         // under the seed, then the escrow's pull out of it.
         set_aside(token_id, &logic::seed_tag(seed), &amount, &memo)?;
@@ -192,6 +185,35 @@ impl Deals for EscrowPlugin {
             Escrow::add_to_tx().finish(ticket);
         }
         Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn set_aside_rows(token_id: u32) -> Result<Vec<exports::deals::SetAsideRow>, Error> {
+        let me = me()?;
+        let escrow = Escrow::SERVICE.to_string();
+        // The user's own rows are the token wallet's to read: its plugin
+        // answers them for the user (the rows the user is the trustee of).
+        let page = wallet::queries::addresses(token_id, 100, None, Some(""))?;
+        Ok(page
+            .rows
+            .into_iter()
+            .filter(|r| logic::is_set_aside(&me, &escrow, &r.trustee, &r.beneficiary, r.kind, &r.tag))
+            .map(|r| exports::deals::SetAsideRow { seed: r.tag, amount: r.amount })
+            .collect())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn take_back(token_id: u32, seed: String) -> Result<(), Error> {
+        let me = me()?;
+        let escrow = Escrow::SERVICE.to_string();
+        let tag = logic::funding_tag(&seed)?;
+        let page = wallet::queries::addresses(token_id, 100, None, Some(""))?;
+        let row = page
+            .rows
+            .into_iter()
+            .find(|r| r.tag == tag && logic::is_set_aside(&me, &escrow, &r.trustee, &r.beneficiary, r.kind, &r.tag))
+            .ok_or(ErrorType::NothingSetAside)?;
+        wallet::transfer::take_back(token_id, &escrow, KIND_FUNDING, &tag, &row.amount, "")
     }
 
     #[psibase_plugin::authorized(Low)]

@@ -159,3 +159,8 @@ export const getToken = async (id: number) =>
 
 /** The query a live subscription runs: small, and the same for anybody. */
 export const LIVE_QUERY = `query { agents(first: 1) { pageInfo { hasNextPage } } }`;
+
+/** The block the node's answers are read at now. */
+export const getHeadBlock = async () =>
+    z.object({ headBlock: z.number() }).parse(await ask(`query { headBlock }`))
+        .headBlock;

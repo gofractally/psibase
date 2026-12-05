@@ -64,7 +64,12 @@ export const TicketPage = () => {
 
     if (!/^[0-9a-f]{32}$/.test(id)) return <p data-testid="no-ticket">This is not a ticket&apos;s id.</p>;
     if (isPending) return <p className="text-muted-foreground">Reading the ticket…</p>;
-    if (error) return <p className="text-destructive" data-testid="error">{error.message}</p>;
+    if (error)
+        return /being built/.test(error.message) ? (
+            <p className="text-muted-foreground" data-testid="indexing">The history is being indexed. This page asks again by itself.</p>
+        ) : (
+            <p className="text-destructive" data-testid="error">{error.message}</p>
+        );
     if (!data.ticket)
         return (
             <p data-testid="no-ticket">

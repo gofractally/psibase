@@ -328,26 +328,39 @@ mod service {
         }
     }
 
-    /// The stored events of a ticket id from both sources, merged and cut
-    /// into deals. Refused where there are more than a query reads.
-    fn deals_of(id: u128) -> async_graphql::Result<Vec<Deal>> {
-        let tag = id_text(id);
-        let too_long = || async_graphql::Error::new("this ticket has more history than a query reads");
-        let mut transfers = Vec::new();
+    /// One read of the token service's stored transfers of the escrow's
+    /// rows under a tag, all pages of it, into `found` by event number.
+    fn transfers_of(tag: &str, token: Option<u32>, kind: Option<u8>, found: &mut std::collections::BTreeMap<u64, logic::Transfer>) -> async_graphql::Result<()> {
         let mut after = 0;
         loop {
-            let json = r_tokens2::Wrapper::call().eventsOf(ESCROW, None, None, Some(tag.clone()), after, 100);
+            let json = r_tokens2::Wrapper::call().eventsOf(ESCROW, token, kind, Some(tag.to_string()), after, 100);
             let page = logic::transfers_from_json(&json).map_err(async_graphql::Error::new)?;
             let (count, last) = (page.len(), page.last().map(|t| t.rowid));
-            transfers.extend(page);
+            found.extend(page.into_iter().map(|t| (t.rowid, t)));
             if count < 100 {
-                break;
+                return Ok(());
             }
-            if transfers.len() >= MAX_EVENTS {
-                return Err(too_long());
+            if found.len() >= MAX_EVENTS {
+                return Err(async_graphql::Error::new("this ticket has more history than a query reads"));
             }
             after = last.unwrap_or(after);
         }
+    }
+
+    /// The stored events of a ticket id from both sources, merged and cut
+    /// into deals. Refused where there are more than a query reads.
+    ///
+    /// The token service reads one ticket's transfers from an index when
+    /// it is given the token, the kind and the tag: so they are asked for
+    /// under each token the ticket is known by (its row's, `token`, and
+    /// those its own events name) and each of the two kinds, and a
+    /// movement from the held row to a released one, which is in both
+    /// answers, is counted once. A ticket that is over and has no event
+    /// of the escrow's own is known by no token: its transfers are then
+    /// asked for by the tag alone, which the token service answers by
+    /// going through the escrow's transfers.
+    fn deals_of(id: u128, token: Option<u32>) -> async_graphql::Result<Vec<Deal>> {
+        let tag = id_text(id);
         let mut stepped = Vec::new();
         let mut after = 0;
         loop {
@@ -360,11 +373,23 @@ mod service {
                 break;
             }
             if stepped.len() >= MAX_EVENTS {
-                return Err(too_long());
+                return Err(async_graphql::Error::new("this ticket has more history than a query reads"));
             }
             after = last.unwrap_or(after);
         }
-        Ok(logic::deals(ESCROW.value, logic::merge(ESCROW.value, transfers, stepped)))
+        let mut tokens: Vec<u32> = token.into_iter().chain(stepped.iter().map(|s| s.token)).collect();
+        tokens.sort();
+        tokens.dedup();
+        let mut transfers = std::collections::BTreeMap::new();
+        if tokens.is_empty() {
+            transfers_of(&tag, None, None, &mut transfers)?;
+        }
+        for token in tokens.into_iter().take(4) {
+            for kind in [KIND_HELD, KIND_RELEASED] {
+                transfers_of(&tag, Some(token), Some(kind), &mut transfers)?;
+            }
+        }
+        Ok(logic::deals(ESCROW.value, logic::merge(ESCROW.value, transfers.into_values().collect(), stepped)))
     }
 
     struct Query {
@@ -458,7 +483,7 @@ mod service {
                     return Ok(Some(open_ticket(asker, row, access)));
                 }
             }
-            let deals = deals_of(id)?;
+            let deals = deals_of(id, row.as_ref().map(|r| r.token))?;
             let open = row.as_ref().map(|r| (parties(r), r.disputed));
             Ok(logic::pick(Some(asker), open, &deals)
                 .and_then(|picked| picked.deal.map(|deal| past_ticket(asker, id, deal, picked.access))))
@@ -474,8 +499,9 @@ mod service {
         /// full (`ticket`); null for anybody else.
         async fn history(&self, ticket: String, first: Option<i32>, after: Option<String>) -> async_graphql::Result<Option<Connection<String, Line>>> {
             let (Some(asker), Some(id)) = (self.asker(), id_value(&ticket)) else { return Ok(None) };
-            let open = ticket_row(id).map(|r| (parties(&r), r.disputed));
-            let deals = deals_of(id)?;
+            let row = ticket_row(id);
+            let open = row.as_ref().map(|r| (parties(r), r.disputed));
+            let deals = deals_of(id, row.as_ref().map(|r| r.token))?;
             let Some(picked) = logic::pick(Some(asker), open, &deals) else { return Ok(None) };
             if picked.access != Access::Full {
                 return Ok(None);
@@ -521,6 +547,15 @@ mod service {
                 seek = next;
             }
             Ok(WaitingList { rows, more: false })
+        }
+
+        /// The head block's number, as this answer was read. A page that
+        /// was told of a step by an event of block N asks again once this
+        /// is N or more: events are sent while their block is still being
+        /// built, and a query reads what is in a finished block.
+        async fn head_block(&self) -> u32 {
+            let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+            kv_get::<StatusRow, _>(&native, &status_key()).ok().flatten().and_then(|status| status.head).map_or(0, |head| head.header.blockNum)
         }
 
         /// What is public of a token: what it takes to show an amount.

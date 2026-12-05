@@ -3,8 +3,8 @@ import { useNavigate } from "react-router-dom";
 
 import { AccountName } from "@/components/account-name";
 
-import { act, useAct, useAgents, useShown, useToken } from "@/hooks/use-escrow";
-import { durationText, memoBytes, termSeconds, tokenLabel } from "@/lib/deal";
+import { act, useAct, useAgents, useSetAside, useShown, useToken } from "@/hooks/use-escrow";
+import { durationText, memoBytes, newSeed, termSeconds, tokenLabel } from "@/lib/deal";
 import { escrow } from "@/lib/plugin";
 import { getTickets } from "@/lib/queries";
 
@@ -13,6 +13,55 @@ import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 
 const NAME = /^[a-z][a-z0-9-]{0,17}$/;
+
+/**
+ * FUNDS SET ASIDE AND NOT OPENED. Opening here is one transaction, so
+ * nothing is left set aside by this page; an account that funded a row
+ * for the escrow some other way finds it here, per token, and takes it
+ * back. The rows are the account's own (it is their trustee): the wallet
+ * lists them on the token's Addresses page, under what the account holds
+ * for others.
+ */
+const SetAside = ({ tokenId, label }: { tokenId: number | null; label: string }) => {
+    const [asked, setAsked] = useState<number | null>(null);
+    const rows = useSetAside(tokenId, tokenId !== null && asked === tokenId);
+    const { mutate, isPending } = useAct();
+    if (tokenId === null) return null;
+    return (
+        <div className="text-muted-foreground space-y-2 pt-4 text-xs" data-testid="set-aside">
+            {asked !== tokenId ? (
+                <button type="button" className="underline" data-testid="look-set-aside" onClick={() => setAsked(tokenId)}>
+                    Look for {label} set aside for the escrow with no deal opened
+                </button>
+            ) : rows.isPending ? (
+                <p>Reading your rows from the wallet…</p>
+            ) : rows.error ? (
+                <p className="text-destructive">{rows.error.message}</p>
+            ) : rows.data.length === 0 ? (
+                <p data-testid="none-set-aside">Nothing is set aside in {label}.</p>
+            ) : (
+                <ul className="space-y-1">
+                    {rows.data.map((row) => (
+                        <li key={row.seed} data-testid="set-aside-row" className="flex items-center gap-2">
+                            <span>
+                                {row.amount} {label} under {row.seed.replace(/^0+/, "")}
+                            </span>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isPending}
+                                onClick={() => mutate(act(escrow.deals.takeBack, [tokenId, row.seed], { doing: "Taking it back", done: "Taken back", failed: "Not taken back" }))}
+                            >
+                                Take back
+                            </Button>
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </div>
+    );
+};
 
 /**
  * Opening a deal, as the buyer. The form is filled in, then THE DEAL IS
@@ -87,7 +136,7 @@ export const NewDealPage = () => {
                     <Button
                         disabled={isPending}
                         data-testid="open-deal"
-                        onClick={() => mutate(act(escrow.deals.openDeal, [seller, agent, tokenId, amount.trim(), term, memo], { doing: "Opening the deal", done: "The deal is open", failed: "The deal was not opened" }))}
+                        onClick={() => mutate(act(escrow.deals.openDeal, [seller, agent, tokenId, amount.trim(), term, memo, newSeed()], { doing: "Opening the deal", done: "The deal is open", failed: "The deal was not opened" }))}
                     >
                         Open deal with @{seller}
                     </Button>
@@ -168,6 +217,7 @@ export const NewDealPage = () => {
             <Button type="submit" disabled={!ready} data-testid="review-deal">
                 Review the deal
             </Button>
+            <SetAside tokenId={tokenId !== null && token.data ? tokenId : null} label={label} />
         </form>
     );
 };

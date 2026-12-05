@@ -3,9 +3,11 @@ import { createContext, useContext, useEffect, useState } from "react";
 
 import { AccountChangedError, account } from "@psibase/common-lib";
 
+import { escrow } from "@/lib/plugin";
 import {
     LIVE_QUERY,
     getAgents,
+    getHeadBlock,
     getTicket,
     getTickets,
     getToken,
@@ -61,6 +63,30 @@ export function useLive(user: string | null | undefined): boolean {
         let timer: ReturnType<typeof setTimeout> | undefined;
         let attempt = 0;
 
+        // AN EVENT COMES BEFORE ITS BLOCK IS DONE (the node sends a
+        // block's events a transaction at a time, while the block is
+        // being built), and a query reads finished blocks: asked at once,
+        // it would answer what was there before the step. So what the
+        // page read is read again when the node's head has reached the
+        // event's block (asked for, a few times a second, for at most 6
+        // seconds; then read again in any case).
+        let wanted = 0;
+        let settling = false;
+        const settle = async (block: number) => {
+            wanted = Math.max(wanted, block);
+            if (settling) return;
+            settling = true;
+            try {
+                for (let i = 0; i < 20 && !disposed; i++) {
+                    const head = await getHeadBlock().catch(() => 0);
+                    if (head >= wanted) break;
+                    await new Promise((resolve) => setTimeout(resolve, 300));
+                }
+            } finally {
+                settling = false;
+            }
+            if (!disposed) void client.invalidateQueries({ queryKey: [KEY] });
+        };
         const again = (ms: number) => {
             stop?.();
             stop = undefined;
@@ -81,7 +107,7 @@ export function useLive(user: string | null | undefined): boolean {
                         void client.invalidateQueries({ queryKey: [KEY] });
                         return;
                     case "events":
-                        void client.invalidateQueries({ queryKey: [KEY] });
+                        void settle(message.block);
                         return;
                     case "reset":
                     case "gap":
@@ -143,7 +169,27 @@ export const useTicket = (id: string) => {
     return useQuery({
         queryKey: [KEY, user, "ticket", id],
         queryFn: () => getTicket(id),
-        refetchInterval: fallback(live),
+        // (An answer that was refused is asked for again: the token
+        // service refuses a ticket's history while its index is built.)
+        retry: false,
+        refetchInterval: (query) =>
+            query.state.error ? 5000 : fallback(live),
+    });
+};
+
+/**
+ * What the account set aside for the escrow in a token and opened no deal
+ * with: its own rows, read for it by the token wallet's plugin (which asks
+ * the account, the first time, whether the escrow app may use the wallet:
+ * so it is read only when the account asks for it, `enabled`).
+ */
+export const useSetAside = (tokenId: number | null, enabled: boolean) => {
+    const { user } = useShown();
+    return useQuery({
+        queryKey: [KEY, user, "set-aside", tokenId],
+        queryFn: () => callPluginFunction(escrow.deals.setAsideRows, [tokenId!]),
+        enabled: enabled && tokenId !== null,
+        retry: false,
     });
 };
 

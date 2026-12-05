@@ -32,6 +32,7 @@ class Deals extends PluginInterface {
                 amount: Decimal,
                 termSeconds: number,
                 memo: string,
+                seed: number,
             ],
             Ticket
         >("openDeal");
@@ -76,6 +77,17 @@ class Deals extends PluginInterface {
     }
     get collect() {
         return this._call<[ticket: Ticket]>("collect");
+    }
+    /** What the user set aside for the escrow in a token and opened no deal with. */
+    get setAsideRows() {
+        return this._call<
+            [tokenId: number],
+            { seed: string; amount: Decimal }[]
+        >("setAsideRows");
+    }
+    /** Takes all of such a row back into the user's balance. */
+    get takeBack() {
+        return this._call<[tokenId: number, seed: string]>("takeBack");
     }
     get finish() {
         return this._call<[ticket: Ticket]>("finish");

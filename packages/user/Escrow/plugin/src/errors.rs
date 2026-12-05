@@ -28,4 +28,8 @@ pub enum ErrorType {
     SameParty,
     #[error("Nothing of this ticket waits for you to collect")]
     NothingToCollect,
+    #[error("A deal's seed is a number other than 0")]
+    ZeroSeed,
+    #[error("Nothing is set aside for the escrow under this seed")]
+    NothingSetAside,
 }
