@@ -257,6 +257,8 @@ OPERATIONS.stuck = OPERATIONS.cpp;
 OPERATIONS.off = OPERATIONS.cpp;
 OPERATIONS.nospan = OPERATIONS.cpp;
 OPERATIONS.minute = OPERATIONS.cpp;
+// And one whose store has segments pinned in memory.
+OPERATIONS.pinned = OPERATIONS.cpp;
 OPERATIONS.large = Object.fromEntries(Object.entries(OPERATIONS.cpp).map(([kind, rate]) => [kind, rate * 20]));
 OPERATIONS.huge = Object.fromEntries(Object.entries(OPERATIONS.cpp).map(([kind, rate]) => [kind, rate * 60]));
 export const SCENARIOS = Object.keys(OPERATIONS);
@@ -345,6 +347,9 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
         if (s.scenario === "rust") return [readOnly(0), readOnly(1), readOnly(2), readOnly(3), readOnly(4), active(5), active(6), { ...free }];
         const out = [];
         for (let i = 0; i < 9; ++i) out.push(readOnly(i));
+        // The `pinned` scenario: the C++ one with two of its read-only
+        // segments pinned in memory (no node pins anything yet).
+        if (s.scenario === "pinned") for (const i of [1, 6]) out[i].flags |= FLAGS.pinned;
         if (turn === 200) out[5] = { flags: FLAGS.readOnly, freed: 17 * MIB, age: out[5].age };
         else if (turn > 200) out[5] = { ...free, age: turn - 200 };
         for (let i = 9; i < 13; ++i) out.push(active(i));
@@ -390,7 +395,8 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
             readOnly: all.filter((x) => x.flags & FLAGS.readOnly && !(x.flags & FLAGS.pending)).length,
             pending: count(FLAGS.pending),
             queued: count(FLAGS.queued),
-            compactable: all.filter((x) => x.flags === FLAGS.readOnly && x.freed >= COMPACT_AT).length,
+            // (A pinned read-only segment is taken from 4 MiB freed, as the store's rules have it.)
+            compactable: all.filter((x) => (x.flags & ~FLAGS.pinned) === FLAGS.readOnly && x.freed >= (x.flags & FLAGS.pinned ? 4 * MIB : COMPACT_AT)).length,
             // Freed bytes of every segment that is not free, to the 64 below as the map has them.
             reclaimable: all.filter((x) => !(x.flags & FLAGS.free)).reduce((sum, x) => sum + Math.floor(x.freed / 64) * 64, 0),
         };
@@ -456,7 +462,7 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
             segments_read_only: store.readOnly,
             segments_pending: store.pending,
             segments_queued: store.queued,
-            segments_pinned: 0,
+            segments_pinned: segments(t).filter((x) => x.flags & FLAGS.pinned).length,
             segments_compactable: store.compactable,
             reclaimable: store.reclaimable,
             // A reader that is stuck holds back one position more each second, until it lets go.

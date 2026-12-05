@@ -277,10 +277,11 @@ export const SegmentMap = memo(function SegmentMap({
                     ) : null}
                     {/* Always said, also when there are none: a reader who looks for the pinned ones should not have to guess. */}
                     <li data-testid={`${testId}-legend-pinned`}>
-                        <span className="viz-swatch viz-pinned mr-1.5" style={{ background: STATE_COLOR["read-only"] }} />
+                        {/* A swatch of no state's colour: a pinned segment can be in any state. */}
+                        <span className="viz-swatch viz-pinned mr-1.5" style={{ background: "color-mix(in oklab, var(--viz-ink) 22%, transparent)" }} />
                         {total?.pinned
                             ? `Bar at the top: pinned in memory (${plural(total.pinned, "segment", "segments")})`
-                            : "Bar at the top: pinned in memory (none: this store pins nothing)"}
+                            : "Bar at the top: pinned in memory (none pinned)"}
                     </li>
                     {size === 1 && segmentSize && total?.readOnly ? (
                         <li data-testid={`${testId}-legend-line`}>
