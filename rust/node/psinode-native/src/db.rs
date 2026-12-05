@@ -731,6 +731,12 @@ impl SharedDatabase {
     pub fn set_head(&self, writer: &Writer, revision: ConstRevisionPtr) -> Result<()> {
         self.imp.set_head(writer, revision)
     }
+    /// Stores `revision` under `block_id`, as the session that made it
+    /// would have (`Session::write_revision`): for a revision that was
+    /// finished without being stored (`OwnedSession::finish_revision`).
+    pub fn write_revision(&self, writer: &Writer, block_id: &Checksum256, revision: &Revision) -> Result<()> {
+        self.imp.write_revision(writer, block_id, revision)
+    }
     /// The revision stored for `block_id`, if there is one.
     pub fn get_revision(
         &self,
@@ -750,6 +756,20 @@ impl SharedDatabase {
     /// Relies on block ids sorting by height (their first four bytes are the
     /// block number, big-endian).
     pub fn remove_revisions(&self, writer: &Writer, irreversible: &Checksum256) -> Result<()> {
+        self.remove_revisions_keeping(writer, irreversible, &|_| false)
+    }
+
+    /// Rust only: [`Self::remove_revisions`], but a revision above
+    /// `irreversible` that `keep` names stays though the revision it builds
+    /// on is not stored. That rule finds the forks that died; after a
+    /// catch-up (`fork_db`), a block of the one chain also builds on a block
+    /// whose state was never stored, and the caller knows which those are.
+    pub fn remove_revisions_keeping(
+        &self,
+        writer: &Writer,
+        irreversible: &Checksum256,
+        keep: &dyn Fn(&Checksum256) -> bool,
+    ) -> Result<()> {
         let imp = &self.imp;
         imp.owns(writer)?;
         let native_subjective = self.get_native_subjective(DbId::NativeSubjective);
@@ -815,12 +835,15 @@ impl SharedDatabase {
                 let Some(head) = &status.head else {
                     return fail("Status row is missing head information in fork");
                 };
-                if !writer.get_into(
-                    &proposed,
-                    &revision_by_id(&head.header.previous),
-                    None,
-                    None,
-                )? {
+                let id: Checksum256 = key[1..].try_into().expect("checked");
+                if !keep(&id)
+                    && !writer.get_into(
+                        &proposed,
+                        &revision_by_id(&head.header.previous),
+                        None,
+                        None,
+                    )?
+                {
                     writer.remove(&mut proposed, &key)?;
                 }
                 key.push(0);
@@ -1325,6 +1348,18 @@ impl DatabaseImpl {
         self.end_write();
         Ok(self.base_revision.clone())
     }
+    /// Rust only: `write_revision` without storing the revision under a
+    /// block id (catch-up, `fork_db`: the block is already irreversible and
+    /// the state moves on; `SharedDatabase::write_revision` stores it later
+    /// if it is to be kept).
+    fn finish_revision(&mut self) -> Result<ConstRevisionPtr> {
+        check(self.write_session.is_some(), "writeSession is missing")?;
+        check(self.writing && self.frames.is_empty(), "not final commit")?;
+        self.fold(true)?;
+        self.base_revision = Arc::new(self.work.clone_revision());
+        self.end_write();
+        Ok(self.base_revision.clone())
+    }
 
     fn abort(&mut self) {
         if self.read_only_revision.is_some() {
@@ -1667,6 +1702,15 @@ impl OwnedSession {
             return fail("Session ended; can not create revision");
         };
         let result = db.imp.borrow_mut().write_revision(block_id)?;
+        self.db = None;
+        Ok(result)
+    }
+    /// See `DatabaseImpl::finish_revision`.
+    pub fn finish_revision(mut self) -> Result<ConstRevisionPtr> {
+        let Some(db) = self.db.clone() else {
+            return fail("Session ended; can not create revision");
+        };
+        let result = db.imp.borrow_mut().finish_revision()?;
         self.db = None;
         Ok(result)
     }

@@ -61,6 +61,10 @@ pub struct Node {
     pub actions: VecDeque<Action>,
     /// The peers the link has told us about and that we have not closed.
     pub(crate) connected: Vec<PeerId>,
+    /// Catch-up (`blocknet::recv_block`): since when blocks of the past
+    /// have been taken in without being executed, and how many. `None`:
+    /// nothing waits.
+    pub(crate) catch_up_waiting: Option<(std::time::Instant, u32)>,
 
     // shortest_path_routing
     pub routing: RoutingState,
@@ -152,6 +156,7 @@ impl Node {
             chain,
             actions: VecDeque::new(),
             connected: Vec::new(),
+            catch_up_waiting: None,
             routing: RoutingState::new(),
             self_: AccountNumber::default(),
             active_producers: [None, None],
@@ -283,6 +288,14 @@ impl Node {
     }
 
     fn dispatch(&mut self, peer: PeerId, message: Message) -> ForkResult<()> {
+        // Catch-up (`blocknet::recv_block`): blocks wait only for more
+        // blocks. Whatever else comes is handled after them, as it would
+        // have been had each been executed when it came (a signature of a
+        // block's state needs that state; a routing envelope is unwrapped
+        // into this function, so what it carries is covered too).
+        if self.catch_up_waiting.is_some() && !matches!(message, Message::Block(_)) {
+            self.execute_what_waits()?;
+        }
         match message {
             // routing_base (the link consumes it; a mock link may pass it on)
             Message::Init(init) => {

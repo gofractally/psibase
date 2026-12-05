@@ -524,10 +524,24 @@ impl Node {
             self.routing.seqno_timer = None;
             self.increment_seqno();
         }
+        // Catch-up: blocks of the past that waited for more of them
+        // (`blocknet::recv_block`) are executed now if no more came.
+        if self.catch_up_deadline().is_some_and(|at| at <= Instant::now()) {
+            match self.execute_what_waits() {
+                Ok(()) => {}
+                // No `ForkResult` reaches the loop from a timer: the loop
+                // asks for this flag after every step.
+                Err(psinode_native::fork_db::ForkError::ConsensusFailure) => self.production_failure = true,
+                Err(psinode_native::fork_db::ForkError::Other(e)) => log::error!(target: "chain", "{e}"),
+            }
+        }
     }
 
     pub fn next_timer(&self) -> Option<Instant> {
-        self.routing.seqno_timer
+        match (self.routing.seqno_timer, self.catch_up_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn cache_seqno_request(&mut self, msg: &RouteSeqnoRequest) -> bool {
