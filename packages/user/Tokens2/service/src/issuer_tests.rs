@@ -886,3 +886,141 @@ fn a_cancelled_token_moves_no_more_and_is_swept(chain: psibase::Chain) -> Result
     assert!(next > token && next > kept, "{next}");
     Ok(())
 }
+
+/// A TRUSTEE'S OWN QUERY SERVICE READS WHAT ITS TRUSTEE HOLDS, AND ITS
+/// STORED TRANSFERS (gofractally/psibase#2410). A service that holds funds
+/// for others (`t2-hold`, an escrow service in small) has a query service
+/// at its sub-account (`t2-hold+1`), which must serve the rows and the
+/// transfers, memo and data included, of every address its parent is the
+/// trustee of. Only an account creates its sub-accounts, so a sender
+/// whose parent is the trustee asks as the trustee: `getEscrow`, and the
+/// query service's `heldBy` and `eventsOf` (which read the display index
+/// and the stored events, so they are called while a query is served:
+/// here by `t2-hold+1` answering an HTTP request). Anybody else is
+/// refused: the same query service asked about another trustee, another
+/// account's sub-account, a plain account, a beneficiary's sub-account.
+#[psibase::test_case(packages("Tokens2", "T2Issuers"))]
+fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use psibase::services::accounts::{NewAccountMode, Wrapper as Accounts};
+    let hold = account!("t2-hold");
+    let [alice, escrow, bob, carol, other] = accounts(&chain, &["alice", "escrow", "bob", "carol", "other"])[..] else {
+        unreachable!()
+    };
+    // Sub-accounts are made by their parents, and by nobody else.
+    let sub = |parent: AccountNumber| AccountNumber::new(parent.value + 1);
+    let make = |by: AccountNumber, name: AccountNumber| {
+        Accounts::push_from(&chain, by).newAccount(name, account!("auth-any"), NewAccountMode::RequireNew).get()
+    };
+    let refused = format!("{:#}", make(other, sub(escrow)).unwrap_err());
+    assert!(refused.to_lowercase().contains("subaccount"), "{refused}");
+    for parent in [bob, other] {
+        make(parent, sub(parent)).unwrap();
+    }
+
+    // alice issues a token. `t2-hold` holds some of it for bob and for
+    // carol, under two kinds and a tag, each funded by a transfer with a
+    // memo and data; `escrow`, another trustee, holds some for bob too.
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(0).unwrap(), 1_000_000.into()).get()?;
+    a.mint(token, 1000.into(), "".into()).get()?;
+    for trustee in [hold, escrow] {
+        open(&chain, token, trustee);
+        let t = Wrapper::push_from(&chain, trustee);
+        t.setOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT | terms::ANYONE_DEPOSITS)).get()?;
+        t.setOffer(token, kind::FIRST_FREE + 1, Some(terms::TRUSTEE_WITHDRAWS | terms::ANYONE_DEPOSITS)).get()?;
+    }
+    let data = psio::pjson::to_pjson(&vec![7u32, 11]);
+    let tag = "000000000000000000000000000000a1".to_string();
+    let for_bob = held(hold, bob, kind::FIRST_FREE);
+    let for_carol = Address { trustee: hold, beneficiary: carol, kind: kind::FIRST_FREE + 1, tag: tag.clone() };
+    let elsewhere = held(escrow, bob, kind::FIRST_FREE);
+    a.transfer(token, Address::own(alice), for_bob.clone(), 30.into(), "for bob".into(), data.clone(), 0, 0).get()?;
+    a.transfer(token, Address::own(alice), for_carol.clone(), 12.into(), "ticket 7".into(), data.clone(), 0, 0).get()?;
+    a.transfer(token, Address::own(alice), for_bob.clone(), 5.into(), "more".into(), vec![], 0, 0).get()?;
+    // (What `t2-hold` is no trustee of.)
+    a.transfer(token, Address::own(alice), elsewhere.clone(), 8.into(), "escrow's".into(), vec![], 0, 0).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 9.into(), "nobody's".into(), vec![], 0, 0).get()?;
+    chain.finish_block();
+
+    // THE ONE READ RULE, as an action: a trustee's sub-account asks as
+    // the trustee; nobody else's does.
+    let read = |who: AccountNumber, address: &Address| Wrapper::push_from(&chain, who).getEscrow(token, address.clone()).get();
+    assert_eq!(read(sub(hold), &for_bob).unwrap().value, 35);
+    assert_eq!(read(sub(hold), &for_carol).unwrap().value, 12);
+    for nobody in [sub(other), other, sub(bob)] {
+        let refused = format!("{:#}", read(nobody, &for_bob).unwrap_err());
+        assert!(refused.contains("not authorized"), "{nobody}: {refused}");
+    }
+    let refused = format!("{:#}", read(sub(hold), &elsewhere).unwrap_err());
+    assert!(refused.contains("not authorized"), "another trustee's address: {refused}");
+    assert_eq!(read(bob, &for_bob).unwrap().value, 35, "the beneficiary itself still reads");
+
+    // THE TRUSTEE'S QUERY SERVICE, serving a request, asks tokens2.
+    let ask = |target: &str| -> Result<serde_json::Value, String> {
+        let reply = chain.get(hold, target).map_err(|e| format!("{e:#}"))?;
+        if reply.status != 200 {
+            return Err(String::from_utf8_lossy(&reply.body).into_owned());
+        }
+        serde_json::from_slice(&reply.body).map_err(|e| format!("{e}: {}", String::from_utf8_lossy(&reply.body)))
+    };
+    let k = kind::FIRST_FREE;
+    assert_eq!(ask(&format!("/escrow?token={token}&trustee=t2-hold&beneficiary=bob&kind={k}")).unwrap(), 35);
+
+    // The rows, a page at a time.
+    let first = ask("/held?trustee=t2-hold&limit=1").unwrap();
+    assert_eq!(first["more"], true, "{first}");
+    assert_eq!(first["rows"].as_array().unwrap().len(), 1);
+    let row = &first["rows"][0];
+    assert_eq!((row["token"].as_u64(), row["beneficiary"].as_str(), row["kind"].as_u64(), row["amount"].as_u64()), (Some(token as u64), Some("bob"), Some(k as u64), Some(35)), "{row}");
+    assert_eq!(row["terms"].as_u64(), Some((terms::DEFAULT | terms::ANYONE_DEPOSITS) as u64));
+    let rest = ask(&format!("/held?trustee=t2-hold&limit=10&token={token}&beneficiary=bob&kind={k}")).unwrap();
+    assert_eq!(rest["more"], false, "{rest}");
+    assert_eq!(rest["rows"].as_array().unwrap().len(), 1, "{rest}");
+    let row = &rest["rows"][0];
+    assert_eq!((row["beneficiary"].as_str(), row["kind"].as_u64(), row["tag"].as_str(), row["amount"].as_u64()), (Some("carol"), Some(k as u64 + 1), Some(tag.as_str()), Some(12)), "{row}");
+
+    // The stored transfers, memo and data intact, oldest first, paged by
+    // the row number; only those of addresses `t2-hold` is the trustee of.
+    let events = |more: &str| ask(&format!("/events?trustee=t2-hold{more}")).map(|v| v.as_array().unwrap().clone());
+    let memos = |rows: &[serde_json::Value]| rows.iter().map(|row| row["memo"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let all = events("&after=0&limit=100").unwrap();
+    assert_eq!(memos(&all), ["for bob", "ticket 7", "more"], "{all:#?}");
+    assert_eq!(all[1]["d"], "carol");
+    assert_eq!(all[1]["to_tag"], tag);
+    let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+    let stored = all[1]["data"].as_str().map(str::to_ascii_lowercase);
+    assert_eq!(stored.as_deref(), Some(hex.as_str()), "the data comes back as it was sent: {}", all[1]);
+    let page = events("&after=0&limit=1").unwrap();
+    assert_eq!(memos(&page), ["for bob"]);
+    let number = |row: &serde_json::Value| {
+        let n = if row["ROWID"].is_null() { &row["rowid"] } else { &row["ROWID"] };
+        n.as_u64().or_else(|| n.as_str().and_then(|n| n.parse().ok())).unwrap_or_else(|| panic!("a row number: {row}"))
+    };
+    assert_eq!(memos(&events(&format!("&after={}&limit=100", number(&page[0]))).unwrap()), ["ticket 7", "more"]);
+    // One token, one kind, one tag.
+    assert_eq!(memos(&events(&format!("&after=0&token={token}&kind={}&tag={tag}", k + 1)).unwrap()), ["ticket 7"]);
+    assert_eq!(memos(&events(&format!("&after=0&token={token}&kind={k}")).unwrap()), ["for bob", "more"]);
+    assert_eq!(events(&format!("&after=0&token={}", token + 1)).unwrap().len(), 0);
+
+    // REFUSED: the same query service asked about a trustee that is not
+    // its parent (rows, events, and the one address).
+    for target in [
+        "/held?trustee=escrow&limit=10".to_string(),
+        "/events?trustee=escrow&after=0&limit=10".to_string(),
+        format!("/escrow?token={token}&trustee=escrow&beneficiary=bob&kind={k}"),
+    ] {
+        let refused = ask(&target).unwrap_err();
+        assert!(refused.contains("permission denied") || refused.contains("not authorized"), "{target}: {refused}");
+    }
+    // And, called directly: a plain account, another account's
+    // sub-account, a beneficiary's sub-account, the beneficiary.
+    for nobody in [sub(other), other, sub(bob), bob] {
+        let rows = r_tokens2::Wrapper::push_from(&chain, nobody).heldBy(hold, None, 10).get();
+        let refused = format!("{:#}", rows.unwrap_err());
+        assert!(refused.contains("permission denied"), "{nobody}: {refused}");
+        let events = r_tokens2::Wrapper::push_from(&chain, nobody).eventsOf(hold, None, None, None, 0, 10).get();
+        let refused = format!("{:#}", events.unwrap_err());
+        assert!(refused.contains("permission denied"), "{nobody}: {refused}");
+    }
+    Ok(())
+}

@@ -556,6 +556,34 @@ damage confined to the one token) are his and are in the design, not here.
     approved this account" for `accept`, "the issuer's service refused" otherwise).
     Reverse: n/a.
 
+90. **A trustee's own sub-account reads as the trustee** (the owner: the escrow
+    service's "query engine needs the ability to read all events where EC is trustee").
+    **Chosen:** in the one read rule a sender whose parent is the address's TRUSTEE is
+    answered (`getEscrow`, `getBalance`); the query service has two read-only actions,
+    `heldBy` and `eventsOf`, for a sender that is the trustee or its sub-account.
+    Alternative: the same for the beneficiary's sub-accounts (the line could give it at
+    no cost; not given, since his sentence names the trustee: to confirm), or a general
+    delegation of read rights. Why: nothing new stored, the action service's memory
+    untouched, and it rests only on "an account creates its own sub-accounts" (the
+    accounts service checks it; the events service already depends on it). Where it
+    shows: `core/src/actions.rs` (`read_as`), `query-service/src/lib.rs`; the chain
+    test `a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers` with
+    the test trustee `t2-hold` and its query service. Reverse: easy (remove the
+    actions; one line in the read rule).
+
+### Observed by an app built on tokens2 (gofractally/psibase#2410; recorded, not built)
+
+- A payer that funded `{T, B}` and is neither its trustee nor its beneficiary reads
+  neither the row nor its events afterwards.
+- A transfer's live event reaches only the parties of its two addresses.
+- The wallet cannot name a trustee's kinds from 16 up (it shows the number).
+- An offer cannot restrict who deposits, or under which tag.
+- A trustee service's own query service (`T+1`) is not answered as the trustee: the
+  action reads check the sender exactly, and only tokens2's own sub-accounts read its
+  stored events. The smallest rule proposed (to confirm, not built): a sub-account asks
+  as its parent in the one read rule, and two read-only actions on the query service
+  (`heldBy`, `eventsOf`) answer a sender whose parent is the trustee.
+
 ### From the review, not fixed
 
 - The page-to-press carrying of the terms a deposit states (46).

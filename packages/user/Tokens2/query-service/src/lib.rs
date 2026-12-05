@@ -103,6 +103,72 @@ pub fn page_size(asked: Option<i32>) -> Option<i32> {
     asked.map(|n| n.clamp(0, MAX_IDS as i32))
 }
 
+/// One row a trustee holds for somebody else, as `heldBy` answers it.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct HeldRow {
+    pub token_id: u32,
+    pub beneficiary: psibase::AccountNumber,
+    pub kind: u8,
+    /// Empty, or the 32 hex digits of the tag.
+    pub tag: String,
+    pub amount: u64,
+    pub terms: u8,
+    pub orders: u8,
+}
+
+/// Where a page of `heldBy` starts: after this row of the trustee's list.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct HeldKey {
+    pub token_id: u32,
+    pub beneficiary: psibase::AccountNumber,
+    pub kind: u8,
+    pub tag: String,
+}
+
+/// A page of `heldBy`: rows in the list's order (token, beneficiary, kind,
+/// tag), and whether there are more after them.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct HeldPage {
+    pub rows: Vec<HeldRow>,
+    pub more: bool,
+}
+
+/// The refusal of `heldBy` and `eventsOf` to anybody but the trustee and
+/// its own sub-accounts.
+pub const NOT_THE_TRUSTEE: &str =
+    "permission denied: what a trustee holds, and its transfers, are read by the trustee and its own sub-accounts";
+
+/// The condition and parameters of `eventsOf`: the stored transfers in
+/// which `trustee` is the trustee of the address the funds left (column
+/// `a`) or of the address they are at now (column `c`), optionally of one
+/// token, one kind and one tag on that same side. `any_account` is read
+/// from the account columns' indexes; the rest filters those rows.
+pub fn events_of(trustee: &str, token: Option<u32>, kind: Option<u8>, tag: Option<&str>) -> (String, Vec<String>) {
+    let mut params = vec![trustee.to_string()];
+    let mut side = |account: &str, kind_column: &str, tag_column: &str| {
+        let mut text = format!("({account} = ?");
+        params.push(trustee.to_string());
+        if let Some(kind) = kind {
+            // (A number is written into the text: as a parameter it is
+            // text to the events reader and equals no number.)
+            text.push_str(&format!(" AND {kind_column} = {kind}"));
+        }
+        if let Some(tag) = tag {
+            text.push_str(&format!(" AND {tag_column} = ?"));
+            params.push(tag.to_ascii_lowercase());
+        }
+        text.push(')');
+        text
+    };
+    let from = side("a", "from_kind", "from_tag");
+    let to = side("c", "to_kind", "to_tag");
+    let mut condition = format!("any_account = ? AND ({from} OR {to})");
+    if let Some(token) = token {
+        condition.push_str(&format!(" AND token_id = {token}"));
+    }
+    (condition, params)
+}
+
 #[psibase::service(name = "tokens2+1")]
 #[allow(non_snake_case)]
 mod service {
@@ -586,6 +652,94 @@ mod service {
                 .after(after)
                 .query()
         }
+    }
+
+    /// Whether the sender asks as `trustee`: it is the trustee, or one of
+    /// the trustee's own sub-accounts (its query service, `trustee+1`).
+    /// Only an account creates its sub-accounts (the accounts service
+    /// refuses anybody else), which is also what lets a service's own
+    /// sub-accounts read its stored events.
+    fn asks_as(trustee: AccountNumber) {
+        if get_sender().base() != trustee || trustee.is_subaccount() {
+            abort_message(crate::NOT_THE_TRUSTEE);
+        }
+    }
+
+    /// WHAT A TRUSTEE HOLDS FOR OTHERS, FOR THE TRUSTEE'S OWN SERVICES:
+    /// the rows of the addresses `trustee` is the trustee of for somebody
+    /// else (what `heldByMe` answers the trustee's session), in the
+    /// order token, beneficiary, kind, tag; at most `limit` rows (100 at
+    /// most) after `after`. For a sender that is `trustee` or one of its
+    /// sub-accounts, and nobody else. (A token whose reads are proxied
+    /// keeps its balances with its issuer: it has no rows here; ask
+    /// `tokens2.getEscrow` for one address of it.)
+    #[action]
+    fn heldBy(trustee: AccountNumber, after: Option<crate::HeldKey>, limit: u32) -> crate::HeldPage {
+        asks_as(trustee);
+        let limit = (limit as usize).min(MAX_IDS);
+        let slice = match after {
+            Some(key) => {
+                let Some(tag) = tokens2::tag_value(&key.tag) else {
+                    abort_message("a tag is empty or 32 hex digits");
+                };
+                tokens2_core::ledger::Slice::after((key.token_id, key.beneficiary.value, key.kind, tag), limit)
+            }
+            None => tokens2_core::ledger::Slice::first(limit),
+        };
+        let page = ledger().held_by(trustee.value, &slice);
+        crate::HeldPage {
+            rows: page
+                .rows
+                .into_iter()
+                .map(|((token_id, beneficiary, kind, tag), row)| crate::HeldRow {
+                    token_id,
+                    beneficiary: AccountNumber::new(beneficiary),
+                    kind,
+                    tag: tokens2::tag_text(tag),
+                    amount: row.amount,
+                    terms: row.terms,
+                    orders: row.orders,
+                })
+                .collect(),
+            more: page.more,
+        }
+    }
+
+    /// THE STORED TRANSFERS OF WHAT A TRUSTEE HOLDS, FOR THE TRUSTEE'S OWN
+    /// SERVICES: every stored `transferred` event (with its memo and its
+    /// data) in which `trustee` is the trustee of the address the funds
+    /// left or of the address they are at now; optionally of one token,
+    /// and of one kind and one tag on that side. Oldest first, at most
+    /// `limit` (100 at most) after the row number `after` (0 for the
+    /// start). The answer is the JSON text of the rows as the events
+    /// service gives them: `ROWID` (give the last one as the next
+    /// `after`), then the event's columns (`token_id`, `a`, `b`, `c`,
+    /// `d`, `from_kind`, `to_kind`, `from_tag`, `to_tag`, `amount`,
+    /// `flags`, `memo`, `data`, `by`). For a sender that is `trustee` or
+    /// one of its sub-accounts, and nobody else.
+    #[action]
+    fn eventsOf(
+        trustee: AccountNumber,
+        token_id: Option<u32>,
+        kind: Option<u8>,
+        tag: Option<String>,
+        after: u64,
+        limit: u32,
+    ) -> String {
+        asks_as(trustee);
+        if let Some(tag) = &tag {
+            if tokens2::tag_value(tag).is_none() {
+                abort_message("a tag is empty or 32 hex digits");
+            }
+        }
+        let limit = (limit as usize).min(MAX_IDS);
+        let (condition, params) = crate::events_of(&trustee.to_string(), token_id, kind, tag.as_deref());
+        let query = format!(
+            "SELECT ROWID, * FROM \"history.tokens2.transferred\" WHERE {condition} AND ROWID > {after} ORDER BY ROWID ASC LIMIT {limit}"
+        );
+        let json = psibase::services::r_events::Wrapper::call()
+            .sqlQuery(query, params.into_iter().map(Into::into).collect());
+        String::from_utf8(json).unwrap_or_default()
     }
 
     #[action]

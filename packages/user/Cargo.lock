@@ -3922,6 +3922,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-t2-hold"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "r-tokens2",
+ "serde",
+ "serde_json",
+ "tokens2",
+]
+
+[[package]]
 name = "r-token-stream"
 version = "0.29.0"
 dependencies = [
@@ -4990,6 +5004,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "t2-hold"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
 name = "t2-hostile"
 version = "0.29.0"
 dependencies = [
@@ -5007,9 +5032,11 @@ dependencies = [
  "bk-issuer",
  "fee-issuer",
  "psibase-user-workspace-hack",
+ "r-t2-hold",
  "t2-allow",
  "t2-approve",
  "t2-fuzz",
+ "t2-hold",
  "t2-hostile",
 ]
 
@@ -5227,6 +5254,7 @@ dependencies = [
  "psibase_macros",
  "psibase_service",
  "psio",
+ "r-tokens2",
  "serde",
  "serde_json",
  "t2-allow",
