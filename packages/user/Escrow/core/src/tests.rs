@@ -861,3 +861,33 @@ fn agents_register_once_and_unregister() {
     w.act(X, Action::Unregister).unwrap();
     assert!(!w.is_agent(X));
 }
+
+#[test]
+fn an_id_is_not_reused_while_an_earlier_deals_funds_wait_under_it() {
+    // THE THEFT THIS STOPS: the buyer's refund waits uncollected in its
+    // RELEASED row; the ticket's row is gone. Somebody who knows the id
+    // opens a new deal under it with the old buyer as SELLER and a short
+    // term, releases one unit, and reclaims the whole row.
+    let (mut w, token) = world();
+    let id = w.deal(token, 1, 1000, 0);
+    w.act(N, refund(id, 0)).unwrap();
+    assert!(w.tickets.is_empty());
+    assert_eq!(w.paid(token, M, id), 1000);
+    w.act(X, Action::Register { description: s("a friend of the thief") }).unwrap();
+    w.l.push(N, &T::Accept { token }).unwrap();
+    w.l.push(X, &T::Transfer { token, from: Addr::own(X), to: Addr::own(N), amount: 5, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
+    let waiting = w.transfers().pop().unwrap().2;
+    w.l.push(N, &T::Transfer { token, from: waiting, to: Addr::own(N), amount: 5, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
+    w.l.push(N, &T::Transfer { token, from: Addr::own(N), to: Addr::tagged(N, EC, KIND_FUNDING, id), amount: 1, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
+    let again = Action::Open { id, agent: X, seller: M, token, amount: 1, term: 1, memo: s(""), data: vec![] };
+    assert_eq!(w.act(N, again.clone()), Err(Error::IdInUse));
+    assert_eq!(w.paid(token, M, id), 1000);
+    // Once the old buyer has collected, the id is free again.
+    assert_eq!(w.collect(M, token, id), 1000);
+    w.act(N, again).unwrap();
+    w.act(N, release(id, 0)).unwrap();
+    w.l.time += 1;
+    w.act(N, reclaim(id)).unwrap();
+    assert_eq!((w.l.own(M, token), w.at(token, &Addr::tagged(EC, N, KIND_RELEASED, id))), (10_000, 1));
+    w.l.check(token);
+}

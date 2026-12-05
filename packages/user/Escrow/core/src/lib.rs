@@ -120,6 +120,7 @@ pub enum Error {
     Token(tokens2_core::Error),
     NoTicket,
     TicketExists,
+    IdInUse,
     NotAgent,
     AlreadyAgent,
     SameParty,
@@ -157,6 +158,7 @@ impl Error {
             Error::Token(e) => e.message(),
             Error::NoTicket => "no such ticket",
             Error::TicketExists => "this ticket exists",
+            Error::IdInUse => "funds of an earlier deal are still at this id",
             Error::NotAgent => "not a registered agent",
             Error::AlreadyAgent => "already registered",
             Error::SameParty => "buyer, seller and agent must be three accounts",
@@ -436,6 +438,13 @@ pub fn execute<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<
             };
             let escrow = c.escrow();
             let held = t.held(escrow);
+            // AN ID IS NOT REUSED WHILE FUNDS OF AN EARLIER DEAL ARE AT
+            // ITS ADDRESSES. A finished ticket's row is gone, but what
+            // was released or refunded under it waits in RELEASED rows
+            // until collected; a new ticket under the same id naming
+            // that party as its SELLER would make those funds
+            // reclaimable by the new buyer.
+            require(c.held(*token, &held)? == 0 && c.held(*token, &t.released(escrow, *seller))? == 0, Error::IdInUse)?;
             // The escrow holds the token as a trustee: it must have
             // accepted it. Then HELD is set up on its terms, funded by
             // the escrow's own withdrawal from the buyer's FUNDING row,
