@@ -57,6 +57,14 @@
 //! accepted). The baseline is the service as that change left it,
 //! e29c4f83a.
 //!
+//! REPLACED ONCE MORE for proxied tokens and cancelling (#2404; the
+//! baseline was e29c4f83a): the token service's `transfer` has an eighth
+//! argument (`terms`, which this service passes as 0), so the service of
+//! e29c4f83a cannot call it; and `init_billing` now takes only a token
+//! that may not be proxied and whose issuer gave up taking, freezing AND
+//! cancelling. The baseline is the service as that change left it,
+//! 6aa0d821c.
+//!
 //! A LANDING RUN sets `VSERVER_BASELINE_REQUIRED=1` beside
 //! `VSERVER_BASELINE_WASM`: without the baseline the test then FAILS
 //! where it otherwise says so and does nothing.
@@ -85,8 +93,8 @@ use psibase::{
 
 /// The commit the baseline is built from and the sha256 of the build
 /// (`tools/vserver-baseline.sh`).
-const BASELINE_COMMIT: &str = "e29c4f83a";
-const BASELINE_SHA256: &str = "5A4305787AE317F2691034DE4C6BD7B9FFA83A79D7DB02E76440737D2C580B89";
+const BASELINE_COMMIT: &str = "6aa0d821c";
+const BASELINE_SHA256: &str = "9B8DE4413DBE1DAE44E8B4137AE27CF738392038B1667811172EE23ADB0267CA";
 
 /// The old service and the mock clock, or why the test cannot run.
 fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
