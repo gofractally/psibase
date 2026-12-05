@@ -1769,6 +1769,12 @@ void run(const std::string&              db_path,
          PSIBASE_LOG(psibase::loggers::generic::get(), warning)
              << "This filesystem does not reserve blocks for the database: a full disk can "
                 "end the node abruptly instead of stopping it";
+      // The system refused the address space the store asked for and what
+      // it gave is less than database-max-size: said once, and the node
+      // starts (gofractally/psibase#2400).
+      if (auto capped = psibase::storage::capped_store_warning(
+              system->sharedDatabase.storageAddressSpace()))
+         PSIBASE_LOG(psibase::loggers::generic::get(), warning) << *capped;
    }
    PSIBASE_LOG(psibase::loggers::generic::get(), info)
        << "Storage engine=psitri.big sync=" << db_conf.syncName
