@@ -299,10 +299,15 @@ fn a_state_is_the_accounts_own_and_is_told_to_it_alone() {
     // The same again: nothing changes, nobody is told.
     l.push(BOB, &Action::SetState { token: t, state: State::Reject }).unwrap();
     assert!(l.take_events().is_empty());
-    // Back to ask: the row has nothing in it and goes.
+    // Back to ask: the row has nothing in it and stays, as the record
+    // that bob accepted the token.
     l.push(BOB, &Action::SetState { token: t, state: State::Ask }).unwrap();
-    assert_eq!(l.row(t, &own(BOB)), None);
-    assert_eq!(l.push(BOB, &Action::SetState { token: 99, state: State::Accept }), Err(Error::TokenNotFound));
+    assert_eq!(l.row(t, &own(BOB)), Some(crate::ledger::Row::own()));
+    // A state is set on a balance, which an account that has not accepted
+    // the token has not.
+    assert_eq!(l.push(BOB, &Action::SetState { token: 99, state: State::Accept }), Err(Error::NotAccepted));
+    let other = token(&mut l, ALICE, 0);
+    assert_eq!(l.push(BOB, &Action::SetState { token: other, state: State::Accept }), Err(Error::NotAccepted));
     l.check(t);
 }
 
@@ -331,6 +336,7 @@ fn a_view_that_holds_part_of_a_list_takes_the_events_inside_it_and_leaves_the_re
     // said nothing. (Alice accepts the fourth, to be paid back in it.)
     let tokens: Vec<Tid> = (0..4).map(|_| token(&mut l, ALICE, 1000)).collect();
     for t in [tokens[0], tokens[2], tokens[3]] {
+        l.push(BOB, &Action::Accept { token: t }).unwrap();
         l.push(BOB, &Action::SetState { token: t, state: State::Accept }).unwrap();
         send(&mut l, ALICE, t, own(ALICE), own(BOB), 10).unwrap();
     }
@@ -379,6 +385,8 @@ fn a_view_that_holds_part_of_a_list_takes_the_events_inside_it_and_leaves_the_re
     // pages of two holds the first two of them.
     for t in &tokens[..3] {
         send(&mut l, ALICE, *t, own(ALICE), own(CAROL), 1).unwrap();
+        // (Carol accepts each token, to take what waits for her.)
+        l.push(CAROL, &Action::Accept { token: *t }).unwrap();
     }
     l.take_events();
     let mut alice = snapshot_first(&l, ALICE, 3, &BTreeSet::new(), 2);
@@ -566,6 +574,16 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
     let mut l = ledger();
     let mut tokens = vec![token(&mut l, ALICE, 500), token(&mut l, BOB, 500), token(&mut l, ALICE, 500)];
     for t in tokens.clone() {
+        for trustee in [EXCHANGE, VSERVER] {
+            l.push(trustee, &Action::Accept { token: t }).unwrap();
+        }
+        // The users accept it, and two of them let payments land.
+        for user in USERS {
+            l.push(user, &Action::Accept { token: t }).unwrap();
+        }
+        for user in [BOB, CAROL] {
+            l.push(user, &Action::SetState { token: t, state: State::Accept }).unwrap();
+        }
         l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(EXCHANGE_TERMS) }).unwrap();
         l.push(VSERVER, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }).unwrap();
     }
@@ -621,7 +639,7 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
                 }
             }
             assert!(event.data().len() <= events::MAX_EVENT_DATA);
-            assert_eq!(event.kind() == Kind::History, event.index() <= events::LAST_HISTORY);
+            assert_eq!(event.kind() == Kind::History, events::HISTORY.contains(&event.index()));
             if let Event::Transferred { from, to, .. } = event {
                 let label = match (from.is_own(), to.is_own(), to.is_pending(), from.is_pending()) {
                     _ if from.kind == kind::UNISSUED => "minted",
@@ -699,7 +717,7 @@ fn query_plus_events_is_the_next_query() {
     assert!(accepted > 20_000, "only {accepted} actions were accepted");
     for kind in [
         "Create", "Mint", "Burn", "Transfer", "SetState", "SetOffer", "SetTokenConf", "SetIcon", "RemoveIcon",
-        "SetSymbol", "Freeze", "SetOrder",
+        "SetSymbol", "Freeze", "SetOrder", "Accept",
     ] {
         let n = counts.get(kind).copied().unwrap_or(0);
         assert!(n >= 20, "{kind} succeeded only {n} times: {counts:?}");

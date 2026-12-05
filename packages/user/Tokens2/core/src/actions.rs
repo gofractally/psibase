@@ -814,7 +814,7 @@ fn freeze<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, frozen
         // open has no terms, and a balance that is not there is that of
         // an account that has not accepted the token, where nothing can
         // land.
-        None => return Err(Error::NotOpen),
+        None => return Err(if addr.is_own() { Error::NotAccepted } else { Error::NotOpen }),
     };
     if (row.orders & orders::FROZEN != 0) != frozen {
         row.orders = if frozen { row.orders | orders::FROZEN } else { row.orders & !orders::FROZEN };

@@ -466,12 +466,11 @@ fn a_stranger_deposits_nothing_withdrawable_for_an_account_that_rejects_the_toke
 }
 
 /// THE FIRST PAYMENT of a token to an account is held under its sender:
-/// an account that has no balance row has made no setting, and no
-/// deposit makes its row. It claims the funds by its own transfer, which
-/// is what brings its balance into existence; or it opens its balance
-/// beforehand (accepting the token), and then a payment lands.
+/// an account that has no balance row has not accepted the token, and no
+/// deposit makes its row. It accepts the token (its own act, with its own
+/// event), and then claims the funds by its own transfer.
 #[test]
-fn a_first_payment_is_held_by_its_sender_until_the_receiver_claims_it() {
+fn a_first_payment_is_held_by_its_sender_until_the_receiver_accepts_the_token_and_claims_it() {
     let (mut l, t) = world();
     // VSERVER has never touched the token: no row, no setting.
     assert_eq!(l.row(t, &own(VSERVER)), None);
@@ -486,20 +485,92 @@ fn a_first_payment_is_held_by_its_sender_until_the_receiver_claims_it() {
     l.push(BEN, &transfer(t, held, own(BEN), 40, 0)).unwrap();
     l.push(BEN, &transfer(t, own(BEN), own(VSERVER), 40, 0)).unwrap();
     let held = rested(&l);
-    // The claim is the receiver's own act and makes its balance.
+    // A CLAIM DOES NOT ACCEPT BY ITSELF: refused until the account has
+    // accepted the token.
+    assert_eq!(l.push(VSERVER, &transfer(t, held, own(VSERVER), 40, 0)), Err(Error::NotAccepted));
+    assert_eq!(l.row(t, &own(VSERVER)), None);
+    l.push(VSERVER, &Action::Accept { token: t }).unwrap();
+    assert_eq!(l.row(t, &own(VSERVER)), Some(Row::own()));
     l.push(VSERVER, &transfer(t, held, own(VSERVER), 40, 0)).unwrap();
     assert_eq!(l.row(t, &own(VSERVER)), Some(Row { amount: 40, terms: terms::OWN, orders: 0 }));
-    // Having a balance is not accepting: the next payment waits too,
-    // until the account says it accepts the token.
+    // Having accepted the token is not letting strangers' deposits land:
+    // the next payment waits too, until the account says they land.
     l.push(BEN, &transfer(t, own(BEN), own(VSERVER), 1, 0)).unwrap();
     assert!(rested(&l).is_pending());
-    // An account that opens its balance to deposits before anybody pays
-    // it (its own act) is paid at once.
-    assert_eq!(l.row(t, &own(EXCHANGE)), None);
-    l.push(EXCHANGE, &Action::SetState { token: t, state: State::Accept }).unwrap();
-    assert_eq!(l.row(t, &own(EXCHANGE)), Some(Row { amount: 0, terms: terms::OWN | terms::ANYONE_DEPOSITS, orders: 0 }));
-    l.push(BEN, &transfer(t, own(BEN), own(EXCHANGE), 7, 0)).unwrap();
-    assert_eq!(rested(&l), own(EXCHANGE));
+    l.push(VSERVER, &Action::SetState { token: t, state: State::Accept }).unwrap();
+    l.push(BEN, &transfer(t, own(BEN), own(VSERVER), 7, 0)).unwrap();
+    assert_eq!(rested(&l), own(VSERVER));
+    l.check(t);
+}
+
+/// ACCEPTING A TOKEN IS AN ACT OF ITS OWN (the design's "Accepting a
+/// token", A, B, D, E). An account that has not accepted a token holds
+/// none of it, as a trustee of any kind: it is paid nothing into its own
+/// balance (whoever sends it, the issuer included), it claims nothing,
+/// it offers nothing, sets no row up, sets no arrival state, and cannot
+/// be frozen. Everything sent to it is held under its sender.
+#[test]
+fn an_account_that_has_not_accepted_a_token_holds_none_of_it() {
+    let (mut l, t) = world();
+    let new = VSERVER;
+    assert_eq!(l.row(t, &own(new)), None);
+    // Everything sent to it is held under the sender, whoever sends it,
+    // and with or without the flag.
+    for (sender, flags) in [(BEN, 0), (ISSUER, 0), (TRUSTEE, flag::WAIT)] {
+        l.push(sender, &transfer(t, own(sender), own(new), 5, flags)).unwrap();
+        let held = rested(&l);
+        assert_eq!((held.trustee, held.beneficiary, held.kind), (sender, new, kind::PENDING));
+        // It cannot take it in.
+        assert_eq!(l.push(new, &transfer(t, held, own(new), 5, 0)), Err(Error::NotAccepted));
+        // Nor does the issuer land it there by its right: what the
+        // issuer sends it is held under the issuer.
+        l.push(ISSUER, &transfer(t, held, own(new), 5, 0)).unwrap();
+        let held = rested(&l);
+        assert_eq!((held.trustee, held.beneficiary, held.kind), (ISSUER, new, kind::PENDING));
+    }
+    assert_eq!(l.row(t, &own(new)), None);
+    // It has no arrival state to set, offers nothing, sets nothing up
+    // (not its own balance, not an escrow in its namespace), opens no
+    // escrow by a transfer of its own, and is not frozen.
+    assert_eq!(l.push(new, &Action::SetState { token: t, state: State::Accept }), Err(Error::NotAccepted));
+    assert_eq!(l.push(new, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }), Err(Error::NotAccepted));
+    let set_up = |addr: Addr| Action::SetOrder { token: t, addr, on: true, terms: None };
+    assert_eq!(l.push(new, &set_up(own(new))), Err(Error::NotAccepted));
+    assert_eq!(l.push(new, &set_up(Addr::escrow(new, BEN, UNOFFERED))), Err(Error::NotAccepted));
+    assert_eq!(l.push(ISSUER, &Action::Freeze { token: t, addr: own(new), frozen: true }), Err(Error::NotAccepted));
+    assert_eq!(l.row(t, &own(new)), None);
+    // It may be the BENEFICIARY of what another account holds, where it
+    // could not withdraw it: it is no trustee there (billing's fuel).
+    l.push(BEN, &transfer(t, own(BEN), Addr::escrow(TRUSTEE, new, ONE_WAY_IN), 5, 0)).unwrap();
+    // And of an escrow it could withdraw from: but only into a balance,
+    // which it has not.
+    let pot = Addr::escrow(TRUSTEE, new, LONG_LIVED);
+    l.push(TRUSTEE, &transfer(t, own(TRUSTEE), pot, 5, 0)).unwrap();
+    assert_eq!(l.push(new, &transfer(t, pot, own(new), 5, 0)), Err(Error::NotAccepted));
+    // ACCEPTANCE: its own event, to the account and the token's issuer;
+    // the balance row is the record.
+    l.events.clear();
+    l.push(new, &Action::Accept { token: t }).unwrap();
+    assert_eq!(
+        l.events,
+        vec![(Audience::of(&[ISSUER, new]), Event::Accepted { token: t, account: new, issuer: ISSUER })]
+    );
+    assert_eq!(l.row(t, &own(new)), Some(Row::own()));
+    // Again: nothing, and nobody is told.
+    l.events.clear();
+    l.push(new, &Action::Accept { token: t }).unwrap();
+    assert!(l.events.is_empty());
+    assert_eq!(l.push(new, &Action::Accept { token: 99 }), Err(Error::TokenNotFound));
+    // Now all of it is open to it.
+    l.push(new, &transfer(t, pot, own(new), 5, 0)).unwrap();
+    l.push(new, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }).unwrap();
+    l.push(new, &set_up(Addr::escrow(new, BEN, UNOFFERED))).unwrap();
+    l.push(ISSUER, &Action::Freeze { token: t, addr: own(new), frozen: true }).unwrap();
+    l.push(ISSUER, &Action::Freeze { token: t, addr: own(new), frozen: false }).unwrap();
+    // THE RECORD IS NEVER REMOVED: emptied, back to "ask", no order, not
+    // frozen, the balance row stays.
+    l.push(new, &transfer(t, own(new), own(BEN), 5, 0)).unwrap();
+    assert_eq!(l.row(t, &own(new)), Some(Row::own()));
     l.check(t);
 }
 
@@ -585,13 +656,17 @@ fn only_the_issuer_sets_and_clears_the_freeze_bit() {
 #[test]
 fn a_frozen_address_keeps_its_row_at_zero_and_an_escrow_that_is_not_open_is_not_frozen() {
     let (mut l, t) = world();
-    // An own balance with no row: frozen, it has one, and takes nothing.
+    // The balance of an account that has not accepted the token is not
+    // there to freeze; one that has is frozen, takes nothing, and stays.
     assert_eq!(l.row(t, &own(VSERVER)), None);
+    assert_eq!(l.push(ISSUER, &Action::Freeze { token: t, addr: own(VSERVER), frozen: true }), Err(Error::NotAccepted));
+    l.push(ISSUER, &Action::Freeze { token: t, addr: own(VSERVER), frozen: false }).unwrap();
+    l.push(VSERVER, &Action::Accept { token: t }).unwrap();
     l.push(ISSUER, &Action::Freeze { token: t, addr: own(VSERVER), frozen: true }).unwrap();
     assert_eq!(l.row(t, &own(VSERVER)), Some(Row { amount: 0, terms: terms::OWN, orders: orders::FROZEN }));
     assert_eq!(l.push(BEN, &transfer(t, own(BEN), own(VSERVER), 1, 0)), Err(Error::Frozen));
     l.push(ISSUER, &Action::Freeze { token: t, addr: own(VSERVER), frozen: false }).unwrap();
-    assert_eq!(l.row(t, &own(VSERVER)), None);
+    assert_eq!(l.row(t, &own(VSERVER)), Some(Row::own()));
     // An escrow nobody opened has no terms to keep.
     let unopened = Addr::escrow(TRUSTEE, BEN, LONG_LIVED);
     assert_eq!(l.push(ISSUER, &Action::Freeze { token: t, addr: unopened, frozen: true }), Err(Error::NotOpen));
@@ -667,9 +742,11 @@ fn only_the_trustee_creates_an_escrow_in_its_namespace() {
     for bad in [0, terms::REFUSES | terms::DEFAULT, terms::KEEP_ZERO] {
         assert_eq!(l.push(TRUSTEE, &set_up(other, Some(bad))), Err(Error::BadSettings));
     }
-    assert_eq!(l.push(VSERVER, &set_up(own(VSERVER), Some(terms::OWN))), Err(Error::BadSettings));
-    l.push(VSERVER, &set_up(own(VSERVER), None)).unwrap();
-    assert_eq!(l.row(t, &own(VSERVER)), Some(Row { amount: 0, terms: terms::OWN, orders: orders::PROVES }));
+    // (An own balance is opened by accepting the token, never here.)
+    assert_eq!(l.push(VSERVER, &set_up(own(VSERVER), None)), Err(Error::NotAccepted));
+    assert_eq!(l.push(EXCHANGE, &set_up(own(EXCHANGE), Some(terms::DEFAULT | terms::KEEP_ZERO))), Err(Error::BadSettings));
+    l.push(EXCHANGE, &set_up(own(EXCHANGE), None)).unwrap();
+    assert_eq!(l.row(t, &own(EXCHANGE)), Some(Row { amount: 0, terms: terms::OWN, orders: orders::PROVES }));
     // Not for an account that does not exist, a token that does not, or
     // a transfer that waits (made only by the transfer).
     assert_eq!(l.push(TRUSTEE, &set_up(Addr::escrow(TRUSTEE, NOBODY, UNOFFERED), None)), Err(Error::NoSuchAccount));
@@ -1044,6 +1121,7 @@ fn a_standing_order_keeps_its_row_at_zero_but_not_a_waiting_transfers_escrow() {
     l.push(TRUSTEE, &Action::SetOrder { token: t, addr, on: false, terms: None }).unwrap();
     assert_eq!(l.row(t, &addr), None);
     // An own balance likewise.
+    l.push(VSERVER, &Action::Accept { token: t }).unwrap();
     l.push(VSERVER, &Action::SetState { token: t, state: State::Accept }).unwrap();
     l.push(BEN, &transfer(t, own(BEN), own(VSERVER), 5, 0)).unwrap();
     l.push(VSERVER, &Action::SetState { token: t, state: State::Ask }).unwrap();
@@ -1179,6 +1257,7 @@ fn the_totals_add_up_over_every_way_funds_move() {
         let mut r = Rng(seed * 0x9E37_79B9_7F4A_7C15);
         let (mut l, t) = world();
         l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(EXCHANGE_TERMS) }).unwrap();
+        l.push(VSERVER, &Action::Accept { token: t }).unwrap();
         l.push(VSERVER, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }).unwrap();
         let mut retired = 0;
         for _ in 0..400 {
@@ -1193,16 +1272,22 @@ fn the_totals_add_up_over_every_way_funds_move() {
             // creator's (the sender is its trustee), or was opened
             // under its trustee's standing offer for the kind, or is the
             // own balance of the account whose funds came back to it
-            // from what it held as trustee, or (not a transfer) an own
-            // balance the issuer froze.
+            // from what it held as trustee. AND AN OWN BALANCE IS MADE BY
+            // ITS ACCOUNT ALONE: by accepting the token (or creating it).
             if done.is_ok() {
                 for ((token, addr), _) in l.state.rows.iter().filter(|(key, _)| !before.contains_key(key)) {
-                    let returned = matches!(&action, Action::Transfer { from, .. } if addr.is_own() && from.trustee == addr.trustee);
-                    let frozen = matches!(&action, Action::Freeze { .. }) && addr.is_own();
+                    if addr.is_own() {
+                        assert!(
+                            addr.trustee == sender && matches!(&action, Action::Accept { .. } | Action::Create { .. }),
+                            "{sender} made the balance {addr:?} by {action:?}"
+                        );
+                    }
                     assert!(
-                        addr.trustee == sender || l.offer(addr.trustee, *token, addr.kind).is_some() || returned || frozen,
+                        addr.trustee == sender || l.offer(addr.trustee, *token, addr.kind).is_some(),
                         "{sender} made a row at {addr:?} by {action:?}"
                     );
+                    // A TRUSTEE HOLDS ONLY A TOKEN IT HAS ACCEPTED.
+                    assert!(l.row(*token, &own(addr.trustee)).is_some(), "{addr:?}: its trustee has not accepted the token");
                 }
             }
             // The sum of every address = issued - retired; unissued =
@@ -1309,8 +1394,10 @@ fn a_token_that_does_not_exist_is_not_read_to_say_so() {
     // From somebody else's: not authorized (the token row is read here,
     // to learn that the sender is not its issuer).
     assert_eq!(l.push(STRANGER, &transfer(99, own(BEN), own(STRANGER), 1, 0)), Err(Error::Unauthorized));
-    // The settings of an address would make a row: they say it.
-    assert_eq!(l.push(BEN, &Action::SetState { token: 99, state: State::Accept }), Err(Error::TokenNotFound));
+    // Accepting would make a row, and an offer one: they say it. (A
+    // state is set on a balance row, and there is none: not accepted.)
+    assert_eq!(l.push(BEN, &Action::SetState { token: 99, state: State::Accept }), Err(Error::NotAccepted));
+    assert_eq!(l.push(BEN, &Action::Accept { token: 99 }), Err(Error::TokenNotFound));
     assert_eq!(l.push(BEN, &Action::SetOffer { token: 99, kind: 20, terms: Some(terms::DEFAULT) }), Err(Error::TokenNotFound));
     // Clearing an order of a row that is not there is nothing.
     l.push(BEN, &Action::SetOrder { token: 99, addr: own(BEN), on: false, terms: None }).unwrap();
@@ -1569,15 +1656,29 @@ fn each_case_reads_and_writes_what_the_design_says() {
     case(&mut l, "the issuer takes", ISSUER, transfer(t, mine, Addr::retired(ISSUER), 5, 0), (2, 2, 0));
     case(&mut l, "the issuer moves", ISSUER, transfer(t, mine, theirs, 1, 0), (3, 2, 0));
     // What is not a transfer.
-    case(&mut l, "setState", BEN, Action::SetState { token: t, state: State::Accept }, (2, 1, 0));
-    case(&mut l, "setOffer", BEN, Action::SetOffer { token: t, kind: 50, terms: Some(terms::DEFAULT) }, (2, 1, 0));
+    // (The balance row is the record that the account accepted: the
+    // token row is not read.)
+    case(&mut l, "setState", BEN, Action::SetState { token: t, state: State::Accept }, (1, 1, 0));
+    // Accepting a token: the token row and the balance row; and then the
+    // claim of what was held for the account is a transfer like any
+    // other, with NO READ MORE for the acceptance: the two rows.
+    case(&mut l, "accept", VSERVER, Action::Accept { token: t }, (2, 1, 0));
+    l.push(BEN, &transfer(t, own(BEN), own(VSERVER), 5, 0)).unwrap();
+    let held = rested(&l);
+    case(&mut l, "the first claim", VSERVER, transfer(t, held, own(VSERVER), 5, 0), (2, 2, 0));
+    l.push(VSERVER, &Action::SetState { token: t, state: State::Accept }).unwrap();
+    case(&mut l, "lands, on one who accepted", BEN, transfer(t, own(BEN), own(VSERVER), 5, 0), (2, 2, 0));
+    // (The token row, the offer, and the trustee's own balance: a
+    // trustee holds only a token it has accepted.)
+    case(&mut l, "setOffer", BEN, Action::SetOffer { token: t, kind: 50, terms: Some(terms::DEFAULT) }, (3, 1, 0));
     case(&mut l, "freeze", ISSUER, Action::Freeze { token: t, addr: mine, frozen: true }, (2, 1, 0));
     case(&mut l, "setOrder", TRUSTEE, Action::SetOrder { token: t, addr: theirs, on: true, terms: None }, (1, 1, 0));
     // Setting an escrow up before it is funded: the row, the token row
-    // (it must exist), the beneficiary's balance (it must be somebody),
-    // the offer.
+    // (it must exist), the trustee's own balance (it must have accepted
+    // the token), the beneficiary's balance (it must be somebody), the
+    // offer.
     let fresh = Addr::escrow(TRUSTEE, STRANGER, 60);
-    case(&mut l, "set up", TRUSTEE, Action::SetOrder { token: t, addr: fresh, on: true, terms: None }, (4, 1, 0));
+    case(&mut l, "set up", TRUSTEE, Action::SetOrder { token: t, addr: fresh, on: true, terms: None }, (5, 1, 0));
 }
 
 #[test]
@@ -1589,6 +1690,7 @@ fn no_key_is_read_twice_and_no_row_written_twice_in_any_action() {
         let (mut l, t) = world();
         let mut tokens = vec![t];
         l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(EXCHANGE_TERMS) }).unwrap();
+        l.push(VSERVER, &Action::Accept { token: t }).unwrap();
         l.push(VSERVER, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }).unwrap();
         l.push(EXCHANGE, &Action::SetOffer { token: t, kind: SAVINGS, terms: Some(terms::DEFAULT) }).unwrap();
         for _ in 0..300 {
@@ -1604,8 +1706,9 @@ fn no_key_is_read_twice_and_no_row_written_twice_in_any_action() {
                 if let Action::Transfer { from, to, .. } = &action {
                     // A transfer is never more than: the two rows, the
                     // temporary escrow or the beneficiary's own balance
-                    // or the offer, and the token row.
-                    assert!(gets <= 5 && writes <= 3, "{action:?}: {gets} gets, {writes} writes");
+                    // and the offer, the token row, and (where it opens
+                    // an escrow) the trustee's own balance.
+                    assert!(gets <= 6 && writes <= 3, "{action:?}: {gets} gets, {writes} writes");
                     if !from.is_of_token() && !to.is_of_token() && from.has(sender) {
                         // A party's own transfer between rows reads no
                         // token row unless it needed the issuer's right.

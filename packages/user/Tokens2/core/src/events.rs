@@ -90,8 +90,8 @@ pub enum Event {
 
 /// How many kinds of event there are. A service may have at most 56.
 pub const EVENT_COUNT: u8 = 12;
-/// Events with a number up to this are history; the rest are UI.
-pub const LAST_HISTORY: u8 = 2;
+/// The numbers of the events that are history; the rest are UI.
+pub const HISTORY: [u8; 4] = [0, 1, 2, 11];
 
 fn put_addr(w: &mut Writer, a: &Addr) {
     w.u64(a.trustee).u64(a.beneficiary).u8(a.kind).u128(a.tag);
@@ -122,8 +122,7 @@ impl Event {
     }
 
     pub fn kind(&self) -> Kind {
-        // (`Accepted` came after the UI events were numbered.)
-        if self.index() <= LAST_HISTORY || matches!(self, Event::Accepted { .. }) {
+        if HISTORY.contains(&self.index()) {
             Kind::History
         } else {
             Kind::Ui
