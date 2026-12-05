@@ -25,8 +25,8 @@ one process
 | WebCrypto master key | `src/webcrypto.rs`: given to WebKit by this program (a private interface of WebKit's navigation delegate), so the login keychain is not asked at every rebuilt binary's start. See "Before this is shipped" |
 | Transactions | `src/forward.rs`: a node that is not a producer never forwards a transaction (C++ and Rust alike), so the node of a browser gives what it would drop to its peers' `/push_transaction` (`run::Embedding::forward_to_producers`). Plain-HTTP peers only |
 | Page storage | In a web view data store derived from the data directory (macOS 14+): another `--data` starts clean |
-| A dummy account creator | `dev/dummy-signup.sh`: opens sign-up on a running psibrowser's node with `x-signup`'s development provider and a sponsor account, on a dev chain |
-| Menu bar | Node Settings… (⌘,) opens the node's own administration app (`x-admin`) from the node of this process, with no sign-in: the node takes a loopback connection as its operator's. Edit (without it a macOS window has no Copy or Paste), View (Home, Back, Forward, Reload), and a Quit that stops the node first |
+| A dummy account creator | `dev/dummy-signup.sh <data-dir> <producer-url> <build-dir>`: over the node's socket, installs the sign-up service and opens sign-up on a running psibrowser's node with `x-signup`'s development provider and a sponsor account, on a dev chain |
+| Menu bar | Node Settings… (⌘,) opens the node's own administration app (`x-admin`) from the node of this process. Since gofractally/psibase#2395 a node that listens on a port is administered with a passkey: the first time, the page asks for the one-time password this program made (`<data>/admin-enroll-password`) and enrols a passkey (this program's own: `passkeys.rs`); after that the passkey signs in. Tools use the node's socket (`<data>/socket`), which is the operator's way in with no sign-in. Edit (without it a macOS window has no Copy or Paste), View (Home, Back, Forward, Reload, Storage Monitor), and a Quit that stops the node first |
 | The network's own name | `src/proxy.rs`, `--name <domain>`: WebKit counts every `*.localhost` name as a site of its own (gofractally/psibase#2376), so under local names the supervisor's frame in an app's page gets none of its cookies. With `--name` the window shows the network as `https://<app>.<domain>/`: its data store is given a proxy inside this program (a public setting, macOS 14+). A connection to the name or a subdomain of it is joined to this node and to nothing else: the name is never looked up, and what the network's pages are made of cannot come from another machine. Any other connection (an app calling a service of somebody else's: a Bitcoin API, a price feed) is passed on to where it was going, untouched, as from any browser. The pages are the ones any browser gets, unchanged |
 | Who is signed in | `src/session.rs`: the window's title starts with the account the node gives for the session of the page in the window, then the page's host, then the head block; the page's own title is last, cut. The node is asked by this program (with the cookies the web view holds for that host, on the loopback port), on each page load and every few seconds: a page is not asked, and cannot write the part that is vouched for |
 | Storage monitor | `src/monitor.rs`, View › Storage Monitor (⇧⌘M): a window drawn by this program, about 60 times a second, from the storage engine's passive health reader (`sal::HealthReader`, through the node's `SharedDatabase::health_reader`): one copy of the segments' meta a frame (16 bytes a segment), no lock a writer or the compactor takes, nothing asked of the node's thread, nothing serialized. What the store is made of by bytes, operations and bytes written a second, how far the oldest read lock is behind the recycle queue's end (a reader that stays, a long query or a pause, holds emptied segments back and shows as a plateau), and every segment as a square with how much of it is freed; what changed since the frame before is lit for a moment. The numbers are averaged over about a second and put up anew twice a second, each at a place that does not depend on its value (digits of one width). The system's font, 3 by 5 letters where there is none |
@@ -163,6 +163,23 @@ For a page (and so for any browser) the same figures would go out packed
 (pssz), not as JSON: not built; `x-admin` says "Storage pressure
 information is unavailable for this database engine" today.
 
+**With the packages of `bytemaster/head` as built 2026-12-04 17:33**
+(`~/psibase-ea-build/head`; a C++ `psinode` of that build as the producer,
+`dev/dummy-signup.sh` for a sponsor), by script in the window on a new data
+directory: head's sign-up (the sign-in page's "Create an account", the
+sign-up service's own page with the development sign-in and the username,
+the vault's page where the passkey is made) ends on the home page SIGNED
+IN: "Home · A · Live block N · YOUR APPS Tokens … PSI 100.0000", and the
+title says `alice80066 · www.psinet.example`. So what the README says
+above of the packages of 2026-12-03 ("Not signed in" after sign-up) is not
+so with head's. Not tried there: any app beyond the home page; the admin
+page's enrolment.
+
+Two things head's packages needed of this program (both in): the node does
+not start without a one-time password to enrol an admin passkey with, and
+it sends a plain HTTP request for the network's name on to HTTPS, so who
+is signed in is asked over the node's socket.
+
 Known wrong: "the head is recent" is judged by the head block's time alone,
 so on a chain a minute old the window opened the home page while the boot
 transactions were still being applied (and got a 404).
@@ -192,8 +209,7 @@ that is handed to users:
 6. **The TLS key of the loopback listener is a file** (`<data>/tls/key.der`,
    user-only). It protects nothing from the user's own programs, which can
    reach the plain port anyway; with a scheme of its own (below) both go.
-7. **The loopback ports answer every local program**, the node's admin
-   endpoints included (`dummy-signup.sh` uses exactly that).
+7. **The one-time admin password is a file** (`<data>/admin-enroll-password`), good until a passkey is enrolled. The node's socket in the data directory is the operator's way in with no sign-in: anything that runs as the user can use it.
 
 ## Not built yet (in the order intended)
 

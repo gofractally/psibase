@@ -5,17 +5,20 @@
 //! (whatever a page says about itself is the page's to make up), so this
 //! program asks the node: it takes the cookies the web view holds for the
 //! page's host from the web view's own store and asks that host's
-//! `/common/whoami` with them, on the node's loopback port. The answer is
+//! `/common/whoami` with them, on the node's own socket. The answer is
 //! the node's reading of the session the page's requests carry.
 
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpStream};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::Duration;
 
 /// The account the node gives for `cookies` at `host`: `Some(None)` is
 /// "nobody"; `None`: the node did not answer.
-pub fn whoami(node_port: u16, host: &str, cookies: &str) -> Option<Option<String>> {
-    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, node_port)).ok()?;
+pub fn whoami(node_socket: &Path, host: &str, cookies: &str) -> Option<Option<String>> {
+    // Over the node's own socket: on its ports the node sends a plain
+    // HTTP request for the network's name on to HTTPS.
+    let mut stream = UnixStream::connect(node_socket).ok()?;
     let limit = Some(Duration::from_secs(5));
     stream.set_read_timeout(limit).ok()?;
     stream.set_write_timeout(limit).ok()?;

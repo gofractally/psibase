@@ -144,6 +144,48 @@ pub fn installation(config: &NodeConfig) -> Result<PathBuf, String> {
     Ok(env.prefix)
 }
 
+/// The node's unix socket: `<data>/socket`.
+pub fn admin_socket(config: &NodeConfig) -> PathBuf {
+    config.database.parent().unwrap_or(Path::new(".")).join("socket")
+}
+
+/// A node that listens on a TCP address is administered with a passkey,
+/// and starts only if it has one or is given a one-time password to enrol
+/// one with (`PSIBASE_ADMIN_ENROLL_PASSWORD`, gofractally/psibase#2395).
+/// This gives it one, unless the environment already does: made once,
+/// kept in the data directory for the user to read (it is asked for by the
+/// node's admin page, Node Settings, the first time; after a passkey is
+/// enrolled it is spent and means nothing).
+fn admin_enrolment_password(config: &NodeConfig) -> Result<(), String> {
+    const VARIABLE: &str = "PSIBASE_ADMIN_ENROLL_PASSWORD";
+    if std::env::var_os(VARIABLE).is_some_and(|v| !v.is_empty()) {
+        return Ok(());
+    }
+    let path = config.database.parent().unwrap_or(Path::new(".")).join("admin-enroll-password");
+    let password = match std::fs::read_to_string(&path) {
+        Ok(kept) if kept.trim().len() >= 16 => kept.trim().to_string(),
+        _ => {
+            use rand_core::RngCore;
+            let mut bytes = [0u8; 15];
+            rand_core::OsRng.fill_bytes(&mut bytes);
+            let made: String = bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().chunks(5).map(|c| c.concat()).collect::<Vec<_>>().join("-");
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            writeln!(file, "{made}").map_err(|e| format!("{}: {e}", path.display()))?;
+            made
+        }
+    };
+    std::env::set_var(VARIABLE, password);
+    Ok(())
+}
+
 /// The command line of the `psinode` this is.
 pub fn node_arguments(config: &NodeConfig, tls: Option<&crate::tls::Identity>) -> Vec<String> {
     let mut args = vec![
@@ -163,6 +205,11 @@ pub fn node_arguments(config: &NodeConfig, tls: Option<&crate::tls::Identity>) -
         args.push("--host".to_string());
         args.push(name.clone());
     }
+    // The operator's way in that needs no sign-in: the node's own socket
+    // in the data directory (the user's, mode 0700). Tools use it; a page
+    // cannot reach it.
+    args.push("--listen".to_string());
+    args.push(admin_socket(config).to_string_lossy().into_owned());
     // The window's listener: TLS, with the certificate of the data
     // directory (tls.rs).
     if let (Some(port), Some(identity)) = (config.tls_port, tls) {
@@ -199,6 +246,9 @@ fn run(config: &NodeConfig, tell: Box<dyn Fn(NodeEvent) + Send>) -> Result<i32, 
     // As `psinode-rs`'s main: the config file may use these.
     std::env::set_var("PREFIX", &env.prefix);
     std::env::set_var("PSIBASE_DATADIR", env.prefix.join("share").join("psibase"));
+    admin_enrolment_password(config)?;
+    // A socket left by a run that did not end cleanly is in the way of this one's.
+    let _ = std::fs::remove_file(admin_socket(config));
     let identity = match config.tls_port {
         Some(_) => {
             let place = config.database.parent().unwrap_or(&config.database);

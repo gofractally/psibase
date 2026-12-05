@@ -484,7 +484,7 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
         (_, None) => Network { host: config.host.clone(), port: Some(config.port), secure: false },
     };
     let proxied = config.name.as_ref().and(config.tls_port);
-    let config_port = config.port;
+    let config_socket = node::admin_socket(&config);
     let peers = config.peers.len();
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let window = match WindowBuilder::new()
@@ -677,7 +677,7 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
     let mut who: Option<(String, Option<String>)> = None;
     let mut last_title = String::new();
     let mut ticks = 0u32;
-    let node_port = config_port;
+    let node_socket = config_socket;
     let ask_who = {
         let proxy = event_loop.create_proxy();
         move |webview: &wry::WebView, host: String| {
@@ -688,10 +688,11 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
                 let object: &objc2::runtime::AnyObject = &wk;
                 let proxy = proxy.clone();
                 let asked = host.clone();
+                let node_socket = node_socket.clone();
                 crate::session::cookies_for(object, host, move |cookies| {
-                    let (proxy, host) = (proxy.clone(), asked.clone());
+                    let (proxy, host, node_socket) = (proxy.clone(), asked.clone(), node_socket.clone());
                     std::thread::spawn(move || {
-                        if let Some(account) = crate::session::whoami(node_port, &host, &cookies) {
+                        if let Some(account) = crate::session::whoami(&node_socket, &host, &cookies) {
                             let _ = proxy.send_event(UserEvent::Who { host, account });
                         }
                     });
