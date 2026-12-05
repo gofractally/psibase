@@ -203,6 +203,26 @@ fn verify_config_row(key: &[u8], value: &[u8]) -> Result<()> {
     check(
         u64::from(row.maxUiEvents) + u64::from(row.maxHistoryEvents) <= (1u64 << 20),
         "maxUiEvents and maxHistoryEvents too big",
+    )?;
+    // A trace nests one ActionTrace for each open call, four levels of the
+    // encoding each, and the encoding has 64 levels: above the ceiling a
+    // transaction could run whose trace cannot be packed
+    // (ConfigRow::CALL_DEPTH_CEILING). At 0 no transaction could run.
+    check(
+        row.call_depth_limit() >= 1,
+        "maxCallDepth too small to run a transaction",
+    )?;
+    check(
+        row.call_depth_limit() <= ConfigRow::CALL_DEPTH_CEILING,
+        "maxCallDepth too big for a trace to be encoded",
+    )?;
+    check(
+        row.services_limit() >= 1,
+        "maxServicesPerTransaction too small to run a transaction",
+    )?;
+    check(
+        row.services_limit() <= ConfigRow::SERVICES_PER_TRANSACTION_CEILING,
+        "maxServicesPerTransaction too big",
     )
 }
 
@@ -561,6 +581,7 @@ fn notify_kv_mut(
         )?;
         tc.remaining_stack
             .set(remaining_stack - psibase::VMOptions::STACK_USAGE_FOR_CALL);
+        let _call_open = tc.enter_call()?;
 
         let (code_num, caller_flags) = {
             let host = cx.host();
@@ -615,6 +636,7 @@ fn call_impl(
     )?;
     tc.remaining_stack
         .set(remaining_stack - psibase::VMOptions::STACK_USAGE_FOR_CALL);
+    let _call_open = tc.enter_call()?;
 
     let (act, caller_flags) = {
         let (memory, host) = cx.memory_and_host();
@@ -1488,5 +1510,44 @@ impl NativeFunctions {
     pub fn kv_get_transaction_usage(&mut self) -> u32 {
         let packed = psio::to_pssz(&*self.tc().kv_resource_deltas.borrow());
         self.set_result(packed)
+    }
+}
+
+#[cfg(test)]
+mod config_row_tests {
+    use super::*;
+
+    fn verify(row: &ConfigRow) -> std::result::Result<(), String> {
+        verify_config_row(&psio::to_key(&row.key()), &psio::to_pssz(row)).map_err(|e| e.what())
+    }
+
+    /// The range of the two call limits (gofractally/psibase#2409), checked
+    /// when the row is written whoever writes it.
+    #[test]
+    fn the_call_limits_have_a_range() {
+        let with = |depth: Option<u32>, services: Option<u32>| ConfigRow {
+            maxCallDepth: depth,
+            maxServicesPerTransaction: services,
+            ..ConfigRow::default()
+        };
+        assert_eq!(verify(&ConfigRow::default()), Ok(()));
+        assert_eq!(verify(&with(Some(1), Some(1))), Ok(()));
+        assert_eq!(verify(&with(Some(14), Some(1024))), Ok(()));
+        assert_eq!(
+            verify(&with(Some(0), None)),
+            Err("maxCallDepth too small to run a transaction".to_string())
+        );
+        assert_eq!(
+            verify(&with(Some(15), None)),
+            Err("maxCallDepth too big for a trace to be encoded".to_string())
+        );
+        assert_eq!(
+            verify(&with(None, Some(0))),
+            Err("maxServicesPerTransaction too small to run a transaction".to_string())
+        );
+        assert_eq!(
+            verify(&with(None, Some(1025))),
+            Err("maxServicesPerTransaction too big".to_string())
+        );
     }
 }

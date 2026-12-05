@@ -310,7 +310,7 @@ if(DEFINED WASI_SDK_PREFIX)
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
         XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIndex XSocketListService WSEcho XDelay ServerId
-        UiEmitter VerifyMirror)
+        UiEmitter VerifyMirror Nest)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
         list(APPEND WASM_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
@@ -2106,6 +2106,24 @@ psibase_package(
     DEPENDS wasm
 )
 
+# One service under eleven names: calls nested within one service and
+# spread over several (gofractally/psibase#2409, test_call_limits.py).
+set(NEST_SERVICES)
+foreach(name nest nesta nestb nestc nestd neste nestf nestg nesth nesti nestj)
+    list(APPEND NEST_SERVICES
+        SERVICE ${name}
+            WASM ${CMAKE_CURRENT_BINARY_DIR}/Nest.wasm
+            SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Nest-schema.json)
+endforeach()
+psibase_package(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/Nest.psi
+    NAME Nest
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Calls itself and its copies, as deep and as wide as asked, for tests"
+    ${NEST_SERVICES}
+    DEPENDS wasm
+)
+
 psibase_package(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/WSEcho.psi
     NAME WSEcho
@@ -2165,7 +2183,7 @@ psibase_package(
     DEPENDS wasm
 )
 
-write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter VerifyMirror)
+write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter VerifyMirror Nest)
 
 ExternalProject_Add(
     reserved-names

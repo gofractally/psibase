@@ -1,47 +1,35 @@
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
 
+#include <services/system/RTransact.hpp>
 #include <services/system/Transact.hpp>
 #include <services/test/Nest.hpp>
 #include <services/test/NotifyService.hpp>
 
 #include <cstdlib>
 #include <cstring>
+#include <set>
 
 using namespace psibase;
 using namespace SystemService;
 using namespace TestService;
 
 // ─────────────────────────────────────────────────────────────────────────
-// What this documents (gofractally/psibase trace-depth investigation).
+// Call depth and the trace (gofractally/psibase#2409).
 //
 // A transaction's trace nests one ActionTrace inside another for every
-// nested service call: TransactionTrace → actionTraces (vector) → ActionTrace
-// → innerTraces (vector) → InnerTrace (record) → variant → ActionTrace → …
-// That is FOUR PSSZ node levels per nested call. The PSSZ serializer caps
-// nesting at psio::kMaxValidationDepth = 64, so a trace holds at most
-// 64 / 4 = 16 levels of ActionTrace. A transaction wrapper already spends
-// several of those (transact's execTrx and the resource/auth services it
-// calls), so a service that calls itself more than ~10 deep produces a
-// trace that CANNOT be packed:
+// nested service call, four levels of the encoding each, and the encoding
+// has psio::kMaxValidationDepth = 64 levels: a trace holds a chain of 15
+// ActionTraces and no more (libraries/psibase/common/tests/trace_depth.cpp
+// has the derivation and builds it). The chain makes that a rule of its
+// own instead of an accident: at most ConfigRow::maxCallDepth calls may be
+// open below the action the node started (14 unless the producers set it
+// lower), and the call that would be one deeper fails in its caller. So a
+// service that recurses until something stops it gets a failed transaction
+// with a message, and the tester, like a node, goes on.
 //
-//   psio::to_pssz(trace)  throws  codec_exception "pssz: max depth exceeded"
-//                                 in C++ (this tester), and PANICS in the
-//                                 Rust tester (psio::to_pssz unwrap).
-//
-// Every node packs the trace on its own path (BlockContext::callOnTransaction
-// packs (id, trace); BlockContext::callRun's continuation packs (id, trace,
-// token); RTransact serves the packed/JSON trace). The throw there is NOT a
-// clean transaction failure — see the investigation notes. These tests pin
-// today's numbers so a fix (an objective call-depth limit, or a trace that
-// degrades past a depth) can be checked against them. They do not assert the
-// *behaviour is correct*; they assert what it is today.
-//
-// The call-depth backstops that SHOULD be what ends a run — the per-
-// transaction stack budget (max_stack_bytes / 16, ~230 levels here) and the
-// running-services cap (numExecutionMemories) — are exercised by
-// test_stack.cpp and by [.nestprobe] below; they sit far above the trace
-// limit, so the trace limit is reached first by a wide margin.
+// The other limit the producers set is how many distinct services one
+// transaction may open (ConfigRow::maxServicesPerTransaction).
 // ─────────────────────────────────────────────────────────────────────────
 
 namespace
@@ -69,100 +57,348 @@ namespace
       return result;
    }
 
-   bool packThrew(const TransactionTrace& t)
+   void addServices(const ActionTrace& t, std::set<AccountNumber>& out)
    {
-      try
-      {
-         (void)psio::to_pssz(t);
-         return false;
-      }
-      catch (const std::exception&)
-      {
-         return true;
-      }
+      out.insert(t.action.service);
+      for (const auto& inner : t.innerTraces)
+         if (auto* a = std::get_if<ActionTrace>(&inner.inner))
+            addServices(*a, out);
    }
+   // The distinct services a transaction ran
+   std::size_t services(const TransactionTrace& t)
+   {
+      std::set<AccountNumber> result;
+      for (const auto& a : t.actionTraces)
+         addServices(a, result);
+      return result.size();
+   }
+
+   // The trace has an encoding wherever a trace is packed: alone, and as a
+   // member of a tuple or a row.
+   bool packs(const TransactionTrace& t)
+   {
+      std::vector<char> out;
+      return psio::encode_pssz_checked(psio::pssz{}, std::tuple(Checksum256{}, t), out).ok();
+   }
+
+   // The longest chain of ActionTraces a trace may hold
+   constexpr std::size_t deepest = ConfigRow::callDepthCeiling + 1;
+
+   struct NestChain
+   {
+      DefaultTestChain t;
+      transactor<Nest> nest{Nest::service, Nest::service};
+      explicit NestChain(std::uint32_t width = 0)
+      {
+         t.addService(Nest::service, "Nest.wasm");
+         for (std::uint32_t i = 0; i < width; ++i)
+            t.addService(Nest::peer(i), "Nest.wasm");
+      }
+      auto push(std::uint32_t n, std::uint32_t width = 0, bool print = false, bool abort = false)
+      {
+         // (a new block, so that the same action is a new transaction)
+         t.startBlock();
+         return t.pushTransaction(t.makeTransaction({nest.nest(n, print, abort, width)}));
+      }
+      std::uint32_t runs()
+      {
+         auto row = Nest::Tables{Nest::service}.open<NestRunsTable>().get({});
+         return row ? row->count : 0;
+      }
+      auto asTransact() { return t.from(Transact::service).to<Transact>(); }
+      // The deepest nest(n) that is applied, found by trying: how deep the
+      // first action of a transaction already is depends on the chain (the
+      // transaction service, and what authorizes and bills), and the
+      // bottom's write is a call too (kvNotify). Each one applied is a run.
+      std::uint32_t most()
+      {
+         std::uint32_t n = 0;
+         while (n < 20 && !push(n + 1).error)
+            ++n;
+         REQUIRE(n >= 5);
+         REQUIRE(n < 20);
+         return n;
+      }
+   };
 }  // namespace
 
-// Four PSSZ levels per nested call, so the deepest ActionTrace nesting that
-// still packs is 16, and the first depth that fails to pack is 16 + 1. The
-// transaction wrapper (execTrx → resource/auth services → the service) is
-// five ActionTrace levels for a call that runs to a normal end, two for one
-// that aborts at the bottom; the user's own nesting is what is left.
-//
-// Pushing a trace that is one level too deep makes the tester pack it and
-// THROW, so these cases are the boundary read from the trace the tester
-// returns for the deepest value that still packs. (A value one deeper is in
-// the throwing test below.)
-// A trace that stays under the limit packs and is well-formed; the depth
-// grows with the nesting. The exact numbers (five wrapper levels for a run
-// that reaches a normal bottom, two for an abort; a limit of
-// kMaxValidationDepth / 4 = 16) are documented at the top of this file and
-// read out by the hidden [.nestprobe] case, because measuring them by
-// comparing separate pushes is unreliable: the wrapper the transaction
-// service adds (billing, auth, resource services) varies in depth with block
-// state, and a value one level over the limit cannot be asserted at all — it
-// makes native to_pssz throw, which unwinds through psitest and kills the
-// process (see [.toodeep]).
-TEST_CASE("an under-limit nested trace packs and nests")
+TEST_CASE("a service that recurses until stopped fails its transaction, not the tester")
 {
-   DefaultTestChain t;
-   t.addService(Nest::service, "Nest.wasm");
-   transactor<Nest> nest{Nest::service, Nest::service};
+   NestChain c;
 
-   auto push = [&](std::uint32_t n)
-   { return t.pushTransaction(t.makeTransaction({nest.nest(n, false, false, 0)})); };
-
-   auto shallow = push(1);
-   CHECK(!shallow.error);
-   CHECK_FALSE(packThrew(shallow));
-
-   auto deeper = push(8);
-   CHECK(!deeper.error);
-   CHECK_FALSE(packThrew(deeper));
-
-   // More nested calls, more ActionTrace levels; and still within the cap.
-   CHECK(actionDepth(deeper) > actionDepth(shallow));
-   CHECK(actionDepth(deeper) <= psio::kMaxValidationDepth / 4);  // 16
+   // Whatever the depth asked for, what comes back is a trace: a failed
+   // transaction that says which limit it reached.
+   for (std::uint32_t n : {11u, 12u, 100u, 100000u})
+   {
+      INFO("nest(" << n << ")");
+      auto trace = c.push(n);
+      REQUIRE(trace.error);
+      CHECK(trace.error->find("call depth exceeded: at most 14 nested calls") !=
+            std::string::npos);
+      // The trace is there, as deep as a trace gets and no deeper: the
+      // call that was refused has no trace of its own.
+      CHECK(actionDepth(trace) == deepest);
+      CHECK(packs(trace));
+      CHECK(!isCutTrace(trace));
+      CHECK(c.runs() == 0);
+   }
+   // With console output at every level and an abort on the way
+   {
+      auto trace = c.push(100, 0, true, true);
+      REQUIRE(trace.error);
+      CHECK(trace.error->find("call depth exceeded") != std::string::npos);
+      CHECK(actionDepth(trace) == deepest);
+      CHECK(packs(trace));
+   }
+   // The process is alive and the chain takes transactions as before.
+   auto after = c.push(1);
+   CHECK(!after.error);
+   CHECK(c.runs() == 1);
 }
 
-// DOCUMENTS TODAY'S BUG. A transaction whose trace is one level past the
-// serializer's limit cannot be packed; psibase::TestChain::pushTransaction
-// packs the trace in native (tester.cpp: psio::to_pssz(trace)) and the
-// codec_exception escapes. In the C++ tester it is an exception; in the Rust
-// tester the twin call panics and the test PROCESS exits. The whole point is
-// that this is a value a service produced by ordinary nested calls — not
-// attacker-crafted bytes.
-//
-// The throw comes from native (to_pssz inside TestChain::pushTransaction),
-// so Catch2 cannot catch it: it unwinds through psitest and KILLS THE
-// PROCESS ("std::exception: pssz: max depth exceeded"). The Rust tester
-// panics the same way. So this case is HIDDEN ([.]) and must be run on its
-// own; it documents, by crashing, that a trace one level too deep has no
-// clean handling today:
-//   psitest psibase-tests.wasm "[.toodeep]"      (exits non-zero, crashes)
-TEST_CASE("a too-deep trace crashes the tester when packed", "[.toodeep]")
+TEST_CASE("calls nest exactly as deep as the limit says")
 {
-   DefaultTestChain t;
-   t.addService(Nest::service, "Nest.wasm");
-   transactor<Nest> nest{Nest::service, Nest::service};
-   // nest(11) run to the bottom is actionDepth 16 → to_pssz throws
-   // "pssz: max depth exceeded" inside pushTransaction.
-   auto trace = t.pushTransaction(t.makeTransaction({nest.nest(11, false, false, 0)}));
-   (void)trace;
+   NestChain c;
+
+   auto most = c.most();
+   INFO("nest(" << most << ") is the deepest applied");
+   CHECK(c.runs() == most);
+
+   // At the limit: applied, with its whole trace, which is as deep as a
+   // trace gets
+   auto atLimit = c.push(most, 0, true);
+   REQUIRE(!atLimit.error);
+   CHECK(actionDepth(atLimit) == deepest);
+   CHECK(packs(atLimit));
+   CHECK(!isCutTrace(atLimit));
+   CHECK(c.runs() == most + 1);
+
+   // One deeper: failed, nothing applied
+   auto over = c.push(most + 1);
+   REQUIRE(over.error);
+   CHECK(over.error->find("call depth exceeded: at most 14 nested calls") != std::string::npos);
+   CHECK(actionDepth(over) == deepest);
+   CHECK(packs(over));
+   CHECK(c.runs() == most + 1);
+
+   // The same over several services as within one
+   NestChain wide{3};
+   CHECK(wide.push(1, 3).error == std::nullopt);
+   CHECK(!wide.push(most, 3).error);
+   auto wideOver = wide.push(most + 1, 3);
+   REQUIRE(wideOver.error);
+   CHECK(wideOver.error->find("call depth exceeded: at most 14 nested calls") !=
+         std::string::npos);
+}
+
+TEST_CASE("the producers set the call depth")
+{
+   NestChain c;
+   auto      most = c.most();
+   REQUIRE(!c.push(most).error);
+
+   // Only within the range: below it no transaction could raise it again,
+   // above it a trace has no encoding.
+   CHECK(c.asTransact().setMaxCallDepth(ConfigRow::callDepthCeiling + 1).failed(
+       "maxCallDepth must be at most 14"));
+   CHECK(c.asTransact().setMaxCallDepth(Transact::minCallDepth - 1).failed(
+       "maxCallDepth must be at least 8"));
+   CHECK(c.asTransact().setMaxCallDepth(0).failed("maxCallDepth must be at least 8"));
+   // Only the chain itself
+   CHECK(c.t.from(Nest::service).to<Transact>().setMaxCallDepth(9).failed("Wrong sender"));
+   REQUIRE(!c.push(most).error);
+
+   // Lowered: what nested deeper fails from the next transaction on.
+   REQUIRE(c.asTransact().setMaxCallDepth(9).succeeded());
+   c.t.finishBlock();
+   auto lowered = c.push(most);
+   REQUIRE(lowered.error);
+   CHECK(lowered.error->find("call depth exceeded: at most 9 nested calls") != std::string::npos);
+   CHECK(actionDepth(lowered) == 10);
+   CHECK(!c.push(most - 5).error);
+   auto justOver = c.push(most - 4);
+   REQUIRE(justOver.error);
+   CHECK(justOver.error->find("call depth exceeded: at most 9 nested calls") !=
+         std::string::npos);
+
+   // At the least it may be set to, the transaction that raises it runs.
+   REQUIRE(c.asTransact().setMaxCallDepth(Transact::minCallDepth).succeeded());
+   REQUIRE(c.asTransact().setMaxCallDepth(ConfigRow::callDepthCeiling).succeeded());
+   CHECK(!c.push(most).error);
+}
+
+TEST_CASE("a transaction opens no more services than the producers allow")
+{
+   constexpr std::uint32_t width = 10;
+   NestChain               c{width};
+   auto                    limit = Transact::minServicesPerTransaction;
+
+   CHECK(c.asTransact().setMaxServicesPerTransaction(limit - 1).failed(
+       "maxServicesPerTransaction must be at least 16"));
+   CHECK(c.asTransact()
+             .setMaxServicesPerTransaction(ConfigRow::servicesPerTransactionCeiling + 1)
+             .failed("maxServicesPerTransaction must be at most 1024"));
+   CHECK(c.t.from(Nest::service).to<Transact>().setMaxServicesPerTransaction(20).failed(
+       "Wrong sender"));
+
+   // By default all of these fit.
+   auto all = c.push(width, width);
+   REQUIRE(!all.error);
+   INFO("a transaction over " << width << " services opens " << services(all));
+   REQUIRE(services(all) > limit);
+
+   REQUIRE(c.asTransact().setMaxServicesPerTransaction(limit).succeeded());
+   c.t.finishBlock();
+
+   // nest(n, width) opens one service more than nest(n - 1, width): the
+   // first that does not fit is refused the one service more than the
+   // widest that does. (A trace also shows the services that calls in
+   // another run mode opened, which are counted on their own, so it may
+   // show a few more than the limit.)
+   auto firstRefused = [&](std::uint32_t limit)
+   {
+      std::optional<std::uint32_t> first;
+      std::size_t                  before = 0;
+      for (std::uint32_t n = 0; n <= width && !first; ++n)
+      {
+         auto trace = c.push(n, width);
+         if (trace.error)
+         {
+            first = n;
+            CHECK(trace.error->find("service limit exceeded: at most " + std::to_string(limit) +
+                                    " services in one transaction") != std::string::npos);
+            CHECK(services(trace) == before + 1);
+            CHECK(packs(trace));
+         }
+         else
+         {
+            if (n > 0)
+               CHECK(services(trace) == before + 1);
+            before = services(trace);
+         }
+      }
+      REQUIRE(first);
+      REQUIRE(*first > 0);
+      CHECK(before >= limit);
+      return *first;
+   };
+   auto first = firstRefused(limit);
+   // One more allowed is one more service opened.
+   REQUIRE(c.asTransact().setMaxServicesPerTransaction(limit + 1).succeeded());
+   c.t.finishBlock();
+   CHECK(firstRefused(limit + 1) == first + 1);
+
+   // Raised again, by a transaction that runs within the least
+   REQUIRE(c.asTransact()
+               .setMaxServicesPerTransaction(ConfigRow::defaultServicesPerTransaction)
+               .succeeded());
+   c.t.finishBlock();
+   CHECK(!c.push(width, width).error);
+}
+
+// The transaction service takes a trace apart and packs it again for the
+// reply, on its own stack, and keeps it in a row for whoever waits for
+// the block to be final: its block callback reads the row and packs it
+// again. The deepest trace a transaction can have goes through all of it,
+// as JSON and packed; one that asks for more is answered with its failure;
+// and the service goes on answering afterwards.
+TEST_CASE("the transaction service answers for the deepest transaction and for one too deep")
+{
+   NestChain c;
+   auto      post = [&](std::uint32_t n, std::string_view waitFor, bool binary)
+   {
+      // (a new block, so that the same action is a new transaction)
+      c.t.startBlock();
+      HttpRequestBuilder request;
+      if (binary)
+         request.header(HttpHeader{"Accept", "application/octet-stream"});
+      return c.t.asyncHttp(std::move(request).post(
+          Transact::service, "/push_transaction?wait_for=" + std::string{waitFor},
+          PsszBody{c.t.signTransaction(c.t.makeTransaction({c.nest.nest(n, true, false, 0)}))}));
+   };
+   auto traceOf = [](HttpReply reply, bool binary)
+   {
+      REQUIRE(reply.status == HttpStatus::ok);
+      CHECK(reply.contentType ==
+            (binary ? "application/octet-stream" : "application/json"));
+      if (binary)
+         return psio::from_pssz<TransactionTrace>(reply.body);
+      return unpackReply<TransactionTrace>(std::move(reply));
+   };
+   auto applied = [&](std::uint32_t n, bool binary)
+   { return traceOf(post(n, "applied", binary).get(), binary); };
+   // Blocks until the reply comes: the transaction is final, or expired
+   auto final_ = [&](std::uint32_t n, bool binary)
+   {
+      auto reply = post(n, "final", binary);
+      for (int i = 0; i < 120; ++i)
+      {
+         if (auto got = reply.poll())
+            return traceOf(std::move(*got), binary);
+         c.t.startBlock();
+         c.t.finishBlock();
+      }
+      FAIL("no reply for nest(" << n << ") within 120 blocks");
+      return TransactionTrace{};
+   };
+
+   // The deepest that is applied when it comes this way
+   std::uint32_t most = 0;
+   while (most < 20 && !applied(most + 1, false).error)
+      ++most;
+   INFO("over HTTP nest(" << most << ") is the deepest applied");
+   REQUIRE(most >= 1);
+   REQUIRE(most < 20);
+   std::uint32_t expectedRuns = most;
+   CHECK(c.runs() == expectedRuns);
+
+   for (bool binary : {false, true})
+   {
+      INFO((binary ? "packed reply" : "JSON reply"));
+      auto trace = applied(most, binary);
+      REQUIRE(!trace.error);
+      CHECK(actionDepth(trace) == deepest);
+      CHECK(trace.actionTraces.at(0).action.service != RTransact::service);
+      CHECK(c.runs() == ++expectedRuns);
+
+      auto kept = final_(most, binary);
+      REQUIRE(!kept.error);
+      CHECK(actionDepth(kept) == deepest);
+      CHECK(c.runs() == ++expectedRuns);
+
+      for (std::uint32_t n : {most + 1, 100u})
+      {
+         auto refused = applied(n, binary);
+         REQUIRE(refused.error);
+         CHECK(refused.error->find("call depth exceeded: at most 14 nested calls") !=
+               std::string::npos);
+         CHECK(actionDepth(refused) <= deepest);
+         CHECK(c.runs() == expectedRuns);
+      }
+      auto refusedLate = final_(most + 1, binary);
+      REQUIRE(refusedLate.error);
+      CHECK(refusedLate.error->find("call depth exceeded") != std::string::npos);
+      CHECK(c.runs() == expectedRuns);
+   }
+
+   // The block callback has not been left with anything it faults on:
+   // blocks go on, and so do replies of both kinds.
+   for (int i = 0; i < 5; ++i)
+      c.t.startBlock();
+   CHECK(!applied(1, false).error);
+   CHECK(!final_(1, true).error);
+   CHECK(c.runs() == expectedRuns + 2);
 }
 
 // Probe: one transaction, chosen by the environment. NOT run by default
-// (hidden tag). Some values abort the Rust tester process and can wedge a
-// node's reply path; see the investigation notes. Run one at a time, e.g.:
+// (hidden tag): it prints what one transaction did, for measuring.
 //
-//   NEST_N=11 psitest psibase-tests.wasm "[.nestprobe]"              (success, over limit)
-//   NEST_N=13 NEST_ABORT=1 psitest psibase-tests.wasm "[.nestprobe]" (abort, under limit)
-//   NEST_N=231 NEST_WIDTH=20 psitest psibase-tests.wasm "[.nestprobe]" (stack budget)
-//   NEST_N=30 NEST_WIDTH=24 psitest psibase-tests.wasm "[.nestprobe]"  (running-services cap)
+//   NEST_N=10 psitest psibase-tests.wasm "[.nestprobe]"              (the deepest that is applied)
+//   NEST_N=11 psitest psibase-tests.wasm "[.nestprobe]"              (call depth exceeded)
+//   NEST_N=8 NEST_WIDTH=8 psitest psibase-tests.wasm "[.nestprobe]"  (services opened)
 //
-// NEST_WIDTH=w spreads the calls over w copies of the service (nesta..),
-// so the per-instance 8 KiB linear-memory stack is not what ends it; width 0
-// re-enters the one service and its own stack ends it near n=18.
+// NEST_WIDTH=w spreads the calls over w copies of the service (nesta..);
+// width 0 re-enters the one service.
 TEST_CASE("nest probe", "[.nestprobe]")
 {
    DefaultTestChain t;
@@ -183,8 +419,9 @@ TEST_CASE("nest probe", "[.nestprobe]")
    auto             n     = envNumber("NEST_N", 1);
    auto             trace = t.pushTransaction(t.makeTransaction(
        {nest.nest(n, envNumber("NEST_PRINT", 0) != 0, envNumber("NEST_ABORT", 0) != 0, width)}));
-   std::printf("NESTPROBE n=%u actionDepth=%zu packed=%zu error=%s\n", n, actionDepth(trace),
-               psio::to_pssz(trace).size(), trace.error ? trace.error->c_str() : "(none)");
+   std::printf("NESTPROBE n=%u actionDepth=%zu services=%zu packed=%zu error=%s\n", n,
+               actionDepth(trace), services(trace), psio::to_pssz(trace).size(),
+               trace.error ? trace.error->c_str() : "(none)");
    auto runs = Nest::Tables{Nest::service}.open<NestRunsTable>().get({});
    std::printf("NESTPROBE runs=%u\n", runs ? runs->count : 0);
 }

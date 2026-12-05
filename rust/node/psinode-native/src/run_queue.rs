@@ -173,6 +173,10 @@ pub struct RunQueue {
     /// C++ `Impl::running`: the rows that were taken and whose continuation
     /// has not run. Only the node thread takes rows, so no lock.
     running: RefCell<Vec<u64>>,
+    /// C++ `Impl::failed`: rows whose continuation failed for good
+    /// ([`deliver`]). They are in the queue until whoever posted them
+    /// cancels them, and are not run again by this process.
+    failed: RefCell<Vec<u64>>,
     timer_running: Cell<bool>,
     /// Operator policy for asynchronous context-free proof admission only.
     proof_timeout: Option<Duration>,
@@ -191,6 +195,7 @@ impl RunQueue {
         RunQueue {
             next: Cell::new(0),
             running: RefCell::new(Vec::new()),
+            failed: RefCell::new(Vec::new()),
             timer_running: Cell::new(false),
             proof_timeout,
             report: None,
@@ -224,6 +229,10 @@ impl RunQueue {
             }
             let row: RunRow = psio::from_pssz_trusted(&kv.value);
             if psio::to_key(&nt::run_key(row.id)) != kv.key {
+                search_key = skip(&kv.key);
+                continue;
+            }
+            if self.failed.borrow().contains(&row.id) {
                 search_key = skip(&kv.key);
                 continue;
             }
@@ -361,16 +370,10 @@ impl RunQueue {
                 None => run_action(&bc, row, self.proof_timeout, usage.as_ref()),
             };
             self.report(action_report(row, &done), done.trace.clone());
-            let continuation = run_continuation(&bc, row, done, usage.as_ref());
-            self.report(
-                format!(
-                    "async continuation {}::{}{}",
-                    row.continuation.service,
-                    row.continuation.method,
-                    if continuation.error.is_some() { " failed" } else { " succeeded" }
-                ),
-                continuation,
-            );
+            let delivered = deliver(&bc, row, done, usage.as_ref(), &|what, trace| self.report(what, trace));
+            if !delivered {
+                self.failed.borrow_mut().push(row.id);
+            }
             Ok(())
         })();
         self.running.borrow_mut().retain(|id| *id != row.id);
@@ -596,7 +599,9 @@ pub fn run_continuation(
             sender: AccountNumber::default(),
             service: row.continuation.service,
             method: row.continuation.method,
-            rawData: psio::to_pssz(&(row.id, trace, Some(token.to_vec()))),
+            // The continuation is told the outcome whatever the trace is:
+            // one it could not be given whole is cut.
+            rawData: psibase::pack_with_trace(&trace, |t| (row.id, t, Some(token.to_vec()))),
         };
         tc.exec_non_trx_action(0, action)
     })();
@@ -623,16 +628,53 @@ pub fn call_run(
     count_run(usage.as_ref(), row);
     let done = run_action(bc, row, proof_timeout, usage.as_ref());
     report(action_report(row, &done), done.trace.clone());
-    let continuation = run_continuation(bc, row, done, usage.as_ref());
-    report(
-        format!(
-            "async continuation {}::{}{}",
-            row.continuation.service,
-            row.continuation.method,
-            if continuation.error.is_some() { " failed" } else { " succeeded" }
-        ),
-        continuation,
-    );
+    deliver(bc, row, done, usage.as_ref(), report);
+}
+
+/// The continuation, and what follows if it fails (C++ `callRun`). The
+/// continuation is what tells the service that posted the run how it ended,
+/// and what takes the row out of the queue. If it fails the row would be
+/// met again when the queue comes round and the action run again, for as
+/// long as the row is there: for a transaction's trial run, until the
+/// transaction expires, with nobody told why (gofractally/psibase#2409). So
+/// a continuation is given a second chance with the outcome alone (the
+/// token is of the outcome; a trace it could not take is cut). False if it
+/// fails again: the row is done with and is not to be run again.
+pub fn deliver(
+    bc: &Rc<BlockContext>,
+    row: &RunRow,
+    done: ActionResult,
+    usage: Option<&crate::usage_meter::UsageHandle>,
+    report: &dyn Fn(String, TransactionTrace),
+) -> bool {
+    let attempt = |done: ActionResult| {
+        let continuation = run_continuation(bc, row, done, usage);
+        let failed = continuation.error.as_ref().map(|e| e.to_string());
+        report(
+            format!(
+                "async continuation {}::{}{}",
+                row.continuation.service,
+                row.continuation.method,
+                if failed.is_some() { " failed" } else { " succeeded" }
+            ),
+            continuation,
+        );
+        failed
+    };
+    // (A token that could not be made is the node's failure, not the
+    // continuation's: there is no outcome to give. As before, the row
+    // stays.)
+    let Ok(token) = &done.token else {
+        attempt(done);
+        return true;
+    };
+    let token = *token;
+    let outcome = done.trace.clone();
+    let Some(failed) = attempt(done) else {
+        return true;
+    };
+    let cut = outcome.cut(&format!("was refused by the continuation of its run ({failed})"));
+    attempt(ActionResult { trace: cut, token: Ok(token) }).is_none()
 }
 
 /// C++ `BlockContext::callTimer`.

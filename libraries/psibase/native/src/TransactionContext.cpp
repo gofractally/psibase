@@ -611,6 +611,12 @@ namespace psibase
       throw TimeoutException{};
    }
 
+   void TransactionContext::callDepthExceeded() const
+   {
+      throw std::runtime_error("call depth exceeded: at most " +
+                               std::to_string(config.callDepthLimit()) + " nested calls");
+   }
+
    ExecutionContext& TransactionContext::getExecutionContext(AccountNumber service)
    {
       auto& executionContexts = impl->altMode ? impl->altExecContexts : impl->executionContexts;
@@ -626,6 +632,15 @@ namespace psibase
       // compiling the service: the context pauses the budget around that
       // itself (BillingPause). Pausing here was paid for every service a
       // transaction calls, compiled or not.
+      //
+      // The services this execution may open (ConfigRow). What a call in
+      // another run mode opens is counted apart: a node applying a block
+      // does not run those calls as the producer did, so they must not
+      // decide what the execution itself may open.
+      if (executionContexts.size() >= config.servicesLimit())
+         throw std::runtime_error("service limit exceeded: at most " +
+                                  std::to_string(config.servicesLimit()) +
+                                  " services in one transaction");
       check(impl->executionContexts.size() < blockContext.systemContext.executionMemories.size(),
             "exceeded maximum number of running services");
       if (impl->executionContexts.size() + impl->altExecContexts.size() >=

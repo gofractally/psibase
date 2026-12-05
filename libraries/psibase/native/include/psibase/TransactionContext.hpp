@@ -7,6 +7,7 @@
 #include <psibase/BucketSet.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/Watchdog.hpp>
+#include <psibase/finally.hpp>
 
 namespace psizam::detail
 {
@@ -31,6 +32,9 @@ namespace psibase
       ConfigRow                           config;
       KvResourceMap                       kvResourceDeltas;
       std::uint32_t                       remainingStack = 0;
+      // How many calls are open below the action the node started
+      // (ConfigRow::maxCallDepth, gofractally/psibase#2409)
+      std::uint32_t                       callDepth = 0;
       std::chrono::steady_clock::duration databaseTime;
       DbMode                              dbMode;
       std::vector<std::vector<char>>      subjectiveData;
@@ -72,6 +76,18 @@ namespace psibase
       // Throws the transaction's failure if a service has aborted: for
       // whatever would otherwise go on as if nothing had happened.
       void failIfAborting() const;
+
+      // One more call is open until what this returns is destroyed. Fails,
+      // in the caller, if that is deeper than the chain allows: before the
+      // call has a trace, so that no trace is deeper than the limit.
+      [[nodiscard]] auto enterCall()
+      {
+         if (callDepth >= config.callDepthLimit())
+            callDepthExceeded();
+         ++callDepth;
+         return psibase::finally{[this] { --callDepth; }};
+      }
+      [[noreturn]] void callDepthExceeded() const;
 
       TransactionContext(BlockContext&            blockContext,
                          const SignedTransaction& signedTransaction,

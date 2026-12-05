@@ -191,7 +191,9 @@ namespace psibase
       // transaction. Entries that cannot be filled (including due to
       // errors) will be set to zero.
       std::vector<Checksum256>                 callPreverify(const SignedTransaction& trx);
-      void callRun(psio::pssz_view<RunRow> row,
+      // False if the row's continuation failed, also when given the
+      // outcome alone: the row is then not to be run again (RunQueue).
+      bool callRun(psio::pssz_view<RunRow> row,
                    std::optional<std::chrono::microseconds> proofTimeout = std::nullopt);
       void reportSpeculativeCompile(std::uint64_t run, std::chrono::nanoseconds time);
       // Tests only: what reportSpeculativeCompile reported.

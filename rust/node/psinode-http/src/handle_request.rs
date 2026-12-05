@@ -1043,9 +1043,12 @@ impl HttpSocket {
                 }
                 let push_boot = config.push_boot.as_ref().expect("checked");
                 send(match push_boot(node, req.body.clone()) {
-                    Ok(trace) => {
-                        builder.ok(psio::to_ijson(&trace).into_bytes(), "application/json")
-                    }
+                    // (C++ runNativeHandlerJson: a value without a text is
+                    // an error reply, not a failure of the node.)
+                    Ok(trace) => match psio::try_to_ijson(&trace) {
+                        Ok(text) => builder.ok(text.into_bytes(), "application/json"),
+                        Err(e) => builder.error(500, &e.to_string()),
+                    },
                     Err(e) => builder.error(500, &e),
                 });
             }

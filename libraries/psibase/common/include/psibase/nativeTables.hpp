@@ -78,6 +78,45 @@ namespace psibase
       // keep open pages current.
       uint32_t maxUiEvents      = 8192;
       uint32_t maxHistoryEvents = 57344;
+      // Calls between services (gofractally/psibase#2409). Both are counted
+      // in one top-level execution: a transaction, and equally a callback,
+      // a verification, a query or a trial run, which all run through the
+      // same code.
+      //
+      // Both are optional members at the end of the row, which is how the
+      // encoding takes a member a stored row may not have: absent means
+      // the default, a row stored before they existed reads as one that
+      // says nothing about them, and a row that sets neither is the bytes
+      // it always was. Read them through callDepthLimit() and
+      // servicesLimit().
+      //
+      // maxCallDepth: how many calls may be open below the action the node
+      // started, one inside another (a service calling a service, itself
+      // included, and the node's own nested calls such as kvNotify). It is
+      // the depth of the chain, not the number of calls. The call that
+      // would be one deeper fails in its caller ("call depth exceeded: at
+      // most N nested calls"). A trace nests one ActionTrace for each open
+      // call, so this bounds the trace too: it may not be set above
+      // callDepthCeiling, the deepest whose trace still has an encoding.
+      static constexpr uint32_t callDepthCeiling = 14;
+      std::optional<uint32_t>   maxCallDepth;
+      uint32_t callDepthLimit() const { return maxCallDepth.value_or(callDepthCeiling); }
+      // maxServicesPerTransaction: how many distinct services (wasm
+      // instances) one execution may open. What is counted is objective:
+      // the services opened by the execution itself. Those a call in RPC
+      // or callback mode opens are counted on their own against the same
+      // number, because a node that applies a block does not run them as
+      // its producer did. (WasmConfigRow::numExecutionMemories is the size
+      // of the pool of memories instances are given from, one pool for
+      // each of transactions and proofs, shared with those other modes: it
+      // bounds this from above and is not this.)
+      static constexpr uint32_t servicesPerTransactionCeiling = 1024;
+      static constexpr uint32_t defaultServicesPerTransaction = 32;
+      std::optional<uint32_t>   maxServicesPerTransaction;
+      uint32_t                  servicesLimit() const
+      {
+         return maxServicesPerTransaction.value_or(defaultServicesPerTransaction);
+      }
 
       static constexpr auto db = psibase::DbId::native;
 
@@ -87,7 +126,9 @@ namespace psibase
                    maxValueSize,
                    maxBlockSize,
                    maxUiEvents,
-                   maxHistoryEvents)
+                   maxHistoryEvents,
+                   maxCallDepth,
+                   maxServicesPerTransaction)
    };
    using ConfigTable = Table<ConfigRow, SingletonKey{}>;
 

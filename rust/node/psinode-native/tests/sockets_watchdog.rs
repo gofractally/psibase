@@ -396,6 +396,77 @@ fn a_posted_run_is_limited_and_its_continuation_runs() {
     );
 }
 
+/// A continuation that fails is final for its row (gofractally/psibase#2409):
+/// the action is run once, the continuation is tried once more with the
+/// outcome alone (a cut trace), and the row, which is still in the queue
+/// because only its continuation removes it, is not run again. Before, it
+/// was run again every time the queue came round.
+#[test]
+fn a_run_whose_continuation_fails_is_run_once() {
+    let node = Node::new("run-final");
+    node.install("x-cont", true, NOTHING);
+    let shared = &node.system.shared_database;
+    let put = |row: &RunRow| {
+        shared
+            .kv_put_subjective(&node.writer, RunRow::DB, &psio::to_key(&row.key()), &psio::to_pssz(row))
+            .unwrap()
+    };
+    // Its continuation is a service that does not exist.
+    put(&RunRow {
+        id: 5,
+        mode: RunMode::RPC,
+        maxTime: psibase::MicroSeconds::from_ticks(5_000_000),
+        action: action("x-cont"),
+        continuation: ServiceMethod::new(account("x-absent"), MethodNumber::from("done")),
+    });
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let mut queue = RunQueue::new(None);
+    queue.report = Some(Box::new({
+        let reports = reports.clone();
+        move |report| reports.borrow_mut().push((report.what, report.trace.error.is_some()))
+    }));
+    assert_eq!(queue.run_one(&node.system, &node.writer).unwrap(), Polled::Ran);
+    assert_eq!(
+        *reports.borrow(),
+        vec![
+            ("async x-cont:: succeeded".to_string(), false),
+            ("async continuation x-absent::done failed".to_string(), true),
+            ("async continuation x-absent::done failed".to_string(), true),
+        ]
+    );
+    // The row is there, and the queue does not give it out again.
+    assert!(shared
+        .kv_get_subjective(&node.writer, RunRow::DB, &psio::to_key(&psibase::run_key(5)))
+        .unwrap()
+        .is_some());
+    reports.borrow_mut().clear();
+    for _ in 0..3 {
+        assert_eq!(
+            queue.run_one(&node.system, &node.writer).unwrap(),
+            Polled::Idle { timer_at_micros: None }
+        );
+    }
+    assert!(reports.borrow().is_empty());
+    assert_eq!(queue.running(), 0);
+
+    // A row beside it runs as ever.
+    put(&RunRow {
+        id: 6,
+        mode: RunMode::RPC,
+        maxTime: psibase::MicroSeconds::from_ticks(5_000_000),
+        action: action("x-cont"),
+        continuation: ServiceMethod::new(account("x-cont"), MethodNumber::from("done")),
+    });
+    assert_eq!(queue.run_one(&node.system, &node.writer).unwrap(), Polled::Ran);
+    assert_eq!(
+        *reports.borrow(),
+        vec![
+            ("async x-cont:: succeeded".to_string(), false),
+            ("async continuation x-cont::done succeeded".to_string(), false),
+        ]
+    );
+}
+
 /// The two halves of a posted run (`run_queue.rs`, "Threads"): the node
 /// thread takes the rows, another thread with a system context of its own
 /// runs the actions of `verify` rows under its time budget, and the node

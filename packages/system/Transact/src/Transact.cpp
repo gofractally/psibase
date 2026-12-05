@@ -243,6 +243,42 @@ namespace SystemService
       table.put(config);
    }
 
+   void Transact::setMaxCallDepth(uint32_t depth)
+   {
+      check(getSender() == getReceiver(), "Wrong sender");
+      auto _      = recurse();
+      auto table  = Native::tables(KvMode::readWrite).open<ConfigTable>();
+      auto config = table.get({}).value_or(ConfigRow{});
+      // The transaction that sets it again nests calls too (the producers'
+      // staged transaction, this service, the services that authorize and
+      // bill it): below this, no transaction could raise it.
+      check(depth >= minCallDepth,
+            "maxCallDepth must be at least " + std::to_string(minCallDepth));
+      check(depth <= ConfigRow::callDepthCeiling,
+            "maxCallDepth must be at most " + std::to_string(ConfigRow::callDepthCeiling));
+      config.maxCallDepth = depth;
+      // The node checks the range too when the row is written.
+      table.put(config);
+   }
+
+   void Transact::setMaxServicesPerTransaction(uint32_t count)
+   {
+      check(getSender() == getReceiver(), "Wrong sender");
+      auto _      = recurse();
+      auto table  = Native::tables(KvMode::readWrite).open<ConfigTable>();
+      auto config = table.get({}).value_or(ConfigRow{});
+      // As for the depth: the transaction that sets it again opens services.
+      check(count >= minServicesPerTransaction,
+            "maxServicesPerTransaction must be at least " +
+                std::to_string(minServicesPerTransaction));
+      check(count <= ConfigRow::servicesPerTransactionCeiling,
+            "maxServicesPerTransaction must be at most " +
+                std::to_string(ConfigRow::servicesPerTransactionCeiling));
+      config.maxServicesPerTransaction = count;
+      // The node checks the range too when the row is written.
+      table.put(config);
+   }
+
    void Transact::setSnapTime(uint32_t seconds)
    {
       check(getSender() == getReceiver(), "Wrong sender");

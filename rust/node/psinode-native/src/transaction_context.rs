@@ -96,6 +96,9 @@ pub struct TransactionContext {
     pub config: RefCell<ConfigRow>,
     pub kv_resource_deltas: RefCell<KvResourceMap>,
     pub remaining_stack: Cell<u32>,
+    /// How many calls are open below the action the node started
+    /// (`ConfigRow::maxCallDepth`, gofractally/psibase#2409).
+    pub call_depth: Cell<u32>,
     pub db_mode: Cell<DbMode>,
     pub subjective_data: RefCell<Vec<Vec<u8>>>,
     pub next_subjective_read: Cell<usize>,
@@ -172,6 +175,7 @@ impl TransactionContext {
             config: RefCell::new(ConfigRow::default()),
             kv_resource_deltas: RefCell::new(Vec::new()),
             remaining_stack: Cell::new(0),
+            call_depth: Cell::new(0),
             db_mode: Cell::new(db_mode),
             subjective_data: RefCell::new(Vec::new()),
             next_subjective_read: Cell::new(0),
@@ -229,6 +233,21 @@ impl TransactionContext {
             }));
         }
         Ok(())
+    }
+
+    /// One more call is open until what this returns is dropped. Fails, in
+    /// the caller, if that is deeper than the chain allows: before the call
+    /// has a trace, so that no trace is deeper than the limit. (C++
+    /// `TransactionContext::enterCall`.)
+    pub fn enter_call(&self) -> Result<CallOpen<'_>> {
+        let limit = self.config.borrow().call_depth_limit();
+        if self.call_depth.get() >= limit {
+            return Err(Error::msg(format!(
+                "call depth exceeded: at most {limit} nested calls"
+            )));
+        }
+        self.call_depth.set(self.call_depth.get() + 1);
+        Ok(CallOpen(&self.call_depth))
     }
 
     /// The preparation every entry but `exec_called_action` starts with.
@@ -668,6 +687,16 @@ impl TransactionContext {
         if let Some(ec) = execution_contexts.borrow().get(&service) {
             return Ok(ec.clone());
         }
+        // The services this execution may open (ConfigRow). What a call in
+        // another run mode opens is counted apart: a node applying a block
+        // does not run those calls as the producer did, so they must not
+        // decide what the execution itself may open.
+        let limit = self.config.borrow().services_limit();
+        if execution_contexts.borrow().len() >= limit as usize {
+            return Err(Error::msg(format!(
+                "service limit exceeded: at most {limit} services in one transaction"
+            )));
+        }
         let memories = self.block_context.system_context.execution_memories.get();
         check(
             self.imp.execution_contexts.borrow().len() < memories,
@@ -768,5 +797,14 @@ impl Drop for TransactionContext {
         } else {
             self.owned_sockets.sockets.borrow_mut().clear();
         }
+    }
+}
+
+/// An open call (`TransactionContext::enter_call`): closed when dropped.
+pub struct CallOpen<'a>(&'a Cell<u32>);
+
+impl Drop for CallOpen<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
     }
 }

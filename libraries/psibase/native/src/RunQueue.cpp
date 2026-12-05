@@ -19,6 +19,10 @@ namespace psibase
       std::condition_variable    cond;
       std::uint64_t              next = 0;
       std::vector<std::uint64_t> running;
+      // Rows whose continuation failed for good (BlockContext::callRun):
+      // they are in the queue until whoever posted them cancels them, and
+      // are not run again by this process.
+      std::vector<std::uint64_t> failed;
       bool                       timerRunning = false;
 
       std::shared_ptr<SharedState> sharedState;
@@ -80,12 +84,16 @@ namespace psibase
       {
          auto prefix     = psio::encode(psio::key{}, runPrefix());
          auto search_key = psio::encode(psio::key{}, runKey(next));
+         // The queue goes round once: a row that is passed over (it is not
+         // a run row, or it failed for good) must not be met for ever.
+         bool wrapped = false;
          while (true)
          {
             auto kv = db.kvGreaterEqualRaw(RunRow::db, search_key, prefix.size());
-            if (!kv)
+            if (!kv && !wrapped)
             {
-               kv = db.kvGreaterEqualRaw(RunRow::db, prefix, prefix.size());
+               wrapped = true;
+               kv      = db.kvGreaterEqualRaw(RunRow::db, prefix, prefix.size());
             }
             if (!kv)
             {
@@ -102,6 +110,12 @@ namespace psibase
             }
             auto row = psio::pssz_view<RunRow>(runData);
             if (psio::encode(psio::key{}, runKey(row.id())) != key)
+            {
+               search_key = std::move(key);
+               search_key.push_back(0);
+               continue;
+            }
+            if (std::ranges::find(failed, row.id()) != failed.end())
             {
                search_key = std::move(key);
                search_key.push_back(0);
@@ -238,7 +252,11 @@ namespace psibase
             switch (item.kind)
             {
                case RunQueue::Impl::Item::Kind::run:
-                  bc.callRun(item.getRun(), queue->proofTimeout);
+                  if (!bc.callRun(item.getRun(), queue->proofTimeout))
+                  {
+                     std::lock_guard l{queue->mutex};
+                     queue->failed.push_back(item.id);
+                  }
                   break;
                case RunQueue::Impl::Item::Kind::timer:
                   bc.callTimer(item.getTimer());

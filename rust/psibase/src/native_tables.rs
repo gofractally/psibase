@@ -80,10 +80,43 @@ pub struct ConfigRow {
     /// The most history events a block may emit.
     #[psio(default = 57344)]
     pub maxHistoryEvents: u32,
+    /// How many calls may be open below the action the node started, one
+    /// inside another (gofractally/psibase#2409): the depth of the chain,
+    /// not the number of calls. Counted in one top-level execution: a
+    /// transaction, and equally a callback, a verification, a query or a
+    /// trial run. At most [`ConfigRow::CALL_DEPTH_CEILING`].
+    ///
+    /// This and the next are optional members at the end of the row, which
+    /// is how the encoding takes a member a stored row may not have: absent
+    /// means the default, and a row that sets neither is the bytes it
+    /// always was. Read them through [`ConfigRow::call_depth_limit`] and
+    /// [`ConfigRow::services_limit`].
+    pub maxCallDepth: Option<u32>,
+    /// How many distinct services (wasm instances) one execution may open.
+    /// Those a call in RPC or callback mode opens are counted on their own
+    /// against the same number.
+    pub maxServicesPerTransaction: Option<u32>,
 }
 
 impl ConfigRow {
     pub const DB: DbId = DbId::Native;
+    /// The deepest `maxCallDepth` whose trace still has an encoding: a
+    /// trace nests one ActionTrace for each open call, four levels of the
+    /// encoding each, and the encoding has 64 levels (psio `MAX_DEPTH`).
+    /// With the action the node started that is 15 ActionTraces; the test
+    /// `deepest_trace_packs` builds it.
+    pub const CALL_DEPTH_CEILING: u32 = 14;
+    pub const SERVICES_PER_TRANSACTION_CEILING: u32 = 1024;
+    pub const DEFAULT_SERVICES_PER_TRANSACTION: u32 = 32;
+
+    pub fn call_depth_limit(&self) -> u32 {
+        self.maxCallDepth.unwrap_or(Self::CALL_DEPTH_CEILING)
+    }
+
+    pub fn services_limit(&self) -> u32 {
+        self.maxServicesPerTransaction
+            .unwrap_or(Self::DEFAULT_SERVICES_PER_TRANSACTION)
+    }
 
     pub fn key(&self) -> (NativeTable, NativeIndex) {
         (CONFIG_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
@@ -928,6 +961,8 @@ impl Default for ConfigRow {
             maxBlockSize: 4 << 20,
             maxUiEvents: 8192,
             maxHistoryEvents: 57344,
+            maxCallDepth: None,
+            maxServicesPerTransaction: None,
         }
     }
 }

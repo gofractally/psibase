@@ -303,6 +303,41 @@ namespace SystemService
       /// Sets the most history events a block may emit. As setMaxUiEvents.
       void setMaxHistoryEvents(uint32_t count);
 
+      /// Sets how deep calls between services may nest
+      ///
+      /// The depth is that of the chain of calls open at once below the
+      /// action the node started (this service's, for a transaction): a
+      /// service calling a service, itself included. It is not the number
+      /// of calls. The call that would be one deeper fails, and with it
+      /// the transaction: "call depth exceeded: at most N nested calls".
+      /// The same limit holds for everything else a node runs: callbacks,
+      /// signature verification, queries.
+      ///
+      /// At most `ConfigRow::callDepthCeiling` (14): a trace nests once for
+      /// each open call and deeper than that it has no encoding. At least
+      /// `minCallDepth`, which the transaction that changes it again needs.
+      /// This is a consensus rule; the new limit applies from the next
+      /// transaction.
+      void setMaxCallDepth(uint32_t depth);
+      static constexpr uint32_t minCallDepth = 8;
+
+      /// Sets how many distinct services one transaction may open
+      ///
+      /// Every service that runs in a transaction is an instance of its
+      /// own: this service, the services that authorize and bill the
+      /// transaction, and every service an action reaches. The service
+      /// that would be one more is not opened and the transaction fails:
+      /// "service limit exceeded: at most N services in one transaction".
+      /// The same limit holds for everything else a node runs.
+      ///
+      /// At most `ConfigRow::servicesPerTransactionCeiling` (1024), and no
+      /// transaction opens more than the chain's `numExecutionMemories`
+      /// whatever this says. At least `minServicesPerTransaction`, which
+      /// the transaction that changes it again needs. This is a consensus
+      /// rule; the new limit applies from the next transaction.
+      void setMaxServicesPerTransaction(uint32_t count);
+      static constexpr uint32_t minServicesPerTransaction = 16;
+
       /// Adds a callback that will be run whenever the trigger happens.
       /// - onTransaction is run at the end of every transaction
       /// - onBlock runs at the end of every block
@@ -430,6 +465,8 @@ namespace SystemService
                 method(setMaxBlockSize, bytes),
                 method(setMaxUiEvents, count),
                 method(setMaxHistoryEvents, count),
+                method(setMaxCallDepth, depth),
+                method(setMaxServicesPerTransaction, count),
                 method(addCallback, type, objective, action),
                 method(removeCallback, type, objective, action),
                 method(regEvIdx, service),

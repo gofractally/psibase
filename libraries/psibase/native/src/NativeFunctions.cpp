@@ -236,6 +236,19 @@ namespace psibase
          // block of more than 65536 events is indexed with 32 bits.)
          check(std::uint64_t{row.maxUiEvents} + row.maxHistoryEvents <= (1u << 20),
                "maxUiEvents and maxHistoryEvents too big");
+         // A trace nests one ActionTrace for each open call, four levels
+         // of the encoding each, and the encoding has 64 levels: above the
+         // ceiling a transaction could run whose trace cannot be packed
+         // (ConfigRow::callDepthCeiling). At 0 no transaction could run:
+         // the transaction service is called by the node and calls the
+         // action.
+         check(row.callDepthLimit() >= 1, "maxCallDepth too small to run a transaction");
+         check(row.callDepthLimit() <= ConfigRow::callDepthCeiling,
+               "maxCallDepth too big for a trace to be encoded");
+         check(row.servicesLimit() >= 1,
+               "maxServicesPerTransaction too small to run a transaction");
+         check(row.servicesLimit() <= ConfigRow::servicesPerTransactionCeiling,
+               "maxServicesPerTransaction too big");
       }
 
       void verifyWasmConfigRow(NativeTableNum     table,
@@ -638,6 +651,7 @@ namespace psibase
          check(remainingStack >= VMOptions::stack_usage_for_call, "stack overflow");
          remainingStack -= VMOptions::stack_usage_for_call;
          self.currentActContext->transactionContext.remainingStack = remainingStack;
+         auto callOpen = self.currentActContext->transactionContext.enterCall();
 
          Action act{
              .service = transactionServiceNum,
@@ -779,6 +793,7 @@ namespace psibase
       check(remainingStack >= VMOptions::stack_usage_for_call, "stack overflow");
       remainingStack -= VMOptions::stack_usage_for_call;
       currentActContext->transactionContext.remainingStack = remainingStack;
+      auto callOpen = currentActContext->transactionContext.enterCall();
 
       // TODO: don't unpack rawData
       check(psio::validate_strict<Action>(psio::pssz{}, data).ok(), "call: invalid data format");

@@ -2035,6 +2035,172 @@ class Live(cc.Capture):
         with open(os.path.join(out, 'report.json'), 'w') as f:
             json.dump({'checks': self.checks, 'report': self.report}, f, indent=1, sort_keys=True, default=str)
 
+    # ---- phase: call-limits (gofractally/psibase#2409) -----------------------
+
+    def call_limits_phase(self):
+        """The two limits on calls between services, on a chain a Rust node
+        produces and a C++ node follows.
+
+        A service that calls itself until it is stopped (TestService::Nest,
+        the test package `Nest`: one service under eleven names) is pushed
+        over HTTP to the Rust producer and to the C++ follower: the answer
+        is a failed transaction that names the limit, the transaction is in
+        no block, and the transactions pushed after it are applied and
+        answered. The deepest transaction the chain allows is applied with
+        its whole trace. The producers lower each limit and what was within
+        it fails. The producer is stopped and started in between. At the
+        end both nodes have the same chain and the same count of applied
+        calls."""
+        scenario = 'call-limits'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        ceiling = 14
+        depth_text = 'call depth exceeded: at most %d nested calls'
+        width_text = 'service limit exceeded: at most %d services in one transaction'
+        peers = 10
+        cluster = self.cluster(scenario)
+        b = self.cpp_node(cluster)
+        a = self.rs_producer(cluster, 'a', peers=[b.socketpath])
+        self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
+        self.step('root uses auth-any',
+                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+        self.step('install Nest',
+                  lambda: a.install(sources=[os.path.join(self.build, 'test-packages')], packages=['Nest']), required=True)
+        self.wait_blocks(a, 2)
+
+        def action_depth(trace):
+            def of(action):
+                return 1 + max((of(i['inner']['ActionTrace']) for i in action['innerTraces']
+                                if 'ActionTrace' in i['inner']), default=0)
+            return max((of(t) for t in trace['actionTraces']), default=0)
+
+        def nest(node, n, width=0, console=False):
+            """(trace, error): the answer to nest(n) pushed to `node`; a
+            push that is not answered with a trace raises."""
+            self.wait_blocks(node, 1)
+            try:
+                return node.push_action('alice', 'nest', 'nest',
+                                        {'n': n, 'print': console, 'abortAtBottom': False, 'width': width}), None
+            except psinode.TransactionError as e:
+                return e.trace, e.trace['error']
+
+        def refused(node, text, n, width=0):
+            try:
+                trace, error = nest(node, n, width)
+            except Exception as e:
+                return 'no trace: %r' % (e,)
+            if error is None:
+                return 'applied'
+            if text not in error:
+                return 'failed with %r' % error[:200]
+            if action_depth(trace) > ceiling + 1:
+                return 'a trace %d deep' % action_depth(trace)
+            return None
+
+        def runs(node, expected):
+            self.wait_blocks(node, 1)
+            try:
+                node.push_action('alice', 'nest', 'requireRuns', {'expected': expected})
+                return True
+            except Exception as e:
+                self.note('requireRuns(%d) on %s: %s' % (expected, node.hostname, str(e)[:200]))
+                return False
+
+        self.say('call-limits: the deepest transaction, and one deeper')
+        most = 0
+        while most < 20:
+            trace, error = nest(a, most + 1)
+            if error is not None:
+                break
+            most += 1
+        applied = most
+        self.check(1 <= most < 20 and depth_text % ceiling in (error or ''),
+                   'nest(%d) is the deepest applied on the Rust producer; nest(%d) fails with %r' % (most, most + 1, (error or '')[:80]))
+        trace, error = nest(a, most, console=True)
+        applied += error is None
+        self.check(error is None and action_depth(trace) == ceiling + 1,
+                   'the deepest transaction is applied and answered with its whole trace (%d action traces deep, error %r)'
+                   % (action_depth(trace), error))
+
+        self.say('call-limits: a service that recurses until stopped, on both nodes')
+        for node, name in ((a, 'the Rust producer'), (b, 'the C++ follower')):
+            bad = [(n, r) for n in (most + 1, 100, 100000) for r in [refused(node, depth_text % ceiling, n)] if r]
+            self.check(not bad, 'pushed to %s, nest(%d), nest(100) and nest(100000) are each answered with a failed transaction that names the limit%s'
+                       % (name, most + 1, '' if not bad else ': %r' % bad))
+            trace, error = nest(a, 1)
+            applied += error is None
+            self.check(error is None, 'the transaction pushed to the producer after them is applied and answered (error %r)' % (error,))
+        self.check(runs(a, applied), 'none of the refused transactions is in a block: %d calls were applied' % applied)
+
+        self.say('call-limits: the producer is stopped and started')
+        code, took = self.sigterm(a)
+        a.session.close()
+        a.start()
+        self.wait_blocks(a, 3, timeout=90)
+        r = refused(a, depth_text % ceiling, 100)
+        trace, error = nest(a, most)
+        applied += error is None
+        self.check(code == 0 and r is None and error is None,
+                   'after a restart (status %s) the node refuses nest(100) (%s) and applies nest(%d) (error %r)' % (code, r or 'refused', most, error))
+
+        self.say('call-limits: the producers lower the limits')
+        def setter(method, args, fails=False):
+            try:
+                a.push_action('transact', 'transact', method, args)
+                ok = True
+            except Exception:
+                ok = False
+            self.wait_blocks(a, 1)
+            return ok != fails
+        out_of_range = all(setter('setMaxCallDepth', {'depth': d}, fails=True) for d in (0, 7, ceiling + 1, 1000))
+        self.check(out_of_range, 'setMaxCallDepth refuses 0, 7, %d and 1000' % (ceiling + 1))
+        self.check(setter('setMaxCallDepth', {'depth': 9}), 'setMaxCallDepth(9) is applied')
+        r = [refused(node, depth_text % 9, most) for node in (a, b)]
+        trace, error = nest(a, most - 5)
+        applied += error is None
+        self.check(r == [None, None] and error is None,
+                   'with the limit at 9, nest(%d) fails on both nodes (%r) and nest(%d) is applied (error %r)' % (most, r, most - 5, error))
+        self.check(setter('setMaxCallDepth', {'depth': ceiling}), 'setMaxCallDepth(%d) is applied' % ceiling)
+        trace, error = nest(a, most)
+        applied += error is None
+        self.check(error is None, 'and nest(%d) is applied again (error %r)' % (most, error))
+
+        # (Spread over the copies, nest(0) runs in a copy and counts there:
+        # these two do not add to what `nest` itself has applied.)
+        trace, error = nest(a, peers, peers)
+        self.check(error is None, 'a transaction over %d copies of the service is applied by default (error %r)' % (peers, error))
+        out_of_range = all(setter('setMaxServicesPerTransaction', {'count': c}, fails=True) for c in (0, 15, 1025))
+        self.check(out_of_range, 'setMaxServicesPerTransaction refuses 0, 15 and 1025')
+        self.check(setter('setMaxServicesPerTransaction', {'count': 16}), 'setMaxServicesPerTransaction(16) is applied')
+        r = [refused(node, width_text % 16, peers, peers) for node in (a, b)]
+        trace, error = nest(a, 2, peers)
+        self.check(r == [None, None] and error is None,
+                   'with the limit at 16 it fails on both nodes (%r), and one over 2 copies is applied (error %r)' % (r, error))
+
+        self.say('call-limits: the nodes are in step')
+        self.wait_blocks(a, 4)
+        def follower_counts():
+            # (A refusal is answered by the follower itself: it says what it counts.)
+            self.wait_blocks(b, 1)
+            try:
+                b.push_action('alice', 'nest', 'requireRuns', {'expected': applied + 1})
+                return 'accepted %d' % (applied + 1)
+            except psinode.TransactionError as e:
+                return e.trace['error']
+        counted = follower_counts()
+        self.check(runs(a, applied) and 'runs=%d' % applied in counted,
+                   'both nodes count %d applied calls (the follower: %s)' % (applied, counted[-40:]))
+        num = min(self.head(a)['blockNum'], self.head(b)['blockNum'])
+        ids = [node.get_block_header(num)['previous'] for node in (a, b)]
+        self.check(ids[0] == ids[1], 'both nodes have the same chain at block %d' % num)
+        faults = ['out of bounds', 'max depth exceeded', 'panicked']
+        found = [(name, f) for name, text in (('a', self.node_log(a)), ('b', self.cpp_log(b))) for f in faults if f in text]
+        self.check(not found, 'neither log has a fault%s' % ('' if not found else ': %r' % found))
+        for node, name in ((a, 'node-a.log'), (b, 'node-b.log')):
+            shutil.copyfile(node.logpath, os.path.join(out, 'logs', name))
+        with open(os.path.join(out, 'report.json'), 'w') as f:
+            json.dump({'checks': self.checks, 'report': self.report}, f, indent=1, sort_keys=True, default=str)
+
     # ---- phase: produce-dev (plan T23) ---------------------------------------
 
     def produce_dev_phase(self):
@@ -5935,7 +6101,7 @@ def main():
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, psitest, rust/release/psibase, share/)')
     parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill', 'http', 'snapshot', 'snapshot-cluster',
                                                            'peers', 'produce', 'produce-dev', 'produce-cft', 'produce-bft',
-                                                           'produce-peers', 'produce-cft-mesh', 'produce-bft-mesh', 'run-pool'])
+                                                           'produce-peers', 'produce-cft-mesh', 'produce-bft-mesh', 'run-pool', 'call-limits'])
     parser.add_argument('--psinode-rs', default=os.path.join(NODE, 'target', 'debug', 'psinode-rs'))
     parser.add_argument('--tools', default=os.path.join(NODE, 'target', 'debug'),
                         help='where ws-relay is (cargo build -p psinode-difftest --bins)')
@@ -6000,7 +6166,8 @@ def main():
          'produce-peers': live.produce_peers_phase,
          'produce-cft-mesh': live.produce_cft_mesh_phase,
          'produce-bft-mesh': live.produce_bft_mesh_phase,
-         'run-pool': live.run_pool_phase}[args.phase]()
+         'run-pool': live.run_pool_phase,
+         'call-limits': live.call_limits_phase}[args.phase]()
     except BaseException as e:
         status = 1
         print('FAILED: %r' % (e,), flush=True)
