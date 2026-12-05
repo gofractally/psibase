@@ -158,9 +158,10 @@ pub const ADDRESS_TABLE: u16 = 3;
 /// the tag is not empty and not 32 hex digits. Not for the unissued and
 /// retired addresses, which are no rows.
 ///
-/// The row's layout is the token service's own. A test of the token
-/// service's package (`reads_for_other_services`) holds this reader to
-/// `getEscrow`.
+/// The row's layout is the token service's own, and nothing checks this
+/// copy of it against the service's when either is built: the billing
+/// service's chain tests are what hold it (they buy fuel through the
+/// service and read it back through this; a wrong key reads nothing).
 pub fn held(token_id: u32, address: &Address) -> Option<u64> {
     let tag = if address.tag.is_empty() {
         0
