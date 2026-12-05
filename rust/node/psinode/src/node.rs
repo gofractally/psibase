@@ -65,6 +65,10 @@ pub struct Node {
     /// have been taken in without being executed, and how many. `None`:
     /// nothing waits.
     pub(crate) catch_up_waiting: Option<(std::time::Instant, u32)>,
+    /// Catch-up: blocks that were inserted on their hash links, in order;
+    /// their signatures are settled before they are executed
+    /// (`blocknet::execute_what_waits`).
+    pub(crate) catch_up_unsettled: Vec<psibase::Checksum256>,
 
     // shortest_path_routing
     pub routing: RoutingState,
@@ -157,6 +161,7 @@ impl Node {
             actions: VecDeque::new(),
             connected: Vec::new(),
             catch_up_waiting: None,
+            catch_up_unsettled: Vec::new(),
             routing: RoutingState::new(),
             self_: AccountNumber::default(),
             active_producers: [None, None],
