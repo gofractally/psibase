@@ -1,0 +1,14 @@
+[package]
+name = "fee-issuer"
+description = "Example issuer: a token that charges a fee on every transfer (the TRANSFER proxy, continue)"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase-user-workspace-hack.workspace = true
+serde.workspace = true

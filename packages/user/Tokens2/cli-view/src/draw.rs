@@ -335,7 +335,9 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
                 right(&t.max_issued),
                 Cell::from(if t.unrecallable { "no" } else { "yes" }),
                 Cell::from(if t.icon_hash.is_empty() { "—" } else { "yes" }),
-                Cell::from(if t.open_to_all {
+                Cell::from(if t.cancelled != 0 {
+                    "cancelled, to be removed"
+                } else if t.open_to_all {
                     "anyone, for good"
                 } else if t.approves_holders {
                     "those you approve"
@@ -672,6 +674,25 @@ fn token(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
         Line::from(format!("  retired       {}", token.retired)),
         Line::from(format!("  at most       {}", token.max_issued)),
         Line::from(format!("  recallable    {}", if token.unrecallable { "no" } else { "yes, by its issuer" })),
+        Line::from(format!(
+            "  cancellable   {}",
+            if token.cancelled != 0 {
+                "cancelled, to be removed"
+            } else if token.uncancellable {
+                "no"
+            } else {
+                "yes, by its issuer; balances are then gone"
+            }
+        )),
+        Line::from(if token.may_proxy == 0 {
+            "  run by        the network's own rules, for good".to_string()
+        } else {
+            format!(
+                "  run by        its issuer's contract ({}; may come to: {})",
+                tokens2_client_api::proxy::words(token.proxies),
+                tokens2_client_api::proxy::words(token.may_proxy)
+            )
+        }),
         Line::from(format!("  icon          {}", if token.icon_hash.is_empty() { "(none)" } else { "yes" })),
         Line::from(""),
     ];

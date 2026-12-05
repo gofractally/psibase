@@ -214,7 +214,7 @@ fn transfer(from: &str, to: &str, units: u64, memo: &str) -> Vec<u8> {
     use psibase::ServiceWrapper;
     let memo = psibase::Memo::try_from(memo.to_string()).unwrap();
     let (from, to) = (tokens2::Address::own(account(from)), tokens2::Address::own(account(to)));
-    tokens2::Wrapper::pack().transfer(1, from, to, psibase::services::token_types::Quantity::new(units), memo, vec![], 0).rawData.to_vec()
+    tokens2::Wrapper::pack().transfer(1, from, to, psibase::services::token_types::Quantity::new(units), memo, vec![], 0, 0).rawData.to_vec()
 }
 
 /// The one action the wallet added to the caller's transaction.
@@ -709,7 +709,7 @@ fn a_sub_account_is_made_under_its_name_as_the_tag_and_a_longer_name_is_refused_
     use psibase::ServiceWrapper;
     let alice = account("alice");
     let to = tokens2::Address { trustee: alice, beneficiary: alice, kind: api::sub_account::PASSING, tag: "736176696e6773000000000000000000".to_string() };
-    let expected = tokens2::Wrapper::pack().transfer(1, tokens2::Address::own(alice), to, psibase::services::token_types::Quantity::new(50000), psibase::Memo::try_from(String::new()).unwrap(), vec![], 0);
+    let expected = tokens2::Wrapper::pack().transfer(1, tokens2::Address::own(alice), to, psibase::services::token_types::Quantity::new(50000), psibase::Memo::try_from(String::new()).unwrap(), vec![], 0, 0);
     assert_eq!(actions[1].data, expected.rawData.to_vec(), "the escrow's tag is the name's own bytes, zero padded: no hash");
 }
 

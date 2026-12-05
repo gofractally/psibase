@@ -210,6 +210,7 @@ export const commands = {
             flag:
                 | "unrecallable"
                 | "unfreezable"
+                | "uncancellable"
                 | "approves-holders"
                 | "open-to-all",
             enabled: boolean,
@@ -218,6 +219,41 @@ export const commands = {
             flag,
             enabled,
         }),
+    ),
+    // A token its issuer's own contract may come to run: the groups of
+    // its actions that may be routed there are said here or never.
+    createProxied: command(
+        "create_proxied",
+        (precision: number, maxIssued: Decimal, mayProxy: number) => ({
+            precision,
+            max_issued: maxIssued,
+            may_proxy: mayProxy,
+        }),
+    ),
+    // Which groups ask the issuer's contract from now on; and giving the
+    // right up, for good.
+    setProxies: command("set_proxies", (token: TID, proxies: number) => ({
+        token,
+        proxies,
+    })),
+    giveUpProxy: command("give_up_proxy", (token: TID, groups: number) => ({
+        token,
+        groups,
+    })),
+    // Cancels the issuance, for good: holders lose what they held.
+    cancelToken: command("cancel_token", (token: TID, days: number) => ({
+        token,
+        days,
+    })),
+    // Removes what is stored of a cancelled token: at most 32 things.
+    sweep: command(
+        "sweep",
+        (
+            token: TID,
+            rows: AddressArg[],
+            holders: string[],
+            record: boolean,
+        ) => ({ token, rows: rows.map(address), holders, record }),
     ),
     removeIcon: command("remove_icon", (token: TID) => ({ token })),
     // THE RULE between any two addresses, as the signed-in account: a

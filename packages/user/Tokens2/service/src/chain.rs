@@ -8,7 +8,9 @@ use psibase::services::transact::Wrapper as Transact;
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use tokens2_core::events::{self, Audience, Event, Kind};
 use core::ops::Bound;
-use tokens2_core::ledger::{take_rows, Addr, Config, IconType, Ledger, LedgerRead, Row, RowKey, Rows, Slice, Token};
+use tokens2_core::ledger::{
+    take_rows, Addr, Ask, Config, IconType, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice, Token, Totals,
+};
 use tokens2_core::{Account, Amount, Hash, Holder, Tid};
 
 /// The tables of `service`. A query service reads another account's
@@ -83,25 +85,43 @@ impl Ledger for Chain {
             id: r.id,
             precision: r.precision,
             flags: r.flags,
+            proxies: r.proxies,
+            may_proxy: r.may_proxy,
             issuer: r.issuer.value,
-            issued: r.issued,
-            retired: r.retired,
             max_issued: r.max_issued,
             symbol: r.symbol.value,
+            cancelled: r.cancelled,
         })
     }
     fn set_token(&mut self, t: &Token) {
-        let row = TokenRow {
+        let row = TokenRecord {
             id: t.id,
             precision: t.precision,
             flags: t.flags,
+            proxies: t.proxies,
+            may_proxy: t.may_proxy,
             issuer: AccountNumber::new(t.issuer),
-            issued: t.issued,
-            retired: t.retired,
             max_issued: t.max_issued,
             symbol: AccountNumber::new(t.symbol),
+            cancelled: t.cancelled,
         };
         table!(self, TokenTable).put(&row).unwrap();
+    }
+    fn remove_token(&mut self, token: Tid) {
+        table!(self, TokenTable).erase(&token);
+    }
+    fn totals(&self, token: Tid) -> Totals {
+        table!(self, TotalsTable)
+            .get_index_pk()
+            .get(&token)
+            .map_or(Totals::default(), |r| Totals { issued: r.issued, retired: r.retired })
+    }
+    fn set_totals(&mut self, token: Tid, totals: Option<&Totals>) {
+        let table = table!(self, TotalsTable);
+        match totals {
+            Some(t) => table.put(&TotalsRow { token, issued: t.issued, retired: t.retired }).unwrap(),
+            None => table.erase(&token),
+        }
     }
     fn icon(&self, token: Tid) -> Option<Hash> {
         table!(self, IconTable).get_index_pk().get(&token).map(|r| r.hash)
@@ -189,14 +209,59 @@ impl Ledger for Chain {
     fn account_exists(&self, account: Account) -> bool {
         Accounts::call().exists(acct(account))
     }
-    fn holder_asks(&mut self, issuer: Account, token: Tid, account: Account) -> bool {
-        // THE ONE CALL TO A TOKEN'S ISSUER. Returning is approval. A
-        // refusal does not return: the issuer's service aborts with its
-        // own message, and an issuer account with no service cannot be
-        // called at all; either way the acceptance fails. (The issuer's
-        // service cannot enter this one again while it is asked.)
-        psibase::services::tokens2::issuer::Wrapper::call_to(acct(issuer)).holderAsks(token, acct(account));
-        true
+    fn unlist_issued(&mut self, issuer: Account, token: Tid) {
+        IssuedTable::with_mode(psibase::KvMode::Write).remove(&IssuedRow { issuer: acct(issuer), token });
+    }
+    fn unlist_holder(&mut self, token: Tid, account: Account) {
+        AcceptedTable::with_mode(psibase::KvMode::Write).remove(&AcceptedRow { token, account: acct(account) });
+    }
+    fn now(&self) -> u32 {
+        // (Asked only by `cancel` and `sweep`.) The block's header as
+        // `transact` gives it, of which one field is read where it lies:
+        // unpacking the whole header (consensus, services, code) brought
+        // 22 KB of code into this service for eight bytes.
+        let action = psio::to_pssz(&Transact::pack_from(psibase::get_service()).currentBlock());
+        let header = psibase::get_result_bytes(psibase::call_or_abort(&action, 0));
+        use psibase::BlockHeaderPsszAccessors;
+        let time = psio::PsszView::<psibase::BlockHeader>::trusted(&header).time();
+        let micros = i64::from_le_bytes(time.bytes()[..8].try_into().unwrap());
+        (micros / 1_000_000) as u32
+    }
+    fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> tokens2_core::Result<Reply> {
+        // THE CALL TO A TOKEN'S ISSUER. A refusal does not return: the
+        // issuer's service aborts with its own message, and an issuer
+        // account with no service cannot be called at all; either way
+        // the action fails. WHILE IT IS ASKED THE ISSUER'S SERVICE MAY
+        // ENTER THIS ONE AGAIN (the service is `recursive`): this action
+        // has written nothing, and keeps nothing it read.
+        use crate::Address;
+        use psibase::services::tokens2::issuer::Wrapper as Issuer;
+        let to = Issuer::call_to(acct(issuer));
+        let handled = match question.clone() {
+            Ask::Transfer { sender, from, to: dest, amount, memo, data, flags, terms } => to.onTransfer(
+                token,
+                acct(sender),
+                Address::of(&from).into(),
+                Address::of(&dest).into(),
+                amount.into(),
+                memo,
+                data,
+                flags,
+                terms,
+            ),
+            Ask::Accept { account } => to.onAccept(token, acct(account)),
+            Ask::SetOrder { sender, addr, on, terms } => {
+                to.onSetOrder(token, acct(sender), Address::of(&addr).into(), on, terms)
+            }
+            Ask::SetOffer { sender, kind, terms } => to.onSetOffer(token, acct(sender), kind, terms),
+            Ask::Read { asker, addr } => {
+                return Ok(match to.onRead(token, acct(asker), Address::of(&addr).into()) {
+                    Some(amount) => Reply::Handled(amount.value),
+                    None => Reply::Continue,
+                })
+            }
+        };
+        Ok(if handled { Reply::Handled(0) } else { Reply::Continue })
     }
     fn file_size(&self, hash: &Hash) -> Option<u32> {
         Sites::call().getSize(*hash)

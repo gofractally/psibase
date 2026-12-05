@@ -31,7 +31,7 @@ up) it says `stale(reason)` and subscribes again; the host answers when the
 node is reachable. Nothing polls.
 
 Every list is a connection (`Page` in, `Connection<T>` out, at most 100
-rows): `balances`, `waiting`, `held_for_me`, `owned_tokens`, `history`,
+rows): `balances`, `waiting`, `held_for_me`, `issued_tokens`, `history`,
 `requests`, `permissions`. `summary()` is the small rest: who, as of which
 block, live or not, how many of what.
 
@@ -73,7 +73,10 @@ clpsi --dev tokens2=<dir> call tokens2 balances '{"page":{"first":10}}'
 ## The whole of it
 
 Reads: `summary`, `balances`, `waiting`, `held_for_me`, `token`,
-`find_token`, `owned_tokens` (a table kept current), `history`,
+`find_token`, `issued_tokens` (the tokens the user created and so issues,
+for good; there is no NFT of a token and no ownership to accept),
+`acceptance` (whether the user has accepted a token, and what its issuer
+recorded for them), `history`,
 `permissions`, `requests`, `symbols`, `symbol_price`, `custody` (what a
 custodian would do with the user's deposit under one of its types, and what
 it holds for them there: one stamped read; the legacy plugin's
@@ -177,9 +180,10 @@ its asker has heard it. Each rule has a native test in `tests/wallet.rs`.
 What is another service's is done by that service's plugin, in ONE
 transaction this plugin opens and hands over (`host::open_transaction`):
 `buy_symbol` (this service's payment, then `symbol.buy_for`), `name_token`
-and `unname_token` (`symbol.assign` / `unassign`, which hand on to `nft`),
-`set_icon` (`sites.store`, this service's `setIcon`, `sites.remove`),
-`accept_ownership` (`nft.accept`). The user is asked before such a
+and `unname_token` (`symbol.assign` / `unassign`, which hand the SYMBOL's
+NFT on to `nft`; a token has none),
+`set_icon` (`sites.store`, this service's `setIcon`, `sites.remove`).
+The user is asked before such a
 transaction is signed, by the client, with each action's arguments decoded.
 
 A standing permission (`standing.rs` of the legacy plugin, reused unedited)
@@ -288,9 +292,12 @@ SAYS is answered here, so that no view computes a word. Pure functions in
 - Paging toward the node for balances and escrows (the service's root
   connections are landing separately): the plugin pages over what the
   subscription's answer holds. `history` is paged by the service.
-- `Owned` is read again on a token's change, a movement, and the user's
-  own commands; a change of owner made elsewhere is seen at the next of
-  those (the service emits no event for it).
+- The terminal view has no screens for what the token's issuer's contract
+  runs (`set_proxies`, `give_up_proxy`, `create_proxied`), for cancelling
+  (`cancel_token`) or for removing a cancelled token (`sweep`): the
+  commands are in this plugin and the wallet's pages use them. `sweep`
+  here names rows and holder records; offers are swept through the
+  service's own action.
 - The native tests (`tests/wallet.rs`) cover what was there before; the
   rest is covered against a node by `rust/clpsi/tests/wallet_test.py`.
 
@@ -321,16 +328,20 @@ them; most are `transfer` between two addresses.
 | `freeze` | `freeze` | Issuer `z`, `v`; `:freeze`, `:unfreeze` | (not yet in `wallet_test.py`) |
 | `setOrder` | `set_order` (place or withdraw one's standing order); `set_up_escrow` (a trustee opens an escrow before it is funded) | (the page's Addresses screen; none in the terminal view) | (not yet in `wallet_test.py`) |
 | `transfer` between any two addresses, as the rule allows | `transfer` | (the page's Addresses screen) | (not yet in `wallet_test.py`) |
-| `setTokenConf` | `set_flag` | Issuer `f` | C4 |
+| `setTokenConf` | `set_flag` (`unrecallable`, `unfreezable`, `uncancellable`) | Issuer `f`; `:flag` | C4 |
 | `setIcon`, `removeIcon` | `set_icon`, `remove_icon` (with sites' plugin) | Issuer `i`, `x` | C4, C5 |
 | `setSymbol` | `name_token`, `unname_token`; `buy_symbol` (with symbol's plugin) | Issuer `e`, `u`, `y` | C4, C5 |
-| (nft's `debit` for a token's ownership) | `accept_ownership` (with nft's plugin) | Issuer `o` | C4 |
+| `accept` | `accept_token`; `accept` of a first payment sends it first, in the same transaction | token details | (not yet in `wallet_test.py`) |
+| `createWith` | `create_with` (the issuer sees all); `create_proxied` (the groups the issuer's contract may come to run) | Issuer `n`; (the page's Issue screen) | (not yet in `wallet_test.py`) |
+| `setProxies`, `giveUpProxy` | `set_proxies`, `give_up_proxy`; `set_flag` with `approves-holders` / `open-to-all` (the accept group) | (the page's Issue screen); `:flag` | (not yet in `wallet_test.py`) |
+| `cancel`, `sweep` | `cancel_token`, `sweep` | (the page's Issue and token screens) | (not yet in `wallet_test.py`) |
+| `setHolder` | `set_holder` | (the page's Issue screen) | (not yet in `wallet_test.py`) |
 
 Reads: `summary`, `balances`, `waiting`, `held_for_me`, `sub_accounts`, `token`,
-`find_token`, `owned_tokens`, `history`, `permissions`, `symbols`,
+`find_token`, `issued_tokens`, `acceptance`, `history`, `permissions`, `symbols`,
 `symbol_price`, `requests`, `decisions`, `readers`; events `synced`, `stale`,
 `answered`, `balance_changed`, `escrow_changed`, `token_changed`,
-`request_changed`, `owned_changed`, `history_changed`, `permission_changed`,
+`request_changed`, `issued_changed`, `history_changed`, `permission_changed`,
 `decisions_changed`, `notice`. All of these but the sub-account methods and
 `set_offer` were in `tokens2-client-api` before this table was written.
 
@@ -369,3 +380,19 @@ the same user spent through another host (a terminal, another app's page where
 each page has a host of its own) is covered only by its events arriving, which
 "live and heard recently" makes likely and not certain. A form can therefore
 let through a send the chain refuses; it cannot make the chain accept one.
+
+## Proxied and cancelled tokens
+
+A `TokenInfo` says what a token's issuer may route to its own contract
+(`proxies` now, `may_proxy` ever; bits 1 transfers, 2 who may hold it, 4
+set-up, 8 balances), whether it can be cancelled (`uncancellable`) and
+whether it has been (`cancelled`: the time from which anyone may remove
+what is left). Of any token with `may_proxy` not 0 a view says
+`RUN_BY_ISSUER`: "this token is run by its issuer's contract; the network
+guarantees only its interface". A deposit (`deposit`) states the terms of
+the escrow as read just before (the transfer's `terms`), so that the
+service refuses it if the custodian changed them in between; a history
+entry of kind `reported` is the issuer's own account of a movement in
+books it keeps (the transfer event's flag 128), and is worded "reported by
+the issuer's contract".
+

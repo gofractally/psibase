@@ -25,7 +25,9 @@ pub struct Config {
     pub last_token: Tid,
 }
 
-/// A token. Everything here is public.
+/// A token's record. Everything here is public. EVERY ACTION OF A TOKEN
+/// READS IT, once, first; it is written only when a setting changes
+/// (never by a mint or a burn: the totals are a row of their own).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token {
     pub id: Tid,
@@ -33,25 +35,70 @@ pub struct Token {
     pub precision: u8,
     /// `token_flag` bits.
     pub flags: u8,
+    /// `proxy` bits: the groups of actions routed to the issuer's
+    /// service now.
+    pub proxies: u8,
+    /// `proxy` bits: the groups the issuer may still route. Given at
+    /// creation; only ever loses bits.
+    pub may_proxy: u8,
     /// THE ISSUER: the account that created the token, FOR GOOD. Written
     /// once, at creation, and never changed: the token's terms are that
-    /// account's service (it answers when an account asks to hold the
-    /// token) and its site (where they are explained). Who controls that
-    /// account is its own auth service's business and none of this one's.
-    /// The unissued and retired addresses are `{issuer, issuer, kind}`.
+    /// account's service (it is what a proxied action asks) and its site
+    /// (where they are explained). Who controls that account is its own
+    /// auth service's business and none of this one's. The unissued and
+    /// retired addresses are `{issuer, issuer, kind}`.
     pub issuer: Account,
-    /// THE TOKEN'S TOTALS, the only totals in objective state. The rule
-    /// reads them: `max_issued` is what is authorized, `max_issued -
-    /// issued` is what is at the unissued address, `retired` what is at
-    /// the retired address. In circulation, which is the sum of every
-    /// row of the token: `issued - retired`.
-    pub issued: Amount,
-    pub retired: Amount,
+    /// What is authorized: the most that may ever be issued.
     pub max_issued: Amount,
     /// The symbol the symbol service has put on the token, as an account
     /// number; 0 for none. This service keeps what it is told and decides
     /// nothing about symbols.
     pub symbol: Account,
+    /// 0: the token is live. Otherwise THE ISSUANCE IS CANCELLED, for
+    /// good, and this is the time (seconds) from which anyone may sweep
+    /// what is left of it; until then only its issuer.
+    pub cancelled: u32,
+}
+
+impl Token {
+    pub const fn live(&self) -> bool {
+        self.cancelled == 0
+    }
+}
+
+/// THE TOKEN'S TOTALS, the only totals in objective state, in a row of
+/// their own so that a mint or a burn does not rewrite the record every
+/// transfer reads. `max_issued - issued` is what is at the unissued
+/// address, `retired` what is at the retired address. In circulation,
+/// which is the sum of every row of the token: `issued - retired`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub issued: Amount,
+    pub retired: Amount,
+}
+
+/// WHAT A PROXIED ACTION ASKS THE TOKEN'S ISSUER (`Ledger::ask`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask {
+    /// `sender` transfers (or deposits, or burns).
+    Transfer { sender: Account, from: Addr, to: Addr, amount: Amount, memo: String, data: Vec<u8>, flags: u8, terms: u8 },
+    /// `account` asks to hold the token.
+    Accept { account: Account },
+    SetOrder { sender: Account, addr: Addr, on: bool, terms: Option<u8> },
+    SetOffer { sender: Account, kind: u8, terms: Option<u8> },
+    /// `asker` asks what is at `addr`.
+    Read { asker: Account, addr: Addr },
+}
+
+/// What the issuer's handler chose. (Its third choice is to abort: the
+/// action is refused with the issuer's message.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    /// The built-in runs, for the original sender, from its first read.
+    Continue,
+    /// The issuer did it: the built-in does not run. The amount is the
+    /// answer of a read and nothing otherwise.
+    Handled(Amount),
 }
 
 /// Where funds are: `trustee.beneficiary[.kind[.tag]]`. The trustee holds
@@ -158,10 +205,11 @@ pub fn at<L: Ledger + ?Sized>(l: &L, token: Tid, addr: &Addr) -> Option<Row> {
         if addr.trustee != t.issuer || addr.beneficiary != t.issuer || addr.tag != 0 {
             return None;
         }
+        let totals = l.totals(token);
         return Some(if addr.kind == kind::UNISSUED {
-            Row { amount: t.max_issued - t.issued, terms: terms::UNISSUED, orders: 0 }
+            Row { amount: t.max_issued.saturating_sub(totals.issued), terms: terms::UNISSUED, orders: 0 }
         } else {
-            Row { amount: t.retired, terms: terms::RETIRED, orders: 0 }
+            Row { amount: totals.retired, terms: terms::RETIRED, orders: 0 }
         });
     }
     l.row(token, addr)
@@ -201,6 +249,13 @@ pub trait Ledger {
     fn set_config(&mut self, config: &Config);
     fn token(&self, id: Tid) -> Option<Token>;
     fn set_token(&mut self, token: &Token);
+    /// Removes a token's record (the last act of sweeping a cancelled
+    /// token).
+    fn remove_token(&mut self, token: Tid);
+    /// The token's totals; zeros where no row is stored.
+    fn totals(&self, token: Tid) -> Totals;
+    /// `None` removes the row.
+    fn set_totals(&mut self, token: Tid, totals: Option<&Totals>);
     fn icon(&self, token: Tid) -> Option<Hash>;
     fn set_icon(&mut self, token: Tid, hash: Option<Hash>);
     /// The row of an address. `None`: no such row. Never asked for
@@ -229,16 +284,24 @@ pub trait Ledger {
     /// accepted `token`. Written only for a token whose issuer sees all
     /// (`token_flag::ISSUER_SEES_ALL`), which is whom the list is for.
     fn list_holder(&mut self, token: Tid, account: Account);
+    /// Takes the entries of those two display indexes away again, when a
+    /// cancelled token is swept. Never read; an entry that is not there
+    /// is nothing.
+    fn unlist_issued(&mut self, issuer: Account, token: Tid);
+    fn unlist_holder(&mut self, token: Tid, account: Account);
 
     // Other services, and the transaction.
     fn account_exists(&self, account: Account) -> bool;
-    /// THE ONE CALL TO A TOKEN'S ISSUER: `account` asks to hold `token`
-    /// and the issuer has recorded nothing for it. `true`: the issuer's
-    /// service approved (on chain: `holderAsks(token, account)` on the
-    /// issuer's account returned). On chain a refusal does not return:
-    /// the issuer's service aborts, with its own message, and so does an
-    /// issuer account that has no service.
-    fn holder_asks(&mut self, issuer: Account, token: Tid, account: Account) -> bool;
+    /// The time of the block being built, in seconds.
+    fn now(&self) -> u32;
+    /// THE CALL TO A TOKEN'S ISSUER: a proxied action asks the issuer's
+    /// service what to do. `Err`: the issuer refused (on chain the
+    /// issuer's service aborts with its own message and this does not
+    /// return; an issuer account with no service cannot be called, which
+    /// is a refusal too). WHILE IT IS ASKED THE ISSUER MAY ENTER THIS
+    /// SERVICE AGAIN and change anything it has the right to: the caller
+    /// has written nothing yet, and uses nothing it read before.
+    fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> crate::Result<Reply>;
     /// The size of the stored file with this hash, if there is one.
     fn file_size(&self, hash: &Hash) -> Option<u32>;
     /// Names the file `/icon/<token>` on this service's own site, which

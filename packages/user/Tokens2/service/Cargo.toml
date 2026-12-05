@@ -49,6 +49,13 @@ psibase-user-workspace-hack.workspace = true
 
 [dev-dependencies]
 tokens2-pkg = { path = "..", version = "0.29.0" }
+# The example and test issuer services the chain tests install.
+t2-issuers-pkg = { path = "../test-issuers", version = "0.29.0" }
+t2-approve = { path = "../test-issuers/approve", version = "0.29.0" }
+fee-issuer = { path = "../test-issuers/fee", version = "0.29.0" }
+t2-allow = { path = "../test-issuers/allow", version = "0.29.0" }
+bk-issuer = { path = "../test-issuers/books", version = "0.29.0" }
+t2-hostile = { path = "../test-issuers/hostile", version = "0.29.0" }
 tokens2-core = { path = "../core", version = "0.29.0", features = ["model"] }
 # To read this service's own wasm in a test (its declared memory, its sizes).
 wasmparser = "0.215.0"

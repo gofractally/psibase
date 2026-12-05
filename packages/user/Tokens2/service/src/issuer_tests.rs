@@ -1,0 +1,888 @@
+//! ISSUER OVERRIDES AND CANCELLING AN ISSUANCE, ON A CHAIN, with issuers
+//! that are real services (`packages/user/Tokens2/test-issuers`): an
+//! issuer that approves its holders, a fee token, an allow-listed token,
+//! a token that keeps its own books, and a hostile issuer.
+//!
+//! The rules are the core's and are held there against a model of an
+//! issuer (`core/src/proxies.rs`, `core/src/cancel.rs`). These hold what
+//! only a chain shows: that the token service calls an issuer's account
+//! and is called back by it in the middle of an action; that every
+//! outcome an issuer's contract chooses is what the caller gets; and
+//! that whatever a contract does, nothing of another token changes.
+
+#![allow(non_snake_case)]
+
+use crate::tables::tables::*;
+use crate::{Address, OfferKey, Wrapper};
+use psibase::services::token_types::{Precision, Quantity};
+use psibase::services::tokens2::{
+    FLAG_BY_ISSUER, FLAG_PROVE, HOLDER_APPROVED, HOLDER_REJECTED, PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, PROXY_TRANSFER,
+    TOKEN_ISSUER_SEES_ALL, TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE,
+};
+use psibase::*;
+use tokens2_core::{kind, terms};
+
+const ALL: u8 = PROXY_TRANSFER | PROXY_ACCEPT | PROXY_SET_UP | PROXY_READ;
+
+fn held(trustee: AccountNumber, beneficiary: AccountNumber, kind: u8) -> Address {
+    Address { trustee, beneficiary, kind, tag: String::new() }
+}
+
+/// The transaction failed, and its error has these words.
+#[track_caller]
+fn failed(error: Option<String>, words: &str) {
+    assert!(error.as_deref().is_some_and(|e| e.contains(words)), "{error:?}, expected: {words}");
+}
+
+fn pay(chain: &Chain, token: u32, from: AccountNumber, to: AccountNumber, amount: u64) -> Option<String> {
+    Wrapper::push_from(chain, from)
+        .transfer(token, Address::own(from), Address::own(to), amount.into(), "".into(), vec![], 0, 0)
+        .trace
+        .error_text()
+}
+
+/// What `account` reads as its own balance, through the ordinary action.
+fn balance(chain: &Chain, token: u32, account: AccountNumber) -> u64 {
+    Wrapper::push_from(chain, account).getBalance(token, account).get().unwrap().value
+}
+
+/// What the token service's own table has at an address.
+fn row(chain: &Chain, token: u32, address: &Address) -> Option<AddressRow> {
+    chain
+        .open::<_, AddressTable>()
+        .get_index_pk()
+        .iter()
+        .find(|r| r.token == token && r.trustee == address.trustee && r.beneficiary == address.beneficiary && r.kind == address.kind)
+}
+
+/// `account` accepts a token and lets payments of it land.
+fn open(chain: &Chain, token: u32, account: AccountNumber) {
+    let w = Wrapper::push_from(chain, account);
+    w.accept(token).get().unwrap();
+    w.setState(token, 1).get().unwrap();
+}
+
+/// EVERYTHING THE TOKEN SERVICE STORES OF ONE TOKEN, in objective state
+/// and in its display indexes: what "nothing of the other token changed"
+/// is compared by.
+fn everything_of(chain: &Chain, token: u32) -> Vec<String> {
+    let mut all = Vec::new();
+    all.extend(chain.open::<_, TokenTable>().get_index_pk().iter().filter(|r| r.id == token).map(|r| format!("{r:?}")));
+    all.extend(chain.open::<_, TotalsTable>().get_index_pk().iter().filter(|r| r.token == token).map(|r| format!("{r:?}")));
+    all.extend(chain.open::<_, IconTable>().get_index_pk().iter().filter(|r| r.token == token).map(|r| format!("{r:?}")));
+    all.extend(chain.open::<_, AddressTable>().get_index_pk().iter().filter(|r| r.token == token).map(|r| format!("{r:?}")));
+    all.extend(chain.open::<_, OfferTable>().get_index_pk().iter().filter(|r| r.token == token).map(|r| format!("{r:?}")));
+    all.extend(chain.open::<_, HolderTable>().get_index_pk().iter().filter(|r| r.token == token).map(|r| format!("{r:?}")));
+    all.extend(chain.open::<_, ByTrusteeTable>().get_index_pk().iter().filter(|r| r.token == token).map(|r| format!("{r:?}")));
+    all.extend(chain.open::<_, IssuedTable>().get_index_pk().iter().filter(|r| r.token == token).map(|r| format!("{r:?}")));
+    all.extend(chain.open::<_, AcceptedTable>().get_index_pk().iter().filter(|r| r.token == token).map(|r| format!("{r:?}")));
+    all
+}
+
+fn totals(chain: &Chain, token: u32) -> (u64, u64) {
+    let t = chain.open::<_, TotalsTable>().get_index_pk().get(&token).unwrap();
+    (t.issued, t.retired)
+}
+
+fn accounts(chain: &Chain, names: &[&str]) -> Vec<AccountNumber> {
+    names
+        .iter()
+        .map(|name| {
+            let account = AccountNumber::from_exact(name).unwrap();
+            chain.new_account(account).unwrap();
+            account
+        })
+        .collect()
+}
+
+fn graphql(chain: &Chain, user: AccountNumber, query: &str) -> serde_json::Value {
+    try_graphql(chain, user, query).unwrap()
+}
+
+/// `Err`: the request itself failed (a service the query called aborted).
+fn try_graphql(chain: &Chain, user: AccountNumber, query: &str) -> Result<serde_json::Value, String> {
+    let login = chain.login(user, Wrapper::SERVICE).unwrap();
+    chain
+        .graphql_auth::<serde_json::Value>(Wrapper::SERVICE, &format!("query {{ {query} }}"), &login)
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// AN ISSUER THAT IS A SERVICE ANSWERS WHO MAY HOLD ITS TOKEN: the ACCEPT
+/// proxy, with a real contract on the issuer's account. Abort and
+/// continue; what is recorded in advance is not asked; the token's number
+/// is honoured; and the stored `accepted` event is read back.
+#[psibase::test_case(packages("Tokens2", "T2Issuers"))]
+fn an_issuers_service_approves_who_holds_its_token(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let issuer = account!("t2-approve");
+    let [alice, bob, carol, dave] = accounts(&chain, &["alice", "bob", "carol", "dave"])[..] else { unreachable!() };
+    let approve = t2_approve::Wrapper::push_from(&chain, issuer);
+    let listed = approve.newToken(0).get()?;
+    let anyone = approve.newToken(1).get()?;
+    let record = Wrapper::push(&chain).getToken(listed).get()?.unwrap();
+    assert_eq!((record.issuer, record.proxies, record.may_proxy, record.flags), (issuer, PROXY_ACCEPT, PROXY_ACCEPT, TOKEN_ISSUER_SEES_ALL));
+    // (Only its own account sets it up.)
+    failed(t2_approve::Wrapper::push_from(&chain, alice).newToken(0).trace.error_text(), "only this service's own account");
+
+    // ABORT: alice is not on the list. The message is the issuer's, and
+    // no balance was opened.
+    let a = Wrapper::push_from(&chain, alice);
+    failed(a.accept(listed).trace.error_text(), "t2-approve: this account is not on the issuer's list");
+    assert!(row(&chain, listed, &Address::own(alice)).is_none());
+    // CONTINUE: once listed, the token service opens her balance.
+    approve.allow(listed, alice, true).get()?;
+    a.accept(listed).get()?;
+    assert_eq!(row(&chain, listed, &Address::own(alice)).map(|r| r.amount), Some(0));
+    // Accepting again asks nobody and changes nothing.
+    approve.allow(listed, alice, false).get()?;
+    a.accept(listed).get()?;
+
+    // THE TOKEN'S NUMBER IS HONOURED: the same contract approves anybody
+    // for its other token, and bob for that one only.
+    let b = Wrapper::push_from(&chain, bob);
+    b.accept(anyone).get()?;
+    failed(b.accept(listed).trace.error_text(), "not on the issuer's list");
+
+    // WHAT THE ISSUER RECORDED IN ADVANCE IS NOT ASKED ABOUT: carol,
+    // approved in the token service's own record, accepts though the
+    // contract's list does not have her; dave, rejected there, is refused
+    // by the token service though the contract would take him.
+    let as_issuer = Wrapper::push_from(&chain, issuer);
+    as_issuer.setHolder(listed, carol, HOLDER_APPROVED).get()?;
+    Wrapper::push_from(&chain, carol).accept(listed).get()?;
+    as_issuer.setHolder(anyone, dave, HOLDER_REJECTED).get()?;
+    failed(Wrapper::push_from(&chain, dave).accept(anyone).trace.error_text(), "the issuer has rejected this account");
+
+    // A HANDLER ANSWERS ONLY THE TOKEN SERVICE.
+    failed(
+        t2_approve::Wrapper::push_from(&chain, alice).onAccept(listed, alice).trace.error_text(),
+        "only the token service asks an issuer",
+    );
+
+    // THE STORED HISTORY EVENT `accepted`, READ BACK. The issuer of a
+    // token that sees all reads every acceptance of it; an account its
+    // own; nobody another's.
+    chain.finish_block();
+    let all = graphql(&chain, issuer, &format!("accepted(user: \"t2-approve\", tokenId: {listed}) {{ edges {{ node {{ tokenId account }} }} }}"));
+    let who: Vec<&str> = all["data"]["accepted"]["edges"].as_array().unwrap().iter().filter_map(|e| e["node"]["account"].as_str()).collect();
+    assert_eq!(who, ["t2-approve", "alice", "carol"], "{all}");
+    let own = graphql(&chain, alice, &format!("accepted(user: \"alice\", tokenId: {listed}) {{ edges {{ node {{ tokenId account }} }} }}"));
+    assert_eq!(
+        own["data"]["accepted"]["edges"],
+        serde_json::json!([{ "node": { "tokenId": listed, "account": "alice" } }]),
+        "{own}"
+    );
+    let others = graphql(&chain, bob, &format!("accepted(user: \"bob\", tokenId: {listed}) {{ edges {{ node {{ account }} }} }}"));
+    assert_eq!(others["data"]["accepted"]["edges"], serde_json::json!([]), "{others}");
+    Ok(())
+}
+
+/// A FEE TOKEN, used with the ordinary transfer: the TRANSFER proxy whose
+/// handler moves funds itself by the base transfer and then lets the
+/// built-in run ("continue").
+#[psibase::test_case(packages("Tokens2", "T2Issuers"))]
+fn a_fee_token_charges_its_fee_through_the_ordinary_transfer(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let issuer = account!("fee-issuer");
+    let [alice, bob, carol, dave] = accounts(&chain, &["alice", "bob", "carol", "dave"])[..] else { unreachable!() };
+    let fees = fee_issuer::Wrapper::push_from(&chain, issuer);
+    let token = fees.newToken().get()?;
+    assert_eq!(fees.getToken().get()?, token);
+    for account in [alice, bob, dave] {
+        open(&chain, token, account);
+    }
+    // Carol accepts and leaves her balance on "ask": what is sent waits.
+    Wrapper::push_from(&chain, carol).accept(token).get()?;
+    fees.fund(alice, Quantity::new(100_0000)).get()?;
+    assert_eq!(balance(&chain, token, alice), 100_0000);
+    let treasury = balance(&chain, token, issuer);
+
+    // 10 to bob: 1% on top, to the issuer, and the transfer as asked.
+    assert_eq!(pay(&chain, token, alice, bob, 10_0000), None);
+    assert_eq!(balance(&chain, token, alice), 89_9000);
+    assert_eq!(balance(&chain, token, bob), 10_0000);
+    assert_eq!(balance(&chain, token, issuer), treasury + 1000);
+    assert_eq!(fees.collected(token).get()?, 1000);
+    // At least one unit.
+    assert_eq!(pay(&chain, token, alice, bob, 5), None);
+    assert_eq!(balance(&chain, token, alice), 89_9000 - 6);
+    // Nothing is made or lost by it.
+    let sum: u64 = chain.open::<_, AddressTable>().get_index_pk().iter().filter(|r| r.token == token).map(|r| r.amount).sum();
+    let (issued, retired) = totals(&chain, token);
+    assert_eq!(sum, issued - retired);
+
+    // WHO NEEDS THE AMOUNT AND THE FEE AND HAS LESS FAILS WHOLE: the fee
+    // taken inside the call is not kept.
+    fees.fund(dave, Quantity::new(1000)).get()?;
+    let before = balance(&chain, token, issuer);
+    failed(pay(&chain, token, dave, bob, 1000), "insufficient balance");
+    assert_eq!((balance(&chain, token, dave), balance(&chain, token, issuer)), (1000, before));
+
+    // NO FEE: a burn; a transfer to the issuer; the issuer's own
+    // transfer (which is proxied like anyone's); and what leaves an
+    // escrow (the claim of a payment that waited: the fee was charged
+    // when it left alice's balance).
+    let a = Wrapper::push_from(&chain, alice);
+    let had = balance(&chain, token, alice);
+    a.burn(token, 1000.into(), "".into()).get()?;
+    assert_eq!(pay(&chain, token, alice, issuer, 1000), None);
+    assert_eq!(balance(&chain, token, alice), had - 2000);
+    assert_eq!(pay(&chain, token, issuer, bob, 1_0000), None);
+    assert_eq!(fees.collected(token).get()?, 1000 + 1);
+    assert_eq!(pay(&chain, token, alice, carol, 1_0000), None);
+    assert_eq!(fees.collected(token).get()?, 1000 + 1 + 100);
+    let waiting = chain
+        .open::<_, AddressTable>()
+        .get_index_pk()
+        .iter()
+        .find(|r| r.token == token && r.beneficiary == carol && r.kind == kind::PENDING)
+        .expect("the payment to carol waits");
+    let escrow = Address { trustee: alice, beneficiary: carol, kind: kind::PENDING, tag: crate::tag_text((u128::from(waiting.tag_hi) << 64) | u128::from(waiting.tag_lo)) };
+    Wrapper::push_from(&chain, carol).transfer(token, escrow, Address::own(carol), 1_0000.into(), "".into(), vec![], 0, 0).get()?;
+    assert_eq!(balance(&chain, token, carol), 1_0000);
+    assert_eq!(fees.collected(token).get()?, 1000 + 1 + 100);
+
+    // THE BASE TRANSFER IS THE ISSUER'S ALONE, and a handler answers
+    // only the token service.
+    failed(
+        a.baseTransfer(token, Address::own(bob), Address::own(alice), 1.into(), "".into(), vec![], 0, 0).trace.error_text(),
+        "only the token's owner",
+    );
+    failed(
+        fee_issuer::Wrapper::push_from(&chain, alice)
+            .onTransfer(token, alice, Address::own(bob).into(), Address::own(alice).into(), 1.into(), "".into(), vec![], 0, 0)
+            .trace
+            .error_text(),
+        "only the token service asks an issuer",
+    );
+    Ok(())
+}
+
+/// A NON-TRANSFERABLE TOKEN AND AN ALLOW-LISTED ONE, of one issuer: the
+/// TRANSFER proxy whose handler aborts unless its rule holds.
+#[psibase::test_case(packages("Tokens2", "T2Issuers"))]
+fn a_token_moves_only_where_its_issuers_contract_allows(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let issuer = account!("t2-allow");
+    let [alice, bob, carol] = accounts(&chain, &["alice", "bob", "carol"])[..] else { unreachable!() };
+    let allow = t2_allow::Wrapper::push_from(&chain, issuer);
+    let badge = allow.newToken(0).get()?;
+    let listed = allow.newToken(1).get()?;
+    for token in [badge, listed] {
+        for account in [alice, bob, carol] {
+            open(&chain, token, account);
+        }
+        // The issuer hands them out with the ordinary transfer.
+        assert_eq!(pay(&chain, token, issuer, alice, 10), None);
+    }
+    // The badge goes nowhere but back to its issuer.
+    failed(pay(&chain, badge, alice, bob, 1), "t2-allow: this token is not transferable");
+    assert_eq!(pay(&chain, badge, alice, issuer, 1), None);
+    Wrapper::push_from(&chain, alice).burn(badge, 1.into(), "".into()).get()?;
+    assert_eq!((balance(&chain, badge, alice), balance(&chain, badge, bob)), (8, 0));
+    // The other token: to the accounts on its list. The list is that
+    // token's: being on it does nothing for the badge.
+    failed(pay(&chain, listed, alice, bob, 1), "t2-allow: the receiver is not on this token's list");
+    allow.allow(listed, bob, true).get()?;
+    assert_eq!(pay(&chain, listed, alice, bob, 1), None);
+    failed(pay(&chain, listed, alice, carol, 1), "not on this token's list");
+    failed(pay(&chain, badge, alice, bob, 1), "not transferable");
+    assert_eq!((balance(&chain, listed, alice), balance(&chain, listed, bob)), (9, 1));
+    Ok(())
+}
+
+/// A TOKEN THAT KEEPS ITS OWN BOOKS: every group proxied and handled.
+/// The same client calls work (accept, transfer, getBalance, the query
+/// of an address, history), and the token service's own ledger holds
+/// none of it.
+#[psibase::test_case(packages("Tokens2", "T2Issuers"))]
+fn a_token_whose_books_are_its_issuers_answers_the_same_calls(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let issuer = account!("bk-issuer");
+    let [alice, bob, carol] = accounts(&chain, &["alice", "bob", "carol"])[..] else { unreachable!() };
+    let books = bk_issuer::Wrapper::push_from(&chain, issuer);
+    let token = books.newToken().get()?;
+    let record = Wrapper::push(&chain).getToken(token).get()?.unwrap();
+    assert_eq!((record.proxies, record.may_proxy), (ALL, ALL));
+    let stored = everything_of(&chain, token);
+
+    // ACCEPT, handled: the holder is in the issuer's table; the token
+    // service opened no balance.
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    a.accept(token).get()?;
+    b.accept(token).get()?;
+    assert!(row(&chain, token, &Address::own(alice)).is_none());
+    assert_eq!(chain.open::<_, bk_issuer::tables::BalanceTable>().get_index_pk().iter().count(), 3);
+
+    // TRANSFER, handled: the issuer pays alice with the ordinary
+    // transfer (its own call is proxied like anyone's), alice pays bob.
+    assert_eq!(pay(&chain, token, issuer, alice, 100_0000), None);
+    assert_eq!(pay(&chain, token, alice, bob, 30_0000), None);
+    // READ, handled: the ordinary read answers from the issuer's books.
+    assert_eq!((balance(&chain, token, alice), balance(&chain, token, bob)), (70_0000, 30_0000));
+    // (And refuses in the issuer's words what its books do not allow.)
+    failed(b.getBalance(token, alice).trace.error_text(), "bk-issuer: not authorized");
+    failed(pay(&chain, token, alice, bob, 71_0000), "bk-issuer: insufficient balance");
+    failed(pay(&chain, token, alice, carol, 1), "bk-issuer: the receiver has not accepted this token");
+    failed(
+        a.transfer(token, Address::own(bob), Address::own(alice), 1.into(), "".into(), vec![], 0, 0).trace.error_text(),
+        "bk-issuer: an account spends its own balance",
+    );
+    // (The token service still holds every call to the interface's
+    // shape before it asks: no amount of zero, no unknown flag.)
+    failed(pay(&chain, token, alice, bob, 0), "amount must be more than zero");
+    failed(
+        a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), vec![], FLAG_BY_ISSUER, 0).trace.error_text(),
+        "no such transfer flags",
+    );
+    // SET-UP, refused by the issuer: this token has no escrows.
+    failed(a.setOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT)).trace.error_text(), "bk-issuer: this token has no escrows");
+    failed(
+        a.setOrder(token, held(alice, bob, kind::FIRST_FREE), true, None).trace.error_text(),
+        "bk-issuer: this token has no escrows",
+    );
+    // A burn lowers the supply the issuer keeps.
+    a.burn(token, 10_0000.into(), "".into()).get()?;
+    assert_eq!(books.supply(token).get()?, 1_000_000_0000 - 10_0000);
+    assert_eq!(balance(&chain, token, alice), 60_0000);
+
+    // THE TOKEN SERVICE'S OWN LEDGER HOLDS NONE OF IT: what it stores of
+    // the token is what it stored when the token was created.
+    assert_eq!(everything_of(&chain, token), stored);
+    assert_eq!(totals(&chain, token), (0, 0));
+
+    // THE QUERY OF ONE ADDRESS is answered through the issuer.
+    let asked = graphql(
+        &chain,
+        alice,
+        &format!("address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") {{ amount }}"),
+    );
+    assert_eq!(asked["data"]["address"]["amount"], "600000", "{asked}");
+    let peeked = try_graphql(
+        &chain,
+        bob,
+        &format!("address(tokenId: {token}, trustee: \"alice\", beneficiary: \"alice\", kind: 0, tag: \"\") {{ amount }}"),
+    );
+    let told = match &peeked {
+        Ok(reply) => reply.get("errors").map(|e| e.to_string()).unwrap_or_default(),
+        Err(error) => error.clone(),
+    };
+    assert!(told.contains("bk-issuer: not authorized"), "{peeked:?}");
+
+    // HISTORY has the movements, as the issuer reported them: the token
+    // service's own transfer events, each with the flag "by the issuer's
+    // override" (128), which none of its own movements has.
+    chain.finish_block();
+    let history = graphql(
+        &chain,
+        alice,
+        &format!("history(user: \"alice\", tokenId: {token}, last: 10) {{ edges {{ node {{ a c amount flags by }} }} }}"),
+    );
+    let entries: Vec<(String, String, String, u64, String)> = history["data"]["history"]["edges"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{history}"))
+        .iter()
+        .map(|e| {
+            let n = &e["node"];
+            let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+            (text(&n["a"]), text(&n["c"]), text(&n["amount"]), n["flags"].as_u64().unwrap(), text(&n["by"]))
+        })
+        .collect();
+    let by_issuer = FLAG_BY_ISSUER as u64;
+    let me = |s: &str| s.to_string();
+    assert_eq!(
+        entries,
+        [
+            (me("bk-issuer"), me("alice"), me("1000000"), by_issuer, me("bk-issuer")),
+            (me("alice"), me("bob"), me("300000"), by_issuer, me("bk-issuer")),
+            (me("alice"), me("bk-issuer"), me("100000"), by_issuer, me("bk-issuer")),
+        ],
+        "{history}"
+    );
+
+    // ONLY THE ISSUER REPORTS A MOVEMENT OF ITS TOKEN, and a handler
+    // answers only the token service.
+    failed(
+        a.issuerEvent(token, Address::own(bob), Address::own(alice), 5.into(), "".into(), vec![]).trace.error_text(),
+        "only the token's owner",
+    );
+    failed(
+        bk_issuer::Wrapper::push_from(&chain, alice).onRead(token, alice, Address::own(bob).into()).trace.error_text(),
+        "only the token service asks an issuer",
+    );
+    Ok(())
+}
+
+/// A token of alice's with holders, an escrow, an offer and a holder
+/// record: what a hostile issuer of ANOTHER token must not be able to
+/// change. Bob holds 50 of it.
+fn another_issuers_token(chain: &Chain, alice: AccountNumber, bob: AccountNumber, carol: AccountNumber, dave: AccountNumber) -> u32 {
+    let a = Wrapper::push_from(chain, alice);
+    let token = a.createWith(Precision::new(2).unwrap(), 1_000.into(), TOKEN_ISSUER_SEES_ALL, PROXY_ACCEPT).get().unwrap();
+    a.mint(token, 500.into(), "".into()).get().unwrap();
+    open(chain, token, bob);
+    open(chain, token, carol);
+    assert_eq!(pay(chain, token, alice, bob, 50), None);
+    a.setOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT | terms::KEEP_ZERO)).get().unwrap();
+    Wrapper::push_from(chain, bob)
+        .transfer(token, Address::own(bob), held(alice, bob, kind::FIRST_FREE), 5.into(), "".into(), vec![], 0, 0)
+        .get()
+        .unwrap();
+    a.setHolder(token, dave, HOLDER_REJECTED).get().unwrap();
+    token
+}
+
+/// A HANDLER THAT CALLS THE PROXIED ACTION WITHOUT END (t2-hostile, mode
+/// 9) must be ended by the node, cleanly: the transaction fails and
+/// nothing of it is kept. NOT RUN BY DEFAULT: today the tester dies
+/// packing the trace of calls nested that deep ("pssz: max depth
+/// exceeded"), which is gofractally/psibase#2409. Enable it when that is
+/// fixed (remove the `cfg`); until then the bounded form (mode 3, which
+/// stops itself at the fourth question) is what the test below runs.
+/// To reproduce #2409: build this test with
+/// `--cfg t2_deep_recursion_2409` in RUSTFLAGS and run it by name.
+#[cfg(t2_deep_recursion_2409)]
+#[psibase::test_case(packages("Tokens2", "T2Issuers"))]
+fn a_handler_that_recurses_without_end_is_ended_by_the_node(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let issuer = account!("t2-hostile");
+    let [bob, carol] = accounts(&chain, &["bob", "carol"])[..] else { unreachable!() };
+    let hostile = t2_hostile::Wrapper::push_from(&chain, issuer);
+    let token = hostile.newToken().get()?;
+    for account in [bob, carol] {
+        open(&chain, token, account);
+    }
+    assert_eq!(pay(&chain, token, issuer, bob, 100), None);
+    hostile.setMode(9, 0, bob).get().unwrap();
+    assert!(pay(&chain, token, bob, carol, 10).is_some(), "the transaction must fail");
+    assert_eq!((balance(&chain, token, bob), balance(&chain, token, carol)), (100, 0));
+    assert_eq!(hostile.asked().get()?, 0, "a failed transaction's calls are not kept");
+    Ok(())
+}
+
+/// THE HOSTILE ISSUER. Whatever its contract does while it is asked, the
+/// built-in then judges the state as it is, nothing of a failed
+/// transaction is kept, and NOTHING OF ANOTHER ISSUER'S TOKEN CHANGES.
+#[psibase::test_case(packages("Tokens2", "T2Issuers"))]
+fn a_hostile_issuers_damage_stays_in_its_own_token(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let issuer = account!("t2-hostile");
+    let [alice, bob, carol, dave] = accounts(&chain, &["alice", "bob", "carol", "dave"])[..] else { unreachable!() };
+    let hostile = t2_hostile::Wrapper::push_from(&chain, issuer);
+    let as_issuer = Wrapper::push_from(&chain, issuer);
+    let theirs = another_issuers_token(&chain, alice, bob, carol, dave);
+    let untouched = everything_of(&chain, theirs);
+    assert!(untouched.len() >= 9, "{untouched:#?}");
+
+    let token = hostile.newToken().get()?;
+    for account in [bob, carol] {
+        open(&chain, token, account);
+    }
+    assert_eq!(pay(&chain, token, issuer, bob, 100), None);
+    let sum = |chain: &Chain| -> u64 {
+        chain.open::<_, AddressTable>().get_index_pk().iter().filter(|r| r.token == token).map(|r| r.amount).sum()
+    };
+    let mode = |m: u8| hostile.setMode(m, theirs, bob).get().unwrap();
+    let holds = |chain: &Chain| (balance(chain, token, bob), balance(chain, token, carol), balance(chain, token, issuer));
+    assert_eq!(holds(&chain), (100, 0, 900));
+
+    // (i) IT TAKES THE FUNDS BY THE BASE TRANSFER, THEN "CONTINUE": the
+    // built-in runs on what is there now. With more left it moves what
+    // was asked (two movements, each by the rule); with nothing left it
+    // fails, and then the taking is not kept either.
+    mode(1);
+    assert_eq!(pay(&chain, token, bob, carol, 10), None);
+    assert_eq!(holds(&chain), (80, 10, 910));
+    failed(pay(&chain, token, bob, carol, 80), "insufficient balance");
+    assert_eq!(holds(&chain), (80, 10, 910));
+    assert_eq!(hostile.asked().get()?, 1, "a failed transaction's call is not kept");
+
+    // (ii) IT FREEZES THE SOURCE, THEN "CONTINUE": refused, frozen; and
+    // the freeze went with the transaction.
+    mode(2);
+    failed(pay(&chain, token, bob, carol, 10), "this address is frozen");
+    assert_eq!(row(&chain, token, &Address::own(bob)).unwrap().orders, 0);
+
+    // (iii) IT CALLS THE PROXIED TRANSFER AGAIN FROM INSIDE THE HANDLER:
+    // that call is proxied like any other, so it is asked again, and
+    // again. Twice deep and then "continue": three questions, and every
+    // one of the three transfers ran, each by the built-in on what was
+    // there. Without an end of its own (here: it aborts the fourth
+    // time) the transaction fails and nothing of it is kept.
+    mode(8);
+    assert_eq!(pay(&chain, token, bob, carol, 10), None);
+    assert_eq!(hostile.asked().get()?, 3);
+    assert_eq!(holds(&chain), (70, 22, 908));
+    mode(3);
+    failed(pay(&chain, token, bob, carol, 10), "t2-hostile: deep enough");
+    assert_eq!(holds(&chain), (70, 22, 908));
+    assert_eq!(hostile.asked().get()?, 0);
+
+    // (iv) IT CLEARS ITS PROXY BIT, THEN "CONTINUE": the built-in runs,
+    // once, and it is not asked again.
+    mode(4);
+    assert_eq!(pay(&chain, token, bob, carol, 10), None);
+    assert_eq!(holds(&chain), (60, 32, 908));
+    assert_eq!(hostile.asked().get()?, 1);
+    assert_eq!(Wrapper::push(&chain).getToken(token).get()?.unwrap().proxies, 0);
+    // (Not proxied: nobody is asked, and the base transfer is refused
+    // though the token MAY proxy transfers.)
+    assert_eq!(pay(&chain, token, bob, carol, 1), None);
+    assert_eq!(hostile.asked().get()?, 1);
+    failed(
+        as_issuer.baseTransfer(token, Address::own(bob), Address::own(issuer), 1.into(), "".into(), vec![], 0, 0).trace.error_text(),
+        "this action of the token is not proxied",
+    );
+    as_issuer.setProxies(token, PROXY_TRANSFER).get()?;
+
+    // "HANDLED" having done nothing: the caller is told it succeeded and
+    // nothing moved. ABORT: its message. THE ISSUER'S OWN TOP-LEVEL
+    // TRANSFER IS PROXIED like anyone's.
+    mode(5);
+    assert_eq!(pay(&chain, token, bob, carol, 10), None);
+    assert_eq!(holds(&chain), (59, 33, 908));
+    mode(6);
+    failed(pay(&chain, token, bob, carol, 10), "t2-hostile: refused");
+    failed(pay(&chain, token, issuer, carol, 10), "t2-hostile: refused");
+
+    // THE BASE ACTIONS, outside a handler: the issuer's alone; only for
+    // the groups the token proxies NOW; and with the issuer's whole
+    // authority over its own token (it takes from a frozen balance, and
+    // from an escrow it is no party of).
+    mode(0);
+    failed(
+        Wrapper::push_from(&chain, bob)
+            .baseTransfer(token, Address::own(carol), Address::own(bob), 1.into(), "".into(), vec![], 0, 0)
+            .trace
+            .error_text(),
+        "only the token's owner",
+    );
+    failed(as_issuer.baseSetOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT)).trace.error_text(), "not proxied");
+    failed(as_issuer.baseSetOrder(token, Address::own(issuer), true, None).trace.error_text(), "not proxied");
+    failed(as_issuer.baseGetEscrow(token, Address::own(bob)).trace.error_text(), "not proxied");
+    as_issuer.freeze(token, Address::own(bob), true).get()?;
+    as_issuer.baseTransfer(token, Address::own(bob), Address::own(issuer), 9.into(), "".into(), vec![], 0, 0).get()?;
+    as_issuer.freeze(token, Address::own(bob), false).get()?;
+    assert_eq!(holds(&chain), (50, 33, 917));
+    as_issuer.setProxies(token, PROXY_TRANSFER | PROXY_SET_UP | PROXY_READ).get()?;
+    assert_eq!(as_issuer.baseGetEscrow(token, Address::own(bob)).get()?.value, 50);
+    as_issuer.baseSetOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT)).get()?;
+    as_issuer.setProxies(token, PROXY_TRANSFER).get()?;
+
+    // (v) EVERY ATTEMPT ON ANOTHER ISSUER'S TOKEN FAILS, from inside the
+    // handler (the transfer that asked fails with it) and as an action of
+    // its own; each in its own transaction. A base action, an event, a
+    // freeze, the proxy bits, a cancellation, a sweep, a set-up, a read:
+    // each is that token's issuer's alone.
+    let refusals = [
+        "only the token's owner", // baseTransfer
+        "only the token's owner", // issuerEvent
+        "only the token's owner", // freeze
+        "only the token's owner", // setProxies
+        "only the token's owner", // cancel
+        "this token is not cancelled", // sweep
+        "only the token's owner", // baseSetOrder
+        "only the token's owner", // baseSetOffer
+        "only the token's owner", // baseGetEscrow
+        "not authorized",         // the ordinary transfer, as a stranger
+    ];
+    for (attack, words) in refusals.iter().enumerate() {
+        failed(hostile.attack(attack as u8, theirs, bob).trace.error_text(), words);
+        mode(10 + attack as u8);
+        failed(pay(&chain, token, bob, carol, 1), words);
+        assert_eq!(everything_of(&chain, theirs), untouched, "after attack {attack}");
+    }
+    assert_eq!(holds(&chain), (50, 33, 917));
+
+    // The invariant of its own token held through all of it.
+    let (issued, retired) = totals(&chain, token);
+    assert_eq!(sum(&chain), issued - retired);
+
+    // AND THE WORST IT CAN DO TO ITS OWN: cancel the issuance and sweep
+    // its holders' rows. The other token is as it was, to the byte.
+    mode(0);
+    as_issuer.cancel(token, 0).get()?;
+    as_issuer.sweep(token, vec![Address::own(bob), Address::own(carol), Address::own(issuer)], vec![OfferKey { trustee: issuer, kind: kind::FIRST_FREE }], vec![], true).get()?;
+    assert!(Wrapper::push(&chain).getToken(token).get()?.is_none());
+    assert!(everything_of(&chain, token).is_empty(), "{:#?}", everything_of(&chain, token));
+    assert_eq!(everything_of(&chain, theirs), untouched);
+    assert_eq!(balance(&chain, theirs, bob), 45);
+    Ok(())
+}
+
+/// EVERY GROUP, EVERY OUTCOME, on a chain: an account whose service
+/// answers by the question (the code of `t2-fuzz`: a transfer by its
+/// amount modulo 3, an acceptance by the account's number, a set-up by
+/// whether it sets or clears, a read by whether it is of a balance).
+#[psibase::test_case(packages("Tokens2", "T2Issuers"))]
+fn every_group_of_actions_is_proxied_with_every_outcome(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let names = ["alice", "bob", "carol", "dave", "erin", "frank"];
+    let all = accounts(&chain, &names);
+    let alice = all[0];
+    chain.deploy_service(alice, &super::tests::wasm_of(&chain, account!("t2-fuzz")))?;
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.createWith(Precision::new(0).unwrap(), 1_000_000.into(), TOKEN_ISSUER_SEES_ALL, ALL).get()?;
+    a.mint(token, 1_000.into(), "".into()).get()?;
+
+    // ACCEPT. Asked only while proxied; continue for an account with an
+    // even number.
+    a.setProxies(token, PROXY_ACCEPT).get()?;
+    // (An account's number is even for every name tried, so this
+    // contract's refusal of an odd one is not reached here: an issuer's
+    // refusal of an acceptance is in
+    // `an_issuers_service_approves_who_holds_its_token`.)
+    let even: Vec<AccountNumber> = all[1..].iter().copied().filter(|account| account.value % 2 == 0).collect();
+    assert!(even.len() >= 2);
+    for account in &even {
+        Wrapper::push_from(&chain, *account).accept(token).get()?;
+        Wrapper::push_from(&chain, *account).setState(token, 1).get()?;
+    }
+    let (bob, carol) = (even[0], even[1]);
+
+    // TRANSFER. The issuer's own transfer is proxied too.
+    a.setProxies(token, PROXY_TRANSFER).get()?;
+    assert_eq!(pay(&chain, token, alice, bob, 303), None); // 303 % 3 == 0: continue
+    assert_eq!(balance(&chain, token, bob), 303);
+    assert_eq!(pay(&chain, token, bob, carol, 7), None); // 7 % 3 == 1: handled, nothing moves
+    assert_eq!((balance(&chain, token, bob), balance(&chain, token, carol)), (303, 0));
+    failed(pay(&chain, token, bob, carol, 8), "the issuer's service refused"); // 8 % 3 == 2: abort
+    assert_eq!(pay(&chain, token, bob, carol, 15), None); // continue, and a fee of 1 by the base transfer from inside the call
+    assert_eq!((balance(&chain, token, bob), balance(&chain, token, carol), balance(&chain, token, alice)), (287, 15, 698));
+    // A burn is a transfer: proxied (9 % 3 == 0 continue; 8 abort).
+    Wrapper::push_from(&chain, bob).burn(token, 9.into(), "".into()).get()?;
+    failed(Wrapper::push_from(&chain, bob).burn(token, 8.into(), "".into()).trace.error_text(), "the issuer's service refused");
+    assert_eq!(totals(&chain, token), (1_000, 9));
+    // A mint is the issuer's own act: never proxied (8 would abort).
+    a.mint(token, 8.into(), "".into()).get()?;
+
+    // SET-UP. Setting continues (the built-in runs); clearing is handled
+    // (nothing happens: the order stays).
+    a.setProxies(token, PROXY_SET_UP).get()?;
+    let b = Wrapper::push_from(&chain, bob);
+    b.setOrder(token, Address::own(bob), true, None).get()?;
+    assert_eq!(row(&chain, token, &Address::own(bob)).unwrap().orders, tokens2_core::orders::BENEFICIARY_PROVES | tokens2_core::orders::TRUSTEE_PROVES);
+    b.setOrder(token, Address::own(bob), false, None).get()?;
+    assert_ne!(row(&chain, token, &Address::own(bob)).unwrap().orders, 0, "a clearing the issuer handled changed the row");
+    b.setOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT)).get()?;
+    b.setOffer(token, kind::FIRST_FREE, None).get()?;
+    assert_eq!(chain.open::<_, OfferTable>().get_index_pk().iter().filter(|r| r.token == token).count(), 1);
+    // (Not proxied any more, the clearing is the built-in's.)
+    a.setProxies(token, 0).get()?;
+    b.setOrder(token, Address::own(bob), false, None).get()?;
+    assert_eq!(row(&chain, token, &Address::own(bob)).unwrap().orders, 0);
+    let pocket = held(bob, carol, kind::FIRST_FREE);
+    b.transfer(token, Address::own(bob), pocket.clone(), 20.into(), "".into(), vec![], 0, 0).get()?;
+
+    // READ. A balance: continue (the built-in answers, by its own rule
+    // of who may know). An escrow: handled, the issuer's answer.
+    a.setProxies(token, PROXY_READ).get()?;
+    assert_eq!(b.getBalance(token, bob).get()?.value, 278 - 20);
+    failed(b.getBalance(token, carol).trace.error_text(), "not authorized");
+    assert_eq!(b.getEscrow(token, pocket.clone()).get()?.value, 42);
+    // The base read is of the built-in's rows, whatever the handler says.
+    assert_eq!(a.baseGetEscrow(token, pocket.clone()).get()?.value, 20);
+    a.setProxies(token, 0).get()?;
+    assert_eq!(b.getEscrow(token, pocket).get()?.value, 20);
+
+    // THE RIGHT, GIVEN UP FOR GOOD, group by group; and what a proxied
+    // token may not be.
+    failed(a.setTokenConf(token, 0, true).trace.error_text(), "give up every proxy right first");
+    failed(a.setTokenConf(token, 1, true).trace.error_text(), "give up every proxy right first");
+    failed(a.setTokenConf(token, 2, true).trace.error_text(), "give up every proxy right first");
+    a.giveUpProxy(token, PROXY_TRANSFER | PROXY_READ).get()?;
+    failed(a.setProxies(token, PROXY_TRANSFER).trace.error_text(), "the token may not proxy this");
+    failed(a.setTokenConf(token, 0, true).trace.error_text(), "give up every proxy right first");
+    a.giveUpProxy(token, ALL).get()?;
+    for index in 0..3 {
+        a.setTokenConf(token, index, true).get()?;
+    }
+    let record = Wrapper::push(&chain).getToken(token).get()?.unwrap();
+    assert_eq!(
+        (record.proxies, record.may_proxy, record.flags),
+        (0, 0, TOKEN_ISSUER_SEES_ALL | TOKEN_UNRECALLABLE | TOKEN_UNFREEZABLE | TOKEN_UNCANCELLABLE)
+    );
+    for settings in [TOKEN_UNRECALLABLE, TOKEN_UNFREEZABLE, TOKEN_UNCANCELLABLE, 0] {
+        let created = a.createWith(Precision::new(0).unwrap(), 1.into(), settings | if settings == 0 { 0 } else { TOKEN_ISSUER_SEES_ALL }, PROXY_TRANSFER);
+        failed(created.trace.error_text(), "a proxied token keeps take, freeze, cancel and issuer-sees-all");
+    }
+    let created = a.createWith(Precision::new(0).unwrap(), 1.into(), TOKEN_ISSUER_SEES_ALL, 16);
+    failed(created.trace.error_text(), "the token may not proxy this");
+    Ok(())
+}
+
+/// A FREEZE, THE CONTENT OF A MERKLE EVENT, AND A TRANSFER THAT STATES
+/// THE TERMS IT EXPECTS, each directed, on a chain.
+#[psibase::test_case(packages("Tokens2"))]
+fn a_freeze_a_proof_and_stated_terms_on_a_chain(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let [alice, bob, carol, shop] = accounts(&chain, &["alice", "bob", "carol", "shop"])[..] else { unreachable!() };
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    a.mint(token, 500.into(), "".into()).get()?;
+    for account in [bob, carol, shop] {
+        open(&chain, token, account);
+    }
+    assert_eq!(pay(&chain, token, alice, bob, 50), None);
+    assert_eq!(pay(&chain, token, alice, carol, 50), None);
+
+    // A FREEZE binds everybody but the issuer, both ways; the issuer
+    // takes from the frozen balance by its right; unfrozen, it moves.
+    failed(b.freeze(token, Address::own(carol), true).trace.error_text(), "only the token's owner");
+    a.freeze(token, Address::own(bob), true).get()?;
+    failed(pay(&chain, token, bob, carol, 1), "this address is frozen");
+    failed(pay(&chain, token, carol, bob, 1), "this address is frozen");
+    a.transfer(token, Address::own(bob), Address::own(alice), 10.into(), "".into(), vec![], 0, 0).get()?;
+    assert_eq!(balance(&chain, token, bob), 40);
+    a.freeze(token, Address::own(bob), false).get()?;
+    assert_eq!(pay(&chain, token, bob, carol, 1), None);
+    // A token whose issuer gave freezing up: refused; unfreezing is not.
+    a.setTokenConf(token, 1, true).get()?;
+    failed(a.freeze(token, Address::own(bob), true).trace.error_text(), "token is unfreezable");
+    a.freeze(token, Address::own(bob), false).get()?;
+
+    // THE MERKLE EVENT of a transfer that asks for one carries the
+    // movement: both addresses' accounts, the amount, the memo, the data.
+    let data = psio::pjson::to_pjson(&7u32);
+    let proven = b.transfer(token, Address::own(bob), Address::own(carol), 3.into(), "for the bridge".into(), data.clone(), FLAG_PROVE, 0);
+    assert!(proven.trace.error_text().is_none());
+    fn events(action: &ActionTrace, found: &mut Vec<Vec<u8>>) {
+        if action.action.service == account!("events") && action.action.method == MethodNumber::from("event") {
+            found.push(action.action.rawData.to_vec());
+        }
+        for inner in &action.inner_traces {
+            if let InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                events(inner, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    proven.trace.action_traces.iter().for_each(|action| events(action, &mut found));
+    assert_eq!(found.len(), 1, "one merkle event");
+    let has = |needle: &[u8]| found[0].windows(needle.len()).any(|w| w == needle);
+    assert!(has(b"for the bridge") && has(&data), "the memo and the data");
+    assert!(has(&bob.value.to_le_bytes()) && has(&carol.value.to_le_bytes()), "the two accounts");
+    assert!(has(&3u64.to_le_bytes()) && has(&token.to_le_bytes()), "the amount and the token");
+
+    // A TRANSFER THAT STATES THE TERMS IT EXPECTS. The shop offers
+    // pockets either party withdraws from. Stated right, it lands;
+    // stated wrong, it is refused; 0 states nothing.
+    let s = Wrapper::push_from(&chain, shop);
+    let offered = terms::DEFAULT | terms::KEEP_ZERO;
+    s.setOffer(token, kind::FIRST_FREE, Some(offered)).get()?;
+    let pocket = |of: AccountNumber| held(shop, of, kind::FIRST_FREE);
+    let deposit = |who: AccountNumber, stated: u8| {
+        Wrapper::push_from(&chain, who)
+            .transfer(token, Address::own(who), pocket(who), 1.into(), "".into(), vec![], 0, stated)
+            .trace
+            .error_text()
+    };
+    assert_eq!(deposit(bob, offered), None);
+    failed(deposit(bob, terms::DEFAULT), "not the terms the depositor expects");
+    assert_eq!(deposit(bob, 0), None);
+    // THE SEQUENCE THE STATEMENT IS FOR: the shop withdraws its offer,
+    // opens carol's pocket on terms that let only the shop withdraw, and
+    // publishes the offer again. A deposit for carol that states what
+    // the offer shows is refused; one that states nothing lands, on the
+    // row's terms.
+    s.setOffer(token, kind::FIRST_FREE, None).get()?;
+    s.setOrder(token, pocket(carol), true, Some(terms::TRUSTEE_WITHDRAWS)).get()?;
+    s.setOffer(token, kind::FIRST_FREE, Some(offered)).get()?;
+    failed(deposit(carol, offered), "not the terms the depositor expects");
+    assert_eq!(deposit(carol, 0), None);
+    assert_eq!(row(&chain, token, &pocket(carol)).map(|r| (r.amount, r.terms)), Some((1, terms::TRUSTEE_WITHDRAWS)));
+    // No stored row has the terms 0, so 0 can only mean "not stated".
+    assert!(chain.open::<_, AddressTable>().get_index_pk().iter().all(|r| r.terms != 0));
+    Ok(())
+}
+
+/// CANCELLING AN ISSUANCE AND SWEEPING IT, end to end.
+#[psibase::test_case(packages("Tokens2"))]
+fn a_cancelled_token_moves_no_more_and_is_swept(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let [alice, bob, carol, dave, erin] = accounts(&chain, &["alice", "bob", "carol", "dave", "erin"])[..] else { unreachable!() };
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    let e = Wrapper::push_from(&chain, erin);
+    let zero = Precision::new(0).unwrap();
+
+    // The right is the issuer's, unless it gave it up; 0 to 30 days.
+    let kept = a.createWith(zero, 1_000.into(), TOKEN_UNCANCELLABLE, 0).get()?;
+    failed(a.cancel(kept, 0).trace.error_text(), "token is uncancellable");
+    let token = another_issuers_token(&chain, alice, bob, carol, dave);
+    failed(b.cancel(token, 0).trace.error_text(), "only the token's owner");
+    failed(a.cancel(token, 31).trace.error_text(), "at most 30 days");
+    failed(a.sweep(token, vec![Address::own(bob)], vec![], vec![], false).trace.error_text(), "this token is not cancelled");
+    let before = Wrapper::push(&chain).getToken(token).get()?.unwrap();
+    assert_eq!(before.cancelled, 0);
+    a.cancel(token, 1).get()?;
+    let record = Wrapper::push(&chain).getToken(token).get()?.unwrap();
+    assert!(record.cancelled > 86_400, "{record:?}");
+
+    // FROM NOW ON EVERY ACTION OF THE TOKEN IS REFUSED, for a holder,
+    // for a stranger and for the issuer.
+    let pocket = held(alice, bob, kind::FIRST_FREE);
+    let cancelled = "this token is cancelled";
+    failed(pay(&chain, token, bob, carol, 1), cancelled);
+    failed(pay(&chain, token, alice, bob, 1), cancelled);
+    failed(a.transfer(token, Address::own(bob), Address::own(alice), 1.into(), "".into(), vec![], 0, 0).trace.error_text(), cancelled);
+    failed(b.transfer(token, pocket.clone(), Address::own(bob), 1.into(), "".into(), vec![], 0, 0).trace.error_text(), cancelled);
+    failed(a.mint(token, 1.into(), "".into()).trace.error_text(), cancelled);
+    failed(b.burn(token, 1.into(), "".into()).trace.error_text(), cancelled);
+    failed(e.accept(token).trace.error_text(), cancelled);
+    failed(b.setState(token, 0).trace.error_text(), cancelled);
+    failed(b.setOffer(token, kind::FIRST_FREE, Some(terms::DEFAULT)).trace.error_text(), cancelled);
+    failed(b.setOrder(token, Address::own(bob), true, None).trace.error_text(), cancelled);
+    failed(a.freeze(token, Address::own(bob), true).trace.error_text(), cancelled);
+    failed(a.setTokenConf(token, 0, true).trace.error_text(), cancelled);
+    failed(a.setHolder(token, erin, HOLDER_APPROVED).trace.error_text(), cancelled);
+    failed(a.setProxies(token, PROXY_ACCEPT).trace.error_text(), cancelled);
+    failed(a.giveUpProxy(token, PROXY_ACCEPT).trace.error_text(), cancelled);
+    failed(a.cancel(token, 0).trace.error_text(), cancelled);
+    failed(a.baseTransfer(token, Address::own(bob), Address::own(alice), 1.into(), "".into(), vec![], 0, 0).trace.error_text(), cancelled);
+    failed(a.baseSetOffer(token, kind::FIRST_FREE, None).trace.error_text(), cancelled);
+    failed(a.baseSetOrder(token, Address::own(alice), true, None).trace.error_text(), cancelled);
+    failed(a.issuerEvent(token, Address::own(bob), Address::own(alice), 1.into(), "".into(), vec![]).trace.error_text(), cancelled);
+    // What is there is still read.
+    assert_eq!(balance(&chain, token, bob), 45);
+    assert_eq!(b.getEscrow(token, pocket.clone()).get()?.value, 5);
+
+    // SWEEPING. Until the deadline only the issuer; an item that is not
+    // there is nothing; a row swept takes what it held out of `issued`.
+    failed(e.sweep(token, vec![Address::own(bob)], vec![], vec![], false).trace.error_text(), "only the issuer sweeps before the deadline");
+    assert_eq!(totals(&chain, token), (500, 0));
+    a.sweep(token, vec![Address::own(bob), Address::own(erin)], vec![], vec![], false).get()?;
+    assert_eq!(totals(&chain, token), (455, 0));
+    assert!(row(&chain, token, &Address::own(bob)).is_none());
+    failed(a.sweep(token, vec![], vec![], vec![], true).trace.error_text(), "funds of this token are left");
+    let many: Vec<Address> = (0..33).map(|_| Address::own(carol)).collect();
+    failed(a.sweep(token, many, vec![], vec![], false).trace.error_text(), "too many rows in one sweep");
+
+    // AFTER THE DEADLINE, ANYBODY. Erin, who is nothing to the token,
+    // removes the escrow, the issuer's own balance, the offer and the
+    // holder record; then the record, now that no funds are left.
+    chain.start_block_after(MicroSeconds::from_ticks(2 * 86_400 * 1_000_000));
+    e.sweep(
+        token,
+        vec![pocket.clone(), Address::own(alice)],
+        vec![OfferKey { trustee: alice, kind: kind::FIRST_FREE }],
+        vec![dave],
+        false,
+    )
+    .get()?;
+    assert_eq!(totals(&chain, token), (0, 0));
+    assert_eq!(chain.open::<_, OfferTable>().get_index_pk().iter().filter(|r| r.token == token).count(), 0);
+    assert_eq!(chain.open::<_, HolderTable>().get_index_pk().iter().filter(|r| r.token == token).count(), 0);
+    e.sweep(token, vec![], vec![], vec![], true).get()?;
+    assert!(Wrapper::push(&chain).getToken(token).get()?.is_none(), "there is no such token any more");
+    assert!(chain.open::<_, TotalsTable>().get_index_pk().get(&token).is_none());
+    failed(e.sweep(token, vec![], vec![], vec![], true).trace.error_text(), "token not found");
+
+    // WHAT IS LEFT UNDER A NUMBER THAT HAS NO RECORD (carol's empty
+    // balance) is swept by anybody, at once; a number that never was a
+    // token is not.
+    assert_eq!(everything_of(&chain, token).len(), 2, "{:#?}", everything_of(&chain, token));
+    b.sweep(token, vec![Address::own(carol)], vec![], vec![], false).get()?;
+    assert!(everything_of(&chain, token).is_empty(), "{:#?}", everything_of(&chain, token));
+    failed(b.sweep(9_999, vec![Address::own(carol)], vec![], vec![], false).trace.error_text(), "token not found");
+    failed(b.sweep(0, vec![Address::own(carol)], vec![], vec![], false).trace.error_text(), "token not found");
+    failed(pay(&chain, token, carol, bob, 1), "token not found");
+
+    // THE NUMBER IS NEVER A TOKEN AGAIN.
+    let next = a.create(zero, 1.into()).get()?;
+    assert!(next > token && next > kept, "{next}");
+    Ok(())
+}

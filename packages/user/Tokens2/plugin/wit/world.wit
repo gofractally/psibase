@@ -19,13 +19,29 @@ interface types {
         /// The issuer has given up freezing addresses of the token. (It
         /// may still unfreeze one it froze before.)
         unfreezable: bool,
-        /// The issuer chooses who may accept the token: an account
-        /// accepts it only if the issuer approved it. Never set together
-        /// with `open-to-all`.
+        /// The issuer has given up cancelling the issuance. Clear: the
+        /// issuer can cancel this token; balances are then gone.
+        uncancellable: bool,
+        /// The issuer chooses who may accept the token: accepting is
+        /// routed to its service now (bit 2 of `proxies`). Never set
+        /// together with `open-to-all`.
         approves-holders: bool,
-        /// The issuer has given up choosing its holders, for good: anyone
-        /// may accept the token.
+        /// The issuer has no say over who holds the token, for good
+        /// (bit 2 is not in `may-proxy`): anyone may accept it.
         open-to-all: bool,
+        /// ISSUER OVERRIDES: the groups of the token's actions that are
+        /// routed to its issuer's service now, as bits: 1 transfers, 2
+        /// who may hold it (accept), 4 setting up escrows and offers, 8
+        /// reading balances.
+        proxies: u8,
+        /// The groups the issuer may still come to route (same bits).
+        /// Not 0: this token is run by its issuer's contract; the
+        /// network guarantees only its interface.
+        may-proxy: u8,
+        /// 0, or the issuance is cancelled, for good, and this is the
+        /// time (seconds since 1970) from which anyone may remove what
+        /// is left of it; until then only its issuer.
+        cancelled: u32,
         /// The issuer may read every balance and every transfer of the
         /// token. Fixed when the token was created.
         issuer-sees-all: bool,
@@ -416,8 +432,12 @@ interface types {
         unrecallable,
         /// The issuer gives up freezing. Cannot be turned off again.
         unfreezable,
-        /// The issuer chooses who may accept the token. On and off, until
-        /// the token is open to all.
+        /// The issuer gives up cancelling the issuance. Cannot be turned
+        /// off again.
+        uncancellable,
+        /// The issuer chooses who may accept the token (the `accept`
+        /// group of what the token proxies). On and off, until the token
+        /// is open to all; only for a token created able to.
         approves-holders,
         /// The issuer gives up choosing its holders: anyone may accept
         /// the token, for good. Cannot be turned off again.
@@ -552,7 +572,31 @@ interface issuer {
     /// `create`, with the settings the token starts with. `issuer-sees-all`
     /// (the issuer may read every balance and transfer of the token) can
     /// be given here and nowhere else, and is never taken off.
-    create-with: func(precision: u8, max-issued: string, settings: list<token-flag>) -> result<_, error>;
+    ///
+    /// `may-proxy`: the groups of the token's actions its issuer may come
+    /// to route to its own service (bits: 1 transfers, 2 who may hold it,
+    /// 4 set-up, 8 balances), given here or never. A token that may be
+    /// proxied at all must keep the issuer's rights to take, to freeze
+    /// and to cancel, and let its issuer see all: the service refuses
+    /// any other combination. `approves-holders` among the settings asks
+    /// for bit 2.
+    create-with: func(precision: u8, max-issued: string, settings: list<token-flag>, may-proxy: u8) -> result<_, error>;
+    /// Which groups of the token's actions ask the issuer's service
+    /// first, from now on (the bits of `may-proxy`, and within it).
+    set-proxies: func(token-id: u32, proxies: u8) -> result<_, error>;
+    /// Gives up, FOR GOOD, the right to route these groups.
+    give-up-proxy: func(token-id: u32, groups: u8) -> result<_, error>;
+    /// CANCELS THE ISSUANCE, for good: nothing of the token moves again,
+    /// for anybody, and holders lose what they held. What is stored of
+    /// it is then removed (`sweep`): by the issuer at once, by anyone
+    /// after `days` (0 to 30). Refused where the issuer gave the right up.
+    cancel: func(token-id: u32, days: u8) -> result<_, error>;
+    /// Removes what is stored of a cancelled token: the rows at `rows`,
+    /// the offers (trustee, kind), what the issuer recorded for
+    /// `holders`, and with `with-record` the token itself once no funds of it
+    /// are left; at most 32 things in one call. For the issuer, and for
+    /// anyone once the deadline has passed.
+    sweep: func(token-id: u32, rows: list<address>, offers: list<tuple<string, u8>>, holders: list<string>, with-record: bool) -> result<_, error>;
     /// Records, in advance of `account` accepting the token, that the
     /// issuer approves it or rejects it, or (`none`) takes the record
     /// away. It does nothing to what an account already holds. Refused
@@ -572,8 +616,10 @@ interface issuer {
     /// balance can, whether or not it holds anything.
     freeze: func(token-id: u32, at: address, frozen: bool) -> result<_, error>;
     /// Turns one of the token's settings on or off. `unrecallable`,
-    /// `unfreezable` and `open-to-all` cannot be turned off again;
-    /// `approves-holders` can, until the token is open to all;
+    /// `unfreezable`, `uncancellable` and `open-to-all` cannot be turned
+    /// off again (and the first three are refused while the token may
+    /// still proxy anything); `approves-holders` can, until the token is
+    /// open to all;
     /// `issuer-sees-all` is fixed when the token is created and is
     /// refused here.
     set-flag: func(token-id: u32, flag: token-flag, enabled: bool) -> result<_, error>;

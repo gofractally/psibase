@@ -231,6 +231,16 @@ callers' use of it), **large** (the storage layout or every caller).
     is the state before. **Alternative:** the trustee is the custodian and is trusted with
     what it holds; no expected terms. **To reverse:** delete the `deposit` action and the
     one clause in `arrive` (and the plugin goes back to `transfer`).
+    **AMENDED (owner, 6 December): the separate `deposit` action is GONE.** His words:
+    "yes, fold it into transfer, delete deposit, and if it is a single byte, don't make
+    it optional just make the default value (0) the expected behavior." There is one
+    `transfer`, with a plain byte `terms`: 0 states nothing (the ordinary behaviour),
+    non-zero is refused unless the destination escrow's terms equal it, and it is not
+    looked at for the sender's own namespace, an own balance or retired, as the deleted
+    action did. Every typed caller changed (there are no existing chains); billing passes
+    0; the wallet's deposit into somebody else's escrow passes the terms it showed. The
+    base action of the group is `baseTransfer` alone. See entry 69. What remains his to
+    choose: whether a transfer into ANOTHER trustee's escrow must state terms.
 47. **R1 to R6, done.** The declared layout of an address row is held to the service's by a
     test in this package (`the_declared_layout_of_an_address_row_is_this_services`: table
     number, key, bytes, and `getEscrow`). Billing's privileged read refuses, in release
@@ -336,6 +346,10 @@ cancel an issuance. What follows are the choices made in building and designing 
     exist. NOT VERIFIED on a chain: an issuer that IS a service answering `holderAsks`
     (tested in the core with a mock; on the chain only the plain-account issuer).
     Shows: the issuer's holder screen, the wallet's accept step. Reverse: small.
+    **AMENDED: built as the `ACCEPT` proxy.** `approves-holders` is `ACCEPT` in
+    `proxies`, `open-to-all` is `ACCEPT` absent from `may_proxy`, `holderAsks` is
+    `onAccept` with the three outcomes: entries 70, 77, 78, 79. The on-chain issuer
+    service is one of the example issuers of this branch (`TESTS.md`).
 62. **Callers:** `genesis.welcome` and the boot's treasury payment call `accept` then
     `setState` as the account; `init_billing` and `Invite::openDeposits` call `accept`
     before their offers; `symbol` asks `getToken(token).issuer` where it asked `nft`.
@@ -379,11 +393,170 @@ cancel an issuance. What follows are the choices made in building and designing 
     issued − retired is 0; the sweeper is refunded by billing's existing rule (the
     transaction's payer is credited for freed bytes, less the 50% fee share: read from the
     code, not tested).
-68. **Wallet and plugin** (built by a sub-agent of this work; its own choices are listed
-    in the final report of this change and are to be added here when its work is
-    reviewed).
+    **AMENDED: being built; its choices are entries 81 to 89.** "The record goes when
+    issued − retired is 0" stands, as the simpler sound rule of entry 85.
+68. **Wallet and plugin: the wallet's own choices** (question; **chosen**; alternative).
+    All are in the wallet or the plugins only and are easy to reverse (no stored state
+    but (a)'s browser list).
+    (a) How the wallet finds a token whose balances its issuer keeps (it is in none of
+    the wallet's lists): **it remembers, per user in this browser's `localStorage`, the
+    read-proxied tokens the user opened, and shows them on Home under "Balances kept by
+    its issuer", asking the balance by address each time**; alternative: reach by link
+    only, or a watch list on chain.
+    (b) Accepting an own-books token (the token service has no row to say the account
+    accepted): **the Accept panel is offered behind the token's details and stays
+    offered**; alternative: remember the acceptance locally and hide it.
+    (c) Where the proxied sentence appears ("this token is run by its issuer's contract;
+    the network guarantees only its interface"): **first of the issuer's rights (accept
+    panel, token facts, issuer page) and a one-line note on the token screen**;
+    alternative: only at acceptance.
+    (d) The rights list is **six sentences in a fixed order**: proxies, take, freeze,
+    cancel, holders, sees.
+    (e) A plain token's holders line: **"The issuer has no say over who may hold it, for
+    good"**; alternative: "gave up choosing", untrue of a token that never could.
+    (f) Creating a token that approves holders: **creation only asks for the accept
+    group in `may_proxy`; the issuer turns it on afterwards**; alternative: a second
+    action in the same transaction (needs the token's number in advance).
+    (g) A cancelled token on a holder's screen: **no action but Remove, which sweeps
+    that user's own rows of the token, 32 at a time**; alternative: no removal for
+    non-issuers in the wallet.
+    (h) The cancel form: **the deadline defaults to 30 days; the confirm button reads
+    "Holders lose their balances: cancel it"**.
+    (i) History of an issuer-reported movement (event flag 128): **a kind `reported`,
+    worded "Sent to / Received from X, reported by the issuer's contract"**;
+    alternative: a boolean on every activity record.
+    (j) The terms a deposit states, in the client plugin: **if the custody read fails
+    the deposit states nothing (0) and proceeds**; alternative: refuse the deposit when
+    the terms cannot be read (safer; see review item 1).
+    (k) The send form for an issuer-kept token: **the "you have X" check uses the
+    issuer's answer, and the form says so**; alternative: no client-side check.
+    Not built: the terminal view has no screens for set-proxies, cancel or sweep; the
+    wallet's sweep does not name offers (no query lists a token's offers) and handles
+    the first 32 listed holders per press.
+
+## Proxied tokens, one transfer, cancelling (6 December; being built)
+
+Each entry: the question; **chosen**; the alternative; why; where it shows; how hard to
+reverse. The owner's own rules for proxies (the issuer account is the target; every call
+of a proxied action is proxied, the issuer's too; abort / continue / handled; the base
+actions authenticated only as the issuer; a proxied token keeps full take and freeze;
+damage confined to the one token) are his and are in the design, not here.
+
+69. **How does a sender state the terms it expects, now that `deposit` is gone?**
+    Chosen (the owner's form): a plain byte `terms` on `transfer`, 0 = nothing stated.
+    0 is unambiguous because no row and no offer has the terms 0 (an escrow lets at
+    least one party withdraw; only retired has neither and it is not a row); a test
+    holds that. Alternative: an optional byte (he refused it). Shows: every caller of
+    `transfer`; the handler `onTransfer` is given the byte. Reverse: medium (every
+    typed caller).
+70. **What does a handler return?** Chosen: `onTransfer`, `onAccept`, `onSetOrder`,
+    `onSetOffer` return a bool (false = continue, true = handled); `onRead` returns an
+    optional quantity (none = continue). Aborting is the refusal. Alternative: one
+    enum for all. Why: the simplest typed form of "an optional result". Shows: every
+    issuer service. Reverse: medium (issuers recompile).
+71. **One handler for `SET_UP` or two?** Chosen: two, `onSetOrder` and `onSetOffer`,
+    under the one bit: the two actions have different arguments. Alternative: a bit
+    each. Reverse: small.
+72. **Is a proxied transfer checked at all before the issuer is asked?** Chosen: its
+    shape is (amount > 0, memo and data limits, data is pjson, known flags, well-formed
+    addresses, from ≠ to), before the record is read, the same for every token; so a
+    transfer the issuer handles whole has passed them. Alternative: the issuer is
+    asked about anything. Why: the uniform interface is what a proxied token promises,
+    and error precedence for unproxied tokens stays what the tests pin. Shows: a
+    handler never sees a zero amount or an 81-byte memo. Reverse: small.
+73. **How does the query service ask a `READ`-proxied token about one address?**
+    Chosen: an action `readAs(token, asker, address)` on the token service that only
+    its own query service (`r-tokens2`) may call; it runs the same read, proxy
+    included, for `asker`. Alternative: issuers also trust `r-tokens2` as a caller.
+    Why: a handler checks one caller, the token service. Reverse: small.
+74. **When may a base action be called?** Chosen: only while the group's bit is set in
+    `proxies` ("this action of the token is not proxied" otherwise), reading the
+    owner's "when the proxy bits are set" as asked-now. Alternative: while the bit is
+    in `may_proxy`. Shows: a handler that clears its bit can no longer call the base
+    action. Reverse: small (one comparison).
+75. **Does a base transfer override an account's accept / ask / reject?** Chosen: no.
+    The issuer's authority is over taking (any row of its token, whatever its bits);
+    what arrives at an account's OWN balance lands, waits under the issuer or is
+    refused as that account set it, and an account that has not accepted has no
+    balance to pay into. Alternative: a base transfer lands anywhere. Why: that
+    setting is the account's consent to hold the token (entry 50 and design (g) 8).
+    Shows: a fee token's handler pays into its own treasury (lands); an airdrop by
+    base transfer to a new account waits. Reverse: small.
+76. **`issuerEvent`: when, and is it ever proven?** Chosen: issuer only, and only while
+    the token proxies `TRANSFER`; emitted as the token service's `Transferred` with
+    flags 0x80 (a bit `transfer` refuses from callers), `by` = the issuer, to the
+    parties and the issuer; it reads and writes no row, views do not apply it to rows;
+    never a merkle event. Alternative: any issuer may emit; provable. Why: the issuer
+    of a token whose transfers this service makes must not add movements to its
+    history; a proof is of what this service accounted for. Shows: an own-books token
+    has history in the wallet and no proofs for a bridge. Reverse: small.
+77. **What else must a token that may be proxied keep?** Chosen (the coordinator's
+    fold-in, to confirm): besides take and freeze (the owner's), it must be registered
+    `issuer-sees-all` and must not be `uncancellable`, at creation and for as long as
+    `may_proxy` ≠ 0 (`setTokenConf` refuses: "give up every proxy right first").
+    Alternative: only take and freeze. Why: its issuer reads everything through the
+    base read anyway, and a token whose books may be elsewhere should stay
+    cancellable. Shows: `createWith` refuses other combinations; an issuer that only
+    wants to approve holders must also see all. Reverse: small (two bits of one check).
+78. **What is a plain `create` token, now that open-to-all is "no `ACCEPT` in
+    `may_proxy`"?** Chosen: `create` gives `may_proxy` 0, so the token is open to all
+    for good and `setHolder` records nothing for it ("the token is open to all").
+    Before, a default token took rejections in advance. Alternative: keep a separate
+    setting for advance rejections. Why: one mechanism; a say over holders is a proxy
+    right with what it requires (77). Shows: issuers' holder screens only for tokens
+    with `ACCEPT` in `may_proxy`. Reverse: medium.
+79. **The settings byte renumbered:** `unrecallable` 1 (index 0), `unfreezable` 2 (1),
+    `uncancellable` 4 (2), `issuer-sees-all` 16 (4); `approves-holders` (was 4) and
+    `open-to-all` (was 8) are gone, 8 is refused. No existing chains. Shows:
+    `setTokenConf` indexes, the declarations' constants, the wallet. Reverse: small.
+80. **The totals row (built; was "recommended" in 65).** `issued` and `retired` are a
+    row keyed by the token; the record every transfer reads holds `max_issued` and is
+    written only by settings and `cancel`. `getToken` answers both together.
+    Alternative: one row, rewritten with its symbol index by every mint and burn
+    (entry 41). Expected mint / burn: 3 gets, 2 puts (to measure). Reverse: medium
+    (layout).
+81. **Whom does `cancel` bind?** Chosen: everybody, the issuer and its base actions
+    included; only `sweep` works. Alternative: the issuer still moves funds until the
+    deadline. Why: his "effectively a permanent freeze of all tokens". Reverse: small.
+82. **`setState` reads the token's record again** (2 gets, 1 put; entry 60 had it at
+    1): a cancelled token takes no action from anybody, and that mark is in the
+    record. Alternative: let `setState` through on a cancelled token (harmless) and
+    keep 1 get. Reverse: small.
+83. **What still answers on a cancelled token:** `getToken` (with the mark and the
+    deadline), `getBalance` / `getEscrow` (the wallet shows what is to be removed);
+    and `setSymbol(token, none)`, so that the symbol service can take its symbol off
+    (setting one is refused). Open: the symbol service must free its own row itself.
+    Reverse: small.
+84. **What `sweep` takes:** a list of at most 32 items, each named by the caller: a
+    row by its address, an offer by trustee and kind, a holder record by account, or
+    the record. An item that is not there is skipped (two sweepers may race). By the
+    issuer from the cancel, by anyone from the deadline. Alternative: ranging over
+    the tables (an action never does). Reverse: small.
+85. **When does the record go, and what of what is left?** Chosen, the simpler sound
+    rule (the coordinator confirmed it for the owner's review): the record goes when
+    no funds are left (`issued` = `retired`); a number at or below `last_token` with
+    no record is a finished cancelled token, and anything still stored under it (rows
+    that hold nothing, offers, holder records) is swept by anyone at any time.
+    Alternative: "the record goes last", exact, which needs a count of rows, offers
+    and holder records per token, written on every transfer that opens or removes a
+    row (a get and a put on the send of a waiting transfer and on its claim). Why: no
+    counter on the transfer path, and nothing can be stranded. Reverse: medium.
+86. **Sweeping a row lowers `issued` by what it held**, so the token's sum (rows =
+    issued − retired) holds while it is swept, and "no funds left" is one comparison.
+    Alternative: a separate "swept" total. Reverse: small.
+87. **No tombstone.** Numbers come from a counter that only grows; after the record
+    is gone `getToken` says there is no such token. Alternative: a one-byte record
+    kept for ever. Reverse: small.
+88. **The sweeper's refund** is billing's existing rule: the freed bytes are credited
+    to the account the transaction is billed to, less billing's fee share (half). A
+    chain test pins what a stranger receives. The owner has been asked whether that
+    is the incentive he intends (review item 9). Reverse: n/a here (billing's).
+89. **An issuer account with no service** cannot be called: a proxied action of its
+    token is refused with the node's message (in the model: "the issuer has not
+    approved this account" for `accept`, "the issuer's service refused" otherwise).
+    Reverse: n/a.
 
 ### From the review, not fixed
 
 - The page-to-press carrying of the terms a deposit states (46).
-- Mint and burn's cost (41).
+- Mint and burn's cost (41): addressed by the totals row (80); to be measured.

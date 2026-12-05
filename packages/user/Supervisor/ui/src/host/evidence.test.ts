@@ -160,6 +160,7 @@ describe("EVIDENCE: carried by the app's own transaction, with verify services t
             memo: "Refilling resource buffer",
             data: new Uint8Array(0),
             flags: 0,
+            terms: 0,
         };
         const actions = [act("tokens2", "transfer", packTransfer(refill)), act("vserver", "refresh_res", NO_ARGUMENTS), act("bridge", "deposit")];
         expect(await why(actions, { fuel: 2, evidence: [piece()] })).toBe("SIGNED");

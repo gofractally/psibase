@@ -21,10 +21,26 @@ export type TokenInfo = {
     unrecallable: boolean;
     /** The issuer gave up freezing addresses. */
     unfreezable: boolean;
-    /** The issuer chooses who may accept the token. */
+    /** The issuer gave up cancelling the issuance. */
+    uncancellable: boolean;
+    /** The issuer chooses who may accept the token (bit 2 of `proxies`). */
     approvesHolders: boolean;
-    /** The issuer gave up choosing its holders, for good. */
+    /** The issuer has no say over who holds it, for good. */
     openToAll: boolean;
+    /**
+     * Issuer overrides, as bits (1 transfers, 2 who may hold it, 4
+     * set-up, 8 balances): the groups of the token's actions routed to
+     * its issuer's contract now, and those it may still come to route.
+     * `mayProxy` not 0: this token is run by its issuer's contract; the
+     * network guarantees only its interface.
+     */
+    proxies: number;
+    mayProxy: number;
+    /**
+     * 0, or the issuance is cancelled and this is the time (seconds
+     * since 1970) from which anyone may remove what is left of it.
+     */
+    cancelled: number;
     /** The issuer may read every balance and transfer of the token. */
     issuerSeesAll: boolean;
     issued: Decimal;
@@ -326,6 +342,7 @@ export type ActivityPage = {
 export type TokenFlag =
     | "unrecallable"
     | "unfreezable"
+    | "uncancellable"
     | "approves-holders"
     | "open-to-all"
     | "issuer-sees-all";
@@ -530,11 +547,48 @@ class Issuer extends PluginInterface {
         return this._call<[precision: number, maxIssued: Decimal]>("create");
     }
 
-    /** `create`, with the settings the token starts with. */
+    /**
+     * `create`, with the settings the token starts with and the groups
+     * of its actions its issuer may come to route to its own contract
+     * (bits: 1 transfers, 2 who may hold it, 4 set-up, 8 balances).
+     */
     get createWith() {
         return this._call<
-            [precision: number, maxIssued: Decimal, settings: TokenFlag[]]
+            [
+                precision: number,
+                maxIssued: Decimal,
+                settings: TokenFlag[],
+                mayProxy: number,
+            ]
         >("createWith");
+    }
+
+    /** Which groups ask the issuer's contract first, from now on. */
+    get setProxies() {
+        return this._call<[tokenId: TID, proxies: number]>("setProxies");
+    }
+
+    /** Gives up, for good, the right to route these groups. */
+    get giveUpProxy() {
+        return this._call<[tokenId: TID, groups: number]>("giveUpProxy");
+    }
+
+    /** Cancels the issuance, for good: holders lose what they held. */
+    get cancel() {
+        return this._call<[tokenId: TID, days: number]>("cancel");
+    }
+
+    /** Removes what is stored of a cancelled token: at most 32 things. */
+    get sweep() {
+        return this._call<
+            [
+                tokenId: TID,
+                rows: Address[],
+                offers: [trustee: Account, kind: number][],
+                holders: Account[],
+                withRecord: boolean,
+            ]
+        >("sweep");
     }
 
     /** What the issuer records for an account before it accepts the token. */

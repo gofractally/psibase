@@ -18,7 +18,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "PSI",
         "address": {
@@ -155,7 +159,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "PSI",
         "address": {
@@ -293,7 +301,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "PSI",
         "address": {
@@ -347,7 +359,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "Token #3",
         "address": {
@@ -484,7 +500,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "PSI",
         "address": {
@@ -621,7 +641,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "PSI",
         "address": {
@@ -717,7 +741,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "PSI",
         "address": {
@@ -813,7 +841,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "PSI",
         "address": {
@@ -994,7 +1026,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "PSI",
         "address": {
@@ -1134,7 +1170,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "PSI",
         "address": {
@@ -1233,7 +1273,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "PSI",
         "address": {
@@ -1332,7 +1376,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "PSI",
         "address": {
@@ -1431,7 +1479,11 @@
           "issuer": "",
           "approves_holders": false,
           "open_to_all": false,
-          "issuer_sees_all": false
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0
         },
         "token_name": "PSI",
         "address": {

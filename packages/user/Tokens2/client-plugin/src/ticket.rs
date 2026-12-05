@@ -631,7 +631,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                     draft.option.as_str(),
                     api::flag::UNRECALLABLE | api::flag::UNFREEZABLE | api::flag::APPROVES_HOLDERS | api::flag::OPEN_TO_ALL
                 ))
-                .then(|| "The settings are unrecallable, unfreezable, approves-holders and open-to-all.".to_string());
+                .then(|| "The settings are unrecallable, unfreezable, uncancellable, approves-holders and open-to-all.".to_string());
             b.plain("option", "Setting", problem);
             let problem = (!draft.second.is_empty() && !matches!(draft.second.as_str(), "on" | "off")).then(|| "on or off.".to_string());
             b.plain("second", "On or off", problem);

@@ -24,6 +24,7 @@ const refill = (change: Partial<Transfer> = {}, user = "alice"): Transfer => ({
     memo: "Refilling resource buffer",
     data: new Uint8Array(0),
     flags: 0,
+    terms: 0,
     ...change,
 });
 /** The fuel prefix as the resource app's and the wallet's plugins add it. */
@@ -236,6 +237,8 @@ describe("FUEL: the one case where another service's action is signed unasked", 
         // Nothing a refill does not carry.
         expect(await shaped(fuel({ data: Uint8Array.of(1) }))).toMatch(/carries what a refill does not/);
         expect(await shaped(fuel({ flags: 2 }))).toMatch(/carries what a refill does not/);
+        // (Terms stated: a refill states none.)
+        expect(await shaped(fuel({ terms: 37 }))).toMatch(/carries what a refill does not/);
         expect(await shaped([act("tokens2", "transfer", Uint8Array.of(1, 2, 3)), fuel()[1]])).toMatch(/arguments are not a transfer's/);
         expect(await shaped([fuel()[0], act("vserver", "refresh_res", new Uint8Array(0))])).toMatch(/refresh_res has no arguments/);
         expect(await shaped([fuel()[0], act("vserver", "refresh_res", Uint8Array.of(0, 0))])).toMatch(/refresh_res has no arguments/);

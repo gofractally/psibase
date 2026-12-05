@@ -725,7 +725,7 @@ const COMMANDS: [(&str, &str, &str); 32] = [
 const HELP: &str = "send <to> <amount> <token> [memo] · burn <amount> <token> · deposit <amount> <token> <custodian> <type> [memo] · \
 depositfor <amount> <token> <custodian> <beneficiary> <type> [memo] · withdraw <amount> <token> <custodian> <type> [tag] · \
 accept|ask|reject <token> · watch|unwatch <token> · token <token> · create <decimals> <at most> · mint <amount> <token> [memo] · \
-take|takeback <amount> <token> <from> [memo] · freeze|unfreeze <token> <account> · flag <token> unrecallable|unfreezable on|off · icon <token> <file> · noicon <token> · own <token> · \
+take|takeback <amount> <token> <from> [memo] · freeze|unfreeze <token> <account> · flag <token> unrecallable|unfreezable|uncancellable|approves-holders|open-to-all on|off · icon <token> <file> · noicon <token> · own <token> · \
 price <symbol> · buy <symbol> <token> [at most] · name <token> <symbol> · unname <token> · \
 sub new <name> <token> <amount> [keep] · sub in|out <name> <token> <amount> · sub move <from> <to> <token> <amount> · \
 allow <app> <token> <each> <total> <days> · revoke <app> <token> · open <address of the wallet's> · q";

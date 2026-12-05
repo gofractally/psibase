@@ -524,6 +524,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "843867be96c8daad0d758b57df9392b6d8d271134fce549de6ce169ff98a92af"
 
 [[package]]
+name = "bk-issuer"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1669,6 +1680,17 @@ dependencies = [
  "psibase",
  "psio",
  "wit-bindgen-rt",
+]
+
+[[package]]
+name = "fee-issuer"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
 ]
 
 [[package]]
@@ -4935,6 +4957,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "t2-allow"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "t2-approve"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "t2-fuzz"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "t2-hostile"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "t2-issuers-pkg"
+version = "0.29.0"
+dependencies = [
+ "bk-issuer",
+ "fee-issuer",
+ "psibase-user-workspace-hack",
+ "t2-allow",
+ "t2-approve",
+ "t2-fuzz",
+ "t2-hostile",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5141,6 +5220,8 @@ name = "tokens2"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "bk-issuer",
+ "fee-issuer",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_macros",
@@ -5148,6 +5229,10 @@ dependencies = [
  "psio",
  "serde",
  "serde_json",
+ "t2-allow",
+ "t2-approve",
+ "t2-hostile",
+ "t2-issuers-pkg",
  "tokens2-core",
  "tokens2-pkg",
  "wasmparser",

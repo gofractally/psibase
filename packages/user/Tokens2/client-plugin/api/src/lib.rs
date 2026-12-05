@@ -88,6 +88,19 @@ pub struct TokenInfo {
     /// The issuer may read every balance and transfer of the token:
     /// fixed when the token was created.
     pub issuer_sees_all: bool,
+    /// The issuer gave up cancelling the issuance. Clear: the issuer can
+    /// cancel this token; balances are then gone.
+    pub uncancellable: bool,
+    /// ISSUER OVERRIDES, as bits (1 transfers, 2 who may hold it, 4
+    /// set-up, 8 balances): the groups of the token's actions routed to
+    /// its issuer's service now, and those it may still come to route.
+    /// `may_proxy` not 0: this token is run by its issuer's contract;
+    /// the network guarantees only its interface.
+    pub proxies: u8,
+    pub may_proxy: u8,
+    /// 0, or the issuance is cancelled and this is the time (seconds
+    /// since 1970) from which anyone may remove what is left of it.
+    pub cancelled: u32,
 }
 
 impl TokenInfo {
@@ -711,7 +724,40 @@ pub mod flag {
     /// Once set anyone may accept the token and the issuer can never
     /// choose its holders.
     pub const OPEN_TO_ALL: &str = "open-to-all";
+    /// Once set the issuer can no longer cancel the issuance.
+    pub const UNCANCELLABLE: &str = "uncancellable";
 }
+
+/// The groups of a token's actions its issuer may route to its own
+/// service (`TokenInfo::proxies`, `TokenInfo::may_proxy`).
+pub mod proxy {
+    pub const TRANSFER: u8 = 1;
+    pub const ACCEPT: u8 = 2;
+    pub const SET_UP: u8 = 4;
+    pub const READ: u8 = 8;
+    /// The words for a set of groups, for a person.
+    pub fn words(bits: u8) -> String {
+        let names: Vec<&str> = [
+            (TRANSFER, "transfers"),
+            (ACCEPT, "who may hold it"),
+            (SET_UP, "setting up escrows and offers"),
+            (READ, "balances"),
+        ]
+        .iter()
+        .filter(|(bit, _)| bits & bit != 0)
+        .map(|(_, name)| *name)
+        .collect();
+        if names.is_empty() {
+            "nothing".to_string()
+        } else {
+            names.join(", ")
+        }
+    }
+}
+
+/// What the wallet says of every token whose issuer may route any of its
+/// actions to its own service.
+pub const RUN_BY_ISSUER: &str = "this token is run by its issuer's contract; the network guarantees only its interface";
 
 // ---------------------------------------------------------------------
 // DISPLAY-READY ANSWERS. Everything below is said by the plugin so that
@@ -1373,6 +1419,12 @@ interface! {
         /// `create`, saying whether the issuer may read every balance and
         /// transfer of the token: given here or never, and never taken off.
         fn create_with(precision: u8, max_issued: String, issuer_sees_all: bool) -> Receipt;
+        /// `create`, for a token its issuer's own service may come to
+        /// run: `may_proxy` (`proxy::*` bits, not 0) are the groups of
+        /// its actions the issuer may route there, given here or never.
+        /// Such a token always lets its issuer see all and keeps the
+        /// issuer's rights to take, to freeze and to cancel.
+        fn create_proxied(precision: u8, max_issued: String, may_proxy: u8) -> Receipt;
         /// The issuer records for `account`, in advance of its accepting
         /// the token: `standing::*` (none takes the record away).
         fn set_holder(token: u32, account: String, standing: String) -> Receipt;
@@ -1383,6 +1435,24 @@ interface! {
         fn take(token: u32, from: Address, amount: String, memo: String, destroy: bool) -> Receipt;
         /// The issuer freezes or unfreezes an address of its token.
         fn freeze(token: u32, address: Address, frozen: bool) -> Receipt;
+        /// ISSUER OVERRIDES. Which groups of the token's actions ask the
+        /// issuer's service first from now on (`proxy::*` bits, within
+        /// what the token may proxy).
+        fn set_proxies(token: u32, proxies: u8) -> Receipt;
+        /// The issuer gives up, for good, the right to route these groups.
+        fn give_up_proxy(token: u32, groups: u8) -> Receipt;
+        /// CANCELS THE ISSUANCE, for good: nothing of the token moves
+        /// again and holders lose what they held; what is stored of it
+        /// is removed by the issuer at once, by anyone after `days` (0
+        /// to 30).
+        fn cancel_token(token: u32, days: u8) -> Receipt;
+        /// REMOVES WHAT IS STORED OF A CANCELLED TOKEN: the rows at
+        /// `rows`, what the issuer recorded for `holders`, and with
+        /// `record` the token itself (once no funds of it are left); at
+        /// most 32 things. For its issuer, and for anyone once the
+        /// deadline has passed. The storage freed is refunded to whoever
+        /// pays for the transaction.
+        fn sweep(token: u32, rows: Vec<Address>, holders: Vec<String>, record: bool) -> Receipt;
         /// `flag::*`
         fn set_flag(token: u32, flag: String, enabled: bool) -> Receipt;
         /// The token's icon: the image's bytes (in JSON, hex digits; a

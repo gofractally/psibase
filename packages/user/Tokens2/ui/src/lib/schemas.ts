@@ -18,6 +18,20 @@ export const zTokenInfo = z.object({
     openToAll: z.boolean(),
     /** The issuer may read every balance and transfer of the token. */
     issuerSeesAll: z.boolean(),
+    /** The issuer gave up cancelling the issuance. */
+    uncancellable: z.boolean().default(false),
+    /**
+     * Issuer overrides, as bits (1 transfers, 2 who may hold it, 4
+     * set-up, 8 balances): the groups of the token's actions routed to
+     * its issuer's contract now, and those it may still come to route.
+     */
+    proxies: z.number().int().default(0),
+    mayProxy: z.number().int().default(0),
+    /**
+     * 0, or the issuance is cancelled and this is the time (seconds
+     * since 1970) from which anyone may remove what is left of it.
+     */
+    cancelled: z.number().int().default(0),
     issued: z.string(),
     /** What was destroyed: the amount at the token's retired address. */
     retired: z.string(),

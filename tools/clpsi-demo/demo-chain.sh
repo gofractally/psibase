@@ -56,7 +56,7 @@ echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"acco
 # needs fuel to store its files (what the billing service, `vserver`,
 # holds for it under its own kind 31).
 for app in tokens2 profiles symbol nft sites; do
-    echo "[{\"sender\":\"prod\",\"service\":\"tokens2\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":100000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0}}]" | push
+    echo "[{\"sender\":\"prod\",\"service\":\"tokens2\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":100000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" | push
     for file in client-plugin.wasm cli.view.wasm; do
         [ -e "$MODULES/$app/$file" ] || continue
         "$PSIBASE" upload -S "$app" -t application/wasm "$MODULES/$app/$file" "/$file" "${API[@]}" > /dev/null

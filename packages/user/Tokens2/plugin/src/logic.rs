@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use tokens2_core::events::{self, Event};
 use tokens2_core::ledger::{claimable, held_key, mine_key, Addr, Row, RowKey};
 use tokens2_core::view::{TokenInfo, View, PAGE};
-use tokens2_core::{decimal, kind, orders, terms, token_flag, Hash, State};
+use tokens2_core::{decimal, kind, orders, proxy, terms, token_flag, Hash, State};
 
 /// The token service's account name, and its site.
 pub const SERVICE: &str = "tokens2";
@@ -36,7 +36,7 @@ pub fn is_fuel(trustee: &str, kind: u8) -> bool {
 
 type Result<T> = core::result::Result<T, ErrorType>;
 
-fn query_error(message: impl ToString) -> ErrorType {
+pub(crate) fn query_error(message: impl ToString) -> ErrorType {
     ErrorType::Query(message.to_string())
 }
 
@@ -151,7 +151,7 @@ pub fn temp_icon_path(hash: &Hash) -> String {
 // ---------------------------------------------------------------------
 // The text of the queries
 
-const TOKEN_FIELDS: &str = "id precision flags issuer issued retired maxIssued iconHash symbol";
+const TOKEN_FIELDS: &str = "id precision flags proxies mayProxy cancelled issuer issued retired maxIssued iconHash symbol";
 
 const ROW_FIELDS: &str = "tokenId trustee beneficiary kind tag amount terms orders";
 
@@ -542,7 +542,7 @@ impl Acceptance {
     /// An acceptance now would be refused for what the issuer recorded: a
     /// rejection binds until the token is open to all.
     pub fn refused(&self) -> bool {
-        !self.accepted && self.standing == Standing::Rejected && self.info.flags & token_flag::OPEN_TO_ALL == 0
+        !self.accepted && self.standing == Standing::Rejected && self.info.may_proxy & proxy::ACCEPT != 0
     }
 }
 
@@ -1116,6 +1116,12 @@ pub struct TokenJson {
     id: u32,
     precision: u8,
     flags: u8,
+    #[serde(default)]
+    proxies: u8,
+    #[serde(default)]
+    may_proxy: u8,
+    #[serde(default)]
+    cancelled: u32,
     issuer: String,
     issued: String,
     retired: String,
@@ -1135,6 +1141,9 @@ impl TokenJson {
             TokenInfo {
                 precision: self.precision,
                 flags: self.flags,
+                proxies: self.proxies,
+                may_proxy: self.may_proxy,
+                cancelled: self.cancelled,
                 issuer: account_value(&self.issuer).map_err(|_| query_error("bad issuer"))?,
                 issued: raw_amount(&self.issued)?,
                 retired: raw_amount(&self.retired)?,
@@ -1581,11 +1590,24 @@ pub struct TokenDetails {
     pub issuer: String,
     pub unrecallable: bool,
     pub unfreezable: bool,
-    /// The issuer chooses who may accept the token (until it is open to
-    /// all).
+    /// The issuer gave up cancelling the issuance.
+    pub uncancellable: bool,
+    /// The issuer chooses who may accept the token: `accept` is routed to
+    /// its service now (`proxy::ACCEPT` in `proxies`).
     pub approves_holders: bool,
-    /// The issuer gave up choosing its holders, for good.
+    /// The issuer has no say over who holds the token, for good
+    /// (`proxy::ACCEPT` is not in `may_proxy`): anyone may accept it.
     pub open_to_all: bool,
+    /// ISSUER OVERRIDES (`tokens2_core::proxy` bits: 1 transfer, 2 who
+    /// may hold it, 4 set-up, 8 balances): the groups of actions routed
+    /// to the issuer's service now, and those it may still come to
+    /// route. A token with any bit in `may_proxy` is run by its issuer's
+    /// contract: the network guarantees only its interface.
+    pub proxies: u8,
+    pub may_proxy: u8,
+    /// 0, or the issuance is cancelled and this is the time (seconds
+    /// since 1970) from which anyone may remove what is left of it.
+    pub cancelled: u32,
     /// The issuer may read every balance and transfer of the token:
     /// fixed when the token was created.
     pub issuer_sees_all: bool,
@@ -1736,10 +1758,12 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
         issuer: account_name(info.issuer),
         unrecallable: info.flags & token_flag::UNRECALLABLE != 0,
         unfreezable: info.flags & token_flag::UNFREEZABLE != 0,
-        // Once the token is open to all the issuer chooses nobody,
-        // whatever the other bit was left as.
-        approves_holders: info.flags & token_flag::APPROVES_HOLDERS != 0 && info.flags & token_flag::OPEN_TO_ALL == 0,
-        open_to_all: info.flags & token_flag::OPEN_TO_ALL != 0,
+        uncancellable: info.flags & token_flag::UNCANCELLABLE != 0,
+        approves_holders: info.proxies & proxy::ACCEPT != 0,
+        open_to_all: info.may_proxy & proxy::ACCEPT == 0,
+        proxies: info.proxies,
+        may_proxy: info.may_proxy,
+        cancelled: info.cancelled,
         issuer_sees_all: info.flags & token_flag::ISSUER_SEES_ALL != 0,
         issued: amount(info.issued),
         retired: amount(info.retired),
@@ -1916,6 +1940,10 @@ struct ActivityJson {
     from_tag: String,
     to_tag: String,
     amount: String,
+    /// The transfer's flags as stored: 128 marks the issuer's own account
+    /// of a movement (`issuerEvent`).
+    #[serde(default)]
+    flags: u8,
     memo: String,
     by: String,
 }
@@ -2025,7 +2053,13 @@ impl RawHistory {
             };
             let from = (node.a.as_str(), node.b.as_str(), node.from_kind);
             let to = (node.c.as_str(), node.d.as_str(), node.to_kind);
-            let kind = describe(from, to, &node.by);
+            // What the issuer's contract reported of a movement in its own
+            // books is not a movement this service made: it is said so.
+            let kind = if node.flags & tokens2_core::flag::BY_ISSUER != 0 {
+                "reported"
+            } else {
+                describe(from, to, &node.by)
+            };
             let effect = effect_on(me, from, to);
             let waiting_tag = if node.to_kind == kind::PENDING {
                 node.to_tag.clone()

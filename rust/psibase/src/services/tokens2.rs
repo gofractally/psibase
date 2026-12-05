@@ -72,6 +72,10 @@ pub struct TokenRow {
     pub id: u32,
     pub precision: u8,
     pub flags: u8,
+    /// The groups of actions the token routes to its issuer's service
+    /// now (`PROXY_` bits), and those it may still come to route.
+    pub proxies: u8,
+    pub may_proxy: u8,
     /// The token's issuer: the account that created it, for good.
     pub issuer: AccountNumber,
     /// Issued, retired (destroyed) and authorized. In circulation:
@@ -82,6 +86,27 @@ pub struct TokenRow {
     /// The symbol the symbol service has put on the token; the account
     /// number 0 for none.
     pub symbol: AccountNumber,
+    /// 0, or the issuance is cancelled and this is the time (seconds)
+    /// from which anyone may sweep what is left of it.
+    pub cancelled: u32,
+}
+
+/// The key of an offer, as `sweep` takes it.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct OfferKey {
+    pub trustee: AccountNumber,
+    pub kind: u8,
 }
 
 /// An address's kind (`Address::kind`). Below [`KIND_FIRST_FREE`] are only
@@ -128,13 +153,26 @@ pub const FLAG_WAIT: u8 = 0x02;
 pub const TOKEN_UNRECALLABLE: u8 = 1 << 0;
 /// The issuer gave up freezing.
 pub const TOKEN_UNFREEZABLE: u8 = 1 << 1;
-/// The issuer approves its holders (`accept`).
-pub const TOKEN_APPROVES_HOLDERS: u8 = 1 << 2;
-/// The issuer gave up approving its holders, for good.
-pub const TOKEN_OPEN_TO_ALL: u8 = 1 << 3;
+/// The issuer gave up cancelling the issuance.
+pub const TOKEN_UNCANCELLABLE: u8 = 1 << 2;
 /// The issuer may read every balance and transfer of the token. Given
 /// when the token is created (`createWith`) or never; never taken off.
 pub const TOKEN_ISSUER_SEES_ALL: u8 = 1 << 4;
+
+/// ISSUER OVERRIDES: the groups of actions a token routes to its issuer's
+/// service (`TokenRow::proxies`, `TokenRow::may_proxy`, `setProxies`).
+/// `transfer` and `burn`.
+pub const PROXY_TRANSFER: u8 = 0x01;
+/// `accept` (the issuer approves its holders). A token without this bit
+/// in `may_proxy` is open to all.
+pub const PROXY_ACCEPT: u8 = 0x02;
+/// `setOrder` and `setOffer`.
+pub const PROXY_SET_UP: u8 = 0x04;
+/// `getBalance` and `getEscrow`.
+pub const PROXY_READ: u8 = 0x08;
+/// On a transfer EVENT only: the issuer's own account of a movement
+/// (`issuerEvent`), not one the token service made.
+pub const FLAG_BY_ISSUER: u8 = 0x80;
 
 /// What a token's issuer has recorded for an account (`setHolder`).
 pub const HOLDER_NONE: u8 = 0;
@@ -202,7 +240,7 @@ pub fn address_key(token_id: u32, address: &Address) -> Option<Vec<u8>> {
 #[crate::service(name = "tokens2", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
 pub mod Service {
-    use super::{Address, TokenRow};
+    use super::{Address, OfferKey, TokenRow};
     use crate::services::token_types::{Precision, Quantity};
     use crate::{AccountNumber, Checksum256, Memo};
 
@@ -225,7 +263,7 @@ pub mod Service {
     /// [`TOKEN_ISSUER_SEES_ALL`](super::TOKEN_ISSUER_SEES_ALL) is given
     /// here or never.
     #[action]
-    fn createWith(precision: Precision, max_issued: Quantity, settings: u8) -> u32 {
+    fn createWith(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8) -> u32 {
         unimplemented!()
     }
 
@@ -269,24 +307,55 @@ pub mod Service {
     /// most 80 bytes; `data` at most 256 bytes of pjson. Both are in the
     /// transfer's events and in no row.
     #[action]
-    fn transfer(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>, flags: u8) {
+    fn transfer(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>, flags: u8, terms: u8) {
         unimplemented!()
     }
 
-    /// `transfer`, stating the terms the depositor expects of the escrow
-    /// it pays into: refused where `to` is an escrow in somebody else's
-    /// namespace whose terms (the row's, or those it would open with)
-    /// are not exactly `terms`.
     #[action]
-    fn deposit(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>, flags: u8, terms: u8) {
+    fn baseTransfer(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>, flags: u8, terms: u8) {
         unimplemented!()
     }
 
-    /// Sets or clears the sender's own standing order for merkle events
-    /// on an address it is a party of. Where the address has no row, its
-    /// trustee's call opens it, empty, with `terms` (or the trustee's
-    /// offer for the kind, or the default): an escrow set up before it
-    /// is funded.
+    #[action]
+    fn baseSetOrder(token_id: u32, address: Address, on: bool, terms: Option<u8>) {
+        unimplemented!()
+    }
+
+    #[action]
+    fn baseSetOffer(token_id: u32, kind: u8, terms: Option<u8>) {
+        unimplemented!()
+    }
+
+    #[action]
+    fn baseGetEscrow(token_id: u32, address: Address) -> Quantity {
+        unimplemented!()
+    }
+
+    #[action]
+    fn issuerEvent(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>) {
+        unimplemented!()
+    }
+
+    #[action]
+    fn setProxies(token_id: u32, proxies: u8) {
+        unimplemented!()
+    }
+
+    #[action]
+    fn giveUpProxy(token_id: u32, bits: u8) {
+        unimplemented!()
+    }
+
+    #[action]
+    fn cancel(token_id: u32, days: u8) {
+        unimplemented!()
+    }
+
+    #[action]
+    fn sweep(token_id: u32, rows: Vec<Address>, offers: Vec<OfferKey>, holders: Vec<AccountNumber>, record: bool) {
+        unimplemented!()
+    }
+
     #[action]
     fn setOrder(token_id: u32, address: Address, on: bool, terms: Option<u8>) {
         unimplemented!()
@@ -388,6 +457,11 @@ pub mod Service {
     /// What `account` offers as a trustee for a type of escrow in a
     /// token: its settings, or nothing. Public.
     #[action]
+    fn readAs(token_id: u32, asker: AccountNumber, address: Address) -> Quantity {
+        unimplemented!()
+    }
+
+    #[action]
     fn getOffer(token_id: u32, account: AccountNumber, kind: u8) -> Option<u8> {
         unimplemented!()
     }
@@ -478,14 +552,64 @@ fn verify_schema() {
 ///   approved in advance can accept. It stops NEW acceptances and nothing
 ///   else: transfers, the issuer's settings and what accounts hold do
 ///   not depend on the issuer's service.
+/// WHAT A TOKEN'S ISSUER SERVICE IMPLEMENTS for the groups of actions its
+/// token proxies (`setProxies`). The token service calls these on the
+/// issuer's ACCOUNT, with the token's number (one account may issue
+/// several tokens). EVERY HANDLER MUST CHECK THAT ITS CALLER IS THE TOKEN
+/// SERVICE: anybody can call an action.
+///
+/// Each call has three outcomes, the handler's choice: ABORT (the action
+/// is refused, with the handler's message); return `false` / `None`
+/// ("continue": the built-in then runs for the original sender); return
+/// `true` / `Some` ("handled": the built-in does not run, and for a read
+/// the caller gets the amount returned). While it is asked the issuer may
+/// call the token service's base actions (`baseTransfer`, ...) and
+/// `issuerEvent`; calling the proxied action itself asks it again.
 pub mod issuer {
     #[crate::service(name = "issuer", dispatch = false, psibase_mod = "crate")]
     #[allow(unused_variables)]
     pub mod Service {
+        use super::super::Address;
+        use crate::services::token_types::Quantity;
         use crate::AccountNumber;
 
+        /// `sender` calls `transfer` (or `burn`: `to` is then the
+        /// retired address) of `token_id`.
         #[action]
-        fn holderAsks(token_id: u32, account: AccountNumber) {
+        fn onTransfer(
+            token_id: u32,
+            sender: AccountNumber,
+            from: Address,
+            to: Address,
+            amount: Quantity,
+            memo: String,
+            data: Vec<u8>,
+            flags: u8,
+            terms: u8,
+        ) -> bool {
+            unimplemented!()
+        }
+
+        /// `account`, for which the issuer has recorded nothing, asks to
+        /// hold `token_id`.
+        #[action]
+        fn onAccept(token_id: u32, account: AccountNumber) -> bool {
+            unimplemented!()
+        }
+
+        #[action]
+        fn onSetOrder(token_id: u32, sender: AccountNumber, address: Address, on: bool, terms: Option<u8>) -> bool {
+            unimplemented!()
+        }
+
+        #[action]
+        fn onSetOffer(token_id: u32, sender: AccountNumber, kind: u8, terms: Option<u8>) -> bool {
+            unimplemented!()
+        }
+
+        /// `asker` asks what is at `address` (`getBalance`, `getEscrow`).
+        #[action]
+        fn onRead(token_id: u32, asker: AccountNumber, address: Address) -> Option<Quantity> {
             unimplemented!()
         }
     }

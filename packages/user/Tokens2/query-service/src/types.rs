@@ -24,6 +24,16 @@ pub struct Token {
     pub precision: u8,
     /// `tokens2_core::token_flag` bits.
     pub flags: u8,
+    /// ISSUER OVERRIDES (`tokens2_core::proxy` bits: 1 transfer, 2
+    /// accept, 4 set-up, 8 read): the groups of actions this token
+    /// routes to its issuer's service now, and those it may still come
+    /// to route. A token with any of these is run by its issuer's
+    /// contract: the network guarantees only its interface.
+    pub proxies: u8,
+    pub may_proxy: u8,
+    /// 0, or the issuance is cancelled and this is the time (seconds
+    /// since 1970) from which anyone may sweep what is left of it.
+    pub cancelled: u32,
     /// The token's issuer: the account that created it, for good. Its
     /// service and its site are the token's terms.
     pub issuer: String,
@@ -46,6 +56,9 @@ impl Token {
             id,
             precision: info.precision,
             flags: info.flags,
+            proxies: info.proxies,
+            may_proxy: info.may_proxy,
+            cancelled: info.cancelled,
             issuer: name(info.issuer),
             issued: info.issued.to_string(),
             retired: info.retired.to_string(),
@@ -156,4 +169,13 @@ fn bytes_as_hex<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Str
             .ok_or_else(|| D::Error::custom("not bytes")),
         other => Err(D::Error::custom(format!("not bytes: {other}"))),
     }
+}
+
+/// One acceptance, from the stored history: `account` accepted the
+/// token, agreeing to its issuer's terms.
+#[derive(Deserialize, SimpleObject)]
+pub struct Acceptance {
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    pub token_id: u32,
+    pub account: AccountNumber,
 }

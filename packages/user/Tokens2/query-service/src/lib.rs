@@ -277,6 +277,18 @@ mod service {
             }
             let chain = ledger();
             let asker = self.user.map(|user| user.value);
+            // A TOKEN WHOSE READS ARE PROXIED keeps its balances where its
+            // issuer says: the answer is the token service's own read,
+            // made for the asker (`readAs`), which asks the issuer. Such a
+            // row has no terms or orders here: only an amount.
+            if let (Some(asker), true) =
+                (asker, chain.token(tokenId).is_some_and(|t| t.proxies & tokens2_core::proxy::READ != 0))
+            {
+                let address = tokens2::Address::of(&addr);
+                let amount = tokens2::Wrapper::call().readAs(tokenId, AccountNumber::new(asker), address);
+                let row = tokens2_core::ledger::Row { amount: amount.value, terms: 0, orders: 0 };
+                return Ok(Some(AddressRow::new(tokenId, &addr, &row)));
+            }
             if !asker.is_some_and(|asker| addr.has(asker) || sees_all(&chain, tokenId, asker)) {
                 return Err(async_graphql::Error::new(
                     "permission denied: an address is read by its trustee and its beneficiary, and by the issuer of a token created to let its issuer see all",
@@ -435,6 +447,39 @@ mod service {
                 .before(before)
                 .after(after)
                 .query()
+        }
+
+        /// THE STORED ACCEPTANCES OF A TOKEN (the history event
+        /// `accepted`): for the issuer of a token created to let its
+        /// issuer see all, every account that accepted it, in the order
+        /// they did; for anybody else, `user`'s own acceptance of it and
+        /// no other. Read from the index over the token.
+        #[pql(skip)]
+        async fn accepted(
+            &self,
+            user: AccountNumber,
+            tokenId: u32,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<EventConnection<crate::types::Acceptance>> {
+            self.check_user_auth(user)?;
+            if first.is_some() && last.is_some() {
+                return Err(async_graphql::Error::new("give `first` or `last`, not both"));
+            }
+            let first = page_size(first);
+            let last = match (first, page_size(last)) {
+                (None, None) => Some(DEFAULT_PAGE),
+                (_, last) => last,
+            };
+            let query = EventQuery::new("history.tokens2.accepted");
+            let query = if sees_all(&ledger(), tokenId, user.value) {
+                query.condition(format!("token_id = {tokenId}"))
+            } else {
+                query.condition_with_params(format!("token_id = {tokenId} AND account = ?"), vec![user.to_string()])
+            };
+            query.first(first).last(last).before(before).after(after).query()
         }
 
         /// The block this answer was read at: the head block. `history`

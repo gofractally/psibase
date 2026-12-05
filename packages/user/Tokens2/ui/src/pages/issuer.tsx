@@ -26,6 +26,13 @@ import {
     normalizeAmount,
     toUnits,
 } from "@/lib/decimal";
+import {
+    CANCELLED,
+    PROXY,
+    RUN_BY_ISSUER,
+    cancellation,
+    proxyWords,
+} from "@/lib/issuer";
 import QueryKey from "@/lib/query-keys";
 import {
     type ActivityPage,
@@ -94,7 +101,24 @@ const CreateToken = ({ user }: { user: string }) => {
     // Whether the issuer may read every balance and transfer of the token:
     // said when it is created, or never.
     const [seesAll, setSeesAll] = useState(false);
+    // The groups of the token's actions the issuer's own contract may
+    // come to run: said when the token is created, or never.
+    const [mayProxy, setMayProxy] = useState(0);
+    const proxied = mayProxy !== 0;
 
+    const createProxied = useCommand(commands.createProxied, {
+        toast: {
+            loading: "Creating your token",
+            success: "Token created",
+            error: "Could not create the token",
+        },
+        onSuccess: () => {
+            setMaxIssued("");
+            setSeesAll(false);
+            setMayProxy(0);
+            refresh();
+        },
+    });
     const create = useCommand(commands.create, {
         toast: {
             loading: "Creating your token",
@@ -146,9 +170,22 @@ const CreateToken = ({ user }: { user: string }) => {
                     className="space-y-4"
                     onSubmit={(e) => {
                         e.preventDefault();
-                        if (!ready || normalized === null || create.isPending)
+                        if (
+                            !ready ||
+                            normalized === null ||
+                            create.isPending ||
+                            createProxied.isPending
+                        )
                             return;
-                        create.mutate([precision, normalized, seesAll]);
+                        if (proxied) {
+                            createProxied.mutate([
+                                precision,
+                                normalized,
+                                mayProxy,
+                            ]);
+                        } else {
+                            create.mutate([precision, normalized, seesAll]);
+                        }
                     }}
                 >
                     <div className="space-y-1.5">
@@ -221,11 +258,68 @@ const CreateToken = ({ user }: { user: string }) => {
                         </div>
                         <Switch
                             id="create-sees-all"
-                            checked={seesAll}
+                            checked={seesAll || proxied}
+                            disabled={proxied}
                             onCheckedChange={setSeesAll}
                         />
                     </div>
-                    <Button type="submit" disabled={!ready || create.isPending}>
+                    <div className="space-y-2" data-testid="create-may-proxy">
+                        <div className="text-sm font-medium">
+                            My account's contract may come to run
+                        </div>
+                        <p className="text-muted-foreground text-sm">
+                            Your account's own service can be asked first
+                            about each of these, and may refuse, let the
+                            network's rule run, or do it itself. What you
+                            leave off here can never be turned on. Leave
+                            all off for a token the network's own rules run
+                            for good: such a token is open to all.
+                        </p>
+                        {(
+                            [
+                                [PROXY.transfer, "Transfers and burns"],
+                                [PROXY.accept, "Who may hold it"],
+                                [PROXY.setUp, "Setting up escrows and offers"],
+                                [PROXY.read, "Balances"],
+                            ] as const
+                        ).map(([bit, label]) => (
+                            <div
+                                key={bit}
+                                className="flex items-center justify-between gap-4"
+                            >
+                                <Label htmlFor={`create-proxy-${bit}`}>
+                                    {label}
+                                </Label>
+                                <Switch
+                                    id={`create-proxy-${bit}`}
+                                    checked={(mayProxy & bit) !== 0}
+                                    onCheckedChange={(on) =>
+                                        setMayProxy((was) =>
+                                            on ? was | bit : was & ~bit,
+                                        )
+                                    }
+                                />
+                            </div>
+                        ))}
+                        {proxied && (
+                            <p className="text-sm" data-testid="create-proxy-rule">
+                                Holders will be told: {RUN_BY_ISSUER}. The
+                                network cannot enforce promises about a
+                                token a contract runs, so this token must
+                                let you see every balance and transfer, and
+                                you cannot give up taking, freezing or
+                                cancelling while any of these stays
+                                possible. You can give each of them up
+                                later, for good.
+                            </p>
+                        )}
+                    </div>
+                    <Button
+                        type="submit"
+                        disabled={
+                            !ready || create.isPending || createProxied.isPending
+                        }
+                    >
                         Create token
                     </Button>
                 </form>
@@ -234,8 +328,354 @@ const CreateToken = ({ user }: { user: string }) => {
     );
 };
 
+/**
+ * ISSUER OVERRIDES: which groups of the token's actions ask the issuer's
+ * own contract first, within what the token may proxy; and giving the
+ * right up, group by group, for good.
+ */
+const Overrides = ({
+    token,
+    onChanged,
+}: {
+    token: TokenInfo;
+    onChanged: () => void;
+}) => {
+    const [givingUp, setGivingUp] = useState<number | null>(null);
+    const setProxies = useCommand(commands.setProxies, {
+        toast: { loading: "Saving", success: "Saved", error: "Could not save" },
+        onSuccess: onChanged,
+    });
+    const giveUp = useCommand(commands.giveUpProxy, {
+        toast: {
+            loading: "Giving it up",
+            success: "Given up for good",
+            error: "Could not save",
+        },
+        onSuccess: () => {
+            setGivingUp(null);
+            onChanged();
+        },
+    });
+    if (token.mayProxy === 0) {
+        return (
+            <p className="text-sm" data-testid="overrides-none">
+                The network's own rules run this token, for good: your
+                account's contract is never asked about it.
+            </p>
+        );
+    }
+    const groups = (
+        [
+            [PROXY.transfer, "Transfers and burns"],
+            [PROXY.accept, "Who may hold it"],
+            [PROXY.setUp, "Setting up escrows and offers"],
+            [PROXY.read, "Balances"],
+        ] as const
+    ).filter(([bit]) => token.mayProxy & bit);
+    return (
+        <div className="space-y-3" data-testid="overrides">
+            <div className="text-sm font-semibold">
+                What your account's contract runs
+            </div>
+            <p className="text-muted-foreground text-sm">
+                Holders are told: {RUN_BY_ISSUER}. While a group is on,
+                every call of it asks your account's service first, yours
+                included; a service that does not answer stops those
+                calls.
+            </p>
+            {groups.map(([bit, label]) => (
+                <div
+                    key={bit}
+                    className="flex items-center justify-between gap-3"
+                    data-testid={`override-${bit}`}
+                >
+                    <Label htmlFor={`override-${token.id}-${bit}`}>
+                        {label}
+                    </Label>
+                    <div className="flex items-center gap-2">
+                        <Switch
+                            id={`override-${token.id}-${bit}`}
+                            checked={(token.proxies & bit) !== 0}
+                            disabled={setProxies.isPending}
+                            onCheckedChange={(on) =>
+                                setProxies.mutate([
+                                    token.id,
+                                    on
+                                        ? token.proxies | bit
+                                        : token.proxies & ~bit,
+                                ])
+                            }
+                        />
+                        <Button
+                            size="sm"
+                            variant="destructive"
+                            onClick={() => setGivingUp(bit)}
+                        >
+                            Give up, for good
+                        </Button>
+                    </div>
+                </div>
+            ))}
+            <AlertDialog
+                open={givingUp !== null}
+                onOpenChange={(open) => !open && setGivingUp(null)}
+            >
+                {givingUp !== null && (
+                    <AlertDialogContent>
+                        <AlertDialogHeader>
+                            <AlertDialogTitle>
+                                Give up running {proxyWords(givingUp)}?
+                            </AlertDialogTitle>
+                            <AlertDialogDescription>
+                                {tokenName(token.id)}: after this your
+                                account's contract is never asked about{" "}
+                                {proxyWords(givingUp)} again, and the
+                                network's own rule runs it. This is
+                                irreversible: it cannot be undone, by you
+                                or by anyone else.
+                            </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                            <AlertDialogCancel>Not now</AlertDialogCancel>
+                            <AlertDialogAction
+                                variant="destructive"
+                                disabled={giveUp.isPending}
+                                onClick={(e) => {
+                                    e.preventDefault();
+                                    giveUp.mutate([token.id, givingUp]);
+                                }}
+                            >
+                                Give it up for good
+                            </AlertDialogAction>
+                        </AlertDialogFooter>
+                    </AlertDialogContent>
+                )}
+            </AlertDialog>
+        </div>
+    );
+};
+
+/** The most things one removal takes. */
+const SWEEP = 32;
+
+/**
+ * CANCELLING AN ISSUANCE, and removing what is left of a cancelled token.
+ * Cancelling is for good and holders lose what they held: it is confirmed
+ * with those words. What is stored is then removed a batch at a time (the
+ * balances of the holders the issuer can list, a balance named by hand),
+ * and last the token itself.
+ */
+const CancelIssuance = ({
+    token,
+    user,
+    onChanged,
+}: {
+    token: TokenInfo;
+    user: string;
+    onChanged: () => void;
+}) => {
+    const [daysText, setDaysText] = useState("30");
+    const [confirming, setConfirming] = useState(false);
+    const [account, setAccount] = useState("");
+    const days = /^\d{1,2}$/.test(daysText) ? Number(daysText) : NaN;
+    const daysOk = days >= 0 && days <= 30;
+    const state = cancellation(token, user);
+    const cancel = useCommand(commands.cancelToken, {
+        toast: {
+            loading: "Cancelling",
+            success: "Cancelled, for good",
+            error: "Could not cancel",
+        },
+        onSuccess: () => {
+            setConfirming(false);
+            onChanged();
+        },
+    });
+    const sweep = useCommand(commands.sweep, {
+        toast: {
+            loading: "Removing",
+            success: "Removed",
+            error: "Could not remove",
+        },
+        onSuccess: onChanged,
+    });
+    const holders = useQuery({
+        queryKey: [...QueryKey.holders(user, token.id), "sweep"],
+        enabled: state.cancelled && token.issuerSeesAll,
+        staleTime: 0,
+        retry: false,
+        queryFn: async () =>
+            zHolderPage.parse(
+                await callPluginFunction(tokens2.queries.holders, [
+                    token.id,
+                    SWEEP,
+                    "",
+                ]),
+            ),
+    });
+
+    if (!state.cancelled) {
+        return (
+            <div className="space-y-2" data-testid="cancel-issuance">
+                <div className="text-sm font-semibold">Cancel this token</div>
+                {token.uncancellable ? (
+                    <p className="text-sm" data-testid="uncancellable">
+                        You gave up cancelling: this token can never be
+                        cancelled.
+                    </p>
+                ) : (
+                    <>
+                        <p className="text-muted-foreground text-sm">
+                            Cancelling is for good. Nothing of the token
+                            moves again, for anybody, you included, and
+                            its holders lose their balances. You then
+                            remove what is stored of it; after the number
+                            of days you set, anyone may.
+                        </p>
+                        <div className="flex flex-wrap items-end gap-2">
+                            <div className="space-y-1">
+                                <Label htmlFor={`cancel-days-${token.id}`}>
+                                    Days before anyone may remove it (0 to
+                                    30)
+                                </Label>
+                                <Input
+                                    id={`cancel-days-${token.id}`}
+                                    value={daysText}
+                                    onChange={(e) =>
+                                        setDaysText(e.target.value)
+                                    }
+                                    inputMode="numeric"
+                                    className="w-24"
+                                />
+                            </div>
+                            <Button
+                                size="sm"
+                                variant="destructive"
+                                disabled={!daysOk}
+                                onClick={() => setConfirming(true)}
+                            >
+                                Cancel this token, for good
+                            </Button>
+                        </div>
+                    </>
+                )}
+                <AlertDialog
+                    open={confirming}
+                    onOpenChange={(open) => !open && setConfirming(false)}
+                >
+                    <AlertDialogContent>
+                        <AlertDialogHeader>
+                            <AlertDialogTitle>
+                                Cancel {tokenName(token.id)} for good?
+                            </AlertDialogTitle>
+                            <AlertDialogDescription>
+                                Everyone who holds {tokenName(token.id)}{" "}
+                                loses their balance. Nothing of it can be
+                                sent, accepted or minted again, by anyone,
+                                you included. This is irreversible, and
+                                the token's number is never used again.
+                            </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                            <AlertDialogCancel>Not now</AlertDialogCancel>
+                            <AlertDialogAction
+                                variant="destructive"
+                                disabled={cancel.isPending || !daysOk}
+                                onClick={(e) => {
+                                    e.preventDefault();
+                                    cancel.mutate([token.id, days]);
+                                }}
+                            >
+                                Holders lose their balances: cancel it
+                            </AlertDialogAction>
+                        </AlertDialogFooter>
+                    </AlertDialogContent>
+                </AlertDialog>
+            </div>
+        );
+    }
+
+    const listed = holders.data?.holders ?? [];
+    const named = account.trim();
+    return (
+        <div className="space-y-3" data-testid="sweep-issuance">
+            <div className="text-sm font-semibold">
+                This token is {CANCELLED}
+            </div>
+            <p className="text-muted-foreground text-sm">
+                Nothing of it moves again. Remove what is stored of it, at
+                most {SWEEP} things at a time, then the token itself; the
+                storage freed is refunded to whoever pays for the removal.
+                From {dayjs.unix(state.deadline).format("MMMM D, YYYY HH:mm")}{" "}
+                anyone may remove what is left.
+            </p>
+            {token.issuerSeesAll && (
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={sweep.isPending || listed.length === 0}
+                    data-testid="sweep-holders"
+                    onClick={() =>
+                        sweep.mutate([
+                            token.id,
+                            listed.map((h) => ownAddress(h.account)),
+                            [],
+                            false,
+                        ])
+                    }
+                >
+                    {listed.length === 0
+                        ? "No balances are listed"
+                        : `Remove the balances of ${listed.length} holders`}
+                </Button>
+            )}
+            <div className="flex flex-wrap items-end gap-2">
+                <div className="space-y-1">
+                    <Label htmlFor={`sweep-account-${token.id}`}>
+                        Remove one account's balance
+                    </Label>
+                    <Input
+                        id={`sweep-account-${token.id}`}
+                        value={account}
+                        onChange={(e) => setAccount(e.target.value)}
+                        autoComplete="off"
+                    />
+                </div>
+                <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={sweep.isPending || !ACCOUNT_PATTERN.test(named)}
+                    onClick={() =>
+                        sweep.mutate([
+                            token.id,
+                            [ownAddress(named)],
+                            [named],
+                            false,
+                        ])
+                    }
+                >
+                    Remove
+                </Button>
+            </div>
+            <Button
+                size="sm"
+                variant="destructive"
+                disabled={sweep.isPending}
+                data-testid="sweep-record"
+                onClick={() => sweep.mutate([token.id, [], [], true])}
+            >
+                Remove the token itself (once no funds are left)
+            </Button>
+        </div>
+    );
+};
+
 /** Something an issuer can do once and never undo. */
-type Permanent = "unrecallable" | "unfreezable" | "open-to-all";
+type Permanent =
+    | "unrecallable"
+    | "unfreezable"
+    | "uncancellable"
+    | "open-to-all";
 
 const PERMANENT: Record<
     Permanent,
@@ -249,6 +689,11 @@ const PERMANENT: Record<
     unfreezable: {
         title: "Give up freezing?",
         body: "After this you can never freeze what anyone holds of this token. What is frozen now you can still unfreeze. This cannot be undone, by you or by anyone else.",
+        confirm: "Give it up for good",
+    },
+    uncancellable: {
+        title: "Give up cancelling?",
+        body: "After this you can never cancel this token. This cannot be undone, by you or by anyone else.",
         confirm: "Give it up for good",
     },
     "open-to-all": {
@@ -966,7 +1411,28 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
                             ? "Can never be frozen"
                             : "Give up freezing, for good"}
                     </Button>
+                    <Button
+                        variant="destructive"
+                        size="sm"
+                        disabled={token.uncancellable}
+                        onClick={() => setConfirming("uncancellable")}
+                    >
+                        {token.uncancellable
+                            ? "Can never be cancelled"
+                            : "Give up cancelling, for good"}
+                    </Button>
                 </div>
+                {token.mayProxy !== 0 && (
+                    <p className="text-muted-foreground text-sm">
+                        A token your contract may run keeps your rights to
+                        take, freeze and cancel: give up everything under
+                        "What your account's contract runs" first.
+                    </p>
+                )}
+
+                <Overrides token={token} onChanged={refresh} />
+
+                <CancelIssuance token={token} user={user} onChanged={refresh} />
 
                 <FreezeBalance token={token} />
 

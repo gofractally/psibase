@@ -17,7 +17,7 @@ fn world() -> (MemLedger, u32) {
         l.accounts.insert(n(name));
     }
     l.accounts.insert(SERVICE);
-    let t = l.push(n("alice"), &Action::Create { precision: 2, max_issued: 1_000_000, flags: 0 }).unwrap().unwrap();
+    let t = l.push(n("alice"), &Action::Create { precision: 2, max_issued: 1_000_000, flags: 0, may_proxy: 0 }).unwrap().unwrap();
     l.push(n("alice"), &Action::Mint { token: t, amount: 100_000, memo: String::new() }).unwrap();
     // A trustee has accepted the token it holds for others.
     for trustee in ["exchange", BILLING_SERVICE] {
@@ -40,6 +40,7 @@ fn send(l: &mut MemLedger, from: &str, to: Addr, token: u32, amount: u64, memo: 
             memo: memo.into(),
             data: vec![1, 2, 3],
             flags: 0,
+            terms: 0,
         },
     )
     .unwrap();
@@ -49,7 +50,7 @@ fn send(l: &mut MemLedger, from: &str, to: Addr, token: u32, amount: u64, memo: 
 fn token_json(l: &MemLedger, id: u32) -> serde_json::Value {
     match tokens2_core::view::read_token(l, id) {
         Some(t) => serde_json::json!({
-            "id": id, "precision": t.precision, "flags": t.flags, "issuer": account_name(t.issuer),
+            "id": id, "precision": t.precision, "flags": t.flags, "proxies": t.proxies, "mayProxy": t.may_proxy, "cancelled": t.cancelled, "issuer": account_name(t.issuer),
             "issued": t.issued.to_string(), "retired": t.retired.to_string(),
             "maxIssued": t.max_issued.to_string(),
             "iconHash": t.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(t.symbol),
@@ -66,7 +67,7 @@ fn snapshot_json(l: &MemLedger, me: u64, watch: &[u32], limit: usize) -> String 
     use tokens2_core::ledger::{LedgerRead, Row, Slice};
     let token = |id: u32| match tokens2_core::view::read_token(l, id) {
         Some(t) => json!({
-            "id": id, "precision": t.precision, "flags": t.flags, "issuer": account_name(t.issuer),
+            "id": id, "precision": t.precision, "flags": t.flags, "proxies": t.proxies, "mayProxy": t.may_proxy, "cancelled": t.cancelled, "issuer": account_name(t.issuer),
             "issued": t.issued.to_string(), "retired": t.retired.to_string(),
             "maxIssued": t.max_issued.to_string(),
             "iconHash": t.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(t.symbol),
@@ -114,7 +115,7 @@ fn shown(l: &MemLedger, view: &View) -> WalletData {
 fn a_view_survives_the_query_and_its_answer() {
     let (mut l, t) = world();
     // A second token, so that a page of one row leaves something out.
-    let t2 = l.push(n("alice"), &Action::Create { precision: 0, max_issued: 1_000, flags: 0 }).unwrap().unwrap();
+    let t2 = l.push(n("alice"), &Action::Create { precision: 0, max_issued: 1_000, flags: 0, may_proxy: 0 }).unwrap().unwrap();
     l.push(n("alice"), &Action::Mint { token: t2, amount: 500, memo: String::new() }).unwrap();
     l.push(n("vserver"), &Action::Accept { token: t2 }).unwrap();
     l.push(n("vserver"), &Action::SetOffer { token: t2, kind: FUEL_KIND, terms: Some(FUEL_TERMS) }).unwrap();
@@ -253,6 +254,7 @@ fn events_keep_the_wallet_current_through_their_bytes() {
         memo: String::new(),
         data: Vec::new(),
         flags: 0,
+        terms: 0,
     };
     assert_eq!(l.push(n("bob"), &claim), Err(tokens2_core::Error::NotAccepted));
     // So the wallet sends two actions in one transaction: he accepts the
@@ -268,6 +270,7 @@ fn events_keep_the_wallet_current_through_their_bytes() {
             memo: String::new(),
             data: Vec::new(),
             flags: 0,
+            terms: 0,
         },
     )
     .unwrap();
@@ -329,7 +332,7 @@ fn notices_tell_what_somebody_else_did() {
     l.push(n("bob"), &Action::Accept { token: t }).unwrap();
     l.push(
         n("bob"),
-        &Action::Transfer { token: t, from: waiting, to: Addr::own(n("bob")), amount: 2550, memo: String::new(), data: Vec::new(), flags: 0 },
+        &Action::Transfer { token: t, from: waiting, to: Addr::own(n("bob")), amount: 2550, memo: String::new(), data: Vec::new(), flags: 0, terms: 0 },
     )
     .unwrap();
     let events: Vec<Event> = l.take_events().into_iter().map(|(_, e)| e).collect();
@@ -352,6 +355,7 @@ fn notices_tell_what_somebody_else_did() {
             memo: "oops".into(),
             data: Vec::new(),
             flags: 0,
+            terms: 0,
         },
     )
     .unwrap();
@@ -639,10 +643,10 @@ fn the_tokens_an_account_issues_are_asked_for_and_read_a_page_at_a_time() {
     // tokens it created, by number, each with its issuer and settings.
     let (mut l, t) = world();
     let seen = l
-        .push(n("alice"), &Action::Create { precision: 0, max_issued: 1_000, flags: token_flag::ISSUER_SEES_ALL })
+        .push(n("alice"), &Action::Create { precision: 0, max_issued: 1_000, flags: token_flag::ISSUER_SEES_ALL, may_proxy: 0 })
         .unwrap()
         .unwrap();
-    let bobs = l.push(n("bob"), &Action::Create { precision: 4, max_issued: 10, flags: 0 }).unwrap().unwrap();
+    let bobs = l.push(n("bob"), &Action::Create { precision: 4, max_issued: 10, flags: 0, may_proxy: 0 }).unwrap().unwrap();
     let answer = |me: &str, limit: usize| {
         use tokens2_core::ledger::{LedgerRead, Slice};
         let rows = l.issued_by(n(me), &Slice::first(limit));
@@ -684,7 +688,7 @@ fn one_tokens_balance_is_asked_for_by_its_key_and_reads_as_its_line_in_the_list(
         let info = tokens2_core::view::read_token(&l, token);
         let row = l.row(token, &Addr::own(n(me))).zip(info).map(|(row, t)| {
             serde_json::json!({ "amount": row.amount.to_string(), "token": {
-                "id": token, "precision": t.precision, "flags": t.flags, "issuer": account_name(t.issuer),
+                "id": token, "precision": t.precision, "flags": t.flags, "proxies": t.proxies, "mayProxy": t.may_proxy, "cancelled": t.cancelled, "issuer": account_name(t.issuer),
                 "issued": t.issued.to_string(), "retired": t.retired.to_string(),
                 "maxIssued": t.max_issued.to_string(),
                 "iconHash": t.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(t.symbol),
@@ -722,7 +726,7 @@ fn mine_page_json(l: &MemLedger, me: u64, after: RowKey, limit: usize, block: u3
                 "kind": kind, "tag": tag_text(*tag), "amount": row.amount.to_string(),
                 "terms": row.terms, "orders": row.orders,
                 "token": {
-                    "id": t, "precision": token.precision, "flags": token.flags, "issuer": account_name(token.issuer),
+                    "id": t, "precision": token.precision, "flags": token.flags, "proxies": token.proxies, "mayProxy": token.may_proxy, "cancelled": token.cancelled, "issuer": account_name(token.issuer),
                     "issued": token.issued.to_string(), "retired": token.retired.to_string(),
                     "maxIssued": token.max_issued.to_string(),
                     "iconHash": token.icon.as_ref().map(|h| to_hex(h)), "symbol": account_name(token.symbol),
@@ -773,6 +777,7 @@ fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
         memo: String::new(),
         data: Vec::new(),
         flags: 0,
+        terms: 0,
     })
     .unwrap();
     let events: Vec<Event> =
@@ -991,6 +996,7 @@ fn a_live_wallet_keeps_what_senders_said_between_calls() {
         memo: "thanks".into(),
         data: Vec::new(),
         flags: 0,
+        terms: 0,
     })
     .unwrap();
     let events: Vec<Event> =
@@ -1098,13 +1104,28 @@ fn an_account_that_has_not_accepted_a_token_is_told_so_and_what_its_issuer_recor
     for part in [
         r#"address(tokenId: 7, trustee: "bob", beneficiary: "bob", kind: 0, tag: "")"#,
         r#"holder(tokenId: 7, account: "bob")"#,
-        "token(tokenId: 7) { id precision flags issuer",
+        "token(tokenId: 7) { id precision flags proxies mayProxy cancelled issuer",
     ] {
         assert!(query.contains(part), "{part} in {query}");
     }
     assert!(acceptance_query("Not A Name", 7).is_err());
 
-    let (mut l, t) = world();
+    let (mut l, _) = world();
+    // A token whose issuer kept its say over who holds it: the `accept`
+    // group among what it may proxy (which needs the issuer to see all).
+    let t = l
+        .push(
+            n("alice"),
+            &Action::Create {
+                precision: 2,
+                max_issued: 1_000_000,
+                flags: token_flag::ISSUER_SEES_ALL,
+                may_proxy: tokens2_core::proxy::ACCEPT,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    l.push(n("alice"), &Action::Mint { token: t, amount: 100_000, memo: String::new() }).unwrap();
     // What is sent to bob waits: he has not accepted the token, and has
     // no balance of it.
     send(&mut l, "alice", Addr::own(n("bob")), t, 2550, "rent");
@@ -1142,8 +1163,7 @@ fn an_account_that_has_not_accepted_a_token_is_told_so_and_what_its_issuer_recor
         .unwrap();
     let bob = acceptance_from_json(&acceptance_json(&l, "bob", t)).unwrap();
     assert_eq!((bob.accepted, bob.standing, bob.refused()), (true, Standing::Rejected, false));
-    l.push(n("alice"), &Action::SetTokenConf { token: t, index: token_flag::index(token_flag::OPEN_TO_ALL), enabled: true })
-        .unwrap();
+    l.push(n("alice"), &Action::GiveUpProxy { token: t, bits: tokens2_core::proxy::ACCEPT }).unwrap();
     let carol = acceptance_from_json(&acceptance_json(&l, "carol", t)).unwrap();
     assert!(!carol.refused(), "an open token binds nobody by what was recorded");
     l.push(n("carol"), &Action::Accept { token: t }).unwrap();
@@ -1154,25 +1174,42 @@ fn an_account_that_has_not_accepted_a_token_is_told_so_and_what_its_issuer_recor
 
 #[test]
 fn a_tokens_settings_read_as_what_its_issuer_may_do() {
-    let details = |flags: u8| {
+    let details = |flags: u8, proxies: u8, may_proxy: u8| {
         token_details(
             1,
-            &TokenInfo { precision: 2, flags, issuer: n("alice"), issued: 0, retired: 0, max_issued: 100, icon: None, symbol: 0 },
+            &TokenInfo {
+                precision: 2,
+                flags,
+                proxies,
+                may_proxy,
+                cancelled: 0,
+                issuer: n("alice"),
+                issued: 0,
+                retired: 0,
+                max_issued: 100,
+                icon: None,
+                symbol: 0,
+            },
         )
     };
-    let plain = details(0);
+    use tokens2_core::proxy;
+    // A plain token: nothing given up, nothing proxied, and nothing that
+    // can come to be: so it is open to all, for good.
+    let plain = details(0, 0, 0);
     assert_eq!(plain.issuer, "alice");
-    assert!(!plain.unrecallable && !plain.unfreezable && !plain.approves_holders && !plain.open_to_all && !plain.issuer_sees_all);
-    assert!(details(token_flag::APPROVES_HOLDERS).approves_holders);
-    assert!(details(token_flag::ISSUER_SEES_ALL).issuer_sees_all);
-    // Open to all: the issuer chooses nobody, whatever else is set.
-    let open = details(token_flag::OPEN_TO_ALL | token_flag::APPROVES_HOLDERS);
-    assert!(open.open_to_all && !open.approves_holders);
+    assert!(!plain.unrecallable && !plain.unfreezable && !plain.uncancellable && !plain.issuer_sees_all);
+    assert!(!plain.approves_holders && plain.open_to_all && plain.proxies == 0 && plain.may_proxy == 0);
+    // The issuer chooses its holders: `accept` is proxied now.
+    let chooses = details(token_flag::ISSUER_SEES_ALL, proxy::ACCEPT, proxy::ACCEPT);
+    assert!(chooses.approves_holders && !chooses.open_to_all && chooses.issuer_sees_all);
+    // It may come to, and does not now.
+    let may = details(token_flag::ISSUER_SEES_ALL, 0, proxy::ACCEPT | proxy::TRANSFER);
+    assert!(!may.approves_holders && !may.open_to_all && may.may_proxy == 3);
+    assert!(details(token_flag::UNCANCELLABLE, 0, 0).uncancellable);
     // The numbers `setTokenConf` takes; the setting fixed at creation has none.
     assert_eq!(setting_index(token_flag::UNRECALLABLE).unwrap(), 0);
     assert_eq!(setting_index(token_flag::UNFREEZABLE).unwrap(), 1);
-    assert_eq!(setting_index(token_flag::APPROVES_HOLDERS).unwrap(), 2);
-    assert_eq!(setting_index(token_flag::OPEN_TO_ALL).unwrap(), 3);
+    assert_eq!(setting_index(token_flag::UNCANCELLABLE).unwrap(), 2);
     let refused = setting_index(token_flag::ISSUER_SEES_ALL).unwrap_err().to_string();
     assert!(refused.contains("fixed when the token is created"), "{refused}");
     // What an issuer records, as the service numbers it.
@@ -1200,7 +1237,7 @@ fn an_issuer_that_sees_all_reads_its_tokens_holders_and_whole_history() {
     }
     l.accounts.insert(SERVICE);
     let t = l
-        .push(n("alice"), &Action::Create { precision: 2, max_issued: 1_000_000, flags: token_flag::ISSUER_SEES_ALL })
+        .push(n("alice"), &Action::Create { precision: 2, max_issued: 1_000_000, flags: token_flag::ISSUER_SEES_ALL, may_proxy: 0 })
         .unwrap()
         .unwrap();
     l.push(n("alice"), &Action::Mint { token: t, amount: 100_000, memo: String::new() }).unwrap();

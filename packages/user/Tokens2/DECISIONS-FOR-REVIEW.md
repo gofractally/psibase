@@ -7,12 +7,11 @@ already decided is in gofractally/psibase#2404 and is not repeated here.
 
 ## Holding a landing (the reviewer waits on these)
 
-1. **Must a deposit into another trustee's escrow state the terms the depositor expects?**
-   Now: optional. `deposit(.., terms)` is refused when the row's terms differ; a plain
-   `transfer` still lands on whatever the row has, so a trustee can still withdraw its
-   offer, open the row on other terms, publish the offer again and take a deposit made
-   without stated terms. Alternatives: (a) required for any deposit into somebody else's
-   namespace; (b) dropped: the trustee is the custodian. [46]
+1. **Must a transfer into ANOTHER trustee's escrow state the terms the sender expects?**
+   Now: it may leave them unstated. `transfer` has the byte `terms` (your form: 0 =
+   nothing stated; `deposit` is deleted); stated, the transfer is refused when the
+   escrow's terms differ; unstated, it lands on whatever the row has. Alternative: 0 is
+   refused for a transfer into somebody else's namespace. [46, 69]
 2. **The transaction service now saves the merkle root as a system write** (billed to
    nobody, 4,096-byte budget), because any transaction that emitted a merkle event failed
    on a billing network. So a merkle event costs its sender no disk. Alternative: bill it
@@ -25,20 +24,34 @@ already decided is in gofractally/psibase#2404 and is not repeated here.
 
 4. **A proxied token must be registered "issuer sees all" and must keep the right to
    cancel**, as well as full take and freeze (yours). Alternative: only take and freeze
-   are required.
+   are required. [77]
 5. **A base action (`baseTransfer` …) is callable only while that group's proxy bit is
-   set**, not merely while it may still be set.
+   set**, not merely while it may still be set. [74]
 6. **An issuer-override event is never a merkle event** (tokens2 cannot vouch for books the
-   issuer keeps). So an own-books token cannot produce proofs for a bridge.
+   issuer keeps). So an own-books token cannot produce proofs for a bridge. [76]
 7. **Four proxy bits: transfer, accept, set-up, read.** Alternative: a bit per action.
+   [66, 71]
 8. **Cancel binds the issuer too:** after cancelling nothing moves, the issuer can only
-   sweep. Alternative: the issuer may still move funds until the deadline.
+   sweep. Alternative: the issuer may still move funds until the deadline. [81]
 9. **A stranger who sweeps a cancelled token gets half the storage refund** (billing's
-   existing fee share on freed space). Alternative: the full refund for sweeping.
-10. **Offers and holder records of a cancelled token are swept like rows; the token's
-    record goes last; no tombstone** (ids come from a counter that only grows).
+   existing fee share on freed space). Alternative: the full refund for sweeping. [88]
+10. **A cancelled token's record goes when no funds are left** (issued == retired). A
+    number at or below `last_token` with no record is a finished cancelled token, and
+    anything still stored under it (rows that hold nothing, offers, holder records) is
+    swept by anyone at any time. No counter on the transfer path; no tombstone (ids come
+    from a counter that only grows). Alternative: the record strictly last, which needs
+    a count written on every transfer that opens or removes a row. [85, 87]
 11. **A rejection recorded in advance stops binding once the issuer gives up approving
-    holders.** Alternative: it binds for ever. [61]
+    holders.** Alternative: it binds for ever. [61, 78]
+12a. **A token made by plain `create` is open to all for good:** no rejection in advance
+    is possible for it. A say over holders is a proxy right (`ACCEPT`), with what item 4
+    requires. Alternative: advance rejections as a setting of their own. [78]
+12b. **A base transfer still follows the receiving account's accept / ask / reject** on
+    its own balance (it lands, waits under the issuer, or is refused); the issuer's
+    authority is over taking. Alternative: a base transfer lands anywhere. [75]
+12c. **tokens2 checks a transfer's shape before asking the issuer** (amount, memo, data,
+    flags, addresses), so even a transfer the issuer handles whole has passed them.
+    Alternative: the issuer is asked about anything. [72]
 12. **"Issuer sees all" can never be given up either** (I read "non-revocable" as fixed in
     both directions). [63]
 

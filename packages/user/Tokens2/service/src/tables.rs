@@ -19,32 +19,56 @@ pub mod tables {
         fn pk(&self) {}
     }
 
-    /// A token. Public.
+    /// A token's record. Public. EVERY ACTION OF THE TOKEN READS IT,
+    /// once, first; it is written only when a setting changes, never by
+    /// a mint or a burn (the totals are `TotalsRow`).
     #[table(name = "TokenTable", index = 1)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct TokenRow {
+    pub struct TokenRecord {
         #[primary_key]
         pub id: u32,
         pub precision: u8,
         pub flags: u8,
+        /// The groups of actions routed to the issuer's service now, and
+        /// those the issuer may still come to route (`setProxies`).
+        pub proxies: u8,
+        pub may_proxy: u8,
         /// The issuer: the account that created the token, for good.
         pub issuer: AccountNumber,
-        /// The token's totals, which the transfer rule reads: issued,
-        /// retired (what is at the retired address) and authorized
-        /// (`max_issued`; less `issued`, what is at the unissued address).
-        pub issued: u64,
-        pub retired: u64,
+        /// What is authorized: the most that may ever be issued.
         pub max_issued: u64,
         /// The symbol the symbol service has put on the token; the
         /// account number 0 for none.
         pub symbol: AccountNumber,
+        /// 0, or the issuance is cancelled and this is the time
+        /// (seconds) from which anyone may sweep what is left of it.
+        pub cancelled: u32,
     }
-    impl TokenRow {
+    impl TokenRecord {
         /// From a symbol to the token it is on.
         #[secondary_key(1)]
         fn by_symbol(&self) -> (AccountNumber, u32) {
             (self.symbol, self.id)
         }
+    }
+
+    /// A token as `getToken` answers it: its record and its totals.
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct TokenRow {
+        pub id: u32,
+        pub precision: u8,
+        pub flags: u8,
+        pub proxies: u8,
+        pub may_proxy: u8,
+        pub issuer: AccountNumber,
+        /// The token's totals: issued, retired (what is at the retired
+        /// address) and authorized (`max_issued`; less `issued`, what is
+        /// at the unissued address).
+        pub issued: u64,
+        pub retired: u64,
+        pub max_issued: u64,
+        pub symbol: AccountNumber,
+        pub cancelled: u32,
     }
 
     /// A token's icon: the hash of a file stored by `sites`. Public.
@@ -177,5 +201,18 @@ pub mod tables {
         fn pk(&self) -> (u32, AccountNumber) {
             (self.token, self.account)
         }
+    }
+
+    /// A TOKEN'S TOTALS, which the transfer rule reads and writes only
+    /// where funds leave unissued (a mint) or arrive at retired (a
+    /// burn): a row of their own, so that the record every transfer
+    /// reads is not rewritten by them.
+    #[table(name = "TotalsTable", index = 9)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct TotalsRow {
+        #[primary_key]
+        pub token: u32,
+        pub issued: u64,
+        pub retired: u64,
     }
 }

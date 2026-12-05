@@ -67,6 +67,7 @@ pub(super) fn send(
         "".into(),
         vec![],
         0,
+        0,
     )
 }
 
@@ -86,6 +87,7 @@ pub(super) fn buy_fuel(
         amount.into(),
         "".into(),
         vec![],
+        0,
         0,
     )
 }
@@ -117,8 +119,9 @@ pub(super) fn initial_setup(chain: &psibase::Chain) -> Result<TID, psibase::Erro
         .mint(token, Quantity::from(supply), "".into())
         .get()?;
 
-    // Billing takes only a token whose issuer gave up both its rights.
-    for setting in [0u8, 1] {
+    // Billing takes only a token whose issuer gave up taking, freezing
+    // and cancelling (and that can never be proxied: `create`).
+    for setting in [0u8, 1, 2] {
         Tokens2::push_from(chain, ISSUER).setTokenConf(token, setting, true).get()?;
     }
 

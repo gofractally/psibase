@@ -99,7 +99,7 @@ pub mod service {
     /// Moves `amount` from what this service holds to `to`.
     fn pay(token: u32, to: Address, amount: u64, memo: &str) {
         if amount > 0 {
-            Tokens2::call().transfer(token, own(), to, Quantity::new(amount), memo.into(), Vec::new(), 0);
+            Tokens2::call().transfer(token, own(), to, Quantity::new(amount), memo.into(), Vec::new(), 0, 0);
         }
     }
 
@@ -121,13 +121,15 @@ pub mod service {
         // the issuer of a token is the account that created it.)
         Tokens2::call().mint(token, MAX_ISSUED.into(), "initial issue".into());
         // THE NETWORK'S TOKEN IS BILLED IN, so its issuer (this service)
-        // gives up, for good, both rights an issuer has over other
-        // accounts' addresses: to transfer from them (0, unrecallable)
-        // and to freeze them (1, unfreezable). An issuer that kept either
-        // could halt the chain by freezing the billing service's balance;
-        // `init_billing` takes no token whose issuer kept one.
-        Tokens2::call().setTokenConf(token, 0, true);
-        Tokens2::call().setTokenConf(token, 1, true);
+        // gives up, for good, every power an issuer has over other
+        // accounts' addresses: to transfer from them (0, unrecallable),
+        // to freeze them (1, unfreezable) and to cancel the issuance (2,
+        // uncancellable). `create` gives a token that can never be
+        // proxied. An issuer that kept any of these could halt the
+        // chain; `init_billing` takes no token whose issuer kept one.
+        for setting in 0..=2u8 {
+            Tokens2::call().setTokenConf(token, setting, true);
+        }
         table.put(&ConfigRow { token, started: false }).unwrap();
     }
 

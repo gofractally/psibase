@@ -1,0 +1,14 @@
+[package]
+name = "t2-hostile"
+description = "Test issuer: misbehaves in every way the token service must contain"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase-user-workspace-hack.workspace = true
+serde.workspace = true

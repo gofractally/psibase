@@ -257,6 +257,7 @@ const refill = [
             memo: "Refilling resource buffer",
             data: new Uint8Array(0),
             flags: 0,
+            terms: 0,
         }),
     },
     { service: "vserver", method: "refresh_res", data: NO_ARGUMENTS },
@@ -983,7 +984,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         // The first submit is between its rounds: the lock is released, the vault has not answered.
         const before = calls.length;
-        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "ownedTokens", params: [] });
+        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "issuedTokens", params: [] });
         const two = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "b")])).then(() => order.push("second submit done"));
         const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens2", plugin: "plugin" }]).then(() => order.push("preload done"));
         describedPlugins(supervisor);
@@ -1008,7 +1009,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         vi.spyOn(supervisor as unknown as { replyToParent: () => void }, "replyToParent").mockImplementation(() => undefined);
         const running = deferred<void>();
         vi.spyOn(supervisor as unknown as { lockedEntry: () => Promise<void> }, "lockedEntry").mockImplementation(() => running.promise);
-        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "ownedTokens", params: [] });
+        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "issuedTokens", params: [] });
         expect(await settled(legacy)).toBe(false);
         expect((supervisor as unknown as { hostTx?: unknown }).hostTx).toBeUndefined();
         const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens2", plugin: "plugin" }]);
@@ -1204,7 +1205,7 @@ describe("what is left when a call is over", () => {
         });
         await new Promise((r) => setTimeout(r, 5));
         const now = Date.now();
-        await supervisor.entry(ORIGIN, "id-next", { service: "tokens2", plugin: "plugin", intf: "queries", method: "ownedTokens", params: [] });
+        await supervisor.entry(ORIGIN, "id-next", { service: "tokens2", plugin: "plugin", intf: "queries", method: "issuedTokens", params: [] });
         expect(during).toBeGreaterThanOrEqual(now);
         expect(during).toBeGreaterThan(began);
         expect(left(supervisor)).toEqual(NOTHING);

@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { TokenIcon } from "@/components/token-icon";
 
 import { formatAmount, fromUnits, isZero, sumAmounts } from "@/lib/decimal";
+import { CANCELLED } from "@/lib/issuer";
 import { listedBalances, tokenName, tokenOf } from "@/lib/wallet";
 
 import { cn } from "@shared/lib/utils";
@@ -202,6 +203,14 @@ export const TokenList = ({
                                     Token #{row.tokenId}
                                 </div>
                             )}
+                            {tokenOf(wallet, row.tokenId)?.cancelled ? (
+                                <div
+                                    className="text-destructive text-xs"
+                                    data-testid="token-row-cancelled"
+                                >
+                                    {CANCELLED}
+                                </div>
+                            ) : null}
                         </div>
                         <div className="text-right">
                             <div

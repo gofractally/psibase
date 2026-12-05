@@ -134,7 +134,7 @@ const SPEC = {
         // From one account's own balance to another's; flags 0: no merkle
         // event, and it waits only where the receiver does not accept.
         transfer: (act, from, to, t, units, memo) =>
-            act(from, "transfer", { token_id: t.id, from: own(from), to: own(to), amount: String(units), memo, data: "", flags: 0 }),
+            act(from, "transfer", { token_id: t.id, from: own(from), to: own(to), amount: String(units), memo, data: "", flags: 0, terms: 0 }),
     },
     tokens: {
         amount: (units) => ({ value: String(units) }),

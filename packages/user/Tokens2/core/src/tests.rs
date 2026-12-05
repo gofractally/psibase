@@ -10,8 +10,8 @@
 use crate::actions::Action;
 use crate::events::{self, Audience, Event, Kind};
 use crate::ledger::{mine_key, Addr, IconType, Ledger, LedgerRead, Slice};
-use crate::token_flag;
-use crate::model::fuzz::{likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS, TRADING};
+use crate::{proxy, token_flag};
+use crate::model::fuzz::{handler, likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS, TRADING};
 use crate::model::{MemLedger, SERVICE, SYMBOLS};
 use crate::view::{read_token, snapshot, snapshot_first, snapshot_within, Reach, View};
 use crate::{flag, kind, orders, terms, Account, Amount, Error, State, Tid};
@@ -49,7 +49,7 @@ fn ledger() -> MemLedger {
 
 /// A token of `owner`'s with `amount` minted to the owner.
 fn token(l: &mut MemLedger, owner: Account, amount: Amount) -> Tid {
-    let id = l.push(owner, &Action::Create { precision: 4, max_issued: 1_000_000, flags: 0 }).unwrap().unwrap();
+    let id = l.push(owner, &Action::Create { precision: 4, max_issued: 1_000_000, flags: 0, may_proxy: 0 }).unwrap().unwrap();
     if amount > 0 {
         l.push(owner, &Action::Mint { token: id, amount, memo: "m".into() }).unwrap();
     }
@@ -70,7 +70,7 @@ fn world() -> (MemLedger, Tid) {
 }
 
 fn send(l: &mut MemLedger, sender: Account, token: Tid, from: Addr, to: Addr, amount: Amount) -> crate::Result<Option<Tid>> {
-    l.push(sender, &Action::Transfer { token, from, to, amount, memo: "memo".into(), data: vec![1, 2], flags: 0 })
+    l.push(sender, &Action::Transfer { token, from, to, amount, memo: "memo".into(), data: vec![1, 2], flags: 0 , terms: 0 })
 }
 
 fn own(account: Account) -> Addr {
@@ -91,8 +91,7 @@ fn a_memo_is_at_most_80_bytes_and_data_at_most_256_of_pjson() {
         amount: 1,
         memo: memo.into(),
         data,
-        flags: 0,
-    };
+        flags: 0, terms: 0 };
     // 80 bytes, which is fewer than 80 characters of this text.
     let text = "é".repeat(40);
     assert_eq!(text.len(), 80);
@@ -305,7 +304,7 @@ fn a_state_is_the_accounts_own_and_is_told_to_it_alone() {
     assert_eq!(l.row(t, &own(BOB)), Some(crate::ledger::Row::own()));
     // A state is set on a balance, which an account that has not accepted
     // the token has not.
-    assert_eq!(l.push(BOB, &Action::SetState { token: 99, state: State::Accept }), Err(Error::NotAccepted));
+    assert_eq!(l.push(BOB, &Action::SetState { token: 99, state: State::Accept }), Err(Error::TokenNotFound));
     let other = token(&mut l, ALICE, 0);
     assert_eq!(l.push(BOB, &Action::SetState { token: other, state: State::Accept }), Err(Error::NotAccepted));
     l.check(t);
@@ -427,7 +426,7 @@ fn the_tokens_an_account_issues_are_listed_from_their_creation() {
     assert_eq!(numbers(&l, ALICE, &last), (vec![mine[2], mine[4]], true));
     assert_eq!(numbers(&l, CAROL, &Slice::first(100)), (vec![], false));
     // Holders, of a token whose issuer sees all; of another, nobody.
-    let seen = l.push(ALICE, &Action::Create { precision: 0, max_issued: 5, flags: token_flag::ISSUER_SEES_ALL }).unwrap().unwrap();
+    let seen = l.push(ALICE, &Action::Create { precision: 0, max_issued: 5, flags: token_flag::ISSUER_SEES_ALL, may_proxy: 0 }).unwrap().unwrap();
     for account in [CAROL, BOB] {
         l.push(account, &Action::Accept { token: seen }).unwrap();
         l.push(account, &Action::Accept { token: mine[0] }).unwrap();
@@ -462,14 +461,29 @@ fn deliver(view: &mut View, block: u32, emitted: &[(Audience, Event)], l: &MemLe
     }
     assert!(!view.takes(block - 1), "{} takes a block it has gone past", view.me);
     for id in view.missing_tokens() {
-        view.supply_token(id, read_token(l, id).expect("a mentioned token exists"));
+        // (A row of a cancelled token whose record was swept mentions a
+        // token there is no longer anything to read of.)
+        if let Some(info) = read_token(l, id) {
+            view.supply_token(id, info);
+        }
     }
 }
 
 fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, usize>) -> usize {
     let mut r = Rng(seed);
     let mut l = ledger();
-    let mut tokens = vec![token(&mut l, ALICE, 500), token(&mut l, BOB, 500), token(&mut l, ALICE, 500)];
+    // EVERY USER'S ACCOUNT IS A SERVICE that answers for the tokens it
+    // issues (`fuzz::handler`), and one of the tokens may be proxied in
+    // every way, and proxies transfers from the start.
+    for user in USERS {
+        l.issuer_services.insert(user, handler());
+    }
+    let proxied = l
+        .push(CAROL, &Action::Create { precision: 2, max_issued: 1_000_000, flags: token_flag::ISSUER_SEES_ALL, may_proxy: proxy::ALL })
+        .unwrap()
+        .unwrap();
+    l.push(CAROL, &Action::Mint { token: proxied, amount: 500, memo: "m".into() }).unwrap();
+    let mut tokens = vec![token(&mut l, ALICE, 500), token(&mut l, BOB, 500), token(&mut l, ALICE, 500), proxied];
     for t in tokens.clone() {
         for trustee in [EXCHANGE, VSERVER] {
             l.push(trustee, &Action::Accept { token: t }).unwrap();
@@ -484,6 +498,7 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
         l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(EXCHANGE_TERMS) }).unwrap();
         l.push(VSERVER, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }).unwrap();
     }
+    l.push(CAROL, &Action::SetProxies { token: proxied, proxies: proxy::TRANSFER }).unwrap();
     l.take_events();
 
     // Each account, twice (one also watching a token it may not hold),
@@ -510,15 +525,21 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
                 let name = format!("{action:?}");
                 *counts.entry(name.split([' ', '{']).next().unwrap().to_string()).or_default() += 1;
                 if let Some(id) = done {
-                    if tokens.len() < 6 {
+                    if tokens.len() < 7 {
                         tokens.push(id);
                     }
                 }
             }
         }
         let emitted = l.take_events();
+        *counts.entry("asked".to_string()).or_default() += std::mem::take(&mut l.asked).len();
 
         for (audience, event) in &emitted {
+            match event {
+                Event::Swept { .. } => *counts.entry("swept".to_string()).or_default() += 1,
+                Event::TokenRemoved { .. } => *counts.entry("removed".to_string()).or_default() += 1,
+                _ => {}
+            }
             match audience {
                 Audience::Public => assert!(event.parties().is_empty(), "{event:?} is public"),
                 Audience::Accounts(readers) => {
@@ -531,8 +552,7 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
                         // (And, for a transfer, the issuer of a token
                         // that lets its issuer see all.)
                         let sees = matches!(event, Event::Transferred { token, .. } if {
-                            let t = l.token(*token).unwrap();
-                            t.issuer == *reader && t.flags & token_flag::ISSUER_SEES_ALL != 0
+                            l.token(*token).is_some_and(|t| t.issuer == *reader && t.flags & token_flag::ISSUER_SEES_ALL != 0)
                         });
                         assert!(parties.contains(reader) || sees, "{event:?} to {reader}");
                     }
@@ -543,6 +563,11 @@ fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, u
             }
             assert!(event.data().len() <= events::MAX_EVENT_DATA);
             assert_eq!(event.kind() == Kind::History, events::HISTORY.contains(&event.index()));
+            if let Event::Transferred { flags, .. } = event {
+                if flags & flag::BY_ISSUER != 0 {
+                    *counts.entry("by-issuer".to_string()).or_default() += 1;
+                }
+            }
             if let Event::Transferred { from, to, .. } = event {
                 let label = match (from.is_own(), to.is_own(), to.is_pending(), from.is_pending()) {
                     _ if from.kind == kind::UNISSUED => "minted",
@@ -620,7 +645,8 @@ fn query_plus_events_is_the_next_query() {
     assert!(accepted > 20_000, "only {accepted} actions were accepted");
     for kind in [
         "Create", "Mint", "Burn", "Transfer", "SetState", "SetOffer", "SetTokenConf", "SetIcon", "RemoveIcon",
-        "SetSymbol", "Freeze", "SetOrder", "Accept", "SetHolder",
+        "SetSymbol", "Freeze", "SetOrder", "Accept", "SetHolder", "SetProxies", "GiveUpProxy", "BaseTransfer",
+        "BaseSetOrder", "BaseSetOffer", "IssuerEvent", "Cancel", "Sweep",
     ] {
         let n = counts.get(kind).copied().unwrap_or(0);
         assert!(n >= 20, "{kind} succeeded only {n} times: {counts:?}");
@@ -628,7 +654,9 @@ fn query_plus_events_is_the_next_query() {
     // And many of the views held only part of what their reader had.
     let partial = counts.get("partial-views").copied().unwrap_or(0);
     assert!(partial >= 2_000, "only {partial} views held part of a list: {counts:?}");
-    for what in ["frozen", "ordered", "proven"] {
+    let removed = counts.get("removed").copied().unwrap_or(0);
+    assert!(removed >= 20, "only {removed} records were swept: {counts:?}");
+    for what in ["frozen", "ordered", "proven", "by-issuer", "asked", "swept"] {
         let n = counts.get(what).copied().unwrap_or(0);
         assert!(n >= 100, "{what} only {n} times: {counts:?}");
     }

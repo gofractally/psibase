@@ -1,0 +1,14 @@
+[package]
+name = "t2-approve"
+description = "Example issuer: approves who may hold its token (the ACCEPT proxy)"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase-user-workspace-hack.workspace = true
+serde.workspace = true

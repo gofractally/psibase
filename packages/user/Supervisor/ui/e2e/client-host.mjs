@@ -252,7 +252,7 @@ const pushedClaims = (body) => {
     const proofs = items(body.subarray(4 + u32(body, 8)));
     return { claims, proofs };
 };
-/** tokens2's transfer(token_id, from, to, amount, memo, data, flags), from its packed arguments. */
+/** tokens2's transfer(token_id, from, to, amount, memo, data, flags, terms), from its packed arguments. */
 const transferArgs = (d) => {
     const at = (i) => 4 + u32(d, 8 + 4 * i); // from, to, amount, memo, data
     const address = (from, to) => {
@@ -267,6 +267,7 @@ const transferArgs = (d) => {
         memo: d.subarray(at(3), at(4)).toString("utf8"),
         data: d.subarray(at(4)),
         flags: d[28],
+        terms: d[29],
     };
 };
 // An account's name as the chain's number (rust/psibase_names; the same arithmetic as the chain's).
@@ -1179,7 +1180,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
             const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
             const fuel = { trustee: "vserver", beneficiary: app, kind: 31, tag: "" };
-            P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: own, to: fuel, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0 } }]));
+            P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: own, to: fuel, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
             P(["upload", "-S", app, "-t", "application/wasm", shopPlugin, "/client-plugin.wasm"]);
             const served = await context.request.get(`https://${app}.${root}/client-plugin.wasm`);
             // (A network that lets nobody in unidentified answers 401 to a request with no token: the file is there.)
@@ -1506,7 +1507,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                     const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
                     const treasury = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
                     const fuel = { trustee: "vserver", beneficiary: "setcode", kind: 31, tag: "" };
-                    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: treasury, to: fuel, amount: { value: 5000000 }, memo: "fuel from the treasury", data: "", flags: 0 } }]));
+                    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: treasury, to: fuel, amount: { value: 5000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
                     P(["push", "-"], JSON.stringify([{ sender: "setcode", service: "setcode", method: "setFlags", data: { service: SHOP, flags: IS_VERIFY } }]));
                 }
                 const { result, sent } = await prove(SHOP, CLAIM, PROOF);

@@ -8,17 +8,72 @@ import type { TokenInfo } from "./schemas";
 
 export type IssuerRight = {
     /** Which right this is: stable, for tests and keys. */
-    key: "take" | "freeze" | "holders" | "sees";
+    key: "take" | "freeze" | "holders" | "sees" | "cancel" | "proxies";
     /** The issuer holds the right now. */
     held: boolean;
     text: string;
 };
 
+/** The groups of a token's actions its issuer may route to its contract. */
+export const PROXY = { transfer: 1, accept: 2, setUp: 4, read: 8 } as const;
+
+const GROUPS: [number, string][] = [
+    [PROXY.transfer, "transfers"],
+    [PROXY.accept, "who may hold it"],
+    [PROXY.setUp, "setting up escrows and offers"],
+    [PROXY.read, "balances"],
+];
+
+/** A set of groups in words: "transfers, balances"; "nothing" for none. */
+export const proxyWords = (bits: number) => {
+    const names = GROUPS.filter(([bit]) => bits & bit).map(([, name]) => name);
+    return names.length ? names.join(", ") : "nothing";
+};
+
+/**
+ * What the wallet says of every token whose issuer may route any of its
+ * actions to its own contract, wherever the token's terms are shown.
+ */
+export const RUN_BY_ISSUER =
+    "this token is run by its issuer's contract; the network guarantees only its interface";
+
+/** The token's balances are kept by its issuer, not by the network. */
+export const balancesKeptByIssuer = (token: TokenInfo) =>
+    (token.proxies & PROXY.read) !== 0;
+
+/**
+ * A cancelled token: nothing of it moves again. `canRemove`: the reader
+ * may remove what is left of it (its issuer at once; anyone from the
+ * deadline). `now` in seconds.
+ */
+export const cancellation = (
+    token: TokenInfo,
+    reader: string | null,
+    now: number = Date.now() / 1000,
+) => ({
+    cancelled: token.cancelled !== 0,
+    canRemove:
+        token.cancelled !== 0 &&
+        (reader === token.issuer || now >= token.cancelled),
+    deadline: token.cancelled,
+});
+
+/** The words on every row of a cancelled token. */
+export const CANCELLED = "cancelled, to be removed";
+
 /**
  * Each right of a token's issuer, as a sentence said to somebody who
- * holds or may hold the token. Always these four, in this order.
+ * holds or may hold the token. Always these six, in this order.
  */
 export const issuerRights = (token: TokenInfo): IssuerRight[] => [
+    {
+        key: "proxies",
+        held: token.mayProxy !== 0,
+        text:
+            token.mayProxy === 0
+                ? "The network's own rules run this token, for good: its issuer's contract is never asked."
+                : `The issuer's contract runs part of this token: ${RUN_BY_ISSUER}. Asked now about: ${proxyWords(token.proxies)}. May come to be asked about: ${proxyWords(token.mayProxy)}.`,
+    },
     {
         key: "take",
         held: !token.unrecallable,
@@ -34,12 +89,21 @@ export const issuerRights = (token: TokenInfo): IssuerRight[] => [
             : "The issuer can freeze any address of this token: frozen, nothing goes in or out.",
     },
     {
+        key: "cancel",
+        held: !token.uncancellable,
+        text: token.cancelled
+            ? "The issuer has cancelled this token: nothing of it moves again, and what is left of it is being removed."
+            : token.uncancellable
+              ? "The issuer gave up cancelling: it can never cancel this token."
+              : "The issuer can cancel this token; balances are then gone.",
+    },
+    {
         key: "holders",
         held: !token.openToAll,
         text: token.openToAll
-            ? "The issuer gave up choosing who may hold it, for good: anyone may accept this token."
+            ? "The issuer has no say over who may hold it, for good: anyone may accept this token."
             : token.approvesHolders
-              ? "The issuer chooses who may hold it: you can accept this token only if the issuer approves your account."
+              ? "The issuer chooses who may hold it: you can accept this token only if the issuer approves your account, in advance or when its contract is asked."
               : "Anyone may hold it, unless the issuer rejects their account first. The issuer can start choosing who may hold it.",
     },
     {

@@ -100,7 +100,7 @@ export function findCli(port) {
                 sender: "prod",
                 service: "tokens2",
                 method: "transfer",
-                data: { token_id: token, from: own("prod"), to: { trustee: "vserver", beneficiary: account, kind: FUEL_KIND, tag: "" }, amount: { value: units }, memo: "fuel for a test", data: "", flags: 0 },
+                data: { token_id: token, from: own("prod"), to: { trustee: "vserver", beneficiary: account, kind: FUEL_KIND, tag: "" }, amount: { value: units }, memo: "fuel for a test", data: "", flags: 0, terms: 0 },
             },
         ]);
     };

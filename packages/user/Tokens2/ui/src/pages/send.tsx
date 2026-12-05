@@ -6,6 +6,7 @@ import { FormScreen } from "@/components/screen";
 import { TokenSelect } from "@/components/token-select";
 
 import { useCommand } from "@/hooks/use-command";
+import { useIssuerKept } from "@/hooks/use-issuer-kept";
 import { useFoundToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { commands } from "@/lib/commands";
@@ -16,6 +17,7 @@ import {
     notAnAmount,
     toUnits,
 } from "@/lib/decimal";
+import { balancesKeptByIssuer } from "@/lib/issuer";
 import { parseRequest } from "@/lib/request-link";
 import { ACCOUNT_PATTERN, spendable, tokenName, tokenOf } from "@/lib/wallet";
 
@@ -75,9 +77,21 @@ export const Send = () => {
         onSuccess: (_, [sent]) => navigate(`/token/${sent}`),
     });
 
-    const balance = mine.find((b) => b.tokenId === tokenId)?.amount;
+    // A token whose balances its issuer keeps is in none of the wallet's
+    // lists: what the user has of it is what the issuer's contract
+    // answers for the user's own address.
+    const kept = useIssuerKept(
+        user,
+        mine.some((b) => b.tokenId === tokenId) ? undefined : tokenId,
+    ).find(
+        (k) => k.token.id === tokenId && balancesKeptByIssuer(k.token),
+    );
+    const balance =
+        mine.find((b) => b.tokenId === tokenId)?.amount ?? kept?.amount;
     const precision =
-        tokenId === undefined ? undefined : tokenOf(wallet, tokenId)?.precision;
+        tokenId === undefined
+            ? undefined
+            : (tokenOf(wallet, tokenId)?.precision ?? kept?.token.precision);
     const holds = balance !== undefined && precision !== undefined;
 
     const recipient = to.trim();
@@ -127,7 +141,7 @@ export const Send = () => {
                     </AlertDescription>
                 </Alert>
             )}
-            {mine.length === 0 ? (
+            {mine.length === 0 && !kept ? (
                 <p className="text-muted-foreground text-sm">
                     You have no tokens to send yet.
                 </p>
@@ -160,6 +174,17 @@ export const Send = () => {
                                     value={holds ? tokenId : undefined}
                                     onChange={setTokenId}
                                 />
+                                {kept && tokenId !== undefined && (
+                                    <p
+                                        className="text-sm"
+                                        data-testid="send-issuer-kept"
+                                    >
+                                        {tokenName(tokenId)}: you have{" "}
+                                        {formatAmount(kept.amount ?? "0")},
+                                        as its issuer's contract answers
+                                        (balances kept by its issuer).
+                                    </p>
+                                )}
                                 {tokenId !== undefined && !holds && (
                                     <p className="text-destructive text-sm">
                                         You have no {tokenName(tokenId)}. Choose

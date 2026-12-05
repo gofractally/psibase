@@ -1,0 +1,14 @@
+[package]
+name = "bk-issuer"
+description = "Example issuer: a token whose balances are in its issuer's own tables (every group proxied, handled)"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase-user-workspace-hack.workspace = true
+serde.workspace = true

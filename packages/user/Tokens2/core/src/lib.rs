@@ -129,6 +129,10 @@ pub mod flag {
     /// would have landed at once.
     pub const WAIT: u8 = 0x02;
     pub const ALL: u8 = PROVE | WAIT;
+    /// On an EVENT only, never accepted from a caller: the movement is
+    /// the issuer's own account of it (`Action::IssuerEvent`), not one
+    /// this service made.
+    pub const BY_ISSUER: u8 = 0x80;
 }
 
 /// What an account does with deposits of one token to its own balance.
@@ -184,31 +188,52 @@ pub mod token_flag {
     pub const UNRECALLABLE: u8 = 1 << 0;
     /// The issuer no longer freezes an address. It may still unfreeze.
     pub const UNFREEZABLE: u8 = 1 << 1;
-    /// THE ISSUER CHOOSES ITS HOLDERS: an account accepts the token only
-    /// if the issuer approved it in advance or, where nothing is recorded
-    /// for it, the issuer's service approves when asked. Off (the
-    /// default): anyone accepts, unless rejected in advance. The issuer
-    /// turns it on and off until the token is `OPEN_TO_ALL`.
-    pub const APPROVES_HOLDERS: u8 = 1 << 2;
-    /// The issuer gives up choosing its holders, for good: anyone
-    /// accepts, nothing recorded for an account binds, and nothing more
-    /// is recorded.
-    pub const OPEN_TO_ALL: u8 = 1 << 3;
+    /// The issuer gives up cancelling the issuance (`Action::Cancel`).
+    pub const UNCANCELLABLE: u8 = 1 << 2;
     /// THE ISSUER MAY READ every balance and every transfer of the token.
     /// FIXED AT CREATION: given when the token is created or never, and
     /// never taken off (holders accepted the token under what they were
     /// shown). Clear, the issuer is answered only as a party.
     pub const ISSUER_SEES_ALL: u8 = 1 << 4;
-    pub const ALL: u8 = UNRECALLABLE | UNFREEZABLE | APPROVES_HOLDERS | OPEN_TO_ALL | ISSUER_SEES_ALL;
+    pub const ALL: u8 = UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE | ISSUER_SEES_ALL;
     /// Settings that cannot be turned off again.
-    pub const ONE_WAY: u8 = UNRECALLABLE | UNFREEZABLE | OPEN_TO_ALL;
+    pub const ONE_WAY: u8 = UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE;
     /// Settings no action changes after the token is created.
     pub const AT_CREATION: u8 = ISSUER_SEES_ALL;
+    /// THE RIGHTS A TOKEN THAT MAY BE PROXIED KEEPS. The base cannot
+    /// enforce rules about taking and freezing on a token whose issuer's
+    /// service runs its actions, so such a token promises none: while
+    /// any bit of `may_proxy` is set, none of these may be.
+    pub const DENIED_TO_PROXIED: u8 = UNRECALLABLE | UNFREEZABLE | UNCANCELLABLE;
     /// The number of a setting's bit, as `SetTokenConf` takes it.
     pub const fn index(bit: u8) -> u8 {
         bit.trailing_zeros() as u8
     }
 }
+
+/// ISSUER OVERRIDES. The groups of actions a token's issuer may have
+/// routed to its own service: the bits of a token's `proxies` (asked
+/// now) and `may_proxy` (may still be asked; given at creation, only
+/// ever loses bits). An issuer that approves its holders is one with
+/// `ACCEPT` in `proxies`; a token open to all is one without `ACCEPT`
+/// in `may_proxy`.
+pub mod proxy {
+    /// `Transfer`, `Deposit`, `Burn`.
+    pub const TRANSFER: u8 = 0x01;
+    /// `Accept`, by an account the issuer has recorded nothing for.
+    pub const ACCEPT: u8 = 0x02;
+    /// `SetOrder`, `SetOffer`.
+    pub const SET_UP: u8 = 0x04;
+    /// Reading what is at one address.
+    pub const READ: u8 = 0x08;
+    pub const ALL: u8 = TRANSFER | ACCEPT | SET_UP | READ;
+}
+
+/// The most items one `Sweep` removes.
+pub const MAX_SWEEP: usize = 32;
+/// The longest an issuer may keep the clean-up of a cancelled token to
+/// itself, in days.
+pub const MAX_CANCEL_DAYS: u8 = 30;
 
 /// What the issuer has recorded for one account, in advance of its
 /// accepting the token.
@@ -257,6 +282,18 @@ pub enum Error {
     HolderRejected,
     NotApproved,
     OpenToAll,
+    Cancelled,
+    NotCancelled,
+    Uncancellable,
+    BadDays,
+    NotYet,
+    TooManyRows,
+    FundsLeft,
+    NotProxied,
+    BadProxy,
+    ProxyNeedsRights,
+    GiveUpProxyFirst,
+    Refused,
     FixedAtCreation,
     BadPrecision,
     BadFlag,
@@ -301,6 +338,18 @@ impl Error {
             Error::HolderRejected => "the issuer has rejected this account",
             Error::NotApproved => "the issuer has not approved this account",
             Error::OpenToAll => "the token is open to all",
+            Error::Cancelled => "this token is cancelled",
+            Error::NotCancelled => "this token is not cancelled",
+            Error::Uncancellable => "token is uncancellable",
+            Error::BadDays => "at most 30 days",
+            Error::NotYet => "only the issuer sweeps before the deadline",
+            Error::TooManyRows => "too many rows in one sweep",
+            Error::FundsLeft => "funds of this token are left",
+            Error::NotProxied => "this action of the token is not proxied",
+            Error::BadProxy => "the token may not proxy this",
+            Error::ProxyNeedsRights => "a proxied token keeps take, freeze, cancel and issuer-sees-all",
+            Error::GiveUpProxyFirst => "give up every proxy right first",
+            Error::Refused => "the issuer's service refused",
             Error::FixedAtCreation => "this setting is fixed when the token is created",
             Error::TermsDiffer => "the address's terms are not the terms the depositor expects",
             Error::BadPrecision => "precision too large",
@@ -331,6 +380,10 @@ impl Error {
 
 pub type Result<T> = core::result::Result<T, Error>;
 
+#[cfg(test)]
+mod cancel;
+#[cfg(test)]
+mod proxies;
 #[cfg(test)]
 mod rules;
 #[cfg(test)]

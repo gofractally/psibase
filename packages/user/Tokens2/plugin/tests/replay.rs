@@ -23,7 +23,7 @@ fn hex(text: &str) -> Vec<u8> {
 #[test]
 fn recorded_events_take_the_first_query_to_the_last() {
     let path = std::env::var("TOKENS2_RECORDING")
-        .unwrap_or_else(|_| "/tmp/tokens2-recording.json".to_string());
+        .unwrap_or_else(|_| "/tmp/t2-proxies/tokens2-recording.json".to_string());
     let Ok(text) = std::fs::read_to_string(&path) else {
         eprintln!("no recording at {path}: nothing was checked");
         return;

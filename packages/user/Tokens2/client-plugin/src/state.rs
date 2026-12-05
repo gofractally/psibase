@@ -430,6 +430,10 @@ pub fn token_info(details: &logic::TokenDetails) -> api::TokenInfo {
         approves_holders: details.approves_holders,
         open_to_all: details.open_to_all,
         issuer_sees_all: details.issuer_sees_all,
+        uncancellable: details.uncancellable,
+        proxies: details.proxies,
+        may_proxy: details.may_proxy,
+        cancelled: details.cancelled,
     }
 }
 

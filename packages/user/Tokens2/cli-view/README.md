@@ -67,3 +67,15 @@ cd packages/user && cargo test -p tokens2-cli-view --target "$(rustc -vV | sed -
 clpsi --dev tokens2=<dir> open tokens2 --headless --keys 'until:PSI dump'
 rust/clpsi/tests/wallet_test.py                        # the screens against a real node
 ```
+
+## Proxied and cancelled tokens
+
+A token's details say whether it can be cancelled (or that it is
+"cancelled, to be removed") and who runs it: "the network's own rules, for
+good", or "its issuer's contract" with what the contract is asked about now
+and may come to be. The Issuer tab's list marks a cancelled token the same
+way. `:flag` takes `uncancellable`, `approves-holders` and `open-to-all`
+beside the two it took. There is no screen here for setting what a token
+proxies, for cancelling one or for removing a cancelled one: the wallet's
+pages have them.
+

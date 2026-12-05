@@ -43,12 +43,15 @@ RECORDING = os.environ.get('TOKENS2_RECORDING', '/tmp/tokens2-recording.json')
 # account accepted a token.
 CREATED, FLAGS, TRANSFERRED, SUPPLY = 0, 1, 2, 3
 OFFER, STATE, HOLDER, ORDERS, ACCEPTED = 6, 7, 9, 10, 11
-EVENT_COUNT = 12
-PUBLIC_EVENTS = {0, 1, 3, 4, 5, 6, 8}
+EVENT_COUNT = 16
+PUBLIC_EVENTS = {0, 1, 3, 4, 5, 6, 8, 12, 13, 15}
 
 # A token's settings, by the number `setTokenConf` takes and by bit;
 # what an issuer records for an account (`setHolder`)
-APPROVES_HOLDERS, OPEN_TO_ALL, ISSUER_SEES_ALL_INDEX = 2, 3, 4
+UNCANCELLABLE_INDEX, ISSUER_SEES_ALL_INDEX = 2, 4
+# The groups of actions a token routes to its issuer's service
+# (`createWith`'s may_proxy, `setProxies`)
+PROXY_TRANSFER, PROXY_ACCEPT, PROXY_SET_UP, PROXY_READ = 1, 2, 4, 8
 ISSUER_SEES_ALL = 16
 HOLDER_NONE, HOLDER_APPROVED, HOLDER_REJECTED = 0, 1, 2
 
@@ -350,7 +353,7 @@ class TestTokens2Live(unittest.TestCase):
         def move(sender, token, source, to, amount, memo='', flags=0):
             return {'sender': sender, 'method': 'transfer', 'data': {
                 'token_id': token, 'from': source, 'to': to, 'amount': amount,
-                'memo': memo, 'data': '', 'flags': flags}}
+                'memo': memo, 'data': '', 'flags': flags, 'terms': 0}}
         def transfer(*args, **kwargs):
             return push(**move(*args, **kwargs))
         def refused_transfer(*args, **kwargs):
@@ -500,9 +503,10 @@ class TestTokens2Live(unittest.TestCase):
         await refused('alice', 'setTokenConf', {**t, 'index': 0, 'enabled': False})
         await push('alice', 'setTokenConf', {**t, 'index': 1, 'enabled': True})
         await refused('alice', 'freeze', {**t, 'address': own('bob'), 'frozen': True})
-        # A third token, which bob creates letting its issuer see all: a
-        # setting given at creation or never.
-        await push('bob', 'createWith', {'precision': 2, 'max_issued': 100, 'settings': ISSUER_SEES_ALL})
+        # A third token, which bob creates letting its issuer see all (a
+        # setting given at creation or never) and keeping his say over who
+        # holds it (accept may be proxied: also given at creation or never).
+        await push('bob', 'createWith', {'precision': 2, 'max_issued': 100, 'settings': ISSUER_SEES_ALL, 'may_proxy': PROXY_ACCEPT})
         a.wait(new_block())
         third = {'token_id': 3}
         await refused('alice', 'setTokenConf', {**t, 'index': ISSUER_SEES_ALL_INDEX, 'enabled': True})
@@ -516,7 +520,7 @@ class TestTokens2Live(unittest.TestCase):
         # nothing recorded for her the issuer's service is asked, and bob
         # is an account with no service, so nobody is approved that way.
         await push('bob', 'setHolder', {**third, 'account': 'alice', 'holder': HOLDER_NONE})
-        await push('bob', 'setTokenConf', {**third, 'index': APPROVES_HOLDERS, 'enabled': True})
+        await push('bob', 'setProxies', {**third, 'proxies': PROXY_ACCEPT})
         await refused('alice', 'accept', third)
         # Approved in advance, she accepts; bob, who sees all of his
         # token, is told too.
@@ -546,7 +550,7 @@ class TestTokens2Live(unittest.TestCase):
             answer = asked(user, '{ issuedTokens(user: "%s", first: 10) { edges { node { id issuer flags } } pageInfo { hasNextPage } } }' % user)
             return [(e['node']['id'], e['node']['issuer'], e['node']['flags']) for e in answer['issuedTokens']['edges']]
         self.assertEqual(issued('alice'), [(1, 'alice', 3)])
-        self.assertEqual(issued('bob'), [(2, 'bob', 0), (3, 'bob', ISSUER_SEES_ALL | (1 << APPROVES_HOLDERS))])
+        self.assertEqual(issued('bob'), [(2, 'bob', 0), (3, 'bob', ISSUER_SEES_ALL)])
         with self.assertRaises(Exception):
             asked('bob', '{ issuedTokens(user: "alice", first: 10) { edges { node { id } } } }')
         # Refused actions emit nothing.

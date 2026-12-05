@@ -717,7 +717,11 @@ await step("3b.2", "B taps the banner, which opens the token: B has not accepted
     // did not create the token to see its holders.
     await right(panel, "take", true, "The issuer can take funds from any address of this token");
     await right(panel, "freeze", true, "The issuer can freeze any address of this token");
-    await right(panel, "holders", true, "Anyone may hold it");
+    // A token made with nothing its issuer's contract may run: open to
+    // all for good, and said so; the issuer can still cancel it.
+    await right(panel, "holders", false, "The issuer has no say over who may hold it, for good");
+    await right(panel, "proxies", false, "The network's own rules run this token, for good");
+    await right(panel, "cancel", true, "The issuer can cancel this token; balances are then gone.");
     await right(panel, "sees", false, "The issuer cannot see your balance and transfers of this token");
     // The link to the issuer's site: a link, on this network and this
     // port, that opens elsewhere. Nothing of that site is in the page.
@@ -1124,7 +1128,7 @@ if (!cli) {
     // encoder writes). No page sends data, so this is where a transfer
     // with some goes through the node, the event and the live view.
     const move = (from, to, units, memo = "") =>
-        asCustodian("transfer", { token_id: token, from, to, amount: { value: units }, memo, data: ORDER_PJSON, flags: 0 });
+        asCustodian("transfer", { token_id: token, from, to, amount: { value: units }, memo, data: ORDER_PJSON, flags: 0, terms: 0 });
     const held = (page) => card(page, "Held for you").locator('[data-testid="held"]');
     await step("3f.2", `a custodian, ${custodian}, accepts the token (it holds none for anybody before that), says deposits land, and is sent 11 by A, which lands`, a, async (page) => {
         cliAccount(custodian);
@@ -1255,7 +1259,7 @@ if (!cli) {
         ]);
         cli.push([
             as("tokens2", "mint", { token_id: sym, amount: { value: 50000 }, memo: "" }),
-            as("tokens2", "transfer", { token_id: sym, from: own(issuer), to: own(B), amount: { value: 400 }, memo: "with a symbol", data: "", flags: 0 }),
+            as("tokens2", "transfer", { token_id: sym, from: own(issuer), to: own(B), amount: { value: 400 }, memo: "with a symbol", data: "", flags: 0, terms: 0 }),
         ]);
         return `Token #${sym} is ${NAME}`;
     });
@@ -1701,7 +1705,7 @@ if (cli) {
     });
     await step("3k.2b", "what was sent to B and waits to be accepted is not B's to deposit yet: the page says how much waits and leads to where B accepts it; accepted, it is in the balance the page shows when B comes back", b, async (page) => {
         // The custodian sends B 0.1 and asks that B accept it by hand.
-        asCustodian("transfer", { token_id: token, from: own(custodian), to: own(B), amount: { value: 1000 }, memo: "to accept", data: "", flags: 2 });
+        asCustodian("transfer", { token_id: token, from: own(custodian), to: own(B), amount: { value: 1000 }, memo: "to accept", data: "", flags: 2, terms: 0 });
         const note = part(page, "waiting");
         await note.getByText("0.1000").waitFor({ timeout: T });
         await part(page, "balance").getByText(amount(bal.b)).waitFor({ timeout: T });
@@ -1781,7 +1785,7 @@ if (cli) {
     await step("3k.5", "a holding that leaves only all at once is taken back whole, whatever amount the address suggested, and an address to go elsewhere afterwards is not followed; then the rest of the first holding, by the button on the token's screen: nothing is held any more", b, async (page) => {
         // Opened by the custodian under its offer of all or nothing: B may take it, whole.
         asCustodian("setOffer", { token_id: token, kind: WHOLE, terms: TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | ALL_OR_NOTHING });
-        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 3000 }, memo: "", data: "", flags: 0 });
+        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 3000 }, memo: "", data: "", flags: 0, terms: 0 });
         await page.goto(custodyPage("withdraw", `kind=${WHOLE}&amount=0.1&return=${encodeURIComponent("https://example.com/next")}`));
         await part(page, "whole").getByText("leaves only all at once").waitFor({ timeout: 60000 });
         await part(page, "return").getByText("is not followed").waitFor({ timeout: T });
@@ -1796,7 +1800,7 @@ if (cli) {
         if (!href || new URL(href).host !== `${custodian}.${root}`) throw new Error("the way back is " + href);
         // A holding that exists takes its beneficiary's own deposit, whatever
         // its terms say of taking out: the page offers it.
-        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 1000 }, memo: "", data: "", flags: 0 });
+        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 1000 }, memo: "", data: "", flags: 0, terms: 0 });
         await page.goto(custodyPage("deposit", `kind=${WHOLE}`));
         await part(page, "held").getByText("0.1000").waitFor({ timeout: 60000 });
         // What it holds for B in its other holding is said beside its name.

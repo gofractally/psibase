@@ -277,19 +277,22 @@ mod service {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
         assert!(Accounts::call().exists(fee_receiver), "Fee_receiver DNE");
         let billing_token = Tokens2::call().getToken(token).expect("Billing token not found");
-        // THE BILLING TOKEN'S ISSUER MUST HAVE GIVEN UP BOTH ITS RIGHTS, for
-        // good: to freeze an address and to transfer from any address. An
-        // issuer that kept either could halt the chain: with this
-        // service's balance frozen every settlement fails, the
-        // transaction that would unfreeze it among them. (Both settings
-        // are irreversible in the token service, so this holds from here
-        // on.)
-        const UNRECALLABLE: u8 = 1;
-        const UNFREEZABLE: u8 = 2;
-        assert!(
-            billing_token.flags & (UNRECALLABLE | UNFREEZABLE) == UNRECALLABLE | UNFREEZABLE,
-            "the billing token's issuer must have given up freezing and transferring from any address (unrecallable and unfreezable)"
-        );
+        // THE BILLING TOKEN'S ISSUER MUST BE UNABLE TO STOP A SETTLEMENT,
+        // for good. Four things, each irreversible in the token service,
+        // so each holds from here on:
+        // - the token is never proxied (`may_proxy` 0): no transfer of it
+        //   is routed to its issuer's service, which could refuse it;
+        // - unrecallable: the issuer takes from no address;
+        // - unfreezable: the issuer freezes no address (with this
+        //   service's balance frozen every settlement fails, the
+        //   transaction that would unfreeze it among them);
+        // - uncancellable: the issuer cannot cancel the issuance, after
+        //   which nothing of the token moves.
+        use psibase::services::tokens2::{TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE};
+        assert!(billing_token.may_proxy == 0, "the billing token must not be proxied (may_proxy 0)");
+        assert!(billing_token.flags & TOKEN_UNRECALLABLE != 0, "the billing token must be unrecallable");
+        assert!(billing_token.flags & TOKEN_UNFREEZABLE != 0, "the billing token must be unfreezable");
+        assert!(billing_token.flags & TOKEN_UNCANCELLABLE != 0, "the billing token must be uncancellable");
         let max_supply = billing_token.max_issued;
 
         BillingConfig::initialize(fee_receiver, token);

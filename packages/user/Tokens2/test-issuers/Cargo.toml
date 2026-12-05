@@ -1,0 +1,30 @@
+[package]
+name = "t2-issuers-pkg"
+description = "Example and test issuer services for tokens2's issuer overrides (proxied tokens). Not part of a default boot."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[package.metadata.psibase]
+package-name = "T2Issuers"
+services = ["t2-approve", "fee-issuer", "t2-allow", "bk-issuer", "t2-hostile", "t2-fuzz"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+Tokens2 = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+t2-approve = { path = "approve", version = "0.29.0" }
+fee-issuer = { path = "fee", version = "0.29.0" }
+t2-allow = { path = "allow", version = "0.29.0" }
+bk-issuer = { path = "books", version = "0.29.0" }
+t2-hostile = { path = "hostile", version = "0.29.0" }
+t2-fuzz = { path = "fuzz", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true

@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use tokens2::{Address, Wrapper as Tokens2};
 use tokens2_core::view::{TokenInfo, View};
 use tokens2_core::ledger::Addr;
-use tokens2_core::{flag, kind, token_flag, State};
+use tokens2_core::{flag, kind, proxy, token_flag, State};
 
 use logic::{HOME_PAGE_APP, RESOURCE_APP};
 
@@ -139,8 +139,12 @@ fn token_info(details: logic::TokenDetails) -> types::TokenInfo {
         issuer: details.issuer,
         unrecallable: details.unrecallable,
         unfreezable: details.unfreezable,
+        uncancellable: details.uncancellable,
         approves_holders: details.approves_holders,
         open_to_all: details.open_to_all,
+        proxies: details.proxies,
+        may_proxy: details.may_proxy,
+        cancelled: details.cancelled,
         issuer_sees_all: details.issuer_sees_all,
         issued: details.issued,
         retired: details.retired,
@@ -408,13 +412,15 @@ fn standing(standing: logic::Standing) -> types::HolderStanding {
     }
 }
 
-/// A setting's bit in the token row (`tokens2_core::token_flag`).
+/// A setting's bit in the token row (`tokens2_core::token_flag`). The
+/// two about who may hold the token are not settings of the row: they
+/// are the `accept` group of what the token proxies (0 here).
 fn setting_bit(flag: types::TokenFlag) -> u8 {
     match flag {
         types::TokenFlag::Unrecallable => token_flag::UNRECALLABLE,
         types::TokenFlag::Unfreezable => token_flag::UNFREEZABLE,
-        types::TokenFlag::ApprovesHolders => token_flag::APPROVES_HOLDERS,
-        types::TokenFlag::OpenToAll => token_flag::OPEN_TO_ALL,
+        types::TokenFlag::Uncancellable => token_flag::UNCANCELLABLE,
+        types::TokenFlag::ApprovesHolders | types::TokenFlag::OpenToAll => 0,
         types::TokenFlag::IssuerSeesAll => token_flag::ISSUER_SEES_ALL,
     }
 }
@@ -449,11 +455,12 @@ fn deposit_into(
     if beneficiary == user && user.to_string() != custodian {
         let query = logic::custody_query(&user.to_string(), token_id, custodian, kind)?;
         if let Some(terms) = logic::custody_from_json(&server::post_graphql_get_json(&query)?)?.terms {
-            Tokens2::add_to_tx().deposit(token_id, Address::own(user), to, units(amount), memo_text, vec![], 0, terms);
+            Tokens2::add_to_tx().transfer(token_id, Address::own(user), to, units(amount), memo_text, vec![], 0, terms);
             return Ok(());
         }
     }
-    Tokens2::add_to_tx().transfer(token_id, Address::own(user), to, units(amount), memo_text, vec![], 0);
+    // (Nothing stated: 0.)
+    Tokens2::add_to_tx().transfer(token_id, Address::own(user), to, units(amount), memo_text, vec![], 0, 0);
     Ok(())
 }
 
@@ -470,7 +477,7 @@ impl Transfer for Tokens2Plugin {
         let amount = amount_of(token_id, &amount)?;
         let from = Address::own(me()?);
         let flags = if require_ack { flag::WAIT } else { 0 };
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(to), units(amount), memo_text, vec![], flags);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(to), units(amount), memo_text, vec![], flags, 0);
         Ok(())
     }
 
@@ -483,7 +490,7 @@ impl Transfer for Tokens2Plugin {
         let (me, memo_text) = (me()?, memo(memo_text)?);
         let from = waiting(account(&creditor)?, me, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0, 0);
         Ok(())
     }
 
@@ -504,7 +511,7 @@ impl Transfer for Tokens2Plugin {
         if !standing.accepted {
             Tokens2::add_to_tx().accept(token_id);
         }
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0, 0);
         Ok(())
     }
 
@@ -513,7 +520,7 @@ impl Transfer for Tokens2Plugin {
         let (creditor, memo_text) = (account(&creditor)?, memo(memo_text)?);
         let from = waiting(creditor, me()?, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(creditor), units(amount), memo_text, vec![], 0);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(creditor), units(amount), memo_text, vec![], 0, 0);
         Ok(())
     }
 
@@ -522,7 +529,7 @@ impl Transfer for Tokens2Plugin {
         let (me, memo_text) = (me()?, memo(memo_text)?);
         let from = waiting(me, account(&debitor)?, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0, 0);
         Ok(())
     }
 
@@ -566,7 +573,7 @@ impl Transfer for Tokens2Plugin {
         };
         let from = Address { trustee: account(&custodian)?, beneficiary: me, kind, tag };
         let amount = amount_of(token_id, &amount)?;
-        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), no_memo(), vec![], 0);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), no_memo(), vec![], 0, 0);
         Ok(())
     }
 
@@ -643,15 +650,63 @@ impl Issuer for Tokens2Plugin {
         Ok(())
     }
 
-    // The settings a token starts with. Whether its issuer may read every
-    // balance and transfer of it is given here or never.
+    // What a token starts with. Whether its issuer may read every balance
+    // and transfer of it, and which groups of its actions the issuer may
+    // come to route to its own service, are given here or never.
+    // `approves-holders` among the settings asks for the `accept` group
+    // (the issuer turns it on with `set-proxies` once the token exists).
     #[psibase_plugin::authorized(Medium)]
-    fn create_with(precision: u8, max_issued: String, settings: Vec<types::TokenFlag>) -> Result<(), Error> {
+    fn create_with(
+        precision: u8,
+        max_issued: String,
+        settings: Vec<types::TokenFlag>,
+        may_proxy: u8,
+    ) -> Result<(), Error> {
         logic::check_precision(precision)?;
         let max_issued = logic::parse_amount(&max_issued, precision)?;
         let places = Precision::new(precision).map_err(|_| Error::from(ErrorType::BadPrecision))?;
+        let approves = settings.iter().any(|flag| matches!(flag, types::TokenFlag::ApprovesHolders));
+        let may_proxy = may_proxy | if approves { proxy::ACCEPT } else { 0 };
         let bits = settings.into_iter().fold(0u8, |bits, flag| bits | setting_bit(flag));
-        Tokens2::add_to_tx().createWith(places, units(max_issued), bits);
+        Tokens2::add_to_tx().createWith(places, units(max_issued), bits, may_proxy);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn set_proxies(token_id: u32, proxies: u8) -> Result<(), Error> {
+        Tokens2::add_to_tx().setProxies(token_id, proxies);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn give_up_proxy(token_id: u32, groups: u8) -> Result<(), Error> {
+        Tokens2::add_to_tx().giveUpProxy(token_id, groups);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn cancel(token_id: u32, days: u8) -> Result<(), Error> {
+        Tokens2::add_to_tx().cancel(token_id, days);
+        Ok(())
+    }
+
+    // Not the issuer's alone: after the deadline anyone removes what is
+    // left of a cancelled token (the service decides).
+    #[psibase_plugin::authorized(High)]
+    fn sweep(
+        token_id: u32,
+        rows: Vec<types::Address>,
+        offers: Vec<(String, u8)>,
+        holders: Vec<String>,
+        record: bool,
+    ) -> Result<(), Error> {
+        let rows = rows.iter().map(address).collect::<Result<Vec<_>, Error>>()?;
+        let offers = offers
+            .iter()
+            .map(|(trustee, kind)| Ok(tokens2::OfferKey { trustee: account(trustee)?, kind: *kind }))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let holders = holders.iter().map(|h| account(h)).collect::<Result<Vec<_>, Error>>()?;
+        Tokens2::add_to_tx().sweep(token_id, rows, offers, holders, record);
         Ok(())
     }
 
@@ -683,7 +738,7 @@ impl Issuer for Tokens2Plugin {
         let from = address(&from)?;
         let amount = amount_of(token_id, &amount)?;
         let to = if destroy { Addr::retired(me.value) } else { Addr::own(me.value) };
-        Tokens2::add_to_tx().transfer(token_id, from, Address::of(&to), units(amount), memo_text, vec![], 0);
+        Tokens2::add_to_tx().transfer(token_id, from, Address::of(&to), units(amount), memo_text, vec![], 0, 0);
         Ok(())
     }
 
@@ -695,6 +750,25 @@ impl Issuer for Tokens2Plugin {
 
     #[psibase_plugin::authorized(High)]
     fn set_flag(token_id: u32, flag: types::TokenFlag, enabled: bool) -> Result<(), Error> {
+        // Who may hold the token is the `accept` group of what the token
+        // proxies: choosing holders turns it on or off (the other groups
+        // left as they are), "open to all" gives it up for good.
+        match flag {
+            types::TokenFlag::ApprovesHolders => {
+                let now = acceptance_of(token_id)?.info.proxies;
+                let proxies = if enabled { now | proxy::ACCEPT } else { now & !proxy::ACCEPT };
+                Tokens2::add_to_tx().setProxies(token_id, proxies);
+                return Ok(());
+            }
+            types::TokenFlag::OpenToAll => {
+                if !enabled {
+                    return Err(logic::query_error(tokens2_core::Error::OneWayFlag.message()).into());
+                }
+                Tokens2::add_to_tx().giveUpProxy(token_id, proxy::ACCEPT);
+                return Ok(());
+            }
+            _ => {}
+        }
         // The service's number for the setting (`setTokenConf`); the one
         // that is fixed when a token is created has none.
         let index = logic::setting_index(setting_bit(flag))?;
@@ -1058,7 +1132,7 @@ impl Standing for Tokens2Plugin {
         // Counted before it is sent, and for good.
         permission.record(amount, &said, now);
         save_permission(&user, &permission);
-        Tokens2::add_to_tx().transfer(token_id, from, to, units(amount), memo_text, vec![], 0);
+        Tokens2::add_to_tx().transfer(token_id, from, to, units(amount), memo_text, vec![], 0, 0);
         Ok(())
     }
 

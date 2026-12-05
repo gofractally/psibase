@@ -53,7 +53,7 @@ An address has one row: `amount`, `terms` (what the address is, fixed when it op
 
 ## One rule moves funds
 
-`transfer(token, from, to, amount, memo, data, flags)`. Mint is that transfer from the issuer's unissued address, burn that transfer to its retired address; accepting, refusing and cancelling a transfer that waits are that transfer out of its temporary escrow. There is no recall: the issuer makes an ordinary transfer from the address, by a right it has on every address of its token unless the token has given it up (`setTokenConf` 0, unrecallable).
+`transfer(token, from, to, amount, memo, data, flags, terms)`. There is no separate `deposit`: `terms` is the terms the sender expects of the escrow it pays into, 0 for nothing stated (no row has the terms 0); stated, a transfer into an escrow of somebody else's namespace is refused unless the row's terms, or those it would open with under the trustee's offer, are exactly these. Mint is that transfer from the issuer's unissued address, burn that transfer to its retired address; accepting, refusing and cancelling a transfer that waits are that transfer out of its temporary escrow. There is no recall: the issuer makes an ordinary transfer from the address, by a right it has on every address of its token unless the token has given it up (`setTokenConf` 0, unrecallable).
 
 **Leaving `from`.** The sender is its trustee and the row lets the trustee withdraw, or its beneficiary and it lets the beneficiary withdraw; an all-or-nothing row gives up all of itself or nothing; a frozen row gives up nothing. The issuer is bound by none of the three.
 
@@ -85,7 +85,7 @@ A memo is text of at most 80 bytes, for people. `data` is at most 256 bytes of p
 | Crate | What it is |
 |---|---|
 | `core/` (`tokens2-core`) | The rules, the events and the view, with no dependency on the chain. Everything else is a binding of this. |
-| `service/` (`tokens2`) | The service on chain: tables, calls to `accounts`, `nft`, `sites` and `transact`, and events. |
+| `service/` (`tokens2`) | The service on chain: tables, calls to `accounts`, `sites`, `transact` and (for a proxied action) the token's issuer, and events. It does not call `nft`. |
 | `query-service/` (`r-tokens2`) | GraphQL on `tokens2+1`: the query that starts a view, public token details, stored history. |
 | `plugin/` (`tokens2-plugin`) | The app's logic in the browser: transactions, the live view, amounts as people write them. |
 | `ui/` | The wallet. |
@@ -97,11 +97,14 @@ The rules are written once, in `core/src/actions.rs`, against a trait (`core/src
 | Table | Key | Holds |
 |---|---|---|
 | Settings | | The last token number |
-| Token | id (also by NFT, and by symbol) | Precision, flags, the ownership NFT, the issuer (the account that holds the NFT, written when `nft` says it moved), issued, retired, the most that may be issued, the symbol |
+| Token | id (also by symbol) | The token's record, which every action reads once, first: precision, settings, `proxies` and `may_proxy`, the issuer (the account that created it, for good), the most that may be issued, the symbol, and whether the issuance is cancelled (the time from which anyone may sweep it). Written only when a setting changes |
+| Totals | token | issued and retired: a row of their own, so that a mint or a burn does not rewrite the record |
 | Icon | token | The icon's hash |
 | Address | (beneficiary, token, trustee, kind, tag) | amount, terms, orders: every balance, every escrow, every transfer that waits |
 | Offer | (trustee, token, kind) | The terms the trustee offers |
-| Owned | (account, lowest token number) | A stretch of the account's list of the tokens it controls and is offered |
+| Holder | (token, account) | What the issuer recorded for an account in advance of its accepting the token: approved or rejected |
+| Issued | (issuer, token) | Nothing. A display index in the write-only database: the tokens an account issues, written once at creation |
+| Accepted | (token, account) | Nothing. A display index in the write-only database: who accepted a token whose issuer sees all |
 | ByTrustee | (trustee, token, beneficiary, kind, tag) | Nothing. A display index in the write-only database, written when an address row with trustee and beneficiary different is made or removed; read by queries, never by an action |
 
 No per-account totals are stored: a reader sums the rows it has read. The token's totals (authorized, issued, retired) are the only totals in objective state, and the transfer rule reads them.
@@ -112,18 +115,26 @@ For every token, at every moment: the sum of every address row equals issued les
 
 | Action | Who | What |
 |---|---|---|
-| `create(precision, max_issued)` | Anyone | A new token; its ownership NFT goes to the sender |
-| `transfer(token, from, to, amount, memo, data, flags)` | See above | The one rule |
-| `mint(token, amount, memo)` | The issuer | The same as a transfer from its unissued address to its balance |
+| `create(precision, max_issued)` | Anyone | A new token. The sender is its issuer, for good; it starts with no setting and can never be proxied, so it is open to all |
+| `createWith(precision, max_issued, settings, may_proxy)` | Anyone | The same, with its settings (1 unrecallable, 2 unfreezable, 4 uncancellable, 16 the issuer sees all, which is given here or never) and the groups of actions its issuer may come to proxy (1 transfer, 2 accept, 4 set-up, 8 read; given here or never). A token that may be proxied keeps the issuer's rights to take, freeze and cancel and lets its issuer see all |
+| `transfer(token, from, to, amount, memo, data, flags, terms)` | See above | The one rule. Proxied where the token proxies transfers |
+| `mint(token, amount, memo)` | The issuer | The same as a transfer from its unissued address to its balance. Never proxied |
 | `burn(token, amount, memo)` | A holder | The same as a transfer from its balance to the retired address |
-| `setState(token, state)` | Any account, for itself | 0 ask, 1 accept, 2 reject: the arrival bits of its own balance |
+| `accept(token)` | Any account, for itself | Accepting the token: agreeing to its issuer's terms. Opens the sender's balance, which is the record of it and is never removed. Refused where the issuer rejected the account in advance; where accept is proxied and nothing is recorded, the issuer's service is asked |
+| `setHolder(token, account, holder)` | The issuer | Records, in advance, that an account is approved or rejected; only while accept is among what the token may proxy |
+| `setState(token, state)` | An account that has accepted the token | 0 ask, 1 accept, 2 reject: the arrival bits of its own balance |
 | `setOffer(token, kind, terms)` | A trustee | Offers a kind of escrow; no terms withdraws the offer |
 | `setOrder(token, address, on, terms)` | A party of the address | Sets or clears its own standing order. Where there is no row, its trustee's call opens it, empty: an escrow set up before it is funded |
 | `freeze(token, address, frozen)` | The issuer | Sets or clears the freeze bit. Setting is refused once the token is unfreezable |
-| `setTokenConf(token, index, enabled)` | The issuer | 0 unrecallable, 1 unfreezable; neither can be turned off |
+| `setTokenConf(token, index, enabled)` | The issuer | 0 unrecallable, 1 unfreezable, 2 uncancellable; none can be turned off, and none can be set while the token may still proxy anything |
+| `setProxies(token, proxies)`, `giveUpProxy(token, bits)` | The issuer | Which groups of actions ask the issuer's service first, within what the token may proxy; and giving that right up, for good |
+| `baseTransfer`, `baseSetOrder`, `baseSetOffer`, `baseGetEscrow` | The issuer, while the group is proxied | The built-in rule, never proxied: how an issuer's service acts on this service's ledger |
+| `issuerEvent(token, from, to, amount, memo, data)` | The issuer, while transfers are proxied | The issuer's own account of a movement in books it keeps: this service's transfer event with flag 128. Changes nothing stored; never a merkle event |
+| `cancel(token, days)` | The issuer, unless uncancellable | Cancels the issuance, for good: every action of the token is refused from then on, for everybody |
+| `sweep(token, rows, offers, holders, record)` | The issuer; anyone after the deadline | Removes what is stored of a cancelled token, at most 32 things a call; the record last, when no funds are left |
 | `setIcon`, `removeIcon` | The issuer | |
 | `setSymbol(token, symbol)` | The `symbol` service | Which symbol the token has; none takes it off |
-| `getToken`, `getBalance`, `getEscrow`, `getOffer` | Other services | `getBalance` and `getEscrow` answer the address's trustee, its beneficiary and the token's issuer; `getToken` and `getOffer` are public |
+| `getToken`, `getBalance`, `getEscrow`, `getOffer` | Other services | `getBalance` and `getEscrow` answer the address's trustee, its beneficiary and the issuer of a token that lets its issuer see all, and are proxied where the token proxies reads; `getToken` (never proxied) and `getOffer` are public |
 
 Other services call this one through its declarations: `rust/psibase/src/services/tokens2.rs` and `include/services/user/Tokens2.hpp`, each checked against the service's schema by a test. A trustee that needs what it holds without entering the service reads the row by its key (`psibase::services::tokens2::held`).
 
@@ -170,15 +181,14 @@ The page does not open the socket to the node; the supervisor does. A page has n
 
 **This relay is a stopgap** for gofractally/psibase#2311 phase 4 (`Supervisor/ui/src/own-events.ts`). In the end state the events do not reach the page: the view is held by the plugin, under the supervisor, and the page is told only that it changed. Plugin instances do not yet stay alive between calls, so for now the view is handed back and forth as bytes. One gap is known: the supervisor learns that the user signed out or changed only at the page's next plugin call, so the wallet also stops and asks again whenever its own current user changes.
 
-## Who controls a token
+## The issuer, proxied tokens and cancelling
 
-A token is controlled by whoever holds its NFT, which the `nft` service keeps and moves (offer, take back, take, burn): this service decides nothing about it and asks `nft` who the holder is whenever an owner's action comes. What this service adds is each account's list of the tokens it controls and the tokens offered to it, so that the list can be read without searching anything.
+A token's issuer is the account that created it, for good: the token's record names it, no action changes it, and there is no NFT of a token. Who controls that account is its own auth service's business. The design and its reasons are in `ONE-TRANSFER-DESIGN.md` ("The issuer is an account", "Issuer overrides", "Cancelling an issuance"); what follows is the built state.
 
-- `nft` tells an issuer of its NFTs' movements if the issuer asked: an issuer sets a mask (`nft.setNotify`), one bit for each kind of movement, and for each kind whose bit is set `nft` calls `nftMoved(nft, what, from, to)` on the issuer inside the action that made the movement. The call failing fails the movement: an issuer may refuse one. This service sets all four bits at its install and refuses none.
-- An issuer is not told of what it does itself: it knows, and a service is not entered again while it runs (the rule for a policy asked about its own act: skip). The one movement this service makes is sending a new token's NFT to its creator; it records that as it makes it, as taken if the creator takes NFTs as they come and as offered otherwise.
-- The list is in the order of the tokens' numbers, cut into records of at most 128 entries (`core/src/owned.rs`). A record's key is the account and the lowest number it may hold, 0 for the first; an entry goes into the record with the greatest such number not above its token's; a record that would pass 128 is cut in two. So a cursor is a token's number and stays good as entries come and go, a change touches at most two records, and there is no limit to refuse anybody at.
-- `ownedTokens(user, first, after, last, before)` reads those records, for the account itself only.
-- Each change of a list is said to its account as it happens, in an event only that account is sent (number 12): the token, and what it is in the list from now on (not in it, offered, controlled). A reader that holds the list applies it; whose act changed the list makes no difference.
+- **The tokens an account issues** are listed by a display index written at creation and read by the query `issuedTokens`, for the account itself.
+- **Accepting a token** (`accept`) is agreeing to its issuer's terms and is what lets an account hold the token at all. What is sent to an account that has not accepted waits, held under its sender.
+- **Issuer overrides.** A token created with `may_proxy` can route groups of its actions to its issuer's service (`setProxies`): transfer and burn; accept; setOrder and setOffer; getBalance and getEscrow. Every call of a proxied action asks the issuer's handler first (`onTransfer`, `onAccept`, `onSetOrder`, `onSetOffer`, `onRead` on the issuer's account, with the token's number), the issuer's own calls included. The handler aborts (refused, with its message), returns "continue" (the built-in then runs for the original sender, from its first read) or returns "handled" (the built-in does not run). The issuer reaches the built-in by the base actions, which only it may call and only while the group is proxied. A proxied token promises only its interface: it must keep the issuer's rights to take, to freeze and to cancel, and let its issuer see all; what a handler or a base action can change is confined to that one token. `getToken` is never proxied, so a caller reads what a token proxies before touching it. The wallet says of such a token: "this token is run by its issuer's contract; the network guarantees only its interface".
+- **Cancelling.** The issuer of a token that is not uncancellable can cancel the issuance (`cancel(token, days)`, 0 to 30). From then on every action of the token is refused, for everybody, the issuer included, and holders have lost what they held. What is stored is removed by `sweep`: by the issuer at once, by anyone from the deadline; the record goes when no funds are left, and anything still stored under the number of a token whose record is gone is swept by anyone. A token's number is never used again.
 
 ## Symbols
 
@@ -189,9 +199,9 @@ A token is known by its number, and by a symbol if the `symbol` service has put 
 - The plugin gives the symbol with every token (`token-info.symbol`), names tokens by it in notices and on the home page's card, and takes either form wherever a person names a token (`queries.find-token`: `3`, `#3`, `cfe`).
 - The wallet shows the symbol in capitals wherever it names a token, and "Token #3" for one that has none. It takes a symbol on Receive, in the address `/token/<symbol>`, and in a payment link (`token=cfe`). Links it makes carry the number, which never changes.
 
-- A token's owner puts a symbol they hold on the token, and takes it off, on the wallet's Create & manage page. That is the symbol service's act, so the page calls the symbol service's plugin (`assign`, `unassign`, `free-symbols`), which hands the symbol's NFT over through the NFT app's plugin. The first time, the user is asked twice: whether the wallet may use the symbol app for them, and whether the symbol app may use the NFT app. Only the app the user is in, or an app it names, may ask such a question, so the wallet names the symbol app (`perms`' `set-allowed-callers`).
+- A token's issuer puts a symbol they hold on the token, and takes it off, on the wallet's Create & manage page. That is the symbol service's act, so the page calls the symbol service's plugin (`assign`, `unassign`, `free-symbols`), which hands the symbol's NFT over through the NFT app's plugin. The first time, the user is asked twice: whether the wallet may use the symbol app for them, and whether the symbol app may use the NFT app. Only the app the user is in, or an app it names, may ask such a question, so the wallet names the symbol app (`perms`' `set-allowed-callers`).
 
-- A token's owner buys a symbol where the token is, on Issue: type a name, see whether it is free and what it costs, and buy it onto the token. The price is in the token the symbol service has named for its sales (`symbol.setSaleToken`). That token cannot be changed while any length of symbol is on sale, since their prices are amounts of it; with none on sale another may be named, and the service then stops taking payment in the earlier one (what buyers had paid in stays theirs to take back). Nothing is pulled from a balance: the wallet pays the price in to the symbol service (a deposit into what `symbol` holds for the buyer, `transfer.deposit` in the plugin), and then asks the symbol service to take the price from there and put the symbol on the token (`symbol.buyFor`). What is not spent stays the buyer's, shown as held for them, to withdraw. The two steps are two transactions; if the second does not happen, what was paid in counts toward the next try.
+- A token's issuer buys a symbol where the token is, on Issue: type a name, see whether it is free and what it costs, and buy it onto the token. The price is in the token the symbol service has named for its sales (`symbol.setSaleToken`). That token cannot be changed while any length of symbol is on sale, since their prices are amounts of it; with none on sale another may be named, and the service then stops taking payment in the earlier one (what buyers had paid in stays theirs to take back). Nothing is pulled from a balance: the wallet pays the price in to the symbol service (a deposit into what `symbol` holds for the buyer, `transfer.deposit` in the plugin), and then asks the symbol service to take the price from there and put the symbol on the token (`symbol.buyFor`). What is not spent stays the buyer's, shown as held for them, to withdraw. The two steps are two transactions; if the second does not happen, what was paid in counts toward the next try.
 
 Not built: a symbol app of its own, and a screen for buying a symbol without a token to put it on (the service does it, `symbol.create`, paid like every other purchase from what the buyer paid in to the symbol service in the token it sells for; the wallet has no page for it). The boot names the network's token as the one symbols are sold for and puts symbols of 3 to 7 letters on sale (the Genesis package), so on a booted chain a symbol can be bought at once; `tools/tokens2-demo/sell-symbols.sh` is for a chain where a length is not on sale.
 
@@ -199,7 +209,7 @@ Not built: a symbol app of its own, and a screen for buying a symbol without a t
 
 An icon is a file in `sites`, named by its hash.
 
-1. The owner's plugin, in one transaction: stores the image at a temporary path on the owner's own site; calls `setIcon(token, hash, kind)`; removes the temporary path.
+1. The issuer's plugin, in one transaction: stores the image at a temporary path on the issuer's own site; calls `setIcon(token, hash, kind)`; removes the temporary path.
 2. `setIcon` asks `sites.getSize(hash)` (added for this) and refuses a missing file or one over 32 KiB, then links the file as `/icon/<token>` on the `tokens2` site. That link is what keeps the file stored: only this service can remove it.
 3. The hash is in `IconTable`, and `IconSet` reports it.
 
@@ -239,7 +249,7 @@ The rule for the action service, in its owner's words: "the tokens goal of stayi
 
 - The 64 KiB is the service's **linear memory** while it runs: its data (copied in at every start), its stack and its heap, together one wasm page. It is not the size of the code, which is not in that memory.
 - The service does not meet it yet. It declares 17 pages, 16 of them the linker's default stack of a megabyte; its data is about 23 KB; and its allocator can grow the memory (one `memory.grow` in the code). Making it meet the rule is its own piece of work.
-- Until then a chain test, `the_action_service_is_no_larger_than_it_was` (`service/src/tests.rs`), reads the wasm that is installed and fails if the pages it declares, the places that can grow the memory, or the bytes of its code, its data or the whole module went up. A limit there is only ever lowered; raising one takes a commit that says what the bytes are for.
+- Until then a chain test, `the_action_service_uses_no_more_memory_than_it_did` (`service/src/tests.rs`), reads the wasm that is installed and fails if the pages it declares, the places that can grow the memory, or the bytes of its data (copied into memory at every start) went up. A limit there is only ever lowered. The size of the wasm itself is not limited (the owner, 2026-12-06: code may grow, memory may not); the test prints the bytes of code and of the module.
 - What an action holds in memory at once is bounded by what a stored record may hold, not by how much an account has: a record's escrows without a tag and its offers are at most 16 each, and a record of an account's list of tokens at most 128 entries of four bytes, read into one buffer, changed in it and written from it. Reading a list is the query service's work.
 - The service library adds to that, for every Rust service and so for this one (since `e88c6ccd5`): during an action it keeps up to sixteen table handles in a fixed array in the instance's zeroed memory, each with its prefix in place (20 bytes; a table's is 11), so that a table opened again in the same action is not opened through the `db` service again. It allocates nothing for this; a prefix longer than 20 bytes is not kept and is opened through `db` each time. The `db` service's `open` call still copies the prefix into a `Vec` for its argument, once per table per action. The first form of this cache used vectors and cost this service 748 bytes; the fixed array gave 330 of them back and all of the data.
 
@@ -247,16 +257,17 @@ The rule for the action service, in its owner's words: "the tokens goal of stayi
 
 | Level | What runs | What it shows |
 |---|---|---|
-| Rules | `core/src/tests.rs`, natively | The arrival table above, one test for each row, named after it (`to_a_balance_that_asks_it_waits_and_the_default_is_to_ask`, …); who may move funds out; a waiting transfer accepted, cancelled, sent back and passed on; offers; states; memo and data; mint, burn, recall; icons |
+| Rules | `core/src/tests.rs`, natively | The arrival table above, one test for each row, named after it (`to_a_balance_that_asks_it_waits_and_the_default_is_to_ask`, …); who may move funds out; a waiting transfer accepted, cancelled, sent back and passed on; offers; states; memo and data; mint and burn; icons |
 | The invariant | `query_plus_events_is_the_next_query`, natively | Over random actions (most chosen from the ledger's state so that they succeed), for each account and for readers who are not signed in: the events are packed, checked against their readers as a node checks them, unpacked, applied, and the result compared with a fresh query. Also: supply equals what is held, each account's totals equal the escrows they describe, and every way of moving funds happened at least 300 times |
 | The bytes | `packed_events_carry_their_readers_and_read_back` | Each event packed and read back, with its readers |
 | On chain | `service/src/tests.rs` (`cargo psibase test`) | One random sequence of 900 actions is played to the chain and to the model. The outcome of every action agrees (success, or the same refusal), and the stored rows of every table agree throughout |
-| On chain, its size | `the_action_service_is_no_larger_than_it_was` | The installed wasm declares no more pages, has no more places that grow the memory, and no more bytes of code and data than the limits in the test (see The action service's memory) |
+| On chain, its memory | `the_action_service_uses_no_more_memory_than_it_did` | The installed wasm declares no more pages, has no more places that grow the memory, and no more bytes of data than the limits in the test; the bytes of code and module are printed, not limited (see The action service's memory) |
 | Plugin | native tests in `plugin/` | The query's answer to a view, a view to what is shown; history entries named by where the funds went and their effect on the reader's own balance; a token named by number or symbol. A standing permission (`standing.rs`): both limits; that no stretch of the days holds more than the total, over a year of an app taking all it can; a clock set back; asking again; who may ask |
 | The page's own logic | `ui/src/lib/*.test.ts` (vitest) | Amounts, payment links, the wording of every kind of history entry from each side, which tokens are listed and which can be sent |
-| On a node | `programs/psinode/tests/test_tokens2_live.py` | A node, the socket service, and connections signed in as two accounts and as nobody. Who is sent what: a connection that is not signed in is sent only public events; every movement is sent to the accounts of both addresses; an account's state is its alone; a recall is sent to the owner and the accounts of the address. Each connection sends its query on the socket and nothing else; the test records, for each, the socket's answer with its block, every block of events after it, and a query made over HTTP once the chain is quiet |
+| On a node | `programs/psinode/tests/test_tokens2_live.py` | A node, the socket service, and connections signed in as two accounts and as nobody. Who is sent what: a connection that is not signed in is sent only public events; every movement is sent to the accounts of both addresses; an account's state is its alone; the issuer's taking is sent to the accounts of the address. Each connection sends its query on the socket and nothing else; the test records, for each, the socket's answer with its block, every block of events after it, and a query made over HTTP once the chain is quiet |
 | The recording, through the plugin | `plugin/tests/replay.rs` | For every recorded connection, the first query with the recorded events applied by the plugin's own code is the last query |
-| In a browser | `ui/e2e/wallet.mjs` (Chromium, two people with passkeys, a local chain) | Sign-up, create and mint, send and accept with its memo shown, always accept or just this once, a transfer that asks for acknowledgement, a token refused, history by page, a request link, a trustee (an account driven from the command line) holding funds for one of the two in an escrow they withdraw from and in one they cannot, a token with a symbol named by it everywhere and found by it, an owner putting a symbol on their own token and taking it off while another holder's open wallet follows, an owner buying a symbol onto a token with the network's token, and that nothing private is shown signed out |
+| In a browser | `ui/e2e/wallet.mjs` (Chromium, two people with passkeys, a local chain) | Sign-up, create and mint, send and accept with its memo shown, always accept or just this once, a transfer that asks for acknowledgement, a token refused, history by page, a request link, a trustee (an account driven from the command line) holding funds for one of the two in an escrow they withdraw from and in one they cannot, a token with a symbol named by it everywhere and found by it, an issuer putting a symbol on its own token and taking it off while another holder's open wallet follows, an issuer buying a symbol onto a token with the network's token, and that nothing private is shown signed out |
+| In a browser, one token's addresses | `ui/e2e/addresses.mjs` (the same set-up) | A payment held under its sender until the receiver accepts the token; recall; both memos; fuel; an escrow set up, funded and withdrawn from; freeze and the issuer's taking; the issuer's say over who holds a token. Written on this branch and marked `[NEW]` in the script: a fee token and an own-books token (two example issuer services) through the ordinary wallet pages, and a token cancelled and swept |
 | In a browser, from another app | `Www/ui/e2e/home.mjs`, steps s1 to s4 (the home page's app stands for the app that is paid) | A standing permission: an app with none is refused and can neither allow itself one nor read the user's; the wallet's page refuses a request that does not say everything, one made as another account, and limits that make no sense; allowed, the app takes payments with nobody asked and no visit to the wallet; more than one payment may be, more than is left, and a page that shows another account are refused and count for nothing; Settings lists what was taken with each memo; asked again, what was taken stays counted; taken back, the app is refused at once |
 
 Run the native tests from `packages/user` with the host target, since the workspace builds for wasm by default:
@@ -265,11 +276,10 @@ Run the native tests from `packages/user` with the host target, since the worksp
 cargo test --release --target "$(rustc -vV | sed -n 's/host: //p')" -p tokens2-core -p tokens2-plugin
 ```
 
-The node test writes its recording to `/tmp/tokens2-recording.json` (or `TOKENS2_RECORDING`), and the replay test reads it from there; without a recording the replay test passes and says that it checked nothing.
+The node test writes its recording to `TOKENS2_RECORDING`, and the replay test reads it from there (default `/tmp/t2-proxies/tokens2-recording.json`; name a path of your own, since `/tmp` is shared between sessions); without a recording the replay test passes and says that it checked nothing.
 
 ## Not built yet
 
-- **Policies** (section 11 of the design): a token naming a service that extends or overrides the token service's actions for that token, the mask, re-entry, and `policyEvent`. The earlier hook mechanism and its example (`TokFee`) were removed with the old design. Until this is built there are no untransferable tokens: the design makes them a policy. When it is built, `setSymbol` joins the actions a policy cannot touch: a token's name is not the token's to forge.
 - The movement as one history event with its audience as its first argument, in place of a kept copy and a streamed copy.
 - The dependents of `tokens` ported (the resource service, credentials, invites, the boot recipe), and the rename to `tokens`.
 - A standing permission that follows the user between browsers (it is kept in the browser where it was given; see Payment requests).

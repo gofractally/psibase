@@ -22,6 +22,6 @@ TOKEN=$(cat "$CHAIN/psi-token")
 [{"sender":"prod","service":"tokens2","method":"transfer","data":{"token_id":$TOKEN,
   "from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":""},
   "to":{"trustee":"vserver","beneficiary":"$TO","kind":31,"tag":""},
-  "amount":{"value":${2:-1000000}},"memo":"fuel from the treasury","data":"","flags":0}}]
+  "amount":{"value":${2:-1000000}},"memo":"fuel from the treasury","data":"","flags":0,"terms":0}}]
 JSON
 echo "$TO has more fuel"

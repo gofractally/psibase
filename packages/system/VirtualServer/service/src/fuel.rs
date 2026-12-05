@@ -93,5 +93,5 @@ pub fn balance(token: u32, address: Address) -> u64 {
 /// One movement by the token service's one rule: this service's only
 /// entry into it.
 pub fn transfer(token: u32, from: Address, to: Address, amount: u64) {
-    Tokens2::call().transfer(token, from, to, Quantity::new(amount), "".into(), Vec::new(), 0);
+    Tokens2::call().transfer(token, from, to, Quantity::new(amount), "".into(), Vec::new(), 0, 0);
 }

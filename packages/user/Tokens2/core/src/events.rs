@@ -85,12 +85,28 @@ pub enum Event {
     /// where the event is also for it (a token whose issuer sees all, or
     /// the issuer's own acceptance by creating the token); else 0.
     Accepted { token: Tid, account: Account, issuer: Account },
+    // History, public
+    /// ISSUER OVERRIDES: the groups of actions (`proxy` bits) the token
+    /// routes to its issuer's service from now on, and those it may
+    /// still come to route.
+    ProxiesSet { token: Tid, proxies: u8, may_proxy: u8 },
+    /// The token's issuance is cancelled, for good: nothing of it moves
+    /// again, and from `deadline` (seconds) anyone may sweep its rows.
+    Cancelled { token: Tid, deadline: u32 },
+    // UI, to the accounts of the address
+    /// The row at `addr` of a cancelled token was removed, with whatever
+    /// it held.
+    Swept { token: Tid, addr: Addr },
+    // UI, public
+    /// The record of a cancelled token was removed: there is no such
+    /// token any more.
+    TokenRemoved { token: Tid },
 }
 
 /// How many kinds of event there are. A service may have at most 56.
-pub const EVENT_COUNT: u8 = 12;
+pub const EVENT_COUNT: u8 = 16;
 /// The numbers of the events that are history; the rest are UI.
-pub const HISTORY: [u8; 4] = [0, 1, 2, 11];
+pub const HISTORY: [u8; 6] = [0, 1, 2, 11, 12, 13];
 
 fn put_addr(w: &mut Writer, a: &Addr) {
     w.u64(a.trustee).u64(a.beneficiary).u8(a.kind).u128(a.tag);
@@ -117,6 +133,10 @@ impl Event {
             Event::HolderSet { .. } => 9,
             Event::OrdersSet { .. } => 10,
             Event::Accepted { .. } => 11,
+            Event::ProxiesSet { .. } => 12,
+            Event::Cancelled { .. } => 13,
+            Event::Swept { .. } => 14,
+            Event::TokenRemoved { .. } => 15,
         }
     }
 
@@ -178,6 +198,19 @@ impl Event {
             Event::Accepted { token, account, issuer } => {
                 w.u32(*token).u64(*account).u64(*issuer);
             }
+            Event::ProxiesSet { token, proxies, may_proxy } => {
+                w.u32(*token).u8(*proxies).u8(*may_proxy);
+            }
+            Event::Cancelled { token, deadline } => {
+                w.u32(*token).u32(*deadline);
+            }
+            Event::Swept { token, addr } => {
+                w.u32(*token);
+                put_addr(&mut w, addr);
+            }
+            Event::TokenRemoved { token } => {
+                w.u32(*token);
+            }
         }
         w.0
     }
@@ -234,6 +267,10 @@ impl Event {
             },
             10 => Event::OrdersSet { token: r.u32()?, addr: get_addr(&mut r)?, terms: r.u8()?, orders: r.u8()? },
             11 => Event::Accepted { token: r.u32()?, account: r.u64()?, issuer: r.u64()? },
+            12 => Event::ProxiesSet { token: r.u32()?, proxies: r.u8()?, may_proxy: r.u8()? },
+            13 => Event::Cancelled { token: r.u32()?, deadline: r.u32()? },
+            14 => Event::Swept { token: r.u32()?, addr: get_addr(&mut r)? },
+            15 => Event::TokenRemoved { token: r.u32()? },
             _ => return None,
         };
         r.end()?;
@@ -245,8 +282,11 @@ impl Event {
     pub fn parties(&self) -> Vec<Account> {
         let mut accounts = match self {
             Event::StateSet { account: a, .. } => vec![*a],
+            // (`issuer` 0: the record of a token that has no record any
+            // more, swept; there is no issuer to tell.)
+            Event::HolderSet { account, issuer: 0, .. } => vec![*account],
             Event::HolderSet { account, issuer, .. } => vec![*account, *issuer],
-            Event::OrdersSet { addr, .. } => addr.parties(),
+            Event::OrdersSet { addr, .. } | Event::Swept { addr, .. } => addr.parties(),
             Event::Accepted { account, issuer, .. } => {
                 if *issuer == 0 {
                     vec![*account]

@@ -354,7 +354,7 @@ def give(account, units):
     own = lambda who: {'trustee': who, 'beneficiary': who, 'kind': 0, 'tag': ''}
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
            'data': {'token_id': 1, 'from': own('prod'), 'to': own(account), 'amount': {'value': units},
-                    'memo': 'from the treasury', 'data': '', 'flags': 0}}])
+                    'memo': 'from the treasury', 'data': '', 'flags': 0, 'terms': 0}}])
 
 
 def m1_runtime(alice):
@@ -658,7 +658,7 @@ def c4b_symbol_pages():
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
                     'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 31, 'tag': ''},
-                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0}}])
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}])
     for i in range(0, len(names), 10):
         push([{'sender': 'symbol', 'service': 'symbol', 'method': 'admin_create', 'data': {'symbol': name, 'recipient': 'paige'}}
               for name in names[i:i + 10]])
@@ -795,7 +795,7 @@ def c4_issuer(alice, bob):
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
                     'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 31, 'tag': ''},
-                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0}}])
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}])
     push([{'sender': 'symbol', 'service': 'symbol', 'method': 'admin_create', 'data': {'symbol': 'gift', 'recipient': 'alice'}}])
 
     def offered_to(user):
@@ -1599,7 +1599,7 @@ def c13_sub_accounts(alice):
 
     def raw(source, to, units):
         action = [{'sender': 'alice', 'service': 'tokens2', 'method': 'transfer',
-                   'data': {'token_id': 1, 'from': source, 'to': to, 'amount': {'value': units}, 'memo': 'raw', 'data': '', 'flags': 0}}]
+                   'data': {'token_id': 1, 'from': source, 'to': to, 'amount': {'value': units}, 'memo': 'raw', 'data': '', 'flags': 0, 'terms': 0}}]
         return subprocess.run([PSIBASE, 'push', '-s', pem, '-', *API], input=json.dumps(action), capture_output=True, text=True)
 
     w = alice.session('tokens2')
@@ -2326,7 +2326,7 @@ def served(alice):
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
                     'to': {'trustee': 'vserver', 'beneficiary': 'tokens2', 'kind': 31, 'tag': ''},
-                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0}}])
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}])
     for name in ['client-plugin.wasm', 'cli.view.wasm']:
         psibase('upload', '-S', 'tokens2', '-t', 'application/wasm', DEV + '/' + name, '/' + name)
     alice.dev = [arg for i, arg in enumerate(alice.dev) if 'tokens2=' not in arg and

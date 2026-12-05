@@ -248,14 +248,25 @@ const amountAnd = async (page, value, button, memo) => {
 };
 
 /** `seesAll`: the token is created letting its issuer see every balance and transfer of it. */
-const createToken = async (page, precision, max, { seesAll = false } = {}) => {
+// `mayProxy`: the groups (1 transfers, 2 who may hold it, 4 set-up, 8
+// balances) the issuer's contract may come to run; any of them turns
+// "see all" on, which the form then holds on.
+const createToken = async (page, precision, max, { seesAll = false, mayProxy = [] } = {}) => {
     await nav(page, "Issue");
     await see(page, "Create a token");
     const known = new Set(await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token"))));
     await page.fill("#create-precision", precision);
     await page.fill("#create-max", max);
     const sees = page.locator("#create-sees-all");
-    if (((await sees.getAttribute("aria-checked")) === "true") !== seesAll) await sees.click();
+    for (const bit of [1, 2, 4, 8]) {
+        const group = page.locator(`#create-proxy-${bit}`);
+        if (((await group.getAttribute("aria-checked")) === "true") !== mayProxy.includes(bit)) await group.click();
+    }
+    if (mayProxy.length) {
+        // The combination rule, enforced in the form with its reason.
+        if ((await sees.getAttribute("aria-checked")) !== "true" || !(await sees.isDisabled())) throw new Error("a token a contract may run does not hold 'see all' on");
+        await main(page).locator('[data-testid="create-proxy-rule"]').getByText("this token is run by its issuer's contract; the network guarantees only its interface").waitFor({ timeout: T });
+    } else if (((await sees.getAttribute("aria-checked")) === "true") !== seesAll) await sees.click();
     await page.getByRole("button", { name: "Create token" }).click();
     await toast(page, "Token created");
     let id = 0;
@@ -393,7 +404,11 @@ await step("1.3", "the accept panel names the issuer, says each right the issuer
     if ((await panel.locator('[data-testid="token-issuer"]').innerText()).trim() !== A) throw new Error("the panel does not name A as the issuer");
     await right(panel, "take", true, "The issuer can take funds from any address of this token");
     await right(panel, "freeze", true, "The issuer can freeze any address of this token");
-    await right(panel, "holders", true, "Anyone may hold it");
+    // A token made with nothing its issuer's contract may run: open to
+    // all for good, and said so; the issuer can still cancel it.
+    await right(panel, "holders", false, "The issuer has no say over who may hold it, for good");
+    await right(panel, "proxies", false, "The network's own rules run this token, for good");
+    await right(panel, "cancel", true, "The issuer can cancel this token; balances are then gone.");
     await right(panel, "sees", false, "The issuer cannot see your balance and transfers of this token");
     const link = panel.locator('[data-testid="issuer-site"]');
     const href = await link.getAttribute("href");
@@ -641,8 +656,8 @@ const openToken = async (page, id) => {
 };
 const holdersSay = (page) => ownedCard(page, seen).locator('[data-testid="holders-say"]');
 
-await step("7.1", "A creates a second token that lets its issuer see all, mints 100, rejects B for it in advance, and sends B 5 all the same: it waits", a, async (page) => {
-    seen = await createToken(page, "2", "1000", { seesAll: true });
+await step("7.1", "A creates a second token over whose holders it keeps its say (which makes it let its issuer see all), mints 100, rejects B for it in advance, and sends B 5 all the same: it waits", a, async (page) => {
+    seen = await createToken(page, "2", "1000", { seesAll: true, mayProxy: [2] });
     const card = ownedCard(page, seen);
     if (await card.locator('[data-testid="not-seen"]').count()) throw new Error("a token created to let its issuer see all says it does not");
     await card.getByText("The issuer can see your balance and transfers of this token.").first().waitFor({ timeout: T });
@@ -667,8 +682,11 @@ await step("7.2", "B, whom the issuer rejected, is told so on the token's screen
     await panel.locator('[data-testid="accept-refused"]').getByText(`${A}, the issuer, has rejected this account`).waitFor({ timeout: T });
     if ((await panel.getAttribute("data-refused")) !== "true") throw new Error("the panel is not marked as a refusal");
     if (await panel.getByRole("button", { name: "Accept this token" }).count()) throw new Error("a rejected account is offered to accept the token");
-    // What the issuer may do is said all the same: this token lets it see all.
+    // What the issuer may do is said all the same: this token lets it see
+    // all, and its issuer's contract may come to choose its holders.
     await right(panel, "sees", true, "The issuer can see your balance and transfers of this token.");
+    await right(panel, "proxies", true, "this token is run by its issuer's contract; the network guarantees only its interface");
+    await right(panel, "proxies", true, "May come to be asked about: who may hold it.");
     const waiting = main(page).locator('[data-testid="waiting-for-you"]');
     await waiting.getByText(`${A} sent you 5.00`).waitFor({ timeout: T });
     await waiting.getByText("The issuer has rejected this account").waitFor({ timeout: T });
@@ -734,6 +752,190 @@ await step("7.5", "A, who issues a token that lets its issuer see all, lists its
     if (await ownedCard(page).locator('[data-testid="seen-by-issuer"]').count()) throw new Error("the holders of a token its issuer cannot see are offered");
     await ownedCard(page).locator('[data-testid="not-seen"]').waitFor({ timeout: T });
     return await snap(a, "holders-and-history");
+});
+
+
+// =====================================================================
+// NEW ON THIS BRANCH (proxied tokens and cancelling; written, not yet run)
+//
+// 8 and 9 use two issuer SERVICES that the chain under test must have
+// installed (the test package of example issuers), through the STANDARD
+// wallet pages: that is what a proxied token is for. What the script
+// expects of each (override the account names with FEE_ISSUER and
+// BOOKS_ISSUER):
+//
+//   fee-issuer    issues a token with 4 decimal places that proxies
+//                 transfers: on every transfer its contract takes 1% of
+//                 the amount from the sender into its own balance, on top
+//                 (baseTransfer), then lets the built-in transfer run.
+//                 Actions: `getToken() -> u32` (its token's number),
+//                 `fund(account, amount)` (anyone, on a test chain: mints
+//                 and sends `amount` to the account).
+//   bk-issuer  issues a token with 4 decimal places that proxies
+//                 transfers, accept, set-up and reads, and keeps the
+//                 balances in its own tables (every proxied call is
+//                 "handled"; each movement is reported with issuerEvent).
+//                 Actions: `getToken() -> u32`, `fund(account, amount)`
+//                 (credits the account in its books).
+//
+// Where either is not installed the steps are reported as not walked.
+// 10 needs neither: A cancels a token of its own and it is swept.
+// ---------------------------------------------------------------------
+const FEE_ISSUER = process.env.FEE_ISSUER ?? "fee-issuer";
+const BOOKS_ISSUER = process.env.BOOKS_ISSUER ?? "bk-issuer";
+const tokenOfIssuer = (service) => {
+    if (!cli) return 0;
+    try {
+        return Number(cli.pushed([{ sender: A, service, method: "getToken", data: {} }], service, "getToken")) || 0;
+    } catch {
+        return 0;
+    }
+};
+const fundBy = (service, account, value) => cli.push([{ sender: A, service, method: "fund", data: { account, amount: { value } } }]);
+const tokenBalanceIs = (page, text, timeout = T) => main(page).locator('[data-testid="token-balance"]').getByText(text, { exact: true }).waitFor({ timeout });
+const RUN_BY_ISSUER = "this token is run by its issuer's contract; the network guarantees only its interface";
+/** Sends a token chosen on its own screen (its Send button), as a person would. */
+const sendFromToken = async (page, id, to, value, memo) => {
+    await openToken(page, id);
+    await main(page).locator('[data-testid="actions"]').getByRole("link", { name: "Send" }).click();
+    await see(page, "They may need to accept it");
+    await page.fill("#send-to", to);
+    await page.fill("#send-amount", value);
+    await page.fill("#send-memo", memo);
+    await main(page).getByRole("button", { name: "Send", exact: true }).click();
+    await toast(page, "Sent");
+    await main(page).locator('[data-testid="token-balance"]').waitFor({ timeout: T });
+};
+
+const fee = tokenOfIssuer(FEE_ISSUER);
+if (!fee) {
+    console.log(`NOT WALKED 8.x: no service ${FEE_ISSUER} with a token on this chain`);
+} else {
+    await step("8.1", `[NEW] a FEE token, run by ${FEE_ISSUER}'s contract: A is sent 100; the accept panel says what the contract runs and that only the interface is guaranteed; A accepts and claims it on the ordinary page`, a, async (page) => {
+        fundBy(FEE_ISSUER, A, 1000000);
+        await openToken(page, fee);
+        const panel = acceptPanel(page, fee);
+        await panel.waitFor({ timeout: T });
+        if ((await panel.locator('[data-testid="token-issuer"]').innerText()).trim() !== FEE_ISSUER) throw new Error("the panel does not name the fee token's issuer");
+        await right(panel, "proxies", true, RUN_BY_ISSUER);
+        await right(panel, "proxies", true, "Asked now about: transfers.");
+        // A token a contract may run keeps the issuer's rights, and says so.
+        await right(panel, "take", true, "The issuer can take funds from any address of this token");
+        await right(panel, "freeze", true, "The issuer can freeze any address of this token");
+        await right(panel, "cancel", true, "The issuer can cancel this token; balances are then gone.");
+        await right(panel, "sees", true, "The issuer can see your balance and transfers of this token.");
+        await main(page).locator('[data-testid="waiting-for-you"]').getByRole("button", { name: "Accept token and claim", exact: true }).click();
+        await toast(page, "Accepted");
+        await tokenBalanceIs(page, "100.0000");
+        await main(page).locator('[data-testid="run-by-issuer"]').getByText(RUN_BY_ISSUER).waitFor({ timeout: T });
+        return await snap(a, "fee-token-accepted");
+    });
+    await step("8.2", "[NEW] A sends B 10 of it from the ordinary Send page: 10 leaves for B and the contract takes its 1% on top, so A has 89.9000; A's history shows the issuer's taking beside the payment", a, async (page) => {
+        await sendFromToken(page, fee, B, "10", "with a fee");
+        await tokenBalanceIs(page, "89.9000");
+        const history = main(page);
+        await history.getByText("Taken by the issuer").first().waitFor({ timeout: T });
+        return await snap(a, "fee-token-sent");
+    });
+    await step("8.3", "[NEW] B accepts the fee token and claims the 10: B has 10.0000, not less", b, async (page) => {
+        await openToken(page, fee);
+        await main(page).locator('[data-testid="waiting-for-you"]').getByRole("button", { name: "Accept token and claim", exact: true }).click();
+        await toast(page, "Accepted");
+        await tokenBalanceIs(page, "10.0000");
+        return await snap(b, "fee-token-received");
+    });
+}
+
+const books = tokenOfIssuer(BOOKS_ISSUER);
+if (!books) {
+    console.log(`NOT WALKED 9.x: no service ${BOOKS_ISSUER} with a token on this chain`);
+} else {
+    await step("9.1", `[NEW] an OWN-BOOKS token: ${BOOKS_ISSUER}'s contract keeps the balances. A is credited 50 there; the token's ordinary screen shows 50.0000 under "balances kept by its issuer", with no rows of the network's ledger, and says only the interface is guaranteed`, a, async (page) => {
+        fundBy(BOOKS_ISSUER, A, 500000);
+        await openToken(page, books);
+        await main(page).locator('[data-testid="issuer-kept-balance"]').getByText("Balances kept by its issuer").waitFor({ timeout: T });
+        await tokenBalanceIs(page, "50.0000");
+        await main(page).locator('[data-testid="run-by-issuer"]').getByText(RUN_BY_ISSUER).waitFor({ timeout: T });
+        for (const part of ["waiting-for-you", "held-for-you"]) {
+            if (await main(page).locator(`[data-testid="${part}"]`).count()) throw new Error(`a token whose issuer keeps its balances shows ${part}`);
+        }
+        // Its terms, behind the details: what the contract answers for.
+        await main(page).getByRole("button", { name: "Details and settings" }).click();
+        const panel = acceptPanel(page, books);
+        await panel.waitFor({ timeout: T });
+        await right(panel, "proxies", true, RUN_BY_ISSUER);
+        await right(panel, "proxies", true, "balances");
+        return await snap(a, "books-token");
+    });
+    await step("9.2", "[NEW] A sends B 5 of it from the ordinary Send page (the form says the balance is the issuer's answer): A's screen then shows 45.0000 and the movement in its history, marked as reported by the issuer's contract", a, async (page) => {
+        await openToken(page, books);
+        await main(page).locator('[data-testid="actions"]').getByRole("link", { name: "Send" }).click();
+        await main(page).locator('[data-testid="send-issuer-kept"]').getByText("balances kept by its issuer").waitFor({ timeout: T });
+        await page.fill("#send-to", B);
+        await page.fill("#send-amount", "5");
+        await page.fill("#send-memo", "from the books");
+        await main(page).getByRole("button", { name: "Send", exact: true }).click();
+        await toast(page, "Sent");
+        await tokenBalanceIs(page, "45.0000");
+        await main(page).getByText("reported by the issuer's contract").first().waitFor({ timeout: T });
+        return await snap(a, "books-token-sent");
+    });
+    await step("9.3", "[NEW] B opens the same token on the ordinary page: 5.0000, kept by its issuer; and it is on B's home screen under that heading from then on", b, async (page) => {
+        await openToken(page, books);
+        await tokenBalanceIs(page, "5.0000");
+        await main(page).getByText(`Received from ${A}, reported by the issuer's contract`).first().waitFor({ timeout: T });
+        if (VIEW.width < 1000) {
+            await nav(page, "Wallet");
+            const kept = main(page).locator('[data-testid="issuer-kept"]');
+            await kept.getByText("Balances kept by its issuer").waitFor({ timeout: T });
+            await kept.locator(`[data-testid="issuer-kept-row"][data-token="${books}"]`).getByText("5.0000").waitFor({ timeout: T });
+        }
+        return await snap(b, "books-token-received");
+    });
+}
+
+let gone = 0;
+await step("10.1", "[NEW] A creates a third token, mints 10 and sends B 2, which waits; then cancels the token with no days of grace, behind a confirmation that says holders lose their balances", a, async (page) => {
+    gone = await createToken(page, "2", "1000");
+    const card = ownedCard(page, gone);
+    await card.getByRole("button", { name: "Mint" }).click();
+    await amountAnd(page, "10", "Mint");
+    await toast(page, "Minted into your balance");
+    await send(page, B, "2", "before it is cancelled", gone);
+    await nav(page, "Issue");
+    const cancel = ownedCard(page, gone).locator('[data-testid="cancel-issuance"]');
+    await cancel.locator(`#cancel-days-${gone}`).fill("0");
+    await cancel.getByRole("button", { name: "Cancel this token, for good" }).click();
+    const sure = page.getByRole("alertdialog");
+    await sure.getByText("loses their balance").waitFor({ timeout: T });
+    await sure.getByText("This is irreversible").waitFor({ timeout: T });
+    await sure.getByRole("button", { name: "Holders lose their balances: cancel it" }).click();
+    await toast(page, "Cancelled, for good");
+    await ownedCard(page, gone).locator('[data-testid="sweep-issuance"]').getByText("cancelled, to be removed").waitFor({ timeout: T });
+    return `Token #${gone}; ${await snap(a, "token-cancelled-issuer")}`;
+});
+await step("10.2", "[NEW] B's screen of the token says it is cancelled, to be removed: nothing to accept, send or claim; the deadline has passed, so B, a stranger, removes the row that waited for it", b, async (page) => {
+    await openToken(page, gone);
+    const gonePanel = main(page).locator('[data-testid="token-cancelled"]');
+    await gonePanel.getByText("cancelled, to be removed").waitFor({ timeout: T });
+    if (await main(page).locator('[data-testid="actions"]').count()) throw new Error("a cancelled token offers Send, Receive and Request");
+    if (await acceptPanel(page, gone).count()) throw new Error("a cancelled token is offered for acceptance");
+    if ((await gonePanel.getAttribute("data-can-remove")) !== "true") throw new Error("after the deadline B is not offered the removal");
+    await gonePanel.locator('[data-testid="remove-cancelled"]').click();
+    await toast(page, "Removed");
+    await main(page).locator('[data-testid="waiting-for-you"]').waitFor({ state: "detached", timeout: T });
+    return await snap(b, "token-cancelled-holder");
+});
+await step("10.3", "[NEW] A removes its own balance of the cancelled token and then the token itself: it is gone from the tokens A issues", a, async (page) => {
+    await nav(page, "Issue");
+    const sweep = ownedCard(page, gone).locator('[data-testid="sweep-issuance"]');
+    await sweep.locator(`#sweep-account-${gone}`).fill(A);
+    await sweep.getByRole("button", { name: "Remove", exact: true }).click();
+    await toast(page, "Removed");
+    await sweep.locator('[data-testid="sweep-record"]').click();
+    await toast(page, "Removed");
+    await ownedCard(page, gone).waitFor({ state: "detached", timeout: T });
+    return await snap(a, "token-removed");
 });
 
 console.log("\n== Problems seen on the pages (console errors, page errors, HTTP >= 400) ==");

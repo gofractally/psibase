@@ -26,7 +26,14 @@ import {
     parsePermissionRequest,
     parseRequest,
 } from "./request-link";
-import { issuerRights, issuerSite } from "./issuer";
+import {
+    balancesKeptByIssuer,
+    cancellation,
+    issuerRights,
+    issuerSite,
+    PROXY,
+    proxyWords,
+} from "./issuer";
 import { type Wallet, zWallet } from "./schemas";
 import {
     acceptedIn,
@@ -541,6 +548,10 @@ describe("the wallet a plugin answers with", () => {
         approvesHolders: false,
         openToAll: false,
         issuerSeesAll: false,
+        uncancellable: false,
+        proxies: 0,
+        mayProxy: 0,
+        cancelled: 0,
         issued: "100.0000",
         retired: "0.0000",
         maxIssued: "1000.0000",
@@ -627,13 +638,15 @@ describe("the wallet a plugin answers with", () => {
         expect(zWallet.safeParse(answer([old])).success).toBe(false);
     });
 
-    it("says each right of a token's issuer, held or given up, in the same four sentences", () => {
+    it("says each right of a token's issuer, held or given up, in the same six sentences", () => {
         const plain = token(1, "cfe");
         const rights = (t: typeof plain) =>
             Object.fromEntries(issuerRights(t).map((r) => [r.key, r]));
         expect(issuerRights(plain).map((r) => r.key)).toEqual([
+            "proxies",
             "take",
             "freeze",
+            "cancel",
             "holders",
             "sees",
         ]);
@@ -660,7 +673,7 @@ describe("the wallet a plugin answers with", () => {
         expect(given.take.text).toContain("gave up taking funds");
         expect(given.freeze.text).toContain("gave up freezing");
         expect(given.holders.text).toContain(
-            "gave up choosing who may hold it, for good",
+            "no say over who may hold it, for good",
         );
         expect(given.sees.text).toBe(
             "The issuer can see your balance and transfers of this token.",
@@ -668,6 +681,53 @@ describe("the wallet a plugin answers with", () => {
         expect(
             rights({ ...plain, approvesHolders: true }).holders.text,
         ).toContain("The issuer chooses who may hold it");
+    });
+
+    it("says of a proxied token that only its interface is guaranteed, and what is asked of its issuer", () => {
+        const plain = token(1, "cfe");
+        const rights = (t: typeof plain) =>
+            Object.fromEntries(issuerRights(t).map((r) => [r.key, r]));
+        const all = rights(plain);
+        expect(all.proxies.held).toBe(false);
+        expect(all.proxies.text).toContain("network's own rules run this token");
+        expect(all.cancel.text).toBe(
+            "The issuer can cancel this token; balances are then gone.",
+        );
+        expect(rights({ ...plain, uncancellable: true }).cancel.text).toContain(
+            "gave up cancelling",
+        );
+        const run = rights({
+            ...plain,
+            issuerSeesAll: true,
+            proxies: PROXY.transfer,
+            mayProxy: PROXY.transfer | PROXY.read,
+        });
+        expect(run.proxies.held).toBe(true);
+        expect(run.proxies.text).toContain(
+            "this token is run by its issuer's contract; the network guarantees only its interface",
+        );
+        expect(run.proxies.text).toContain("Asked now about: transfers.");
+        expect(run.proxies.text).toContain(
+            "May come to be asked about: transfers, balances.",
+        );
+        expect(proxyWords(0)).toBe("nothing");
+        expect(balancesKeptByIssuer({ ...plain, proxies: PROXY.read })).toBe(
+            true,
+        );
+        expect(balancesKeptByIssuer(plain)).toBe(false);
+    });
+
+    it("lets the issuer remove a cancelled token at once and anyone from the deadline", () => {
+        const plain = token(1, "cfe");
+        const rights = (t: typeof plain) =>
+            Object.fromEntries(issuerRights(t).map((r) => [r.key, r]));
+        const gone = { ...plain, cancelled: 1000 };
+        expect(cancellation(plain, "bob", 2000).cancelled).toBe(false);
+        expect(cancellation(gone, "bob", 999).canRemove).toBe(false);
+        expect(cancellation(gone, "bob", 1000).canRemove).toBe(true);
+        expect(cancellation(gone, plain.issuer, 5).canRemove).toBe(true);
+        expect(cancellation(gone, null, 5).canRemove).toBe(false);
+        expect(rights(gone).cancel.text).toContain("has cancelled this token");
     });
 
     it("links to the issuer's own site on this network, keeping the port", () => {

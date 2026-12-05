@@ -1,5 +1,5 @@
 import { Info } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
 
 import { AcceptToken, IssuerTerms } from "@/components/accept-token";
@@ -17,12 +17,20 @@ import { TokenFigures } from "@/components/token-figures";
 import { TokenIcon } from "@/components/token-icon";
 
 import { useAcceptance } from "@/hooks/use-acceptance";
+import { useAddressState } from "@/hooks/use-address-state";
 import { useCommand } from "@/hooks/use-command";
+import { rememberKept } from "@/hooks/use-issuer-kept";
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useFoundToken, useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
-import { commands } from "@/lib/commands";
+import { type AddressArg, commands, ownAddress } from "@/lib/commands";
 import { formatAmount, isZero } from "@/lib/decimal";
+import {
+    CANCELLED,
+    RUN_BY_ISSUER,
+    balancesKeptByIssuer,
+    cancellation,
+} from "@/lib/issuer";
 import { type TokenInfo } from "@/lib/schemas";
 import {
     acceptedIn,
@@ -60,6 +68,64 @@ const Loading = () => (
         <Skeleton className="h-48 w-full" />
     </div>
 );
+
+/**
+ * A CANCELLED TOKEN: nothing of it moves again, and what is stored of it
+ * is to be removed. The only thing offered is the removal, to whoever may
+ * make it (the issuer at once, anyone from the deadline): of the rows of
+ * this token the wallet holds for the user, at most 32 at a time. Whoever
+ * removes is refunded the storage freed.
+ */
+const CancelledToken = ({
+    token,
+    user,
+    rows,
+}: {
+    token: TokenInfo;
+    user: string;
+    rows: AddressArg[];
+}) => {
+    const state = cancellation(token, user);
+    const sweep = useCommand(commands.sweep, {
+        toast: {
+            loading: "Removing",
+            success: "Removed",
+            error: "Could not remove",
+        },
+    });
+    const batch = rows.slice(0, 32);
+    return (
+        <section
+            className="border-destructive/40 mx-3.5 mb-3 space-y-2 rounded-2xl border px-4 py-4"
+            data-testid="token-cancelled"
+            data-can-remove={state.canRemove}
+        >
+            <div className="text-sm font-semibold">
+                {tokenName(token.id)} is {CANCELLED}
+            </div>
+            <p className="text-muted-foreground text-sm">
+                Its issuer, {token.issuer}, cancelled this token. Nothing
+                of it can be sent, accepted or claimed again, and what
+                anyone held of it is gone.{" "}
+                {state.canRemove
+                    ? "You can remove what is stored of it here; the storage freed is refunded to you."
+                    : `Until ${new Date(state.deadline * 1000).toLocaleString()} only the issuer removes what is stored of it; after that anyone may.`}
+            </p>
+            {state.canRemove && batch.length > 0 && (
+                <Button
+                    size="sm"
+                    variant="outline"
+                    className="rounded-xl"
+                    disabled={sweep.isPending}
+                    data-testid="remove-cancelled"
+                    onClick={() => sweep.mutate([token.id, batch, [], false])}
+                >
+                    Remove
+                </Button>
+            )}
+        </section>
+    );
+};
 
 /**
  * /token/<number>, or /token/<symbol>, which goes on to the number: a
@@ -280,14 +346,52 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
         tokenId !== undefined && !live && user !== "",
     );
     const accepted = live || standing.data?.accepted === true;
+    // BALANCES KEPT BY ITS ISSUER: the token routes reads to its issuer's
+    // contract, so the token service has no rows of it. The user's own
+    // balance is asked by its address, which the issuer answers.
+    const kept = token !== undefined && balancesKeptByIssuer(token);
+    const keptBalance = useAddressState(
+        tokenId ?? 0,
+        ownAddress(user),
+        kept && tokenId !== undefined && user !== "",
+    );
+    useEffect(() => {
+        if (kept && tokenId !== undefined) rememberKept(user, tokenId);
+    }, [kept, tokenId, user]);
 
     if (tokenId === undefined || (!token && !lookup.isPending)) {
         return <NoSuchToken failed={lookup.isError} />;
     }
     if (!token) return <Loading />;
 
-    const balance = balanceOf(wallet, tokenId);
+    const balance = kept
+        ? keptBalance.data?.amount
+        : balanceOf(wallet, tokenId);
     const name = tokenName(tokenId);
+    const cancelled = token.cancelled !== 0;
+    // The rows of this token the wallet holds for the user: what a
+    // removal of a cancelled token names.
+    const mine: AddressArg[] = cancelled
+        ? [
+              ...(acceptedIn(wallet, tokenId) ? [ownAddress(user)] : []),
+              ...wallet.pending
+                  .filter((p) => p.tokenId === tokenId)
+                  .map((p) => ({
+                      trustee: p.creditor,
+                      beneficiary: p.debitor,
+                      kind: 1,
+                      tag: p.tag,
+                  })),
+              ...wallet.heldForMe
+                  .filter((h) => h.tokenId === tokenId)
+                  .map((h) => ({
+                      trustee: h.custodian,
+                      beneficiary: user,
+                      kind: h.kind,
+                      tag: h.tag,
+                  })),
+          ]
+        : [];
     const waitsForMe = wallet.pending.some(
         (p) => p.tokenId === tokenId && p.debitor === user,
     );
@@ -325,14 +429,40 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                             className="my-1 truncate text-3xl font-bold tabular-nums tracking-tight"
                             data-testid="token-balance"
                         >
-                            {formatAmount(balance ?? zeroOf(token))}
+                            {kept && balance === undefined
+                                ? keptBalance.isError
+                                    ? "not answered"
+                                    : "…"
+                                : formatAmount(balance ?? zeroOf(token))}
                         </div>
+                        {kept && (
+                            <div
+                                className="text-muted-foreground text-xs"
+                                data-testid="issuer-kept-balance"
+                            >
+                                Balances kept by its issuer: this figure
+                                is what {token.issuer}'s contract answers.
+                            </div>
+                        )}
                     </div>
                 </div>
-                <div className="lg:w-80 lg:shrink-0">
-                    <Actions tokenId={tokenId} />
-                </div>
+                {!cancelled && (
+                    <div className="lg:w-80 lg:shrink-0">
+                        <Actions tokenId={tokenId} />
+                    </div>
+                )}
             </div>
+            {cancelled && (
+                <CancelledToken token={token} user={user} rows={mine} />
+            )}
+            {!cancelled && token.mayProxy !== 0 && (
+                <p
+                    className="text-muted-foreground px-5 pb-3 text-[13px]"
+                    data-testid="run-by-issuer"
+                >
+                    Note: {RUN_BY_ISSUER}.
+                </p>
+            )}
             {desktop && (
                 <TokenFigures
                     wallet={wallet}
@@ -347,9 +477,18 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
             {/* The step before anything of this token can be claimed:
                 shown where something waits or is held for the user, and
                 with the details (a token can be accepted in advance). */}
-            {!accepted && (waitsForMe || heldForMe || open) && (
-                <AcceptToken user={user} token={token} waiting={waitsForMe} />
-            )}
+            {/* A token whose issuer keeps its balances has no row here to
+                say that the user accepted it: the acceptance is offered
+                with the details, and the issuer's contract is what knows. */}
+            {!cancelled &&
+                !accepted &&
+                (kept ? open : waitsForMe || heldForMe || open) && (
+                    <AcceptToken
+                        user={user}
+                        token={token}
+                        waiting={waitsForMe}
+                    />
+                )}
             <WaitingForYou
                 wallet={wallet}
                 user={user}

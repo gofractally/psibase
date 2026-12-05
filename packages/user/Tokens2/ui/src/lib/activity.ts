@@ -65,6 +65,13 @@ function title(a: ActivityLike, me: string): string {
                 ? `Sent to ${to.holder}`
                 : `Received from ${from.holder}`;
 
+        // The issuer's own account of a movement in books it keeps: not
+        // a movement the network made.
+        case "reported":
+            return from.holder === me
+                ? `Sent to ${to.holder}, reported by the issuer's contract`
+                : `Received from ${from.holder}, reported by the issuer's contract`;
+
         // Into a transfer that waits: its sender holds it for its
         // receiver. An entry says what happened, not how things stand
         // now: the transfer may since have been accepted, declined or

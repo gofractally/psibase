@@ -3,7 +3,11 @@
 
 use crate::actions::{execute, Action};
 use crate::events::{Audience, Event};
-use crate::ledger::{held_key, mine_key, take_rows, Addr, Config, IconType, Ledger, LedgerRead, Row, RowKey, Rows, Slice, Token};
+use crate::ledger::{
+    held_key, mine_key, take_rows, Addr, Ask, Config, IconType, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice, Token,
+    Totals,
+};
+use std::rc::Rc;
 use crate::{terms, Account, Amount, Hash, Holder, Result, Tid};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,6 +20,7 @@ pub const SYMBOLS: Account = 2;
 pub struct State {
     pub config: Config,
     pub tokens: BTreeMap<Tid, Token>,
+    pub totals: BTreeMap<Tid, Totals>,
     pub icons: BTreeMap<Tid, Hash>,
     /// Every address that has a row, own balances among them.
     pub rows: BTreeMap<(Tid, Addr), Row>,
@@ -61,12 +66,42 @@ pub struct MemLedger {
     /// does not start with 0xff is taken to be. A test that plays against
     /// a real chain puts the real check here.
     pub valid_data: fn(&[u8]) -> bool,
-    /// THE ISSUERS THAT ARE SERVICES, in the model: what each answers
-    /// when an account asks to hold one of its tokens (`holderAsks`). An
+    /// THE ISSUERS THAT ARE SERVICES, in the model: what each does when
+    /// a proxied action of one of its tokens asks it. The handler is
+    /// given the ledger itself: it may enter the token service again
+    /// ([`MemLedger::reenter`]), as an issuer's service does on chain. An
     /// issuer that is not here is a plain account: the call to it fails.
-    pub issuer_services: BTreeMap<Account, fn(Tid, Account) -> bool>,
-    /// Every call made to an issuer: (issuer, token, account).
-    pub asked: Vec<(Account, Tid, Account)>,
+    pub issuer_services: BTreeMap<Account, Handler>,
+    /// Every call made to an issuer: (issuer, token, question).
+    pub asked: Vec<(Account, Tid, Ask)>,
+    /// The block's time, in seconds.
+    pub time: u32,
+    /// How many calls deep the action being run is, and the node's limit.
+    pub depth: u32,
+    /// How many writes there have been, and how many there had been
+    /// when the action now running was entered: an issuer is asked
+    /// before its action has written anything.
+    pub writes: u64,
+    pub entered_at: u64,
+}
+
+/// The node's call depth, in the model.
+pub const MAX_DEPTH: u32 = 6;
+
+/// An issuer's service in the model.
+#[derive(Clone)]
+pub struct Handler(pub Rc<dyn Fn(&mut MemLedger, Tid, &Ask) -> Result<Reply>>);
+
+impl Handler {
+    pub fn new(f: impl Fn(&mut MemLedger, Tid, &Ask) -> Result<Reply> + 'static) -> Handler {
+        Handler(Rc::new(f))
+    }
+}
+
+impl core::fmt::Debug for Handler {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Handler")
+    }
 }
 
 fn stand_in_for_pjson(data: &[u8]) -> bool {
@@ -88,6 +123,10 @@ impl Default for MemLedger {
             valid_data: stand_in_for_pjson,
             issuer_services: BTreeMap::new(),
             asked: Vec::new(),
+            time: 1_000_000,
+            depth: 0,
+            writes: 0,
+            entered_at: 0,
         }
     }
 }
@@ -111,6 +150,8 @@ impl MemLedger {
         let (emitted, proven) = (self.events.len(), self.proofs.len());
         let service = self.service;
         self.transaction += 1;
+        self.depth = 0;
+        self.entered_at = self.writes;
         let result = execute(self, service, sender, action);
         if result.is_err() {
             self.state = before;
@@ -118,6 +159,27 @@ impl MemLedger {
             self.proofs.truncate(proven);
         }
         result
+    }
+
+    /// AN ACTION FROM INSIDE THE ONE BEING RUN, as an issuer's service
+    /// (or something it called) sends one while it is asked: the same
+    /// transaction, nothing rolled back here (a failure fails the whole
+    /// transaction unless the caller swallows it, which a chain service
+    /// cannot: tests propagate it).
+    pub fn reenter(&mut self, sender: Account, action: &Action) -> Result<Option<Tid>> {
+        let service = self.service;
+        let outer = self.entered_at;
+        self.entered_at = self.writes;
+        let result = execute(self, service, sender, action);
+        self.entered_at = outer;
+        result
+    }
+
+    /// A read (`getBalance`, `getEscrow`) as `asker`.
+    pub fn read(&mut self, asker: Account, token: Tid, addr: &Addr) -> Result<Amount> {
+        self.depth = 0;
+        self.entered_at = self.writes;
+        crate::actions::read(self, asker, token, addr, false)
     }
 
     /// Ends the block: its events, in order.
@@ -157,12 +219,30 @@ impl MemLedger {
     /// - the display index holds exactly the rows whose trustee is not
     ///   their beneficiary.
     pub fn check(&self, token: Tid) {
-        let t = &self.state.tokens[&token];
-        assert!(t.issued <= t.max_issued && t.retired <= t.issued, "token {token}: {t:?}");
+        let Some(t) = self.state.tokens.get(&token) else {
+            // A cancelled token whose record was swept: no funds are left.
+            assert!(!self.state.totals.contains_key(&token), "token {token}: totals without a record");
+            assert!(self.rows_of(token).iter().all(|(_, row)| row.amount == 0), "token {token}: funds without a record");
+            return;
+        };
+        let totals = self.state.totals[&token];
+        assert!(totals.issued <= t.max_issued && totals.retired <= totals.issued, "token {token}: {t:?} {totals:?}");
+        // What a token proxies it may proxy; and one that may be proxied
+        // keeps its issuer's rights.
+        assert!(t.proxies & !t.may_proxy == 0, "token {token}: {t:?}");
+        assert!(
+            t.may_proxy == 0
+                || (t.flags & crate::token_flag::DENIED_TO_PROXIED == 0
+                    && t.flags & crate::token_flag::ISSUER_SEES_ALL != 0),
+            "token {token}: {t:?}"
+        );
         let mut total: Amount = 0;
         for (addr, row) in self.rows_of(token) {
             total += row.amount;
             assert!(!row.is_empty(&addr), "token {token}: {addr:?} is stored empty: {row:?}");
+            // NO ROW HAS THE TERMS 0: that is what lets a transfer's
+            // `terms` byte say "nothing stated" with 0.
+            assert!(row.terms != 0, "token {token}: {addr:?} has no terms");
             assert!(!addr.is_of_token(), "token {token}: {addr:?} is a row");
             assert!(row.terms & !terms::OFFERABLE & !terms::REFUSES == 0, "{addr:?}: {row:?}");
             if addr.is_own() {
@@ -184,13 +264,14 @@ impl MemLedger {
         for (t, addr) in &self.state.by_trustee {
             assert!(self.state.rows.contains_key(&(*t, *addr)), "{addr:?} is listed and is no row");
         }
-        assert_eq!(total, t.issued - t.retired, "token {token}: supply");
+        assert_eq!(total, totals.issued - totals.retired, "token {token}: supply");
+        if !t.live() {
+            // (Being swept: its rows, its issuer's among them, are going.)
+            return;
+        }
         // The issuer is the account that created the token, and holds it.
         assert!(self.state.issued.contains(&(t.issuer, token)), "token {token}: not in its issuer's list");
         assert!(self.state.rows.contains_key(&(token, Addr::own(t.issuer))), "token {token}: its issuer has no balance");
-        // Open to all and choosing holders exclude each other.
-        let both = crate::token_flag::OPEN_TO_ALL | crate::token_flag::APPROVES_HOLDERS;
-        assert!(t.flags & both != both, "token {token}: {t:?}");
         // The issuer of a token that sees all is given every holder.
         if t.flags & crate::token_flag::ISSUER_SEES_ALL != 0 {
             for (addr, _) in self.rows_of(token).into_iter().filter(|(addr, _)| addr.is_own()) {
@@ -208,18 +289,35 @@ impl Ledger for MemLedger {
         self.state.config
     }
     fn set_config(&mut self, config: &Config) {
+        self.writes += 1;
         self.state.config = *config;
     }
     fn token(&self, id: Tid) -> Option<Token> {
         self.state.tokens.get(&id).copied()
     }
     fn set_token(&mut self, token: &Token) {
+        self.writes += 1;
         self.state.tokens.insert(token.id, *token);
+    }
+    fn remove_token(&mut self, token: Tid) {
+        self.writes += 1;
+        self.state.tokens.remove(&token);
+    }
+    fn totals(&self, token: Tid) -> Totals {
+        self.state.totals.get(&token).copied().unwrap_or_default()
+    }
+    fn set_totals(&mut self, token: Tid, totals: Option<&Totals>) {
+        self.writes += 1;
+        match totals {
+            Some(totals) => self.state.totals.insert(token, *totals),
+            None => self.state.totals.remove(&token),
+        };
     }
     fn icon(&self, token: Tid) -> Option<Hash> {
         self.state.icons.get(&token).copied()
     }
     fn set_icon(&mut self, token: Tid, hash: Option<Hash>) {
+        self.writes += 1;
         match hash {
             Some(hash) => self.state.icons.insert(token, hash),
             None => self.state.icons.remove(&token),
@@ -231,6 +329,7 @@ impl Ledger for MemLedger {
     }
     fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>, existed: bool) {
         assert_eq!(existed, self.state.rows.contains_key(&(token, *addr)), "{addr:?}: `existed`");
+        self.writes += 1;
         match row {
             Some(row) => self.state.rows.insert((token, *addr), *row),
             None => self.state.rows.remove(&(token, *addr)),
@@ -253,6 +352,7 @@ impl Ledger for MemLedger {
         self.state.offers.get(&(trustee, token, kind)).copied()
     }
     fn set_offer(&mut self, trustee: Account, token: Tid, kind: u8, terms: Option<u8>) {
+        self.writes += 1;
         match terms {
             Some(terms) => self.state.offers.insert((trustee, token, kind), terms),
             None => self.state.offers.remove(&(trustee, token, kind)),
@@ -265,6 +365,7 @@ impl Ledger for MemLedger {
         self.state.holders.get(&(token, account)).copied()
     }
     fn set_holder(&mut self, token: Tid, account: Account, holder: Option<Holder>) {
+        self.writes += 1;
         match holder {
             Some(holder) => self.state.holders.insert((token, account), holder),
             None => self.state.holders.remove(&(token, account)),
@@ -276,11 +377,41 @@ impl Ledger for MemLedger {
     fn list_holder(&mut self, token: Tid, account: Account) {
         self.state.accepted.insert((token, account));
     }
-    fn holder_asks(&mut self, issuer: Account, token: Tid, account: Account) -> bool {
-        self.asked.push((issuer, token, account));
-        // (While its service is asked, the account holds nothing yet.)
-        assert!(!self.state.rows.contains_key(&(token, Addr::own(account))), "the row was written before the issuer was asked");
-        self.issuer_services.get(&issuer).is_some_and(|answer| answer(token, account))
+    fn unlist_issued(&mut self, issuer: Account, token: Tid) {
+        self.state.issued.remove(&(issuer, token));
+    }
+    fn unlist_holder(&mut self, token: Tid, account: Account) {
+        self.state.accepted.remove(&(token, account));
+    }
+    fn now(&self) -> u32 {
+        self.time
+    }
+    fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> Result<Reply> {
+        // THE INVARIANT: the action that asks has written nothing.
+        assert_eq!(self.writes, self.entered_at, "an issuer was asked after its action had written: {question:?}");
+        self.asked.push((issuer, token, question.clone()));
+        let Some(handler) = self.issuer_services.get(&issuer).cloned() else {
+            // A plain account: there is no service to call.
+            return Err(if matches!(question, Ask::Accept { .. }) { crate::Error::NotApproved } else { crate::Error::Refused });
+        };
+        // (The node's call depth: a handler that calls the action it is
+        // asked about is asked again, and so on to here.)
+        if self.depth >= MAX_DEPTH {
+            return Err(crate::Error::Refused);
+        }
+        self.depth += 1;
+        let (outer, writes) = (self.entered_at, self.writes);
+        let reply = (handler.0)(self, token, question);
+        self.depth -= 1;
+        self.entered_at = outer;
+        // The asking action goes on (or starts again) from what is there
+        // now: for it, nothing of its own has been written yet.
+        if reply.is_ok() {
+            self.entered_at = self.writes;
+        } else {
+            let _ = writes;
+        }
+        reply
     }
     fn file_size(&self, hash: &Hash) -> Option<u32> {
         self.files.get(hash).copied()
@@ -359,10 +490,51 @@ impl LedgerRead for MemLedger {
 /// Random sequences of actions, for tests that hold the rules to an
 /// invariant or compare two ledgers.
 pub mod fuzz {
-    use super::MemLedger;
-    use crate::actions::Action;
-    use crate::ledger::{Addr, IconType};
-    use crate::{flag, kind, orders, terms, token_flag, Account, Amount, Holder, State, Tid};
+    use super::{Handler, MemLedger};
+    use crate::actions::{Action, SweepItem};
+    use crate::ledger::{Addr, Ask, IconType, Reply};
+    use crate::{flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Holder, State, Tid};
+
+    /// AN ISSUER'S SERVICE FOR RANDOM SEQUENCES: what it answers depends
+    /// only on the question, so that a sequence is the same every time.
+    /// A transfer: by its amount, continue / handled / refused, and now
+    /// and then it first takes one unit to its treasury by `BaseTransfer`
+    /// (a fee) from inside the call. An acceptance: every other account.
+    /// A set-up: lets setting through, swallows clearing. A read:
+    /// answers for escrows itself, lets a balance be read.
+    pub fn handler() -> Handler {
+        Handler::new(|l, token, ask| match ask {
+            Ask::Transfer { from, amount, .. } => {
+                if amount % 5 == 0 && !from.is_of_token() {
+                    let issuer = l.state.tokens[&token].issuer;
+                    l.reenter(
+                        issuer,
+                        &Action::BaseTransfer {
+                            token,
+                            from: *from,
+                            to: Addr::own(issuer),
+                            amount: 1,
+                            memo: "fee".into(),
+                            data: Vec::new(),
+                            flags: 0,
+                            terms: 0,
+                        },
+                    )?;
+                }
+                match amount % 3 {
+                    0 => Ok(Reply::Continue),
+                    1 => Ok(Reply::Handled(0)),
+                    _ => Err(Error::Refused),
+                }
+            }
+            Ask::Accept { account } if account % 2 == 0 => Ok(Reply::Continue),
+            Ask::Accept { .. } => Err(Error::NotApproved),
+            Ask::SetOrder { on: true, .. } | Ask::SetOffer { terms: Some(_), .. } => Ok(Reply::Continue),
+            Ask::SetOrder { .. } | Ask::SetOffer { .. } => Ok(Reply::Handled(0)),
+            Ask::Read { addr, .. } if addr.is_own() => Ok(Reply::Continue),
+            Ask::Read { .. } => Ok(Reply::Handled(42)),
+        })
+    }
 
     /// The accounts a sequence is played by.
     pub struct Cast {
@@ -478,16 +650,58 @@ pub mod fuzz {
             r.pick(&c.users)
         };
         let token = if r.below(20) == 0 { 99 } else { r.pick(tokens) };
-        let action = match r.below(25) {
-            0 => Action::Create {
-                precision: r.below(20) as u8,
-                max_issued: 1_000_000,
-                flags: match r.below(6) {
-                    0 => token_flag::ISSUER_SEES_ALL,
-                    1 => r.below(64) as u8,
-                    _ => 0,
-                },
+        let action = match r.below(32) {
+            0 => {
+                // Mostly plain; some that may be proxied (which must let
+                // the issuer see all and keep its rights); some refused.
+                let (flags, may_proxy) = match r.below(8) {
+                    0 => (token_flag::ISSUER_SEES_ALL, 0),
+                    1 => (r.below(64) as u8, 0),
+                    2 | 3 => (token_flag::ISSUER_SEES_ALL, r.below(16) as u8),
+                    4 => (r.below(32) as u8, r.below(20) as u8),
+                    _ => (0, 0),
+                };
+                Action::Create { precision: r.below(20) as u8, max_issued: 1_000_000, flags, may_proxy }
+            }
+            25 => Action::SetProxies { token, proxies: r.below(17) as u8 },
+            26 if r.below(4) == 0 => Action::GiveUpProxy { token, bits: r.below(17) as u8 },
+            26 => Action::SetProxies { token, proxies: r.pick(&[proxy::TRANSFER, proxy::ALL, proxy::ACCEPT | proxy::READ, 0]) },
+            27 => Action::BaseTransfer {
+                token,
+                from: address(r, c),
+                to: address(r, c),
+                amount: amount(r),
+                memo: memo(r),
+                data: data(r, c),
+                flags: flags(r),
+                terms: 0,
             },
+            28 if r.below(2) == 0 => {
+                Action::BaseSetOrder { token, addr: address(r, c), on: r.below(2) == 0, terms: None }
+            }
+            28 => Action::BaseSetOffer { token, kind: r.pick(&[TRADING, SAVINGS, kind::PENDING]), terms: Some(EXCHANGE_TERMS) },
+            29 => Action::IssuerEvent {
+                token,
+                from: address(r, c),
+                to: address(r, c),
+                amount: amount(r),
+                memo: memo(r),
+                data: data(r, c),
+            },
+            // Rarely: a cancelled token moves no more. 0 days: anyone
+            // sweeps at once; 5: only the issuer, for longer than any
+            // sequence runs; 31: refused.
+            30 if r.below(6) == 0 => Action::Cancel { token, days: r.pick(&[0, 0, 5, 31]) },
+            30 | 31 => {
+                let mut items: Vec<SweepItem> = (0..r.below(4)).map(|_| SweepItem::Row(address(r, c))).collect();
+                match r.below(4) {
+                    0 => items.push(SweepItem::Record),
+                    1 => items.push(SweepItem::Offer { trustee: account(r, c), kind: r.pick(&[TRADING, SAVINGS, FUEL]) }),
+                    2 => items.push(SweepItem::Holder(account(r, c))),
+                    _ => {}
+                }
+                Action::Sweep { token, items }
+            }
             1 | 2 => Action::Mint { token, amount: amount(r), memo: memo(r) },
             3 => Action::Burn { token, amount: amount(r), memo: memo(r) },
             4 => Action::Freeze { token, addr: address(r, c), frozen: r.below(3) != 0 },
@@ -537,6 +751,8 @@ pub mod fuzz {
                 memo: memo(r),
                 data: data(r, c),
                 flags: flags(r),
+                // Mostly nothing stated.
+                terms: if r.below(8) == 0 { r.pick(&[EXCHANGE_TERMS, FUEL_TERMS, terms::DEFAULT, 0x7f]) } else { 0 },
             },
         };
         (sender, action)
@@ -548,12 +764,35 @@ pub mod fuzz {
     pub fn likely_action(r: &mut Rng, c: &Cast, l: &MemLedger) -> Option<(Account, Action)> {
         // Only tokens there is some of: a sequence creates many that are
         // never minted.
-        let tokens: Vec<Tid> = l.state.tokens.values().filter(|t| t.issued > t.retired).map(|t| t.id).collect();
+        let tokens: Vec<Tid> = l
+            .state
+            .tokens
+            .values()
+            // (And a cancelled token for as long as it has a record: it
+            // is to be swept, down to that.)
+            .filter(|t| !t.live() || l.state.totals.get(&t.id).is_some_and(|totals| totals.issued > totals.retired))
+            .map(|t| t.id)
+            .collect();
         if tokens.is_empty() {
             return None;
         }
         let token = r.pick(&tokens);
-        let issuer = l.state.tokens[&token].issuer;
+        let record = l.state.tokens[&token];
+        let issuer = record.issuer;
+        // A CANCELLED TOKEN is only swept: some of the rows it has, by
+        // its issuer or by anybody (who may, once the deadline passed),
+        // and now and then its record (refused while funds are left).
+        if !record.live() {
+            let rows = l.rows_of(token);
+            let mut items: Vec<SweepItem> =
+                (0..1 + r.below(3)).filter(|_| !rows.is_empty()).map(|_| SweepItem::Row(r.pick(&rows).0)).collect();
+            items.dedup();
+            if r.below(3) == 0 {
+                items.push(SweepItem::Record);
+            }
+            let sender = if r.below(2) == 0 { issuer } else { r.pick(&c.users) };
+            return Some((sender, Action::Sweep { token, items }));
+        }
         let escrows: Vec<_> = l.escrows(token).into_iter().filter(|(_, row)| row.amount > 0).collect();
         let transfer = |from: Addr, to: Addr, amount: Amount, flags: u8| Action::Transfer {
             token,
@@ -563,8 +802,45 @@ pub mod fuzz {
             memo: "likely".into(),
             data: Vec::new(),
             flags,
+            terms: 0,
         };
-        let choice = match r.below(12) {
+        let choice = match r.below(14) {
+            // The issuer of a token that may be proxied: what it proxies
+            // now; and, where transfers are, a base transfer of its own
+            // (it takes from any row) or its own account of a movement.
+            12 | 13 if record.may_proxy == 0 => 5,
+            // (Its own set-up in the built-in ledger, where set-up is
+            // proxied.)
+            12 if record.proxies & proxy::SET_UP != 0 && r.below(2) == 0 => {
+                let action = if r.below(2) == 0 {
+                    let on = l.state.rows.get(&(token, Addr::own(issuer))).is_some_and(|row| row.orders & orders::PROVES == 0);
+                    Action::BaseSetOrder { token, addr: Addr::own(issuer), on, terms: None }
+                } else {
+                    let offered = l.state.offers.contains_key(&(issuer, token, SAVINGS));
+                    Action::BaseSetOffer { token, kind: SAVINGS, terms: (!offered).then_some(terms::DEFAULT) }
+                };
+                return Some((issuer, action));
+            }
+            12 => {
+                let proxies = r.below(16) as u8 & record.may_proxy;
+                return Some((issuer, Action::SetProxies { token, proxies }));
+            }
+            13 if record.proxies & proxy::TRANSFER == 0 => 6,
+            13 => {
+                let rows: Vec<_> = l.rows_of(token).into_iter().filter(|(_, row)| row.amount > 0).collect();
+                let (from, row) = r.pick(&rows);
+                let to = Addr::own(issuer);
+                let amount = 1 + r.below(row.amount);
+                let (memo, data) = ("base".to_string(), Vec::new());
+                return Some((
+                    issuer,
+                    if r.below(4) == 0 || from == to {
+                        Action::IssuerEvent { token, from, to: Addr::own(r.pick(&c.users)), amount, memo, data }
+                    } else {
+                        Action::BaseTransfer { token, from, to, amount, memo, data, flags: 0, terms: 0 }
+                    },
+                ));
+            }
             // With nothing in any escrow yet, start by sending something.
             0..=3 | 9 | 10 if escrows.is_empty() => 4,
             n => n,
@@ -613,6 +889,15 @@ pub mod fuzz {
                 let mut action = transfer(Addr::own(sender), to, 1 + r.below(have.min(50)), flags);
                 if let (Action::Transfer { data, .. }, 0) = (&mut action, r.below(4)) {
                     *data = c.data.to_vec();
+                }
+                // Now and then stating the terms expected: the right
+                // ones for the model's two offers, or wrong ones.
+                if let (Action::Transfer { terms, to, .. }, 0) = (&mut action, r.below(5)) {
+                    *terms = match to.kind {
+                        TRADING => r.pick(&[EXCHANGE_TERMS, EXCHANGE_TERMS, FUEL_TERMS]),
+                        FUEL => r.pick(&[FUEL_TERMS, FUEL_TERMS, EXCHANGE_TERMS]),
+                        _ => terms::DEFAULT,
+                    };
                 }
                 Some((sender, action))
             }

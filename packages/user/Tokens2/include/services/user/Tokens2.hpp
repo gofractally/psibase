@@ -61,6 +61,10 @@ namespace UserService
       std::uint32_t id         = 0;
       std::uint8_t  precision  = 0;
       std::uint8_t  flags      = 0;
+      /// The groups of actions the token routes to its issuer's service now
+      /// (Proxy bits), and those it may still come to route.
+      std::uint8_t  proxies    = 0;
+      std::uint8_t  may_proxy  = 0;
       /// The token's issuer: the account that created it, for good.
       psibase::AccountNumber issuer;
       /// Issued, retired (destroyed) and authorized.
@@ -70,8 +74,19 @@ namespace UserService
       /// The symbol the symbol service has put on the token; the account
       /// number 0 for none.
       psibase::AccountNumber symbol;
+      /// 0, or the issuance is cancelled and this is the time (seconds) from
+      /// which anyone may sweep what is left of it.
+      std::uint32_t cancelled  = 0;
    };
-   PSIO_REFLECT(Tokens2Token, id, precision, flags, issuer, issued, retired, max_issued, symbol)
+   PSIO_REFLECT(Tokens2Token, id, precision, flags, proxies, may_proxy, issuer, issued, retired, max_issued, symbol, cancelled)
+
+   /// The key of an offer, as `sweep` takes it.
+   struct Tokens2OfferKey
+   {
+      psibase::AccountNumber trustee;
+      std::uint8_t           kind = 0;
+   };
+   PSIO_REFLECT(Tokens2OfferKey, trustee, kind)
 
    class Tokens2 : public psibase::Service
    {
@@ -120,13 +135,26 @@ namespace UserService
       {
          static constexpr std::uint8_t unrecallable    = 1 << 0;
          static constexpr std::uint8_t unfreezable     = 1 << 1;
-         /// The issuer approves its holders (`accept`).
-         static constexpr std::uint8_t approvesHolders = 1 << 2;
-         /// The issuer gave that up, for good.
-         static constexpr std::uint8_t openToAll       = 1 << 3;
+         /// The issuer gave up cancelling the issuance.
+         static constexpr std::uint8_t uncancellable   = 1 << 2;
          /// The issuer may read every balance and transfer of the token:
          /// given when the token is created (`createWith`) or never.
          static constexpr std::uint8_t issuerSeesAll   = 1 << 4;
+      };
+
+      /// Issuer overrides: the groups of actions a token routes to its
+      /// issuer's service (`Tokens2Token::proxies`, `may_proxy`).
+      struct Proxy
+      {
+         /// `transfer` and `burn`.
+         static constexpr std::uint8_t transfer = 0x01;
+         /// `accept`: the issuer approves its holders. A token without this
+         /// bit in `may_proxy` is open to all.
+         static constexpr std::uint8_t accept   = 0x02;
+         /// `setOrder` and `setOffer`.
+         static constexpr std::uint8_t setUp    = 0x04;
+         /// `getBalance` and `getEscrow`.
+         static constexpr std::uint8_t read     = 0x08;
       };
 
       /// What a token's issuer has recorded for an account (`setHolder`).
@@ -151,9 +179,15 @@ namespace UserService
       /// Creates a token and gives its number. The sender is its issuer,
       /// for good. The token starts with no setting.
       std::uint32_t create(Precision precision, Quantity max_issued);
-      /// `create`, with the settings the token starts with (TokenFlag bits).
-      /// `issuerSeesAll` is given here or never.
-      std::uint32_t createWith(Precision precision, Quantity max_issued, std::uint8_t settings);
+      /// `create`, with the settings the token starts with (TokenFlag bits;
+      /// `issuerSeesAll` is given here or never) and the groups of actions
+      /// its issuer may come to proxy (Proxy bits; given here or never). A
+      /// token that may be proxied keeps the issuer's rights to take, to
+      /// freeze and to cancel, and lets its issuer see all.
+      std::uint32_t createWith(Precision    precision,
+                               Quantity     max_issued,
+                               std::uint8_t settings,
+                               std::uint8_t may_proxy);
       /// The same as `transfer` from `{sender, sender, unissued}` to the
       /// sender's own balance: only the token's issuer can.
       void mint(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
@@ -161,25 +195,59 @@ namespace UserService
       /// issuer, retired}`, which nothing leaves.
       void burn(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
       /// Moves `amount` of a token from one address to another: the one rule
-      /// by which funds move. `flags` are Flag bits.
+      /// by which funds move. `flags` are Flag bits. `terms`: the terms the
+      /// sender expects of the escrow it pays into, 0 for nothing stated;
+      /// stated, the transfer is refused where `to` is an escrow in somebody
+      /// else's namespace whose terms are not exactly these. Proxied where
+      /// the token routes transfers to its issuer's service.
       void transfer(std::uint32_t             token_id,
                     Tokens2Address            from,
                     Tokens2Address            to,
                     Quantity                  amount,
                     psibase::Memo             memo,
                     std::vector<std::uint8_t> data,
-                    std::uint8_t              flags);
-      /// `transfer`, stating the terms the depositor expects of the escrow it
-      /// pays into: refused where `to` is an escrow in somebody else's
-      /// namespace whose terms are not exactly `terms`.
-      void deposit(std::uint32_t             token_id,
-                   Tokens2Address            from,
-                   Tokens2Address            to,
-                   Quantity                  amount,
-                   psibase::Memo             memo,
-                   std::vector<std::uint8_t> data,
-                   std::uint8_t              flags,
-                   std::uint8_t              terms);
+                    std::uint8_t              flags,
+                    std::uint8_t              terms);
+      /// The base actions: the built-in rule, never proxied, for the token's
+      /// issuer only (sender == issuer is the whole authentication) and only
+      /// while the token proxies the action's group.
+      void baseTransfer(std::uint32_t             token_id,
+                        Tokens2Address            from,
+                        Tokens2Address            to,
+                        Quantity                  amount,
+                        psibase::Memo             memo,
+                        std::vector<std::uint8_t> data,
+                        std::uint8_t              flags,
+                        std::uint8_t              terms);
+      void baseSetOrder(std::uint32_t               token_id,
+                        Tokens2Address              address,
+                        bool                        on,
+                        std::optional<std::uint8_t> terms);
+      void baseSetOffer(std::uint32_t token_id, std::uint8_t kind, std::optional<std::uint8_t> terms);
+      Quantity baseGetEscrow(std::uint32_t token_id, Tokens2Address address);
+      /// The issuer's own account of a movement of a token whose transfers
+      /// its service runs: emitted as this service's transfer event with
+      /// flag 128. Changes nothing stored; never a merkle event.
+      void issuerEvent(std::uint32_t             token_id,
+                       Tokens2Address            from,
+                       Tokens2Address            to,
+                       Quantity                  amount,
+                       psibase::Memo             memo,
+                       std::vector<std::uint8_t> data);
+      /// What the token proxies (Proxy bits), within what it may proxy.
+      void setProxies(std::uint32_t token_id, std::uint8_t proxies);
+      /// The issuer gives up, for good, the right to proxy these groups.
+      void giveUpProxy(std::uint32_t token_id, std::uint8_t bits);
+      /// Cancels the issuance, for good: every action of the token is refused
+      /// from now on, and what is stored of it is swept, by the issuer at
+      /// once and by anyone after `days` (0 to 30).
+      void cancel(std::uint32_t token_id, std::uint8_t days);
+      /// Removes what is stored of a cancelled token: at most 32 things.
+      void sweep(std::uint32_t                       token_id,
+                 std::vector<Tokens2Address>         rows,
+                 std::vector<Tokens2OfferKey>        offers,
+                 std::vector<psibase::AccountNumber> holders,
+                 bool                                record);
       /// Sets or clears the sender's own standing order for merkle events on
       /// an address it is a party of; where the address has no row, its
       /// trustee's call opens it, empty, with `terms`.
@@ -192,9 +260,8 @@ namespace UserService
       /// Accepting a token: the sender agrees to the terms of the token's
       /// issuer and may hold the token from now on (its own balance, which
       /// this opens, and what it holds for others). Fails where the issuer
-      /// rejected the sender in advance, or approves its holders and did not
-      /// approve this one (in advance, or when its service is asked:
-      /// `holderAsks(token_id, account)` on the issuer's account).
+      /// rejected the sender in advance, or proxies `accept` and its service
+      /// (`onAccept(token_id, account)` on the issuer's account) refuses.
       void accept(std::uint32_t token_id);
       /// The token's issuer records, in advance of an account's accepting the
       /// token, that it is approved or rejected, or takes the record away:
@@ -221,6 +288,8 @@ namespace UserService
       /// What is at an address; answered to its trustee and its beneficiary,
       /// and to the issuer of a token created with `issuerSeesAll`.
       Quantity getEscrow(std::uint32_t token_id, Tokens2Address address);
+      /// `getEscrow` asked for `asker`: only this service's query service.
+      Quantity readAs(std::uint32_t token_id, psibase::AccountNumber asker, Tokens2Address address);
       std::optional<std::uint8_t> getOffer(std::uint32_t          token_id,
                                            psibase::AccountNumber account,
                                            std::uint8_t           kind);
@@ -259,11 +328,19 @@ namespace UserService
    PSIO_REFLECT(Tokens2,
       method(init),
       method(create, precision, max_issued),
-      method(createWith, precision, max_issued, settings),
+      method(createWith, precision, max_issued, settings, may_proxy),
       method(mint, token_id, amount, memo),
       method(burn, token_id, amount, memo),
-      method(transfer, token_id, from, to, amount, memo, data, flags),
-      method(deposit, token_id, from, to, amount, memo, data, flags, terms),
+      method(transfer, token_id, from, to, amount, memo, data, flags, terms),
+      method(baseTransfer, token_id, from, to, amount, memo, data, flags, terms),
+      method(baseSetOrder, token_id, address, on, terms),
+      method(baseSetOffer, token_id, kind, terms),
+      method(baseGetEscrow, token_id, address),
+      method(issuerEvent, token_id, from, to, amount, memo, data),
+      method(setProxies, token_id, proxies),
+      method(giveUpProxy, token_id, bits),
+      method(cancel, token_id, days),
+      method(sweep, token_id, rows, offers, holders, record),
       method(setOrder, token_id, address, on, terms),
       method(freeze, token_id, address, frozen),
       method(accept, token_id),
@@ -277,6 +354,7 @@ namespace UserService
       method(getToken, token_id),
       method(getBalance, token_id, account),
       method(getEscrow, token_id, address),
+      method(readAs, token_id, asker, address),
       method(getOffer, token_id, account, kind),
    );
    PSIBASE_REFLECT_HISTORY_EVENTS(Tokens2,

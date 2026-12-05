@@ -332,7 +332,7 @@ class Bench:
         fuel = int(a.fuel * 10000)
         node.push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
                     'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', name, 31),
-                             'amount': {'value': fuel}, 'memo': 'fuel', 'data': '', 'flags': 0}}
+                             'amount': {'value': fuel}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}
                    for name in names + ['transact']], name='fuel')
         first = names[0]
         node.push([{'sender': first, 'service': 'tokens', 'method': 'create',

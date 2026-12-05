@@ -331,6 +331,14 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
                 format!("Received from {}", n(fh))
             }
         }
+        // The issuer's own account of a movement in books it keeps.
+        "reported" => {
+            if fh == me {
+                format!("Sent to {}, reported by the issuer's contract", n(th))
+            } else {
+                format!("Received from {}, reported by the issuer's contract", n(fh))
+            }
+        }
         // Into a transfer that waits: its sender holds it for its
         // receiver. An entry says what happened, not how things stand now.
         "credited" => {

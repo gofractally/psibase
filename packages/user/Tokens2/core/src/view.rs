@@ -38,6 +38,13 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct TokenInfo {
     pub precision: u8,
     pub flags: u8,
+    /// `proxy` bits: what the token routes to its issuer's service now,
+    /// and what it may still come to route.
+    pub proxies: u8,
+    pub may_proxy: u8,
+    /// 0, or the issuance is cancelled and this is the time (seconds)
+    /// from which anyone may sweep it.
+    pub cancelled: u32,
     /// The token's issuer: the account that created it.
     pub issuer: Account,
     pub issued: Amount,
@@ -116,12 +123,16 @@ pub struct View {
 
 fn token_info<L: LedgerRead>(l: &L, id: Tid) -> Option<TokenInfo> {
     let t = l.token(id)?;
+    let totals = l.totals(id);
     Some(TokenInfo {
         precision: t.precision,
         flags: t.flags,
+        proxies: t.proxies,
+        may_proxy: t.may_proxy,
+        cancelled: t.cancelled,
         issuer: t.issuer,
-        issued: t.issued,
-        retired: t.retired,
+        issued: totals.issued,
+        retired: totals.retired,
         max_issued: t.max_issued,
         icon: l.icon(id),
         symbol: t.symbol,
@@ -381,9 +392,32 @@ impl View {
                     t.symbol = *symbol;
                 }
             }
-            Event::Transferred { token, from, to, to_terms, amount, .. } => {
-                ok &= self.leave(*token, from, *amount);
-                self.arrive(*token, to, *to_terms, *amount);
+            Event::ProxiesSet { token, proxies, may_proxy } => {
+                if let Some(t) = self.tokens.get_mut(token) {
+                    t.proxies = *proxies;
+                    t.may_proxy = *may_proxy;
+                }
+            }
+            Event::Cancelled { token, deadline } => {
+                if let Some(t) = self.tokens.get_mut(token) {
+                    t.cancelled = *deadline;
+                }
+            }
+            Event::Swept { token, addr } => {
+                if self.holds(*token, addr) {
+                    self.rows.remove(&(*token, *addr));
+                }
+            }
+            Event::TokenRemoved { token } => {
+                self.tokens.remove(token);
+            }
+            Event::Transferred { token, from, to, to_terms, amount, flags, .. } => {
+                // (The issuer's own account of a movement in its own
+                // books: an entry of history, and no row of this service.)
+                if flags & crate::flag::BY_ISSUER == 0 {
+                    ok &= self.leave(*token, from, *amount);
+                    self.arrive(*token, to, *to_terms, *amount);
+                }
                 if me != 0 && (from.has(me) || to.has(me)) {
                     self.moves = self.moves.wrapping_add(1);
                 }
@@ -416,7 +450,7 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(11).u64(self.me).u32(self.block).u32(self.since).u32(self.moves);
+        w.u8(12).u64(self.me).u32(self.block).u32(self.since).u32(self.moves);
         for end in [self.reach.mine, self.reach.held] {
             match end {
                 Some((token, account, kind, tag)) => w.u8(1).u32(token).u64(account).u8(kind).u128(tag),
@@ -425,7 +459,8 @@ impl View {
         }
         w.u32(self.tokens.len() as u32);
         for (id, t) in &self.tokens {
-            w.u32(*id).u8(t.precision).u8(t.flags).u64(t.issuer).u64(t.issued).u64(t.retired);
+            w.u32(*id).u8(t.precision).u8(t.flags).u8(t.proxies).u8(t.may_proxy).u32(t.cancelled);
+            w.u64(t.issuer).u64(t.issued).u64(t.retired);
             w.u64(t.max_issued);
             match &t.icon {
                 Some(hash) => w.u8(1).hash(hash),
@@ -447,7 +482,7 @@ impl View {
 
     pub fn from_bytes(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes);
-        if r.u8()? != 11 {
+        if r.u8()? != 12 {
             return None;
         }
         let mut v =
@@ -467,6 +502,9 @@ impl View {
             let info = TokenInfo {
                 precision: r.u8()?,
                 flags: r.u8()?,
+                proxies: r.u8()?,
+                may_proxy: r.u8()?,
+                cancelled: r.u32()?,
                 issuer: r.u64()?,
                 issued: r.u64()?,
                 retired: r.u64()?,

@@ -151,7 +151,7 @@ namespace
       if (amount.value > 0)
          to<Tokens2>().transfer(token, std::move(from), std::move(to_), amount,
                                 psibase::Memo{std::string{memo}}, std::vector<std::uint8_t>{},
-                                std::uint8_t{0});
+                                std::uint8_t{0}, std::uint8_t{0});
    }
 }  // namespace
 

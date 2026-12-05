@@ -1,11 +1,55 @@
+import { Link } from "react-router-dom";
+
 import { Actions } from "@/components/actions";
 import { Panel, PanelHeading } from "@/components/screen";
 import { Banner, Summary, TokenList, tokenRows } from "@/components/token-list";
 
 import { useIsDesktop } from "@/hooks/use-is-desktop";
+import { type KeptBalance, useIssuerKept } from "@/hooks/use-issuer-kept";
 import { useWallet } from "@/hooks/use-wallet";
+import { formatAmount } from "@/lib/decimal";
+import { tokenName } from "@/lib/wallet";
 
 import { TokenScreen } from "./token";
+
+/**
+ * BALANCES KEPT BY ITS ISSUER: tokens whose balances are in their
+ * issuer's contract, not in the network's ledger. They are in none of
+ * the wallet's lists; the ones the user opened on this device are shown
+ * here, each with what the issuer's contract answers now.
+ */
+const IssuerKept = ({ kept }: { kept: KeptBalance[] }) =>
+    kept.length === 0 ? null : (
+        <Panel data-testid="issuer-kept">
+            <PanelHeading>Balances kept by its issuer</PanelHeading>
+            <ul>
+                {kept.map(({ token, amount }) => (
+                    <li key={token.id}>
+                        <Link
+                            to={`/token/${token.id}`}
+                            data-testid="issuer-kept-row"
+                            data-token={token.id}
+                            className="hover:bg-muted/60 flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5"
+                        >
+                            <div className="min-w-0">
+                                <div className="font-semibold">
+                                    {tokenName(token.id)}
+                                </div>
+                                <div className="text-muted-foreground text-xs">
+                                    kept by {token.issuer}
+                                </div>
+                            </div>
+                            <div className="font-semibold tabular-nums">
+                                {amount === undefined
+                                    ? "…"
+                                    : formatAmount(amount)}
+                            </div>
+                        </Link>
+                    </li>
+                ))}
+            </ul>
+        </Panel>
+    );
 
 /**
  * The first screen answers "what do I have?": one row per token, and
@@ -20,6 +64,7 @@ export const Home = () => {
     const { user, wallet } = useWallet();
     const desktop = useIsDesktop();
     const rows = tokenRows(wallet, user);
+    const kept = useIssuerKept(user);
 
     if (desktop) {
         return rows.length > 0 ? (
@@ -55,6 +100,7 @@ export const Home = () => {
                 <PanelHeading>Your tokens</PanelHeading>
                 <TokenList wallet={wallet} user={user} rows={rows} />
             </Panel>
+            <IssuerKept kept={kept} />
         </div>
     );
 };

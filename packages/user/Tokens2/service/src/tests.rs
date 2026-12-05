@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use tokens2_core::actions::Action;
 use tokens2_core::events::{self, Audience, Event, Kind};
 use tokens2_core::ledger::{Addr, Ledger};
-use tokens2_core::model::fuzz::{likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, TRADING};
+use tokens2_core::model::fuzz::{handler, likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, TRADING};
 use tokens2_core::model::MemLedger;
 use tokens2_core::{flag, kind, orders, terms, Account, State, Tid};
 
@@ -53,13 +53,13 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
     // first.
     let text = |memo: String| Memo::new(memo).map_err(|_| OUT_OF_RANGE.to_string());
     match action.clone() {
-        Action::Create { precision, max_issued, flags } => {
+        Action::Create { precision, max_issued, flags, may_proxy } => {
             let precision = Precision::new(precision).map_err(|_| OUT_OF_RANGE.to_string())?;
             // (`create` is `createWith` no settings.)
-            let r = if flags == 0 {
+            let r = if flags == 0 && may_proxy == 0 {
                 w.create(precision, Quantity::new(max_issued))
             } else {
-                w.createWith(precision, Quantity::new(max_issued), flags)
+                w.createWith(precision, Quantity::new(max_issued), flags, may_proxy)
             };
             match r.trace.error_text() {
                 Some(error) => Err(error),
@@ -68,16 +68,7 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
         }
         Action::Mint { token, amount, memo } => done(w.mint(token, amount.into(), text(memo)?)),
         Action::Burn { token, amount, memo } => done(w.burn(token, amount.into(), text(memo)?)),
-        Action::Transfer { token, from, to, amount, memo, data, flags } => done(w.transfer(
-            token,
-            Address::of(&from),
-            Address::of(&to),
-            amount.into(),
-            text(memo)?,
-            data,
-            flags,
-        )),
-        Action::Deposit { token, from, to, amount, memo, data, flags, terms } => done(w.deposit(
+        Action::Transfer { token, from, to, amount, memo, data, flags, terms } => done(w.transfer(
             token,
             Address::of(&from),
             Address::of(&to),
@@ -87,6 +78,43 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Option<Tid>, 
             flags,
             terms,
         )),
+        Action::BaseTransfer { token, from, to, amount, memo, data, flags, terms } => done(w.baseTransfer(
+            token,
+            Address::of(&from),
+            Address::of(&to),
+            amount.into(),
+            text(memo)?,
+            data,
+            flags,
+            terms,
+        )),
+        Action::BaseSetOrder { token, addr, on, terms } => done(w.baseSetOrder(token, Address::of(&addr), on, terms)),
+        Action::BaseSetOffer { token, kind, terms } => done(w.baseSetOffer(token, kind, terms)),
+        Action::IssuerEvent { token, from, to, amount, memo, data } => {
+            done(w.issuerEvent(token, Address::of(&from), Address::of(&to), amount.into(), text(memo)?, data))
+        }
+        Action::SetProxies { token, proxies } => done(w.setProxies(token, proxies)),
+        Action::GiveUpProxy { token, bits } => done(w.giveUpProxy(token, bits)),
+        Action::Cancel { token, days } => done(w.cancel(token, days)),
+        Action::Sweep { token, items } => {
+            use tokens2_core::actions::SweepItem;
+            // (The action takes the rows, the offers, the holders and
+            // then the record: a sequence in another order is sent in
+            // that order, and the model is played the same.)
+            let mut rows = Vec::new();
+            let mut offers = Vec::new();
+            let mut holders = Vec::new();
+            let mut record = false;
+            for item in items {
+                match item {
+                    SweepItem::Row(addr) => rows.push(Address::of(&addr)),
+                    SweepItem::Offer { trustee, kind } => offers.push(crate::OfferKey { trustee: n(trustee), kind }),
+                    SweepItem::Holder(account) => holders.push(n(account)),
+                    SweepItem::Record => record = true,
+                }
+            }
+            done(w.sweep(token, rows, offers, holders, record))
+        }
         Action::SetOrder { token, addr, on, terms } => done(w.setOrder(token, Address::of(&addr), on, terms)),
         Action::Freeze { token, addr, frozen } => done(w.freeze(token, Address::of(&addr), frozen)),
         Action::SetState { token, state } => done(w.setState(token, state as u8)),
@@ -160,12 +188,15 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     for row in tokens {
         let t = &s.tokens[&row.id];
         assert_eq!(
-            (row.precision, row.flags, row.issuer.value, row.issued, row.retired, row.max_issued, row.symbol.value),
-            (t.precision, t.flags, t.issuer, t.issued, t.retired, t.max_issued, t.symbol),
+            (row.precision, row.flags, row.proxies, row.may_proxy, row.issuer.value, row.max_issued, row.symbol.value, row.cancelled),
+            (t.precision, t.flags, t.proxies, t.may_proxy, t.issuer, t.max_issued, t.symbol, t.cancelled),
             "token {} at {at}",
             row.id
         );
     }
+    let totals: Vec<_> = chain.open::<_, TotalsTable>().get_index_pk().iter().map(|r| (r.token, r.issued, r.retired)).collect();
+    let expected: Vec<_> = s.totals.iter().map(|(token, t)| (*token, t.issued, t.retired)).collect();
+    assert_eq!(totals, expected, "totals at {at}");
 
     let rows: Vec<_> = chain.open::<_, AddressTable>().get_index_pk().iter().collect();
     assert_eq!(rows.len(), s.rows.len(), "address rows at {at}");
@@ -218,7 +249,7 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     assert_eq!(settings.last_token, s.config.last_token);
 }
 
-#[psibase::test_case(packages("Tokens2"))]
+#[psibase::test_case(packages("Tokens2", "T2Issuers"))]
 fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let users = [account!("alice"), account!("bob"), account!("carol"), account!("dave")];
     let exchange = account!("exchange");
@@ -249,6 +280,20 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     model.accounts.extend(cast.users);
     model.accounts.extend([cast.service, cast.symbols, cast.exchange, cast.vserver]);
 
+    // PROXIED TOKENS: EVERY ACCOUNT THAT MAY ISSUE A TOKEN IN THE SEQUENCE
+    // IS A SERVICE that answers what the model's handler answers
+    // (`fuzz::handler`; on the chain the code of `t2-fuzz`, put on each
+    // account). The token service's own account is left as it is, and
+    // so is `vserver`'s (the node itself calls a service on that name at
+    // every block): a token one of those issued and proxied asks an
+    // account that has no handler, which is a refusal on both sides, in
+    // each side's own words.
+    let fuzz_code = wasm_of(&chain, account!("t2-fuzz"));
+    for account in users.into_iter().chain([exchange, symbols]) {
+        chain.deploy_service(account, &fuzz_code)?;
+        model.issuer_services.insert(account.value, handler());
+    }
+
     // Whatever setting the chain up emitted is not this test's.
     chain.finish_block();
     chain.take_events();
@@ -259,14 +304,17 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     let mut waited = 0;
     let mut offered = 0;
     let mut accepted = 0;
+    let mut proxied = false;
     let mut refused = std::collections::BTreeMap::new();
     for step in 0..900 {
         let (sender, action) = if tokens.len() < 3 {
             let owner = cast.users[tokens.len() % 2];
             if step % 2 == 0 || tokens.is_empty() {
-                // (The second lets its issuer see all.)
-                let flags = if tokens.len() == 1 { tokens2_core::token_flag::ISSUER_SEES_ALL } else { 0 };
-                (owner, Action::Create { precision: 4, max_issued: 1_000_000, flags })
+                // (The second lets its issuer see all; the third may be
+                // proxied in every way.)
+                let flags = if tokens.is_empty() { 0 } else { tokens2_core::token_flag::ISSUER_SEES_ALL };
+                let may_proxy = if tokens.len() == 2 { tokens2_core::proxy::ALL } else { 0 };
+                (owner, Action::Create { precision: 4, max_issued: 1_000_000, flags, may_proxy })
             } else {
                 (owner, Action::Mint { token: *tokens.last().unwrap(), amount: 500, memo: String::new() })
             }
@@ -291,11 +339,34 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
             } else {
                 (cast.vserver, Action::SetOffer { token, kind: FUEL, terms: Some(FUEL_TERMS) })
             }
+        } else if model.state.totals[&tokens[2]].issued == 0 {
+            let token = tokens[2];
+            (model.state.tokens[&token].issuer, Action::Mint { token, amount: 500, memo: String::new() })
+        } else if !proxied {
+            // The third token proxies its transfers from here on.
+            proxied = true;
+            let token = tokens[2];
+            (model.state.tokens[&token].issuer, Action::SetProxies { token, proxies: tokens2_core::proxy::TRANSFER })
         } else {
             match (r.below(4) != 0).then(|| likely_action(&mut r, &cast, &model)).flatten() {
                 Some(chosen) => chosen,
                 None => random_action(&mut r, &cast, &tokens),
             }
+        };
+        // (`sweep` takes the rows, the offers, the holders and then the
+        // record: both sides are played that order.)
+        let action = match action {
+            Action::Sweep { token, mut items } => {
+                use tokens2_core::actions::SweepItem;
+                items.sort_by_key(|item| match item {
+                    SweepItem::Row(_) => 0,
+                    SweepItem::Offer { .. } => 1,
+                    SweepItem::Holder(_) => 2,
+                    SweepItem::Record => 3,
+                });
+                Action::Sweep { token, items }
+            }
+            other => other,
         };
 
         // The chain goes first: a transfer that waits is named by a tag
@@ -306,6 +377,12 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
         model.tags = waiting(&chain).difference(&before).copied().collect();
         waited += model.tags.len();
         assert!(model.tags.len() <= 1, "step {step}: one action made {} waiting transfers", model.tags.len());
+        // (A cancellation's deadline is counted from the chain's block
+        // time: the model is given the time the chain had.)
+        if let (Action::Cancel { token, days }, Ok(_)) = (&action, &actual) {
+            let record = chain.open::<_, TokenTable>().get_index_pk().get(token).unwrap();
+            model.time = record.cancelled - u32::from(*days) * 86_400;
+        }
         let expected = model.push(sender, &action);
         assert!(model.tags.is_empty(), "step {step}: {action:?} waits on the chain and not in the model");
         match (&expected, &actual) {
@@ -318,7 +395,7 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
                 // every issuer of this test is, the refusal on the chain
                 // is the node's: the issuer's account has no service to
                 // call. The model's word for it is its own.)
-                let asked = *error == tokens2_core::Error::NotApproved;
+                let asked = matches!(error, tokens2_core::Error::NotApproved | tokens2_core::Error::Refused);
                 assert!(
                     text == OUT_OF_RANGE || text.contains(error.message()) || asked,
                     "step {step}: {action:?}: {text}"
@@ -347,6 +424,9 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
     println!("{agreed_ok} actions succeeded on both; {waited} transfers waited; refused: {refused:?}");
     assert!(agreed_ok > 100, "only {agreed_ok} actions succeeded");
     assert!(waited >= 10, "only {waited} transfers waited");
+    let asks = model.asked.len();
+    println!("{asks} questions were put to issuers");
+    assert!(asks >= 20, "only {asks} questions were put to issuers");
     Ok(())
 }
 
@@ -365,7 +445,7 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     a.mint(token, 100.into(), "".into()).get()?;
 
     // To bob, who has never seen the token: it waits.
-    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), "rent".into(), vec![], 0).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), "rent".into(), vec![], 0, 0).get()?;
     let waiting: Vec<_> = pending_rows(&chain);
     assert_eq!(waiting.len(), 1);
     // The row holds the amount, the terms and the orders; not the memo.
@@ -407,20 +487,20 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
 
     // Bob accepts: he moves the waiting transfer to his own balance.
     let b = Wrapper::push_from(&chain, bob);
-    b.transfer(token, escrow.clone(), Address::own(bob), 30.into(), "".into(), vec![], 0).get()?;
+    b.transfer(token, escrow.clone(), Address::own(bob), 30.into(), "".into(), vec![], 0, 0).get()?;
     assert_eq!(b.getBalance(token, bob).get()?.value, 30);
     assert_eq!(pending_rows(&chain).len(), 0);
 
     // Bob says he accepts the token: the next one lands.
     b.accept(token).get()?;
     b.setState(token, State::Accept as u8).get()?;
-    a.transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], 0).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], 0, 0).get()?;
     assert_eq!(b.getBalance(token, bob).get()?.value, 35);
 
     // An escrow the token's issuer is no party to: what bob sent carol,
     // which waits for her. The issuer of this token (not created to let
     // its issuer see all) is refused, as any account that is no party.
-    b.transfer(token, Address::own(bob), Address::own(carol), 10.into(), "".into(), vec![], 0).get()?;
+    b.transfer(token, Address::own(bob), Address::own(carol), 10.into(), "".into(), vec![], 0, 0).get()?;
     let waiting: Vec<_> = pending_rows(&chain);
     assert_eq!(waiting.len(), 1);
     let between = Address {
@@ -435,10 +515,10 @@ fn reads_for_other_services(chain: psibase::Chain) -> Result<(), psibase::Error>
     assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")));
 
     // `data` has to be pjson, and a tag 32 hex digits.
-    let not_pjson = a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), vec![0xff; 5], 0);
+    let not_pjson = a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), vec![0xff; 5], 0, 0);
     assert!(not_pjson.trace.error_text().is_some_and(|e| e.contains("not valid pjson")), "{:?}", not_pjson.trace.error_text());
     let pjson = psio::pjson::to_pjson(&7u32);
-    a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), pjson, 0).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), pjson, 0, 0).get()?;
     let bad = Address { tag: "12".into(), ..escrow };
     let refused = a.getEscrow(token, bad);
     assert!(refused.trace.error_text().is_some_and(|e| e.contains("not an address")));
@@ -482,14 +562,14 @@ fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Re
     }
 
     let send = |to: AccountNumber, amount: u64, memo: &str| {
-        a.transfer(token, Address::own(alice), Address::own(to), amount.into(), Memo::new(memo.into()).unwrap(), vec![], 0).get()
+        a.transfer(token, Address::own(alice), Address::own(to), amount.into(), Memo::new(memo.into()).unwrap(), vec![], 0, 0).get()
     };
     // Bob, who will be in nearly every row of the one token, is sent a
     // little of the other one before all that and again after it. (He has
     // said nothing about that token, so it waits for him: a movement that
     // names him all the same.)
     let rare = |memo: &str| {
-        a.transfer(other, Address::own(alice), Address::own(bob), 1.into(), Memo::new(memo.into()).unwrap(), vec![], 0).get()
+        a.transfer(other, Address::own(alice), Address::own(bob), 1.into(), Memo::new(memo.into()).unwrap(), vec![], 0, 0).get()
     };
     rare("rare")?;
     // Carol's first movement comes before the others' traffic, her other
@@ -503,7 +583,7 @@ fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Re
     }
     send(carol, 200, "second")?;
     Wrapper::push_from(&chain, carol)
-        .transfer(token, Address::own(carol), Address::own(bob), 50.into(), Memo::new("back".into()).unwrap(), vec![], 0)
+        .transfer(token, Address::own(carol), Address::own(bob), 50.into(), Memo::new("back".into()).unwrap(), vec![], 0, 0)
         .get()?;
     rare("rare again")?;
     chain.finish_block();
@@ -586,7 +666,7 @@ fn transfers_in_one_transaction_wait_apart_unless_alike_in_everything(chain: psi
     a.mint(token, 500.into(), "".into()).get()?;
 
     let to_bob = |amount: u64| {
-        Wrapper::pack_from(alice).transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new("rent".into()).unwrap(), vec![], 0)
+        Wrapper::pack_from(alice).transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new("rent".into()).unwrap(), vec![], 0, 0)
     };
     let waiting = || -> Vec<u64> {
         let mut amounts: Vec<u64> = pending_rows(&chain).iter().map(|row| row.amount).collect();
@@ -608,7 +688,7 @@ fn transfers_in_one_transaction_wait_apart_unless_alike_in_everything(chain: psi
     let rows: Vec<_> = pending_rows(&chain);
     let thirty = rows.iter().find(|row| row.amount == 30).unwrap();
     let from = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(whole(thirty.tag_hi, thirty.tag_lo)) };
-    Wrapper::push_from(&chain, bob).transfer(token, from, Address::own(bob), 30.into(), Memo::new("".into()).unwrap(), vec![], 0).get()?;
+    Wrapper::push_from(&chain, bob).transfer(token, from, Address::own(bob), 30.into(), Memo::new("".into()).unwrap(), vec![], 0, 0).get()?;
     assert_eq!(waiting(), [40, 50]);
     Ok(())
 }
@@ -632,7 +712,7 @@ fn history_keeps_a_waiting_transfers_own_tag_when_it_is_passed_on(chain: psibase
     a.mint(token, 100.into(), "".into()).get()?;
 
     // To bob, who has never seen the token: it waits under a tag.
-    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), Memo::new("first".into()).unwrap(), vec![], 0).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), Memo::new("first".into()).unwrap(), vec![], 0, 0).get()?;
     let waiting: Vec<_> = pending_rows(&chain);
     assert_eq!(waiting.len(), 1);
     let first_tag = crate::tag_text(whole(waiting[0].tag_hi, waiting[0].tag_lo));
@@ -640,7 +720,7 @@ fn history_keeps_a_waiting_transfers_own_tag_when_it_is_passed_on(chain: psibase
     // her, under a tag of its own.
     let from = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: first_tag.clone() };
     Wrapper::push_from(&chain, bob)
-        .transfer(token, from, Address::own(carol), 30.into(), Memo::new("on".into()).unwrap(), vec![], 0)
+        .transfer(token, from, Address::own(carol), 30.into(), Memo::new("on".into()).unwrap(), vec![], 0, 0)
         .get()?;
     let waiting: Vec<_> = pending_rows(&chain);
     assert_eq!(waiting.len(), 1);
@@ -702,12 +782,12 @@ fn an_accounts_two_lists_are_read_a_page_at_a_time_in_the_order_of_their_keys(ch
     // escrow of her own kind, and 7 of the third.
     b.accept(tokens[0]).get()?;
     b.setState(tokens[0], State::Accept as u8).get()?;
-    a.transfer(tokens[0], Address::own(alice), Address::own(bob), 11.into(), memo(""), vec![], 0).get()?;
-    a.transfer(tokens[1], Address::own(alice), Address::own(bob), 12.into(), memo("a"), vec![], 0).get()?;
-    a.transfer(tokens[1], Address::own(alice), Address::own(bob), 13.into(), memo("b"), vec![], 0).get()?;
+    a.transfer(tokens[0], Address::own(alice), Address::own(bob), 11.into(), memo(""), vec![], 0, 0).get()?;
+    a.transfer(tokens[1], Address::own(alice), Address::own(bob), 12.into(), memo("a"), vec![], 0, 0).get()?;
+    a.transfer(tokens[1], Address::own(alice), Address::own(bob), 13.into(), memo("b"), vec![], 0, 0).get()?;
     let kept = |token: u32| Address { trustee: alice, beneficiary: bob, kind: kind::FIRST_FREE, tag: String::new() }.pipe(|addr| (token, addr));
     for (token, amount) in [(tokens[1], 5u64), (tokens[2], 7)] {
-        a.transfer(token, Address::own(alice), kept(token).1, amount.into(), memo(""), vec![], 0).get()?;
+        a.transfer(token, Address::own(alice), kept(token).1, amount.into(), memo(""), vec![], 0, 0).get()?;
     }
     chain.finish_block();
 
@@ -867,7 +947,7 @@ fn a_transfers_data_is_well_formed_pjson(chain: psibase::Chain) -> Result<(), ps
     a.mint(token, 10_000.into(), "".into()).get()?;
     Wrapper::push_from(&chain, bob).accept(token).get()?;
     Wrapper::push_from(&chain, bob).setState(token, State::Accept as u8).get()?;
-    let send = |data: Vec<u8>| a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), data, 0);
+    let send = |data: Vec<u8>| a.transfer(token, Address::own(alice), Address::own(bob), 1.into(), "".into(), data, 0, 0);
     let bytes = |hex: &str| -> Vec<u8> { (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect() };
 
     // What the encoders write is canonical, and it is what the wallet's
@@ -939,7 +1019,7 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
     a.mint(token, 10_000.into(), "".into()).get()?;
     // Two transfers wait for bob, who has said nothing about the token.
     for (amount, memo) in [(30u64, "first"), (40, "second")] {
-        a.transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new(memo.into()).unwrap(), vec![], 0).get()?;
+        a.transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new(memo.into()).unwrap(), vec![], 0, 0).get()?;
     }
     chain.finish_block();
 
@@ -1037,7 +1117,7 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
     Ok(())
 }
 
-/// What this service's wasm may be at most: the numbers it had when the
+/// What this service's MEMORY may be at most: the numbers it had when the
 /// limit was set (2026-12-02, the build of that day's head).
 ///
 /// The owner's rule for this service: "the tokens goal of staying under 64k
@@ -1062,32 +1142,28 @@ mod footprint {
     /// Places in the code that can grow the memory (`memory.grow`). To
     /// become 0: then the module cannot grow, by construction.
     pub const GROW_SITES: usize = 1;
-    /// Bytes of code, of data (which is copied into memory at every
-    /// start), and of the whole module, with a little room for a
-    /// different compiler release.
+    /// Bytes of data, which is copied into memory at every start (22,513
+    /// on arm64 and 22,635 on x86 when the limit was set).
     ///
-    /// - When the limits were set: 208,167, 22,513 and 231,672 built on
-    ///   arm64; 208,139, 22,635 and 231,766 built on x86 (the two
-    ///   differ by about a hundred bytes each way, so a limit has to
-    ///   hold the larger).
-    /// - Raised for each account's list of the tokens it controls (a
-    ///   seventh table, the `nftMoved` action `nft` calls, the list's
-    ///   rules in `core/src/owned.rs`, telling `nft` at install to
-    ///   call): 218,562, 22,655 and 242,266 on arm64. That is 10.4 KB
-    ///   of code and 0.1 KB of data, which the data limit still holds. It is what lets `ownedTokens` read an
-    ///   account's own records where it searched every token before;
-    ///   the memory an action uses for it is one buffer of at most 129
-    ///   entries of four bytes.
-    pub const CODE: usize = 220_000;
+    /// THE WASM'S SIZE IS NOT LIMITED (the owner, 2026-12-06: "size guard
+    /// can be removed for .wasm size"): code may grow, memory may not. The
+    /// test still prints the bytes of code and of the whole module, so
+    /// that the numbers stay in sight. (They were limited to 220,000 and
+    /// 244,000 until issuer overrides and cancelling took the code to
+    /// 248,774 and the module to 272,721.)
     pub const DATA: usize = 23_000;
-    pub const MODULE: usize = 244_000;
 }
 
 /// The wasm of this service as it is installed on the chain: the bytes that
 /// run.
 fn installed_wasm(chain: &Chain) -> Vec<u8> {
+    wasm_of(chain, Wrapper::SERVICE)
+}
+
+/// The wasm installed on `service`'s account.
+pub(crate) fn wasm_of(chain: &Chain, service: AccountNumber) -> Vec<u8> {
     let row: CodeRow = chain
-        .kv_get(DbId::Native, &(CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX, Wrapper::SERVICE))
+        .kv_get(DbId::Native, &(CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX, service))
         .unwrap()
         .expect("the service has code");
     let code: CodeByHashRow = chain
@@ -1098,7 +1174,7 @@ fn installed_wasm(chain: &Chain) -> Vec<u8> {
 }
 
 #[psibase::test_case(packages("Tokens2"))]
-fn the_action_service_is_no_larger_than_it_was(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn the_action_service_uses_no_more_memory_than_it_did(chain: psibase::Chain) -> Result<(), psibase::Error> {
     use wasmparser::{Operator, Parser, Payload};
     let wasm = installed_wasm(&chain);
     let (mut pages, mut maximum, mut memories) = (0u64, None, 0);
@@ -1160,9 +1236,7 @@ fn the_action_service_is_no_larger_than_it_was(chain: psibase::Chain) -> Result<
         "{grow_sites} places in the service can grow its memory; there were {}",
         footprint::GROW_SITES
     );
-    assert!(code <= footprint::CODE, "the service's code is {code} bytes; the limit is {}", footprint::CODE);
     assert!(data <= footprint::DATA, "the service's data is {data} bytes; the limit is {}", footprint::DATA);
-    assert!(wasm.len() <= footprint::MODULE, "the service is {} bytes; the limit is {}", wasm.len(), footprint::MODULE);
     Ok(())
 }
 
@@ -1173,7 +1247,7 @@ fn the_action_service_is_no_larger_than_it_was(chain: psibase::Chain) -> Result<
 /// the actions, the tables, the queries and who each answers.
 #[psibase::test_case(packages("Tokens2"))]
 fn the_issuer_is_an_account_and_what_it_may_read_is_fixed_at_creation(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    use psibase::services::tokens2::{HOLDER_APPROVED, HOLDER_NONE, HOLDER_REJECTED, TOKEN_ISSUER_SEES_ALL};
+    use psibase::services::tokens2::{HOLDER_APPROVED, HOLDER_NONE, HOLDER_REJECTED, PROXY_ACCEPT, TOKEN_ISSUER_SEES_ALL};
     let (alice, bob, carol, dave) = (account!("alice"), account!("bob"), account!("carol"), account!("dave"));
     for account in [alice, bob, carol, dave] {
         chain.new_account(account)?;
@@ -1196,7 +1270,7 @@ fn the_issuer_is_an_account_and_what_it_may_read_is_fixed_at_creation(chain: psi
     // of the first only what she is a party of. The row names her; there
     // is no NFT; the tokens are in her list, which nobody else is told.
     let unseen = a.create(two, 1_000.into()).get()?;
-    let seen = a.createWith(two, 1_000.into(), TOKEN_ISSUER_SEES_ALL).get()?;
+    let seen = a.createWith(two, 1_000.into(), TOKEN_ISSUER_SEES_ALL, 0).get()?;
     for (token, flags) in [(unseen, 0), (seen, TOKEN_ISSUER_SEES_ALL)] {
         let row = Wrapper::push(&chain).getToken(token).get()?.unwrap();
         assert_eq!((row.issuer, row.flags), (alice, flags));
@@ -1225,13 +1299,13 @@ fn the_issuer_is_an_account_and_what_it_may_read_is_fixed_at_creation(chain: psi
     // ACCEPTING. Bob has not accepted either token: what alice sends him
     // is held under her, and he cannot claim it until he accepts.
     for token in [unseen, seen] {
-        a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), "".into(), vec![], 0).get()?;
+        a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), "".into(), vec![], 0, 0).get()?;
         let held = pending_rows(&chain).into_iter().find(|r| r.token == token && r.beneficiary == bob).unwrap();
         let held = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(whole(held.tag_hi, held.tag_lo)) };
-        failed(b.transfer(token, held.clone(), Address::own(bob), 30.into(), "".into(), vec![], 0), "has not accepted this token");
+        failed(b.transfer(token, held.clone(), Address::own(bob), 30.into(), "".into(), vec![], 0, 0), "has not accepted this token");
         failed(b.setState(token, State::Accept as u8), "has not accepted this token");
         b.accept(token).get()?;
-        b.transfer(token, held, Address::own(bob), 30.into(), "".into(), vec![], 0).get()?;
+        b.transfer(token, held, Address::own(bob), 30.into(), "".into(), vec![], 0, 0).get()?;
         b.setState(token, State::Accept as u8).get()?;
     }
     // THE ISSUER READS, of the token created to let it: bob's balance (by
@@ -1265,7 +1339,7 @@ fn the_issuer_is_an_account_and_what_it_may_read_is_fixed_at_creation(chain: psi
     for token in [unseen, seen] {
         c.accept(token).get()?;
         c.setState(token, State::Accept as u8).get()?;
-        b.transfer(token, Address::own(bob), Address::own(carol), 5.into(), "between us".into(), vec![], 0).get()?;
+        b.transfer(token, Address::own(bob), Address::own(carol), 5.into(), "between us".into(), vec![], 0, 0).get()?;
     }
     chain.finish_block();
     // The live events: alice is in the audience of the one whose token
@@ -1307,32 +1381,44 @@ fn the_issuer_is_an_account_and_what_it_may_read_is_fixed_at_creation(chain: psi
     let own = ask(bob, &format!("history(user: \"bob\", tokenId: {unseen}, last: 5) {{ edges {{ node {{ memo }} }} }}"));
     assert!(own.to_string().contains("between us"), "{own}");
 
-    // THE ISSUER'S SAY. Rejected in advance, dave cannot accept; only
-    // the issuer records it; he and the issuer are told what is recorded.
-    failed(b.setHolder(unseen, dave, HOLDER_REJECTED), "only the token's owner");
-    a.setHolder(unseen, dave, HOLDER_REJECTED).get()?;
+    // THE ISSUER'S SAY is the proxy of `accept`: a token keeps it only if
+    // it was created with it (and then keeps its issuer's rights and lets
+    // it see all). A plain token is open to all: nothing is recorded.
+    failed(a.setHolder(unseen, dave, HOLDER_REJECTED), "open to all");
+    let unseeing = a.createWith(two, 1_000.into(), 0, PROXY_ACCEPT).trace.error_text();
+    assert!(unseeing.as_deref().is_some_and(|e| e.contains("a proxied token keeps")), "{unseeing:?}");
+    let chosen = a.createWith(two, 1_000.into(), TOKEN_ISSUER_SEES_ALL, PROXY_ACCEPT).get()?;
+    // Rejected in advance, dave cannot accept; only the issuer records
+    // it; he and the issuer are told what is recorded.
+    failed(b.setHolder(chosen, dave, HOLDER_REJECTED), "only the token's owner");
+    a.setHolder(chosen, dave, HOLDER_REJECTED).get()?;
     let d = Wrapper::push_from(&chain, dave);
-    failed(d.accept(unseen), "the issuer has rejected this account");
-    let recorded = |user: AccountNumber| ask(user, &format!("holder(tokenId: {unseen}, account: \"dave\")"));
+    failed(d.accept(chosen), "the issuer has rejected this account");
+    let recorded = |user: AccountNumber| ask(user, &format!("holder(tokenId: {chosen}, account: \"dave\")"));
     assert_eq!(recorded(dave)["data"]["holder"], HOLDER_REJECTED);
     assert_eq!(recorded(alice)["data"]["holder"], HOLDER_REJECTED);
     assert!(refused(&recorded(bob), "permission denied"));
-    a.setHolder(unseen, dave, HOLDER_NONE).get()?;
+    a.setHolder(chosen, dave, HOLDER_NONE).get()?;
     assert_eq!(chain.open::<_, HolderTable>().get_index_pk().iter().count(), 0, "a record taken away is a row removed");
-    // The issuer approves its holders: alice is a plain account, with no
-    // service to ask, so she runs an allow-list. Dave, with nothing
-    // recorded, is refused (the call to her account cannot be made).
-    a.setTokenConf(unseen, 2, true).get()?;
-    assert!(d.accept(unseen).trace.error_text().is_some(), "an account nobody approved accepted");
-    assert!(chain.open::<_, AddressTable>().get_index_pk().iter().all(|r| !(r.token == unseen && r.beneficiary == dave)));
-    a.setHolder(unseen, dave, HOLDER_APPROVED).get()?;
-    d.accept(unseen).get()?;
-    // Open to all, for good: nothing more is recorded.
-    a.setTokenConf(unseen, 3, true).get()?;
-    failed(a.setTokenConf(unseen, 3, false), "cannot be turned off");
-    failed(a.setTokenConf(unseen, 2, true), "open to all");
-    failed(a.setHolder(unseen, carol, HOLDER_REJECTED), "open to all");
-    assert_eq!(Wrapper::push(&chain).getToken(unseen).get()?.unwrap().flags, 8);
+    // The issuer approves its holders (`accept` is proxied): alice is a
+    // plain account, with no service to ask, so she runs an allow-list.
+    // Dave, with nothing recorded, is refused (the call to her account
+    // cannot be made). (An issuer that IS a service answering is in
+    // `an_issuers_service_approves_who_holds_its_token`.)
+    failed(b.setProxies(chosen, PROXY_ACCEPT), "only the token's owner");
+    a.setProxies(chosen, PROXY_ACCEPT).get()?;
+    assert!(d.accept(chosen).trace.error_text().is_some(), "an account nobody approved accepted");
+    assert!(chain.open::<_, AddressTable>().get_index_pk().iter().all(|r| !(r.token == chosen && r.beneficiary == dave)));
+    a.setHolder(chosen, dave, HOLDER_APPROVED).get()?;
+    d.accept(chosen).get()?;
+    // Open to all, for good: the right is given up, nothing more is
+    // recorded, and it cannot be taken back.
+    a.giveUpProxy(chosen, PROXY_ACCEPT).get()?;
+    failed(a.setProxies(chosen, PROXY_ACCEPT), "may not proxy");
+    failed(a.setHolder(chosen, carol, HOLDER_REJECTED), "open to all");
+    let row = Wrapper::push(&chain).getToken(chosen).get()?.unwrap();
+    assert_eq!((row.flags, row.proxies, row.may_proxy), (TOKEN_ISSUER_SEES_ALL, 0, 0));
+    c.accept(chosen).get()?;
     Ok(())
 }
 
@@ -1362,13 +1448,13 @@ fn one_accounts_activity_is_read_by_its_address(chain: psibase::Chain) -> Result
     let kept = Address { trustee: bob, beneficiary: alice, kind: kind::FIRST_FREE, tag: String::new() };
     let b = Wrapper::push_from(&chain, bob);
 
-    a.transfer(token, Address::own(alice), Address::own(bob), 5_000.into(), memo("to bob"), vec![], 0).get()?;
-    a.transfer(token, Address::own(alice), savings.clone(), 300.into(), memo("save"), vec![], 0).get()?;
-    b.transfer(token, Address::own(bob), kept.clone(), 70.into(), memo("kept for alice"), vec![], 0).get()?;
-    a.transfer(token, Address::own(alice), savings.clone(), 200.into(), memo("save more"), vec![], 0).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 5_000.into(), memo("to bob"), vec![], 0, 0).get()?;
+    a.transfer(token, Address::own(alice), savings.clone(), 300.into(), memo("save"), vec![], 0, 0).get()?;
+    b.transfer(token, Address::own(bob), kept.clone(), 70.into(), memo("kept for alice"), vec![], 0, 0).get()?;
+    a.transfer(token, Address::own(alice), savings.clone(), 200.into(), memo("save more"), vec![], 0, 0).get()?;
     // All of it: an account made by putting funds into it gives them back
     // only in full unless its holder offered it otherwise.
-    a.transfer(token, savings.clone(), Address::own(alice), 500.into(), memo("take out"), vec![], 0).get()?;
+    a.transfer(token, savings.clone(), Address::own(alice), 500.into(), memo("take out"), vec![], 0, 0).get()?;
     chain.finish_block();
 
     let ask = |asker: AccountNumber, args: &str| -> serde_json::Value {
@@ -1447,7 +1533,7 @@ fn a_transfer_is_proven_by_a_merkle_event_when_its_flags_or_the_row_it_leaves_sa
     all_accept(&chain, token);
     a.mint(token, 500.into(), "".into()).get()?;
     let memo = |text: &str| Memo::new(text.into()).unwrap();
-    let to_bob = |flags: u8| a.transfer(token, Address::own(alice), Address::own(bob), 10.into(), memo("m"), vec![], flags);
+    let to_bob = |flags: u8| a.transfer(token, Address::own(alice), Address::own(bob), 10.into(), memo("m"), vec![], flags, 0);
     let proven = |result: ChainEmptyResult| -> usize {
         assert!(result.trace.error.is_none(), "{:?}", result.trace.error);
         merkle_events(&result.trace)
@@ -1466,15 +1552,15 @@ fn a_transfer_is_proven_by_a_merkle_event_when_its_flags_or_the_row_it_leaves_sa
     let rows = pending_rows(&chain);
     assert_eq!((rows[0].orders, rows[1].orders), (orders::TRUSTEE_PROVES, 0));
     // Bob accepts, asking for nothing: proven, by alice's order.
-    assert_eq!(proven(b.transfer(token, escrow_of(&waiting[0]), Address::own(bob), 10.into(), memo("thanks"), vec![], 0)), 1);
+    assert_eq!(proven(b.transfer(token, escrow_of(&waiting[0]), Address::own(bob), 10.into(), memo("thanks"), vec![], 0, 0)), 1);
     // The other, with no order on it: not proven.
-    assert_eq!(proven(b.transfer(token, escrow_of(&waiting[1]), Address::own(bob), 10.into(), memo(""), vec![], 0)), 0);
+    assert_eq!(proven(b.transfer(token, escrow_of(&waiting[1]), Address::own(bob), 10.into(), memo(""), vec![], 0, 0)), 0);
     // An order on a balance covers every transfer out of it, until it is
     // withdrawn. Nobody but a party sets one.
     let refused = a.setOrder(token, Address::own(bob), true, None);
     assert!(refused.trace.error_text().is_some_and(|e| e.contains("not authorized")));
     b.setOrder(token, Address::own(bob), true, None).get()?;
-    let back = |flags: u8| b.transfer(token, Address::own(bob), Address::own(alice), 1.into(), memo(""), vec![], flags);
+    let back = |flags: u8| b.transfer(token, Address::own(bob), Address::own(alice), 1.into(), memo(""), vec![], flags, 0);
     assert_eq!(proven(back(0)), 1);
     b.setOrder(token, Address::own(bob), false, None).get()?;
     assert_eq!(proven(back(0)), 0);
@@ -1509,10 +1595,10 @@ fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(cha
     a.mint(token, 500.into(), mark()).get()?;
     Wrapper::push_from(&chain, carol).accept(token).get()?;
     Wrapper::push_from(&chain, carol).setState(token, State::Accept as u8).get()?;
-    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), mark(), data.clone(), flag::PROVE).get()?;
-    a.transfer(token, Address::own(alice), Address::own(carol), 5.into(), mark(), data.clone(), 0).get()?;
+    a.transfer(token, Address::own(alice), Address::own(bob), 30.into(), mark(), data.clone(), flag::PROVE, 0).get()?;
+    a.transfer(token, Address::own(alice), Address::own(carol), 5.into(), mark(), data.clone(), 0, 0).get()?;
     let pocket = Address { trustee: alice, beneficiary: bob, kind: 20, tag: "00000000000000000000000000000007".into() };
-    a.transfer(token, Address::own(alice), pocket, 5.into(), mark(), data.clone(), 0).get()?;
+    a.transfer(token, Address::own(alice), pocket, 5.into(), mark(), data.clone(), 0, 0).get()?;
     a.burn(token, 5.into(), mark()).get()?;
 
     // Every row of every table, as its stored value.
@@ -1537,7 +1623,7 @@ fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(cha
 
     // Bob accepts, with a memo of his own.
     let escrow = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: tag.clone() };
-    b.transfer(token, escrow, Address::own(bob), 30.into(), Memo::new("received, thanks".into()).unwrap(), vec![], 0).get()?;
+    b.transfer(token, escrow, Address::own(bob), 30.into(), Memo::new("received, thanks".into()).unwrap(), vec![], 0, 0).get()?;
     chain.finish_block();
 
     // THE LINK: the activity of the temporary escrow's address is the two
@@ -1571,8 +1657,8 @@ fn memo_and_data_are_in_no_row_and_a_waiting_transfers_two_events_are_linked(cha
     let c = Wrapper::push_from(&chain, carol);
     c.setOffer(token, 31, Some(terms::TRUSTEE_WITHDRAWS | terms::ANYONE_DEPOSITS | terms::KEEP_ZERO)).get()?;
     let prepaid = Address { trustee: carol, beneficiary: bob, kind: 31, tag: String::new() };
-    b.transfer(token, Address::own(bob), prepaid.clone(), 20.into(), Memo::new("prepaid".into()).unwrap(), vec![], 0).get()?;
-    c.transfer(token, prepaid, Address::own(carol), 3.into(), Memo::new("charge".into()).unwrap(), vec![], 0).get()?;
+    b.transfer(token, Address::own(bob), prepaid.clone(), 20.into(), Memo::new("prepaid".into()).unwrap(), vec![], 0, 0).get()?;
+    c.transfer(token, prepaid, Address::own(carol), 3.into(), Memo::new("charge".into()).unwrap(), vec![], 0, 0).get()?;
     chain.finish_block();
     let login = chain.login(bob, Wrapper::SERVICE)?;
     let memos = |args: &str| -> Vec<String> {
@@ -1636,13 +1722,13 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
         Ok(())
     };
 
-    note("waits", a.transfer(token, Address::own(alice), Address::own(bob), 10.into(), memo("rent"), vec![], 0))?;
+    note("waits", a.transfer(token, Address::own(alice), Address::own(bob), 10.into(), memo("rent"), vec![], 0, 0))?;
     let waiting = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(waiting_tag(&chain, 10)) };
-    note("accepted", Wrapper::push_from(&chain, bob).transfer(token, waiting, Address::own(bob), 10.into(), memo(""), vec![], 0))?;
-    note("deposited", a.transfer(token, Address::own(alice), held_for(alice), 100.into(), memo("fuel"), vec![], 0))?;
-    note("settled", k.transfer(token, held_for(alice), Address::own(keeper), 30.into(), memo(""), vec![], 0))?;
-    note("row to row", k.transfer(token, held_for(alice), held_for(bob), 20.into(), memo("moved"), vec![], 0))?;
-    note("emptied", k.transfer(token, held_for(alice), Address::own(keeper), 50.into(), memo(""), vec![], 0))?;
+    note("accepted", Wrapper::push_from(&chain, bob).transfer(token, waiting, Address::own(bob), 10.into(), memo(""), vec![], 0, 0))?;
+    note("deposited", a.transfer(token, Address::own(alice), held_for(alice), 100.into(), memo("fuel"), vec![], 0, 0))?;
+    note("settled", k.transfer(token, held_for(alice), Address::own(keeper), 30.into(), memo(""), vec![], 0, 0))?;
+    note("row to row", k.transfer(token, held_for(alice), held_for(bob), 20.into(), memo("moved"), vec![], 0, 0))?;
+    note("emptied", k.transfer(token, held_for(alice), Address::own(keeper), 50.into(), memo(""), vec![], 0, 0))?;
     // A row is 96 bytes with its key; the display index's entry 86.
     // (The index's entry is not shown as freed when its row goes: the
     // node counts what is freed in the objective database only.)
@@ -1690,8 +1776,8 @@ fn the_declared_layout_of_an_address_row_is_this_services(chain: psibase::Chain)
     let kept = Address { trustee: alice, beneficiary: bob, kind: 31, tag: String::new() };
     let tagged = Address { trustee: alice, beneficiary: bob, kind: 40, tag: tag.into() };
     a.setOffer(token, 31, Some(terms::TRUSTEE_WITHDRAWS | terms::ANYONE_DEPOSITS | terms::KEEP_ZERO)).get()?;
-    a.transfer(token, Address::own(alice), kept.clone(), 70.into(), "".into(), vec![], 0).get()?;
-    a.transfer(token, Address::own(alice), tagged.clone(), 9.into(), "".into(), vec![], 0).get()?;
+    a.transfer(token, Address::own(alice), kept.clone(), 70.into(), "".into(), vec![], 0, 0).get()?;
+    a.transfer(token, Address::own(alice), tagged.clone(), 9.into(), "".into(), vec![], 0, 0).get()?;
     a.setOrder(token, tagged.clone(), true, None).get()?;
 
     assert_eq!(declared::ADDRESS_TABLE, <AddressTable as Table<AddressRow>>::TABLE_INDEX);

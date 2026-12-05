@@ -171,8 +171,9 @@ export const packSignedTransaction = (transaction: Uint8Array, proofs: Uint8Arra
 const Address = record("Address", { trustee: account, beneficiary: account, kind: u8, tag: utf8 });
 const Quantity = record("Quantity", { value: u64 });
 /**
- * tokens2 `transfer(token_id, from, to, amount, memo, data, flags)` (packages/user/Tokens2/service/src/lib.rs).
+ * tokens2 `transfer(token_id, from, to, amount, memo, data, flags, terms)` (packages/user/Tokens2/service/src/lib.rs).
  * `flags`: 1 a merkle event is asked for, 2 the transfer waits to be accepted.
+ * `terms`: the terms the sender expects of the escrow it pays into; 0 states nothing.
  */
 const TransferArgs = record("transfer", {
     token_id: u32,
@@ -182,6 +183,7 @@ const TransferArgs = record("transfer", {
     memo: field(utf8, { max: 80 }),
     data: bytes,
     flags: u8,
+    terms: u8,
 });
 
 export type Transfer = {
@@ -192,6 +194,7 @@ export type Transfer = {
     memo: string;
     data: Uint8Array;
     flags: number;
+    terms: number;
 };
 
 /** tokens2's `transfer` arguments from their bytes; undefined: not exactly those. */
@@ -208,7 +211,7 @@ export const transferOf = (data: Uint8Array): Transfer | undefined => {
             kind: x.kind,
             tag: x.tag,
         });
-        return { token: a.token_id, from: address(a.from), to: address(a.to), amount: a.amount.value, memo: a.memo, data: a.data, flags: a.flags };
+        return { token: a.token_id, from: address(a.from), to: address(a.to), amount: a.amount.value, memo: a.memo, data: a.data, flags: a.flags, terms: a.terms };
     } catch {
         return undefined;
     }
@@ -227,4 +230,5 @@ export const packTransfer = (t: Transfer): Uint8Array =>
         memo: t.memo,
         data: t.data,
         flags: t.flags,
+        terms: t.terms,
     });

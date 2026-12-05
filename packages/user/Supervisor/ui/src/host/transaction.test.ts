@@ -109,6 +109,7 @@ describe("tokens2's transfer arguments", () => {
             memo: "Refilling resource buffer",
             data: new Uint8Array(0),
             flags: 0,
+            terms: 0,
         });
         expect(transferOf(fromHex(fixture.transfer_big))).toMatchObject({ amount: 2n ** 64n - 2n, memo: "", from: { trustee: n("bob-2") } });
         expect(transferOf(fromHex(fixture.transfer_data))).toMatchObject({

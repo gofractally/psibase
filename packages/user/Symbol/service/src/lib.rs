@@ -88,6 +88,7 @@ pub mod tables {
                     "symbol purchase".into(),
                     Vec::new(),
                     0,
+                    0,
                 );
             }
             price

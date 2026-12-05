@@ -676,7 +676,7 @@ fn added_transfer(out: Vec<Envelope>, handle: u64) -> Vec<u8> {
 fn transfer(from: tokens2::Address, to: tokens2::Address, units: u64, memo: &str) -> Vec<u8> {
     use psibase::ServiceWrapper;
     let memo = psibase::Memo::try_from(memo.to_string()).unwrap();
-    let action = tokens2::Wrapper::pack().transfer(1, from, to, psibase::services::token_types::Quantity::new(units), memo, vec![], 0);
+    let action = tokens2::Wrapper::pack().transfer(1, from, to, psibase::services::token_types::Quantity::new(units), memo, vec![], 0, 0);
     action.rawData.to_vec()
 }
 
@@ -1675,9 +1675,9 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     let bobs = api::Address::own("bob");
     let took = submitted(41, "take", psio::to_pssz(&(1u32, bobs.clone(), "5".to_string(), "oops".to_string(), true))).unwrap();
     let retired = chain("alice", "alice", tokens2_core::kind::RETIRED, "");
-    assert_eq!(took, [("transfer".to_string(), pack().transfer(1, chain("bob", "bob", 0, ""), retired, units(50000), memo("oops"), vec![], 0).rawData.to_vec())]);
+    assert_eq!(took, [("transfer".to_string(), pack().transfer(1, chain("bob", "bob", 0, ""), retired, units(50000), memo("oops"), vec![], 0, 0).rawData.to_vec())]);
     let kept = submitted(42, "take", psio::to_pssz(&(1u32, api::Address::held("exchange", "bob", 16), "5".to_string(), String::new(), false))).unwrap();
-    assert_eq!(kept, [("transfer".to_string(), pack().transfer(1, chain("exchange", "bob", 16, ""), own(), units(50000), memo(""), vec![], 0).rawData.to_vec())]);
+    assert_eq!(kept, [("transfer".to_string(), pack().transfer(1, chain("exchange", "bob", 16, ""), own(), units(50000), memo(""), vec![], 0, 0).rawData.to_vec())]);
     // The token's own addresses are not named as a source.
     assert!(submitted(43, "take", psio::to_pssz(&(1u32, api::Address::held("alice", "alice", tokens2_core::kind::UNISSUED), "5".to_string(), String::new(), true))).is_err());
 
@@ -1709,5 +1709,5 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     // THE RULE between any two addresses, and a waiting transfer's
     // acceptance with what the receiver says.
     let moved = submitted(50, "transfer", psio::to_pssz(&(1u32, api::Address::held("alice", "carol", 20), api::Address::own("alice"), "1".to_string(), "back".to_string()))).unwrap();
-    assert_eq!(moved, [("transfer".to_string(), pack().transfer(1, chain("alice", "carol", 20, ""), own(), units(10000), memo("back"), vec![], 0).rawData.to_vec())]);
+    assert_eq!(moved, [("transfer".to_string(), pack().transfer(1, chain("alice", "carol", 20, ""), own(), units(10000), memo("back"), vec![], 0, 0).rawData.to_vec())]);
 }
