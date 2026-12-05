@@ -198,7 +198,7 @@ pub struct Wallet {
     /// With what the user's own fuel was used for (f, on Activity).
     pub fuel_use: bool,
     pub requests: List<api::Request>,
-    pub owned: List<api::OwnedToken>,
+    pub owned: List<api::TokenInfo>,
     /// The user's symbols that are on no token (the first page).
     pub symbols: Vec<api::HeldSymbol>,
     pub permissions: List<api::StandingPermission>,
@@ -467,7 +467,7 @@ async fn load_owned() -> Result<()> {
                 let size = w.page_size();
                 w.owned.again(size)
             });
-            let rows = plugin().owned_tokens(page).await?;
+            let rows = plugin().issued_tokens(page).await?;
             with(|w| w.owned.set(rows));
             // The symbols that could be put on one. Another app's word
             // (symbol's plugin, through the wallet's): shown if it comes.
@@ -598,7 +598,7 @@ async fn load_more() -> Result<()> {
         Tab::Waiting => more!(waiting, |page| plugin().waiting_rows(page, false)),
         Tab::Activity => more!(activity, |page| plugin().activity(0, None, fuel_use, page)),
         Tab::Requests => more!(requests, |page| plugin().requests(page)),
-        Tab::Issuer => more!(owned, |page| plugin().owned_tokens(page)),
+        Tab::Issuer => more!(owned, |page| plugin().issued_tokens(page)),
         Tab::Permissions => more!(permissions, |page| plugin().permissions(page)),
     }
     Ok(())
@@ -707,7 +707,7 @@ const COMMANDS: [(&str, &str, &str); 32] = [
     ("flag", api::draft::FLAG, ""),
     ("icon", api::draft::ICON, ""),
     ("noicon", api::draft::REMOVE_ICON, ""),
-    ("own", api::draft::ACCEPT_OWNERSHIP, ""),
+    ("accepttoken", api::draft::ACCEPT_TOKEN, ""),
     ("price", api::draft::PRICE, ""),
     ("buy", api::draft::BUY_SYMBOL, ""),
     ("name", api::draft::NAME_TOKEN, ""),
@@ -1478,16 +1478,14 @@ impl Wallet {
             return Act::Form(api::Draft::of(api::draft::CREATE));
         }
         let Some(owned) = self.owned.current().cloned() else {
-            return if matches!(code, "m" | "r" | "t" | "z" | "v" | "f" | "i" | "x" | "y" | "e" | "u" | "o") {
-                self.refuse("You own no token yet: n makes one")
+            return if matches!(code, "m" | "r" | "t" | "z" | "v" | "f" | "i" | "x" | "y" | "e" | "u") {
+                self.refuse("You issue no token yet: n makes one")
             } else {
                 Act::Nothing
             };
         };
-        let of = |kind: &str| api::Draft { token: owned.token.id, ..api::Draft::of(kind) };
+        let of = |kind: &str| api::Draft { token: owned.id, ..api::Draft::of(kind) };
         match code {
-            "o" if owned.ownership_pending => Act::Place(of(api::draft::ACCEPT_OWNERSHIP)),
-            "o" => self.refuse("You own this token already"),
             "m" => Act::Form(of(api::draft::MINT)),
             // The issuer's transfer out of any address: destroyed, or
             // into its own balance; and freezing an address.
@@ -1497,7 +1495,7 @@ impl Wallet {
             "v" => Act::Form(api::Draft { option: "off".to_string(), ..of(api::draft::FREEZE) }),
             "f" => Act::Place(api::Draft {
                 option: api::flag::UNRECALLABLE.to_string(),
-                second: if owned.token.unrecallable { "off" } else { "on" }.to_string(),
+                second: if owned.unrecallable { "off" } else { "on" }.to_string(),
                 ..of(api::draft::FLAG)
             }),
             "i" => Act::Form(of(api::draft::ICON)),
@@ -1741,7 +1739,7 @@ impl EventsHandler for View {
         Ok(())
     }
 
-    async fn owned_changed(&self) -> Result<()> {
+    async fn issued_changed(&self) -> Result<()> {
         changed(Tab::Issuer).await
     }
 

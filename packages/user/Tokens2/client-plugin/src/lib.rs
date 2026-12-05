@@ -44,7 +44,7 @@ impl From<errors::ErrorType> for psibase_client_plugin::Error {
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [state::Token, state::Balance, state::Waiting, state::HeldRow, state::Sync, state::RequestRow, state::Watched,
-        state::Owned, state::StandingRow, state::Reader, state::Asked, state::SubName, state::StandingTo, state::Approved],
+        state::Issued, state::StandingRow, state::Reader, state::Asked, state::SubName, state::StandingTo, state::Approved],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&plugin::Tokens2, &m.method, &m.body).await
     },

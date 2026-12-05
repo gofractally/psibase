@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import QueryKey from "@/lib/query-keys";
-import { zOwnedTokens, zTokenInfo } from "@/lib/schemas";
+import { zIssuedTokens, zTokenInfo } from "@/lib/schemas";
 import { TOKEN_NAME_PATTERN, followsToken, noteTokens } from "@/lib/wallet";
 
 import { callPluginFunction, tokens2 } from "@shared/lib/plugins";
@@ -65,19 +65,21 @@ export const nameTokens = async (tokenIds: readonly number[]) => {
 };
 
 /**
- * The tokens the signed-in user owns (may mint, recall, configure), and
- * those whose ownership waits for the user to accept it. `enabled` false
- * holds the question back (see `Issued` in the layout for why one would).
+ * The tokens the signed-in user issues (may mint, take, freeze,
+ * configure): those it created. A token's issuer never changes, so the
+ * list changes only when the user creates a token, and is read again
+ * then. `enabled` false holds the question back (see `Issued` in the
+ * layout for why one would).
  */
-export const useOwnedTokens = (user: string, enabled = true) =>
+export const useIssuedTokens = (user: string, enabled = true) =>
     useQuery({
-        queryKey: QueryKey.ownedTokens(user),
+        queryKey: QueryKey.issuedTokens(user),
         enabled,
         queryFn: async () => {
-            const owned = zOwnedTokens.parse(
-                await callPluginFunction(tokens2.queries.ownedTokens, []),
+            const issued = zIssuedTokens.parse(
+                await callPluginFunction(tokens2.queries.issuedTokens, []),
             );
-            noteTokens(owned.tokens.map((o) => o.token));
-            return owned;
+            noteTokens(issued.tokens);
+            return issued;
         },
     });

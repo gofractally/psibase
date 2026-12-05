@@ -1,6 +1,7 @@
 import type { TokenInfo } from "@/lib/schemas";
 
 import { formatAmount, fromUnits, toUnits } from "@/lib/decimal";
+import { issuerRights } from "@/lib/issuer";
 
 const Fact = ({ label, value }: { label: string; value: string }) => (
     <div className="flex justify-between gap-4 py-1.5 text-sm">
@@ -17,15 +18,14 @@ const circulating = (token: TokenInfo) => {
     return fromUnits(issued - retired, token.precision);
 };
 
-/** A token's rules, as sentences. */
+/**
+ * A token's rules, as sentences: what holders can do, then each right its
+ * issuer holds or gave up (`issuerRights`, the same words a user is shown
+ * before accepting the token).
+ */
 export const tokenRules = (token: TokenInfo): string[] => [
-    "Holders can send it to anyone.",
-    token.unrecallable
-        ? "The issuer can never take it back from holders."
-        : "The issuer can take it back from holders.",
-    token.unfreezable
-        ? "The issuer can never freeze what somebody holds."
-        : "The issuer can freeze what somebody holds: frozen, it cannot be moved.",
+    "Holders can send it to anyone who has accepted it; what is sent to anyone else waits for them.",
+    ...issuerRights(token).map((right) => right.text),
 ];
 
 /** A token's public details: supply and rules. */
@@ -47,6 +47,7 @@ export const TokenFacts = ({ token }: { token: TokenInfo }) => {
                     value={formatAmount(token.maxIssued)}
                 />
                 <Fact label="Decimal places" value={String(token.precision)} />
+                <Fact label="Issuer" value={token.issuer} />
             </dl>
             <ul className="list-disc space-y-1 pl-5 text-sm">
                 {tokenRules(token).map((rule) => (

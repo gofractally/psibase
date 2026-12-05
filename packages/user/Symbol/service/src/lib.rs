@@ -637,6 +637,11 @@ pub mod service {
         // service takes the price), 2 the beneficiary may withdraw (the
         // buyer takes back what is not spent). The beneficiary always
         // deposits, and any part may leave: neither needs a bit.
+        // (This service accepts the token it is paid in: a trustee holds
+        // only a token it has accepted. Accepting again is nothing.)
+        if open {
+            tokens2::Wrapper::call().accept(token);
+        }
         const TRUSTEE_WITHDRAWS: u8 = 1;
         const BENEFICIARY_WITHDRAWS: u8 = 2;
         tokens2::Wrapper::call().setOffer(

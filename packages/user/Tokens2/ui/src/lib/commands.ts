@@ -20,11 +20,10 @@
 //
 // NOT HERE YET, and still given through the legacy plugins, which name no
 // account (they act as whoever the wallet is entered as when they run):
-//   - accepting a token's ownership, setting a token's icon, putting a
-//     symbol on a token and taking it off, buying a symbol: their
-//     transactions are filled by another service's plugin (nft, sites,
-//     symbol), and the host of client plugins does not load those for the
-//     wallet yet ("no client plugin nft");
+//   - setting a token's icon, putting a symbol on a token and taking it
+//     off, buying a symbol: their transactions are filled by another
+//     service's plugin (sites, symbol), and the host of client plugins
+//     does not load those for the wallet yet;
 //   - standing permissions (allowing one, taking one back): they are kept
 //     by the legacy plugin on this device and make no transaction.
 import { account } from "@psibase/common-lib";
@@ -92,6 +91,11 @@ export const commands = {
     // A waiting transfer is settled whole: the amount a page shows with it
     // is not the plugin's to be told. Each of the three is a transfer of
     // its own, with the memo of whoever makes it (empty: nothing said).
+    //
+    // THE FIRST PAYMENT OF A TOKEN: where the account has not accepted the
+    // token itself, `accept` sends the acceptance of the token and then
+    // the claim in ONE transaction (the plugin looks; a page need not
+    // say). A page shows the issuer's terms before it offers this.
     accept: command(
         "accept",
         (
@@ -147,14 +151,32 @@ export const commands = {
         amount,
         memo,
     })),
+    // Accepting a token: agreeing to its issuer's terms. Once.
+    acceptToken: command("accept_token", (token: TID) => ({ token })),
     setTokenState: command(
         "set_token_state",
         (token: TID, state: "ask" | "accept" | "reject") => ({ token, state }),
     ),
-    create: command("create", (precision: number, maxIssued: Decimal) => ({
-        precision,
-        max_issued: maxIssued,
-    })),
+    // The account that creates a token is its issuer, for good. Whether
+    // it may read every balance and transfer of the token is said here or
+    // never.
+    create: command(
+        "create_with",
+        (precision: number, maxIssued: Decimal, issuerSeesAll: boolean) => ({
+            precision,
+            max_issued: maxIssued,
+            issuer_sees_all: issuerSeesAll,
+        }),
+    ),
+    // What the issuer records for an account before it accepts the token.
+    setHolder: command(
+        "set_holder",
+        (
+            token: TID,
+            account: string,
+            standing: "none" | "approved" | "rejected",
+        ) => ({ token, account, standing }),
+    ),
     mint: command("mint", (token: TID, amount: Decimal, memo: string) => ({
         token,
         amount,
@@ -185,7 +207,11 @@ export const commands = {
         "set_flag",
         (
             token: TID,
-            flag: "unrecallable" | "unfreezable",
+            flag:
+                | "unrecallable"
+                | "unfreezable"
+                | "approves-holders"
+                | "open-to-all",
             enabled: boolean,
         ) => ({
             token,

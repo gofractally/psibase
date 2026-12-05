@@ -5176,7 +5176,6 @@ dependencies = [
 name = "tokens2-client-plugin"
 version = "0.29.0"
 dependencies = [
- "nft-client-api",
  "profiles-client-api",
  "psibase",
  "psibase_client_plugin",

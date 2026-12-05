@@ -78,6 +78,16 @@ pub struct TokenInfo {
     pub icon_hash: String,
     /// The issuer gave up freezing addresses (it may still unfreeze).
     pub unfreezable: bool,
+    /// The token's issuer: the account that created it, for good.
+    pub issuer: String,
+    /// The issuer chooses who may accept the token (never with
+    /// `open_to_all`).
+    pub approves_holders: bool,
+    /// The issuer gave up choosing its holders, for good.
+    pub open_to_all: bool,
+    /// The issuer may read every balance and transfer of the token:
+    /// fixed when the token was created.
+    pub issuer_sees_all: bool,
 }
 
 impl TokenInfo {
@@ -389,13 +399,25 @@ pub const MAX_WAITING: usize = 8;
 /// The longest return path a request records.
 pub const MAX_BACK: usize = 512;
 
+/// What a token's issuer has recorded for an account, in advance of its
+/// accepting the token.
+pub mod standing {
+    pub const NONE: &str = "none";
+    pub const APPROVED: &str = "approved";
+    pub const REJECTED: &str = "rejected";
+}
+
+/// Where the user stands with one token.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct OwnedToken {
+pub struct Acceptance {
     pub token: TokenInfo,
-    /// Offered to the user and not yet accepted (`accept_ownership`).
-    pub ownership_pending: bool,
-    /// The NFT that carries the ownership: whoever holds it owns the token.
-    pub nft: u32,
+    /// The user has accepted the token (agreed to its issuer's terms): it
+    /// has a balance of it, which may be empty.
+    pub accepted: bool,
+    /// `standing::*`: what the issuer recorded for the user.
+    pub standing: String,
+    /// Not accepted, and rejected by the issuer: accepting would fail.
+    pub refused: bool,
 }
 
 /// A movement in the user's history. See the legacy plugin's
@@ -683,6 +705,12 @@ pub mod flag {
     pub const UNRECALLABLE: &str = "unrecallable";
     /// Once set the issuer can no longer freeze an address of the token.
     pub const UNFREEZABLE: &str = "unfreezable";
+    /// The issuer chooses who may accept the token. On and off, until the
+    /// token is open to all.
+    pub const APPROVES_HOLDERS: &str = "approves-holders";
+    /// Once set anyone may accept the token and the issuer can never
+    /// choose its holders.
+    pub const OPEN_TO_ALL: &str = "open-to-all";
 }
 
 // ---------------------------------------------------------------------
@@ -848,7 +876,8 @@ pub mod draft {
     pub const ICON: &str = "icon";
     /// token.
     pub const REMOVE_ICON: &str = "remove-icon";
-    pub const ACCEPT_OWNERSHIP: &str = "accept-ownership";
+    /// token. The user accepts the token: agrees to its issuer's terms.
+    pub const ACCEPT_TOKEN: &str = "accept-token";
     pub const UNNAME_TOKEN: &str = "unname-token";
     /// option (the symbol). A read: the receipt's text is the answer.
     pub const PRICE: &str = "price";
@@ -1232,7 +1261,12 @@ interface! {
         fn token(id: u32) -> Option<TokenInfo>;
         /// By what a person types: "3", "#3" or "psi".
         fn find_token(name: String) -> Option<TokenInfo>;
-        fn owned_tokens(page: Page) -> Connection<OwnedToken>;
+        /// The tokens the user issues: those it created (a token's issuer
+        /// never changes), by number.
+        fn issued_tokens(page: Page) -> Connection<TokenInfo>;
+        /// Where the user stands with a token: accepted or not, and what
+        /// its issuer recorded for them.
+        fn acceptance(token: u32) -> Acceptance;
         /// The user's history, newest first (`first` + `after` only), of one
         /// token or (0) of all. `block` is the block it was read at: never
         /// older than what `summary` says.
@@ -1315,6 +1349,9 @@ interface! {
         /// waiting transfer's temporary escrow, with the `memo` of whoever
         /// makes it (empty for nothing): it is kept in both accounts'
         /// history beside what the sender said.
+        /// (Where the user has not accepted the token itself, `accept_token`
+        /// goes first in the same transaction: the first payment of a
+        /// token is accepted with the token, or not at all.)
         fn accept(token: u32, creditor: String, tag: String, memo: String) -> Receipt;
         fn decline(token: u32, creditor: String, tag: String, memo: String) -> Receipt;
         fn cancel(token: u32, debitor: String, tag: String, memo: String) -> Receipt;
@@ -1325,14 +1362,20 @@ interface! {
         fn burn(token: u32, amount: String, memo: String) -> Receipt;
         /// `state::*`
         fn set_token_state(token: u32, state: String) -> Receipt;
+        /// Accepting a token: the user agrees to its issuer's terms and
+        /// holds a balance of it from then on. Once; not undone.
+        fn accept_token(token: u32) -> Receipt;
 
         // ---- the issuer's ----
         /// A new token with `precision` decimal places, of which at most
-        /// `max_issued` will ever exist. The user owns it.
+        /// `max_issued` will ever exist. The user is its issuer, for good.
         fn create(precision: u8, max_issued: String) -> Receipt;
-        /// Takes the ownership of a token that was offered (its NFT; the
-        /// step is the nft service's, added by its plugin).
-        fn accept_ownership(token: u32) -> Receipt;
+        /// `create`, saying whether the issuer may read every balance and
+        /// transfer of the token: given here or never, and never taken off.
+        fn create_with(precision: u8, max_issued: String, issuer_sees_all: bool) -> Receipt;
+        /// The issuer records for `account`, in advance of its accepting
+        /// the token: `standing::*` (none takes the record away).
+        fn set_holder(token: u32, account: String, standing: String) -> Receipt;
         fn mint(token: u32, amount: String, memo: String) -> Receipt;
         /// The issuer's right to transfer from any address of its token
         /// (what was "recall"): `amount` out of `from`, to the token's
@@ -1568,8 +1611,9 @@ pub mod events {
             fn escrow_changed(token_id: u32);
             fn token_changed(token: TokenInfo);
             fn request_changed(request: Request);
-            /// The tokens the user owns, or the offers of ownership, changed.
-            fn owned_changed();
+            /// The tokens the user issues changed (the user created one),
+            /// or one's details did.
+            fn issued_changed();
             /// The wallet took a movement that names the user (or was read
             /// anew): a page of history a view shows is to be read again.
             /// A change of a figure alone does not say this.

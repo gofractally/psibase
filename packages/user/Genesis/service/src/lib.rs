@@ -263,8 +263,11 @@ pub mod service {
         assert!(Accounts::call().exists(account), "no such account");
         let token = config().token;
 
-        // This service owns the token, so it may read any escrow of it.
-        let sponsor_fuel = Tokens2::call()
+        // The sponsor's own fuel, read as the sponsor (it is the escrow's
+        // beneficiary, and this action's sender). This service issues the
+        // token, but the token was not created to let its issuer read
+        // others' balances, so it is not answered as the issuer.
+        let sponsor_fuel = Tokens2::call_from(sponsor)
             .getEscrow(token, fuel_address(sponsor, None))
             .value;
         let top_up = SPONSOR_FUEL.saturating_sub(sponsor_fuel);

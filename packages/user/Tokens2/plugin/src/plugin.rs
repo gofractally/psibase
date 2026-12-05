@@ -6,7 +6,6 @@ use psibase::Memo;
 
 use bindings::exports::tokens2::plugin as exports;
 use bindings::host::accounts::api as accounts;
-use bindings::nft::plugin::user as nft;
 use bindings::sites::plugin::api as sites;
 use bindings::sites::plugin::types::File;
 use bindings::exports::host::home::view as home;
@@ -29,7 +28,7 @@ use std::collections::BTreeMap;
 use tokens2::{Address, Wrapper as Tokens2};
 use tokens2_core::view::{TokenInfo, View};
 use tokens2_core::ledger::Addr;
-use tokens2_core::{flag, kind, State};
+use tokens2_core::{flag, kind, token_flag, State};
 
 use logic::{HOME_PAGE_APP, RESOURCE_APP};
 
@@ -40,15 +39,17 @@ impl TrustConfig for Tokens2Plugin {
         Capabilities {
             low: &[],
             medium: &[
-                "Creating a new token that you own",
-                "Accepting ownership of a token offered to you",
-                "Setting and removing the icons of tokens you own",
+                "Creating a new token that you are the issuer of",
+                "Setting and removing the icons of tokens you issue",
             ],
             high: &[
                 "Seeing your token balances, pending transfers, tokens held for you, settings and history",
                 "Sending, accepting, declining, cancelling, withdrawing and burning your tokens",
+                "Accepting a token for you, which agrees to its issuer's terms",
                 "Choosing which tokens arrive without your acceptance, and which are refused",
-                "Minting tokens you own, taking them from and freezing any address, and changing their settings",
+                "Minting tokens you issue, taking them from and freezing any address, and changing their settings",
+                "Approving and rejecting the accounts that may hold tokens you issue",
+                "Seeing the holders and the whole history of tokens you created to let you see them",
             ],
         }
     }
@@ -135,8 +136,12 @@ fn token_info(details: logic::TokenDetails) -> types::TokenInfo {
         id: details.id,
         precision: details.precision,
         symbol: details.symbol,
+        issuer: details.issuer,
         unrecallable: details.unrecallable,
         unfreezable: details.unfreezable,
+        approves_holders: details.approves_holders,
+        open_to_all: details.open_to_all,
+        issuer_sees_all: details.issuer_sees_all,
         issued: details.issued,
         retired: details.retired,
         max_issued: details.max_issued,
@@ -170,6 +175,7 @@ fn wallet(live: &logic::Live) -> types::Wallet {
                 held_for_others: line.held_for_others,
                 state: token_state(line.state),
                 frozen: line.frozen,
+                accepted: line.accepted,
             })
             .collect(),
         pending: data
@@ -394,6 +400,31 @@ fn me() -> Result<AccountNumber, Error> {
     account(&current_user()?)
 }
 
+fn standing(standing: logic::Standing) -> types::HolderStanding {
+    match standing {
+        logic::Standing::None => types::HolderStanding::None,
+        logic::Standing::Approved => types::HolderStanding::Approved,
+        logic::Standing::Rejected => types::HolderStanding::Rejected,
+    }
+}
+
+/// A setting's bit in the token row (`tokens2_core::token_flag`).
+fn setting_bit(flag: types::TokenFlag) -> u8 {
+    match flag {
+        types::TokenFlag::Unrecallable => token_flag::UNRECALLABLE,
+        types::TokenFlag::Unfreezable => token_flag::UNFREEZABLE,
+        types::TokenFlag::ApprovesHolders => token_flag::APPROVES_HOLDERS,
+        types::TokenFlag::OpenToAll => token_flag::OPEN_TO_ALL,
+        types::TokenFlag::IssuerSeesAll => token_flag::ISSUER_SEES_ALL,
+    }
+}
+
+/// Where the signed-in user stands with a token, as the node says now.
+fn acceptance_of(token_id: u32) -> Result<logic::Acceptance, Error> {
+    let query = logic::acceptance_query(&current_user()?, token_id)?;
+    Ok(logic::acceptance_from_json(&server::post_graphql_get_json(&query)?)?)
+}
+
 /// From the user's balance into what `custodian` holds for
 /// `beneficiary`, in its escrow of type `kind` with no tag.
 fn deposit_into(
@@ -452,6 +483,27 @@ impl Transfer for Tokens2Plugin {
         let (me, memo_text) = (me()?, memo(memo_text)?);
         let from = waiting(account(&creditor)?, me, &tag)?;
         let amount = amount_of(token_id, &amount)?;
+        Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0);
+        Ok(())
+    }
+
+    // THE FIRST PAYMENT OF A TOKEN: a claim does not accept the token by
+    // itself, and an account that has not accepted it claims nothing. So
+    // the two go in ONE transaction, `accept` first: both are applied or
+    // neither. Where the issuer refuses the acceptance the whole
+    // transaction fails with the service's reason, and the payment stays
+    // where it waits.
+    #[psibase_plugin::authorized(High)]
+    fn accept_first(token_id: u32, creditor: String, tag: String, amount: String, memo_text: String) -> Result<(), Error> {
+        let (me, memo_text) = (me()?, memo(memo_text)?);
+        let from = waiting(account(&creditor)?, me, &tag)?;
+        // One query for the token (its decimal places) and whether the
+        // user has accepted it already.
+        let standing = acceptance_of(token_id)?;
+        let amount = logic::parse_nonzero(&amount, standing.info.precision)?;
+        if !standing.accepted {
+            Tokens2::add_to_tx().accept(token_id);
+        }
         Tokens2::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0);
         Ok(())
     }
@@ -561,6 +613,14 @@ impl Transfer for Tokens2Plugin {
 }
 
 impl Settings for Tokens2Plugin {
+    // Agreeing to an issuer's terms is the user's own act: asked of the
+    // user for any app but the wallet.
+    #[psibase_plugin::authorized(High)]
+    fn accept_token(token_id: u32) -> Result<(), Error> {
+        Tokens2::add_to_tx().accept(token_id);
+        Ok(())
+    }
+
     #[psibase_plugin::authorized(High)]
     fn set_token_state(token_id: u32, state: types::TokenState) -> Result<(), Error> {
         let state = match state {
@@ -583,12 +643,27 @@ impl Issuer for Tokens2Plugin {
         Ok(())
     }
 
+    // The settings a token starts with. Whether its issuer may read every
+    // balance and transfer of it is given here or never.
     #[psibase_plugin::authorized(Medium)]
-    fn accept_ownership(token_id: u32) -> Result<(), Error> {
-        // Whoever holds the token's NFT owns the token; accepting it is
-        // an action of the `nft` service, added by its plugin.
-        let token = fetch_token(token_id)?;
-        nft::debit(token.nft, "token ownership")
+    fn create_with(precision: u8, max_issued: String, settings: Vec<types::TokenFlag>) -> Result<(), Error> {
+        logic::check_precision(precision)?;
+        let max_issued = logic::parse_amount(&max_issued, precision)?;
+        let places = Precision::new(precision).map_err(|_| Error::from(ErrorType::BadPrecision))?;
+        let bits = settings.into_iter().fold(0u8, |bits, flag| bits | setting_bit(flag));
+        Tokens2::add_to_tx().createWith(places, units(max_issued), bits);
+        Ok(())
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn set_holder(token_id: u32, holder: String, recorded: types::HolderStanding) -> Result<(), Error> {
+        let recorded = match recorded {
+            types::HolderStanding::None => logic::Standing::None,
+            types::HolderStanding::Approved => logic::Standing::Approved,
+            types::HolderStanding::Rejected => logic::Standing::Rejected,
+        };
+        Tokens2::add_to_tx().setHolder(token_id, account(&holder)?, recorded.number());
+        Ok(())
     }
 
     #[psibase_plugin::authorized(High)]
@@ -620,11 +695,9 @@ impl Issuer for Tokens2Plugin {
 
     #[psibase_plugin::authorized(High)]
     fn set_flag(token_id: u32, flag: types::TokenFlag, enabled: bool) -> Result<(), Error> {
-        // The service's numbers for a token's settings (`setTokenConf`).
-        let index = match flag {
-            types::TokenFlag::Unrecallable => 0,
-            types::TokenFlag::Unfreezable => 1,
-        };
+        // The service's number for the setting (`setTokenConf`); the one
+        // that is fixed when a token is created has none.
+        let index = logic::setting_index(setting_bit(flag))?;
         Tokens2::add_to_tx().setTokenConf(token_id, index, enabled);
         Ok(())
     }
@@ -678,24 +751,58 @@ impl Queries for Tokens2Plugin {
         Ok(found.map(|(id, info)| token_info(logic::token_details(id, &info))))
     }
 
-    // What an account owns is listed for that account: another app is
+    // What an account issues is listed for that account: another app is
     // given the list only once the user has agreed, as with history.
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
-    fn owned_tokens() -> Result<types::OwnedTokenList, Error> {
-        let query = logic::owned_tokens_query(&current_user()?)?;
+    fn issued_tokens() -> Result<types::IssuedTokenList, Error> {
+        let query = logic::issued_tokens_query(&current_user()?)?;
         let json = server::post_graphql_get_json(&query)?;
-        let page = logic::owned_page_from_json(&json)?;
-        Ok(types::OwnedTokenList {
-            tokens: page
-                .tokens
-                .into_iter()
-                .map(|owned| types::OwnedToken {
-                    token: token_info(logic::token_details(owned.id, &owned.info)),
-                    ownership_pending: owned.ownership_pending,
-                })
-                .collect(),
+        let page = logic::issued_page_from_json(&json)?;
+        Ok(types::IssuedTokenList {
+            tokens: page.tokens.iter().map(|(id, info)| token_info(logic::token_details(*id, info))).collect(),
             more: page.more,
         })
+    }
+
+    // Whether the user holds a token, and what its issuer recorded for
+    // them, is the user's own to know: the wallet's own pages only.
+    #[psibase_plugin::authorized(High)]
+    fn acceptance(token_id: u32) -> Result<types::AcceptanceState, Error> {
+        let found = acceptance_of(token_id)?;
+        Ok(types::AcceptanceState {
+            token: token_info(logic::token_details(found.token_id, &found.info)),
+            accepted: found.accepted,
+            standing: standing(found.standing),
+            refused: found.refused(),
+        })
+    }
+
+    // The node refuses these three to anybody but the token's issuer (the
+    // first also answers the account it is about).
+    #[psibase_plugin::authorized(High)]
+    fn holder(token_id: u32, holder: String) -> Result<types::HolderStanding, Error> {
+        let json = server::post_graphql_get_json(&logic::holder_query(token_id, &holder)?)?;
+        Ok(standing(logic::holder_from_json(&json)?))
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn holders(token_id: u32, first: u32, after: String) -> Result<types::HolderPage, Error> {
+        let query = logic::holders_query(&current_user()?, token_id, first, &after)?;
+        let page = logic::holders_from_json(&server::post_graphql_get_json(&query)?)?;
+        Ok(types::HolderPage {
+            holders: page
+                .holders
+                .into_iter()
+                .map(|line| types::HolderRow { account: line.account, amount: line.amount, frozen: line.frozen })
+                .collect(),
+            next: page.next,
+        })
+    }
+
+    #[psibase_plugin::authorized(High)]
+    fn token_history(token_id: u32, first: u32, after: String) -> Result<types::ActivityPage, Error> {
+        let me = current_user()?;
+        activity_page(&me, logic::token_history_query(&me, token_id, first, &after)?)
     }
 
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
@@ -773,7 +880,8 @@ impl Queries for Tokens2Plugin {
     }
 
     // The node refuses this to anybody but the address's two accounts and
-    // the token's issuer; the wallet's own pages only.
+    // the issuer of a token created to let its issuer see all; the
+    // wallet's own pages only.
     #[psibase_plugin::authorized(High)]
     fn address_at(token_id: u32, at: types::Address) -> Result<types::AddressState, Error> {
         let addr = logic::address(&at.trustee, &at.beneficiary, at.kind, &at.tag)?;

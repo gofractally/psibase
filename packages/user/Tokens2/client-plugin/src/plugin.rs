@@ -8,7 +8,7 @@ use crate::ticket;
 use crate::logic::List;
 use crate::pages::At;
 use crate::standing::{Permission, Refusal};
-use crate::state::{self, Approved, Asked, Balance, HeldRow, Owned, PaymentAsked, Place, Reader, RequestRow, StandingRow, StandingTo, SubName, Token, Waiting};
+use crate::state::{self, Approved, Asked, Balance, HeldRow, Issued, PaymentAsked, Place, Reader, RequestRow, StandingRow, StandingTo, SubName, Token, Waiting};
 use psibase_client_plugin::{envelope, Remote};
 use std::future::Future;
 use psibase::services::token_types::Quantity;
@@ -206,9 +206,17 @@ fn memo(text: &str) -> Result<Memo> {
 /// gives the command and carried through every await to the receipt: the
 /// words are never put down anywhere two commands in flight could reach.
 async fn command(did: Said, what: String, action: psibase::Action) -> Result<Receipt> {
+    commands(did, what, vec![action]).await
+}
+
+/// One command of several actions of this service, in order, in ONE
+/// transaction: all are applied or none.
+async fn commands(did: Said, what: String, actions: Vec<psibase::Action>) -> Result<Receipt> {
     let request = state::request_asked(what).await?;
     let mut transaction = host::transaction();
-    transaction.add(action.method.to_string(), action.rawData.to_vec());
+    for action in actions {
+        transaction.add(action.method.to_string(), action.rawData.to_vec());
+    }
     let outcome = transaction.submit().await;
     finished(request, outcome, Some(did)).await
 }
@@ -808,10 +816,18 @@ async fn give_payment_permission(app: &str, token: u32, to: &Place, each: &str, 
     Ok(())
 }
 
-/// A token as the service has it (with the NFT that carries its ownership).
-async fn raw_token(id: u32) -> Result<tokens2_core::view::TokenInfo> {
-    let answer = host::query(logic::token_query(id)).await?;
-    Ok(logic::token_from_json(&answer)?.ok_or(crate::errors::ErrorType::TokenNotFound(id))?.1)
+/// Where the signed-in user stands with a token, as the node says now.
+async fn acceptance_of(token: u32) -> Result<logic::Acceptance> {
+    let answer = host::query(logic::acceptance_query(&host::user(), token)?).await?;
+    Ok(logic::acceptance_from_json(&answer)?)
+}
+
+fn standing_name(standing: logic::Standing) -> &'static str {
+    match standing {
+        logic::Standing::None => api::standing::NONE,
+        logic::Standing::Approved => api::standing::APPROVED,
+        logic::Standing::Rejected => api::standing::REJECTED,
+    }
 }
 
 fn now_seconds() -> u64 {
@@ -978,13 +994,21 @@ async fn settle(what: &str, token: u32, creditor: &str, debitor: &str, tag: &str
     let info = known_token(token).await?;
     let (from, row) = waiting_transfer(token, creditor, debitor, tag).await?;
     let amount = units_of(&row.amount, info.precision)?;
-    let action = Service::pack().transfer(token, from, Address::own(to), Quantity::new(amount), memo(memo_text)?, vec![], 0);
+    let mut actions = Vec::new();
+    // THE FIRST PAYMENT OF A TOKEN: a claim does not accept the token by
+    // itself, and an account that has not accepted it claims nothing. The
+    // acceptance goes first in the same transaction; where the issuer
+    // refuses it the whole transaction fails with the service's reason.
+    if what == "accept" && !acceptance_of(token).await?.accepted {
+        actions.push(Service::pack().accept(token));
+    }
+    actions.push(Service::pack().transfer(token, from, Address::own(to), Quantity::new(amount), memo(memo_text)?, vec![], 0));
     let did = match what {
         "accept" => done(format!("Accepted {} from @{creditor}", amt(amount, &info)), &[creditor]),
         "decline" => done(format!("Declined; {} was sent back to @{creditor}", amt(amount, &info)), &[creditor]),
         _ => done(format!("Cancelled; {} is back in your balance", amt(amount, &info)), &[]),
     };
-    command(did, format!("{what} {} {}", row.amount, info.label()), action).await
+    commands(did, format!("{what} {} {}", row.amount, info.label()), actions).await
 }
 
 /// The app that asks to read the user's balances, if the user let it.
@@ -1471,29 +1495,40 @@ impl ApiHandler for Tokens2 {
         }
     }
 
-    async fn owned_tokens(&self, page: Page) -> Result<Connection<api::OwnedToken>> {
-        // What an account owns is that account's to see: for the wallet's
-        // own views, never for another app's plugin.
+    async fn issued_tokens(&self, page: Page) -> Result<Connection<api::TokenInfo>> {
+        // What an account issues is that account's to list: for the
+        // wallet's own views, never for another app's plugin.
         own_view_only()?;
         state::ready().await?;
-        state::owned_ready().await?;
-        let token = |owned: Owned| api::OwnedToken { token: owned.info, ownership_pending: owned.ownership_pending, nft: owned.nft };
+        state::issued_ready().await?;
+        let token = |issued: Issued| issued.info;
         // Past the table (the first page): from the node, after a token's
         // number, which is this connection's cursor.
         if let Some((at, size)) = at_node(&page)? {
-            let (rows, more) = state::owned_page(size, &at.cursor).await?;
+            let (rows, more) = state::issued_page(size, &at.cursor).await?;
             let end = At { list: 0, cursor: rows.last().map(|o| o.token_id.to_string()).unwrap_or(at.cursor) }.text();
             return Ok(node_page(rows.into_iter().map(token), more, end, state::block()));
         }
-        let rows = Table::<Owned>::new().range(page.clone()).await?;
+        let rows = Table::<Issued>::new().range(page.clone()).await?;
         let last = rows.nodes().last().map(|o| o.token_id.to_string());
         let rows = rows.map(token).at_block(state::block());
         Ok(match last {
-            Some(last) => goes_on(rows, &page, state::owned_more(), At { list: 0, cursor: last }.text()),
+            Some(last) => goes_on(rows, &page, state::issued_more(), At { list: 0, cursor: last }.text()),
             None => rows,
         })
     }
 
+    async fn acceptance(&self, token: u32) -> Result<api::Acceptance> {
+        own_view_only()?;
+        signed_in()?;
+        let found = acceptance_of(token).await?;
+        Ok(api::Acceptance {
+            token: state::token_info(&logic::token_details(found.token_id, &found.info)),
+            accepted: found.accepted,
+            standing: standing_name(found.standing).to_string(),
+            refused: found.refused(),
+        })
+    }
 
     // ---- display-ready: the same words in every view (`show`, `ticket`) ----
 
@@ -1637,7 +1672,7 @@ impl ApiHandler for Tokens2 {
             kind::FLAG => self.set_flag(d.token, d.option, d.second == "on").await,
             kind::ICON => Err(Error::new("An icon's file is the view's to read: it calls set_icon with the form's token and type.")),
             kind::REMOVE_ICON => self.remove_icon(d.token).await,
-            kind::ACCEPT_OWNERSHIP => self.accept_ownership(d.token).await,
+            kind::ACCEPT_TOKEN => self.accept_token(d.token).await,
             kind::UNNAME_TOKEN => self.unname_token(d.token).await,
             kind::PRICE => Ok(said(ticket::price_words(&self.symbol_price(d.option.trim().to_string()).await?), &[])),
             kind::BUY_SYMBOL => self.buy_symbol(d.token, d.option.trim().to_string(), d.second).await,
@@ -2117,6 +2152,15 @@ impl ApiHandler for Tokens2 {
         command(did, format!("burn {} {}", amount.trim(), info.label()), action).await
     }
 
+    async fn accept_token(&self, token: u32) -> Result<Receipt> {
+        own_view_only()?;
+        signed_in()?;
+        let info = known_token(token).await?;
+        let action = Service::pack().accept(token);
+        let did = done(format!("You accepted {}: you hold a balance of it from now on", show::name_of(&info)), &[]);
+        command(did, format!("accept {}", info.label()), action).await
+    }
+
     async fn set_token_state(&self, token: u32, state: String) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
@@ -2167,34 +2211,53 @@ impl ApiHandler for Tokens2 {
     // ---- the issuer's ----
 
     async fn create(&self, precision: u8, max_issued: String) -> Result<Receipt> {
+        self.create_with(precision, max_issued, false).await
+    }
+
+    async fn create_with(&self, precision: u8, max_issued: String, issuer_sees_all: bool) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
         logic::check_precision(precision)?;
         let units = units_of(&max_issued, precision)?;
         let places = psibase::services::token_types::Precision::new(precision)
             .map_err(|_| Error::from(crate::errors::ErrorType::BadPrecision))?;
-        let action = Service::pack().create(places, Quantity::new(units));
-        let did = done(format!("Token created with {precision} decimals, at most {}", show::grouped(&show::from_units(units, precision))), &[]);
+        // Whether the issuer may read every balance and transfer of the
+        // token is given when it is created, or never.
+        let action = match issuer_sees_all {
+            true => Service::pack().createWith(places, Quantity::new(units), tokens2_core::token_flag::ISSUER_SEES_ALL),
+            false => Service::pack().create(places, Quantity::new(units)),
+        };
+        let sees = if issuer_sees_all { "; you can see every balance and transfer of it" } else { "" };
+        let did = done(
+            format!("Token created with {precision} decimals, at most {}{sees}", show::grouped(&show::from_units(units, precision))),
+            &[],
+        );
         let receipt = command(did, format!("create a token: {precision} decimals, at most {}", max_issued.trim()), action).await;
         receipt
     }
 
-    async fn accept_ownership(&self, token: u32) -> Result<Receipt> {
+    async fn set_holder(&self, token: u32, account: String, standing: String) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
+        let holder = logic::account(&account)?;
+        let recorded = match standing.as_str() {
+            api::standing::NONE => logic::Standing::None,
+            api::standing::APPROVED => logic::Standing::Approved,
+            api::standing::REJECTED => logic::Standing::Rejected,
+            _ => return Err(Error::new("what an issuer records for an account is: none, approved, rejected")),
+        };
         let info = known_token(token).await?;
-        let nft = raw_token(token).await?.nft;
-        // Whoever holds the token's NFT owns the token; accepting it is an
-        // action of the nft service, added by its plugin.
-        let did = done(format!("You own the token {}", show::name_of(&info)), &[]);
-        let receipt = command_across(did, format!("accept the ownership of {}", info.label()), |tx| async move {
-            nft_client_api::api::Proxy(Remote::new(nft_client_api::SERVICE))
-                .accept(tx.handle(), nft, "token ownership".to_string())
-                .await?;
-            Ok(tx)
-        })
-        .await;
-        receipt
+        let action = Service::pack().setHolder(token, holder, recorded.number());
+        let name = show::name_of(&info);
+        let did = done(
+            match recorded {
+                logic::Standing::Approved => format!("Approved: @{holder} may accept {name}"),
+                logic::Standing::Rejected => format!("Rejected: @{holder} may not accept {name}"),
+                logic::Standing::None => format!("Nothing is recorded for @{holder} and {name} any more"),
+            },
+            &[&holder.to_string()],
+        );
+        command(did, format!("record {standing} for {holder} on {}", info.label()), action).await
     }
 
     async fn mint(&self, token: u32, amount: String, memo_text: String) -> Result<Receipt> {
@@ -2259,15 +2322,21 @@ impl ApiHandler for Tokens2 {
         let index = match flag.as_str() {
             api::flag::UNRECALLABLE => 0,
             api::flag::UNFREEZABLE => 1,
-            _ => return Err(Error::new("a token's flag is: unrecallable, unfreezable")),
+            api::flag::APPROVES_HOLDERS => 2,
+            api::flag::OPEN_TO_ALL => 3,
+            _ => return Err(Error::new("a token's flag is: unrecallable, unfreezable, approves-holders, open-to-all")),
         };
         let info = known_token(token).await?;
         let action = Service::pack().setTokenConf(token, index, enabled);
         let said = match (index, enabled) {
             (0, true) => "can never be taken from its holders by its issuer",
             (0, false) => "can be taken from its holders by its issuer",
-            (_, true) => "can never have an address frozen by its issuer",
-            (_, false) => "can have an address frozen by its issuer",
+            (1, true) => "can never have an address frozen by its issuer",
+            (1, false) => "can have an address frozen by its issuer",
+            (2, true) => "can be accepted only by accounts its issuer approves",
+            (2, false) => "can be accepted by anyone its issuer has not rejected",
+            (_, true) => "is open to all: anyone may accept it, and its issuer can never choose its holders",
+            (_, false) => "is no longer open to all",
         };
         let did = done(format!("Saved, {} {said}", show::name_of(&info)), &[]);
         let receipt = command(did, format!("{} {flag} on {}", if enabled { "set" } else { "clear" }, info.label()), action).await;

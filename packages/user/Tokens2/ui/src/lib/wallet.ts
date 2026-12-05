@@ -13,6 +13,14 @@ export const balanceOf = (wallet: Wallet, tokenId: number) =>
 export const stateOf = (wallet: Wallet, tokenId: number): TokenState =>
     wallet.balances.find((b) => b.tokenId === tokenId)?.state ?? "ask";
 
+/**
+ * Whether the user has accepted a token, as the live wallet holds it: it
+ * has a balance of it, which may be empty. Without that nothing sent to
+ * the user lands and nothing that waits can be claimed.
+ */
+export const acceptedIn = (wallet: Wallet, tokenId: number) =>
+    wallet.balances.find((b) => b.tokenId === tokenId)?.accepted ?? false;
+
 // The symbols of the tokens this page has been told about. A token is
 // called by its symbol where it has one ("CFE") and by its number where
 // it has not ("Token #3"); a symbol is never all digits, so the two never

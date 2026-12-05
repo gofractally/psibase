@@ -14,7 +14,7 @@ const VIEW: &str = "tokens2/view";
 
 const SNAPSHOT: &str = r#"{"data":{
   "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"1000000","terms":3,"orders":0,
-    "token":{"id":1,"precision":4,"flags":0,"nft":1,"issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}],
+    "token":{"id":1,"precision":4,"flags":0,"issuer":"alice","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}],
     "pageInfo":{"hasNextPage":false}},
   "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
   "tokens":[]}}"#;

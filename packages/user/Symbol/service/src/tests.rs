@@ -193,7 +193,7 @@ fn a_token_and_its_symbol_in_one_action(chain: psibase::Chain) -> Result<(), psi
     let token = Wrapper::push(&chain).getTokenOf(cfe).get()?.expect("the symbol is on a token");
     let row = ::tokens2::Wrapper::push(&chain).getToken(token).get()?.unwrap();
     assert_eq!(row.precision, 2);
-    assert_eq!(owner_of(&chain, row.nft), alice);
+    assert_eq!(row.issuer, alice, "the token's issuer is the account it was created as");
     assert_eq!(Wrapper::push(&chain).getAssigned(token).get()?, Some(cfe));
     assert_eq!(row.symbol, cfe);
     assert_eq!(owner_of(&chain, cfe_nft), Wrapper::SERVICE);

@@ -68,7 +68,7 @@ fn words(kind_: &str) -> [&'static str; 5] {
         kind::FLAG => ["A token's setting", "Save", "Saving", "Saved", "Could not save"],
         kind::ICON => ["Icon", "Set icon", "Uploading the icon", "Icon set", "Could not set the icon"],
         kind::REMOVE_ICON => ["Remove the icon", "Remove icon", "Removing the icon", "Icon removed", "Could not remove the icon"],
-        kind::ACCEPT_OWNERSHIP => ["Accept ownership", "Accept ownership", "Accepting ownership", "You own the token", "Could not accept ownership"],
+        kind::ACCEPT_TOKEN => ["Accept this token", "Accept token", "Accepting the token", "You accepted the token", "Could not accept the token"],
         kind::UNNAME_TOKEN => {
             ["Take the symbol off", "Take the symbol off", "Taking the symbol off", "The symbol is off the token; you hold it again", "Could not take the symbol off"]
         }
@@ -118,7 +118,7 @@ pub const KINDS: [&str; 31] = [
     kind::FLAG,
     kind::ICON,
     kind::REMOVE_ICON,
-    kind::ACCEPT_OWNERSHIP,
+    kind::ACCEPT_TOKEN,
     kind::UNNAME_TOKEN,
     kind::PRICE,
     kind::BUY_SYMBOL,
@@ -627,14 +627,19 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
         }
         kind::FLAG => {
             b.token();
-            let problem = (!draft.option.is_empty() && !matches!(draft.option.as_str(), api::flag::UNRECALLABLE | api::flag::UNFREEZABLE))
-                .then(|| "The settings are unrecallable and unfreezable.".to_string());
+            let problem = (!draft.option.is_empty() && !matches!(
+                    draft.option.as_str(),
+                    api::flag::UNRECALLABLE | api::flag::UNFREEZABLE | api::flag::APPROVES_HOLDERS | api::flag::OPEN_TO_ALL
+                ))
+                .then(|| "The settings are unrecallable, unfreezable, approves-holders and open-to-all.".to_string());
             b.plain("option", "Setting", problem);
             let problem = (!draft.second.is_empty() && !matches!(draft.second.as_str(), "on" | "off")).then(|| "on or off.".to_string());
             b.plain("second", "On or off", problem);
             if draft.second == "on" {
                 form.caution = match draft.option.as_str() {
                     api::flag::UNFREEZABLE => "Give up freezing? Once set, you can never freeze an address of this token again.".to_string(),
+                    api::flag::APPROVES_HOLDERS => "Choose who may hold this token? Once set, an account accepts it only if you approved it. You can turn this off again.".to_string(),
+                    api::flag::OPEN_TO_ALL => "Open this token to all? Once set, anyone may accept it and you can never choose who holds it. This cannot be undone.".to_string(),
                     _ => "Give up taking this token back? Once set, it can never be taken from its holders.".to_string(),
                 };
             }
@@ -653,7 +658,7 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             b.plain("second", "File", problem);
             form.note = "A .png, .jpg or .webp file, at most 32 KiB.".to_string();
         }
-        kind::REMOVE_ICON | kind::ACCEPT_OWNERSHIP | kind::UNNAME_TOKEN => b.token(),
+        kind::REMOVE_ICON | kind::ACCEPT_TOKEN | kind::UNNAME_TOKEN => b.token(),
         kind::PRICE => {
             needs_token = false;
             b.plain("option", "Symbol", None).placeholder = "3 to 7 letters".to_string();

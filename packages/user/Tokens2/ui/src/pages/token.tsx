@@ -2,6 +2,7 @@ import { Info } from "lucide-react";
 import { useState } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
 
+import { AcceptToken, IssuerTerms } from "@/components/accept-token";
 import { Actions } from "@/components/actions";
 import { ActivityList } from "@/components/activity-list";
 import { AmountDialog } from "@/components/amount-dialog";
@@ -15,6 +16,7 @@ import { TokenFacts } from "@/components/token-facts";
 import { TokenFigures } from "@/components/token-figures";
 import { TokenIcon } from "@/components/token-icon";
 
+import { useAcceptance } from "@/hooks/use-acceptance";
 import { useCommand } from "@/hooks/use-command";
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useFoundToken, useToken } from "@/hooks/use-tokens";
@@ -22,7 +24,14 @@ import { useWallet } from "@/hooks/use-wallet";
 import { commands } from "@/lib/commands";
 import { formatAmount, isZero } from "@/lib/decimal";
 import { type TokenInfo } from "@/lib/schemas";
-import { balanceOf, stateOf, tokenName, tokenOf, zeroOf } from "@/lib/wallet";
+import {
+    acceptedIn,
+    balanceOf,
+    stateOf,
+    tokenName,
+    tokenOf,
+    zeroOf,
+} from "@/lib/wallet";
 
 import { Button } from "@shared/shadcn/ui/button";
 import { Label } from "@shared/shadcn/ui/label";
@@ -84,9 +93,12 @@ export const TokenPage = () => {
 const Details = ({
     token,
     balance,
+    accepted,
 }: {
     token: TokenInfo;
     balance: string | undefined;
+    /** The user has accepted the token: only then has it a setting for it. */
+    accepted: boolean;
 }) => {
     const { wallet } = useWallet();
     const [burnOpen, setBurnOpen] = useState(false);
@@ -122,10 +134,17 @@ const Details = ({
             data-testid="token-details"
         >
             <div className="space-y-3">
+                {!accepted && (
+                    <p className="text-sm" data-testid="settings-need-acceptance">
+                        You have not accepted {name}, so what you are sent
+                        of it waits, held by its sender. The two choices
+                        below are for a token you have accepted.
+                    </p>
+                )}
                 <div className="flex items-start justify-between gap-4">
                     <div className="space-y-1">
                         <Label htmlFor="token-auto-accept">
-                            Accept this token automatically
+                            Take payments of this token in automatically
                         </Label>
                         <p className="text-muted-foreground text-sm">
                             {state === "accept"
@@ -133,14 +152,13 @@ const Details = ({
                                 : state === "reject"
                                   ? `Nobody can send you ${name}.`
                                   : `What people send you of ${name} waits until you accept or decline it.`}{" "}
-                            Accepting a token is agreeing to its terms, so this
-                            is chosen for each token by itself.
+                            This is chosen for each token by itself.
                         </p>
                     </div>
                     <Switch
                         id="token-auto-accept"
                         checked={state === "accept"}
-                        disabled={setTokenState.isPending}
+                        disabled={!accepted || setTokenState.isPending}
                         onCheckedChange={(on) =>
                             setTokenState.mutate([
                                 tokenId,
@@ -161,7 +179,7 @@ const Details = ({
                     <Switch
                         id="token-reject"
                         checked={state === "reject"}
-                        disabled={setTokenState.isPending}
+                        disabled={!accepted || setTokenState.isPending}
                         onCheckedChange={(on) =>
                             setTokenState.mutate([
                                 tokenId,
@@ -179,6 +197,17 @@ const Details = ({
                 </p>
                 <TokenFacts token={token} />
             </div>
+
+            {/* For a token not accepted yet the same is in the panel
+                that offers its acceptance. */}
+            {accepted && (
+                <div>
+                    <div className="mb-1 text-sm font-semibold">
+                        The issuer
+                    </div>
+                    <IssuerTerms token={token} rights={false} />
+                </div>
+            )}
 
             {forOthers && !isZero(forOthers) && (
                 <p
@@ -240,6 +269,17 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
     const held = tokenId === undefined ? undefined : tokenOf(wallet, tokenId);
     const lookup = useToken(tokenId, held === undefined);
     const token = held ?? lookup.data ?? undefined;
+    // Whether the user has accepted the token: the live wallet says so
+    // for the balances it holds; where it has no balance of the token the
+    // chain is asked (which also says whether the issuer rejected the
+    // account, and covers a wallet of more balances than it holds).
+    const live = tokenId !== undefined && acceptedIn(wallet, tokenId);
+    const standing = useAcceptance(
+        user,
+        tokenId ?? 0,
+        tokenId !== undefined && !live && user !== "",
+    );
+    const accepted = live || standing.data?.accepted === true;
 
     if (tokenId === undefined || (!token && !lookup.isPending)) {
         return <NoSuchToken failed={lookup.isError} />;
@@ -248,6 +288,10 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
 
     const balance = balanceOf(wallet, tokenId);
     const name = tokenName(tokenId);
+    const waitsForMe = wallet.pending.some(
+        (p) => p.tokenId === tokenId && p.debitor === user,
+    );
+    const heldForMe = wallet.heldForMe.some((h) => h.tokenId === tokenId);
 
     return (
         <div className="flex flex-1 flex-col">
@@ -297,8 +341,21 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                     onChange={() => setOpen(true)}
                 />
             )}
-            {open && <Details token={token} balance={balance} />}
-            <WaitingForYou wallet={wallet} user={user} tokenId={tokenId} />
+            {open && (
+                <Details token={token} balance={balance} accepted={accepted} />
+            )}
+            {/* The step before anything of this token can be claimed:
+                shown where something waits or is held for the user, and
+                with the details (a token can be accepted in advance). */}
+            {!accepted && (waitsForMe || heldForMe || open) && (
+                <AcceptToken user={user} token={token} waiting={waitsForMe} />
+            )}
+            <WaitingForYou
+                wallet={wallet}
+                user={user}
+                tokenId={tokenId}
+                refused={!accepted && (standing.data?.refused ?? false)}
+            />
             <AwaitingAcceptance wallet={wallet} user={user} tokenId={tokenId} />
             <HeldForYou wallet={wallet} tokenId={tokenId} />
             {/* Every address of this token the account is a party of:

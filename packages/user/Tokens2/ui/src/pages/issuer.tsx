@@ -1,4 +1,5 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import dayjs from "dayjs";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -9,7 +10,7 @@ import { TokenSymbol } from "@/components/token-symbol";
 
 import { useAddressState } from "@/hooks/use-address-state";
 import { useCommand } from "@/hooks/use-command";
-import { useOwnedTokens } from "@/hooks/use-tokens";
+import { useIssuedTokens } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { commands, ownAddress } from "@/lib/commands";
 import {
@@ -26,11 +27,23 @@ import {
     toUnits,
 } from "@/lib/decimal";
 import QueryKey from "@/lib/query-keys";
-import { type TokenInfo } from "@/lib/schemas";
+import {
+    type ActivityPage,
+    type HolderPage,
+    type HolderStanding,
+    type TokenInfo,
+    zActivityPage,
+    zHolderPage,
+    zHolderStanding,
+} from "@/lib/schemas";
 import { ACCOUNT_PATTERN, tokenName } from "@/lib/wallet";
 
 import { PageContainer } from "@shared/components/page-container";
-import { tokens2, usePluginFunctionMutation } from "@shared/lib/plugins";
+import {
+    callPluginFunction,
+    tokens2,
+    usePluginFunctionMutation,
+} from "@shared/lib/plugins";
 import {
     AlertDialog,
     AlertDialogAction,
@@ -52,18 +65,19 @@ import {
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
+import { Switch } from "@shared/shadcn/ui/switch";
 
 const ICON_TYPES = ["image/png", "image/jpeg", "image/webp"];
 
 /**
  * Reads again what is not part of the live wallet: the list of tokens the
- * user owns and one token's public details.
+ * user issues and one token's public details.
  */
 const useRefreshOwned = (user: string) => {
     const queryClient = useQueryClient();
     return (tokenId?: number) => {
         void queryClient.invalidateQueries({
-            queryKey: QueryKey.ownedTokens(user),
+            queryKey: QueryKey.issuedTokens(user),
         });
         if (tokenId !== undefined) {
             void queryClient.invalidateQueries({
@@ -77,6 +91,9 @@ const CreateToken = ({ user }: { user: string }) => {
     const refresh = useRefreshOwned(user);
     const [precisionText, setPrecisionText] = useState("4");
     const [maxIssued, setMaxIssued] = useState("");
+    // Whether the issuer may read every balance and transfer of the token:
+    // said when it is created, or never.
+    const [seesAll, setSeesAll] = useState(false);
 
     const create = useCommand(commands.create, {
         toast: {
@@ -86,7 +103,8 @@ const CreateToken = ({ user }: { user: string }) => {
         },
         onSuccess: () => {
             setMaxIssued("");
-            // The new token is listed below, waiting to be accepted.
+            setSeesAll(false);
+            // The new token is listed below: its creator is its issuer.
             refresh();
         },
     });
@@ -117,10 +135,10 @@ const CreateToken = ({ user }: { user: string }) => {
             <CardHeader>
                 <CardTitle>Create a token</CardTitle>
                 <CardDescription>
-                    You will own it: only you can mint it and set its rules,
-                    once you accept its ownership below. It gets the next free
-                    number, and is known by that until you put a symbol you hold
-                    on it.
+                    You will be its issuer, for good: only you can mint it and
+                    set its rules, and a token's issuer never changes. It gets
+                    the next free number, and is known by that until you put a
+                    symbol you hold on it.
                 </CardDescription>
             </CardHeader>
             <CardContent>
@@ -130,7 +148,7 @@ const CreateToken = ({ user }: { user: string }) => {
                         e.preventDefault();
                         if (!ready || normalized === null || create.isPending)
                             return;
-                        create.mutate([precision, normalized]);
+                        create.mutate([precision, normalized, seesAll]);
                     }}
                 >
                     <div className="space-y-1.5">
@@ -188,6 +206,25 @@ const CreateToken = ({ user }: { user: string }) => {
                             {maxError ?? "This cannot be changed later."}
                         </p>
                     </div>
+                    <div className="flex items-start justify-between gap-4">
+                        <div className="space-y-1">
+                            <Label htmlFor="create-sees-all">
+                                Let me see every balance and transfer
+                            </Label>
+                            <p className="text-muted-foreground text-sm">
+                                {seesAll
+                                    ? "You will be able to list who holds this token and read every transfer of it. Everyone is told so before they accept it."
+                                    : "You will see only the balances and transfers you are a party of."}{" "}
+                                This is fixed when the token is created and
+                                cannot be changed later, either way.
+                            </p>
+                        </div>
+                        <Switch
+                            id="create-sees-all"
+                            checked={seesAll}
+                            onCheckedChange={setSeesAll}
+                        />
+                    </div>
                     <Button type="submit" disabled={!ready || create.isPending}>
                         Create token
                     </Button>
@@ -197,57 +234,8 @@ const CreateToken = ({ user }: { user: string }) => {
     );
 };
 
-/**
- * A token whose ownership was sent to the user and waits to be accepted:
- * one the user just created, or one its owner is handing over.
- */
-const PendingToken = ({ token, user }: { token: TokenInfo; user: string }) => {
-    const refresh = useRefreshOwned(user);
-    const accept = usePluginFunctionMutation(tokens2.issuer.acceptOwnership, {
-        toast: {
-            loading: "Accepting ownership",
-            success: "You own the token",
-            error: "Could not accept ownership",
-        },
-        onSuccess: () => refresh(token.id),
-    });
-
-    return (
-        <Card
-            className="border-primary/40"
-            data-testid="pending-ownership"
-            data-token={token.id}
-        >
-            <CardHeader className="flex flex-row items-center gap-3">
-                <TokenIcon tokenId={token.id} iconHash={token.iconHash} />
-                <div className="flex-1 space-y-1">
-                    <CardTitle>
-                        <Link
-                            to={`/token/${token.id}`}
-                            className="hover:underline"
-                        >
-                            {tokenName(token.id)}
-                        </Link>
-                    </CardTitle>
-                    <CardDescription>
-                        This token is yours to take. Accept its ownership to
-                        mint it and set its rules.
-                    </CardDescription>
-                </div>
-                <Button
-                    size="sm"
-                    disabled={accept.isPending}
-                    onClick={() => accept.mutate([token.id])}
-                >
-                    Accept ownership
-                </Button>
-            </CardHeader>
-        </Card>
-    );
-};
-
-/** Something an owner can do once and never undo. */
-type Permanent = "unrecallable" | "unfreezable";
+/** Something an issuer can do once and never undo. */
+type Permanent = "unrecallable" | "unfreezable" | "open-to-all";
 
 const PERMANENT: Record<
     Permanent,
@@ -263,28 +251,468 @@ const PERMANENT: Record<
         body: "After this you can never freeze what anyone holds of this token. What is frozen now you can still unfreeze. This cannot be undone, by you or by anyone else.",
         confirm: "Give it up for good",
     },
+    "open-to-all": {
+        title: "Open this token to all, for good?",
+        body: "After this anyone may accept this token, and you can never choose who holds it: no approving, no rejecting, and what you recorded for an account stops counting. This is irreversible: it cannot be undone, by you or by anyone else.",
+        confirm: "Open it to all for good",
+    },
+};
+
+const STANDING: Record<HolderStanding, string> = {
+    none: "Nothing is recorded for it.",
+    approved: "You approved it.",
+    rejected: "You rejected it.",
+};
+
+/**
+ * WHO MAY HOLD THE TOKEN. The issuer chooses its holders (an account
+ * accepts the token only if approved) or lets anyone accept it unless
+ * rejected first; and records, for one account at a time, that it is
+ * approved or rejected, before that account accepts the token. None of it
+ * touches what an account already holds. Once the token is open to all
+ * the issuer chooses nobody, for good.
+ */
+const Holders = ({
+    token,
+    onChanged,
+    onOpen,
+}: {
+    token: TokenInfo;
+    onChanged: () => void;
+    /** Asks to open the token to all, which is confirmed first. */
+    onOpen: () => void;
+}) => {
+    const [account, setAccount] = useState("");
+    const name = account.trim();
+    const named = ACCOUNT_PATTERN.test(name);
+    // What is recorded for the account named: the node tells the issuer.
+    const recorded = useQuery({
+        queryKey: QueryKey.holder(token.id, name),
+        enabled: named,
+        staleTime: 0,
+        gcTime: 0,
+        retry: false,
+        queryFn: async () =>
+            zHolderStanding.parse(
+                await callPluginFunction(tokens2.queries.holder, [
+                    token.id,
+                    name,
+                ]),
+            ),
+    });
+    const setFlag = useCommand(commands.setFlag, {
+        toast: { loading: "Saving", success: "Saved", error: "Could not save" },
+        onSuccess: onChanged,
+    });
+    const setHolder = useCommand(commands.setHolder, {
+        toast: { loading: "Saving", success: "Saved", error: "Could not save" },
+        onSuccess: () => void recorded.refetch(),
+    });
+    const busy = setHolder.isPending || !named || !recorded.isSuccess;
+    const now = recorded.data;
+
+    return (
+        <div className="space-y-3" data-testid="holders-say">
+            <div className="text-sm font-semibold">Who may hold it</div>
+            {token.openToAll ? (
+                <p className="text-sm" data-testid="open-to-all">
+                    This token is open to all, for good: anyone may accept
+                    it, and you can never choose who holds it.
+                </p>
+            ) : (
+                <>
+                    <div className="flex items-start justify-between gap-4">
+                        <div className="space-y-1">
+                            <Label htmlFor={`approves-${token.id}`}>
+                                I choose who may hold it
+                            </Label>
+                            <p className="text-muted-foreground text-sm">
+                                {token.approvesHolders
+                                    ? "An account can accept this token only if you approved it below, or your account's service approves it when asked. Those who already hold it keep it."
+                                    : "Anyone can accept this token, unless you rejected their account below first."}{" "}
+                                You can turn this on and off.
+                            </p>
+                        </div>
+                        <Switch
+                            id={`approves-${token.id}`}
+                            checked={token.approvesHolders}
+                            disabled={setFlag.isPending}
+                            onCheckedChange={(on) =>
+                                setFlag.mutate([
+                                    token.id,
+                                    "approves-holders",
+                                    on,
+                                ])
+                            }
+                        />
+                    </div>
+                    <div className="space-y-2">
+                        <Label htmlFor={`holder-${token.id}`}>
+                            Approve or reject an account
+                        </Label>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <Input
+                                id={`holder-${token.id}`}
+                                value={account}
+                                onChange={(e) => setAccount(e.target.value)}
+                                placeholder="account"
+                                autoComplete="off"
+                                className="max-w-xs"
+                            />
+                            <Button
+                                variant="outline"
+                                disabled={busy || now === "approved"}
+                                onClick={() =>
+                                    setHolder.mutate([
+                                        token.id,
+                                        name,
+                                        "approved",
+                                    ])
+                                }
+                            >
+                                Approve
+                            </Button>
+                            <Button
+                                variant="outline"
+                                disabled={busy || now === "rejected"}
+                                onClick={() =>
+                                    setHolder.mutate([
+                                        token.id,
+                                        name,
+                                        "rejected",
+                                    ])
+                                }
+                            >
+                                Reject
+                            </Button>
+                            <Button
+                                variant="ghost"
+                                disabled={busy || now === "none"}
+                                onClick={() =>
+                                    setHolder.mutate([token.id, name, "none"])
+                                }
+                            >
+                                Clear
+                            </Button>
+                        </div>
+                        <p
+                            className="text-muted-foreground text-sm"
+                            data-testid="holder-state"
+                        >
+                            {!named
+                                ? "This is recorded before the account accepts the token. It does nothing to what an account already holds."
+                                : recorded.isPending
+                                  ? "Looking it up"
+                                  : recorded.isError
+                                    ? "What is recorded for that account could not be read."
+                                    : `${name}: ${STANDING[recorded.data]}`}
+                        </p>
+                    </div>
+                    <Button
+                        variant="destructive"
+                        size="sm"
+                        onClick={onOpen}
+                    >
+                        Open to all, for good
+                    </Button>
+                </>
+            )}
+        </div>
+    );
+};
+
+const HOLDERS_PAGE = 25;
+
+/**
+ * For a token that was created letting its issuer see all: the accounts
+ * that accepted it with what each holds, and every transfer of it. The
+ * node refuses both for any other token, so they are not asked for one.
+ */
+const SeenByIssuer = ({ token, user }: { token: TokenInfo; user: string }) => {
+    const [showHolders, setShowHolders] = useState(false);
+    const [showHistory, setShowHistory] = useState(false);
+    const holders = useInfiniteQuery({
+        queryKey: QueryKey.holders(user, token.id),
+        enabled: showHolders,
+        staleTime: 0,
+        initialPageParam: "",
+        getNextPageParam: (last: HolderPage) => last.next || undefined,
+        queryFn: async ({ pageParam }: { pageParam: string }) =>
+            zHolderPage.parse(
+                await callPluginFunction(tokens2.queries.holders, [
+                    token.id,
+                    HOLDERS_PAGE,
+                    pageParam,
+                ]),
+            ),
+    });
+    const history = useInfiniteQuery({
+        queryKey: QueryKey.tokenHistory(user, token.id),
+        enabled: showHistory,
+        staleTime: 0,
+        initialPageParam: "",
+        getNextPageParam: (last: ActivityPage) => last.next || undefined,
+        queryFn: async ({ pageParam }: { pageParam: string }) =>
+            zActivityPage.parse(
+                await callPluginFunction(tokens2.queries.tokenHistory, [
+                    token.id,
+                    HOLDERS_PAGE,
+                    pageParam,
+                ]),
+            ),
+    });
+    if (!token.issuerSeesAll) {
+        return (
+            <p className="text-muted-foreground text-sm" data-testid="not-seen">
+                This token was created without letting its issuer see its
+                holders and transfers: you see only what you are a party
+                of. That cannot be changed.
+            </p>
+        );
+    }
+    // Where funds were or went: an account's own balance by its name, an
+    // escrow by who holds it for whom.
+    const place = (holder: string, owner: string, kind: number) =>
+        kind === 2
+            ? "newly minted"
+            : kind === 3
+              ? "destroyed"
+              : holder === owner
+                ? holder
+                : `${holder}, for ${owner}`;
+    const holderRows = holders.data?.pages.flatMap((p) => p.holders) ?? [];
+    const entries = history.data?.pages.flatMap((p) => p.items) ?? [];
+    return (
+        <div className="space-y-4" data-testid="seen-by-issuer">
+            <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                    <div className="text-sm font-semibold">Holders</div>
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                            showHolders
+                                ? void holders.refetch()
+                                : setShowHolders(true)
+                        }
+                    >
+                        {showHolders ? "Read again" : "Show holders"}
+                    </Button>
+                </div>
+                <p className="text-muted-foreground text-sm">
+                    The accounts that accepted this token, with what each
+                    has in its own balance. Holders were told you can see
+                    this before they accepted.
+                </p>
+                {showHolders &&
+                    (holders.isPending ? (
+                        <Skeleton className="h-16 w-full" />
+                    ) : holders.isError ? (
+                        <p className="text-sm">
+                            The holders could not be read:{" "}
+                            {holders.error.message}
+                        </p>
+                    ) : (
+                        <>
+                            <ul className="divide-y" data-testid="holder-list">
+                                {holderRows.map((h) => (
+                                    <li
+                                        key={h.account}
+                                        className="flex justify-between gap-3 py-1.5 text-sm"
+                                        data-testid="holder-row"
+                                        data-account={h.account}
+                                    >
+                                        <span>
+                                            {h.account}
+                                            {h.frozen && (
+                                                <span className="text-muted-foreground">
+                                                    {" "}
+                                                    (frozen)
+                                                </span>
+                                            )}
+                                        </span>
+                                        <span className="tabular-nums">
+                                            {formatAmount(h.amount)}
+                                        </span>
+                                    </li>
+                                ))}
+                            </ul>
+                            {holders.hasNextPage && (
+                                <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={holders.isFetchingNextPage}
+                                    onClick={() => void holders.fetchNextPage()}
+                                >
+                                    Show more holders
+                                </Button>
+                            )}
+                        </>
+                    ))}
+            </div>
+            <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                    <div className="text-sm font-semibold">
+                        Every transfer
+                    </div>
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                            showHistory
+                                ? void history.refetch()
+                                : setShowHistory(true)
+                        }
+                    >
+                        {showHistory ? "Read again" : "Show transfers"}
+                    </Button>
+                </div>
+                {showHistory &&
+                    (history.isPending ? (
+                        <Skeleton className="h-16 w-full" />
+                    ) : history.isError ? (
+                        <p className="text-sm">
+                            The transfers could not be read:{" "}
+                            {history.error.message}
+                        </p>
+                    ) : entries.length === 0 ? (
+                        <p className="text-muted-foreground text-sm">
+                            Nothing of this token has moved yet.
+                        </p>
+                    ) : (
+                        <>
+                            <ul
+                                className="divide-y"
+                                data-testid="token-history"
+                            >
+                                {entries.map((item) => (
+                                    <li
+                                        key={item.cursor}
+                                        className="py-1.5 text-sm"
+                                        data-testid="token-history-entry"
+                                    >
+                                        <div className="flex justify-between gap-3">
+                                            <span>
+                                                {place(
+                                                    item.fromHolder,
+                                                    item.fromOwner,
+                                                    item.fromKind,
+                                                )}{" "}
+                                                to{" "}
+                                                {place(
+                                                    item.toHolder,
+                                                    item.toOwner,
+                                                    item.toKind,
+                                                )}
+                                            </span>
+                                            <span className="tabular-nums">
+                                                {formatAmount(item.amount)}
+                                            </span>
+                                        </div>
+                                        <div className="text-muted-foreground text-xs">
+                                            {item.kind}
+                                            {item.by && `, by ${item.by}`}
+                                            {item.time &&
+                                                dayjs(item.time).isValid() &&
+                                                ` · ${dayjs(item.time).format("D MMM YYYY HH:mm")}`}
+                                            {item.memo && ` · “${item.memo}”`}
+                                        </div>
+                                    </li>
+                                ))}
+                            </ul>
+                            {history.hasNextPage && (
+                                <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={history.isFetchingNextPage}
+                                    onClick={() => void history.fetchNextPage()}
+                                >
+                                    Show older transfers
+                                </Button>
+                            )}
+                        </>
+                    ))}
+            </div>
+        </div>
+    );
 };
 
 /**
  * The issuer freezes or unfreezes an account's balance of its token:
  * frozen, nothing arrives there and nothing leaves, for everybody but the
  * issuer. The account's balance and whether it is frozen now are read
- * when an account is named (the node tells the token's issuer).
+ * when an account is named (the node tells the issuer of a token that
+ * was created letting its issuer see all; of any other token the issuer
+ * is told only of addresses it is a party of, and freezes without it).
  */
 const FreezeBalance = ({ token }: { token: TokenInfo }) => {
     const [account, setAccount] = useState("");
     const name = account.trim();
     const named = ACCOUNT_PATTERN.test(name);
-    const at = useAddressState(token.id, ownAddress(name), named);
+    // Only the issuer of a token created to let its issuer see all is told
+    // what somebody else holds and whether it is frozen. Of any other
+    // token the issuer freezes and unfreezes without being shown either.
+    const sees = token.issuerSeesAll || name === token.issuer;
+    const at = useAddressState(token.id, ownAddress(name), named && sees);
     const freeze = useCommand(commands.freeze, {
         toast: {
             loading: "Saving",
             success: "Saved",
             error: "Could not save",
         },
-        onSuccess: () => void at.refetch(),
+        onSuccess: () => sees && void at.refetch(),
     });
     const frozen = at.data?.frozen ?? false;
+    if (!sees || !named) {
+        // Not shown the balance: both acts are offered, and the service
+        // says what it refuses (an account that has not accepted the
+        // token has no balance to freeze).
+        return (
+            <div className="space-y-2" data-testid="freeze-balance">
+                <Label htmlFor={`freeze-${token.id}`}>
+                    Freeze an account's balance
+                </Label>
+                <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                        id={`freeze-${token.id}`}
+                        value={account}
+                        onChange={(e) => setAccount(e.target.value)}
+                        placeholder="account"
+                        autoComplete="off"
+                        className="max-w-xs"
+                    />
+                    <Button
+                        variant="outline"
+                        disabled={!named || freeze.isPending || token.unfreezable}
+                        onClick={() =>
+                            freeze.mutate([token.id, ownAddress(name), true])
+                        }
+                    >
+                        Freeze
+                    </Button>
+                    <Button
+                        variant="outline"
+                        disabled={!named || freeze.isPending}
+                        onClick={() =>
+                            freeze.mutate([token.id, ownAddress(name), false])
+                        }
+                    >
+                        Unfreeze
+                    </Button>
+                </div>
+                <p
+                    className="text-muted-foreground text-sm"
+                    data-testid="freeze-state"
+                >
+                    Frozen, a balance takes nothing in and lets nothing out,
+                    for everybody but you.
+                    {named &&
+                        ` You cannot see what ${name} holds or whether it is frozen: this token was created without letting its issuer see balances.`}
+                    {token.unfreezable && " You gave up freezing; you can still unfreeze."}
+                </p>
+            </div>
+        );
+    }
     return (
         <div className="space-y-2" data-testid="freeze-balance">
             <Label htmlFor={`freeze-${token.id}`}>
@@ -542,6 +970,14 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
 
                 <FreezeBalance token={token} />
 
+                <Holders
+                    token={token}
+                    onChanged={refresh}
+                    onOpen={() => setConfirming("open-to-all")}
+                />
+
+                <SeenByIssuer token={token} user={user} />
+
                 <TokenSymbol token={token} user={user} onDone={refresh} />
 
                 <IconUpload token={token} onDone={refresh} />
@@ -644,20 +1080,20 @@ const OwnedToken = ({ token, user }: { token: TokenInfo; user: string }) => {
 
 export const Issuer = () => {
     const { user } = useWallet();
-    const owned = useOwnedTokens(user);
+    const owned = useIssuedTokens(user);
 
     return (
         <PageContainer className="space-y-5 px-5 pt-1.5 lg:px-7 lg:pt-6">
             <div>
                 <h1 className="text-3xl font-bold tracking-tight">Issue</h1>
                 <div className="text-muted-foreground text-[13px]">
-                    Create a token, and look after the ones you own
+                    Create a token, and look after the ones you issue
                 </div>
             </div>
             <CreateToken user={user} />
 
             <div className="space-y-4">
-                <h2 className="text-lg font-semibold">Tokens you own</h2>
+                <h2 className="text-lg font-semibold">Tokens you issue</h2>
                 {owned.data?.more && (
                     // Only the first hundred are read: with more, no number.
                     <p
@@ -682,27 +1118,19 @@ export const Issuer = () => {
                     </div>
                 ) : owned.data.tokens.length === 0 ? (
                     <p className="text-muted-foreground text-sm">
-                        You do not own any tokens. Create one above.
+                        You issue no tokens. Create one above.
                     </p>
                 ) : (
                     // Newest first: a token just created is at the top.
                     [...owned.data.tokens]
                         .reverse()
-                        .map(({ token, ownershipPending }) =>
-                            ownershipPending ? (
-                                <PendingToken
-                                    key={token.id}
-                                    token={token}
-                                    user={user}
-                                />
-                            ) : (
-                                <OwnedToken
-                                    key={token.id}
-                                    token={token}
-                                    user={user}
-                                />
-                            ),
-                        )
+                        .map((token) => (
+                            <OwnedToken
+                                key={token.id}
+                                token={token}
+                                user={user}
+                            />
+                        ))
                 )}
             </div>
         </PageContainer>

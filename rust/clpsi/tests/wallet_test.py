@@ -24,8 +24,8 @@ accounts whose keys are in clpsi's vault, and checks, through `clpsi call`,
       view to present (the request stays on record, the caller asks again)
   C4  the wallet complete: a token created, minted, sent, taken back; a symbol
       bought and put on it in ONE transaction with the payment (through
-      symbol's plugin); its icon (through sites' plugin); ownership accepted
-      (through nft's plugin); deposits and withdrawals; standing permissions
+      symbol's plugin); its icon (through sites' plugin); a token accepted
+      and the issuer's say over its holders; deposits and withdrawals; standing permissions
       for another app (the echo plugin as a "shop") and its read of the
       balances, each asked of the wallet and DECIDED IN THE WALLET'S OWN
       VIEW (presented in a terminal; on record and decided in another run
@@ -472,7 +472,7 @@ def m2_reads(alice, bob):
     check(a.call('token', {'id': 1})['precision'] == 4, 'token by number')
     check(a.call('find_token', {'name': 'PSI'})['id'] == 1, 'token by symbol')
     check(a.call('find_token', {'name': 'nosuchsym'}) is None, 'no such token')
-    check(a.call('owned_tokens', PAGE)['edges'] == [], 'alice owns no token')
+    check(a.call('issued_tokens', PAGE)['edges'] == [], 'alice issues no token')
     a.drain()
 
     block = a.call('summary')['block']
@@ -651,8 +651,8 @@ def c4b_symbol_pages():
     paige.create()
     p = paige.session(yes=True)
     p.call('create', {'precision': 0, 'max_issued': '10'})
-    p.wait('owned_changed', 20)
-    token = p.call('owned_tokens', PAGE)['edges'][0]['node']['token']['id']
+    p.wait('issued_changed', 20)
+    token = p.call('issued_tokens', PAGE)['edges'][0]['node']['id']
     # 103 symbols made by the symbol service and OFFERED to paige.
     names = ['pg' + x + y for x in 'abcd' for y in 'abcdefghijklmnopqrstuvwxyz'][:103]
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
@@ -749,17 +749,20 @@ def c4_issuer(alice, bob):
     check(a.fails('symbol_price', {'name': 'x1'}) is not None, 'what is not a symbol has no price')
 
     psi = balance_of(a)
-    check(a.call('owned_tokens', PAGE)['edges'] == [], 'alice owns no token')
+    check(a.call('issued_tokens', PAGE)['edges'] == [], 'alice issues no token')
     a.drain()
     receipt = a.call('create', {'precision': 2, 'max_issued': '1000000'})
     check(len(receipt['transaction']) == 64, 'create: one transaction')
-    # The list follows the service's event (OwnedSet), which comes with the
-    # block the transaction is in: waited for, not read again on a timer.
-    a.wait('owned_changed', 20)
-    owned = a.call('owned_tokens', PAGE)['edges']
-    check(len(owned) == 1 and owned[0]['node']['ownership_pending'] is False and owned[0]['node']['token']['precision'] == 2,
-          'the new token is in the table of owned tokens, kept current')
-    token = owned[0]['node']['token']['id']
+    # The list follows the service's event (TokenCreated, which names the
+    # account that created the token: its issuer, for good), which comes
+    # with the block the transaction is in: waited for, not read again on
+    # a timer.
+    a.wait('issued_changed', 20)
+    owned = a.call('issued_tokens', PAGE)['edges']
+    check(len(owned) == 1 and owned[0]['node']['issuer'] == 'alice' and owned[0]['node']['precision'] == 2
+          and owned[0]['node']['issuer_sees_all'] is False,
+          'the new token is in the table of the tokens alice issues, kept current')
+    token = owned[0]['node']['id']
     a.call('mint', {'token': token, 'amount': '500', 'memo': 'first'})
     until_token(a, token, '500.00', 'mint: 500.00 of it in alice\'s balance')
 
@@ -852,6 +855,12 @@ def c4_issuer(alice, bob):
     check(stray.returncode != 0 and 'called by a plugin' in stray.stderr, 'sites\' store is another plugin\'s to call, not a view\'s')
 
     # Sent, and taken back by its issuer.
+    # Bob accepts alice's token (agrees to its issuer's terms) before he
+    # can say what happens to deposits of it: an act of its own.
+    check(b.fails('set_token_state', {'token': token, 'state': 'accept'}) is not None,
+          'set_token_state: refused for a token bob has not accepted')
+    check(b.call('acceptance', {'token': token})['accepted'] is False, 'acceptance: bob has not accepted the token')
+    b.call('accept_token', {'token': token})
     b.call('set_token_state', {'token': token, 'state': 'accept'})
     a.call('send', {'token': token, 'to': 'bob', 'amount': '10', 'memo': '', 'require_ack': False})
     until_token(b, token, '10.00', 'send: bob has 10.00 CAT')
@@ -877,31 +886,43 @@ def c4_issuer(alice, bob):
     a.call('deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': 'bob', 'kind': 2, 'amount': '1', 'memo': 'fuel'})
     check('deposit 1 PSI with vserver for bob' in a.call('requests', {'page': {'first': 1}})['edges'][0]['node']['what'], 'deposit_for: fuel for bob')
 
-    # Ownership: bob makes a token and offers it to alice (the offer is
-    # bob's own action of the nft service, pushed with the psibase tool).
-    b.call('owned_tokens', PAGE)
+    # The issuer is the account that created the token, for good: bob
+    # makes one, letting its issuer see all (said at creation or never).
+    # It is in bob's list and not in alice's; nothing hands it over.
+    b.call('issued_tokens', PAGE)
     b.drain()
-    b.call('create', {'precision': 0, 'max_issued': '100'})
-    b.wait('owned_changed', 20)
-    theirs = b.call('owned_tokens', PAGE)['edges'][0]['node']
-    key = bob.home + '/bob.pem'
-    open(key, 'w').write(bob.clpsi('key', 'export', 'bob'))
-    subprocess.run([PSIBASE, 'push', '-', '--sign', key, *API], check=True, capture_output=True, text=True, input=json.dumps(
-        [{'sender': 'bob', 'service': 'nft', 'method': 'credit', 'data': {'nft_id': theirs['nft'], 'debitor': 'alice', 'memo': 'yours'}}]))
-    os.remove(key)
-    a.close()
-    offers = [e['node'] for e in alice.call('nft', 'offers', PAGE)['edges']]
-    check(any(o['id'] == theirs['nft'] and o['incoming'] and o['creditor'] == 'bob' for o in offers), 'nft\'s plugin lists the offer (a connection)')
-    a = alice.session(yes=True)
-    pending = [e['node'] for e in a.call('owned_tokens', PAGE)['edges'] if e['node']['ownership_pending']]
-    check(len(pending) == 1 and pending[0]['token']['id'] == theirs['token']['id'], 'owned_tokens: one offered to alice')
-    a.drain()
-    a.call('accept_ownership', {'token': theirs['token']['id']})
-    a.wait('owned_changed', 20)
-    check('transaction for tokens2 (origin tokens2, the user is asked): nft.debit' in log_of(alice),
-          'accept_ownership: the nft service\'s action, added by its plugin')
-    check(not [e for e in a.call('owned_tokens', PAGE)['edges'] if e['node']['ownership_pending']] and
-          len(a.call('owned_tokens', PAGE)['edges']) == 2, 'alice owns both tokens now')
+    b.call('create_with', {'precision': 0, 'max_issued': '100', 'issuer_sees_all': True})
+    b.wait('issued_changed', 20)
+    theirs = b.call('issued_tokens', PAGE)['edges'][0]['node']
+    check(theirs['issuer'] == 'bob' and theirs['issuer_sees_all'] is True, 'create_with: bob issues a token that lets its issuer see all')
+    check([e['node']['id'] for e in a.call('issued_tokens', PAGE)['edges']] == [token], 'alice issues her own token and not bob\'s')
+    check(a.fails('set_flag', {'token': theirs['id'], 'flag': 'unrecallable', 'enabled': True}) is not None,
+          'a token\'s settings are its issuer\'s alone')
+
+    # The issuer's say over who holds its token. Read from the chain: a
+    # read just after a command can be a block short, so it is asked again.
+    def stands(session, wanted, what, seconds=20):
+        end = time.time() + seconds
+        while True:
+            got = session.call('acceptance', {'token': theirs['id']})
+            if (got['accepted'], got['standing'], got['refused']) == wanted:
+                return check(True, what)
+            if time.time() > end:
+                raise AssertionError('%s: %s' % (what, got))
+            time.sleep(0.5)
+    stands(a, (False, 'none', False), 'acceptance: alice has not accepted bob\'s token, and nothing is recorded for her')
+    b.call('set_holder', {'token': theirs['id'], 'account': 'alice', 'standing': 'rejected'})
+    stands(a, (False, 'rejected', True), 'set_holder: bob rejected alice in advance, and she is told')
+    refusal = a.fails('accept_token', {'token': theirs['id']})
+    check(refusal is not None and 'rejected' in str(refusal), 'accept_token: refused in the service\'s words: %s' % refusal)
+    b.call('set_flag', {'token': theirs['id'], 'flag': 'approves-holders', 'enabled': True})
+    b.call('set_holder', {'token': theirs['id'], 'account': 'alice', 'standing': 'approved'})
+    stands(a, (False, 'approved', False), 'set_holder: bob approved alice')
+    a.call('accept_token', {'token': theirs['id']})
+    stands(a, (True, 'approved', False), 'accept_token: alice holds a balance of bob\'s token, empty')
+    b.call('set_flag', {'token': theirs['id'], 'flag': 'open-to-all', 'enabled': True})
+    check(b.fails('set_flag', {'token': theirs['id'], 'flag': 'open-to-all', 'enabled': False}) is not None,
+          'set_flag: open to all cannot be turned off')
     a.close()
     b.close()
     return token
@@ -2006,11 +2027,11 @@ def c16_block_tags(alice):
     p.close()
     # Another process reads this one's write: a token made by one call is
     # in the list the next call reads, no earlier than the block it is in.
-    had = len(alice.call('tokens2', 'owned_tokens', PAGE)['edges'])
+    had = len(alice.call('tokens2', 'issued_tokens', PAGE)['edges'])
     made, block = alice.call_applied('tokens2', 'create', {'precision': 1, 'max_issued': '10'})
     check(made.get('block') == block and block > 0, 'create says the block its transaction is in: %s' % made.get('block'))
-    listed = alice.call('tokens2', 'owned_tokens', PAGE, at_least=block)['edges']
-    check(len(listed) == had + 1, 'owned_tokens --at-least-block %d in another process has the new token: %d -> %d' % (block, had, len(listed)))
+    listed = alice.call('tokens2', 'issued_tokens', PAGE, at_least=block)['edges']
+    check(len(listed) == had + 1, 'issued_tokens --at-least-block %d in another process has the new token: %d -> %d' % (block, had, len(listed)))
     # The same in Resources: what the buffer is set to is what a read at once says.
     dev = alice.dev
     alice.dev = dev + ['--dev', 'vserver=' + APPS + '/vserver']

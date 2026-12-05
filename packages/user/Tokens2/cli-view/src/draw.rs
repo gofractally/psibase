@@ -327,8 +327,7 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
         .owned
         .rows
         .iter()
-        .map(|o| {
-            let t = &o.token;
+        .map(|t| {
             Row::new(vec![
                 Cell::from(t.label()).style(Style::new().add_modifier(Modifier::BOLD)),
                 Cell::from(format!("#{}", t.id)),
@@ -336,7 +335,13 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
                 right(&t.max_issued),
                 Cell::from(if t.unrecallable { "no" } else { "yes" }),
                 Cell::from(if t.icon_hash.is_empty() { "—" } else { "yes" }),
-                Cell::from(if o.ownership_pending { "offered to you: o accepts" } else { "yours" }),
+                Cell::from(if t.open_to_all {
+                    "anyone, for good"
+                } else if t.approves_holders {
+                    "those you approve"
+                } else {
+                    "anyone"
+                }),
             ])
         })
         .collect();
@@ -349,9 +354,9 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
         Constraint::Length(5),
         Constraint::Min(8),
     ];
-    let header = ["TOKEN", "NUMBER", "            ISSUED", "           AT MOST", "RECALLABLE", "ICON", "OWNERSHIP"];
+    let header = ["TOKEN", "NUMBER", "            ISSUED", "           AT MOST", "RECALLABLE", "ICON", "HOLDERS"];
     let [tokens, symbols] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
-    list(frame, tokens, &w.owned, "You own no token. n makes one.", table(&header, rows, &widths));
+    list(frame, tokens, &w.owned, "You issue no token. n makes one.", table(&header, rows, &widths));
     let free = match w.symbols.len() {
         0 => "  Your symbols on no token: none (y buys one for the token selected)".to_string(),
         _ => format!(

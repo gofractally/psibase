@@ -151,7 +151,7 @@ pub fn temp_icon_path(hash: &Hash) -> String {
 // ---------------------------------------------------------------------
 // The text of the queries
 
-const TOKEN_FIELDS: &str = "id precision flags nft issued retired maxIssued iconHash symbol";
+const TOKEN_FIELDS: &str = "id precision flags issuer issued retired maxIssued iconHash symbol";
 
 const ROW_FIELDS: &str = "tokenId trustee beneficiary kind tag amount terms orders";
 
@@ -448,27 +448,242 @@ pub fn tokens_query(ids: &[u32]) -> String {
     format!("query {{ tokens(ids: {}) {{ {TOKEN_FIELDS} }} }}", id_list(ids))
 }
 
-/// The first page of the tokens `user` owns.
-pub fn owned_tokens_query(user: &str) -> Result<String> {
-    owned_tokens_page_query(user, PAGE as u32, "")
+/// The first page of the tokens `user` issues: those it created.
+pub fn issued_tokens_query(user: &str) -> Result<String> {
+    issued_tokens_page_query(user, PAGE as u32, "")
 }
 
-/// A page of the tokens `user` owns: `first` of them after `after`, the
+/// A token's number as a cursor: digits only. Anything else is not put in
+/// a query.
+fn token_cursor(after: &str) -> Result<()> {
+    if after.len() > 10 || !after.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ErrorType::BadCursor(after.to_string()));
+    }
+    Ok(())
+}
+
+/// A page of the tokens `user` issues: `first` of them after `after`, the
 /// number of the last token of the page before (empty: from the start).
-pub fn owned_tokens_page_query(user: &str, first: u32, after: &str) -> Result<String> {
+/// The list changes only by the user's own `create` (a token's issuer
+/// never changes): nobody needs an event to keep it current.
+pub fn issued_tokens_page_query(user: &str, first: u32, after: &str) -> Result<String> {
     let user = account(user)?;
     let mut args = format!("user: \"{user}\", first: {}", page_size(first));
     if !after.is_empty() {
-        // A cursor is a token's number. Anything else is not put in a query.
-        if after.len() > 10 || !after.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(ErrorType::BadCursor(after.to_string()));
-        }
+        token_cursor(after)?;
         args.push_str(&format!(", after: \"{after}\""));
     }
     Ok(format!(
-        "query {{ ownedTokens({args}) {{ edges {{ node {{ token {{ {TOKEN_FIELDS} }} ownershipPending }} }} \
+        "query {{ issuedTokens({args}) {{ edges {{ node {{ {TOKEN_FIELDS} }} }} \
          pageInfo {{ hasNextPage }} }} }}"
     ))
+}
+
+// ---------------------------------------------------------------------
+// Accepting a token, and the issuer's say over who holds it
+
+/// What a token's issuer has recorded for an account, in advance of its
+/// accepting the token (`setHolder`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Standing {
+    /// Nothing recorded.
+    #[default]
+    None,
+    Approved,
+    Rejected,
+}
+
+impl Standing {
+    /// As the service's `setHolder` takes it and its `holder` query gives
+    /// it: 0 nothing, 1 approved, 2 rejected.
+    pub fn number(self) -> u8 {
+        match self {
+            Standing::None => 0,
+            Standing::Approved => 1,
+            Standing::Rejected => 2,
+        }
+    }
+    pub fn of(number: u8) -> Result<Standing> {
+        match number {
+            0 => Ok(Standing::None),
+            1 => Ok(Standing::Approved),
+            2 => Ok(Standing::Rejected),
+            other => Err(query_error(format!("not what an issuer records for an account: {other}"))),
+        }
+    }
+}
+
+/// Where `user` stands with one token: whether it has accepted it (its own
+/// balance row exists, whatever it holds), what the issuer recorded for it
+/// in advance, and the token itself (for its issuer and what the issuer
+/// may do). One query; read the answer with [`acceptance_from_json`].
+pub fn acceptance_query(user: &str, token: u32) -> Result<String> {
+    let user = account(user)?;
+    Ok(format!(
+        "query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"\") {{ amount }} \
+         holder(tokenId: {token}, account: \"{user}\") token(tokenId: {token}) {{ {TOKEN_FIELDS} }} }}"
+    ))
+}
+
+/// An account and one token: see [`acceptance_query`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Acceptance {
+    pub token_id: u32,
+    pub info: TokenInfo,
+    /// The account has accepted the token: it has a balance of it, which
+    /// may be empty.
+    pub accepted: bool,
+    /// What the issuer recorded for the account in advance. It binds only
+    /// an account that has not accepted yet.
+    pub standing: Standing,
+}
+
+impl Acceptance {
+    /// An acceptance now would be refused for what the issuer recorded: a
+    /// rejection binds until the token is open to all.
+    pub fn refused(&self) -> bool {
+        !self.accepted && self.standing == Standing::Rejected && self.info.flags & token_flag::OPEN_TO_ALL == 0
+    }
+}
+
+#[derive(Deserialize)]
+struct AmountJson {
+    #[allow(dead_code)]
+    amount: String,
+}
+
+#[derive(Deserialize)]
+struct AcceptanceData {
+    address: Option<AmountJson>,
+    holder: u8,
+    token: Option<TokenJson>,
+}
+
+pub fn acceptance_from_json(json: &str) -> Result<Acceptance> {
+    let data: AcceptanceData = data(json)?;
+    let (token_id, info) = data.token.ok_or_else(|| query_error("no such token"))?.info()?;
+    Ok(Acceptance { token_id, info, accepted: data.address.is_some(), standing: Standing::of(data.holder)? })
+}
+
+/// What the issuer of a token has recorded for `account`. The node tells
+/// the account itself and the token's issuer, and refuses anybody else.
+pub fn holder_query(token: u32, account_name: &str) -> Result<String> {
+    let account = account(account_name)?;
+    Ok(format!("query {{ holder(tokenId: {token}, account: \"{account}\") }}"))
+}
+
+#[derive(Deserialize)]
+struct HolderData {
+    holder: u8,
+}
+
+pub fn holder_from_json(json: &str) -> Result<Standing> {
+    Standing::of(data::<HolderData>(json)?.holder)
+}
+
+/// A page of the holders of a token, for its issuer, where the token was
+/// created letting its issuer see all: `first` own balances of the
+/// accounts that accepted it, by account, after `after` (an account's
+/// name, the last of the page before; empty: from the start). The node
+/// refuses it for any other token and to anybody else.
+pub fn holders_query(user: &str, token: u32, first: u32, after: &str) -> Result<String> {
+    let user = account(user)?;
+    let mut args = format!("user: \"{user}\", tokenId: {token}, first: {}", page_size(first));
+    if !after.is_empty() {
+        // A cursor is an account's name. Anything else is not put in a query.
+        let after = account(after).map_err(|_| ErrorType::BadCursor(after.to_string()))?;
+        args.push_str(&format!(", after: \"{after}\""));
+    }
+    Ok(format!(
+        "query {{ holders({args}) {{ edges {{ node {{ trustee amount orders }} }} pageInfo {{ hasNextPage }} }} \
+         token(tokenId: {token}) {{ precision }} }}"
+    ))
+}
+
+/// One holder of a token as its issuer reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HolderLine {
+    pub account: String,
+    /// Its own balance, as the token writes amounts.
+    pub amount: String,
+    /// The issuer has frozen that balance.
+    pub frozen: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldersPage {
+    pub holders: Vec<HolderLine>,
+    /// Pass as `after` for the next page; empty at the end.
+    pub next: String,
+}
+
+#[derive(Deserialize)]
+struct HolderRowJson {
+    trustee: String,
+    amount: String,
+    orders: u8,
+}
+
+#[derive(Deserialize)]
+struct HoldersData {
+    holders: ListJson<HolderRowJson>,
+    token: Option<CustodyTokenJson>,
+}
+
+pub fn holders_from_json(json: &str) -> Result<HoldersPage> {
+    let data: HoldersData = data(json)?;
+    let precision = data.token.ok_or_else(|| query_error("no such token"))?.precision;
+    let holders = data
+        .holders
+        .edges
+        .iter()
+        .map(|edge| {
+            Ok(HolderLine {
+                account: edge.node.trustee.clone(),
+                amount: decimal::format(raw_amount(&edge.node.amount)?, precision),
+                frozen: edge.node.orders & orders::FROZEN != 0,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let next = match holders.last() {
+        Some(last) if data.holders.page_info.has_next_page => last.account.clone(),
+        _ => String::new(),
+    };
+    Ok(HoldersPage { holders, next })
+}
+
+/// The whole history of a token, for its issuer, where the token was
+/// created letting its issuer see all: every movement of it, newest
+/// first, paged as [`history_query`] pages. The node refuses it for any
+/// other token and to anybody else. Read the answer with
+/// [`history_from_json`].
+pub fn token_history_query(user: &str, token: u32, first: u32, after: &str) -> Result<String> {
+    let user = account(user)?;
+    if token == 0 {
+        return Err(query_error("a token's history is of one token"));
+    }
+    let mut args = format!("user: \"{user}\", tokenId: {token}, last: {}", page_size(first));
+    if !after.is_empty() {
+        if after.len() > 20 || !after.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ErrorType::BadCursor(after.to_string()));
+        }
+        args.push_str(&format!(", before: \"{after}\""));
+    }
+    Ok(format!(
+        "query {{ tokenHistory({args}) {{ edges {{ cursor node {{ block {{ blockTime }} \
+         {HISTORY_FIELDS} }} }} pageInfo {{ hasPreviousPage }} }} headBlock }}"
+    ))
+}
+
+/// The number the service's `setTokenConf` takes for a setting, and
+/// whether the setting can be turned off again; by the setting's bit
+/// (`tokens2_core::token_flag`). `Err`: the setting is fixed when the
+/// token is created, in the service's own words.
+pub fn setting_index(bit: u8) -> Result<u8> {
+    if bit & token_flag::AT_CREATION != 0 {
+        return Err(query_error(tokens2_core::Error::FixedAtCreation.message()));
+    }
+    Ok(token_flag::index(bit))
 }
 
 /// What a person typed to name a token: its number ("3", "#3"), or its
@@ -901,7 +1116,7 @@ pub struct TokenJson {
     id: u32,
     precision: u8,
     flags: u8,
-    nft: u32,
+    issuer: String,
     issued: String,
     retired: String,
     max_issued: String,
@@ -920,7 +1135,7 @@ impl TokenJson {
             TokenInfo {
                 precision: self.precision,
                 flags: self.flags,
-                nft: self.nft,
+                issuer: account_value(&self.issuer).map_err(|_| query_error("bad issuer"))?,
                 issued: raw_amount(&self.issued)?,
                 retired: raw_amount(&self.retired)?,
                 max_issued: raw_amount(&self.max_issued)?,
@@ -1111,49 +1326,22 @@ struct TokensData {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OwnedJson {
-    token: TokenJson,
-    ownership_pending: bool,
+struct IssuedData {
+    issued_tokens: ListJson<TokenJson>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OwnedData {
-    owned_tokens: ListJson<OwnedJson>,
-}
-
-/// A token on its owner's page.
-pub struct OwnedToken {
-    pub id: u32,
-    pub info: TokenInfo,
-    pub ownership_pending: bool,
-}
-
-/// A page of the tokens an account owns, by number, and whether the
-/// account owns more after it. The cursor for the next page is the
+/// A page of the tokens an account issues, by number, and whether the
+/// account issues more after it. The cursor for the next page is the
 /// number of the last token here.
-pub struct OwnedPage {
-    pub tokens: Vec<OwnedToken>,
+pub struct IssuedPage {
+    pub tokens: Vec<(u32, TokenInfo)>,
     pub more: bool,
 }
 
-pub fn owned_page_from_json(json: &str) -> Result<OwnedPage> {
-    let data: OwnedData = data(json)?;
-    let tokens = data
-        .owned_tokens
-        .edges
-        .iter()
-        .map(|edge| {
-            let (id, info) = edge.node.token.info()?;
-            Ok(OwnedToken { id, info, ownership_pending: edge.node.ownership_pending })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(OwnedPage { tokens, more: data.owned_tokens.page_info.has_next_page })
-}
-
-/// The tokens of a page, for a caller that shows one page and no more.
-pub fn owned_from_json(json: &str) -> Result<Vec<OwnedToken>> {
-    Ok(owned_page_from_json(json)?.tokens)
+pub fn issued_page_from_json(json: &str) -> Result<IssuedPage> {
+    let data: IssuedData = data(json)?;
+    let tokens = data.issued_tokens.edges.iter().map(|edge| edge.node.info()).collect::<Result<Vec<_>>>()?;
+    Ok(IssuedPage { tokens, more: data.issued_tokens.page_info.has_next_page })
 }
 
 /// The tokens of the answer that exist, with their details.
@@ -1389,8 +1577,18 @@ pub struct TokenDetails {
     pub id: u32,
     pub precision: u8,
     pub symbol: String,
+    /// The token's issuer: the account that created it, for good.
+    pub issuer: String,
     pub unrecallable: bool,
     pub unfreezable: bool,
+    /// The issuer chooses who may accept the token (until it is open to
+    /// all).
+    pub approves_holders: bool,
+    /// The issuer gave up choosing its holders, for good.
+    pub open_to_all: bool,
+    /// The issuer may read every balance and transfer of the token:
+    /// fixed when the token was created.
+    pub issuer_sees_all: bool,
     pub issued: String,
     pub retired: String,
     pub max_issued: String,
@@ -1406,6 +1604,12 @@ pub struct BalanceLine {
     pub state: State,
     /// The token's issuer has frozen the user's own balance.
     pub frozen: bool,
+    /// The user has accepted the token: its own balance row exists
+    /// (holding nothing or something). Without it nothing lands in the
+    /// balance and nothing that waits can be claimed. (Where the wallet
+    /// has more balances than it holds, `more_balances`, a row past what
+    /// it holds reads as not accepted here: ask [`acceptance_query`].)
+    pub accepted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1529,8 +1733,14 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
         id,
         precision: info.precision,
         symbol: account_name(info.symbol),
+        issuer: account_name(info.issuer),
         unrecallable: info.flags & token_flag::UNRECALLABLE != 0,
         unfreezable: info.flags & token_flag::UNFREEZABLE != 0,
+        // Once the token is open to all the issuer chooses nobody,
+        // whatever the other bit was left as.
+        approves_holders: info.flags & token_flag::APPROVES_HOLDERS != 0 && info.flags & token_flag::OPEN_TO_ALL == 0,
+        open_to_all: info.flags & token_flag::OPEN_TO_ALL != 0,
+        issuer_sees_all: info.flags & token_flag::ISSUER_SEES_ALL != 0,
         issued: amount(info.issued),
         retired: amount(info.retired),
         max_issued: amount(info.max_issued),
@@ -1565,6 +1775,7 @@ pub fn wallet(view: &View, memos: &Memos) -> WalletData {
                 held_for_others: amount(*token, h.held_for_others),
                 state: h.state,
                 frozen: view.rows.get(&(*token, me)).is_some_and(frozen),
+                accepted: view.rows.contains_key(&(*token, me)),
             })
             .collect(),
         pending: view
@@ -1731,6 +1942,8 @@ struct HistoryJson {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryData {
+    /// (`tokenHistory`: a token's whole history, for its issuer.)
+    #[serde(alias = "tokenHistory")]
     history: HistoryJson,
     head_block: u32,
 }

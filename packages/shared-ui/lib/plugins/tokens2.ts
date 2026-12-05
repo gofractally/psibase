@@ -15,10 +15,18 @@ export type TokenInfo = {
     precision: number;
     /** The token's symbol ("cfe"); empty if it has none. */
     symbol: string;
+    /** The token's issuer: the account that created it, for good. */
+    issuer: string;
     /** The issuer gave up taking it from holders. */
     unrecallable: boolean;
     /** The issuer gave up freezing addresses. */
     unfreezable: boolean;
+    /** The issuer chooses who may accept the token. */
+    approvesHolders: boolean;
+    /** The issuer gave up choosing its holders, for good. */
+    openToAll: boolean;
+    /** The issuer may read every balance and transfer of the token. */
+    issuerSeesAll: boolean;
     issued: Decimal;
     /** What was destroyed: the amount at the token's retired address. */
     retired: Decimal;
@@ -27,11 +35,37 @@ export type TokenInfo = {
     iconHash: string;
 };
 
-/** A token on the issuer's page. */
-export type OwnedToken = {
+/** The first hundred tokens a user issues (those it created). */
+export type IssuedTokenList = {
+    tokens: TokenInfo[];
+    /** The user issues more than these. */
+    more: boolean;
+};
+
+/** What a token's issuer recorded for an account before it accepts the token. */
+export type HolderStanding = "none" | "approved" | "rejected";
+
+/** Where the signed-in user stands with one token. */
+export type AcceptanceState = {
     token: TokenInfo;
-    /** Ownership waits for the user to accept it (`acceptOwnership`). */
-    ownershipPending: boolean;
+    /** The user has accepted the token: it has a balance of it. */
+    accepted: boolean;
+    standing: HolderStanding;
+    /** Not accepted, and rejected by the issuer: accepting would fail. */
+    refused: boolean;
+};
+
+/** One holder of a token, as its issuer reads it. */
+export type HolderRow = {
+    account: string;
+    amount: Decimal;
+    frozen: boolean;
+};
+
+export type HolderPage = {
+    holders: HolderRow[];
+    /** Pass as `after` for the next page; empty at the end. */
+    next: string;
 };
 
 /**
@@ -51,6 +85,8 @@ export type Balance = {
     state: TokenState;
     /** The token's issuer has frozen the user's balance. */
     frozen: boolean;
+    /** The user has accepted the token: it has a balance of it. */
+    accepted: boolean;
 };
 
 /**
@@ -283,7 +319,16 @@ export type ActivityPage = {
     next: string;
 };
 
-export type TokenFlag = "unrecallable" | "unfreezable";
+/**
+ * A token's settings. `issuer-sees-all` is given when a token is created
+ * (`createWith`) and is refused by `setFlag`.
+ */
+export type TokenFlag =
+    | "unrecallable"
+    | "unfreezable"
+    | "approves-holders"
+    | "open-to-all"
+    | "issuer-sees-all";
 
 class Live extends PluginInterface {
     protected override readonly _intf = "live" as const;
@@ -342,6 +387,23 @@ class Transfer extends PluginInterface {
                 memo: string,
             ]
         >("accept");
+    }
+
+    /**
+     * The first payment of a token: the user accepts the token (agrees to
+     * its issuer's terms) and the waiting transfer `tag`, in one
+     * transaction.
+     */
+    get acceptFirst() {
+        return this._call<
+            [
+                tokenId: TID,
+                creditor: Account,
+                tag: string,
+                amount: Decimal,
+                memo: string,
+            ]
+        >("acceptFirst");
     }
 
     get decline() {
@@ -451,6 +513,11 @@ class Transfer extends PluginInterface {
 class Settings extends PluginInterface {
     protected override readonly _intf = "settings" as const;
 
+    /** Accepting a token: agreeing to its issuer's terms. Once. */
+    get acceptToken() {
+        return this._call<[tokenId: TID]>("acceptToken");
+    }
+
     get setTokenState() {
         return this._call<[tokenId: TID, state: TokenState]>("setTokenState");
     }
@@ -463,8 +530,18 @@ class Issuer extends PluginInterface {
         return this._call<[precision: number, maxIssued: Decimal]>("create");
     }
 
-    get acceptOwnership() {
-        return this._call<[tokenId: TID]>("acceptOwnership");
+    /** `create`, with the settings the token starts with. */
+    get createWith() {
+        return this._call<
+            [precision: number, maxIssued: Decimal, settings: TokenFlag[]]
+        >("createWith");
+    }
+
+    /** What the issuer records for an account before it accepts the token. */
+    get setHolder() {
+        return this._call<
+            [tokenId: TID, account: Account, standing: HolderStanding]
+        >("setHolder");
     }
 
     get mint() {
@@ -530,8 +607,37 @@ class Queries extends PluginInterface {
         );
     }
 
-    get ownedTokens() {
-        return this._call<[], OwnedToken[]>("ownedTokens");
+    /** The tokens the signed-in user issues: those it created. */
+    get issuedTokens() {
+        return this._call<[], IssuedTokenList>("issuedTokens");
+    }
+
+    /** Where the signed-in user stands with a token. */
+    get acceptance() {
+        return this._call<[tokenId: TID], AcceptanceState>("acceptance");
+    }
+
+    /** What a token's issuer recorded for `account`: for it and the issuer. */
+    get holder() {
+        return this._call<[tokenId: TID, account: Account], HolderStanding>(
+            "holder",
+        );
+    }
+
+    /** The holders of a token created to let its issuer see all. */
+    get holders() {
+        return this._call<
+            [tokenId: TID, first: number, after: string],
+            HolderPage
+        >("holders");
+    }
+
+    /** The whole history of such a token, newest first. */
+    get tokenHistory() {
+        return this._call<
+            [tokenId: TID, first: number, after: string],
+            ActivityPage
+        >("tokenHistory");
     }
 
     /** `tokenId` 0 is every token; `after` empty is the newest. */

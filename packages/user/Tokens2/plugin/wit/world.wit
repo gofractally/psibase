@@ -9,12 +9,26 @@ interface types {
         /// The symbol the `symbol` service has on the token ("cfe");
         /// empty for none, in which case it is known by its number.
         symbol: string,
+        /// The token's issuer: the account that created it, for good. Its
+        /// service and its site (`https://<issuer>.<network>/`) are the
+        /// token's terms.
+        issuer: string,
         /// The issuer has given up its right to transfer from any address
         /// of the token: it can no longer take it back from holders.
         unrecallable: bool,
         /// The issuer has given up freezing addresses of the token. (It
         /// may still unfreeze one it froze before.)
         unfreezable: bool,
+        /// The issuer chooses who may accept the token: an account
+        /// accepts it only if the issuer approved it. Never set together
+        /// with `open-to-all`.
+        approves-holders: bool,
+        /// The issuer has given up choosing its holders, for good: anyone
+        /// may accept the token.
+        open-to-all: bool,
+        /// The issuer may read every balance and every transfer of the
+        /// token. Fixed when the token was created.
+        issuer-sees-all: bool,
         /// Ever minted, ever destroyed (retired), and the most that may be
         /// minted.
         issued: string,
@@ -25,21 +39,50 @@ interface types {
         icon-hash: string,
     }
 
-    /// A token on the issuer's page.
-    record owned-token {
-        token: token-info,
-        /// Ownership was sent to the user (the token was just created, or
-        /// its owner is handing it over) and waits to be accepted with
-        /// `accept-ownership`. Until then the user cannot mint or
-        /// configure it.
-        ownership-pending: bool,
+    /// The first hundred tokens a user issues (those it created), by
+    /// number.
+    record issued-token-list {
+        tokens: list<token-info>,
+        /// The user issues more than these.
+        more: bool,
     }
 
-    /// The first hundred tokens a user owns, by number.
-    record owned-token-list {
-        tokens: list<owned-token>,
-        /// The user owns more than these.
-        more: bool,
+    /// What a token's issuer has recorded for an account, in advance of
+    /// its accepting the token.
+    enum holder-standing {
+        /// Nothing recorded.
+        none,
+        approved,
+        rejected,
+    }
+
+    /// Where the signed-in user stands with one token.
+    record acceptance-state {
+        token: token-info,
+        /// The user has accepted the token (agreed to its issuer's terms):
+        /// it has a balance of it, which may be empty. Until then what is
+        /// sent to it waits, held under its sender, and cannot be claimed.
+        accepted: bool,
+        /// What the issuer recorded for the user in advance.
+        standing: holder-standing,
+        /// The user has not accepted the token and the issuer has
+        /// rejected it: accepting would fail.
+        refused: bool,
+    }
+
+    /// One holder of a token, as its issuer reads it.
+    record holder-row {
+        account: string,
+        /// Its own balance.
+        amount: string,
+        /// The issuer has frozen that balance.
+        frozen: bool,
+    }
+
+    record holder-page {
+        holders: list<holder-row>,
+        /// Pass as `after` for the next page; empty at the end.
+        next: string,
     }
 
     /// What the user does with deposits of a token to their balance.
@@ -67,6 +110,11 @@ interface types {
         /// The token's issuer has frozen the user's balance: nothing
         /// arrives and nothing leaves until it is unfrozen.
         frozen: bool,
+        /// The user has accepted the token: it has a balance of it (which
+        /// may be empty). False for a token of which something only waits
+        /// or is held for the user. Where the wallet has more balances
+        /// than it lists (`more-balances`), ask `queries.acceptance`.
+        accepted: bool,
     }
 
     /// Where funds are: `trustee` holds them for `beneficiary`. The same
@@ -361,11 +409,23 @@ interface types {
         block: u32,
     }
 
-    /// A token's settings by which its issuer gives a right up. Neither
-    /// can be turned off again.
+    /// A token's settings.
     enum token-flag {
+        /// The issuer gives up taking funds by its right. Cannot be
+        /// turned off again.
         unrecallable,
+        /// The issuer gives up freezing. Cannot be turned off again.
         unfreezable,
+        /// The issuer chooses who may accept the token. On and off, until
+        /// the token is open to all.
+        approves-holders,
+        /// The issuer gives up choosing its holders: anyone may accept
+        /// the token, for good. Cannot be turned off again.
+        open-to-all,
+        /// The issuer may read every balance and transfer of the token.
+        /// Given when the token is created (`issuer.create-with`) or
+        /// never: `issuer.set-flag` refuses it.
+        issuer-sees-all,
     }
 }
 
@@ -410,8 +470,17 @@ interface transfer {
     /// Accepts the transfer `tag` that `creditor` sent: all of it, which
     /// is `amount`. `memo` is what the user says on accepting (empty for
     /// nothing): it is kept with the acceptance in both accounts' history,
-    /// beside what the sender said.
+    /// beside what the sender said. It fails where the user has not
+    /// accepted the token itself (`settings.accept-token`, or
+    /// `accept-first` below).
     accept: func(token-id: u32, creditor: string, tag: string, amount: string, memo: string) -> result<_, error>;
+    /// The first payment of a token: the user ACCEPTS THE TOKEN (agrees
+    /// to its issuer's terms, which the wallet showed) and accepts the
+    /// transfer `tag`, in one transaction, so that neither happens
+    /// without the other. Where the user has accepted the token already
+    /// this is `accept`. It fails, with the service's reason, where the
+    /// issuer rejected the user or has not approved it.
+    accept-first: func(token-id: u32, creditor: string, tag: string, amount: string, memo: string) -> result<_, error>;
     /// Sends the transfer `tag` back to `creditor`, with what the user
     /// says on refusing it.
     decline: func(token-id: u32, creditor: string, tag: string, amount: string, memo: string) -> result<_, error>;
@@ -456,22 +525,39 @@ interface settings {
     use host:types/types.{error};
     use types.{token-state};
 
+    /// ACCEPTING A TOKEN: the user agrees to the terms of the token's
+    /// issuer, and holds a balance of it from then on (empty at first).
+    /// Once, and not undone. Until then nothing sent to the user lands and
+    /// nothing that waits can be claimed. It fails, with the service's
+    /// reason, where the issuer rejected the user in advance, or chooses
+    /// its holders and has not approved this one.
+    accept-token: func(token-id: u32) -> result<_, error>;
+
     /// What happens to deposits of this token to the user's balance from
     /// now on. What the user holds and what already waits are untouched.
     set-token-state: func(token-id: u32, state: token-state) -> result<_, error>;
 }
 
-/// For a token's owner.
+/// For a token's issuer: the account that created it, for good.
 interface issuer {
     use host:types/types.{error};
-    use types.{token-flag, address};
+    use types.{token-flag, address, holder-standing};
 
-    /// Creates a token owned by the user. `max-issued` is a decimal
-    /// string with at most `precision` places.
+    /// Creates a token: the user is its issuer, for good. `max-issued` is
+    /// a decimal string with at most `precision` places. The token starts
+    /// with no setting: its issuer may take from and freeze any address
+    /// of it, anyone may accept it, and its issuer reads nothing of it
+    /// but what it is a party of.
     create: func(precision: u8, max-issued: string) -> result<_, error>;
-    /// Accepts ownership of a token that was created for, or sent to,
-    /// the user.
-    accept-ownership: func(token-id: u32) -> result<_, error>;
+    /// `create`, with the settings the token starts with. `issuer-sees-all`
+    /// (the issuer may read every balance and transfer of the token) can
+    /// be given here and nowhere else, and is never taken off.
+    create-with: func(precision: u8, max-issued: string, settings: list<token-flag>) -> result<_, error>;
+    /// Records, in advance of `account` accepting the token, that the
+    /// issuer approves it or rejects it, or (`none`) takes the record
+    /// away. It does nothing to what an account already holds. Refused
+    /// once the token is open to all, except to take a record away.
+    set-holder: func(token-id: u32, account: string, standing: holder-standing) -> result<_, error>;
     mint: func(token-id: u32, amount: string, memo: string) -> result<_, error>;
     /// The issuer's right to transfer from any address of its token (what
     /// was "recall"): takes `amount` out of `from`. With `destroy` it goes
@@ -485,6 +571,11 @@ interface issuer {
     /// is. An escrow that is not open cannot be frozen; an account's own
     /// balance can, whether or not it holds anything.
     freeze: func(token-id: u32, at: address, frozen: bool) -> result<_, error>;
+    /// Turns one of the token's settings on or off. `unrecallable`,
+    /// `unfreezable` and `open-to-all` cannot be turned off again;
+    /// `approves-holders` can, until the token is open to all;
+    /// `issuer-sees-all` is fixed when the token is created and is
+    /// refused here.
     set-flag: func(token-id: u32, flag: token-flag, enabled: bool) -> result<_, error>;
     /// Stores the image and makes it the token's icon. `mime` is
     /// image/png, image/jpeg or image/webp; at most 32 KiB.
@@ -495,18 +586,37 @@ interface issuer {
 /// Reads that are not part of the live view.
 interface queries {
     use host:types/types.{error};
-    use types.{token-info, owned-token-list, activity-page, custody-terms, address, address-state, address-page};
+    use types.{token-info, issued-token-list, activity-page, custody-terms, address, address-state, address-page, acceptance-state, holder-standing, holder-page};
 
     /// A token's public details.
     token: func(token-id: u32) -> result<option<token-info>, error>;
     /// The token a person named: by its number ("3", "#3") or by its
     /// symbol ("cfe"). Nothing if there is no such token.
     find-token: func(name: string) -> result<option<token-info>, error>;
-    /// The tokens the signed-in user owns, and those whose ownership
-    /// waits for the user to accept it, by number: the first hundred,
-    /// and whether there are more than those. An app other than the
-    /// wallet's own is given them only once the user has agreed.
-    owned-tokens: func() -> result<owned-token-list, error>;
+    /// The tokens the signed-in user issues (those it created), by
+    /// number: the first hundred, and whether there are more than those.
+    /// The list changes only when the user creates a token. An app other
+    /// than the wallet's own is given them only once the user has agreed.
+    issued-tokens: func() -> result<issued-token-list, error>;
+    /// Where the signed-in user stands with a token: whether they have
+    /// accepted it, what its issuer recorded for them, and the token with
+    /// its issuer and what the issuer may do. What the wallet shows
+    /// before the user accepts a token.
+    acceptance: func(token-id: u32) -> result<acceptance-state, error>;
+    /// What the issuer of a token has recorded for `account`. The node
+    /// tells that account and the token's issuer, and refuses anybody
+    /// else: for the issuer's page.
+    holder: func(token-id: u32, account: string) -> result<holder-standing, error>;
+    /// The holders of a token the signed-in user issues, where the token
+    /// was created letting its issuer see all: the own balances of the
+    /// accounts that accepted it, by account, `first` of them after
+    /// `after` (empty: from the start). The node refuses it for any other
+    /// token.
+    holders: func(token-id: u32, first: u32, after: string) -> result<holder-page, error>;
+    /// The whole history of such a token, newest first: every movement of
+    /// it, whoever's. Paged as `history`. The node refuses it for a token
+    /// that was not created letting its issuer see all.
+    token-history: func(token-id: u32, first: u32, after: string) -> result<activity-page, error>;
     /// The signed-in user's history, newest first, `first` entries
     /// starting after `after` (empty for the newest). `token-id` 0 is
     /// every token. What the billing service did by itself with the
@@ -518,9 +628,10 @@ interface queries {
     /// pages, which say it before anything is moved.
     custody: func(token-id: u32, custodian: string, kind: u8) -> result<custody-terms, error>;
     /// What is at one address of a token, and whether it is frozen. The
-    /// node tells its trustee, its beneficiary and the token's issuer, and
-    /// refuses anybody else: for the issuer's page, before it takes from
-    /// an address or freezes it.
+    /// node tells its trustee and its beneficiary, and the issuer of a
+    /// token that was created letting its issuer see all; it refuses
+    /// anybody else. For the issuer's page, before it takes from an
+    /// address or freezes it.
     address-at: func(token-id: u32, at: address) -> result<address-state, error>;
     /// A page of the signed-in user's rows of ONE token, from both lists:
     /// `first` of each (100 at most), each after its own cursor (empty:

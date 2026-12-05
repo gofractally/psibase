@@ -113,20 +113,15 @@ pub struct Watched {
 }
 table!(Watched, persistent, u32, |row| row.token);
 
-/// A token the user owns, or is offered the ownership of. Kept current by
-/// reading the service's list again when a token's details change, when
-/// the wallet took a movement, and after the user's own commands. (The
-/// service emits no event for a change of owner made elsewhere: that is
-/// seen at the next of those.)
+/// A token the user issues: one it created (a token's issuer never
+/// changes). The list changes only by the user's own `create`: it is read
+/// once, and again when the service says the user created a token.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Owned {
+pub struct Issued {
     pub token_id: u32,
     pub info: api::TokenInfo,
-    pub ownership_pending: bool,
-    /// The NFT that carries the ownership.
-    pub nft: u32,
 }
-table!(Owned, transient, u32, |row| row.token_id);
+table!(Issued, transient, u32, |row| row.token_id);
 
 /// A standing permission: the legacy plugin's `Permission` (its rules are
 /// `standing.rs`, reused), packed. Kept by the host, for this device and
@@ -285,12 +280,12 @@ struct State {
     synced: Signal,
     open_requests: u32,
     next_request: u64,
-    /// The owned tokens are to be read again.
-    owned_stale: bool,
+    /// The tokens the user issues are to be read again.
+    issued_stale: bool,
     /// They were read at least once.
-    owned_read: bool,
-    /// The user owns more tokens than the first page, which the table holds.
-    owned_more: bool,
+    issued_read: bool,
+    /// The user issues more tokens than the first page, which the table holds.
+    issued_more: bool,
     /// The highest block the subscription brought, and when it last
     /// brought anything, by this device's clock (ms; 0: never).
     head: u32,
@@ -431,6 +426,10 @@ pub fn token_info(details: &logic::TokenDetails) -> api::TokenInfo {
         max_issued: details.max_issued.clone(),
         icon_hash: details.icon_hash.clone(),
         unfreezable: details.unfreezable,
+        issuer: details.issuer.clone(),
+        approves_holders: details.approves_holders,
+        open_to_all: details.open_to_all,
+        issuer_sees_all: details.issuer_sees_all,
     }
 }
 
@@ -559,17 +558,17 @@ async fn publish(block: u32) -> Result<()> {
             api::TokenInfo { id, ..api::TokenInfo::default() }
         })
     };
-    // A token's details changed, or the wallet took a movement: what the
-    // user owns may have, and so may the history.
+    // The wallet took a movement: the history may have changed.
     let moved = (old.since, old.moves) != (new.since, new.moves);
-    // (The list of owned tokens is kept by `OwnedSet`; a token's changed
-    // details are put into its row here, with no read.)
+    // (The list of the tokens the user issues changes only when the user
+    // creates one, `issued_set`; a token's changed details are put into
+    // its row here, with no read.)
     for token in &tokens_changed {
-        if let Some(mut row) = Table::<Owned>::new().get(&token.id).await? {
+        if let Some(mut row) = Table::<Issued>::new().get(&token.id).await? {
             if row.info != token.info {
                 row.info = token.info.clone();
-                Table::<Owned>::new().put(&row).await?;
-                emit().owned_changed();
+                Table::<Issued>::new().put(&row).await?;
+                emit().issued_changed();
             }
         }
     }
@@ -695,7 +694,7 @@ async fn follow(answered: &mut bool) -> Result<String> {
                     let mut s = s.borrow_mut();
                     s.view = Some(view);
                     s.memos = memos;
-                    s.owned_stale = true;
+                    s.issued_stale = true;
                 });
             }
             None => {
@@ -711,21 +710,21 @@ async fn follow(answered: &mut bool) -> Result<String> {
                 for notice in told {
                     emit().notice(if notice.text.is_empty() { notice.title } else { format!("{}: {}", notice.title, notice.text) });
                 }
-                // What a token is in the user's list of the tokens they
-                // control, from now on: the service says it (`OwnedSet`),
-                // whoever's act changed it, and the table follows.
-                let owned: Vec<(u32, u8)> = STATE.with(|s| match s.borrow().view.as_ref() {
+                // A token the user created is in the list of the tokens
+                // they issue from now on: the service says who created it
+                // (`TokenCreated`), and the table follows.
+                let created: Vec<u32> = STATE.with(|s| match s.borrow().view.as_ref() {
                     Some(view) => logic::block_events(view, update.block, &update.events)
                         .unwrap_or_default()
                         .into_iter()
                         .filter_map(|event| match event {
-                            tokens2_core::events::Event::OwnedSet { account, token, held } if account == me => Some((token, held)),
+                            tokens2_core::events::Event::TokenCreated { token, issuer, .. } if issuer == me && me != 0 => Some(token),
                             _ => None,
                         })
                         .collect(),
                     None => Vec::new(),
                 });
-                owned_set(owned, update.block).await?;
+                issued_set(created, update.block).await?;
                 let complete = STATE.with(|s| {
                     let mut s = s.borrow_mut();
                     let s = &mut *s;
@@ -745,15 +744,15 @@ async fn follow(answered: &mut bool) -> Result<String> {
         supply_missing().await?;
         let block = STATE.with(|s| s.borrow().view.as_ref().map_or(update.block, |v| v.block));
         publish(block).await?;
-        if STATE.with(|s| std::mem::take(&mut s.borrow_mut().owned_stale)) {
+        if STATE.with(|s| std::mem::take(&mut s.borrow_mut().issued_stale)) {
             // Not the wallet's own state, and a query of its own: read in
             // a task of its own, so that the events that follow are not
             // kept waiting for it. A failure is tried again at the next
             // change and does not end the subscription.
             pcp::spawn(async {
-                if let Err(error) = refresh_owned().await {
-                    pcp::log(&format!("the owned tokens could not be read: {error}"));
-                    STATE.with(|s| s.borrow_mut().owned_stale = true);
+                if let Err(error) = refresh_issued().await {
+                    pcp::log(&format!("the tokens the user issues could not be read: {error}"));
+                    STATE.with(|s| s.borrow_mut().issued_stale = true);
                 }
                 Ok(())
             });
@@ -982,7 +981,7 @@ pub async fn request_done(mut request: api::Request, outcome: &Result<host::Appl
 }
 
 // ---------------------------------------------------------------------
-// Owned tokens
+// The tokens the user issues
 
 async fn all_rows<R: pcp::Row + Clone>() -> Result<Vec<R>> {
     let mut rows = Vec::new();
@@ -997,57 +996,51 @@ async fn all_rows<R: pcp::Row + Clone>() -> Result<Vec<R>> {
     }
 }
 
-/// Reads the tokens the user owns (or is offered) from the node and brings
-/// the `Owned` table to it. True if anything changed (and the views were
-/// told).
-pub async fn refresh_owned() -> Result<bool> {
+/// Reads the tokens the user issues from the node and brings the `Issued`
+/// table to it. True if anything changed (and the views were told).
+pub async fn refresh_issued() -> Result<bool> {
     let user = host::user();
     if user.is_empty() {
         return Ok(false);
     }
     // The first page: what the table holds. What is after it is read
-    // from the node when a view asks for it (`owned_page`).
-    let answer = host::query(logic::owned_tokens_query(&user)?).await?;
-    let page = logic::owned_page_from_json(&answer)?;
-    let new = keyed(page.tokens.into_iter().map(owned_row));
-    let old = keyed(all_rows::<Owned>().await?.into_iter());
+    // from the node when a view asks for it (`issued_page`).
+    let answer = host::query(logic::issued_tokens_query(&user)?).await?;
+    let page = logic::issued_page_from_json(&answer)?;
+    let new = keyed(page.tokens.into_iter().map(issued_row));
+    let old = keyed(all_rows::<Issued>().await?.into_iter());
     let more_changed = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.owned_read = true;
-        std::mem::replace(&mut s.owned_more, page.more) != page.more
+        s.issued_read = true;
+        std::mem::replace(&mut s.issued_more, page.more) != page.more
     });
     let (batch, changed, gone) = changes(Batch::new(), &old, &new);
     if changed.is_empty() && gone.is_empty() {
         if more_changed {
-            emit().owned_changed();
+            emit().issued_changed();
         }
         return Ok(false);
     }
     batch.commit().await?;
-    emit().owned_changed();
+    emit().issued_changed();
     Ok(true)
 }
 
-fn owned_row(owned: logic::OwnedToken) -> Owned {
-    Owned {
-        token_id: owned.id,
-        info: token_info(&logic::token_details(owned.id, &owned.info)),
-        ownership_pending: owned.ownership_pending,
-        nft: owned.info.nft,
-    }
+fn issued_row((token_id, info): (u32, tokens2_core::view::TokenInfo)) -> Issued {
+    Issued { token_id, info: token_info(&logic::token_details(token_id, &info)) }
 }
 
-/// Whether the user owns more tokens than the table holds.
-pub fn owned_more() -> bool {
-    STATE.with(|s| s.borrow().owned_more)
+/// Whether the user issues more tokens than the table holds.
+pub fn issued_more() -> bool {
+    STATE.with(|s| s.borrow().issued_more)
 }
 
-/// A page of the owned tokens after the token `after`, from the node: a
-/// read at a block, not kept.
-pub async fn owned_page(first: usize, after: &str) -> Result<(Vec<Owned>, bool)> {
-    let answer = host::query(logic::owned_tokens_page_query(&host::user(), first as u32, after)?).await?;
-    let page = logic::owned_page_from_json(&answer)?;
-    Ok((page.tokens.into_iter().map(owned_row).collect(), page.more))
+/// A page of the tokens the user issues after the token `after`, from the
+/// node: a read at a block, not kept.
+pub async fn issued_page(first: usize, after: &str) -> Result<(Vec<Issued>, bool)> {
+    let answer = host::query(logic::issued_tokens_page_query(&host::user(), first as u32, after)?).await?;
+    let page = logic::issued_page_from_json(&answer)?;
+    Ok((page.tokens.into_iter().map(issued_row).collect(), page.more))
 }
 
 /// Whether the service said the user has more rows of a list than the
@@ -1078,63 +1071,52 @@ pub fn permission_changed(app: &str, token: u32) {
     emit().permission_changed(app.to_string(), token);
 }
 
-/// Applies the service's `OwnedSet` events to the table of owned tokens:
-/// `held` 0, the token is no longer in the user's list (the row goes);
-/// 1, it is offered to the user; 2, the user controls it (the row is set,
-/// with the token's details). Nothing is read again on a timer: the
-/// event is the change. (Before the list was read a first time there is
+/// Puts the tokens the service said the user created (`TokenCreated`
+/// with the user as the issuer) into the table of the tokens the user
+/// issues. Nothing else changes that list: a token's issuer is the account
+/// that created it, for good, so no row ever leaves it and nothing is read
+/// again on a timer. (Before the list was read a first time there is
 /// nothing to keep current: the first read will have it.)
 ///
-/// `block`: the block the events are of. A token new to the list is asked
-/// of the node for its details BECAUSE of that event, so the read is of
-/// that block or later (`host::read_at`): an answer of an earlier block,
-/// which would not know a token made in this one, is asked for again by
-/// the client.
-async fn owned_set(changes: Vec<(u32, u8)>, block: u32) -> Result<()> {
-    if changes.is_empty() || !STATE.with(|s| s.borrow().owned_read) {
+/// `block`: the block the events are of. The new token is asked of the
+/// node for its details BECAUSE of that event, so the read is of that
+/// block or later (`host::read_at`): an answer of an earlier block, which
+/// would not know a token made in this one, is asked for again by the
+/// client.
+async fn issued_set(created: Vec<u32>, block: u32) -> Result<()> {
+    if created.is_empty() || !STATE.with(|s| s.borrow().issued_read) {
         return Ok(());
     }
-    let table = Table::<Owned>::new();
+    let table = Table::<Issued>::new();
     let mut changed = false;
-    for (token_id, held) in changes {
-        if held == tokens2_core::owned::held::NOT {
-            table.erase(&token_id).await?;
-            changed = true;
+    for token_id in created {
+        if table.get(&token_id).await?.is_some() {
             continue;
         }
-        // The row that is there keeps its details (they follow the
-        // token's own changes); a token new to the list is asked of the
-        // node once, for its details and the NFT that carries it.
-        let (info, nft) = match table.get(&token_id).await? {
-            Some(had) => (had.info, had.nft),
-            None => {
-                let answer = match host::read_at(logic::token_query(token_id), block).await {
-                    Ok(answer) => String::from_utf8(answer.body).map_err(|_| pcp::Error::new("the wallet's answer is not text"))?,
-                    // (A client without that service: the plain read.)
-                    Err(_) => host::query(logic::token_query(token_id)).await?,
-                };
-                match logic::token_from_json(&answer)? {
-                    Some((id, info)) => (token_info(&logic::token_details(id, &info)), info.nft),
-                    None => {
-                        pcp::log(&format!("token {token_id} is in the list of owned tokens as of block {block}, and the node does not know it"));
-                        continue;
-                    }
-                }
-            }
+        let answer = match host::read_at(logic::token_query(token_id), block).await {
+            Ok(answer) => String::from_utf8(answer.body).map_err(|_| pcp::Error::new("the wallet's answer is not text"))?,
+            // (A client without that service: the plain read.)
+            Err(_) => host::query(logic::token_query(token_id)).await?,
         };
-        table.put(&Owned { token_id, info, ownership_pending: held == tokens2_core::owned::held::OFFERED, nft }).await?;
+        match logic::token_from_json(&answer)? {
+            Some((id, info)) => table.put(&issued_row((id, info))).await?,
+            None => {
+                pcp::log(&format!("token {token_id} was created by the user in block {block}, and the node does not know it"));
+                continue;
+            }
+        }
         changed = true;
     }
     if changed {
-        emit().owned_changed();
+        emit().issued_changed();
     }
     Ok(())
 }
 
-/// The owned tokens, read a first time if they were not yet.
-pub async fn owned_ready() -> Result<()> {
-    if !STATE.with(|s| s.borrow().owned_read) {
-        refresh_owned().await?;
+/// The tokens the user issues, read a first time if they were not yet.
+pub async fn issued_ready() -> Result<()> {
+    if !STATE.with(|s| s.borrow().issued_read) {
+        refresh_issued().await?;
     }
     Ok(())
 }

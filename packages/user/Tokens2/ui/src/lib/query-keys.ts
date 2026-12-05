@@ -10,7 +10,20 @@ const QueryKey = {
     historyOf: (user: OptionalUser) => ["history", user] as const,
     history: (user: OptionalUser, tokenId: number) =>
         ["history", user, tokenId] as const,
-    ownedTokens: (user: OptionalUser) => ["ownedTokens", user] as const,
+    /** The tokens a user issues: those it created. */
+    issuedTokens: (user: OptionalUser) => ["issuedTokens", user] as const,
+    /** Where a user stands with a token: accepted, and the issuer's record. */
+    acceptance: (user: OptionalUser, tokenId: number) =>
+        ["acceptance", user, tokenId] as const,
+    /** What a token's issuer recorded for an account. */
+    holder: (tokenId: number, account: string) =>
+        ["holder", tokenId, account] as const,
+    /** The holders of a token, for an issuer that sees all. */
+    holders: (user: OptionalUser, tokenId: number) =>
+        ["holders", user, tokenId] as const,
+    /** The whole history of a token, for an issuer that sees all. */
+    tokenHistory: (user: OptionalUser, tokenId: number) =>
+        ["tokenHistory", user, tokenId] as const,
     token: (tokenId: number | undefined) => ["token", tokenId] as const,
     /** What a symbol would cost to buy now. */
     symbolQuote: (name: string) => ["symbolQuote", name] as const,

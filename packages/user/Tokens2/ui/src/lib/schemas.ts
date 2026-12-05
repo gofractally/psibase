@@ -6,10 +6,18 @@ export const zTokenInfo = z.object({
     precision: z.number().int(),
     /** The token's symbol ("cfe"); empty if it has none. */
     symbol: z.string(),
+    /** The token's issuer: the account that created it, for good. */
+    issuer: z.string(),
     /** The issuer gave up taking it from holders. */
     unrecallable: z.boolean(),
     /** The issuer gave up freezing addresses. */
     unfreezable: z.boolean(),
+    /** The issuer chooses who may accept the token. */
+    approvesHolders: z.boolean(),
+    /** The issuer gave up choosing its holders, for good. */
+    openToAll: z.boolean(),
+    /** The issuer may read every balance and transfer of the token. */
+    issuerSeesAll: z.boolean(),
     issued: z.string(),
     /** What was destroyed: the amount at the token's retired address. */
     retired: z.string(),
@@ -17,15 +25,39 @@ export const zTokenInfo = z.object({
     iconHash: z.string(),
 });
 
-export const zOwnedToken = z.object({
-    token: zTokenInfo,
-    ownershipPending: z.boolean(),
+/**
+ * The first hundred tokens a user issues (those it created), and whether
+ * there are more.
+ */
+export const zIssuedTokens = z.object({
+    tokens: zTokenInfo.array(),
+    more: z.boolean(),
 });
 
-/** The first hundred tokens a user owns, and whether there are more. */
-export const zOwnedTokens = z.object({
-    tokens: zOwnedToken.array(),
-    more: z.boolean(),
+/** What a token's issuer recorded for an account before it accepts the token. */
+export const zHolderStanding = z.enum(["none", "approved", "rejected"]);
+
+/** Where the signed-in user stands with one token. */
+export const zAcceptance = z.object({
+    token: zTokenInfo,
+    /** The user has accepted the token: it has a balance of it. */
+    accepted: z.boolean(),
+    standing: zHolderStanding,
+    /** Not accepted, and rejected by the issuer: accepting would fail. */
+    refused: z.boolean(),
+});
+
+/** A page of a token's holders, as its issuer reads them. */
+export const zHolderPage = z.object({
+    holders: z
+        .object({
+            account: z.string(),
+            amount: z.string(),
+            frozen: z.boolean(),
+        })
+        .array(),
+    /** Pass as `after` for the next page; empty at the end. */
+    next: z.string(),
 });
 
 /**
@@ -46,6 +78,11 @@ const zBalance = z.object({
     state: zTokenState,
     /** The token's issuer has frozen the user's balance. */
     frozen: z.boolean(),
+    /**
+     * The user has accepted the token: it has a balance of it, which may
+     * be empty. False where something only waits or is held for the user.
+     */
+    accepted: z.boolean(),
 });
 
 /** A transfer that waits: `creditor` sent it, `debitor` has not accepted it. */
@@ -214,7 +251,9 @@ export const zActivityPage = z.object({
 });
 
 export type TokenInfo = z.infer<typeof zTokenInfo>;
-export type OwnedToken = z.infer<typeof zOwnedToken>;
+export type HolderStanding = z.infer<typeof zHolderStanding>;
+export type Acceptance = z.infer<typeof zAcceptance>;
+export type HolderPage = z.infer<typeof zHolderPage>;
 export type Wallet = z.infer<typeof zWallet>;
 export type Balance = z.infer<typeof zBalance>;
 export type TokenState = z.infer<typeof zTokenState>;

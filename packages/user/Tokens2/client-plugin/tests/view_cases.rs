@@ -499,9 +499,11 @@ fn forms() -> Vec<Value> {
     add("unfreezing a balance", Draft { token_text: "psi".into(), account: "bob".into(), option: "off".into(), ..Draft::of(kind::FREEZE) }, &a);
     add("giving up recalling", Draft { token_text: "psi".into(), option: api::flag::UNRECALLABLE.into(), second: "on".into(), ..Draft::of(kind::FLAG) }, &a);
     add("giving up freezing", Draft { token_text: "psi".into(), option: api::flag::UNFREEZABLE.into(), second: "on".into(), ..Draft::of(kind::FLAG) }, &a);
+    add("choosing who may hold the token", Draft { token_text: "psi".into(), option: api::flag::APPROVES_HOLDERS.into(), second: "on".into(), ..Draft::of(kind::FLAG) }, &a);
+    add("opening the token to all, for good", Draft { token_text: "psi".into(), option: api::flag::OPEN_TO_ALL.into(), second: "on".into(), ..Draft::of(kind::FLAG) }, &a);
     add("an icon", Draft { token_text: "psi".into(), second: "/tmp/icon.png".into(), ..Draft::of(kind::ICON) }, &a);
     add("an icon that is not an image", Draft { token_text: "psi".into(), second: "notes.txt".into(), ..Draft::of(kind::ICON) }, &a);
-    for kind_ in [kind::REMOVE_ICON, kind::ACCEPT_OWNERSHIP, kind::UNNAME_TOKEN] {
+    for kind_ in [kind::REMOVE_ICON, kind::ACCEPT_TOKEN, kind::UNNAME_TOKEN] {
         add(&format!("{kind_} of a token"), Draft { token_text: "psi".into(), ..Draft::of(kind_) }, &a);
     }
     add("a symbol's price", Draft { option: "cat".into(), ..Draft::of(kind::PRICE) }, &none);

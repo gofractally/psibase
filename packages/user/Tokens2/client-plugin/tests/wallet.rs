@@ -31,7 +31,7 @@ fn body(event: Event) -> Vec<u8> {
 /// account's two lists, each row with its token, and the watched tokens.
 const SNAPSHOT: &str = r#"{"data":{
   "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"1000000","terms":3,"orders":0,
-    "token":{"id":1,"precision":4,"flags":0,"nft":1,"issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}],
+    "token":{"id":1,"precision":4,"flags":0,"issuer":"alice","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}],
     "pageInfo":{"hasNextPage":false}},
   "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
   "tokens":[]}}"#;
@@ -287,7 +287,7 @@ fn query_of(envelope: &Envelope) -> String {
     String::from_utf8(psio::from_pssz::<args::query>(&envelope.body).unwrap().request.body).unwrap()
 }
 
-const CAT: &str = r#""token":{"id":7,"precision":2,"flags":0,"nft":9,"issued":"1000","retired":"0","maxIssued":"100000","iconHash":null,"symbol":"cat"}"#;
+const CAT: &str = r#""token":{"id":7,"precision":2,"flags":0,"issuer":"alice","issued":"1000","retired":"0","maxIssued":"100000","iconHash":null,"symbol":"cat"}"#;
 
 #[test]
 fn a_list_goes_on_at_the_node_after_what_the_view_holds() {
@@ -370,7 +370,7 @@ fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
     let waits = |tag: &str, amount: &str| {
         format!(
             r#"{{"node":{{"tokenId":1,"trustee":"bob","beneficiary":"alice","kind":PENDING,"tag":"{tag}","amount":"{amount}","terms":67,"orders":0,
-            "token":{{"id":1,"precision":4,"flags":0,"nft":1,"issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}}}}"#
+            "token":{{"id":1,"precision":4,"flags":0,"issuer":"alice","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":"psi"}}}}}}"#
         )
         .replace("PENDING", &tokens2_core::kind::PENDING.to_string())
     };
@@ -544,29 +544,34 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
 }
 
 #[test]
-fn the_list_of_owned_tokens_follows_the_services_owned_set_events_and_nothing_is_read_again_on_a_timer() {
+fn the_list_of_issued_tokens_is_read_once_and_follows_the_users_own_creations_and_nothing_is_read_again_on_a_timer() {
     let subscription = start();
     answer(subscription, 40);
-    let token = |id: u32, symbol: &str| {
-        format!(r#"{{"id":{id},"precision":2,"flags":0,"nft":{},"issued":"0","retired":"0","maxIssued":"100000","iconHash":null,"symbol":"{symbol}"}}"#, id + 100)
+    let token = |id: u32, symbol: &str, flags: u8| {
+        format!(r#"{{"id":{id},"precision":2,"flags":{flags},"issuer":"alice","issued":"0","retired":"0","maxIssued":"100000","iconHash":null,"symbol":"{symbol}"}}"#)
     };
-    let owned = |sent: Vec<Envelope>, request: u64| -> Connection<api::OwnedToken> {
+    let issued = |sent: Vec<Envelope>, request: u64| -> Connection<api::TokenInfo> {
         let reply = sent.into_iter().find(|e| e.in_reply_to == Some(request)).expect("the list");
         assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
         psio::from_pssz(&reply.body).unwrap()
     };
-    // The first look reads the list from the node: alice controls token 7.
-    broker::request(plugin, VIEW, 930, "owned_tokens", psio::to_pssz(&(Page::first(10),)));
+    // The first look reads the list from the node: alice issues token 7.
+    broker::request(plugin, VIEW, 930, "issued_tokens", psio::to_pssz(&(Page::first(10),)));
     let asked = one(sent(), "query");
-    assert!(query_of(&asked).contains("ownedTokens("), "{}", query_of(&asked));
-    let list = format!(r#"{{"data":{{"ownedTokens":{{"edges":[{{"node":{{"token":{},"ownershipPending":false}}}}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#, token(7, "cat"));
+    assert!(query_of(&asked).contains("issuedTokens("), "{}", query_of(&asked));
+    assert!(!query_of(&asked).contains("ownedTokens") && !query_of(&asked).contains("ownershipPending"), "{}", query_of(&asked));
+    let list = format!(r#"{{"data":{{"issuedTokens":{{"edges":[{{"node":{}}}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#, token(7, "cat", 0));
     broker::reply(plugin, asked.request, OK, psio::to_pssz(&list.into_bytes()));
-    assert_eq!(owned(sent(), 930).edges.len(), 1);
+    let first = issued(sent(), 930);
+    assert_eq!(first.edges.len(), 1);
+    assert_eq!((first.edges[0].node.issuer.as_str(), first.edges[0].node.issuer_sees_all), ("alice", false));
 
-    // Control of token 9 is offered to alice: the service says so, and the
-    // table follows (the token is new to the list: its details are asked for once).
+    // Alice creates token 9, letting its issuer see all: the service says
+    // who created it, and the table follows (the token is new to the list:
+    // its details are asked for once).
     let alice = account("alice");
-    let out = block(subscription, 41, vec![Event::OwnedSet { account: alice, token: 9, held: 1 }]);
+    let created = |token: u32, issuer: u64, flags: u8| Event::TokenCreated { token, precision: 2, max_issued: 100_000, issuer, flags };
+    let out = block(subscription, 41, vec![created(9, alice, 16)]);
     assert!(out.iter().all(|e| e.method != "sleep"), "no timer");
     // The read is made because of an event of block 41: it asks for that
     // block or later (the client asks again while the node answers below it).
@@ -575,25 +580,84 @@ fn the_list_of_owned_tokens_follows_the_services_owned_set_events_and_nothing_is
     assert_eq!(read.at_least, 41);
     assert!(String::from_utf8(read.request.body).unwrap().contains("token(tokenId: 9)"));
     let answer = psibase_client_plugin::stamp::Stamped {
-        body: format!(r#"{{"data":{{"token":{}}}}}"#, token(9, "dog")).into_bytes(),
+        body: format!(r#"{{"data":{{"token":{}}}}}"#, token(9, "dog", 16)).into_bytes(),
         block: Some(psibase_client_plugin::stamp::Stamp { number: 41, id: "ab".repeat(32) }),
     };
     broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
     let out = sent();
-    assert!(events_of(&out).contains(&"owned_changed"));
-    let list: Connection<api::OwnedToken> = call("owned_tokens", psio::to_pssz(&(Page::first(10),))).unwrap();
-    let rows: Vec<(u32, bool, u32)> = list.edges.iter().map(|e| (e.node.token.id, e.node.ownership_pending, e.node.nft)).collect();
-    assert_eq!(rows, [(7, false, 107), (9, true, 109)]);
-    // She takes it: controlled. Then she gives token 7 away: gone. Neither asks the node anything.
-    let out = block(subscription, 42, vec![Event::OwnedSet { account: alice, token: 9, held: 2 }, Event::OwnedSet { account: alice, token: 7, held: 0 }]);
+    assert!(events_of(&out).contains(&"issued_changed"));
+    let list: Connection<api::TokenInfo> = call("issued_tokens", psio::to_pssz(&(Page::first(10),))).unwrap();
+    let rows: Vec<(u32, &str, bool)> = list.edges.iter().map(|e| (e.node.id, e.node.issuer.as_str(), e.node.issuer_sees_all)).collect();
+    assert_eq!(rows, [(7, "alice", false), (9, "alice", true)]);
+    // The same creation told again changes nothing and asks the node nothing.
+    let out = block(subscription, 42, vec![created(9, alice, 16)]);
     assert!(out.iter().all(|e| e.method != "query" && e.method != "read_at" && e.method != "sleep"), "{out:?}");
-    assert!(events_of(&out).contains(&"owned_changed"));
-    let list: Connection<api::OwnedToken> = call("owned_tokens", psio::to_pssz(&(Page::first(10),))).unwrap();
-    let rows: Vec<(u32, bool)> = list.edges.iter().map(|e| (e.node.token.id, e.node.ownership_pending)).collect();
-    assert_eq!(rows, [(9, false)]);
-    // Somebody else's list changing is not alice's.
-    let out = block(subscription, 43, vec![Event::OwnedSet { account: account("bob"), token: 9, held: 1 }]);
-    assert!(!events_of(&out).contains(&"owned_changed"));
+    assert!(!events_of(&out).contains(&"issued_changed"));
+    // A token somebody else created is not in alice's list: a token's
+    // issuer is the account that created it, and nothing else puts one there.
+    let out = block(subscription, 43, vec![created(11, account("bob"), 0)]);
+    assert!(out.iter().all(|e| e.method != "query" && e.method != "read_at"), "{out:?}");
+    assert!(!events_of(&out).contains(&"issued_changed"));
+    let list: Connection<api::TokenInfo> = call("issued_tokens", psio::to_pssz(&(Page::first(10),))).unwrap();
+    assert_eq!(list.edges.iter().map(|e| e.node.id).collect::<Vec<_>>(), [7, 9]);
+}
+
+#[test]
+fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_transaction() {
+    let subscription = start();
+    answer(subscription, 40);
+    let (alice, bob) = (account("alice"), account("bob"));
+    // Bob sends alice two payments of token 7, which she has not accepted:
+    // they wait, held under bob.
+    let waits = |tag: u128, amount: u64| Event::Transferred {
+        token: 7,
+        from: tokens2_core::ledger::Addr::own(bob),
+        from_terms: 0,
+        to: tokens2_core::ledger::Addr::tagged(bob, alice, tokens2_core::kind::PENDING, tag),
+        to_terms: tokens2_core::terms::WAITING,
+        amount,
+        flags: 0,
+        memo: "for you".into(),
+        data: vec![],
+        by: bob,
+    };
+    let out = block(subscription, 41, vec![waits(0xa1, 250), waits(0xa2, 100)]);
+    // (The token is new to the wallet: its details are asked for.)
+    for asked in out.iter().filter(|e| e.method == "query") {
+        broker::reply(plugin, asked.request, OK, psio::to_pssz(&format!(r#"{{"data":{{"tokens":[{{{}}}]}}}}"#, CAT.trim_start_matches(r#""token":"#).trim_start_matches('{').trim_end_matches('}')).into_bytes()));
+    }
+    sent();
+    let standing = |accepted: bool| {
+        let own = if accepted { r#"{"amount":"0"}"# } else { "null" };
+        format!(r#"{{"data":{{"address":{own},"holder":0,{CAT}}}}}"#).into_bytes()
+    };
+    let claim = |request: u64, tag: u128, accepted: bool| -> Vec<String> {
+        let args = psio::to_pssz(&(7u32, "bob".to_string(), format!("{tag:032x}"), "thanks".to_string()));
+        broker::request(plugin, VIEW, request, "accept", args);
+        // Whether she has accepted the token is asked of the node, by key.
+        let asked = one(sent(), "query");
+        let query = query_of(&asked);
+        assert!(query.contains(r#"address(tokenId: 7, trustee: "alice", beneficiary: "alice", kind: 0, tag: "")"#), "{query}");
+        assert!(query.contains(r#"holder(tokenId: 7, account: "alice")"#), "{query}");
+        broker::reply(plugin, asked.request, OK, psio::to_pssz(&standing(accepted)));
+        let submit = one(sent(), "submit");
+        let actions = psio::from_pssz::<args::submit>(&submit.body).unwrap().actions;
+        broker::reply(plugin, submit.request, OK, psio::to_pssz(&host::Applied { id: "ab".repeat(32), block: None }));
+        let out = sent();
+        assert_eq!(out.iter().find(|e| e.in_reply_to == Some(request)).unwrap().method, OK);
+        actions.into_iter().map(|a| a.method).collect()
+    };
+    // The first: ONE transaction, the acceptance of the token and then the
+    // claim. Neither is applied without the other.
+    assert_eq!(claim(51, 0xa1, false), ["accept", "transfer"]);
+    // Once she has accepted the token a claim is the claim alone.
+    assert_eq!(claim(52, 0xa2, true), ["transfer"]);
+
+    // Accepting the token by itself is one action of its own.
+    broker::request(plugin, VIEW, 53, "accept_token", psio::to_pssz(&(7u32,)));
+    let submit = one(sent(), "submit");
+    let actions = psio::from_pssz::<args::submit>(&submit.body).unwrap().actions;
+    assert_eq!(actions.iter().map(|a| a.method.as_str()).collect::<Vec<_>>(), ["accept"]);
 }
 
 /// The transfer an app's addition to a shared transaction is: its packed arguments.
@@ -1320,7 +1384,7 @@ fn what_is_listed_and_what_can_be_sent_is_the_plugins_to_say() {
         let terms = tokens2_core::terms::OWN | state.bits();
         format!(
             r#"{{"node":{{"tokenId":{id},"trustee":"alice","beneficiary":"alice","kind":0,"tag":"","amount":"{own}","terms":{terms},"orders":0,
-            "token":{{"id":{id},"precision":4,"flags":0,"nft":{id},"issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":{symbol}}}}}}}"#
+            "token":{{"id":{id},"precision":4,"flags":0,"issuer":"alice","issued":"10000000","retired":"0","maxIssued":"1000000000","iconHash":null,"symbol":{symbol}}}}}}}"#
         )
     };
     let (ask, accept, reject) = (tokens2_core::State::Ask, tokens2_core::State::Accept, tokens2_core::State::Reject);

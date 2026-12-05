@@ -26,8 +26,10 @@ import {
     parsePermissionRequest,
     parseRequest,
 } from "./request-link";
+import { issuerRights, issuerSite } from "./issuer";
 import { type Wallet, zWallet } from "./schemas";
 import {
+    acceptedIn,
     TOKEN_NAME_PATTERN,
     followsToken,
     listedBalances,
@@ -533,8 +535,12 @@ describe("the wallet a plugin answers with", () => {
         id,
         precision: 4,
         symbol,
+        issuer: "carol",
         unrecallable: false,
         unfreezable: false,
+        approvesHolders: false,
+        openToAll: false,
+        issuerSeesAll: false,
         issued: "100.0000",
         retired: "0.0000",
         maxIssued: "1000.0000",
@@ -547,6 +553,7 @@ describe("the wallet a plugin answers with", () => {
         heldForOthers: "0.0000",
         state,
         frozen: false,
+        accepted: true,
     });
     const answer = (balances: unknown[]) => ({
         user: "alice",
@@ -587,11 +594,89 @@ describe("the wallet a plugin answers with", () => {
             // Chosen, none yet: listed, nothing to send.
             balance(2, "0.0000", "accept"),
             // Only something waiting, and only a refusal: neither is listed.
-            { ...balance(3, "0.0000", "ask"), heldForMe: "2.0000" },
+            {
+                ...balance(3, "0.0000", "ask"),
+                heldForMe: "2.0000",
+                accepted: false,
+            },
             balance(4, "0.0000", "reject"),
         ]);
         expect(listedBalances(wallet).map((b) => b.tokenId)).toEqual([1, 2]);
         expect(spendable(wallet).map((b) => b.tokenId)).toEqual([1]);
+    });
+
+    it("knows which tokens the user has accepted: those it has a balance of, empty or not", () => {
+        const wallet = parse([
+            balance(1, "5.0000", "ask"),
+            // Accepted, and nothing in it yet.
+            balance(2, "0.0000", "ask"),
+            // Something waits, and the token is not accepted.
+            {
+                ...balance(3, "0.0000", "ask"),
+                heldForMe: "2.0000",
+                accepted: false,
+            },
+        ]);
+        expect(acceptedIn(wallet, 1)).toBe(true);
+        expect(acceptedIn(wallet, 2)).toBe(true);
+        expect(acceptedIn(wallet, 3)).toBe(false);
+        // No line of the token at all: not accepted.
+        expect(acceptedIn(wallet, 9)).toBe(false);
+        // An answer that does not say is refused, not guessed.
+        const { accepted: _, ...old } = balance(1, "5.0000", "ask");
+        expect(zWallet.safeParse(answer([old])).success).toBe(false);
+    });
+
+    it("says each right of a token's issuer, held or given up, in the same four sentences", () => {
+        const plain = token(1, "cfe");
+        const rights = (t: typeof plain) =>
+            Object.fromEntries(issuerRights(t).map((r) => [r.key, r]));
+        expect(issuerRights(plain).map((r) => r.key)).toEqual([
+            "take",
+            "freeze",
+            "holders",
+            "sees",
+        ]);
+        const all = rights(plain);
+        expect(all.take.held && all.freeze.held && all.holders.held).toBe(true);
+        expect(all.take.text).toContain("can take funds from any address");
+        expect(all.freeze.text).toContain("can freeze");
+        expect(all.holders.text).toContain("Anyone may hold it");
+        expect(all.sees.held).toBe(false);
+        expect(all.sees.text).toContain(
+            "cannot see your balance and transfers",
+        );
+
+        const given = rights({
+            ...plain,
+            unrecallable: true,
+            unfreezable: true,
+            openToAll: true,
+            issuerSeesAll: true,
+        });
+        expect(given.take.held || given.freeze.held || given.holders.held).toBe(
+            false,
+        );
+        expect(given.take.text).toContain("gave up taking funds");
+        expect(given.freeze.text).toContain("gave up freezing");
+        expect(given.holders.text).toContain(
+            "gave up choosing who may hold it, for good",
+        );
+        expect(given.sees.text).toBe(
+            "The issuer can see your balance and transfers of this token.",
+        );
+        expect(
+            rights({ ...plain, approvesHolders: true }).holders.text,
+        ).toContain("The issuer chooses who may hold it");
+    });
+
+    it("links to the issuer's own site on this network, keeping the port", () => {
+        expect(
+            issuerSite("carol", "https://tokens2.psibase.localhost:8080/token/3"),
+        ).toBe("https://carol.psibase.localhost:8080/");
+        expect(issuerSite("carol", "https://tokens2.example.org/")).toBe(
+            "https://carol.example.org/",
+        );
     });
 
     it("names a token by its symbol where it has one, by its number where not", () => {

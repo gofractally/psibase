@@ -5,13 +5,15 @@ import dayjs from "dayjs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
+import { AcceptToken } from "@/components/accept-token";
 import { AmountDialog } from "@/components/amount-dialog";
 import { MemoDialog } from "@/components/memo-dialog";
 import { Back, Panel, PanelHeading } from "@/components/screen";
 
+import { useAcceptance } from "@/hooks/use-acceptance";
 import { useAddressHistory, useAddresses } from "@/hooks/use-addresses";
 import { useCommand } from "@/hooks/use-command";
-import { useOwnedTokens, useToken } from "@/hooks/use-tokens";
+import { useIssuedTokens, useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
 import { describeActivity } from "@/lib/activity";
 import {
@@ -34,6 +36,7 @@ import {
     ACCOUNT_PATTERN,
     BILLING_SERVICE,
     FUEL_KIND,
+    acceptedIn,
     balanceOf,
     isFuel,
     tokenName,
@@ -191,6 +194,8 @@ const Row = ({
     me,
     tokenId,
     issuer,
+    first,
+    refused,
     busy,
     ask,
     onOrder,
@@ -201,6 +206,10 @@ const Row = ({
     tokenId: number;
     /** The account is the token's issuer, and what it gave up. */
     issuer: { unrecallable: boolean; unfreezable: boolean } | undefined;
+    /** The account has not accepted the token: a claim accepts it too. */
+    first: boolean;
+    /** And its issuer has rejected the account: nothing can be claimed. */
+    refused: boolean;
     busy: boolean;
     ask: (asking: Asking) => void;
     onOrder: (row: AddressRow, on: boolean) => void;
@@ -240,17 +249,19 @@ const Row = ({
             <div className="mt-2 flex flex-wrap gap-1.5">
                 {can.claim && (
                     <>
-                        <Button
-                            size="sm"
-                            className={cn(
-                                small,
-                                "bg-indigo-500 text-white hover:bg-indigo-500/90",
-                            )}
-                            disabled={busy}
-                            onClick={() => ask({ what: "claim", row })}
-                        >
-                            Claim
-                        </Button>
+                        {!refused && (
+                            <Button
+                                size="sm"
+                                className={cn(
+                                    small,
+                                    "bg-indigo-500 text-white hover:bg-indigo-500/90",
+                                )}
+                                disabled={busy}
+                                onClick={() => ask({ what: "claim", row })}
+                            >
+                                {first ? "Accept token and claim" : "Claim"}
+                            </Button>
+                        )}
                         <Button
                             size="sm"
                             variant="secondary"
@@ -577,14 +588,24 @@ const AddressesScreen = ({ tokenId }: { tokenId: number }) => {
     const name = tokenName(tokenId);
 
     const addresses = useAddresses(user, tokenId);
-    const owned = useOwnedTokens(user);
-    const issued = owned.data?.tokens.find(
-        (o) => o.token.id === tokenId && !o.ownershipPending,
-    )?.token;
+    // The issuer of a token is the account that created it: the token
+    // itself says who that is.
+    const owned = useIssuedTokens(user);
+    const issued =
+        token?.issuer === user
+            ? token
+            : owned.data?.tokens.find((t) => t.id === tokenId);
     const issuer = issued && {
         unrecallable: issued.unrecallable,
         unfreezable: issued.unfreezable,
     };
+
+    // Whether the account has accepted the token (it has a balance of it):
+    // until then nothing held for it can be claimed into its balance.
+    const live = acceptedIn(wallet, tokenId);
+    const standing = useAcceptance(user, tokenId, !live);
+    const accepted = live || standing.data?.accepted === true;
+    const refused = !accepted && (standing.data?.refused ?? false);
 
     const [asking, setAsking] = useState<Asking | null>(null);
 
@@ -617,7 +638,9 @@ const AddressesScreen = ({ tokenId }: { tokenId: number }) => {
         void client.invalidateQueries({
             queryKey: QueryKey.addressHistoryOf(user, tokenId),
         });
-        void client.invalidateQueries({ queryKey: QueryKey.ownedTokens(user) });
+        void client.invalidateQueries({
+            queryKey: QueryKey.acceptance(user, tokenId),
+        });
     };
 
     const said = (loading: string, success: string, error: string) => ({
@@ -683,6 +706,17 @@ const AddressesScreen = ({ tokenId }: { tokenId: number }) => {
                     </Link>
                 </p>
             </div>
+
+            {/* The step before anything here can be claimed. */}
+            {!accepted && token && (
+                <AcceptToken
+                    user={user}
+                    token={token}
+                    waiting={rows.some(
+                        (r) => isWaiting(r) && r.beneficiary === user,
+                    )}
+                />
+            )}
 
             <div
                 className="bg-muted/40 mx-3.5 mb-2.5 rounded-2xl px-3.5 py-3"
@@ -797,6 +831,8 @@ const AddressesScreen = ({ tokenId }: { tokenId: number }) => {
                                         me={user}
                                         tokenId={tokenId}
                                         issuer={issuer}
+                                        first={!accepted}
+                                        refused={refused}
                                         busy={busy}
                                         ask={setAsking}
                                         onOrder={(at, on) =>
@@ -835,6 +871,8 @@ const AddressesScreen = ({ tokenId }: { tokenId: number }) => {
                                         me={user}
                                         tokenId={tokenId}
                                         issuer={issuer}
+                                        first={!accepted}
+                                        refused={refused}
                                         busy={busy}
                                         ask={setAsking}
                                         onOrder={(at, on) =>
@@ -882,12 +920,18 @@ const AddressesScreen = ({ tokenId }: { tokenId: number }) => {
             <MemoDialog
                 open={asking?.what === "claim"}
                 onOpenChange={(open) => !open && setAsking(null)}
-                title={`Claim ${row ? formatAmount(row.amount) : ""} ${name}`}
+                title={
+                    accepted
+                        ? `Claim ${row ? formatAmount(row.amount) : ""} ${name}`
+                        : `Accept ${name} and claim ${row ? formatAmount(row.amount) : ""}`
+                }
                 description={
                     row &&
-                    `${row.trustee} holds it for you until you claim it. What you say here is kept with the claim, beside what ${row.trustee} said.`
+                    (accepted
+                        ? `${row.trustee} holds it for you until you claim it. What you say here is kept with the claim, beside what ${row.trustee} said.`
+                        : `You have not accepted ${name}. This accepts the token, which is agreeing to the terms of its issuer${token ? `, ${token.issuer}` : ""}, and claims what ${row.trustee} holds for you, in one transaction: both happen or neither. What you say here is kept with the claim.`)
                 }
-                confirmLabel="Claim"
+                confirmLabel={accepted ? "Claim" : "Accept token and claim"}
                 pending={accept.isPending}
                 onSubmit={(memo) =>
                     row && accept.mutate([tokenId, row.trustee, row.tag, row.amount, memo])

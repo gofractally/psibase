@@ -38,12 +38,19 @@ RECORDING = os.environ.get('TOKENS2_RECORDING', '/tmp/tokens2-recording.json')
 # created, 1 its flags set, 2 transferred (every movement: a mint, a burn
 # and the issuer's taking too), 3 supply, 4 icon set, 5 icon removed, 6 a
 # trustee's offer set, 7 an account's state for a token set, 8 a token's
-# symbol set, 9 what a token is in an account's list of the tokens it
-# controls, 10 an address's orders set (frozen, a standing order).
+# symbol set, 9 what a token's issuer recorded for an account (approved,
+# rejected), 10 an address's orders set (frozen, a standing order), 11 an
+# account accepted a token.
 CREATED, FLAGS, TRANSFERRED, SUPPLY = 0, 1, 2, 3
-OFFER, STATE, OWNED, ORDERS = 6, 7, 9, 10
-EVENT_COUNT = 11
+OFFER, STATE, HOLDER, ORDERS, ACCEPTED = 6, 7, 9, 10, 11
+EVENT_COUNT = 12
 PUBLIC_EVENTS = {0, 1, 3, 4, 5, 6, 8}
+
+# A token's settings, by the number `setTokenConf` takes and by bit;
+# what an issuer records for an account (`setHolder`)
+APPROVES_HOLDERS, OPEN_TO_ALL, ISSUER_SEES_ALL_INDEX = 2, 3, 4
+ISSUER_SEES_ALL = 16
+HOLDER_NONE, HOLDER_APPROVED, HOLDER_REJECTED = 0, 1, 2
 
 # An account's state for a token; the kinds of address (from 16 up they
 # are the trustee's); the terms of a row, its orders, a transfer's flags
@@ -61,7 +68,7 @@ PROVE, WAIT = 1, 2
 # plugin/src/logic.rs): the first page of each of an account's two lists,
 # each row with its token, and the watched tokens, all read at one block.
 # Nobody signed in: the watched tokens.
-TOKEN = 'id precision flags nft issued retired maxIssued iconHash symbol'
+TOKEN = 'id precision flags issuer issued retired maxIssued iconHash symbol'
 ROW = 'tokenId trustee beneficiary kind tag amount terms orders'
 LISTS = ('mine', 'heldByMe')
 
@@ -364,20 +371,28 @@ class TestTokens2Live(unittest.TestCase):
             return escrow(sender, receiver, PENDING, found[0]['tag'])
 
         t = {'token_id': 1}
-        # Bob has no balance of the token, so what he is sent waits: alice
-        # holds it for him. He accepts it, whole, which opens his balance.
+        # Bob has not accepted the token, so what he is sent waits: alice
+        # holds it for him. He cannot claim it, nor say what happens to
+        # deposits of it, until he accepts the token, which is an act of
+        # its own and opens his balance. Then he claims it, whole.
         await transfer('alice', 1, own('alice'), own('bob'), 300, 'rent')
         rent = waiting('alice', 'bob', 1, 300)
         await refused_transfer('bob', 1, rent, own('bob'), 100)
+        await refused_transfer('bob', 1, rent, own('bob'), 300)
+        await refused('bob', 'setState', {**t, 'state': ACCEPT})
+        await push('bob', 'accept', t)
+        await refused_transfer('bob', 1, rent, own('bob'), 100)
         await transfer('bob', 1, rent, own('bob'), 300, 'thanks')
+        # Accepting again is nothing: no event.
+        await push('bob', 'accept', t)
         # One alice takes back, and one bob sends back.
         await transfer('alice', 1, own('alice'), own('bob'), 50, 'again')
         await transfer('alice', 1, waiting('alice', 'bob', 1, 50), own('alice'), 50)
         await transfer('alice', 1, own('alice'), own('bob'), 20, 'too much')
         await transfer('bob', 1, waiting('alice', 'bob', 1, 20), own('alice'), 20)
-        # Bob accepts the token; the next one lands (its sender asks for
-        # a merkle event of it, which changes nothing else), unless its
-        # sender asks him to acknowledge it.
+        # Bob takes the token in from now on; the next one lands (its
+        # sender asks for a merkle event of it, which changes nothing
+        # else), unless its sender asks him to acknowledge it.
         await push('bob', 'setState', {**t, 'state': ACCEPT})
         await transfer('alice', 1, own('alice'), own('bob'), 700, 'direct', flags=PROVE)
         await transfer('alice', 1, own('alice'), own('bob'), 10, 'sign here', flags=WAIT)
@@ -467,6 +482,10 @@ class TestTokens2Live(unittest.TestCase):
         a.wait(new_block())
         await push('bob', 'mint', {'token_id': 2, 'amount': 40, 'memo': ''})
         await transfer('bob', 2, own('bob'), own('alice'), 4, 'new')
+        # (She accepts the token, then claims: what the wallet sends as
+        # one transaction.)
+        await refused_transfer('alice', 2, waiting('bob', 'alice', 2, 4), own('alice'), 4)
+        await push('alice', 'accept', {'token_id': 2})
         await transfer('alice', 2, waiting('bob', 'alice', 2, 4), own('alice'), 4)
         # Bob asks again for the first token: what he is sent waits again.
         # And he rejects his own second token from others: it fails.
@@ -481,6 +500,55 @@ class TestTokens2Live(unittest.TestCase):
         await refused('alice', 'setTokenConf', {**t, 'index': 0, 'enabled': False})
         await push('alice', 'setTokenConf', {**t, 'index': 1, 'enabled': True})
         await refused('alice', 'freeze', {**t, 'address': own('bob'), 'frozen': True})
+        # A third token, which bob creates letting its issuer see all: a
+        # setting given at creation or never.
+        await push('bob', 'createWith', {'precision': 2, 'max_issued': 100, 'settings': ISSUER_SEES_ALL})
+        a.wait(new_block())
+        third = {'token_id': 3}
+        await refused('alice', 'setTokenConf', {**t, 'index': ISSUER_SEES_ALL_INDEX, 'enabled': True})
+        await refused('bob', 'setTokenConf', {**third, 'index': ISSUER_SEES_ALL_INDEX, 'enabled': False})
+        # The issuer's say over who holds it. Only the issuer records it.
+        # Rejected in advance, alice cannot accept the token.
+        await refused('alice', 'setHolder', {**third, 'account': 'alice', 'holder': HOLDER_APPROVED})
+        await push('bob', 'setHolder', {**third, 'account': 'alice', 'holder': HOLDER_REJECTED})
+        await refused('alice', 'accept', third)
+        # The record taken away, and the issuer choosing its holders: with
+        # nothing recorded for her the issuer's service is asked, and bob
+        # is an account with no service, so nobody is approved that way.
+        await push('bob', 'setHolder', {**third, 'account': 'alice', 'holder': HOLDER_NONE})
+        await push('bob', 'setTokenConf', {**third, 'index': APPROVES_HOLDERS, 'enabled': True})
+        await refused('alice', 'accept', third)
+        # Approved in advance, she accepts; bob, who sees all of his
+        # token, is told too.
+        await push('bob', 'setHolder', {**third, 'account': 'alice', 'holder': HOLDER_APPROVED})
+        await push('alice', 'accept', third)
+        # What an issuer reads. Of the third token: its holders and its
+        # whole history, and what it recorded for an account. Of the
+        # second, which was not created to let its issuer see all: neither,
+        # and no balance but those he is a party of.
+        def asked(user, text):
+            return a.graphql(SERVICE, text, token=tokens[user])
+        seen = asked('bob', '{ holders(user: "bob", tokenId: 3, first: 10) { edges { node { trustee amount } } pageInfo { hasNextPage } } }')
+        self.assertEqual(sorted(e['node']['trustee'] for e in seen['holders']['edges']), ['alice', 'bob'])
+        asked('bob', '{ tokenHistory(user: "bob", tokenId: 3, last: 10) { edges { node { amount } } } }')
+        self.assertEqual(asked('bob', '{ holder(tokenId: 3, account: "alice") }')['holder'], HOLDER_APPROVED)
+        self.assertEqual(asked('alice', '{ holder(tokenId: 3, account: "alice") }')['holder'], HOLDER_APPROVED)
+        self.assertEqual(asked('bob', '{ address(tokenId: 3, trustee: "alice", beneficiary: "alice", kind: 0, tag: "") { amount } }')['address']['amount'], '0')
+        for hidden in ('{ holders(user: "bob", tokenId: 2, first: 10) { edges { node { trustee } } } }',
+                       '{ tokenHistory(user: "bob", tokenId: 2, last: 10) { edges { node { amount } } } }',
+                       '{ address(tokenId: 2, trustee: "alice", beneficiary: "alice", kind: 0, tag: "") { amount } }'):
+            with self.assertRaises(Exception):
+                asked('bob', hidden)
+        with self.assertRaises(Exception):
+            asked('alice', '{ holders(user: "alice", tokenId: 3, first: 10) { edges { node { trustee } } } }')
+        # The tokens an account issues are those it created, for good.
+        def issued(user):
+            answer = asked(user, '{ issuedTokens(user: "%s", first: 10) { edges { node { id issuer flags } } pageInfo { hasNextPage } } }' % user)
+            return [(e['node']['id'], e['node']['issuer'], e['node']['flags']) for e in answer['issuedTokens']['edges']]
+        self.assertEqual(issued('alice'), [(1, 'alice', 3)])
+        self.assertEqual(issued('bob'), [(2, 'bob', 0), (3, 'bob', ISSUER_SEES_ALL | (1 << APPROVES_HOLDERS))])
+        with self.assertRaises(Exception):
+            asked('bob', '{ issuedTokens(user: "alice", first: 10) { edges { node { id } } } }')
         # Refused actions emit nothing.
         await refused('bob', 'mint', {**t, 'amount': 1, 'memo': ''})
         await refused_transfer('alice', 1, own('alice'), own('bob'), 10**9)
@@ -514,9 +582,19 @@ class TestTokens2Live(unittest.TestCase):
         # An account's state for a token is its own business.
         self.assertEqual(bob.events().count(STATE), 3)
         self.assertNotIn(STATE, alice.events())
-        # So is what it controls: bob created the second token.
-        self.assertIn(OWNED, bob.events())
-        self.assertNotIn(OWNED, alice.events())
+        # What an issuer records for an account is told to the two of
+        # them: bob rejected alice, took that away, and approved her.
+        self.assertEqual(alice.events().count(HOLDER), 3)
+        self.assertEqual(bob.events().count(HOLDER), 3)
+        self.assertNotIn(HOLDER, public.events())
+        # An acceptance is told to the account, and to the issuer only of
+        # a token created to let it see all. Bob: his own of the first
+        # token, his two by creating the second and the third, and alice's
+        # of the third. Alice: her own of the second and of the third
+        # (bob, who issues the second, is not told of hers of it).
+        self.assertEqual(bob.events().count(ACCEPTED), 4)
+        self.assertEqual(alice.events().count(ACCEPTED), 2)
+        self.assertNotIn(ACCEPTED, public.events())
         # What a trustee offers is public: set twice, withdrawn once.
         for reader in readers:
             self.assertEqual(reader.events().count(OFFER), 3)
@@ -529,12 +607,13 @@ class TestTokens2Live(unittest.TestCase):
         self.assertEqual(bob.events().count(ORDERS), 5)
         self.assertNotIn(ORDERS, public.events())
         # Everybody is told a token's totals whenever they change (bob's
-        # burn, the three alice destroyed, bob's mint), of a new token,
-        # and of a token's flags (set twice).
+        # burn, the three alice destroyed, bob's mint), of a new token
+        # (the second and the third), and of a token's flags (the first
+        # token's set twice, the third's once).
         for reader in readers:
             self.assertEqual(reader.events().count(SUPPLY), 5)
-            self.assertEqual(reader.events().count(CREATED), 1)
-            self.assertEqual(reader.events().count(FLAGS), 2)
+            self.assertEqual(reader.events().count(CREATED), 2)
+            self.assertEqual(reader.events().count(FLAGS), 3)
         # An account's query lists the rows it is the beneficiary of (its
         # own balances, what is held for it, what waits for it) and the
         # rows it is the trustee of for somebody else (what it holds for
@@ -559,11 +638,15 @@ class TestTokens2Live(unittest.TestCase):
         self.assertEqual(listed(alice, 'mine'), sorted(held_for_alice + [
             (1, 'alice', 'alice', 0, '3953', OWN, 0),
             (2, 'alice', 'alice', 0, '4', OWN, 0),
+            # Accepted, and empty: the row is the acceptance and stays.
+            (3, 'alice', 'alice', 0, '0', OWN, 0),
         ]))
         self.assertEqual(listed(alice, 'heldByMe'), sorted(held_for_bob))
         self.assertEqual(listed(bob, 'mine'), sorted(held_for_bob + [
             (1, 'bob', 'bob', 0, '735', OWN, 0),
             (2, 'bob', 'bob', 0, '36', OWN | REFUSES, 0),
+            # The issuer accepted its token by creating it.
+            (3, 'bob', 'bob', 0, '0', OWN, 0),
         ]))
         self.assertEqual(listed(bob, 'heldByMe'), sorted(held_for_alice))
         # The token's own totals: what was destroyed is retired, and every

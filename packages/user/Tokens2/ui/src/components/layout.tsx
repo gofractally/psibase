@@ -12,7 +12,7 @@ import { Banner, Summary, TokenList, tokenRows } from "@/components/token-list";
 import { useAfterPaint } from "@/hooks/use-after-paint";
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useLiveWallet } from "@/hooks/use-live-wallet";
-import { useOwnedTokens } from "@/hooks/use-tokens";
+import { useIssuedTokens } from "@/hooks/use-tokens";
 import { WalletContext, type WalletContextValue } from "@/hooks/use-wallet";
 import { formatAmount } from "@/lib/decimal";
 import { tokenName } from "@/lib/wallet";
@@ -123,7 +123,7 @@ const Issued = ({ user }: { user: string }) => {
     // asked at once it sometimes held that first paint back by the whole
     // round trip (about 300 ms at 150 ms a request; see useAfterPaint).
     const painted = useAfterPaint();
-    const owned = useOwnedTokens(user, painted);
+    const owned = useIssuedTokens(user, painted);
     return (
         <>
             <h3 className="text-muted-foreground mx-5 mb-1 mt-2 text-xs font-semibold uppercase tracking-wider">
@@ -132,7 +132,7 @@ const Issued = ({ user }: { user: string }) => {
                 {owned.data?.more && " (100+)"}
             </h3>
             <ul className="px-1.5 pb-4" data-testid="issued-tokens">
-                {(owned.data?.tokens ?? []).map(({ token }) => (
+                {(owned.data?.tokens ?? []).map((token) => (
                     <li key={token.id}>
                         <Link
                             to="/issuer"
