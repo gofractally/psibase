@@ -504,6 +504,114 @@ All **chosen, to confirm**.
 - **Exchange:** it calls the old `tokens` service, not this one; nothing changes for it
   here. Its balances are the model for the long-lived escrow in the table.
 
+## Accepting a token (owner, 5 December; A, B, D, E, F built; C designed, see its status)
+
+**owner:** holding a token as TRUSTEE means being bound by its issuer's terms, an own
+balance being the case where trustee and beneficiary are one account. So an account may
+offer to hold a token for others only if it has agreed to the issuer's terms; and a
+beneficiary withdraws into its own balance only by accepting them. "Acceptance should be a
+separate act with its own event, and a call back to issuer who can accept or reject a
+specific account in advance."
+
+### A. The act
+
+`accept(token)`: the sender accepts token K, which is agreeing to its issuer's terms. It is
+what lets the account HOLD K as a trustee at all: its own balance `{a, a}` and any row
+`{a, B, ...}`.
+
+- **Where the fact lives: the own-balance row's existence IS the record.** `accept` opens
+  `{a, a}` at zero, and an own-balance row is never removed again (it was removed when
+  empty and "ask"). So no transfer pays for the fact: a transfer that lands reads the two
+  rows it read before, and "the receiver has a row" is "the receiver has accepted".
+- It emits its own history event, `accepted(token, account)`, public (who holds a token by
+  its terms is the token's public record), and the UI event `Accepted` to the account, so
+  a page that shows the token follows.
+- **A claim no longer accepts by itself.** A transfer that would land funds in `{a, a}`
+  where there is no row is refused ("the account has not accepted this token"), whoever
+  sends it: the account's own claim, funds coming back to it, the issuer's move. The
+  wallet sends `accept`, then the claim, in one transaction.
+- Accepting twice is nothing (no event). There is no "un-accept": an account that wants no
+  more of a token empties its balance and sets its deposits to refuse.
+
+### B. Trustees must have accepted
+
+Every act that puts funds, or the possibility of funds, in a's namespace needs `{a, a}` to
+exist: `setOffer`; `setOrder` opening a row; a transfer that opens `{a, B, ...}` (by a's own
+act: the offer path cannot be reached without `setOffer`); and a transfer that waits, whose
+temporary escrow is `{sender, receiver, waiting}`. The last is always so already: the
+sender moves funds out of a row it can take from, and to hold them it had accepted. Checked
+by one get of `{a, a}` on the paths that open a row (which already read it or the offer),
+never on a transfer between rows that exist.
+
+- Billing: `init_billing` accepts the billing token as vserver (it did, as `setState`; it is
+  now `accept`). A fuel escrow's BENEFICIARY has accepted nothing and need not: it is not a
+  trustee, and cannot withdraw.
+- The issuer has accepted its own token by being its issuer: `create` opens the creator's
+  balance row. **When the NFT moves, the account that takes it accepts by taking it**
+  (chosen, to confirm): `nftMoved(taken)` opens the new issuer's row if it has none. The
+  alternative, refusing the NFT's move to an account that has not accepted, would let this
+  service block the `nft` service's transfer.
+
+### C. The issuer's say (designed; built last, after this section was sent for review)
+
+Reading of "a call back to issuer who can accept or reject a specific account in advance":
+
+1. **In advance.** A table `Holder`, keyed (token, account), value: approved or rejected. Set
+   and cleared by the token's issuer (`setHolder(token, account, approved | rejected |
+   none)`). Read only by `accept`.
+2. **The callback.** When an account accepts K and the issuer has recorded nothing for it,
+   and the token has the setting below, the service calls the issuer:
+   `holderAsks(token, account)` on the issuer's account. Returning is approval; aborting is
+   rejection (the `accept` fails with the issuer's message). The row is written AFTER the
+   call returns. The callback cannot re-enter this service (a service is not entered again
+   while it runs), so it cannot change the account's rows mid-action; what it can do is
+   record a `Holder` entry afterwards by a later action, which is the intended use.
+3. **A token setting says whether holders need the issuer at all**: `setTokenConf` index 2,
+   `approves-holders`. Off (the default): anyone accepts, unless rejected in advance; no
+   call is made, so a plain token costs `accept` 2 gets (the `Holder` row, the balance row)
+   and 1 put. On: an account accepts only if approved in advance, or, where the issuer is a
+   service, if the callback approves. An issuer that is a plain account (no service code)
+   has no callback: with the setting on it runs an allow-list by (1) alone, and an account
+   with no entry is refused ("the issuer has not approved this account"). Whether the
+   issuer has code is not asked: the call to an account with no service aborts, which is
+   the refusal.
+4. **It is a third right, with its own irreversible denial**: the setting can be turned on
+   and off by the issuer until the issuer sets `open-to-all` (index 3), after which it is
+   off for good and `setHolder` is refused: holders of an open token know the issuer can
+   never start choosing who may hold it. (Chosen, to confirm. `unrecallable` and
+   `unfreezable` say nothing about it.)
+5. **Cost:** once per account and token. The transfer path gains no read and no call.
+
+### D. A rejection in advance does nothing to what an account already holds
+
+It stops an account that has not accepted from accepting. An account that holds K keeps
+it and goes on using it; the issuer's tool for that is the freeze, where it kept it.
+
+### E. Two ideas, two names
+
+- **Accepting the token** (`accept`): once, about the issuer's terms; makes the balance.
+- **What happens to strangers' deposits into the balance** (`setState`, unchanged in name
+  and values: 0 they are held under the sender, 1 they land, 2 they are refused). It needs
+  the balance: `setState` by an account that has not accepted is refused.
+- How they combine: an account that has NOT accepted K: everything sent to its balance is
+  held under the sender, whatever it would have set (it has no setting), and it can take
+  none of it in until it accepts. One that has: by its `setState`.
+
+### F. Funding a new account
+
+`genesis.welcome` accepts the network's token as the new account, by `accept` with its
+event, then sets its deposits to land, then pays the welcome balance: the network's
+service agreeing to the network token's terms for an account it is creating. Fuel needs no
+acceptance by the account: it is the beneficiary of billing's escrow, not a trustee.
+Invite's deposits and holdings are in the invite service's namespace (it accepts the
+billing token when it opens its offers); an invited account holds nothing until it claims.
+
+### G. The wallet
+
+"Accept this token" before Claim, with what the issuer may still do (take, freeze: given up
+or not; whether it chooses its holders); a token the issuer has rejected the account for
+says so.
+
 ## As built: sizes
 
 The action service's wasm, built on this Mac (arm64, rustc 1.100.0), before at
