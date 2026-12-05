@@ -573,8 +573,10 @@ fn blocks_served_from_the_block_log_are_the_blocks_received() {
     }
     // The producer is done. Blocks of the past that waited for more of
     // them (catch-up) are executed when the node's timer says so.
-    std::thread::sleep(std::time::Duration::from_millis(150));
-    node.poll_timers();
+    while let Some(at) = node.catch_up_deadline() {
+        std::thread::sleep(at.saturating_duration_since(std::time::Instant::now()));
+        node.on_deadline().unwrap();
+    }
     // The slow peer takes the rest.
     pump(&mut node, &mut served, &mut waiting, true);
     assert_eq!(served.len(), originals.len(), "every block was served");

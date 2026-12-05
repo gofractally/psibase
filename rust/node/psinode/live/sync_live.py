@@ -19,7 +19,11 @@ Phases (one chain each; run them one at a time, each under a time limit):
            every second, a few hundred blocks of activity. Then:
            1. catch-up: a Rust node with an empty database syncs to the head;
            2. kill and restart mid-sync: a second Rust node gets SIGTERM
-              part of the way, is restarted and resumes;
+              while it executes a block a third of the way (by its log: a
+              node that catches up publishes its head at the end of a run
+              of blocks), is restarted and resumes; a third gets SIGKILL at
+              the same point, starts again from the head it had published
+              and executes again what it had executed past it;
            3. live follow: transactions for --follow-seconds, the lag is
               sampled every second; SIGTERM and restart mid-follow;
            4. the end: everything stops at one block; the state of each
@@ -485,6 +489,21 @@ class RustNode:
             time.sleep(0.25)
         raise TimeoutError('%s did not reach block %d (at %s)' % (self.name, num, last and last['head']))
 
+    def wait_accepted(self, num, timeout=300):
+        """Waits until the node has logged that it executed block `num` or
+        a later one ("Accepted block"), whether or not it has published it
+        as its head: a node that catches up executes a run of blocks before
+        its head moves. Returns the highest block executed so far."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not self.alive():
+                raise Exception('%s exited with %s' % (self.name, self.child.returncode))
+            executed = self.accepted()
+            if executed and max(executed) >= num:
+                return max(executed)
+            time.sleep(0.005)
+        raise TimeoutError('%s did not execute block %d' % (self.name, num))
+
     def stop(self, sig=signal.SIGTERM, timeout=60):
         """Sends a signal and waits. Returns the exit status."""
         if self.child is None:
@@ -730,16 +749,25 @@ class Live(cc.Capture):
                    % (s['head']['blockNum'] - 1, t_catch, s['head']['blockNum']))
         self.report['catch_up'] = {'blocks': s['head']['blockNum'] - 1, 'seconds': round(t_catch, 1)}
 
-        # ---- 4a. SIGTERM mid-sync ----
-        rs2 = RustNode(self, scenario, 'rs2', [a.socketpath]).start()
+        # ---- 4a. SIGTERM and SIGKILL mid-sync ----
+        # A node that catches up executes the blocks it is sent in runs and
+        # publishes its head at the end of a run (fork_db, "Catch-up"), so
+        # its head says nothing about where it is in a run: the signal is
+        # sent when its log shows it executing a block a third of the way
+        # to the C++ head.
         mid = max(20, target // 3)
-        s = rs2.wait_head(mid, timeout=300)
+        rs2 = RustNode(self, scenario, 'rs2', [a.socketpath]).start()
+        executing = rs2.wait_accepted(mid, timeout=300)
         code = rs2.stop(signal.SIGTERM)
         with open(rs2.outpath) as f:
             last_line = [line for line in f.read().splitlines() if line.startswith('status ')][-1]
         stopped_at = int(re.search(r'head=(\d+)', last_line).group(1))
+        executed = max(rs2.accepted())
         self.check(code == 0, 'SIGTERM mid-sync: rs2 exited with status %s at block %d (the C++ head was %d)' % (code, stopped_at, target))
-        self.check(stopped_at < target, 'the SIGTERM came mid-sync (block %d of %d)' % (stopped_at, target))
+        self.check(executing < target, 'the SIGTERM came while rs2 was catching up (it was executing block %d of %d)' % (executing, target))
+        # Stopped in good order, a node finishes the run it is in and
+        # stores where it got to: nothing it executed is lost.
+        self.check(stopped_at == executed, 'rs2 stored the last block it executed before it stopped (head %d, executed %d)' % (stopped_at, executed))
         rs2.start()
         s = rs2.wait_head(self.head(a)['blockNum'], timeout=600)
         resumed = rs2.read_heads()
@@ -747,6 +775,48 @@ class Live(cc.Capture):
                    'rs2 restarted from its stored head %s (not from genesis) and reached the C++ head %d' % (resumed[1:], s['head']['blockNum']))
         reexecuted = [n for n in rs2.accepted(rs2.log_text().split('==== start 1')[1]) if n <= stopped_at]
         self.check(not reexecuted, 'no block at or below the stored head was executed again after the restart')
+
+        # Killed, the same node loses the run it was in: it starts again from
+        # the head it last published, executes again what it had executed
+        # past that, and ends where the producer is.
+        rs2k = RustNode(self, scenario, 'rs2k', [a.socketpath]).start()
+        rs2k.wait_accepted(mid, timeout=300)
+        rs2k.stop(signal.SIGKILL)
+        executed = rs2k.accepted()
+        reached = max(executed)
+        rs2k.start()
+        s = rs2k.wait_head(self.head(a)['blockNum'], timeout=600)
+        resumed = rs2k.read_heads()
+        stored = int(resumed[1]) if len(resumed) == 2 else None
+        self.check(stored is not None and stored <= reached,
+                   'SIGKILL mid-sync: rs2k had executed up to block %d of %d; it restarted from a head it had published, block %s'
+                   % (reached, target, stored))
+        self.check(stored is not None and stored < target, 'the SIGKILL came mid-sync (the stored head is %s of %d)' % (stored, target))
+        if stored is not None:
+            again = rs2k.accepted(rs2k.log_text().split('==== start 1')[1])
+            self.check(not [n for n in again if n <= stored], 'rs2k: no block at or below the stored head was executed again after the restart')
+            lost = [n for n in executed if n > stored]
+            self.check(all(n in again and again[n] == executed[n] for n in lost),
+                       'rs2k: the %d blocks it had executed past its stored head were executed again, the same blocks' % len(lost))
+        ids_a = self.cpp_ids(a)
+        self.check(s['head']['id'].upper() == ids_a.get(s['head']['blockNum']),
+                   'rs2k reached the C++ head %d with the id the C++ node logged' % s['head']['blockNum'])
+        mine = rs2k.accepted()
+        common = sorted(set(mine) & set(ids_a))
+        differ = [n for n in common if mine[n] != ids_a[n]]
+        self.check(len(common) > 0 and not differ,
+                   'rs2k: %d block ids, before and after the kill, equal to the ids the C++ producer logged at the same heights%s'
+                   % (len(common), '' if not differ else '; first difference at block %d' % differ[0]))
+        # The state: the checksums of the blocks with a scheduled snapshot
+        # are computed again after the restart and compared with the ones
+        # the C++ producer signed (a mismatch is a consensus failure).
+        st = rs2k.status()
+        self.check(st is not None and st['lastRejected'] is None and st['peersDisconnectedForError'] == 0
+                   and st['checksumsComputed'] > 0,
+                   'rs2k after the kill: rejected no block and disconnected no peer; %s state checksums computed, %s signed checksums of the C++ producer verified, no mismatch'
+                   % (st and st['checksumsComputed'], st and st['stateSignaturesVerified']))
+        code = rs2k.stop(signal.SIGTERM)
+        self.check(code == 0, 'rs2k stopped on SIGTERM with status %s' % code)
 
         # A C++ node that does not produce, for reference.
         b = self.cpp_node(cluster)
