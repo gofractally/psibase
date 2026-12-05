@@ -41,19 +41,38 @@ transfers to a different escrow where either bene Receiver or Trustee EC can wit
 Receiver claims the payment and transaction is complete; if Receiver doesn't claim the
 payment by deadline, Sender can ask Trustee to refund the transfer."
 
+And the ticket's id: "ticket id should be blocktime + creator + unique u32 provided by
+creator of ticket, 128 bit no collisions unless creator attempts to create 2 seeds..."
+
 And the transaction: "the UI builds one atomic transaction (client plugin prompts user to
 auth EC to pull the payment): transfer from {S,S} to {S, EC, UUID}; escrow.open(S, Recv,
 Agent, amount, UUID), which transfers from {S, EC, UUID} to {EC, Recv, UUID}."
 
 ## 2. The addresses
 
-One tag per deal: **the ticket's id, a UUID (16 random bytes) the buyer's client draws**.
-It fits a tag exactly. EC refuses an id it already has a ticket for; the parties are in
-the ticket's row and in the envelope (section 7), not in the id.
+**The ticket's id is made by the escrow at opening (owner)**: 16 bytes, which is exactly
+a tag:
+
+| bits | field |
+|---|---|
+| 32 | the block's time in seconds: the time of the block the opening is in, as the block header gives it (microseconds since 1970), divided by 1,000,000, the low 32 bits |
+| 64 | the creator's account number: the buyer, the sender of `open` |
+| 32 | the seed: a number the creator supplies |
+
+most significant first, so as the 32 hex digits of a tag it reads: 8 digits of time, 16 of
+creator, 8 of seed. It binds its creator, cannot collide across creators, and collides
+only if one creator uses one seed twice in one second, which `open` refuses (the ticket
+exists). The site draws the seed at random. `open` ANSWERS the id as the action's
+result; the envelope and the events carry it as the tag of EC's rows.
+
+The client cannot know the block's time when it builds the transaction, so the buyer's
+FUNDING row is tagged with the **seed** alone (the seed as a number: 32 hex digits,
+zero-padded). It is in the buyer's own namespace, so creator and seed already identify
+it. HELD and RELEASED are tagged with the ticket's id.
 
 | address | whose namespace | terms | who can withdraw | how it opens |
 |---|---|---|---|---|
-| FUNDING `{M, EC, 16, id}` | M's | both withdraw bits | M at any time (reversible); EC, its beneficiary, which does so once, inside `open` | M's own transfer; a row its trustee opens with no offer gets both bits |
+| FUNDING `{M, EC, 16, seed}` | M's | both withdraw bits | M at any time (reversible); EC, its beneficiary, which does so once, inside `open` | M's own transfer; a row its trustee opens with no offer gets both bits |
 | HELD `{EC, N, 16, id}` | EC's | `TRUSTEE_WITHDRAWS` (0x01) | EC only | EC's own transfer, stating the terms 0x01 |
 | RELEASED `{EC, P, 17, id}`, P = N or M | EC's | both withdraw bits | P at any time. EC by the row's bits, but EC's code does so in exactly one action (`reclaim`) | EC's own transfer |
 
@@ -77,12 +96,13 @@ the ticket's row and in the envelope (section 7), not in the id.
   issuer's contract, so for such a token the check is only as good as the issuer. A
   proxied token promises only its interface; the site labels a ticket in a token with
   any bit in `may_proxy` ("run by its issuer's contract").
-- **An id is not reused while an earlier deal's funds are at its addresses.** A finished
-  ticket's row is gone, but what was released or refunded under it waits in RELEASED
-  rows until collected, and tokens2's rows carry no link to the ticket that made them.
-  `open` therefore refuses an id whose HELD row or whose new SELLER's RELEASED row holds
-  anything: otherwise a new ticket naming an earlier deal's buyer as its seller, with a
-  short term, could `reclaim` that buyer's uncollected refund.
+- **An id is not made twice while an earlier deal's funds are at its addresses.** Only
+  its creator can make an id again (same second, same seed, after the first ticket's
+  row has gone within that second), and `open` also refuses an id whose HELD row or
+  whose seller's RELEASED row still holds anything. (While ids were the client's own
+  16 bytes, a new ticket naming an earlier deal's buyer as its seller, with a short
+  term, could `reclaim` that buyer's uncollected refund: found by reading the code,
+  closed by this check and then, by construction, by the id holding its creator.)
 - **RELEASED lets EC withdraw; that EC does not is a property of EC's code.** No action
   but `reclaim` names a RELEASED row as a source, `reclaim` is the buyer's, only after
   the seller's deadline, and it moves only the SELLER's row, to the buyer's. Nothing
@@ -102,17 +122,22 @@ the ticket's row and in the envelope (section 7), not in the id.
 
 Built by the site's plugin, sent as ONE transaction:
 
-1. `tokens2.transfer(K, M's balance → {M, EC, 16, id}, A)` by M.
-2. `escrow.open(id, agent, seller, K, A, term, memo, data)` by M. EC: checks the id is
-   free (no ticket, no earlier deal's funds); accepts the token (nothing if it has: EC
+1. `tokens2.transfer(K, M's balance → {M, EC, 16, seed}, A)` by M.
+2. `escrow.open(seed, agent, seller, K, A, term, memo, data)` by M, which answers the
+   ticket's id. EC: makes the id and checks it is free (no ticket, no earlier deal's
+   funds); accepts the token (nothing if it has: EC
    holds it as a trustee); transfers exactly A from FUNDING to HELD by its beneficiary
    right, stating HELD's terms, with the envelope; reads HELD back and checks its terms;
    writes the ticket.
 
 The user is prompted once, in the words of what is authorised: "let escrow take A K from
 you for a deal with N, agent EA". If `open` fails the transaction fails and nothing
-moved. A ticket exists only funded. What M put into FUNDING beyond A stays M's to take
-back. Nobody opens a deal out of another account's funding: EC pulls from the SENDER's
+moved. A ticket exists only funded. What M put into FUNDING beyond A, or under a seed
+it never opened, stays M's to take back; the site lists such rows ("set aside for escrow,
+not opened") with a "take back" action. Before the block the page knows the creator and
+the seed; it learns the id from the action's result or by asking for its tickets again
+(a node need not send traces). Two openings by one buyer in one transaction or one
+second need different seeds. Nobody opens a deal out of another account's funding: EC pulls from the SENDER's
 own row.
 
 **What N checks before shipping:** the ticket on the escrow site (agent, term) and the
@@ -349,9 +374,12 @@ to read all events where EC is trustee and thus can interpret the transfer memos
 20. **EC must accept every token it is given**, and cannot cheaply know whether it has:
     `open` calls `accept` each time.
 
-21. **Rows outlive the trustee's record and carry no link to it.** With client-chosen
-    ids, a trustee that removes its record must itself guard the address space against
-    reuse (the id rule of section 2; found as a theft of an uncollected refund).
+21. **Rows outlive the trustee's record and carry no link to it.** A trustee that
+    removes its record must itself guard the address space against reuse (the id rule of
+    section 2; found as a theft of an uncollected refund while ids were the client's).
+23. **A tag chosen inside the transaction cannot be known to the client that funds
+    it**: an id with the block's time in it forces a second tag (the seed) for the
+    buyer's set-aside row, and the page learns the id only after the block.
 22. **The client side: a plugin authors only its own service's actions**, and the
     wallet's plugin has no function for "set aside from my balance into `{me, B, kind,
     tag}`". The owner's one-transaction opening needs one added to the wallet's plugin

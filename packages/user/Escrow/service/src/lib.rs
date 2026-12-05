@@ -160,16 +160,26 @@ pub mod service {
     }
 
     /// The sender, a buyer, opens a deal with `seller` under `agent`:
-    /// the escrow pulls `amount` out of `{sender, escrow, 16, ticket}`,
-    /// which the sender funded by its own transfer (in the same
-    /// transaction), into `{escrow, seller, 16, ticket}`, which only the
-    /// escrow withdraws. `ticket`: 32 hex digits the buyer's client drew
-    /// at random; refused if taken. `term`: seconds until the seller may
-    /// claim what is held, and the time the seller has to collect what is
-    /// released to it; 0 for 14 days.
+    /// the escrow pulls `amount` out of `{sender, escrow, 16, seed}`
+    /// (the tag is the seed as a number: 32 hex digits, zero-padded; no
+    /// tag for seed 0), which the sender funded by its own transfer in
+    /// the same transaction, into `{escrow, seller, 16, ticket}`, which
+    /// only the escrow withdraws.
+    ///
+    /// ANSWERS THE TICKET'S ID, which the escrow makes: 32 hex digits, 8
+    /// of the block's time in seconds, 16 of the sender's account
+    /// number, 8 of `seed`. `seed` is the sender's choice; two openings
+    /// by one account in one second need different seeds. `term`:
+    /// seconds until the seller may claim what is held, and the time the
+    /// seller has to collect what is released to it; 0 for 14 days.
     #[action]
-    fn open(ticket: String, agent: AccountNumber, seller: AccountNumber, token_id: u32, amount: Quantity, term: u32, memo: Memo, data: Vec<u8>) {
-        run(Action::Open { id: id(&ticket), agent: agent.value, seller: seller.value, token: token_id, amount: amount.value, term, memo: memo.to_string(), data });
+    fn open(seed: u32, agent: AccountNumber, seller: AccountNumber, token_id: u32, amount: Quantity, term: u32, memo: Memo, data: Vec<u8>) -> String {
+        let action = Action::Open { seed, agent: agent.value, seller: seller.value, token: token_id, amount: amount.value, term, memo: memo.to_string(), data };
+        match execute(&mut OnChain, get_sender().value, &action) {
+            Ok(Some(id)) => crate::id_text(id),
+            Ok(None) => abort_message("no such ticket"),
+            Err(error) => abort_message(error.message()),
+        }
     }
 
     /// The buyer releases `amount` of what is held to the seller (into

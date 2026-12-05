@@ -81,6 +81,9 @@ impl Chain for World {
 impl World {
     /// Runs an escrow action; on a refusal NOTHING is kept, as on chain.
     fn act(&mut self, sender: Account, action: Action) -> Result<()> {
+        self.run(sender, action).map(drop)
+    }
+    fn run(&mut self, sender: Account, action: Action) -> Result<Option<u128>> {
         let before = (self.l.clone(), self.tickets.clone(), self.index.clone(), self.agents.clone(), self.events.len());
         let done = execute(self, sender, &action);
         if done.is_err() {
@@ -98,24 +101,19 @@ impl World {
     fn paid(&self, token: Tid, party: Account, id: u128) -> Amount {
         self.at(token, &Addr::tagged(EC, party, KIND_RELEASED, id))
     }
-    /// The id a test's deal number `nonce` has: any 16 bytes will do.
-    fn id(&self, nonce: u64, token: Tid) -> u128 {
-        (u128::from(nonce + 1) << 64) | u128::from(token) | 0xabcd_0000
-    }
-    /// The buyer sets `amount` aside for the escrow, in its own namespace.
-    fn fund(&mut self, token: Tid, id: u128, amount: Amount) -> tokens2_core::Result<Option<Tid>> {
-        let to = Addr::tagged(M, EC, KIND_FUNDING, id);
+    /// The buyer sets `amount` aside for the escrow, in its own namespace, under a seed.
+    fn fund(&mut self, token: Tid, seed: u64, amount: Amount) -> tokens2_core::Result<Option<Tid>> {
+        let to = funding(M, EC, seed as u32);
         self.l.push(M, &T::Transfer { token, from: Addr::own(M), to, amount, memo: "set aside".into(), data: vec![], flags: 0, terms: 0 })
     }
-    fn open(&mut self, token: Tid, nonce: u64, amount: Amount, term: u32) -> Result<()> {
-        self.act(M, Action::Open { id: self.id(nonce, token), agent: EA, seller: N, token, amount, term, memo: "a bicycle".into(), data: vec![] })
+    fn open(&mut self, token: Tid, seed: u64, amount: Amount, term: u32) -> Result<u128> {
+        let open = Action::Open { seed: seed as u32, agent: EA, seller: N, token, amount, term, memo: "a bicycle".into(), data: vec![] };
+        self.run(M, open).map(|id| id.unwrap())
     }
-    /// The buyer's two actions of an opening.
-    fn deal(&mut self, token: Tid, nonce: u64, amount: Amount, term: u32) -> u128 {
-        let id = self.id(nonce, token);
-        self.fund(token, id, amount).unwrap();
-        self.open(token, nonce, amount, term).unwrap();
-        id
+    /// The buyer's two actions of an opening; the ticket's id.
+    fn deal(&mut self, token: Tid, seed: u64, amount: Amount, term: u32) -> u128 {
+        self.fund(token, seed, amount).unwrap();
+        self.open(token, seed, amount, term).unwrap()
     }
     /// A party takes what was released to it into its own balance.
     fn collect(&mut self, party: Account, token: Tid, id: u128) -> Amount {
@@ -220,21 +218,21 @@ fn gone(w: &World, token: Tid, id: u128) {
 fn opening_pulls_the_amount_from_the_buyers_own_row_into_a_row_only_the_escrow_withdraws() {
     let (mut w, token) = world();
     use tokens2_core::ledger::Ledger;
-    let id = w.id(1, token);
-    let funding = Addr::tagged(M, EC, KIND_FUNDING, id);
+    let id = ticket_id(w.l.time, M, 1);
+    let funding = funding(M, EC, 1);
     let held = Addr::tagged(EC, N, KIND_HELD, id);
     // REVERSIBLE until the escrow pulls: the buyer takes it back.
-    w.fund(token, id, 1000).unwrap();
+    w.fund(token, 1, 1000).unwrap();
     assert_eq!(w.l.row(token, &funding).unwrap().terms, terms::DEFAULT);
     let back = T::Transfer { token, from: funding, to: Addr::own(M), amount: 1000, memo: s(""), data: vec![], flags: 0, terms: 0 };
     w.l.push(M, &back).unwrap();
     assert_eq!(w.open(token, 1, 1000, 0), Err(Error::Token(tokens2_core::Error::Insufficient)));
     assert!(w.tickets.is_empty() && w.l.row(token, &held).is_none(), "a failed opening leaves nothing");
     // Funded with more than the deal: the escrow takes the amount, the rest stays the buyer's.
-    w.fund(token, id, 1200).unwrap();
+    w.fund(token, 1, 1200).unwrap();
     assert_eq!(w.open(token, 1, 1201, 0), Err(Error::Token(tokens2_core::Error::Insufficient)));
     assert_eq!(w.open(token, 1, 0, 0), Err(Error::ZeroAmount));
-    w.open(token, 1, 1000, 0).unwrap();
+    assert_eq!(w.open(token, 1, 1000, 0), Ok(id));
     assert_eq!((w.at(token, &funding), w.at(token, &held)), (200, 1000));
     let row = w.l.row(token, &held).unwrap();
     assert_eq!((row.terms, row.orders), (terms::TRUSTEE_WITHDRAWS, 0), "only the trustee withdraws; no standing order is left");
@@ -259,34 +257,50 @@ fn opening_pulls_the_amount_from_the_buyers_own_row_into_a_row_only_the_escrow_w
 }
 
 #[test]
-fn opening_checks_the_agent_the_parties_the_term_the_id_and_the_token() {
+fn opening_checks_the_agent_the_parties_the_term_and_the_token_and_makes_the_id() {
     let (mut w, token) = world();
-    let open = |agent, seller, nonce: u64, term| Action::Open { id: (u128::from(nonce + 1) << 64) | u128::from(token) | 0xabcd_0000, agent, seller, token, amount: 10, term, memo: s(""), data: vec![] };
+    let open = |agent, seller, seed: u32, term| Action::Open { seed, agent, seller, token, amount: 10, term, memo: s(""), data: vec![] };
     assert_eq!(w.act(M, open(X, N, 1, 0)), Err(Error::NotAgent));
     assert_eq!(w.act(M, open(EA, M, 1, 0)), Err(Error::SameParty));
     assert_eq!(w.act(M, open(M, N, 1, 0)), Err(Error::SameParty));
     assert_eq!(w.act(M, open(EA, EA, 1, 0)), Err(Error::SameParty));
     assert_eq!(w.act(M, open(EA, N, 1, MAX_EXPIRY + 1)), Err(Error::BadExpiry));
-    assert_eq!(w.act(M, Action::Open { id: 5, agent: EA, seller: N, token: 99, amount: 10, term: 0, memo: s(""), data: vec![] }), Err(Error::Token(tokens2_core::Error::TokenNotFound)));
+    assert_eq!(w.act(M, Action::Open { seed: 1, agent: EA, seller: N, token: 99, amount: 10, term: 0, memo: s(""), data: vec![] }), Err(Error::Token(tokens2_core::Error::TokenNotFound)));
     let id = w.deal(token, 1, 10, 0);
-    w.fund(token, id, 10).unwrap();
-    assert_eq!(w.act(M, open(EA, N, 1, 0)), Err(Error::TicketExists));
     let t = w.tickets[&id].clone();
     assert_eq!((t.buyer, t.seller, t.agent, t.expires, t.window, t.released_at), (M, N, EA, w.l.time + DEFAULT_EXPIRY, DEFAULT_EXPIRY, 0));
     assert_eq!(w.index.len(), 3);
-    assert_eq!(w.act(M, Action::Open { id: 0, agent: EA, seller: N, token, amount: 10, term: 0, memo: s(""), data: vec![] }), Err(Error::NoTicket));
-    // Nobody opens a deal out of another buyer's funding: the escrow pulls from the SENDER's own row.
-    let theirs = w.id(5, token);
-    w.fund(token, theirs, 10).unwrap();
-    assert_eq!(w.act(X, Action::Open { id: theirs, agent: EA, seller: N, token, amount: 10, term: 0, memo: s(""), data: vec![] }), Err(Error::Token(tokens2_core::Error::Insufficient)));
-    // Nor under an id that is taken, whoever took it; the funds stay the buyer's.
-    w.l.push(X, &T::Transfer { token, from: Addr::own(X), to: Addr::tagged(X, EC, KIND_FUNDING, theirs), amount: 10, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
-    w.act(X, Action::Open { id: theirs, agent: EA, seller: N, token, amount: 10, term: 0, memo: s(""), data: vec![] }).unwrap();
-    assert_eq!(w.act(M, Action::Open { id: theirs, agent: EA, seller: N, token, amount: 10, term: 0, memo: s(""), data: vec![] }), Err(Error::TicketExists));
-    assert_eq!(w.at(token, &Addr::tagged(M, EC, KIND_FUNDING, theirs)), 10);
+
+    // THE ID: the block's time, the creator, the creator's seed; it decodes back.
+    assert_eq!(id, ticket_id(w.l.time, M, 1));
+    assert_eq!(id_parts(id), (w.l.time, M, 1));
+    assert_eq!(format!("{id:032x}"), format!("{:08x}{:016x}{:08x}", w.l.time, M, 1));
+    assert_eq!(id_parts(ticket_id(u32::MAX, u64::MAX, u32::MAX)), (u32::MAX, u64::MAX, u32::MAX));
+    // The same creator, the same second, the same seed: refused, and the funds set aside stay the buyer's.
+    w.fund(token, 1, 10).unwrap();
+    assert_eq!(w.act(M, open(EA, N, 1, 0)), Err(Error::TicketExists));
+    assert_eq!(w.at(token, &funding(M, EC, 1)), 10);
+    // Another seed in the same second, and the same seed a second later, are other tickets.
+    w.fund(token, 2, 10).unwrap();
+    let second = w.run(M, open(EA, N, 2, 0)).unwrap().unwrap();
+    w.l.time += 1;
+    let later = w.run(M, open(EA, N, 1, 0)).unwrap().unwrap();
+    assert!(id != second && id != later && second != later);
+    // ANOTHER CREATOR with the same seed in the same second does not collide,
+    // and nobody opens a deal out of another buyer's funding: the escrow pulls from the SENDER's own row.
+    w.fund(token, 7, 10).unwrap();
+    assert_eq!(w.act(X, open(EA, N, 7, 0)), Err(Error::Token(tokens2_core::Error::Insufficient)));
+    w.l.push(X, &T::Transfer { token, from: Addr::own(X), to: funding(X, EC, 7), amount: 10, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
+    let theirs = w.run(X, open(EA, N, 7, 0)).unwrap().unwrap();
+    let mine = w.run(M, open(EA, N, 7, 0)).unwrap().unwrap();
+    assert_ne!(theirs, mine);
+    assert_eq!((id_parts(theirs).1, id_parts(mine).1), (X, M));
+    // Seed 0 is the funding address with no tag.
+    w.l.push(M, &T::Transfer { token, from: Addr::own(M), to: Addr::escrow(M, EC, KIND_FUNDING), amount: 10, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
+    w.act(M, open(EA, N, 0, 0)).unwrap();
     // An agent that unregisters takes no new ticket.
     w.act(EA, Action::Unregister).unwrap();
-    assert_eq!(w.act(M, open(EA, N, 2, 0)), Err(Error::NotAgent));
+    assert_eq!(w.act(M, open(EA, N, 3, 0)), Err(Error::NotAgent));
 }
 
 #[test]
@@ -652,10 +666,9 @@ fn a_token_whose_issuer_takes_a_fee_out_of_every_address_funds_leave_still_adds_
     let mut w = World { l, tickets: BTreeMap::new(), index: BTreeSet::new(), agents: BTreeMap::new(), events: vec![] };
     w.act(EA, Action::Register { description: s("") }).unwrap();
 
-    let id = w.id(1, token);
     // The buyer sets aside the amount and the fee the pull will cost.
-    w.fund(token, id, 1001).unwrap();
-    w.open(token, 1, 1000, 0).unwrap();
+    w.fund(token, 1, 1001).unwrap();
+    let id = w.open(token, 1, 1000, 0).unwrap();
     assert_eq!(w.held(token, id), 1000);
     // "All that is held" cannot leave: the fee comes out of HELD first.
     // The token refuses, and nothing is kept.
@@ -699,7 +712,7 @@ fn user_data_and_memo_beyond_the_limits_are_refused_at_every_step() {
     let with = |memo: &str, data: &[u8]| {
         let (memo, data) = (memo.to_string(), data.to_vec());
         vec![
-            (M, Action::Open { id: 9, agent: EA, seller: N, token, amount: 1, term: 0, memo: memo.clone(), data: data.clone() }),
+            (M, Action::Open { seed: 9, agent: EA, seller: N, token, amount: 1, term: 0, memo: memo.clone(), data: data.clone() }),
             (M, Action::Release { ticket: id, amount: 1, memo: memo.clone(), data: data.clone() }),
             (N, Action::Refund { ticket: id, amount: 1, memo: memo.clone(), data: data.clone() }),
             (M, Action::Dispute { ticket: id, memo: memo.clone(), data: data.clone() }),
@@ -733,7 +746,7 @@ fn a_funded_step_is_one_event_the_token_ledgers_transfer_with_the_memo_and_the_e
     assert_eq!(w.transfers().len(), transfers + 2);
     assert_eq!(&w.events[own..], &[Event::Changed { ticket: id, readers: vec![M, N] }]);
     let (by, from, to, amount, memo, data) = w.transfers().pop().unwrap();
-    assert_eq!((by, from, to, amount), (EC, Addr::tagged(M, EC, KIND_FUNDING, id), Addr::tagged(EC, N, KIND_HELD, id), 1000));
+    assert_eq!((by, from, to, amount), (EC, funding(M, EC, 1), Addr::tagged(EC, N, KIND_HELD, id), 1000));
     assert_eq!(memo, "a bicycle");
     let envelope = |step, closed, disputed, by, held, data: Vec<u8>| Envelope { step, closed, disputed, by, held, buyer: M, agent: EA, expires, data };
     assert_eq!(envelope::step_of(EC, by, &from, &to, &data), Some(envelope(step::OPEN, false, false, M, 1000, vec![])));
@@ -831,9 +844,8 @@ fn a_forged_envelope_in_somebody_elses_transfer_is_not_a_step() {
 #[test]
 fn memo_and_data_are_in_no_row() {
     let (mut w, token) = world();
-    let id = w.id(1, token);
-    w.fund(token, id, 1000).unwrap();
-    w.act(M, Action::Open { id, agent: EA, seller: N, token, amount: 1000, term: 0, memo: s("SECRETMEMO"), data: b"SECRETDATA".to_vec() }).unwrap();
+    w.fund(token, 1, 1000).unwrap();
+    let id = w.run(M, Action::Open { seed: 1, agent: EA, seller: N, token, amount: 1000, term: 0, memo: s("SECRETMEMO"), data: b"SECRETDATA".to_vec() }).unwrap().unwrap();
     w.act(M, Action::Propose { ticket: id, to_seller: 1, to_buyer: 2, memo: s("SECRETMEMO"), data: b"SECRETDATA".to_vec() }).unwrap();
     w.act(M, Action::Release { ticket: id, amount: 10, memo: s("SECRETMEMO"), data: b"SECRETDATA".to_vec() }).unwrap();
     let state = format!("{:?} {:?} {:?} {:?}", w.tickets, w.index, w.agents.keys(), w.l.state);
@@ -855,32 +867,42 @@ fn agents_register_once_and_unregister() {
 }
 
 #[test]
-fn an_id_is_not_reused_while_an_earlier_deals_funds_wait_under_it() {
-    // THE THEFT THIS STOPS: the buyer's refund waits uncollected in its
-    // RELEASED row; the ticket's row is gone. Somebody who knows the id
-    // opens a new deal under it with the old buyer as SELLER and a short
-    // term, releases one unit, and reclaims the whole row.
+fn nobody_but_its_creator_can_make_a_tickets_id_again_and_not_while_funds_wait_under_it() {
+    // THE THEFT THIS STOPS (possible while ids were the client's own):
+    // the buyer's refund waits uncollected in its RELEASED row and the
+    // ticket's row is gone; somebody opens a new deal under the same id
+    // with the old buyer as SELLER and a short term, releases one unit,
+    // and reclaims the whole row. An id now holds its creator, so only M
+    // could make this id again, and M cannot be its own seller.
     let (mut w, token) = world();
     let id = w.deal(token, 1, 1000, 0);
     w.act(N, refund(id, 0)).unwrap();
     assert!(w.tickets.is_empty());
     assert_eq!(w.paid(token, M, id), 1000);
-    w.act(X, Action::Register { description: s("a friend of the thief") }).unwrap();
-    w.l.push(N, &T::Accept { token }).unwrap();
-    w.l.push(X, &T::Transfer { token, from: Addr::own(X), to: Addr::own(N), amount: 5, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
-    let waiting = w.transfers().pop().unwrap().2;
-    w.l.push(N, &T::Transfer { token, from: waiting, to: Addr::own(N), amount: 5, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
-    w.l.push(N, &T::Transfer { token, from: Addr::own(N), to: Addr::tagged(N, EC, KIND_FUNDING, id), amount: 1, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
-    let again = Action::Open { id, agent: X, seller: M, token, amount: 1, term: 1, memo: s(""), data: vec![] };
-    assert_eq!(w.act(N, again.clone()), Err(Error::IdInUse));
-    assert_eq!(w.paid(token, M, id), 1000);
-    // Once the old buyer has collected, the id is free again.
-    assert_eq!(w.collect(M, token, id), 1000);
-    w.act(N, again).unwrap();
-    w.act(N, release(id, 0)).unwrap();
+    // Anybody else's opening in the same second with the same seed is another id.
+    w.l.push(X, &T::Transfer { token, from: Addr::own(X), to: funding(X, EC, 1), amount: 1, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
+    let other = w.run(X, Action::Open { seed: 1, agent: EA, seller: M, token, amount: 1, term: 1, memo: s(""), data: vec![] }).unwrap().unwrap();
+    assert_ne!(other, id);
+    w.act(X, release(other, 0)).unwrap();
     w.l.time += 1;
-    w.act(N, reclaim(id)).unwrap();
-    assert_eq!((w.l.own(M, token), w.at(token, &Addr::tagged(EC, N, KIND_RELEASED, id))), (10_000, 1));
+    w.act(X, reclaim(other)).unwrap();
+    assert_eq!(w.paid(token, M, id), 1000, "the earlier deal's refund is untouched");
+    // The creator itself, same second and seed, while the seller's part of the earlier deal waits: refused.
+    w.l.time -= 1;
+    let id = w.deal(token, 2, 100, 0);
+    w.act(M, release(id, 0)).unwrap();
+    w.l.time += DEFAULT_EXPIRY;
+    w.act(M, reclaim(id)).unwrap();
+    assert!(!w.tickets.contains_key(&id));
+    w.l.time -= DEFAULT_EXPIRY;
+    // (The seller adds to nothing: its row is gone. Put funds back under the id the only way left.)
+    let id3 = w.deal(token, 3, 100, 0);
+    w.act(M, release(id3, 40)).unwrap();
+    w.act(N, refund(id3, 0)).unwrap();
+    assert!(w.tickets.contains_key(&id3), "the seller has 40 to collect");
+    w.tickets.remove(&id3);
+    w.fund(token, 3, 5).unwrap();
+    assert_eq!(w.open(token, 3, 5, 0), Err(Error::IdInUse));
     w.l.check(token);
 }
 
@@ -898,11 +920,10 @@ fn opening_verifies_what_it_holds_and_refuses_a_token_whose_issuer_did_otherwise
     l.push(ISSUER, &T::Transfer { token, from: Addr::own(ISSUER), to: Addr::own(M), amount: 10_000, memo: s(""), data: vec![], flags: 0, terms: 0 }).unwrap();
     let mut w = World { l, tickets: BTreeMap::new(), index: BTreeSet::new(), agents: BTreeMap::new(), events: vec![] };
     w.act(EA, Action::Register { description: s("") }).unwrap();
-    let id = w.id(1, token);
-    w.fund(token, id, 1000).unwrap();
+    w.fund(token, 1, 1000).unwrap();
     w.l.issuer_services.insert(ISSUER, tokens2_core::model::Handler::new(|_, _, _| Ok(tokens2_core::ledger::Reply::Handled(0))));
     w.l.push(ISSUER, &T::SetProxies { token, proxies: proxy::TRANSFER }).unwrap();
     assert_eq!(w.open(token, 1, 1000, 0), Err(Error::WrongTerms));
     assert!(w.tickets.is_empty());
-    assert_eq!(w.at(token, &Addr::tagged(M, EC, KIND_FUNDING, id)), 1000, "the buyer's funds are where they were");
+    assert_eq!(w.at(token, &funding(M, EC, 1)), 1000, "the buyer's funds are where they were");
 }

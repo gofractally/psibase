@@ -15,7 +15,7 @@ pub use tokens2_core::ledger::Addr;
 pub use tokens2_core::{Account, Amount, Tid};
 
 /// The three kinds of address of a deal in the token ledger.
-/// FUNDING `{buyer, escrow, 16, ticket}`, in the BUYER's namespace: what
+/// FUNDING `{buyer, escrow, 16, seed}`, in the BUYER's namespace: what
 /// the buyer set aside, which the buyer takes back until the escrow, its
 /// beneficiary, pulls it at `open`.
 pub const KIND_FUNDING: u8 = tokens2_core::kind::FIRST_FREE;
@@ -88,7 +88,7 @@ impl Ticket {
         Addr::tagged(escrow, party, KIND_RELEASED, self.id)
     }
     pub fn funding(&self, escrow: Account) -> Addr {
-        Addr::tagged(self.buyer, escrow, KIND_FUNDING, self.id)
+        funding(self.buyer, escrow, id_parts(self.id).2)
     }
     pub fn parties(&self) -> [Account; 3] {
         [self.buyer, self.seller, self.agent]
@@ -103,6 +103,28 @@ impl Ticket {
             vec![self.buyer, self.seller]
         }
     }
+}
+
+/// A TICKET'S ID, made by the escrow at opening (the owner: "blocktime +
+/// creator + unique u32 provided by creator of ticket, 128 bit"): the
+/// block's time in seconds (32 bits), the creator's account number (64
+/// bits), the creator's seed (32 bits), most significant first. As the
+/// 32 hex digits of a tag: 8 of time, 16 of creator, 8 of seed. It binds
+/// its creator, cannot collide across creators, and is never 0.
+pub const fn ticket_id(time: u32, creator: Account, seed: u32) -> u128 {
+    ((time as u128) << 96) | ((creator as u128) << 32) | seed as u128
+}
+
+/// (time, creator, seed) of an id.
+pub const fn id_parts(id: u128) -> (u32, Account, u32) {
+    ((id >> 96) as u32, (id >> 32) as u64, id as u32)
+}
+
+/// Where a buyer sets funds aside for a deal it is about to open: in
+/// its own namespace, for the escrow, under its seed (the ticket's id
+/// is not known before the block). Seed 0 is the address with no tag.
+pub const fn funding(buyer: Account, escrow: Account, seed: u32) -> Addr {
+    Addr::tagged(buyer, escrow, KIND_FUNDING, seed as u128)
 }
 
 /// What the token ledger answers about an address.
@@ -250,10 +272,11 @@ pub enum Action {
     /// `{buyer, escrow, FUNDING, ticket}`, which the buyer funded, into
     /// `{escrow, seller, HELD, ticket}`. `term`: seconds until the seller
     /// may claim what is held, and the time the seller then has to
-    /// collect what was released to it; 0 for the default. `id`: the
-    /// ticket's id, 16 bytes the buyer's client draws at random (a
-    /// UUID), which is the tag of the deal's addresses.
-    Open { id: u128, agent: Account, seller: Account, token: Tid, amount: Amount, term: u32, memo: String, data: Vec<u8> },
+    /// collect what was released to it; 0 for the default. `seed`: a
+    /// number of the buyer's choosing, which tags its FUNDING address
+    /// and is part of the ticket's id (`ticket_id`); two openings by one
+    /// buyer in one second need different seeds. Answers the id.
+    Open { seed: u32, agent: Account, seller: Account, token: Tid, amount: Amount, term: u32, memo: String, data: Vec<u8> },
     /// The buyer releases `amount` of what is held to the seller; 0 for all.
     Release { ticket: u128, amount: Amount, memo: String, data: Vec<u8> },
     /// The seller pays the buyer back `amount` of what is held; 0 for all.
@@ -391,9 +414,18 @@ fn split<C: Chain>(c: &mut C, t: &Ticket, to_seller: Amount, to_buyer: Amount, s
     Ok(())
 }
 
-/// Runs one action as `sender`. On `Err` everything the chain was told
-/// is discarded: on chain the transaction aborts.
-pub fn execute<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
+/// Runs one action as `sender`; answers the id of a ticket it opened.
+/// On `Err` everything the chain was told is discarded: on chain the
+/// transaction aborts.
+pub fn execute<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<Option<u128>> {
+    let opened = match action {
+        Action::Open { seed, .. } => Some(ticket_id(c.now(), sender, *seed)),
+        _ => None,
+    };
+    run(c, sender, action).map(|()| opened)
+}
+
+fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
     let get = |c: &C, id: u128| c.ticket(id).ok_or(Error::NoTicket);
     match action {
         Action::Register { description } => {
@@ -409,14 +441,13 @@ pub fn execute<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<
             c.emit(Event::AgentSet { agent: sender, registered: false, description: String::new() });
             Ok(())
         }
-        Action::Open { id, agent, seller, token, amount, term, memo, data } => {
+        Action::Open { seed, agent, seller, token, amount, term, memo, data } => {
             bounded(memo, data)?;
             require(*amount > 0, Error::ZeroAmount)?;
             require(sender != *seller && sender != *agent && seller != agent, Error::SameParty)?;
             require(*term <= MAX_EXPIRY, Error::BadExpiry)?;
             require(c.is_agent(*agent), Error::NotAgent)?;
-            let id = *id;
-            require(id != 0, Error::NoTicket)?;
+            let id = ticket_id(c.now(), sender, *seed);
             require(c.ticket(id).is_none(), Error::TicketExists)?;
             let window = if *term == 0 { DEFAULT_EXPIRY } else { *term };
             let t = Ticket {
