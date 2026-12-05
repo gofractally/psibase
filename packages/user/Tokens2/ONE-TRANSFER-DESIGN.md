@@ -28,8 +28,11 @@ an address to an address, without exception.
 | 5 to 15 | | reserved |
 | 16 up | `{t, b, kind[, tag]}` | whatever its trustee means by it, on the terms of the trustee's offer: a **long-lived escrow** (an exchange balance: both may withdraw, the beneficiary deposits, kept at zero, partial), a **one-way escrow** (one withdraw bit only), the symbol service's payments, an invite's deposit, billing's reserves and fees |
 
-The issuer of a token is whoever owns the token's NFT now (the `nft` service is asked, as
-today). **Draw permissions (#2333) are not addresses** (chosen, to confirm): a draw holds
+The issuer of a token is whoever owns the token's NFT. The token row keeps that account
+(`issuer`), written when the token is created and whenever `nft` tells this service the NFT
+was taken or burned (it is told of every move), so no action asks `nft` who the issuer is.
+When the NFT is burned the issuer is cleared: nobody has the issuer's rights, nothing is
+minted, and nothing can be retired into, since the retired address is the issuer's. **Draw permissions (#2333) are not addresses** (chosen, to confirm): a draw holds
 no funds. It is a right of a named drawer to make a transfer out of the owner's address
 "as if the owner had made it now", within limits; in the rule table it would be one more
 line under "who may take". Not built here.
@@ -46,11 +49,21 @@ of an account's own balance, which the account sets (`setState`):
 |---|---|---|
 | 0x01 | `TRUSTEE_WITHDRAWS` | the trustee may take funds out (**owner:** two withdraw bits) |
 | 0x02 | `BENEFICIARY_WITHDRAWS` | the beneficiary may take funds out |
-| 0x04 | `BENEFICIARY_DEPOSITS` | a deposit by the beneficiary lands (chosen, to confirm) |
-| 0x08 | `ANYONE_DEPOSITS` | a deposit by anyone lands (chosen, to confirm). On an own balance this is **accept** |
+| 0x04 | `ANYONE_DEPOSITS` | **owner:** the third-party bit: somebody other than the trustee and the beneficiary may deposit. On an own balance this is **accept** |
 | 0x10 | `REFUSES` | own balance only: a deposit by anyone else is refused, even one that would wait. This is **reject** |
 | 0x20 | `KEEP_ZERO` | the row stays when it is empty |
 | 0x40 | `PARTIAL` | funds may leave in part; without it only all at once |
+
+**owner:** "there is also the 3rd party bit, whether an escrow allows anyone other than
+trustee or bene to deposit / withdraw", and then: "I mean stranger deposit, they cannot
+withdraw." So it is one bit, for deposits. With it off only the trustee and the beneficiary
+(and the issuer, below) put funds in, so the beneficiary's own deposit always lands. A
+stranger never takes funds out: only the trustee and the beneficiary by their withdraw
+bits, and the issuer by its right.
+
+Nine settings do not fit one byte, so a row has two: `terms` (six bits, what the escrow
+is, fixed when it opens) and `orders` (three bits that change during its life, each by one
+named party).
 
 An own balance with neither arrival bit is **ask** (the default; an absent row is amount 0
 and ask). So accept / ask / reject are settings of the receiving address, and they are the
@@ -70,7 +83,7 @@ A row is removed when it is empty: amount 0, no `KEEP_ZERO`, not `FROZEN`, and (
 balance) ask. A standing order does not keep an empty row; it goes with the row.
 
 Unissued and retired have fixed terms and no orders: unissued is `TRUSTEE_WITHDRAWS |
-PARTIAL`; retired is `ANYONE_DEPOSITS | BENEFICIARY_DEPOSITS` with both withdraw bits 0.
+PARTIAL`; retired is `ANYONE_DEPOSITS` with both withdraw bits 0.
 
 ## (b) The rule table
 
@@ -88,9 +101,10 @@ Checked in this order; the first that fails names the error.
 2. S may take if any of:
    - S is the trustee and `TRUSTEE_WITHDRAWS` is set;
    - S is the beneficiary and `BENEFICIARY_WITHDRAWS` is set;
-   - S is the token's issuer and the token has not given the right up (**owner:** "recall
-     is just the issuer using a right to transfer from any escrow"). This reads the token
-     row and asks `nft`, and only when the first two do not already allow it.
+   - S is the token's issuer and the token has not denied it the right (**owner:** "recall
+     is just the issuer using a right to transfer from any escrow"; "issuer has implied
+     rights unless the token settings have denied the issuer the right"). This reads the
+     token row, which names the issuer, and only when the first two do not allow it.
 3. The amount is there; and it is the whole amount unless `PARTIAL` is set or S takes by
    the issuer's right (chosen, to confirm: as today's recall, the issuer may take part).
 
@@ -106,8 +120,8 @@ Checked in this order; the first that fails names the error.
 | waiting (kind 1) | anyone | **refused**: made only by a transfer that waits |
 | unissued (kind 3) | anyone | **refused**: nothing is un-issued (chosen, to confirm) |
 | retired `{issuer, issuer, 4}` | anyone who may take from `from` | **lands**; `issuer` must be the token's issuer |
-| an escrow that exists | its trustee | **lands** |
-| an escrow that exists | its beneficiary | **lands** if `BENEFICIARY_DEPOSITS`, else refused |
+| an escrow that exists | its trustee or its beneficiary | **lands** |
+| an escrow that exists | the token's issuer, by its right | **lands**, whatever the third-party bit says |
 | an escrow that exists | anyone else | **lands** if `ANYONE_DEPOSITS`, else refused; refused also if the beneficiary could withdraw it and its own balance `REFUSES` the token |
 | an escrow that does not exist, of a kind its trustee offers | as the three rows above, by the offer's terms | **opens** with the trustee's terms, never the depositor's, and lands |
 | an escrow that does not exist and is not offered | its trustee | **opens** with `TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS`, and lands |
@@ -127,6 +141,14 @@ Checked in this order; the first that fails names the error.
 | long-lived escrow (exchange) | both parties, in part | trustee; beneficiary | lands or refused | transfer from it; freeze and unfreeze |
 | fuel | the trustee (billing), in part | anyone | lands | transfer from it; freeze and unfreeze: **no exemption** (chosen, to confirm) |
 
+The issuer's rights are implied on every address of its token unless the token has denied
+them (**owner**): to transfer from any address whatever its withdraw bits and its freeze
+bit, to deposit into any escrow whatever its third-party bit and its freeze bit, and to set
+and clear the freeze bit. One thing they do not override (chosen, to confirm): an account's
+accept, ask or reject of the token on its own balance, which is the account's consent to
+holding the token and not a term of an escrow; the issuer's transfer to a balance lands,
+waits or is refused like anybody's.
+
 **No kind is exempt from the issuer's rights** (chosen, to confirm). A kind above 15 means
 what its trustee says, and kind 2 can be offered by any trustee, so an exemption by kind
 would be a place to put funds out of the issuer's reach. The token a network bills in must
@@ -140,7 +162,7 @@ holder may rely on one without the other):
 
 | `setTokenConf` index | name | once set |
 |---|---|---|
-| 0 | `unrecallable` (as today) | the issuer no longer transfers from an address by the issuer's right |
+| 0 | `unrecallable` (as today) | the issuer moves funds only as any other party does: no transfer by the issuer's right, in or out, and a freeze binds it like anyone |
 | 1 | `unfreezable` | the issuer no longer sets `FROZEN`. It may still clear it, so nothing stays frozen for ever |
 
 ### Every action, as a transfer or not
@@ -273,7 +295,7 @@ only grows.
 | table | key | value | database |
 |---|---|---|---|
 | Settings | | last token number | objective |
-| Token | id (also by NFT, by symbol) | precision, flags, nft, issued, retired, max_issued, symbol | objective |
+| Token | id (also by NFT, by symbol) | precision, flags, nft, issuer, issued, retired, max_issued, symbol | objective |
 | Icon | token | hash | objective |
 | **Address** | (beneficiary, token, trustee, kind, tag) | amount, terms, orders | objective |
 | Offer | (trustee, token, kind) | terms | objective |
@@ -297,8 +319,8 @@ the code with the read-once change in; phase 2 measures both on a node.
 | a transfer that waits: the send | 4 g (token, 2 records, pending row), 4 p (2 records, the row under 2 keys) + the transaction's id | **3 g** (from, to, the waiting row), **2 p** + 1 display-index put + the transaction's id |
 | its acceptance | 4 g, 4 p | **2 g, 2 p** + 1 display-index remove |
 | its refusal or cancellation | 4 g, 4 p | **2 g, 2 p** + 1 display-index remove |
-| mint | 2 g (token, record) + `nft`, 2 p | 2 g (token, treasury) + `nft`, 2 p |
-| burn | 2 g, 2 p | 2 g, 2 p **+ `nft`** (the retired address is the issuer's; see (g)) |
+| mint | 2 g (token, record) + a call to `nft`, 2 p | **2 g** (token, treasury), **no call**, 2 p |
+| burn | 2 g, 2 p | 2 g, 2 p |
 | deposit into an escrow that exists | 3 g, 2 p | **2 g, 2 p** |
 | billing, before the run: can the payer pay | an action into tokens2 (`getEscrow`): 2 g | **1 g by billing itself**, of the fuel row; tokens2 is not entered |
 | billing, settlement | an action into tokens2: 4 g, 2 p | an action into tokens2: **2 g, 2 p** |
@@ -317,13 +339,11 @@ All **chosen, to confirm**.
    the rule; #2405 keeps the rest off the block thread.
 2. **Do unissued and retired belong to the token or to the issuer account.** To the token:
    they are numbers of the token row, named `{issuer, issuer, kind}` with the issuer being
-   the NFT's owner at that moment. Nothing moves at `nftMoved`; the new owner is the trustee
-   of both from then on and the old one of neither. *Why:* no rows to move, no window in
-   which they are the wrong account's, and the token row is read by mint and burn anyway.
-   Consequence: `burn` asks `nft` who the issuer is (one call more than today), and a token
-   whose NFT was burned has no issuer, so nothing can be minted (as today) and nothing can
-   be retired (new). Alternative if that matters: keep the issuer's account in the token
-   row, written at `nftMoved`, which also saves the `nft` call on mint and burn.
+   the account the token row holds, which follows the NFT. Nothing but that one field moves
+   at `nftMoved`; the new owner is the trustee of both from then on and the old one of
+   neither. *Why:* no rows to move and no call to `nft` on mint, burn or an issuer's
+   transfer. A token whose NFT was burned has no issuer: nothing minted (as today), nothing
+   retired (new), no freeze, no issuer's transfer.
 3. **What "irreversibly" means where the issuer may take.** The owner decided freeze, and
    the issuer's transfer from any address as an ordinary transfer. So: funds are
    irreversibly with the receiver when they are at an address the sender has no withdraw
@@ -343,9 +363,10 @@ All **chosen, to confirm**.
    order proof of what leaves it.
 7. **What links the two events of a waiting transfer:** the temporary escrow's address.
    *Why:* it is already in both events and unique; an id would be a second name for it.
-8. **Deposit rights** as two bits, `BENEFICIARY_DEPOSITS` and `ANYONE_DEPOSITS`, the second
-   being "accept" on an own balance; `REFUSES` for reject. *Why:* one meaning for accept on
-   every address; reject needs a bit of its own because "not accept" on a balance is ask.
+8. **Accept is `ANYONE_DEPOSITS` on an own balance; reject is `REFUSES`**, which needs a bit
+   of its own because "not accept" on a balance is ask. **The issuer's rights do not
+   override an account's accept, ask or reject on its own balance.** *Why:* that setting is
+   the account's consent to holding the token.
 9. **An offer with both withdraw bits clear is refused.** Only retired has neither. *Why:*
    funds nobody can take are retired funds that the totals would not count as retired.
 10. **Nothing is deposited into unissued.** *Why:* a burn is then permanent, as today.
