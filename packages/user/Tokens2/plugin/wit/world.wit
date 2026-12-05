@@ -538,6 +538,20 @@ interface transfer {
     /// it is kept at zero (an empty row with neither is not stored): that
     /// combination is refused.
     set-up-escrow: func(token-id: u32, beneficiary: string, kind: u8, tag: string, terms: escrow-terms, order: bool) -> result<_, error>;
+    /// SETS FUNDS ASIDE: moves `amount` from the user's balance into an
+    /// escrow of the user's own, `{user, beneficiary, kind, tag}` (the
+    /// user is its trustee; `tag` empty or 32 hex digits; `kind` 16 or
+    /// up), in the transaction being built. It is how another app's
+    /// plugin has the user fund an escrow in the same transaction as
+    /// that app's own action (a plugin adds only its own service's
+    /// actions): this call, then the app's.
+    ///
+    /// `terms`: the terms the escrow OPENS with where this transfer
+    /// opens it (the trustee's opening transfer states them); and where
+    /// the row already exists, the terms it must have, or the transfer
+    /// fails. None: nothing is stated (a new row lets either party take
+    /// from it; an existing one keeps what it has).
+    set-aside: func(token-id: u32, beneficiary: string, kind: u8, tag: string, amount: string, memo: string, terms: option<escrow-terms>) -> result<_, error>;
 }
 
 /// The user's own settings.
