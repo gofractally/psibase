@@ -1438,3 +1438,208 @@ fn one_accounts_activity_is_read_by_its_address(chain: psibase::Chain) -> Result
     Ok(())
 }
 
+
+/// `PendingTable`'s second index as it is stored: each key after the
+/// index's own prefix, and the value under it (the key of the row it
+/// stands for). Read key by key, and NOT through the table library's
+/// iterator, which looks each row up and so could pass over an entry whose
+/// row is gone.
+fn stored_by_trustee(chain: &Chain) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let table = chain.open::<_, PendingTable>();
+    let mut prefix = table.prefix().to_owned();
+    prefix.extend_from_slice(&psio::to_key(&1u8));
+    let (mut next, mut found) = (prefix.clone(), Vec::new());
+    while let Some(value) = kv_greater_equal_bytes(table.handle(), &next, prefix.len() as u32) {
+        next = get_key_bytes();
+        found.push((next[prefix.len()..].to_vec(), value));
+        next.push(0);
+    }
+    found
+}
+
+/// What that index must hold for the rows of the table, read by their
+/// first key: one entry a row, its key the row's (trustee, token,
+/// beneficiary, tag), its value the key the row is stored under.
+fn expected_by_trustee(chain: &Chain) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let table = chain.open::<_, PendingTable>();
+    let mut expected: Vec<_> = table
+        .get_index_pk()
+        .iter()
+        .map(|row| {
+            let key = psio::to_key(&(row.trustee, row.token, row.beneficiary, row.tag_hi, row.tag_lo));
+            let mut stored_under = table.prefix().to_owned();
+            stored_under.extend_from_slice(&psio::to_key(&0u8));
+            stored_under.extend_from_slice(&psio::to_key(&(row.beneficiary, row.token, row.trustee, row.tag_hi, row.tag_lo)));
+            (key, stored_under)
+        })
+        .collect();
+    expected.sort();
+    expected
+}
+
+/// The service removes a transfer that waits with a row it makes from the
+/// address (`Table::remove`), where it used to have the table library
+/// look the row up (`Table::erase`): one read fewer
+/// (gofractally/psibase#2402). That takes the row's second key out with
+/// it only while every key of the row is made of the address and the
+/// token and of nothing else in the row, which is held here first. Then,
+/// on the chain: a waiting transfer accepted, one taken back by its
+/// sender and one recalled in full each leave nothing in the second
+/// index, read as it is stored, and the transfers that still wait (one
+/// of them recalled in part, which rewrites its row) keep their entries.
+#[psibase::test_case(packages("Tokens2"))]
+fn a_waiting_transfer_that_ends_leaves_nothing_in_the_list_of_its_sender(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // Every key of a row is the same whatever else the row holds. (A new
+    // field does not compile where the service makes the row it removes,
+    // `chain.rs`; a new KEY is counted here.)
+    assert_eq!(<PendingRow as TableRecord>::SECONDARY_KEYS, 1);
+    let row = |amount: u64, memo: &str, data: &[u8]| PendingRow {
+        beneficiary: account!("bob"),
+        trustee: account!("alice"),
+        token: 7,
+        tag_hi: 5,
+        tag_lo: 6,
+        amount,
+        memo: memo.into(),
+        data: data.into(),
+    };
+    let keys = |row: &PendingRow| {
+        let mut keys = vec![row.get_primary_key().data.clone()];
+        keys.extend(row.get_secondary_keys().iter().map(|key| key.data.clone()));
+        keys
+    };
+    let removed_with = keys(&row(0, "", &[]));
+    assert_eq!(removed_with.len(), 2);
+    for other in [row(9, "", &[]), row(0, "rent", &[]), row(0, "", &[1, 2]), row(u64::MAX, "rent", &[1, 2])] {
+        assert_eq!(keys(&other), removed_with);
+    }
+
+    let alice = account!("alice");
+    let bob = account!("bob");
+    for account in [alice, bob] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 500.into(), "".into()).get()?;
+
+    // Five wait for bob, who has never seen the token.
+    for amount in [10u64, 20, 30, 40, 50] {
+        a.transfer(token, Address::own(alice), Address::own(bob), amount.into(), Memo::new("rent".into()).unwrap(), vec![], false).get()?;
+    }
+    let at = |amount: u64| Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(waiting_tag(&chain, amount)) };
+    let entry_of = |amount: u64| {
+        let tag = waiting_tag(&chain, amount);
+        psio::to_key(&(alice, token, bob, (tag >> 64) as u64, tag as u64))
+    };
+    let amounts = || -> Vec<u64> {
+        let mut amounts: Vec<u64> = chain.open::<_, PendingTable>().get_index_pk().iter().map(|row| row.amount).collect();
+        amounts.sort_unstable();
+        amounts
+    };
+    // What is stored in the second index is what the rows say, and the
+    // entry of the transfer that ended is not among it.
+    let check = |ended: &[u8], left: &[u64]| {
+        assert_eq!(amounts(), left);
+        let stored = stored_by_trustee(&chain);
+        assert_eq!(stored.len(), left.len());
+        assert!(stored.iter().all(|(key, _)| key != ended), "an entry was left behind");
+        assert_eq!(stored, expected_by_trustee(&chain));
+        // And each entry's row is there, by the key the entry gives.
+        let table = chain.open::<_, PendingTable>();
+        for (_, stored_under) in &stored {
+            assert!(kv_get_bytes(table.handle(), stored_under).is_some());
+        }
+    };
+    check(&[], &[10, 20, 30, 40, 50]);
+    let no_memo = || Memo::new("".into()).unwrap();
+
+    // Accepted by the receiver.
+    let (from, ended) = (at(10), entry_of(10));
+    Wrapper::push_from(&chain, bob).transfer(token, from, Address::own(bob), 10.into(), no_memo(), vec![], false).get()?;
+    check(&ended, &[20, 30, 40, 50]);
+
+    // Taken back by its sender.
+    let (from, ended) = (at(20), entry_of(20));
+    a.transfer(token, from, Address::own(alice), 20.into(), no_memo(), vec![], false).get()?;
+    check(&ended, &[30, 40, 50]);
+
+    // Recalled in full by the token's owner.
+    let (from, ended) = (at(30), entry_of(30));
+    a.recall(token, from, 30.into(), no_memo()).get()?;
+    check(&ended, &[40, 50]);
+
+    // Recalled in part: the row is rewritten and keeps its entry.
+    let (from, kept) = (at(40), entry_of(40));
+    a.recall(token, from, 5.into(), no_memo()).get()?;
+    check(&[], &[35, 50]);
+    assert!(stored_by_trustee(&chain).iter().any(|(key, _)| *key == kept));
+
+    // The list the index is for still reads the two that wait.
+    assert_eq!(chain.open::<_, PendingTable>().get_index_by_trustee().iter().count(), 2);
+    Ok(())
+}
+
+/// What the writes of the ways a transfer changes an escrow's row use of
+/// disk, as the chain's own trace of each transaction tells it: the change
+/// in size of each write the service makes, in the order it makes them,
+/// which is what the chain tells the resource service of. A row is now
+/// written once at the end of the action where it was written as the
+/// action went (gofractally/psibase#2402); the numbers here are those of
+/// the service as it was before that (built at 7a6126898 and run with
+/// this test), and it must go on writing the same.
+///
+/// (Billing is off on this chain: what is held is what would be billed
+/// for, not the fees.)
+#[psibase::test_case(packages("Tokens2"))]
+fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    let bob = account!("bob");
+    let keeper = account!("keeper");
+    for account in [alice, bob, keeper] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let token = a.create(Precision::new(0).unwrap(), 1_000.into()).get()?;
+    let nft_id = Wrapper::push(&chain).getToken(token).get()?.unwrap().nft;
+    own(&chain, alice, nft_id)?;
+    a.mint(token, 500.into(), "".into()).get()?;
+    let k = Wrapper::push_from(&chain, keeper);
+    k.setOffer(token, kind::FIRST_FREE, Some(setting::FUEL)).get()?;
+    let memo = |text: &str| Memo::new(text.into()).unwrap();
+    let held_for = |account| Address { trustee: keeper, beneficiary: account, kind: kind::FIRST_FREE, tag: String::new() };
+    let mut used: Vec<(String, String)> = Vec::new();
+    let mut note = |what: &str, result: ChainEmptyResult| -> Result<(), psibase::Error> {
+        result.get()?;
+        let usage = chain.trace_disk_usage(&result.trace, true).to_string();
+        println!("{what}:\n{usage}");
+        // The line under the service's action: its writes that changed
+        // the size of what is stored; none, if none did.
+        let writes = usage.lines().skip_while(|line| !line.contains("tokens2::transfer")).nth(1).unwrap_or("");
+        used.push((what.to_string(), writes.trim().to_string()));
+        Ok(())
+    };
+
+    note("waits", a.transfer(token, Address::own(alice), Address::own(bob), 10.into(), memo("rent"), vec![], false))?;
+    let waiting = Address { trustee: alice, beneficiary: bob, kind: kind::PENDING, tag: crate::tag_text(waiting_tag(&chain, 10)) };
+    note("accepted", Wrapper::push_from(&chain, bob).transfer(token, waiting, Address::own(bob), 10.into(), memo(""), vec![], false))?;
+    note("deposited", a.transfer(token, Address::own(alice), held_for(alice), 100.into(), memo("fuel"), vec![], false))?;
+    note("settled", k.transfer(token, held_for(alice), Address::own(keeper), 30.into(), memo(""), vec![], false))?;
+    note("row to row", k.transfer(token, held_for(alice), held_for(bob), 20.into(), memo("moved"), vec![], false))?;
+    note("emptied", k.transfer(token, held_for(alice), Address::own(keeper), 50.into(), memo(""), vec![], false))?;
+    let was = [
+        // The entry in the sender's list, the row, the receiver's record.
+        ("waits", "+84 +107 +72"),
+        // The row, then its entry.
+        ("accepted", "-107 -84"),
+        ("deposited", "+110"),
+        ("settled", ""),
+        ("row to row", "+111"),
+        // Kept at zero: the row stays.
+        ("emptied", ""),
+    ];
+    assert_eq!(used, was.map(|(what, writes)| (what.to_string(), writes.to_string())));
+    Ok(())
+}

@@ -198,7 +198,21 @@ impl Ledger for Chain {
                         data: r.data.clone(),
                     })
                     .unwrap(),
-                None => table.erase(&(beneficiary, token, trustee, tag_hi, tag_lo)),
+                // Both of this table's keys are made of the address and
+                // the token, so the row need not be read to take its second
+                // key out with it, as `erase` would read it: the rules
+                // remove only a row they have read in this action
+                // (gofractally/psibase#2402).
+                None => table.remove(&PendingRow {
+                    beneficiary,
+                    trustee,
+                    token,
+                    tag_hi,
+                    tag_lo,
+                    amount: 0,
+                    memo: String::new(),
+                    data: Vec::new(),
+                }),
             }
         } else {
             let table = table!(self, EscrowTable);
