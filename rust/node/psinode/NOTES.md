@@ -312,7 +312,7 @@ option that only has its default is not reported.
 | `--host` / `-o`, `host =` | the virtual hosts the HTTP server answers for (x-admin reads them from the configuration document, as in the C++). Reported in a node without the local services |
 | `http-timeout` | the idle timeout of HTTP connections |
 | `database-template` | the template of node-local services a new database is initialized from (default `XDefault`). Reported, if given and not empty, in a node without the local services |
-| `service-threads` | the number of threads that hold HTTP connections and run queries (`http-N`), and the number of workers of the run queue (`run-N`: they execute posted speculative and verify runs, as the C++ `WasmThreadPool` of this size; "Threads", "The run queue's workers"). Default 1, as in the C++; a value below 1 is taken as 1 and one above 60 as 60 (the C++ node with 0 makes no thread and never runs a posted run) |
+| `service-threads` | the number of threads that hold HTTP connections and run queries (`http-N`), and the number of workers of the run queue (`run-N`: they execute posted speculative and verify runs, as the C++ `WasmThreadPool` of this size; "Threads", "The run queue's workers"). Default 1, as in the C++. **0 is taken as 1**, and the node says so when it starts ("service-threads = 0: one run thread is used"): the C++ node with 0 makes no thread for the run queue and never runs a posted run, so no pushed transaction is ever tried there. A value above 60 is taken as 60 |
 | `--peer URL`, `--peer=URL`; `peer = URL` in the file | the peers the node stays connected to. These are service options, as in the C++: they are in the configuration document, x-admin gives them to x-peers, and x-peers dials them through `socketOpen` and dials again on its own schedule ("Peers through services (T20)"). A unix socket path, `host:port`, `http://host:port` (C++ `XPeers::connect`: a TCP peer is reached at `x-peers.<host>`, so the host must be a name whose subdomains resolve); `https` fails to connect (no outgoing TLS). In a node without the local services the same options feed `psinode-net`'s connector (`psinode_net::PeerUrl`) |
 | `--vm-engine`, `PSIBASE_VM_ENGINE` | `wasmtime` or an error, as in a C++ build with that one engine |
 | `-h`, `--help`; `-V`, `--version` | the C++ text, on standard error, exit status 1 |
@@ -923,7 +923,9 @@ speculative run, and a verify run for each claim). Now:
   socket. So no lock was added: the workers read published values without
   one (as queries do), and no worker takes the write lock of the node-local
   databases, publishes them or writes a row (`lockedSections`,
-  `publishedSections`, `directWrites` of every `run` thread stay 0;
+  `publishedSections`, `directWrites` of every `run` thread stay 0, and
+  after an idle second or two every `run-N` thread is parked and the budget
+  clock does not tick;
   `/native/admin/rs/threads`, member `runPool`). The C++ pool instead runs
   the continuation on the pool thread too and serializes its section with
   the node-local databases' mutex (and, before gofractally/psibase#2276,
@@ -932,14 +934,29 @@ speculative run, and a verify run for each claim). Now:
   with them `r-transact`'s tables) move off the node thread, #2276's lock,
   or #2277's store of pending transactions on a root of its own, is what
   they need.
-* **A run that needs the node thread.** A write of a node-local row
-  inside the empty databases of a speculative run, a socket that is not
-  the worker's, or anything else a thread that is not the writer cannot
-  do, fails on the worker before it takes effect and the row is given back:
-  the node thread runs it from the start, as before there were workers.
-  No service of the tree does this (dev chain under signed transfers, the
-  `run-pool` phase: `fellBack` 0); it is counted and logged as a warning
-  because it puts a speculative run on the thread that applies blocks.
+* **No run starts on a worker and finishes on the node thread.** Which
+  thread runs a row's action is decided by the row's mode before it
+  starts. What a thread that is not the node thread cannot do is a short
+  list (`kvPut` / `kvRemove` to a node-local database, a direct write of a
+  native node-local row, `socketSend` / `socketSetFlags` on a socket that
+  is not the thread's, `socketOpen`, `socketEnableP2P`, writing a
+  revision), and every entry needs a node-local service: only one may open
+  a node-local database or use a socket function. A verify action runs
+  chain services only, and a speculative action runs on empty node-local
+  databases, in which there is no node-local service to find
+  (`../psinode-native/src/run_queue.rs`, "What a run on a worker cannot
+  do"). So nothing such a row can legitimately do is on the list; `rpc`
+  rows, which do run node-local services, are the node thread's by their
+  mode. A run that tries one of them all the same fails at that call with
+  a text that names it ("socketSend to a socket that is not this
+  thread's: not possible in a run that executes on a worker of the run
+  queue (a speculative or verify run)"), and its continuation gets that
+  failure like any other (`refused` in `runPool` counts them). (As first
+  committed, such a run was run again by the node thread: removed.
+  Changes of the chain's state are no longer folded into trees early on
+  such a thread either, so a run cannot fail there for having written
+  much.) A worker that cannot make a run's context at all (the store
+  failed it) says so; the row stays in the queue.
 * **Order.** Rows are taken in id order and continuations run in the order
   results arrive, so two runs that overlap can finish in either order, as
   on the C++ pool; `r-transact` is written for that (`onVerify` and

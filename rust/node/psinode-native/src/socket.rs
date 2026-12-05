@@ -638,7 +638,7 @@ impl Sockets {
     ) -> Result<i32> {
         let Some(socket) = self.get(fd) else {
             if self.is_thread_set() {
-                return Err(self.shared_db.set_needs_node().into());
+                return Err(self.shared_db.set_needs_node_for("socketSend to a socket that is not this thread's").into());
             }
             return Ok(WASI_ERRNO_BADF);
         };
@@ -908,7 +908,9 @@ impl Sockets {
             if self.is_thread_set() {
                 // The caller fails at its next step that could publish; the
                 // request is the node thread's from here.
-                let _ = self.shared_db.set_needs_node();
+                let _ = self
+                    .shared_db
+                    .set_needs_node_for("socketSetFlags of a socket that is not this thread's");
             }
             return WASI_ERRNO_BADF;
         };

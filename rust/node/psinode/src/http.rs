@@ -270,6 +270,12 @@ impl Http {
                 None
             }
         };
+        if options.service_threads == 0 {
+            // The C++ node with 0 makes no thread for the run queue and
+            // never runs a posted run (no pushed transaction is ever
+            // tried). This node takes it as 1.
+            log::info!(target: "psinode", "service-threads = 0: one run thread is used");
+        }
         let t = &settings.threads;
         let threads = psinode_http::threads::ThreadsConfig {
             service_threads: settings.service_threads,

@@ -1772,9 +1772,9 @@ class Live(cc.Capture):
         p0 = pool(a)
         self.check(p0 is not None and p0['threads'] == 4 and len(p0['workers']) == 4,
                    'service-threads = 4: the run queue has 4 workers (%s)' % (p0 and p0['threads']))
-        self.check(p0['dispatched'] > 0 and p0['fellBack'] == 0,
-                   'the boot and the first transactions: %d runs executed on workers, %d given back to the node thread'
-                   % (p0['dispatched'], p0['fellBack']))
+        self.check(p0['dispatched'] > 0 and p0['refused'] == 0,
+                   'the boot and the first transactions: %d runs executed on workers, %d failed for trying what only the node thread can do'
+                   % (p0['dispatched'], p0['refused']))
 
         self.say('run-pool: %d transfers pushed at once' % count)
         batch = [transfer(a, i, 'at once') for i in range(count)]
@@ -1789,9 +1789,9 @@ class Live(cc.Capture):
         busy = [w['executed'] - w0['executed'] for w, w0 in zip(p1['workers'], p0['workers'])]
         self.check(all(n > 0 for n in busy) and p1['maxInFlight'] >= 2,
                    'their runs overlapped on different workers: runs per worker %s, at most %d in flight at once' % (busy, p1['maxInFlight']))
-        self.check(p1['fellBack'] == 0 and total(p1, 'lockedSections') == 0 and total(p1, 'publishedSections') == 0 and total(p1, 'directWrites') == 0,
-                   'no run was given back to the node thread, and no worker took the write lock of the node-local databases, published them or wrote a row (%d, %d, %d, %d)'
-                   % (p1['fellBack'], total(p1, 'lockedSections'), total(p1, 'publishedSections'), total(p1, 'directWrites')))
+        self.check(p1['refused'] == 0 and total(p1, 'lockedSections') == 0 and total(p1, 'publishedSections') == 0 and total(p1, 'directWrites') == 0,
+                   'no run tried what only the node thread can do, and no worker took the write lock of the node-local databases, published them or wrote a row (%d, %d, %d, %d)'
+                   % (p1['refused'], total(p1, 'lockedSections'), total(p1, 'publishedSections'), total(p1, 'directWrites')))
 
         self.say('run-pool: rounds of transfers while blocks are produced')
         rounds = []
@@ -1857,9 +1857,9 @@ class Live(cc.Capture):
         step, packed = transfer(a, i, 'after the restart')
         push(a, step, packed, after)
         p4 = pool(a)
-        self.check(applied(after[0]) and p4['threads'] == 4 and p4['fellBack'] == 0,
-                   'after the restart the node produces and a transfer is applied through its workers (%d runs on workers, %d given back)'
-                   % (p4['dispatched'], p4['fellBack']))
+        self.check(applied(after[0]) and p4['threads'] == 4 and p4['refused'] == 0,
+                   'after the restart the node produces and a transfer is applied through its workers (%d runs on workers, %d refused)'
+                   % (p4['dispatched'], p4['refused']))
         code, took = stop(a)
         self.check(code == 0, 'the node with 4 workers stops on SIGTERM (status %s, %.2f s)' % (code, took))
         complaints = [line for line in self.rs_complaints(a) if 'run queue' in line or 'worker' in line]
@@ -1881,9 +1881,9 @@ class Live(cc.Capture):
             step, packed = transfer(b, k, 'at once')
             push(b, step, packed, serial)
         q1 = pool(b)
-        self.check(all(applied(e) for e in serial) and q1['maxInFlight'] == 1 and q1['fellBack'] == 0
+        self.check(all(applied(e) for e in serial) and q1['maxInFlight'] == 1 and q1['refused'] == 0
                    and q1['workers'][0]['executed'] > q0['workers'][0]['executed'],
-                   'with one worker %d transfers pushed one at a time were all applied; the worker executed %d runs, never more than one in flight, none given back'
+                   'with one worker %d transfers pushed one at a time were all applied; the worker executed %d runs, never more than one in flight, none refused'
                    % (len(serial), q1['workers'][0]['executed'] - q0['workers'][0]['executed']))
         code, took = stop(b)
         self.check(code == 0, 'the node with 1 worker stops on SIGTERM (status %s, %.2f s)' % (code, took))

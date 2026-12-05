@@ -841,7 +841,11 @@ system context, under its time budget instead of a watchdog; its result
 (`ActionResult`: the trace and the token, made with the verify context of
 the state the action ran on) is plain data. `RunQueue::finish` runs the
 continuation with it on the node thread and reports both traces;
-`run_taken` runs a taken row or the timer whole. `call_run` and `run_one`
+`run_taken` runs a taken row or the timer whole. A run on a worker that
+tries what only the node thread can do fails with a text naming the call
+(`NOT_ON_A_WORKER`; `db.rs`, `set_needs_node_for` and `needs_node_what`);
+the list, and why no speculative or verify row can get there, is at the
+head of `run_queue.rs`. `call_run` and `run_one`
 are the two halves in a row, unchanged in what they do. The pool itself is
 `psinode-http`'s (`run_pool.rs`); the account of what a worker can touch
 and why no lock was added is in `../psinode/NOTES.md`, "The run queue's

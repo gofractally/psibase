@@ -383,7 +383,7 @@ impl Node {
         shared.set_callbacks(Some(Rc::new(DatabaseCallbacks {
             socket_open: Some(Box::new({
                 let shared = shared.clone();
-                move |_, _| Err(shared.set_needs_node().into())
+                move |_, _| Err(shared.set_needs_node_for("socketOpen").into())
             })),
             ..DatabaseCallbacks::default()
         })));
@@ -652,18 +652,20 @@ impl Node {
         self.run_pool.borrow().as_ref().map_or("null".to_string(), |pool| pool.json())
     }
 
-    /// Rust only, for tests: (workers, rows with a worker, rows a worker
-    /// gave back to this thread).
+    /// Rust only, for tests: (workers, rows with a worker, runs that
+    /// failed on a worker because they needed the node thread).
     pub fn run_pool_counts(&self) -> Option<(usize, usize, u64)> {
         self.run_pool
             .borrow()
             .as_ref()
-            .map(|pool| (pool.threads(), pool.in_flight(), pool.fell_back()))
+            .map(|pool| (pool.threads(), pool.in_flight(), pool.refused()))
     }
 
     /// A worker's result (posted to this thread by the worker): the row's
-    /// continuation runs here, on the head this thread has now. A row the
-    /// worker gave back runs here whole.
+    /// continuation runs here, on the head this thread has now. Nothing
+    /// of the row's action ever runs here: a worker that could not even
+    /// make the run's context says so, the row stays in the queue and is
+    /// given to a worker again when the queue comes round.
     pub(crate) fn run_done(&self, done: crate::run_pool::RunDone) {
         let pool = self.run_pool.borrow().clone();
         let Some(pool) = pool else {
@@ -671,11 +673,23 @@ impl Node {
             return;
         };
         pool.returned(&done, self.system.shared_database.head_version());
-        if let Err(e) = self.run_queue.finish(&self.system, &self.writer, &done.row, done.result) {
-            self.log(Level::Warning, &format!("run queue: {e}"));
+        match done.result {
+            Ok(result) => {
+                if let Err(e) = self.run_queue.finish(&self.system, &self.writer, &done.row, Some(result)) {
+                    self.log(Level::Warning, &format!("run queue: {e}"));
+                }
+                // A worker is free and the row is no longer running: look
+                // again.
+                self.run_queue_notified.set(true);
+            }
+            Err(e) => {
+                // (As when the node thread cannot make the context of a
+                // run: logged, and the queue is not looked at again until
+                // it is notified.)
+                self.log(Level::Warning, &format!("run queue: run {} on a worker: {e}", done.row.id));
+                self.run_queue.release(done.row.id);
+            }
         }
-        // A worker is free and the row is no longer running: look again.
-        self.run_queue_notified.set(true);
     }
 
     /// One turn of the run queue: the timer or a row that is this thread's

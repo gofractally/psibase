@@ -48,6 +48,37 @@
 //!   `r-transact`'s records) and answers sockets, so it runs on the node
 //!   thread, on the head the node has then ([`RunQueue::finish`]).
 //!
+//! # What a run on a worker cannot do
+//!
+//! Which thread runs a row's action is decided by the row's mode before
+//! the run starts, never by how the run goes: no run starts on a worker
+//! and finishes on the node thread. What a thread that is not the node
+//! thread cannot do (`db.rs`, `set_needs_node_for`) is, in full:
+//!
+//! * `kvPut` / `kvRemove` to a node-local database (`subjective`,
+//!   `nativeSubjective`, `session`, `nativeSession`), and a direct write
+//!   of a native node-local row;
+//! * `socketSend` / `socketSetFlags` on a socket that is not the thread's
+//!   own, `socketOpen`, `socketEnableP2P`;
+//! * making trees of changes to the chain's state (writing a revision).
+//!
+//! Each needs a **node-local service**: a node-local database is opened
+//! only by one (`check_open`: "service may not open this db"), the socket
+//! functions are refused to any other (`check_sockets`), and revisions are
+//! written by the node, not by a run. A `verify` action runs chain
+//! services only (its mode is not subjective, so `get_code` does not look
+//! at the node-local code table). A `speculative` action runs on empty
+//! node-local databases (`checkout_empty_subjective`), in which there is
+//! no node-local service to find, also inside a subjective call of the
+//! transaction; and an on-chain service cannot reach one that way in any
+//! case ("on-chain service cannot sudo when calling a node-local
+//! service"). `rpc` rows, which do run node-local services, are the node
+//! thread's by their mode. So nothing a row that goes to a worker can
+//! legitimately do is on the list. If a run does it all the same, the call
+//! fails where it is made and the run fails with a text that names it
+//! ([`NOT_ON_A_WORKER`]); its continuation gets that failure like any
+//! other.
+//!
 //! `rpc` rows and the timer run whole on the node thread
 //! ([`RunQueue::run_taken`]), as does everything where there is no pool
 //! ([`RunQueue::run_one`]: a tool, a test, a thread's node view).
@@ -80,6 +111,11 @@ struct VerifyTokenData {
     action: Action,
     context: Checksum256,
 }
+
+/// How a run fails that tried, on a worker, what only the node thread can
+/// do: the text after the name of what it tried.
+pub const NOT_ON_A_WORKER: &str =
+    "not possible in a run that executes on a worker of the run queue (a speculative or verify run)";
 
 /// What the action of a row ended with ([`run_action`]): everything its
 /// continuation is given. Plain data: it crosses threads.
@@ -459,8 +495,16 @@ pub fn run_action(
         }
     }
     let budget = bc.system_context.thread_budget.borrow().clone();
+    // On a thread that is not the node thread (a worker): what such a
+    // thread cannot do fails where it is tried and is noted in its
+    // database handle.
+    let shared = &bc.system_context.shared_database;
+    let on_worker = !shared.is_writer();
+    if on_worker {
+        shared.clear_needs_node();
+    }
 
-    let trace = {
+    let mut trace = {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), mode);
         let result = (|| -> Result<()> {
             let _session = bc.db.start_write(writer.clone())?;
@@ -514,6 +558,14 @@ pub fn run_action(
         }
         finish_trace(&tc, &result)
     };
+    if let (true, Some(what)) = (on_worker, shared.needs_node_what()) {
+        // The run tried something only the node thread can do. No service
+        // a speculative or verify row can reach is able to (the module
+        // documentation, "What a run on a worker cannot do"), so this is a
+        // failure of the run, said in so many words; the run is not run
+        // again anywhere. (`needs_node` stays set for whoever counts.)
+        trace.error = Some(format!("{what}: {NOT_ON_A_WORKER}").into());
+    }
     let token = token_of(trace.error.is_some());
     ActionResult { trace, token }
 }

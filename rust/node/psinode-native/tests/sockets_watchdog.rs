@@ -405,6 +405,7 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
     let node = Node::new("run-queue-halves");
     node.install("x-loop", true, LOOP);
     node.install("x-cont", true, NOTHING);
+    node.install("x-send", true, SEND);
     let shared = &node.system.shared_database;
     let row = |id: u64, mode: RunMode, service: &str, micros: i64| RunRow {
         id,
@@ -476,13 +477,30 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
     let database = shared.share();
     let work = rows.clone();
     let limited = row(11, RunMode::RPC, "x-loop", 60_000);
+    // What only the node thread can do, tried on the worker: a node-local
+    // service sends on a socket that is not the worker's. Only an `rpc`
+    // run can get that far (and `rpc` rows are never given to a worker):
+    // a speculative run does not find a node-local service at all.
+    let forbidden = row(12, RunMode::RPC, "x-send", 5_000_000);
+    let speculative = row(13, RunMode::SPECULATIVE, "x-send", 5_000_000);
+    assert_eq!(
+        psinode_native::run_queue::run_action(&node.block(), &speculative, None, None)
+            .trace
+            .error
+            .map(|e| e.to_string()),
+        Some("unknown service account: x-send".to_string())
+    );
     let before = shared.subjective_stats();
     let started = Instant::now();
-    let (results, cut_off, worker_stats) = std::thread::spawn(move || {
+    let (results, cut_off, refused, worker_stats) = std::thread::spawn(move || {
         let clock = psinode_native::budget::BudgetClock::new(Duration::from_millis(1));
         let system = Rc::new(SystemContext::new(database.attach().unwrap(), WasmCache::new(16, None).unwrap()));
         let budget = clock.register();
         *system.thread_budget.borrow_mut() = Some(budget.clone());
+        *system.sockets.borrow_mut() = Some(Sockets::new_thread(
+            system.shared_database.clone(),
+            psinode_native::socket::thread_socket_base(1),
+        ));
         let writer = system.shared_database.create_writer();
         let run = |row: &RunRow| {
             let bc = BlockContext::new(&system, system.shared_database.get_head(), writer.clone(), true).unwrap();
@@ -502,7 +520,25 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
         // And the thread runs on.
         assert_eq!(run(&work[0]).trace.error, results[0].trace.error);
         assert!(!system.shared_database.needs_node());
-        (results, cut_off, system.shared_database.subjective_stats())
+        // The speculative run fails here as on the node thread, and not
+        // for anything a worker cannot do.
+        let same = run(&speculative);
+        assert_eq!(
+            same.trace.error.clone().map(|e| e.to_string()),
+            Some("unknown service account: x-send".to_string())
+        );
+        assert!(!system.shared_database.needs_node());
+        // The forbidden call fails the run, by name; nothing asks for the
+        // run to be made again anywhere.
+        let refused = run(&forbidden);
+        assert_eq!(
+            system.shared_database.needs_node_what(),
+            Some("socketSend to a socket that is not this thread's")
+        );
+        // And the next run starts clean.
+        assert_eq!(run(&work[0]).trace.error, results[0].trace.error);
+        assert!(!system.shared_database.needs_node());
+        (results, cut_off, refused, system.shared_database.subjective_stats())
     })
     .join()
     .unwrap();
@@ -512,6 +548,23 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
         cut_off.trace.error.clone().map(|e| e.to_string()),
         Some("transaction timed out".to_string())
     );
+    let refusal = format!(
+        "socketSend to a socket that is not this thread's: {}",
+        psinode_native::run_queue::NOT_ON_A_WORKER
+    );
+    assert_eq!(refused.trace.error.clone().map(|e| e.to_string()), Some(refusal.clone()));
+    // Its continuation gets the failure, like any failed run's.
+    let forbidden = row(12, RunMode::RPC, "x-send", 5_000_000);
+    reports.borrow_mut().clear();
+    queue.finish(&node.system, &node.writer, &forbidden, Some(refused)).unwrap();
+    assert_eq!(
+        *reports.borrow(),
+        vec![
+            ("async x-send:: failed".to_string(), Some(refusal)),
+            ("async continuation x-cont::done succeeded".to_string(), None),
+        ]
+    );
+    reports.borrow_mut().clear();
     // The worker took no lock of the node-local databases, published
     // nothing and wrote nothing; and nothing happened on this thread.
     assert_eq!(
@@ -528,7 +581,7 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
     assert_ne!(results[0].token, results[1].token);
     // Nothing was reported for the workers' rows yet: the reports are the
     // node thread's, made when the result is used.
-    assert_eq!(reports.borrow().len(), 2);
+    assert_eq!(reports.borrow().len(), 0);
 
     // The continuations, in the order the results arrive (the later row
     // first).

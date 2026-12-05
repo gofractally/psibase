@@ -374,6 +374,8 @@ struct Local {
     /// node thread (it wrote a node-local row, named a socket of another
     /// thread, opened a connection). See [`SharedDatabase::needs_node`].
     needs_node: Cell<bool>,
+    /// What it was (the first thing since the flag was cleared).
+    needs_node_what: Cell<&'static str>,
     /// On a thread that is not the writer: the rows of `nativeSession` that
     /// are this thread's own (the rows of the sockets of the requests it is
     /// serving). Read merged over what is published, on this thread only.
@@ -394,6 +396,7 @@ impl Local {
             writer,
             stats: Cell::new(SubjectiveStats::default()),
             needs_node: Cell::new(false),
+            needs_node_what: Cell::new(""),
             thread_rows: RefCell::new(Delta::new()),
             thread_row_count: Cell::new(0),
         })
@@ -602,10 +605,23 @@ impl SharedDatabase {
     }
     pub fn clear_needs_node(&self) {
         self.local.needs_node.set(false);
+        self.local.needs_node_what.set("");
+    }
+    /// What needed the node thread, in words, if anything did since
+    /// [`SharedDatabase::clear_needs_node`]: the first such thing.
+    pub fn needs_node_what(&self) -> Option<&'static str> {
+        self.local.needs_node.get().then(|| self.local.needs_node_what.get())
     }
     /// Says that what is running needs the node thread, and gives the
     /// error to fail it with.
     pub fn set_needs_node(&self) -> Error {
+        self.set_needs_node_for("an operation of the node thread")
+    }
+    /// [`SharedDatabase::set_needs_node`], naming what it is.
+    pub fn set_needs_node_for(&self, what: &'static str) -> Error {
+        if !self.local.needs_node.get() {
+            self.local.needs_node_what.set(what);
+        }
         self.local.needs_node.set(true);
         Error::Message(NEEDS_NODE_THREAD.to_string())
     }
@@ -899,7 +915,7 @@ impl SharedDatabase {
             // stay in the thread; anything else is the node thread's.
             let socket_prefix = psio::to_key(&psibase::socket_prefix());
             if db != DbId::NativeSession || writes.iter().any(|w| !w.key.starts_with(&socket_prefix)) {
-                return Err(self.set_needs_node());
+                return Err(self.set_needs_node_for("a write of a native node-local row"));
             }
             let mut rows = self.local.thread_rows.borrow_mut();
             let mut count = self.local.thread_row_count.get();
@@ -1204,7 +1220,7 @@ impl DatabaseImpl {
     fn fold(&mut self, all: bool) -> Result<()> {
         if self.detached && self.pending.iter().any(|changes| !changes.empty()) {
             // Trees are made by the writer: the node thread's.
-            return Err(self.shared.set_needs_node());
+            return Err(self.shared.set_needs_node_for("making trees of changes to the chain's state"));
         }
         let session = self.write_session()?.clone();
         for i in 0..NUM_CHAIN_DATABASES {
@@ -1536,7 +1552,7 @@ impl DatabaseImpl {
     fn socket_enable_p2p(&mut self, socket: i32, sockets: &Sockets) -> Result<i32> {
         if self.detached {
             // A peer connection is the node thread's.
-            return Err(self.shared.set_needs_node());
+            return Err(self.shared.set_needs_node_for("socketEnableP2P"));
         }
         let callbacks = self.shared.get_callbacks();
         let Some(connect) = callbacks.as_ref().and_then(|c| c.socket_p2p.as_deref()) else {
@@ -1906,14 +1922,18 @@ impl Database {
             accounting::check()?;
             let changes = &mut imp.pending[db as usize];
             changes.put(key, value)?;
-            if changes.bytes() > FOLD_BYTES {
+            // (Folding early only bounds memory. A thread that is not the
+            // writer makes no trees and drops its changes with the
+            // session, so there they stay aside whatever their size: a
+            // run on such a thread never fails for having written much.)
+            if changes.bytes() > FOLD_BYTES && !imp.detached {
                 imp.fold(false)?;
             }
         } else if imp.detached {
             if db == DbId::Temporary {
                 imp.temp_pending.put(key, value)?;
             } else {
-                return Err(imp.shared.set_needs_node());
+                return Err(imp.shared.set_needs_node_for("kvPut to a node-local database"));
             }
         } else {
             session.upsert(imp.db_root_mut(db), key, value)?;
@@ -1937,7 +1957,7 @@ impl Database {
             if db == DbId::Temporary {
                 imp.temp_pending.erase(key);
             } else {
-                return Err(imp.shared.set_needs_node());
+                return Err(imp.shared.set_needs_node_for("kvRemove from a node-local database"));
             }
         } else {
             session.remove(imp.db_root_mut(db), key)?;
