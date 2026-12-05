@@ -36,7 +36,7 @@ impl Deal<'_> {
     }
     /// What is at an address, asked by one of its parties.
     fn at(&self, asker: AccountNumber, address: Address) -> u64 {
-        tokens2::Wrapper::push_from(self.chain, asker).getEscrow(self.token, address).get().unwrap().value
+        tokens2::Wrapper::push_from(self.chain, asker).getEscrow(self.token, address).get().unwrap().amount.value
     }
     fn held(&self, ticket: &str) -> u64 {
         self.at(self.seller, self.addr(ESCROW, self.seller, KIND_HELD, ticket))
@@ -216,11 +216,12 @@ fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envel
     let e = |who| Wrapper::push_from(&chain, who);
     assert_eq!(d.open(T1, 1000, 0), None);
     e(alice).release(T1.into(), 300.into(), memo("first half"), vec![1, 2, 3]).get()?;
+    d.collect(bob, T1);
     e(bob).dispute(T1.into(), memo("where is the rest"), vec![]).get()?;
     e(carol).resolve(T1.into(), 200.into(), 500.into(), memo("split"), vec![]).get()?;
-    // A forgery: the seller deposits into its own released row with a well-formed envelope.
+    // A forgery: the seller deposits into its own released row (which
+    // exists: a beneficiary cannot open one) with a well-formed envelope.
     let forged = envelope::pack(&envelope::Envelope { step: step::RELEASE, closed: true, disputed: false, by: alice.value, held: 0, buyer: alice.value, agent: carol.value, expires: 0, data: vec![] });
-    d.collect(bob, T1);
     tokens2::Wrapper::push_from(&chain, bob)
         .transfer(d.token, Address::own(bob), d.addr(ESCROW, bob, KIND_RELEASED, T1), 1.into(), memo("forged"), forged, 0, 0)
         .get()?;
@@ -262,5 +263,242 @@ fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envel
     assert_eq!(steps[1].4, vec![1, 2, 3]);
     // The HELD row opened on the escrow's terms: nobody but the escrow withdrew from it.
     assert_eq!(TERMS_HELD, 1);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// The query service (`escrow+1`, ../../query-service): asked as an
+// account's own session at the escrow's own host.
+
+/// A query as `user` (nobody, for `None`); the whole reply.
+fn ask(chain: &Chain, user: Option<AccountNumber>, query: &str) -> serde_json::Value {
+    let login = user.map(|user| chain.login(user, ESCROW).unwrap()).unwrap_or_default();
+    chain.graphql_auth(ESCROW, query, &login).unwrap()
+}
+
+/// The reply's data, which must have come without an error.
+fn answer(chain: &Chain, user: Option<AccountNumber>, query: &str) -> serde_json::Value {
+    let reply = ask(chain, user, query);
+    assert!(reply.get("errors").is_none(), "{query}: {reply}");
+    reply["data"].clone()
+}
+
+const TICKET_FIELDS: &str = "id open tokenId buyer seller agent expires roles full window releasedAt disputed proposer proposalToSeller proposalToBuyer held releasedToSeller releasedToBuyer heldTerms token { precision }";
+
+fn ticket_query(id: &str) -> String {
+    format!("query {{ ticket(id: \"{id}\") {{ {TICKET_FIELDS} }} }}")
+}
+
+fn history_query(id: &str) -> String {
+    format!("query {{ history(ticket: \"{id}\") {{ edges {{ node {{ rowid step stepName by moved amount from {{ trustee beneficiary kind }} to {{ trustee beneficiary kind }} heldAfter memo data closed disputed proposer proposalToSeller proposalToBuyer }} }} pageInfo {{ hasNextPage }} }} }}")
+}
+
+/// The lines of a history as (step name or "-", by, amount or "", memo).
+fn lines(data: &serde_json::Value) -> Vec<(String, String, String, String)> {
+    data["history"]["edges"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a history: {data}"))
+        .iter()
+        .map(|edge| {
+            let node = &edge["node"];
+            let text = |name: &str| node[name].as_str().unwrap_or("").to_string();
+            (node["stepName"].as_str().unwrap_or("-").to_string(), text("by"), text("amount"), text("memo"))
+        })
+        .collect()
+}
+
+fn line(step: &str, by: &str, amount: &str, memo: &str) -> (String, String, String, String) {
+    (step.to_string(), by.to_string(), amount.to_string(), memo.to_string())
+}
+
+#[psibase::test_case(packages("Tokens2", "Escrow"))]
+fn the_queries_answer_the_parties_the_agent_once_disputed_and_nobody_else(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let d = setup(&chain)?;
+    let (alice, bob, carol, dave) = (d.buyer, d.seller, d.agent, account!("dave"));
+    let e = |who| Wrapper::push_from(&chain, who);
+    assert_eq!(d.open(T1, 1000, 0), None);
+    e(alice).release(T1.into(), 300.into(), memo("first half"), vec![1, 2, 3]).get()?;
+    chain.finish_block();
+
+    // The agents are public.
+    let agents = answer(&chain, None, "query { agents(first: 10) { edges { node { account description } } pageInfo { hasNextPage } } agent(account: \"carol\") { description } none: agent(account: \"dave\") { description } }");
+    assert_eq!(agents["agents"]["edges"], serde_json::json!([{ "node": { "account": "carol", "description": "fair and slow" } }]));
+    assert_eq!(agents["agents"]["pageInfo"]["hasNextPage"], false);
+    assert_eq!(agents["agent"]["description"], "fair and slow");
+    assert!(agents["none"].is_null());
+
+    // An account's open tickets: its own session only.
+    let list = |user: &str| format!("query {{ tickets(user: \"{user}\") {{ edges {{ node {{ {TICKET_FIELDS} }} }} }} }}");
+    let hers = answer(&chain, Some(alice), &list("alice"));
+    let node = &hers["tickets"]["edges"][0]["node"];
+    assert_eq!(hers["tickets"]["edges"].as_array().unwrap().len(), 1);
+    assert_eq!((node["id"].as_str(), node["open"].as_bool(), node["full"].as_bool()), (Some(T1), Some(true), Some(true)));
+    assert_eq!(node["roles"], serde_json::json!(["buyer"]));
+    assert_eq!((node["buyer"].as_str(), node["seller"].as_str(), node["agent"].as_str()), (Some("alice"), Some("bob"), Some("carol")));
+    // THE AMOUNTS ARE THE TOKEN SERVICE'S ROWS.
+    assert_eq!((node["held"].as_str(), node["releasedToSeller"].as_str(), node["releasedToBuyer"].as_str()), (Some("700"), Some("300"), Some("0")));
+    assert_eq!(node["heldTerms"], TERMS_HELD, "only the escrow withdraws the held row");
+    assert_eq!(node["token"]["precision"], 2);
+    assert_eq!((node["disputed"].as_bool(), node["window"].as_u64()), (Some(false), Some(14 * 24 * 3600)));
+    assert!(node["proposer"].is_null());
+    for (asker, about) in [(Some(bob), "alice"), (None, "alice"), (Some(dave), "bob")] {
+        let refused = ask(&chain, asker, &list(about));
+        assert!(refused["errors"].to_string().contains("permission denied"), "{asker:?} about {about}: {refused}");
+    }
+    assert_eq!(answer(&chain, Some(dave), &list("dave"))["tickets"]["edges"], serde_json::json!([]));
+
+    // One ticket. The seller reads all of it.
+    let his = answer(&chain, Some(bob), &ticket_query(T1));
+    assert_eq!((his["ticket"]["roles"].clone(), his["ticket"]["held"].as_str()), (serde_json::json!(["seller"]), Some("700")));
+    // THE AGENT BEFORE A DISPUTE: that it is the agent, and no amount, no state.
+    let agents_view = answer(&chain, Some(carol), &ticket_query(T1));
+    let t = &agents_view["ticket"];
+    assert_eq!((t["full"].as_bool(), t["roles"].clone()), (Some(false), serde_json::json!(["agent"])));
+    assert_eq!((t["buyer"].as_str(), t["seller"].as_str(), t["tokenId"].as_u64()), (Some("alice"), Some("bob"), Some(u64::from(d.token))));
+    assert!(t["expires"].as_u64().unwrap() > 0);
+    for hidden in ["held", "releasedToSeller", "releasedToBuyer", "heldTerms", "disputed", "window", "releasedAt", "proposer", "proposalToSeller", "proposalToBuyer"] {
+        assert!(t[hidden].is_null(), "{hidden}: {t}");
+    }
+    assert!(answer(&chain, Some(carol), &history_query(T1))["history"].is_null(), "no history for the agent before a dispute");
+    let listed = answer(&chain, Some(carol), &list("carol"));
+    assert_eq!(listed["tickets"]["edges"][0]["node"]["full"], false);
+    assert!(listed["tickets"]["edges"][0]["node"]["held"].is_null());
+
+    // A STRANGER, AND NOBODY: null, exactly as for an id that never was.
+    for asker in [Some(dave), None] {
+        let real = ask(&chain, asker, &ticket_query(T1));
+        let never = ask(&chain, asker, &ticket_query(T2));
+        assert_eq!(real, never, "{asker:?}");
+        assert!(real["data"]["ticket"].is_null() && real.get("errors").is_none(), "{real}");
+        let real = ask(&chain, asker, &history_query(T1));
+        assert_eq!(real, ask(&chain, asker, &history_query(T2)), "{asker:?}");
+        assert!(real["data"]["history"].is_null() && real.get("errors").is_none(), "{real}");
+    }
+    assert!(answer(&chain, Some(alice), &ticket_query("xyz"))["ticket"].is_null());
+
+    // The history: the funded steps from the token service's transfers.
+    let history = answer(&chain, Some(alice), &history_query(T1));
+    assert_eq!(lines(&history), [line("open", "alice", "1000", "a bicycle"), line("release", "alice", "300", "first half")]);
+    let release = &history["history"]["edges"][1]["node"];
+    assert_eq!((release["heldAfter"].as_str(), release["data"].as_str(), release["moved"].as_bool()), (Some("700"), Some("010203"), Some(true)));
+    assert_eq!(release["to"], serde_json::json!({ "trustee": "escrow", "beneficiary": "bob", "kind": KIND_RELEASED }));
+    assert_eq!(lines(&answer(&chain, Some(bob), &history_query(T1))).len(), 2);
+
+    // A FORGERY: the seller deposits into its released row with a
+    // well-formed envelope saying the buyer released all and the ticket
+    // closed. It is shown as a movement with its memo, never as a step.
+    let forged = envelope::pack(&envelope::Envelope { step: step::RELEASE, closed: true, disputed: true, by: alice.value, held: 0, buyer: alice.value, agent: carol.value, expires: 0, data: vec![] });
+    let t2 = tokens2::Wrapper::push_from(&chain, bob);
+    t2.accept(d.token).get()?;
+    t2.transfer(d.token, d.addr(ESCROW, bob, KIND_RELEASED, T1), Address::own(bob), 100.into(), memo("collected"), vec![], 0, 0).get()?;
+    t2.transfer(d.token, Address::own(bob), d.addr(ESCROW, bob, KIND_RELEASED, T1), 1.into(), memo("forged"), forged, 0, 0).get()?;
+    t2.transfer(d.token, d.addr(ESCROW, bob, KIND_RELEASED, T1), Address::own(bob), 200.into(), memo("collected"), vec![], 0, 0).get()?;
+    chain.finish_block();
+    let history = answer(&chain, Some(alice), &history_query(T1));
+    assert_eq!(
+        lines(&history),
+        [
+            line("open", "alice", "1000", "a bicycle"),
+            line("release", "alice", "300", "first half"),
+            line("-", "bob", "100", "collected"),
+            line("-", "bob", "1", "forged"),
+            line("-", "bob", "200", "collected")
+        ]
+    );
+    let forgery = &history["history"]["edges"][3]["node"];
+    assert!(forgery["step"].is_null() && forgery["heldAfter"].is_null(), "{forgery}");
+    assert_eq!((forgery["closed"].as_bool(), forgery["disputed"].as_bool()), (Some(false), Some(false)));
+    assert!(answer(&chain, Some(carol), &history_query(T1))["history"].is_null(), "the forgery's flag does not let the agent in");
+
+    // A DISPUTE: from then on the agent reads everything, the earlier steps too.
+    e(bob).dispute(T1.into(), memo("where is the rest"), vec![9]).get()?;
+    chain.finish_block();
+    let t = answer(&chain, Some(carol), &ticket_query(T1))["ticket"].clone();
+    assert_eq!((t["full"].as_bool(), t["disputed"].as_bool(), t["held"].as_str(), t["releasedToSeller"].as_str()), (Some(true), Some(true), Some("700"), Some("1")));
+    let history = answer(&chain, Some(carol), &history_query(T1));
+    assert_eq!(lines(&history).len(), 6);
+    assert_eq!(lines(&history)[5], line("dispute", "bob", "", "where is the rest"));
+    let dispute = &history["history"]["edges"][5]["node"];
+    // (The digital memo of a step that moved nothing is not asserted: the
+    // events reader gives a stored `Vec<u8>` column as null today.)
+    assert_eq!((dispute["moved"].as_bool(), dispute["disputed"].as_bool()), (Some(false), Some(true)));
+    assert!(answer(&chain, Some(dave), &ticket_query(T1))["ticket"].is_null(), "a stranger, disputed or not");
+    assert!(answer(&chain, Some(dave), &history_query(T1))["history"].is_null());
+
+    // A proposal shows in the ticket and in the history.
+    e(alice).propose(T1.into(), 200.into(), 500.into(), memo("how about"), vec![]).get()?;
+    chain.finish_block();
+    let t = answer(&chain, Some(bob), &ticket_query(T1))["ticket"].clone();
+    assert_eq!((t["proposer"].as_str(), t["proposalToSeller"].as_str(), t["proposalToBuyer"].as_str()), (Some("alice"), Some("200"), Some("500")));
+    let proposed = answer(&chain, Some(bob), &history_query(T1))["history"]["edges"][6]["node"].clone();
+    assert_eq!((proposed["stepName"].as_str(), proposed["proposer"].as_str(), proposed["proposalToSeller"].as_str()), (Some("propose"), Some("alice"), Some("200")));
+
+    // The agent resolves; the seller collects; the ticket is finished.
+    e(carol).resolve(T1.into(), 200.into(), 500.into(), memo("split"), vec![]).get()?;
+    chain.finish_block();
+    // What waits for each to collect, as the token service's rows have it.
+    let waiting = |user: AccountNumber| answer(&chain, Some(user), &format!("query {{ waiting(user: \"{user}\") {{ rows {{ tokenId ticket amount }} more }} }}"))["waiting"].clone();
+    assert_eq!(waiting(alice), serde_json::json!({ "rows": [{ "tokenId": d.token, "ticket": T1, "amount": "500" }], "more": false }));
+    assert_eq!(waiting(bob)["rows"][0]["amount"], "201");
+    assert_eq!(waiting(carol)["rows"], serde_json::json!([]));
+    assert!(ask(&chain, Some(dave), "query { waiting(user: \"alice\") { more } }")["errors"].to_string().contains("permission denied"));
+    assert_eq!(d.collect(bob, T1), 201);
+    e(dave).finish(T1.into()).get()?;
+    chain.finish_block();
+    assert_eq!(d.tickets().len(), 0);
+
+    // THE TICKET'S ROW IS GONE: who reads is decided from its events.
+    for (asker, role) in [(alice, "buyer"), (bob, "seller"), (carol, "agent")] {
+        let t = answer(&chain, Some(asker), &ticket_query(T1))["ticket"].clone();
+        assert_eq!((t["open"].as_bool(), t["full"].as_bool(), t["roles"].clone()), (Some(false), Some(true), serde_json::json!([role])), "{asker}: {t}");
+        assert_eq!((t["buyer"].as_str(), t["seller"].as_str(), t["agent"].as_str(), t["disputed"].as_bool()), (Some("alice"), Some("bob"), Some("carol"), Some(true)));
+        assert_eq!((t["held"].as_str(), t["releasedToSeller"].as_str(), t["releasedToBuyer"].as_str()), (Some("0"), Some("0"), Some("500")));
+        let history = answer(&chain, Some(asker), &history_query(T1));
+        let all = lines(&history);
+        assert_eq!(all.len(), 11, "{asker}: {all:?}");
+        assert_eq!(all[7..], [line("resolve", "carol", "200", "split"), line("resolve", "carol", "500", "split"), line("-", "bob", "201", ""), line("finish", "dave", "", "")]);
+        assert_eq!(history["history"]["edges"][10]["node"]["closed"], true);
+    }
+    assert!(answer(&chain, Some(dave), &ticket_query(T1))["ticket"].is_null());
+    assert!(answer(&chain, Some(dave), &history_query(T1))["history"].is_null());
+    assert_eq!(ask(&chain, None, &history_query(T1)), ask(&chain, None, &history_query(T2)));
+    // A page of the history.
+    let page = answer(&chain, Some(alice), &format!("query {{ history(ticket: \"{T1}\", first: 2) {{ edges {{ cursor node {{ stepName }} }} pageInfo {{ hasNextPage }} }} }}"));
+    assert_eq!(page["history"]["edges"].as_array().unwrap().len(), 2);
+    assert_eq!(page["history"]["pageInfo"]["hasNextPage"], true);
+    let after = page["history"]["edges"][1]["cursor"].as_str().unwrap();
+    let rest = answer(&chain, Some(alice), &format!("query {{ history(ticket: \"{T1}\", after: \"{after}\") {{ edges {{ node {{ stepName }} }} pageInfo {{ hasNextPage }} }} }}"));
+    assert_eq!(rest["history"]["edges"].as_array().unwrap().len(), 9);
+    assert_eq!(rest["history"]["pageInfo"]["hasNextPage"], false);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens2", "Escrow"))]
+fn a_ticket_never_disputed_stays_closed_to_its_agent_when_it_is_over(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let d = setup(&chain)?;
+    let (alice, bob, carol, dave) = (d.buyer, d.seller, d.agent, account!("dave"));
+    let e = |who| Wrapper::push_from(&chain, who);
+    assert_eq!(d.open(T1, 1000, 0), None);
+    // A refund of everything closes the ticket at once; the buyer's money waits in its released row.
+    e(bob).refund(T1.into(), 0.into(), memo("sold out"), vec![]).get()?;
+    chain.finish_block();
+    assert_eq!(d.tickets().len(), 0);
+
+    assert_eq!(answer(&chain, Some(alice), "query { tickets(user: \"alice\") { edges { node { id } } } }")["tickets"]["edges"], serde_json::json!([]));
+    assert_eq!(
+        answer(&chain, Some(alice), "query { waiting(user: \"alice\") { rows { tokenId ticket amount } more } }")["waiting"],
+        serde_json::json!({ "rows": [{ "tokenId": d.token, "ticket": T1, "amount": "1000" }], "more": false })
+    );
+    let t = answer(&chain, Some(alice), &ticket_query(T1))["ticket"].clone();
+    assert_eq!((t["open"].as_bool(), t["full"].as_bool(), t["held"].as_str(), t["releasedToBuyer"].as_str()), (Some(false), Some(true), Some("0"), Some("1000")));
+    assert_eq!(lines(&answer(&chain, Some(bob), &history_query(T1))), [line("open", "alice", "1000", "a bicycle"), line("refund", "bob", "1000", "sold out")]);
+    assert_eq!(answer(&chain, Some(bob), &history_query(T1))["history"]["edges"][1]["node"]["closed"], true);
+
+    // Its agent: that it was the agent, and nothing else, ever.
+    let t = answer(&chain, Some(carol), &ticket_query(T1))["ticket"].clone();
+    assert_eq!((t["open"].as_bool(), t["full"].as_bool(), t["roles"].clone()), (Some(false), Some(false), serde_json::json!(["agent"])));
+    assert!(t["held"].is_null() && t["releasedToBuyer"].is_null() && t["disputed"].is_null(), "{t}");
+    assert!(answer(&chain, Some(carol), &history_query(T1))["history"].is_null());
+    assert!(answer(&chain, Some(dave), &ticket_query(T1))["ticket"].is_null());
     Ok(())
 }

@@ -87,6 +87,8 @@ members = [
     "Escrow",
     "Escrow/core",
     "Escrow/service",
+    "Escrow/query-service",
+    "Escrow/plugin",
     "Tokens2",
     "Tokens2/core",
     "Tokens2/service",

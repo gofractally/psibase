@@ -28,4 +28,6 @@ crate-type = ["rlib"]
 
 [dependencies]
 escrow = { path = "service", version = "0.29.0" }
+r-escrow = { path = "query-service", version = "0.29.0" }
+escrow-plugin = { path = "plugin", version = "0.29.0" }
 psibase-user-workspace-hack.workspace = true
