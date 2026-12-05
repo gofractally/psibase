@@ -261,7 +261,19 @@ impl Settings {
             packages,
             http_listen,
             tls,
-            service_threads: options.service_threads.clamp(1, 60) as usize,
+            service_threads: {
+                // 0 is taken as 1 (`http.rs` says so in the log). Too many
+                // for the store's sessions is refused, not cut down and
+                // not left to whichever thread starts last.
+                let threads = usize::try_from(options.service_threads).unwrap_or(usize::MAX).max(1);
+                if http {
+                    psinode_http::threads::check_slots(
+                        threads.min(1 << 20),
+                        options.rust.threads.query_threads as usize,
+                    )?;
+                }
+                threads.min(1 << 20)
+            },
             threads: options.rust.threads.clone(),
             status_interval: options.rust.status_interval,
             reconnect_seconds: options.rust.reconnect_seconds,

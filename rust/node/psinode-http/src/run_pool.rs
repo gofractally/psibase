@@ -65,14 +65,15 @@
 use crate::handle_request::Limits;
 use crate::node::Executor;
 use crate::ring::{ring, Consumer, Producer};
-use crate::threads::{bump, LocalConfig, LocalExec, ThreadStats};
+use crate::node::Level;
+use crate::threads::{bump, LocalConfig, LocalExec, SharedLogger, ThreadStats};
 use psibase::{AccountNumber, RunRow};
 use psinode_native::block_context::BlockContext;
 use psinode_native::budget::{BudgetClock, ThreadBudget};
 use psinode_native::run_queue::{run_action, ActionResult};
 use psinode_native::usage_meter::{UsageHandle, UsageMeter};
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{fence, AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -95,30 +96,131 @@ pub struct RunDone {
     pub(crate) refused: bool,
 }
 
+/// How long a worker with nothing to do parks before it looks at its ring
+/// again by itself. It is woken when a row is pushed ([`Parking`]); this is
+/// the second line of defence, so that no fault in a wake-up can leave a
+/// row in a ring for good.
+const PARK: Duration = Duration::from_secs(1);
+
+/// How long the node waits for a worker to end when it stops.
+const STOP_LIMIT: Duration = Duration::from_secs(5);
+
+/// How a thread sleeps until another gives it work, without losing the
+/// wake-up.
+///
+/// The sleeper: `parked = true`; fence; look for work; park if there is
+/// none. The waker: make the work visible (push); fence; unpark if
+/// `parked`. This is Dekker's pattern (each side stores, then loads what
+/// the other stored), and it needs a full barrier between the store and
+/// the load **on both sides**: without one, both stores can still be in
+/// their cores' store buffers when both loads run, the waker reads
+/// `parked == false`, the sleeper reads an empty ring, and the sleeper
+/// parks with work waiting. (The ring's `tail` is stored with `Release`
+/// and read with `Acquire`, which is enough for the ring and is not a
+/// barrier: on x86-64 a `Release` store is a plain `mov`.) With a
+/// sequentially consistent fence after each store, the two fences are
+/// ordered: if the waker's is first, its push precedes the sleeper's fence
+/// and the sleeper's look finds the work; if the sleeper's is first,
+/// `parked = true` precedes the waker's fence and the waker's load reads
+/// it and unparks. An unpark that comes before the park is kept by the
+/// thread's token, so the park returns at once.
+pub(crate) struct Parking {
+    parked: AtomicBool,
+    thread: OnceLock<std::thread::Thread>,
+}
+
+impl Parking {
+    pub(crate) fn new() -> Parking {
+        Parking {
+            parked: AtomicBool::new(false),
+            thread: OnceLock::new(),
+        }
+    }
+    /// The sleeper's thread says that it is the one.
+    pub(crate) fn attach(&self) {
+        let _ = self.thread.set(std::thread::current());
+    }
+    pub(crate) fn unpark(&self) {
+        if let Some(thread) = self.thread.get() {
+            thread.unpark();
+        }
+    }
+    /// The waker, after it made work visible to the sleeper.
+    #[inline]
+    pub(crate) fn wake(&self) {
+        fence(Ordering::SeqCst);
+        if self.parked.load(Ordering::SeqCst) {
+            self.unpark();
+        }
+    }
+    /// The sleeper: parks for at most `timeout` unless `has_work` says
+    /// there is work (looked at after `parked` is raised).
+    #[inline]
+    pub(crate) fn park_unless(&self, has_work: impl FnOnce() -> bool, timeout: Duration) {
+        self.parked.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if !has_work() {
+            std::thread::park_timeout(timeout);
+        }
+        self.parked.store(false, Ordering::SeqCst);
+    }
+}
+
 /// What every thread shares of one worker.
 pub struct RunnerShared {
     pub index: usize,
     /// The worker's own block of counters (it alone writes them).
     pub stats: ThreadStats,
-    parked: AtomicBool,
-    thread: OnceLock<std::thread::Thread>,
+    parking: Parking,
     budget: OnceLock<Arc<ThreadBudget>>,
 }
 
 impl RunnerShared {
-    fn unpark(&self) {
-        if let Some(thread) = self.thread.get() {
-            thread.unpark();
+    /// How many runs the budget clock cut off on this worker.
+    pub fn cut(&self) -> u64 {
+        self.budget.get().map_or(0, |b| b.cut())
+    }
+}
+
+/// Test only (the feature `test-faults`, which `psinode`'s `crash-points`
+/// turns on; a release build without it has no trace of this): the run
+/// that is the `after`-th on this process's workers fails in the way
+/// `kind` says, once. 1: the worker cannot make the run's context. 2: the
+/// run panics.
+#[cfg(feature = "test-faults")]
+pub mod fault {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    pub const CONTEXT: u64 = 1;
+    pub const PANIC: u64 = 2;
+    static KIND: AtomicU64 = AtomicU64::new(0);
+    static AFTER: AtomicU64 = AtomicU64::new(0);
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    pub fn arm(kind: u64, after: u64) {
+        AFTER.store(after, Ordering::SeqCst);
+        KIND.store(kind, Ordering::SeqCst);
+    }
+    /// `PSINODE_RS_RUN_FAULT=context:<n>` or `panic:<n>`.
+    pub fn arm_from_env() {
+        if let Ok(value) = std::env::var("PSINODE_RS_RUN_FAULT") {
+            let mut parts = value.split(':');
+            let kind = match parts.next() {
+                Some("context") => CONTEXT,
+                Some("panic") => PANIC,
+                _ => return,
+            };
+            arm(kind, parts.next().and_then(|n| n.parse().ok()).unwrap_or(1));
         }
     }
-    /// A row was pushed into the worker's ring.
-    fn wake(&self) {
-        // The worker raises `parked` and then looks at its ring again; the
-        // push happened before this load: one of the two sees the other
-        // (both SeqCst).
-        if self.parked.load(Ordering::SeqCst) {
-            self.unpark();
+    pub(super) fn take() -> u64 {
+        let kind = KIND.load(Ordering::Relaxed);
+        if kind == 0 {
+            return 0;
         }
+        if RUNS.fetch_add(1, Ordering::SeqCst) + 1 == AFTER.load(Ordering::SeqCst) {
+            KIND.store(0, Ordering::SeqCst);
+            return kind;
+        }
+        0
     }
 }
 
@@ -139,6 +241,9 @@ pub struct RunPoolConfig {
     pub clock: Arc<BudgetClock>,
     /// The way back onto the node thread.
     pub executor: Arc<dyn Executor>,
+    /// Every thread's counters, for the node's status: the workers' are
+    /// added to it.
+    pub status: Option<Arc<crate::threads::ThreadsStatus>>,
     /// The first worker's thread number in the node (its block of socket
     /// numbers); the others follow.
     pub first_number: u32,
@@ -160,6 +265,7 @@ pub struct RunPool {
     max_in_flight: Cell<usize>,
     head_moved: Cell<u64>,
     given_at: RefCell<Vec<u64>>,
+    logger: SharedLogger,
     _clock: Arc<BudgetClock>,
 }
 
@@ -192,8 +298,7 @@ impl RunPool {
             let shared = Arc::new(RunnerShared {
                 index,
                 stats: ThreadStats::default(),
-                parked: AtomicBool::new(false),
-                thread: OnceLock::new(),
+                parking: Parking::new(),
                 budget: OnceLock::new(),
             });
             let (to, from) = ring::<RunItem>(1);
@@ -232,7 +337,11 @@ impl RunPool {
                 Err(_) => failure = failure.or(Some("a worker of the run queue ended as it started".into())),
             }
         }
+        if let Some(status) = &config.status {
+            let _ = status.run.set(runners.iter().map(|r| r.shared.clone()).collect());
+        }
         let pool = RunPool {
+            logger: config.local.logger.clone(),
             idle: RefCell::new((0..runners.len()).rev().collect()),
             runners: RefCell::new(runners),
             stop,
@@ -296,15 +405,19 @@ impl RunPool {
             usage,
             proof_timeout,
         });
-        debug_assert!(pushed.is_ok(), "an idle worker's ring was full");
+        if pushed.is_err() {
+            // It cannot be; if it were, the worker would never be given a
+            // row again and nothing would say so.
+            panic!("run queue: the ring of idle worker run-{index} was full");
+        }
         self.given_at.borrow_mut()[index] = head_version;
         self.dispatched.set(self.dispatched.get() + 1);
         let in_flight = runners.len() - self.idle.borrow().len();
         if in_flight > self.max_in_flight.get() {
             self.max_in_flight.set(in_flight);
         }
-        runner.shared.wake();
-        pushed.is_ok()
+        runner.shared.parking.wake();
+        true
     }
 
     /// A worker's result arrived: the worker has no row again.
@@ -323,27 +436,40 @@ impl RunPool {
     }
 
     /// The workers end: a run in progress is cut off (its result is not
-    /// used), and the threads are joined.
+    /// used), and the threads are joined. A worker that has not ended
+    /// after [`STOP_LIMIT`] (a host function that does not return) is
+    /// reported and left behind: the node's stop does not wait for it.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         let mut runners = self.runners.borrow_mut();
         for runner in runners.iter() {
-            runner.shared.unpark();
+            runner.shared.parking.unpark();
         }
+        let deadline = Instant::now() + STOP_LIMIT;
         for runner in runners.iter_mut() {
             let Some(thread) = runner.thread.take() else {
                 continue;
             };
-            while !thread.is_finished() {
+            while !thread.is_finished() && Instant::now() < deadline {
                 // Again each time: a run that is loading a module is off
                 // the clock and takes its limit back when it goes on.
                 if let Some(budget) = runner.shared.budget.get() {
                     budget.expire();
                 }
-                runner.shared.unpark();
+                runner.shared.parking.unpark();
                 std::thread::sleep(Duration::from_millis(2));
             }
-            let _ = thread.join();
+            if thread.is_finished() {
+                let _ = thread.join();
+            } else {
+                (self.logger)(
+                    Level::Error,
+                    &format!(
+                        "run queue: worker run-{} did not stop in {STOP_LIMIT:?}; the node stops without it",
+                        runner.shared.index
+                    ),
+                );
+            }
         }
     }
 
@@ -353,9 +479,7 @@ impl RunPool {
         let threads: Vec<String> = runners
             .iter()
             .map(|r| {
-                r.shared
-                    .stats
-                    .json("run", r.shared.index, r.shared.budget.get().map_or(0, |b| b.cut()))
+                r.shared.stats.json("run", r.shared.index, r.shared.cut())
             })
             .collect();
         format!(
@@ -379,7 +503,7 @@ impl Drop for RunPool {
 
 /// A worker's loop.
 fn runner(args: RunnerArgs) {
-    let _ = args.shared.thread.set(std::thread::current());
+    args.shared.parking.attach();
     let exec = match LocalExec::new(&args.local, args.usage.clone(), args.limits.clone(), &args.clock, args.number, true) {
         Ok(exec) => {
             let _ = args.shared.budget.set(exec.budget().clone());
@@ -392,30 +516,54 @@ fn runner(args: RunnerArgs) {
         }
     };
     let stats = &args.shared.stats;
-    // Parks with a timeout twice after its last run, to let go of the
-    // published values it read (`LocalExec::idle`), and then for good.
+    // After its last run the worker parks briefly twice, to let go of the
+    // published values it read (`LocalExec::idle`), and then for `PARK` at
+    // a time.
     let mut idle_rounds = 0u8;
     while !args.stop.load(Ordering::SeqCst) {
         let Some(item) = args.from.pop() else {
-            args.shared.parked.store(true, Ordering::SeqCst);
-            if args.from.is_empty() && !args.stop.load(Ordering::SeqCst) {
-                if idle_rounds < 2 {
-                    std::thread::park_timeout(Duration::from_millis(250));
-                    if args.from.is_empty() {
-                        idle_rounds += 1;
-                        exec.idle();
-                    }
-                } else {
-                    std::thread::park();
-                }
+            let timeout = if idle_rounds < 2 { Duration::from_millis(250) } else { PARK };
+            args.shared
+                .parking
+                .park_unless(|| !args.from.is_empty() || args.stop.load(Ordering::SeqCst), timeout);
+            if idle_rounds < 2 && args.from.is_empty() {
+                idle_rounds += 1;
+                exec.idle();
             }
-            args.shared.parked.store(false, Ordering::SeqCst);
             continue;
         };
         idle_rounds = 0;
         let RunItem { row, usage, proof_timeout } = item;
         let started = Instant::now();
-        let (result, refused) = run_here(&exec, &row, proof_timeout, usage.as_ref());
+        // A panic in a run is not survived: what the run left of this
+        // thread's state is unknown, and a worker that ended quietly would
+        // leave its row running and the node with one worker fewer for
+        // good. It is reported and given to the node thread, which panics
+        // with it as it would have had the run been its own: the node
+        // stops, visibly.
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_here(&exec, &row, proof_timeout, usage.as_ref())
+        }));
+        let (result, refused) = match ran {
+            Ok(ran) => ran,
+            Err(payload) => {
+                let what = payload
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "a panic that is not a text".to_string());
+                let text = format!(
+                    "run queue: worker run-{} panicked in run {} ({}::{}): {what}; the node stops",
+                    args.shared.index, row.id, row.action.service, row.action.method
+                );
+                (args.local.logger)(Level::Critical, &text);
+                let _ = args.executor.post(Box::new(move |_| panic!("{text}")));
+                // (The thread's contexts are not used again, and not
+                // dropped: they may be what is broken.)
+                std::mem::forget(exec);
+                return;
+            }
+        };
         stats.ran(started.elapsed().as_nanos() as u64);
         exec.mirror(stats);
         if refused {
@@ -452,6 +600,12 @@ fn run_here(
     db.clear_needs_node();
     exec.mark_active();
     let result = (|| -> psinode_native::Result<ActionResult> {
+        #[cfg(feature = "test-faults")]
+        match fault::take() {
+            fault::CONTEXT => return Err(psinode_native::Error::msg("test fault: no context for this run")),
+            fault::PANIC => panic!("test fault: a panic in a run"),
+            _ => {}
+        }
         // The head as this thread reads it now; the run finishes on it.
         let bc = BlockContext::new(system, db.get_head(), exec.node.writer.clone(), true)?;
         bc.start(None, AccountNumber::default(), 0, 0)?;
@@ -467,4 +621,63 @@ fn run_here(
     // What the run logged through the worker's log socket.
     exec.finish_logs(true);
     (result.map_err(|e| e.to_string()), refused)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    /// The wake-up of a worker is not lost ([`Parking`]): a sleeper that
+    /// parks for a minute at a time (so that a lost wake-up shows) and a
+    /// waker that pushes just as the sleeper goes to sleep, 300,000 times;
+    /// every value is taken within seconds of its push.
+    #[test]
+    fn a_push_always_wakes_the_sleeper() {
+        const ROUNDS: u64 = 300_000;
+        let (to, from) = ring::<u64>(1);
+        let parking = Arc::new(Parking::new());
+        let taken = Arc::new(AtomicU64::new(0));
+        let sleeper = {
+            let (parking, taken) = (parking.clone(), taken.clone());
+            std::thread::spawn(move || {
+                parking.attach();
+                let mut next = 0;
+                while next < ROUNDS {
+                    match from.pop() {
+                        Some(value) => {
+                            assert_eq!(value, next);
+                            next += 1;
+                            taken.store(next, Ordering::SeqCst);
+                        }
+                        None => parking.park_unless(|| !from.is_empty(), Duration::from_secs(60)),
+                    }
+                }
+            })
+        };
+        let mut waited = 0u32;
+        for round in 0..ROUNDS {
+            // Push when the sleeper has taken the last value and is on its
+            // way to sleep: at once, or a few hundred nanoseconds later
+            // (the window is between its look at the ring and its park).
+            for _ in 0..(round % 7) * 40 {
+                std::hint::spin_loop();
+            }
+            to.push(round).expect("the sleeper took the last value");
+            parking.wake();
+            let pushed = Instant::now();
+            while taken.load(Ordering::SeqCst) != round + 1 {
+                if pushed.elapsed() > Duration::from_secs(10) {
+                    panic!("round {round}: the value was pushed and the sleeper did not wake");
+                }
+                waited += 1;
+                if waited.is_multiple_of(64) {
+                    std::thread::yield_now();
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+        sleeper.join().unwrap();
+    }
 }

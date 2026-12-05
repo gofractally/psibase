@@ -268,3 +268,56 @@ fn the_store_closes_cleanly_when_other_threads_had_sessions() {
     let _session = db.start_read().unwrap();
     assert_eq!(number(db.kv_get_raw(DbId::Service, b"n").unwrap()), 1);
 }
+
+/// A speculative run's bound on the changes it holds
+/// (`Database::set_change_limit`): the write that goes over it fails, with
+/// the same text and after the same writes on the node thread and on a
+/// thread that is not the writer; without the limit nothing fails (on such
+/// a thread changes are never folded into trees, whatever their size).
+#[test]
+fn the_change_limit_fails_a_run_the_same_way_on_either_thread() {
+    use psinode_native::db::CHANGE_LIMIT_EXCEEDED;
+    let scratch = Scratch::new("threads-change-limit");
+    let shared = SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
+    let writer = shared.create_writer();
+    publish(&shared, &writer, 1);
+    // How many rows of 1,000 bytes are written before the failure with a
+    // limit of 64 kB, and that the session reads on afterwards.
+    fn fill(shared: &SharedDatabase, writer: &WriterPtr) -> (usize, String) {
+        let db = Database::new(shared.clone(), shared.get_head());
+        let _write = db.start_write(writer.clone()).unwrap();
+        let value = vec![7u8; 1000];
+        // Without a limit: no failure.
+        for i in 0..200u32 {
+            db.kv_put_raw(DbId::Service, &i.to_be_bytes(), &value).unwrap();
+        }
+        db.set_change_limit(Some(64 << 10));
+        let mut written = 0;
+        let failure = loop {
+            match db.kv_put_raw(DbId::WriteOnly, &(written as u32).to_be_bytes(), &value) {
+                Ok(()) => written += 1,
+                Err(e) => break e.to_string(),
+            }
+            assert!(written < 10_000, "the limit never applied");
+        };
+        // The limit is per database, and what was written is still read.
+        assert!(db.kv_get_raw(DbId::Service, &5u32.to_be_bytes()).unwrap().is_some());
+        db.set_change_limit(None);
+        db.kv_put_raw(DbId::WriteOnly, b"after", &value).unwrap();
+        (written, failure)
+    }
+    let here = fill(&shared, &writer);
+    assert_eq!(here.1, CHANGE_LIMIT_EXCEEDED);
+    assert!(here.0 > 30 && here.0 < 70, "{}", here.0);
+    let share = shared.share();
+    let there = std::thread::spawn(move || {
+        let shared = share.attach().unwrap();
+        let session = shared.create_writer();
+        let result = fill(&shared, &session);
+        assert!(!shared.needs_node());
+        result
+    })
+    .join()
+    .unwrap();
+    assert_eq!(there, here);
+}

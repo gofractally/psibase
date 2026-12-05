@@ -1079,6 +1079,10 @@ struct DatabaseImpl {
     frames: Vec<Frame>,
 
     temporary_db: DbPtr,
+    // The most bytes of changes one chain database may hold in this
+    // session before a write fails (`Database::set_change_limit`): a
+    // speculative run's bound, the same on every thread.
+    change_limit: Option<u64>,
     // On a thread that is not the writer (`detached`) nothing can be written
     // to the store, not even a tree no root refers to. There `temporary`
     // is these changes over an empty tree, with a mark per section level
@@ -1110,6 +1114,15 @@ struct DatabaseImpl {
 /// The changes of one database are folded into its tree early once they hold
 /// this much.
 const FOLD_BYTES: u64 = 256 << 20;
+
+/// The most bytes of changes to one chain database a speculative run may
+/// hold (`Database::set_change_limit`): what the early fold bounded on the
+/// node thread before speculative runs had a limit of their own. Far more
+/// than a transaction that fits a block writes.
+pub const SPECULATIVE_CHANGE_LIMIT: u64 = FOLD_BYTES;
+
+/// How a write fails that goes over [`Database::set_change_limit`].
+pub const CHANGE_LIMIT_EXCEEDED: &str = "the run changed more of the chain's state than a speculative run may hold";
 
 /// Chain databases keep their changes aside; node-local ones are edited as
 /// trees.
@@ -1700,6 +1713,7 @@ impl Database {
         Database {
             imp: RefCell::new(DatabaseImpl {
                 detached: !shared.is_writer(),
+                change_limit: None,
                 temp_pending: Delta::new(),
                 shared,
                 base_revision: revision,
@@ -1920,8 +1934,12 @@ impl Database {
             // No store work happens here, but every storage call is a point
             // where an exhausted budget stops the caller.
             accounting::check()?;
+            let limit = imp.change_limit;
             let changes = &mut imp.pending[db as usize];
             changes.put(key, value)?;
+            if limit.is_some_and(|limit| changes.bytes() > limit) {
+                return fail(CHANGE_LIMIT_EXCEEDED);
+            }
             // (Folding early only bounds memory. A thread that is not the
             // writer makes no trees and drops its changes with the
             // session, so there they stay aside whatever their size: a
@@ -2087,6 +2105,17 @@ impl Database {
             + Default,
     {
         Ok(self.kv_get(db, key)?.unwrap_or_default())
+    }
+
+    /// From now on a write that leaves one chain database with more than
+    /// `limit` bytes of changes kept aside in this session fails
+    /// ([`CHANGE_LIMIT_EXCEEDED`]). `None`: no limit (a block). What a
+    /// speculative run is given ([`SPECULATIVE_CHANGE_LIMIT`]): its changes
+    /// are never written, so nothing else bounds what it holds in memory
+    /// but its time limit; the bound and the failure are the same on the
+    /// node thread and on a worker.
+    pub fn set_change_limit(&self, limit: Option<u64>) {
+        self.imp.borrow_mut().change_limit = limit;
     }
 
     pub fn set_callback_flags(&self, flags: CallbackFlags) {

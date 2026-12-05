@@ -850,8 +850,10 @@ are the two halves in a row, unchanged in what they do. The pool itself is
 `psinode-http`'s (`run_pool.rs`); the account of what a worker can touch
 and why no lock was added is in `../psinode/NOTES.md`, "The run queue's
 workers". `budget.rs`: `ThreadBudget::expire` (the node stops: the run in
-progress is cut off), and the clock parks again after a timeout with
-nothing to watch instead of ticking for a while.
+progress is cut off), the clock parks again after a timeout with nothing
+to watch instead of ticking for a while, and `resume` wakes a parked clock
+as `begin` does (a run that went on after a long compile could otherwise
+pass its limit by the rest of the clock's park, up to 500 ms).
 
 ## The watchdog and CPU limits
 

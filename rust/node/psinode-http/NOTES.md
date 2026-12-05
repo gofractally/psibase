@@ -2021,7 +2021,9 @@ PSINODE_RS_EXTRA="--service-threads 4" ... --phase kill
   runs, with local execution off and the machine at load 35:
   `clients_that_hang_up_leave_nothing_behind` got `ECONNREFUSED` from the
   unix socket (200 connects in a row against a listen backlog of 128
-  while nine tests ran at once); alone it passed twice.
+  while nine tests ran at once); alone it passed twice. (Seen again in a
+  full run on 2026-12-05. The test node's `connect` now tries again for a
+  moment when the backlog is full: the pace was the test's.)
 * Live phases (`sync_live.py`, release build, the final binary):
 
   | phase | 1 thread | 4 threads | 16 threads |

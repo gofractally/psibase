@@ -191,7 +191,7 @@ pub fn start(
     )?;
     node.set_reply_ports(server.take_node_ports());
     node.set_client(server.client());
-    start_run_pool(&node, &pool_threads, server.clock(), Arc::new(executor.clone()))?;
+    start_run_pool(&node, &pool_threads, server.clock(), Arc::new(executor.clone()), server.status.clone())?;
     if let Some(health) = &node.config.health {
         health.attach(server.status.clone(), Arc::new(executor.clone()));
     }
@@ -228,7 +228,7 @@ pub fn start_on(
     )?;
     node.set_reply_ports(server.take_node_ports());
     node.set_client(server.client());
-    start_run_pool(node, &pool_threads, server.clock(), executor.clone())?;
+    start_run_pool(node, &pool_threads, server.clock(), executor.clone(), server.status.clone())?;
     if let Some(health) = &node.config.health {
         health.attach(server.status.clone(), executor);
     }
@@ -245,6 +245,7 @@ fn start_run_pool(
     threads: &threads::ThreadsConfig,
     clock: Option<Arc<psinode_native::budget::BudgetClock>>,
     executor: Arc<dyn node::Executor>,
+    status: Arc<threads::ThreadsStatus>,
 ) -> Result<(), String> {
     let (Some(local), Some(clock)) = (&threads.local, clock) else {
         return Ok(());
@@ -257,6 +258,7 @@ fn start_run_pool(
         limits: node.config.limits.clone(),
         clock,
         executor,
+        status: Some(status),
         // After the service threads' and the query workers' numbers.
         first_number: (service_threads + threads.query_workers + 1) as u32,
     })

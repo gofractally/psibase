@@ -250,6 +250,27 @@ fn with_local_services_the_http_options_are_acted_on() {
         Some("listen = https://[::1]:8443 needs a certificate: set tls-cert and tls-key")
     );
     assert_eq!(settings.service_threads, 2);
+    // `service-threads`: every HTTP thread, every run thread (as many) and
+    // every query thread holds a session of the store, which has 64 with 4
+    // kept for the node. A number that fits starts; one that does not is
+    // refused with the arithmetic, not cut down. 0 is taken as 1.
+    let threads = |n: &str, queries: &str| {
+        let (options, startup) = read(&scratch, &["db", "-l", "db/sock", "--service-threads", n, "--query-threads", queries]);
+        Settings::new(&options, &startup, Some(scratch.0.join("packages"))).map(|s| s.service_threads)
+    };
+    assert_eq!(threads("0", "2"), Ok(1));
+    assert_eq!(threads("1", "2"), Ok(1));
+    assert_eq!(threads("28", "2"), Ok(28));
+    assert_eq!(threads("29", "0"), Ok(29));
+    assert_eq!(
+        threads("31", "2").err().as_deref(),
+        Some("service-threads = 31 with query-threads = 2 needs 65 database sessions (the node thread, 31 HTTP threads, 31 run threads, 2 query threads) and the store has 60 for them: service-threads may be at most 28 with query-threads = 2")
+    );
+    assert!(threads("29", "2").is_err());
+    assert!(threads("60", "2").unwrap_err().starts_with("service-threads = 60 with query-threads = 2 needs 123 database sessions"));
+    // Without local services no thread but the node thread executes.
+    let (options, startup) = read(&scratch, &["db", "--service-threads", "60"]);
+    assert_eq!(Settings::new(&options, &startup, None).map(|s| s.service_threads), Ok(60));
     assert_eq!(
         settings.threads,
         psinode_options::options::ThreadOptions {

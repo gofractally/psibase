@@ -304,6 +304,14 @@ impl ThreadBudget {
                 .line
                 .deadline
                 .compare_exchange(IDLE, deadline, Ordering::SeqCst, Ordering::SeqCst);
+            // The clock may have parked while the run was off it (a long
+            // compile): woken as in `begin`, or the run could go on past
+            // its limit until the clock's park ends.
+            if self.clock.parked.load(Ordering::SeqCst) {
+                if let Some(thread) = &*self.clock.thread.lock().unwrap_or_else(|e| e.into_inner()) {
+                    thread.unpark();
+                }
+            }
         }
     }
 
@@ -332,5 +340,39 @@ impl ThreadBudget {
     /// How many runs of this thread the clock cut off.
     pub fn cut(&self) -> u64 {
         self.cut.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// A run that was off the clock for long enough for the clock to park
+    /// (a first-use compile) is still cut off at its limit when it goes
+    /// on: within a few ticks, not when the clock's park ends.
+    #[test]
+    fn a_run_that_resumes_after_a_long_pause_is_cut_off_at_its_limit() {
+        let clock = BudgetClock::new(Duration::from_millis(1));
+        let budget = clock.register();
+        for round in 0..6 {
+            budget.begin(Some(Duration::from_millis(30)));
+            let remaining = budget.pause();
+            assert!(remaining.is_some());
+            // Long enough for the clock to see nothing armed and park,
+            // and a different point of its park each round.
+            std::thread::sleep(Duration::from_millis(300 + 70 * round));
+            let resumed = Instant::now();
+            budget.resume(remaining);
+            while !budget.fired() {
+                assert!(
+                    resumed.elapsed() < Duration::from_millis(150),
+                    "round {round}: not cut off {:?} after it resumed with at most 30 ms left",
+                    resumed.elapsed()
+                );
+                std::hint::spin_loop();
+            }
+            assert!(budget.end());
+        }
     }
 }

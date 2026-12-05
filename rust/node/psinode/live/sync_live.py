@@ -1647,7 +1647,10 @@ class Live(cc.Capture):
         SIGTERM with a run in flight, and a restart. Chain 2, a Rust
         producer with 1 worker, booted the same way: the same transfers one
         at a time. The answers of the two are compared, and on each chain
-        every applied transfer is in exactly one block."""
+        every applied transfer is in exactly one block. On chain 2 also
+        (PSINODE_RS_RUN_FAULT, a node built with `crash-points`): the
+        worker cannot start a run while rows wait behind it (all run); a
+        run panics on the worker (the node says so and stops)."""
         import threading
         import psibase
         scenario = 'run-pool'
@@ -1885,9 +1888,56 @@ class Live(cc.Capture):
                    and q1['workers'][0]['executed'] > q0['workers'][0]['executed'],
                    'with one worker %d transfers pushed one at a time were all applied; the worker executed %d runs, never more than one in flight, none refused'
                    % (len(serial), q1['workers'][0]['executed'] - q0['workers'][0]['executed']))
+        # ---- a worker that cannot start a run; a run that panics ----
+        # (PSINODE_RS_RUN_FAULT: test only, in a node built with the
+        # feature `crash-points`, as the CI's is.)
+        def restart(fault):
+            if self.running(b):
+                self.sigterm(b)
+                b.session.close()
+            b.env['PSINODE_RS_RUN_FAULT'] = fault
+            offset = len(self.node_log(b))
+            b.start()
+            self.wait_blocks(b, 3, timeout=60)
+            return offset
+        self.say('run-pool: the only worker cannot start its first run, with rows waiting behind it')
+        offset = restart('context:1')
+        held = at_once(b, [transfer(b, count + k, 'held') for k in range(6)])
+        text = self.node_log(b)[offset:]
+        refusals = re.findall(r'run queue: run \d+ on a worker: test fault: no context for this run', text)
+        q2 = pool(b)
+        self.check(len(refusals) == 1 and len(held) == 6 and all(applied(e) for e in held) and q2['inFlight'] == 0,
+                   'a worker that could not start a run (reported once: %d) left no row behind: the 6 transfers pushed at once, 5 of them waiting for the one worker, were all applied (%d), the slowest answered after %.1f s'
+                   % (len(refusals), sum(1 for e in held if applied(e)), max(e['answered'] - e['started'] for e in held)))
+        self.say('run-pool: a run panics on a worker')
+        offset = restart('panic:1')
+        lost = []
+        step, packed = transfer(b, count + 6, 'panic')
+        doomed = threading.Thread(target=push, args=(b, step, packed, lost, 30))
+        doomed.start()
+        try:
+            b.child.wait(timeout=30)
+            code = b.child.returncode
+        except subprocess.TimeoutExpired:
+            code = None
+        doomed.join(40)
+        b.session.close()
+        text = self.node_log(b)[offset:]
+        named = re.search(r'\[critical\][^\n]*run queue: worker run-0 panicked in run \d+ \([^)]*\): test fault: a panic in a run; the node stops', text)
+        self.check(code is not None and code > 0 and named is not None,
+                   'a panic in a run on a worker stops the node: exit status %s, and a critical line names the thread, the run and the panic (%s)'
+                   % (code, named.group(0)[-110:] if named else 'no such line'))
+        restart(None)
+        again = []
+        step, packed = transfer(b, count + 7, 'after the panic')
+        push(b, step, packed, again)
+        q3 = pool(b)
+        self.check(applied(again[0]) and q3['threads'] == 1 and q3['refused'] == 0,
+                   'started again, the node produces and a transfer is applied through its worker')
+        serial_all = serial + held + again
         code, took = stop(b)
         self.check(code == 0, 'the node with 1 worker stops on SIGTERM (status %s, %.2f s)' % (code, took))
-        in_blocks('1 worker', b, serial)
+        in_blocks('1 worker', b, serial_all)
         shutil.copyfile(b.logpath, os.path.join(out, 'logs', 'node-1-worker.log'))
         self.compare_pushes(concurrent, serial, [], [], out,
                             sides=('the node with 4 workers (%d pushes at once)' % count, 'the node with 1 worker (one push at a time)'))

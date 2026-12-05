@@ -312,7 +312,7 @@ option that only has its default is not reported.
 | `--host` / `-o`, `host =` | the virtual hosts the HTTP server answers for (x-admin reads them from the configuration document, as in the C++). Reported in a node without the local services |
 | `http-timeout` | the idle timeout of HTTP connections |
 | `database-template` | the template of node-local services a new database is initialized from (default `XDefault`). Reported, if given and not empty, in a node without the local services |
-| `service-threads` | the number of threads that hold HTTP connections and run queries (`http-N`), and the number of workers of the run queue (`run-N`: they execute posted speculative and verify runs, as the C++ `WasmThreadPool` of this size; "Threads", "The run queue's workers"). Default 1, as in the C++. **0 is taken as 1**, and the node says so when it starts ("service-threads = 0: one run thread is used"): the C++ node with 0 makes no thread for the run queue and never runs a posted run, so no pushed transaction is ever tried there. A value above 60 is taken as 60 |
+| `service-threads` | the number of threads that hold HTTP connections and run queries (`http-N`), and the number of workers of the run queue (`run-N`: they execute posted speculative and verify runs, as the C++ `WasmThreadPool` of this size; "Threads", "The run queue's workers"). Default 1, as in the C++. **0 is taken as 1**, and the node says so when it starts ("service-threads = 0: one run thread is used"): the C++ node with 0 makes no thread for the run queue and never runs a posted run, so no pushed transaction is ever tried there. Too many is refused at start, not cut down: every HTTP thread, every run thread and every query thread holds a session of the store, which has 64 (4 are kept for the node), so `1 + 2 × service-threads + query-threads` may be at most 60 (28 with the default two query threads); the message gives the arithmetic |
 | `--peer URL`, `--peer=URL`; `peer = URL` in the file | the peers the node stays connected to. These are service options, as in the C++: they are in the configuration document, x-admin gives them to x-peers, and x-peers dials them through `socketOpen` and dials again on its own schedule ("Peers through services (T20)"). A unix socket path, `host:port`, `http://host:port` (C++ `XPeers::connect`: a TCP peer is reached at `x-peers.<host>`, so the host must be a name whose subdomains resolve); `https` fails to connect (no outgoing TLS). In a node without the local services the same options feed `psinode-net`'s connector (`psinode_net::PeerUrl`) |
 | `--vm-engine`, `PSIBASE_VM_ENGINE` | `wasmtime` or an error, as in a C++ build with that one engine |
 | `-h`, `--help`; `-V`, `--version` | the C++ text, on standard error, exit status 1 |
@@ -977,8 +977,42 @@ speculative run, and a verify run for each claim). Now:
 * **Start and stop.** The workers are started with the HTTP server and the
   start waits for each to have its equipment; if one cannot start, the node
   says so and does not start. At the stop a run in progress is cut off, its
-  result dropped (the row stays in the queue), and the threads are joined.
-  An idle worker is parked; nothing polls.
+  result dropped (the row stays in the queue), and the threads are joined;
+  one that has not ended after 5 s (a host function that does not return)
+  is reported and left. An idle worker is parked and looks at its ring by
+  itself once a second.
+* **Waking a worker** is Dekker's pattern with a sequentially consistent
+  fence on both sides (`run_pool.rs`, `Parking`: the argument is at the
+  type). As first committed the node's side had none (the ring's `tail` is
+  a `Release` store), so on x86-64 a push could miss a worker that was
+  just going to sleep, and an idle worker parked without a timeout: the
+  row would have stayed with it for good. A worker now also never parks
+  for more than a second.
+* **A panic in a run on a worker stops the node.** The worker reports it
+  (critical: the thread, the run, the panic), runs nothing more, and gives
+  the panic to the node thread, which panics with it as it would have had
+  the run been its own (exit status 101). A worker that ended quietly would
+  leave its row running and the node a worker short.
+* **A worker that cannot start a run** (no context: the store refused)
+  reports it; the row stays, and the queue is looked at again a second
+  later, so neither it nor the rows held behind it wait for an unrelated
+  notification.
+* **A held row holds the rows behind it**, `rpc` rows included, although
+  the node thread could run those: the order is the C++ pool's, where
+  nothing is popped while every thread is busy, and rows are run in id
+  order.
+* **Memory.** What a speculative run changes is held in memory and never
+  written. It is bounded: a write that leaves one chain database with more
+  than 256 MiB of changes fails the run ("the run changed more of the
+  chain's state than a speculative run may hold"), on the node thread and
+  on a worker alike (`db.rs`, `set_change_limit`). A row's `maxTime` has no
+  upper bound of the node's, as in the C++.
+* **Counters.** The workers' blocks are in the node's thread status and in
+  its sums (`ThreadsStatus::sum`, `/native/admin/rs/threads`). Usage
+  counters are atomics of the identity's record, shared by every thread
+  that works for that identity (so also by the workers, as by the query
+  workers before): this is what parity item 10 (the usage meter per
+  thread) is about, and is not changed here.
 * **Not moved** (stage 2): a pushed transaction's request (`x-http::serve`
   for `POST /push_transaction` and `r-transact`'s part in it), the
   continuations, `nextTransaction` / `onTransaction` around the block's
@@ -991,7 +1025,21 @@ live phase `run-pool` of `live/sync_live.py` (ctest `rust-node-live-run-pool`):
 one at a time on a node with 1 (the same answers, each in exactly one
 block); rounds of transfers while blocks are produced; an endless loop cut
 off on a worker while other pushes are answered and blocks produced;
-SIGTERM with a run in flight, and the restart.
+SIGTERM with a run in flight, and the restart; and, with the test faults of
+a node built with `crash-points` (`PSINODE_RS_RUN_FAULT`): the only worker
+cannot start a run while five rows wait behind it (all run), and a run
+panics on the worker (exit 101, the critical line). `run_pool.rs` has the
+stress test of the wake-up (300,000 pushes at a sleeper that parks for a
+minute), `budget.rs` the test of a run that resumes after the clock
+parked, `../psinode-native/tests/threads.rs` the change limit on both
+threads, `tests/settings.rs` the thread arithmetic.
+
+Not done: a test with a chain service that opens sections
+(`PSIBASE_SUBJECTIVE_TX`) inside a transaction. No service of the tree
+does (the two that use sections, `HttpServer` and `RTransact`, do it in
+`rpc` runs); what transactions do have, subjective calls
+(`cpu-limit::getCpuTime` in every transfer), is in every comparison above
+and in `produce` against the C++ node.
 
 ### Adding a subsystem to the loop
 

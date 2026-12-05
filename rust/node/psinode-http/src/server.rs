@@ -322,11 +322,9 @@ impl Server {
         let n = threads_config.service_threads;
         let w = threads_config.query_workers;
         // Every thread that executes holds a session of the store and a
-        // reader slot of each published value; the store has 64.
-        if threads_config.local.is_some() && n + w > 60 {
-            return Err(format!(
-                "service-threads ({n}) and query-threads ({w}) together may be at most 60"
-            ));
+        // reader slot of each published value.
+        if threads_config.local.is_some() {
+            crate::threads::check_slots(n, w)?;
         }
         let mut runtimes = Vec::new();
         for _ in 0..n {
@@ -411,6 +409,7 @@ impl Server {
         let status = Arc::new(ThreadsStatus {
             service: service.clone(),
             workers: workers_shared.clone(),
+            run: std::sync::OnceLock::new(),
             config: threads_config.clone(),
         });
         let clients_open = Arc::new(AtomicU64::new(0));

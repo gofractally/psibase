@@ -522,7 +522,11 @@ pub fn run_action(
                 // The limit measures the transaction's own execution:
                 // compiling what it needs is outside it.
                 bc.db.checkout_empty_subjective()?;
+                // What it changes is never written and is held in memory:
+                // bounded, the same on whichever thread this is.
+                bc.db.set_change_limit(Some(crate::db::SPECULATIVE_CHANGE_LIMIT));
                 let result = tc.exec_non_trx_action(0, action.clone());
+                bc.db.set_change_limit(None);
                 let _ = bc.db.abort_subjective();
                 result
             } else {

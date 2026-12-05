@@ -156,6 +156,10 @@ pub struct Node {
     pub closing: Cell<bool>,
     /// When the run queue's timer is due, for [`Node::turn`].
     next_timer: Cell<Option<std::time::Instant>>,
+    /// When the run queue is looked at again after a worker could not
+    /// start a run (its row, and rows that were held behind it, are still
+    /// in the queue).
+    run_retry: Cell<Option<std::time::Instant>>,
     pub(crate) websockets: RefCell<HashMap<u64, Rc<crate::websocket::WebSocket>>>,
     /// The outgoing requests that have not been answered (`send_request`).
     pub(crate) clients: RefCell<HashMap<u64, Rc<crate::send_request::HttpClientSocket>>>,
@@ -271,6 +275,7 @@ impl Node {
             request_usage: Cell::new(None),
             closing: Cell::new(false),
             next_timer: Cell::new(Some(std::time::Instant::now())),
+            run_retry: Cell::new(None),
             websockets: RefCell::new(HashMap::new()),
             clients: RefCell::new(HashMap::new()),
             next_websocket: Cell::new(1),
@@ -365,6 +370,7 @@ impl Node {
             request_usage: Cell::new(None),
             closing: Cell::new(false),
             next_timer: Cell::new(None),
+            run_retry: Cell::new(None),
             websockets: RefCell::new(HashMap::new()),
             clients: RefCell::new(HashMap::new()),
             next_websocket: Cell::new(1),
@@ -684,10 +690,15 @@ impl Node {
             }
             Err(e) => {
                 // (As when the node thread cannot make the context of a
-                // run: logged, and the queue is not looked at again until
-                // it is notified.)
+                // run: logged, and the row stays.) The queue is looked at
+                // again in a second: at once would spin while the store
+                // refuses, and never would leave this row, and the rows
+                // that were held while no worker was free, waiting for a
+                // notification that has nothing to do with them.
                 self.log(Level::Warning, &format!("run queue: run {} on a worker: {e}", done.row.id));
                 self.run_queue.release(done.row.id);
+                self.run_retry
+                    .set(Some(std::time::Instant::now() + Duration::from_secs(1)));
             }
         }
     }
@@ -716,6 +727,18 @@ impl Node {
                 Ok(Polled::Ran)
             }
             other => self.run_queue.run_taken(&self.system, &self.writer, other),
+        }
+    }
+
+    /// Whether the look at the run queue that follows a worker's failure
+    /// to start a run is due (it is then no longer pending).
+    fn run_retry_due(&self) -> bool {
+        match self.run_retry.get() {
+            Some(at) if at <= std::time::Instant::now() => {
+                self.run_retry.set(None);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -752,6 +775,9 @@ impl Node {
         while !self.stop.get() {
             self.drain_local();
             self.handle_changes();
+            if self.run_retry_due() {
+                self.run_queue_notified.set(true);
+            }
             if self.run_queue_notified.get() || timer_wait == Some(Duration::ZERO) {
                 timer_wait = self.poll_run_queue();
                 self.drain_local();
@@ -804,6 +830,9 @@ impl Node {
         self.drain_local();
         self.handle_changes();
         let now = std::time::Instant::now();
+        if self.run_retry_due() {
+            self.run_queue_notified.set(true);
+        }
         if self.run_queue_notified.get() || self.next_timer.get().is_some_and(|at| at <= now) {
             let wait = self.poll_run_queue();
             self.next_timer.set(wait.map(|w| std::time::Instant::now() + w));
@@ -813,13 +842,23 @@ impl Node {
         if self.run_queue_notified.get() {
             Some(std::time::Instant::now())
         } else {
-            self.next_timer.get()
+            match (self.next_timer.get(), self.run_retry.get()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
         }
     }
 
     /// Everything a single job leaves behind, run to the end: what sockets
     /// posted, and posted runs until the queue is idle. For callers
     /// without [`Node::run`] (tests, tools).
+    ///
+    /// With workers (after the server has started) "idle" means that
+    /// every row is run or with a worker: this does not wait for the
+    /// workers, whose results are jobs of the caller's own queue and are
+    /// run when the caller runs its jobs. A caller that needs the results
+    /// before it goes on runs its jobs until [`Node::run_pool_counts`]
+    /// says that no row is in flight.
     pub fn settle(&self) {
         for _ in 0..10_000 {
             self.drain_local();
