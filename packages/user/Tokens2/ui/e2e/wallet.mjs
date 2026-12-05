@@ -346,6 +346,9 @@ const signUp = async (p, name) => {
     const end = Date.now() + 90000;
     let approved = false;
     let created = false;
+    let how = false;
+    let named = false;
+    let kept = false;
     while (!onApp()) {
         if (Date.now() > end) throw new Error("sign-up did not reach the wallet");
         if (!approved && (await visible("#login"))) {
@@ -355,6 +358,22 @@ const signUp = async (p, name) => {
         } else if (!created && (await visible("#acct-create:not([disabled])"))) {
             await page.click("#acct-create");
             created = true;
+        } else if (!how && new URL(page.url()).host.startsWith("x-signup.") && (await visible("#providers button"))) {
+            // The sign-up service's own first page: the ways it offers
+            // (gofractally/psibase#2390). The first is taken.
+            await page.click("#providers button >> nth=0");
+            how = true;
+        } else if (!named && new URL(page.url()).host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
+            // Its second: the username, and the button that goes on to
+            // the passkey.
+            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
+            await page.waitForSelector("#create:not([disabled])", { timeout: T });
+            await page.click("#create");
+            named = true;
+        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
+            // A passkey that gives no secret: its password, shown once.
+            await page.click("#fb-kept");
+            kept = true;
         }
         await page.waitForTimeout(250);
     }
