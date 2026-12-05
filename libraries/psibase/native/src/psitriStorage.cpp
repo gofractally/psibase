@@ -1521,6 +1521,7 @@ namespace psibase::storage
       result.control_block_zones        = h.control_block_zones;
       result.compactor_heartbeat_age_ms = h.compactor_heartbeat_age_ms;
       result.bytes_written              = h.bytes_written;
+      result.compactor_bytes_copied     = h.compactor_bytes_copied;
       result.mlock_failures             = h.mlock_failures;
       result.cache_difficulty           = h.cache_difficulty;
       for (std::size_t i = 0; i < result.operations.size(); ++i)

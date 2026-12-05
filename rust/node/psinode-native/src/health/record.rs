@@ -208,7 +208,7 @@ record! {
     244 mlock_failures: u16 Stat;
     246 control_block_zones: u16 Stat;
     248 cache_difficulty: u32 Stat;
-    252 zero_252: u32 Zero;
+    252 store_compacted: u32 Stat;
     // store operations, in the order of the store's `session_ops.bin`
     256 op_cursor_get: u32 Stat;
     260 op_cursor_find: u32 Stat;

@@ -119,6 +119,7 @@ export const DISK: Metric[] = [
     plain("disk-read", "Read", "bytes/s", "read_bytes", FLAG.noDiskIo),
     plain("disk-written", "Written", "bytes/s", "written_bytes", FLAG.noDiskIo),
     plain("store-written", "Synced by the store", "bytes/s", "store_written", FLAG.noStore),
+    plain("store-compacted", "Copied by the compactor", "bytes/s", "store_compacted", FLAG.noStore),
 ];
 
 export const PAGE_FAULTS = plain("page-faults", "Major page faults", "/s", "major_page_faults");

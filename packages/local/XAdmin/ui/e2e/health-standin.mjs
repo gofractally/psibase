@@ -472,12 +472,14 @@ export const healthStandIn = ({ now = () => Math.floor(Date.now() / 1000), histo
             mlock_failures: 0,
             control_block_zones: 1,
             cache_difficulty: 4290772992,
+            // The compactor copies in bursts, and less than the store syncs (its copies are synced too).
+            store_compacted: chance(t, 23) > 0.6 ? near(200 * 1024, t, 24, 0.5) : 0,
         };
         for (const [kind, rate] of Object.entries(OPERATIONS[s.scenario])) values[kind] = near(rate, t, 30 + fields.findIndex((f) => f.name === kind));
         if (values.flags & (1 | 128)) {
             // The first record after a start, or after the recorder was off: nothing to take a difference from.
             for (const f of fields) if (f.name.startsWith("op_")) values[f.name] = 0;
-            for (const name of ["blocks_applied", "transactions_applied", "worst_block_us", "worst_block_number", "largest_block_bytes", "requests", "request_time_us", "cpu_user_us", "cpu_system_us", "major_page_faults", "read_bytes", "written_bytes", "store_written"])
+            for (const name of ["blocks_applied", "transactions_applied", "worst_block_us", "worst_block_number", "largest_block_bytes", "requests", "request_time_us", "cpu_user_us", "cpu_system_us", "major_page_faults", "read_bytes", "written_bytes", "store_written", "store_compacted"])
                 values[name] = 0;
         }
         if (s.noChain) {

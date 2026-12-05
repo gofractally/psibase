@@ -112,6 +112,9 @@ pub struct StoreTotals {
     pub cache_difficulty: u64,
     /// Totals.
     pub bytes_written: u64,
+    /// Bytes the store's compactor has copied (the store's
+    /// `compactor_bytes_copied`).
+    pub compactor_bytes_copied: u64,
     pub mlock_failures: u64,
     pub operations: [u64; OPERATIONS],
 }
@@ -150,6 +153,7 @@ impl StoreTotals {
             control_block_zones: h.control_block_zones,
             cache_difficulty: h.cache_difficulty,
             bytes_written: h.bytes_written,
+            compactor_bytes_copied: h.compactor_bytes_copied,
             mlock_failures: h.mlock_failures,
             operations: h.operations,
         }
@@ -353,6 +357,7 @@ impl Recorder {
                 // totals to take a difference from)
                 if let Some(b) = before.store.as_ref() {
                     r.store_written = sat32(delta(s.bytes_written, b.bytes_written));
+                    r.store_compacted = sat32(delta(s.compactor_bytes_copied, b.compactor_bytes_copied));
                     r.mlock_failures = sat16(delta(s.mlock_failures, b.mlock_failures));
                     for kind in 0..OPERATIONS {
                         r.set_operation(kind, sat32(delta(s.operations[kind], b.operations[kind])));

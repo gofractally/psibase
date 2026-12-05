@@ -110,6 +110,9 @@ fn sample(step: u64) -> Sample {
             control_block_zones: 1,
             cache_difficulty: 0xffc0_0000_0000_0000,
             bytes_written: (5 << 30) + step * 300_000,
+            // the compactor copies in every other second, and between
+            // steps 11 and 12 more than a u32 holds (that record saturates)
+            compactor_bytes_copied: (3 << 30) + (step / 2) * 1_500_000 + (step / 12) * (5 << 32),
             mlock_failures: 0,
             operations,
         }),
