@@ -3,13 +3,9 @@
 
 use crate::actions::{execute, Action};
 use crate::events::{Audience, Event};
-use crate::ledger::{
-    claimable, held_key, take_rows, Addr, Config, HeldKey, IconType, Ledger, LedgerRead, Record, Row, Rows, Slice,
-    Token, WaitKey,
-};
+use crate::ledger::{held_key, mine_key, take_rows, Addr, Config, IconType, Ledger, LedgerRead, Row, RowKey, Rows, Slice, Token};
 use crate::owned::{self, Entry};
-use crate::{Account, Amount, Hash, Nid, Result, Tid};
-use core::ops::RangeBounds;
+use crate::{terms, Account, Amount, Hash, Nid, Result, Tid};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The token service's own account in the model.
@@ -24,15 +20,23 @@ pub struct State {
     pub config: Config,
     pub tokens: BTreeMap<Tid, Token>,
     pub icons: BTreeMap<Tid, Hash>,
-    pub records: BTreeMap<(Account, Tid), Record>,
-    /// Escrows with rows of their own.
+    /// Every address that has a row, own balances among them.
     pub rows: BTreeMap<(Tid, Addr), Row>,
+    /// What each trustee offers: (trustee, token, kind) to terms.
+    pub offers: BTreeMap<(Account, Tid, u8), u8>,
+    /// The display index of what a trustee holds for somebody else: on
+    /// chain it is outside objective state, written when a row is made
+    /// or removed and never read by an action.
+    pub by_trustee: BTreeSet<(Tid, Addr)>,
     pub nfts: BTreeMap<Nid, Account>,
     pub links: BTreeMap<Tid, (IconType, Hash)>,
     /// The records of each account's list of tokens: by account and the
     /// lowest token number the record may hold.
     pub owned: BTreeMap<(Account, Tid), Vec<Entry>>,
 }
+
+/// A merkle event: (token, from, to, amount, memo, data).
+pub type Proof = (Tid, Addr, Addr, Amount, String, Vec<u8>);
 
 #[derive(Debug, Clone)]
 pub struct MemLedger {
@@ -46,6 +50,8 @@ pub struct MemLedger {
     pub files: BTreeMap<Hash, u32>,
     /// Events of the block being built, in the order emitted.
     pub events: Vec<(Audience, Event)>,
+    /// The merkle events, in the order emitted.
+    pub proofs: Vec<Proof>,
     /// The id of the transaction being run: each `push` is one.
     pub transaction: u64,
     /// Where a waiting transfer's tag comes from. A test that plays
@@ -71,6 +77,7 @@ impl Default for MemLedger {
             accounts: BTreeSet::new(),
             files: BTreeMap::new(),
             events: Vec::new(),
+            proofs: Vec::new(),
             transaction: 0,
             tags: Vec::new(),
             valid_data: stand_in_for_pjson,
@@ -94,13 +101,14 @@ impl MemLedger {
     /// emitted is kept.
     pub fn push(&mut self, sender: Account, action: &Action) -> Result<Option<Tid>> {
         let before = self.state.clone();
-        let emitted = self.events.len();
+        let (emitted, proven) = (self.events.len(), self.proofs.len());
         let service = self.service;
         self.transaction += 1;
         let result = execute(self, service, sender, action);
         if result.is_err() {
             self.state = before;
             self.events.truncate(emitted);
+            self.proofs.truncate(proven);
         }
         result
     }
@@ -111,94 +119,65 @@ impl MemLedger {
     }
 
     pub fn own(&self, account: Account, token: Tid) -> Amount {
-        self.state.records.get(&(account, token)).map_or(0, |r| r.own)
+        self.at(token, &Addr::own(account))
     }
 
-    /// What is at an address: a balance, or an escrow wherever it lives.
+    /// What is at an address: a row's amount, or the token's own numbers
+    /// for unissued and retired.
     pub fn at(&self, token: Tid, addr: &Addr) -> Amount {
-        if addr.is_own() {
-            return self.own(addr.trustee, token);
-        }
-        self.escrows(token).into_iter().find(|(a, _, _)| a == addr).map_or(0, |(_, amount, _)| amount)
+        crate::ledger::at(self, token, addr).map_or(0, |row| row.amount)
     }
 
-    /// Every escrow of a token, from the records and from the rows:
-    /// (address, amount, settings).
-    pub fn escrows(&self, token: Tid) -> Vec<(Addr, Amount, u8)> {
-        let mut all = Vec::new();
-        for ((account, t), record) in &self.state.records {
-            if *t == token {
-                for e in &record.claimable {
-                    all.push((Addr::escrow(e.trustee, *account, e.kind), e.amount, e.settings));
-                }
-            }
-        }
-        for ((t, addr), row) in &self.state.rows {
-            if *t == token {
-                all.push((*addr, row.amount, row.settings));
-            }
-        }
-        all
+    /// Every row of a token that is not an own balance.
+    pub fn escrows(&self, token: Tid) -> Vec<(Addr, Row)> {
+        self.rows_of(token).into_iter().filter(|(addr, _)| !addr.is_own()).collect()
     }
 
-    /// What must hold of a token at every moment. Panics with what broke.
+    /// Every row of a token.
+    pub fn rows_of(&self, token: Tid) -> Vec<(Addr, Row)> {
+        self.state.rows.iter().filter(|((t, _), _)| *t == token).map(|((_, addr), row)| (*addr, *row)).collect()
+    }
+
+    /// THE INVARIANTS of a token, at every moment. Panics with what broke.
+    ///
+    /// - the sum of every row = issued - retired (nothing is made or lost
+    ///   by moving it; unissued and retired are not rows);
+    /// - issued <= authorized, so unissued = authorized - issued >= 0;
+    ///   retired <= issued;
+    /// - no row is stored that the removal rule says is empty;
+    /// - an own balance has the own terms, a transfer that waits the
+    ///   default terms and a tag; no row is unissued or retired;
+    /// - the display index holds exactly the rows whose trustee is not
+    ///   their beneficiary.
     pub fn check(&self, token: Tid) {
         let t = &self.state.tokens[&token];
-        assert!(t.issued <= t.max_issued && t.burned <= t.issued, "token {token}: {t:?}");
-        let escrows = self.escrows(token);
-        let mut for_others: BTreeMap<Account, Amount> = BTreeMap::new();
-        let mut for_me: BTreeMap<Account, Amount> = BTreeMap::new();
-        let mut seen = BTreeSet::new();
+        assert!(t.issued <= t.max_issued && t.retired <= t.issued, "token {token}: {t:?}");
         let mut total: Amount = 0;
-        for (addr, amount, settings) in &escrows {
-            assert!(seen.insert(*addr), "token {token}: {addr:?} is stored twice");
-            assert!(!addr.is_own(), "token {token}: a balance is stored as an escrow");
-            total += amount;
-            *for_others.entry(addr.trustee).or_default() += amount;
-            if claimable(*settings) {
-                *for_me.entry(addr.beneficiary).or_default() += amount;
-            }
-            // An empty escrow is stored only if it is kept at zero.
-            assert!(*amount > 0 || settings & crate::setting::KEEP_ZERO != 0, "{addr:?} is empty");
-            // One with a tag, or one its beneficiary may not withdraw
-            // from, has a row. Any other is in its beneficiary's record,
-            // or, opened when that was full, in a row that keeps no memo
-            // or data, as the record would have kept none. (It is in one
-            // place only: `seen` above.)
-            let row = self.state.rows.get(&(token, *addr));
-            if crate::ledger::is_inline(addr, *settings) {
-                if let Some(row) = row {
-                    assert!(row.memo.is_empty() && row.data.is_empty(), "{addr:?} spilled with a memo");
-                }
+        for (addr, row) in self.rows_of(token) {
+            total += row.amount;
+            assert!(!row.is_empty(&addr), "token {token}: {addr:?} is stored empty: {row:?}");
+            assert!(!addr.is_of_token(), "token {token}: {addr:?} is a row");
+            assert!(row.terms & !terms::OFFERABLE & !terms::REFUSES == 0, "{addr:?}: {row:?}");
+            if addr.is_own() {
+                assert!(row.terms & !terms::ARRIVAL == terms::OWN, "{addr:?}: {row:?}");
+                assert!(row.terms & terms::ARRIVAL != terms::ARRIVAL, "{addr:?} accepts and rejects");
             } else {
-                assert!(row.is_some(), "{addr:?} is in the wrong place");
+                assert!(row.terms & terms::REFUSES == 0 && row.terms & terms::DEFAULT != 0, "{addr:?}: {row:?}");
             }
             if addr.is_pending() {
-                assert!(*settings == 0 && addr.tag != 0, "{addr:?}: a waiting transfer");
+                assert!(row.terms == terms::DEFAULT && addr.tag != 0, "{addr:?}: a waiting transfer");
             }
-        }
-        for ((account, tok), record) in &self.state.records {
-            if *tok != token {
-                continue;
-            }
-            assert!(!record.is_empty(), "an empty record of {account} is stored");
-            total += record.own;
             assert_eq!(
-                record.held_for_others,
-                for_others.remove(account).unwrap_or(0),
-                "token {token}: what {account} holds for others"
-            );
-            assert_eq!(
-                record.held_for_me,
-                for_me.remove(account).unwrap_or(0),
-                "token {token}: what is held for {account}"
+                self.state.by_trustee.contains(&(token, addr)),
+                addr.trustee != addr.beneficiary,
+                "token {token}: the list of what {} holds, at {addr:?}",
+                addr.trustee
             );
         }
-        // Whoever has an escrow, as either side, has a record.
-        assert!(for_others.values().all(|a| *a == 0), "token {token}: trustees without records {for_others:?}");
-        assert!(for_me.values().all(|a| *a == 0), "token {token}: beneficiaries without records {for_me:?}");
-        // Nothing is made or lost by moving it.
-        assert_eq!(total, t.issued - t.burned, "token {token}: supply");
+        for (t, addr) in &self.state.by_trustee {
+            assert!(self.state.rows.contains_key(&(*t, *addr)), "{addr:?} is listed and is no row");
+        }
+        assert_eq!(total, t.issued - t.retired, "token {token}: supply");
     }
 }
 
@@ -227,22 +206,37 @@ impl Ledger for MemLedger {
             None => self.state.icons.remove(&token),
         };
     }
-    fn record(&self, account: Account, token: Tid) -> Option<Record> {
-        self.state.records.get(&(account, token)).cloned()
-    }
-    fn set_record(&mut self, account: Account, token: Tid, record: Option<&Record>) {
-        match record {
-            Some(record) => self.state.records.insert((account, token), record.clone()),
-            None => self.state.records.remove(&(account, token)),
-        };
-    }
     fn row(&self, token: Tid, addr: &Addr) -> Option<Row> {
-        self.state.rows.get(&(token, *addr)).cloned()
+        assert!(!addr.is_of_token(), "{addr:?} is not a row");
+        self.state.rows.get(&(token, *addr)).copied()
     }
-    fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>) {
+    fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>, existed: bool) {
+        assert_eq!(existed, self.state.rows.contains_key(&(token, *addr)), "{addr:?}: `existed`");
         match row {
-            Some(row) => self.state.rows.insert((token, *addr), row.clone()),
+            Some(row) => self.state.rows.insert((token, *addr), *row),
             None => self.state.rows.remove(&(token, *addr)),
+        };
+        // As the chain keeps its display index: from `existed` and the
+        // write alone.
+        if addr.trustee != addr.beneficiary {
+            match (existed, row.is_some()) {
+                (false, true) => {
+                    self.state.by_trustee.insert((token, *addr));
+                }
+                (true, false) => {
+                    self.state.by_trustee.remove(&(token, *addr));
+                }
+                _ => {}
+            }
+        }
+    }
+    fn offer(&self, trustee: Account, token: Tid, kind: u8) -> Option<u8> {
+        self.state.offers.get(&(trustee, token, kind)).copied()
+    }
+    fn set_offer(&mut self, trustee: Account, token: Tid, kind: u8, terms: Option<u8>) {
+        match terms {
+            Some(terms) => self.state.offers.insert((trustee, token, kind), terms),
+            None => self.state.offers.remove(&(trustee, token, kind)),
         };
     }
     fn account_exists(&self, account: Account) -> bool {
@@ -297,52 +291,34 @@ impl Ledger for MemLedger {
     fn emit(&mut self, audience: Audience, event: Event) {
         self.events.push((audience, event));
     }
+    fn prove(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8]) {
+        self.proofs.push((token, *from, *to, amount, memo.into(), data.into()));
+    }
 }
 
 impl LedgerRead for MemLedger {
-    fn records_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, Record> {
-        let stretch = self
-            .state
-            .records
-            .range((account, 0)..=(account, Tid::MAX))
-            .filter(|(key, _)| (slice.from, slice.to).contains(&key.1))
-            .map(|(key, record)| (key.1, record.clone()));
-        take_rows(stretch, slice.limit, slice.from_end)
-    }
-    fn held_for(&self, beneficiary: Account, slice: &Slice<HeldKey>) -> Rows<HeldKey, Row> {
+    fn mine(&self, account: Account, slice: &Slice<RowKey>) -> Rows<RowKey, Row> {
         // The model keeps every row in one map, by token and address:
         // sorted here into the order the chain's table has.
-        let mut rows: Vec<(HeldKey, Row)> = self
+        let mut rows: Vec<(RowKey, Row)> = self
             .state
             .rows
             .iter()
-            .filter(|(key, _)| key.1.beneficiary == beneficiary && !key.1.is_pending())
-            .map(|(key, row)| (held_key(key.0, &key.1), row.clone()))
-            .filter(|(key, _)| (slice.from, slice.to).contains(key))
+            .filter(|(key, _)| key.1.beneficiary == account)
+            .map(|(key, row)| (mine_key(key.0, &key.1), *row))
+            .filter(|(key, _)| core::ops::RangeBounds::contains(&(slice.from, slice.to), key))
             .collect();
         rows.sort_by_key(|(key, _)| *key);
         take_rows(rows.into_iter(), slice.limit, slice.from_end)
     }
-    fn waiting_for(&self, beneficiary: Account, slice: &Slice<WaitKey>) -> Rows<WaitKey, Row> {
-        let mut rows: Vec<(WaitKey, Row)> = self
+    fn held_by(&self, account: Account, slice: &Slice<RowKey>) -> Rows<RowKey, Row> {
+        let mut rows: Vec<(RowKey, Row)> = self
             .state
-            .rows
+            .by_trustee
             .iter()
-            .filter(|(key, _)| key.1.is_pending() && key.1.beneficiary == beneficiary)
-            .map(|(key, row)| ((key.0, key.1.trustee, key.1.tag), row.clone()))
-            .filter(|(key, _)| (slice.from, slice.to).contains(key))
-            .collect();
-        rows.sort_by_key(|(key, _)| *key);
-        take_rows(rows.into_iter(), slice.limit, slice.from_end)
-    }
-    fn waiting_from(&self, trustee: Account, slice: &Slice<WaitKey>) -> Rows<WaitKey, Row> {
-        let mut rows: Vec<(WaitKey, Row)> = self
-            .state
-            .rows
-            .iter()
-            .filter(|(key, _)| key.1.is_pending() && key.1.trustee == trustee && key.1.beneficiary != trustee)
-            .map(|(key, row)| ((key.0, key.1.beneficiary, key.1.tag), row.clone()))
-            .filter(|(key, _)| (slice.from, slice.to).contains(key))
+            .filter(|key| key.1.trustee == account)
+            .map(|key| (held_key(key.0, &key.1), self.state.rows[key]))
+            .filter(|(key, _)| core::ops::RangeBounds::contains(&(slice.from, slice.to), key))
             .collect();
         rows.sort_by_key(|(key, _)| *key);
         take_rows(rows.into_iter(), slice.limit, slice.from_end)
@@ -353,7 +329,7 @@ impl LedgerRead for MemLedger {
             .owned
             .range((account, 0)..=(account, Tid::MAX))
             .flat_map(|(_, entries)| entries.iter().map(|e| (owned::token_of(*e), owned::is_offered(*e))))
-            .filter(|(token, _)| (slice.from, slice.to).contains(token));
+            .filter(|(token, _)| core::ops::RangeBounds::contains(&(slice.from, slice.to), token));
         take_rows(stretch, slice.limit, slice.from_end)
     }
 }
@@ -364,7 +340,7 @@ pub mod fuzz {
     use super::MemLedger;
     use crate::actions::Action;
     use crate::ledger::{Addr, IconType};
-    use crate::{kind, setting, Account, Amount, State, Tid};
+    use crate::{flag, kind, orders, terms, Account, Amount, State, Tid};
 
     /// The accounts a sequence is played by.
     pub struct Cast {
@@ -438,6 +414,18 @@ pub mod fuzz {
         }
     }
 
+    /// A transfer's flags: mostly none, sometimes ones that are refused.
+    fn flags(r: &mut Rng) -> u8 {
+        match r.below(12) {
+            0 => flag::WAIT,
+            1 => flag::PROVE,
+            2 => flag::SET_ORDER,
+            3 => flag::CLEAR_ORDER,
+            4 => r.below(32) as u8,
+            _ => 0,
+        }
+    }
+
     /// Any address: mostly ones that mean something.
     fn address(r: &mut Rng, c: &Cast) -> Addr {
         let a = account(r, c);
@@ -447,7 +435,10 @@ pub mod fuzz {
             5 => Addr::escrow(c.vserver, a, kind::FUEL),
             6 => Addr::escrow(a, account(r, c), SAVINGS),
             7 => Addr::tagged(a, account(r, c), r.pick(&[TRADING, SAVINGS, kind::PENDING]), 7),
-            8 => Addr::escrow(a, account(r, c), kind::NONE),
+            8 => {
+                let other = account(r, c);
+                r.pick(&[Addr::escrow(a, other, kind::NONE), Addr::unissued(a), Addr::retired(a)])
+            }
             _ => Addr { trustee: a, beneficiary: account(r, c), kind: r.below(20) as u8, tag: r.below(3) as u128 },
         }
     }
@@ -464,16 +455,17 @@ pub mod fuzz {
             0 => Action::Create { precision: r.below(20) as u8, max_issued: 1_000_000 },
             1 | 2 => Action::Mint { token, amount: amount(r), memo: memo(r) },
             3 => Action::Burn { token, amount: amount(r), memo: memo(r) },
-            4 | 5 => Action::Recall { token, from: address(r, c), amount: amount(r), memo: memo(r) },
+            4 => Action::Freeze { token, addr: address(r, c), frozen: r.below(3) != 0 },
+            5 => Action::ClearOrder { token, addr: address(r, c) },
             6 => Action::SetState { token, state: r.pick(&[State::Ask, State::Accept, State::Reject]) },
             7 => Action::SetOffer {
                 token,
                 kind: r.pick(&[TRADING, SAVINGS, kind::FUEL, kind::PENDING, kind::NONE]),
-                settings: match r.below(4) {
+                terms: match r.below(4) {
                     0 => None,
-                    1 => Some(r.below(64) as u8),
-                    2 => Some(setting::EXCHANGE),
-                    _ => Some(setting::FUEL),
+                    1 => Some(r.below(128) as u8),
+                    2 => Some(terms::EXCHANGE),
+                    _ => Some(terms::FUEL),
                 },
             },
             8 => Action::SetTokenConf { token, index: r.below(3) as u8, enabled: r.below(2) == 0 },
@@ -497,7 +489,7 @@ pub mod fuzz {
                 amount: amount(r),
                 memo: memo(r),
                 data: data(r, c),
-                require_ack: r.below(6) == 0,
+                flags: flags(r),
             },
         };
         (sender, action)
@@ -509,89 +501,98 @@ pub mod fuzz {
     pub fn likely_action(r: &mut Rng, c: &Cast, l: &MemLedger) -> Option<(Account, Action)> {
         // Only tokens there is some of: a sequence creates many that are
         // never minted.
-        let tokens: Vec<Tid> =
-            l.state.tokens.values().filter(|t| t.issued > t.burned).map(|t| t.id).collect();
+        let tokens: Vec<Tid> = l.state.tokens.values().filter(|t| t.issued > t.retired).map(|t| t.id).collect();
         if tokens.is_empty() {
             return None;
         }
         let token = r.pick(&tokens);
-        let escrows: Vec<_> = l.escrows(token).into_iter().filter(|(_, amount, _)| *amount > 0).collect();
-        let choice = match r.below(10) {
+        let issuer = l.state.tokens[&token].issuer;
+        let escrows: Vec<_> = l.escrows(token).into_iter().filter(|(_, row)| row.amount > 0).collect();
+        let transfer = |from: Addr, to: Addr, amount: Amount, flags: u8| Action::Transfer {
+            token,
+            from,
+            to,
+            amount,
+            memo: "likely".into(),
+            data: Vec::new(),
+            flags,
+        };
+        let choice = match r.below(12) {
             // With nothing in any escrow yet, start by sending something.
-            0..=3 if escrows.is_empty() => 4,
+            0..=3 | 9 | 10 if escrows.is_empty() => 4,
             n => n,
         };
         match choice {
             // Out of an escrow: accepted, sent back, withdrawn, released.
             0..=3 => {
-                let (from, have, settings) = r.pick(&escrows);
-                // Mostly by someone who may: the trustee, or the
-                // beneficiary of an escrow that can be withdrawn from.
-                let sender = if settings & setting::ONE_WAY != 0 || r.below(3) == 0 {
+                let (from, row) = r.pick(&escrows);
+                // Mostly by someone who may.
+                let sender = if row.terms & terms::BENEFICIARY_WITHDRAWS == 0 || r.below(3) == 0 {
                     from.trustee
                 } else {
                     from.beneficiary
                 };
-                let whole = settings & setting::PARTIAL == 0 || r.below(2) == 0;
+                let whole = row.terms & terms::PARTIAL == 0 || r.below(2) == 0;
                 let to = match r.below(4) {
                     0 => Addr::own(from.trustee),
                     1 => Addr::own(r.pick(&c.users)),
                     _ => Addr::own(sender),
                 };
-                Some((
-                    sender,
-                    Action::Transfer {
-                        token,
-                        from,
-                        to,
-                        amount: if whole { have } else { 1 + r.below(have) },
-                        memo: String::new(),
-                        data: Vec::new(),
-                        require_ack: false,
-                    },
-                ))
+                let flags = r.pick(&[0, 0, 0, flag::PROVE, flag::SET_ORDER, flag::CLEAR_ORDER]);
+                Some((sender, transfer(from, to, if whole { row.amount } else { 1 + r.below(row.amount) }, flags)))
             }
             // Out of a balance.
             4..=8 => {
                 let holders: Vec<_> = l
-                    .state
-                    .records
-                    .iter()
-                    .filter(|((_, t), record)| *t == token && record.own > 0)
-                    .map(|((account, _), record)| (*account, record.own))
+                    .rows_of(token)
+                    .into_iter()
+                    .filter(|(addr, row)| addr.is_own() && row.amount > 0)
+                    .map(|(addr, row)| (addr.trustee, row.amount))
                     .collect();
                 if holders.is_empty() {
                     return None;
                 }
                 let (sender, have) = r.pick(&holders);
                 let others: Vec<Account> = c.users.iter().copied().filter(|u| *u != sender).collect();
-                let to = match r.below(8) {
+                let to = match r.below(9) {
                     0 => Addr::escrow(c.exchange, sender, TRADING),
                     1 => Addr::escrow(c.vserver, r.pick(&c.users), kind::FUEL),
                     2 => Addr::escrow(sender, r.pick(&others), SAVINGS),
+                    3 if issuer != 0 => Addr::retired(issuer),
                     _ => Addr::own(r.pick(&others)),
                 };
-                Some((
-                    sender,
-                    Action::Transfer {
-                        token,
-                        from: Addr::own(sender),
-                        to,
-                        amount: 1 + r.below(have.min(50)),
-                        memo: "likely".into(),
-                        data: if r.below(4) == 0 { c.data.to_vec() } else { Vec::new() },
-                        require_ack: r.below(8) == 0,
-                    },
-                ))
+                let flags = r.pick(&[0, 0, 0, 0, flag::WAIT, flag::PROVE, flag::SET_ORDER, flag::SET_ORDER | flag::PROVE]);
+                let flags = if to.is_own() { flags } else { flags & !flag::WAIT };
+                let mut action = transfer(Addr::own(sender), to, 1 + r.below(have.min(50)), flags);
+                if let (Action::Transfer { data, .. }, 0) = (&mut action, r.below(4)) {
+                    *data = c.data.to_vec();
+                }
+                Some((sender, action))
             }
-            // The owner recalls from wherever there is something.
+            // The issuer, by its right: takes from wherever there is
+            // something (what recall was), to retired or to somebody.
+            9 => {
+                let (from, row) = r.pick(&escrows);
+                let to = if r.below(2) == 0 { Addr::retired(issuer) } else { Addr::own(from.trustee) };
+                Some((issuer, transfer(from, to, 1 + r.below(row.amount), 0)))
+            }
+            // The issuer freezes or unfreezes a row there is.
+            10 => {
+                let rows = l.rows_of(token);
+                let (addr, row) = r.pick(&rows);
+                // Mostly unfreezes, so that the sequence keeps moving.
+                let frozen = row.orders & orders::FROZEN == 0 && r.below(4) == 0;
+                Some((issuer, Action::Freeze { token, addr, frozen }))
+            }
+            // A party withdraws a standing order it has.
             _ => {
-                let owner = l.state.nfts.get(&l.state.tokens[&token].nft).copied()?;
-                if escrows.is_empty() {
+                let rows: Vec<_> = l.rows_of(token).into_iter().filter(|(_, row)| row.orders & orders::PROVES != 0).collect();
+                if rows.is_empty() {
                     return None;
                 }
-                let (from, have, _) = r.pick(&escrows);
-                Some((owner, Action::Recall { token, from, amount: 1 + r.below(have), memo: String::new() }))
+                let (addr, row) = r.pick(&rows);
+                let sender = if row.orders & orders::TRUSTEE_PROVES != 0 { addr.trustee } else { addr.beneficiary };
+                Some((sender, Action::ClearOrder { token, addr }))
             }
         }
     }

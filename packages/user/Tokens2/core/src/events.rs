@@ -1,9 +1,12 @@
 //! The events of the token service.
 //!
-//! Each event says who may read it. Every movement of funds is one history
-//! event to the accounts of the two addresses it moved between: it is
-//! streamed to their open pages and kept as their record. There is no
-//! quiet path. An event carries the amount moved, never a balance.
+//! Each event says who may read it. Every movement of funds is one
+//! `Transferred`, to the accounts of the two addresses it moved between:
+//! it is streamed to their open pages and kept as their record, and it is
+//! the only place the transfer's memo and data are. There is no quiet
+//! path and no other event of a movement: a mint, a burn, an acceptance,
+//! a refusal and the issuer taking funds are all transfers. An event
+//! carries the amount moved, never a balance.
 //!
 //! UI events only tell a live page that something already in a table
 //! changed; they are streamed and never stored.
@@ -19,47 +22,45 @@ pub enum Event {
     // History, public
     TokenCreated { token: Tid, precision: u8, max_issued: Amount, nft: Nid },
     TokenFlagsSet { token: Tid, flags: u8 },
-    // History, to the accounts named
-    Minted { token: Tid, to: Account, amount: Amount, memo: String },
-    Burned { token: Tid, account: Account, amount: Amount, memo: String },
-    /// The token's owner destroyed `amount` at `from`, an escrow with
-    /// `from_settings` if it is one (0 for a balance), stored in a row of
-    /// its own if `from_has_row`.
-    Recalled { token: Tid, from: Addr, from_settings: u8, from_has_row: bool, amount: Amount, memo: String },
-    /// `amount` moved from `from` to `to`. `to` is where it is now: for a
-    /// transfer that waits, the escrow it waits in (the sender holds it
-    /// for the receiver), not the receiver's balance. `to_settings` are
-    /// the settings of the escrow at `to` (0 for a balance), so that a
-    /// reader who did not know of it does now; `from_settings` those of
-    /// the escrow at `from`, so that a reader who does not hold that
-    /// escrow (its list is longer than what the reader has read of it)
-    /// still knows what the movement did to its totals.
+    // History, to the accounts of the two addresses
+    /// THE ONE EVENT OF A MOVEMENT (gofractally/psibase#2404, decisions 1,
+    /// 2 and 9). `amount` moved from `from` to `to`, with the memo and
+    /// data of that transfer, which are kept nowhere else. A mint is one
+    /// whose `from` is the unissued address, a burn one whose `to` is the
+    /// retired address.
     ///
-    /// `from_has_row` and `to_has_row` say where each escrow is stored:
-    /// in a row of its own, or (false) in its beneficiary's record, as is
-    /// a balance. An escrow that may be withdrawn from and has no tag is
-    /// in the record while the record has room and in a row once it is
-    /// full, which only the service knows; a reader that holds part of
-    /// each list has to know which list a movement is in.
+    /// `to` is where the funds are now: for a transfer that waits, the
+    /// temporary escrow `{sender, receiver, PENDING, tag}`, not the
+    /// receiver's balance. That address is what links the two events of
+    /// one waiting transfer: it is `to` of the event that sent it and
+    /// `from` of the event that ends it.
+    ///
+    /// `from_terms` and `to_terms` are the terms of the rows at the two
+    /// addresses where they are escrows, so that a reader who did not
+    /// hold the row knows what it is; 0 for an own balance (whose arrival
+    /// bits are its account's alone) and for unissued and retired.
+    /// `to_orders` are the orders of the row at `to` after the transfer
+    /// (the transfer's flags may have changed them); 0 for retired.
     Transferred {
         token: Tid,
         from: Addr,
-        from_settings: u8,
-        from_has_row: bool,
+        from_terms: u8,
         to: Addr,
+        to_terms: u8,
+        to_orders: u8,
         amount: Amount,
-        to_settings: u8,
-        to_has_row: bool,
+        /// The transfer's `flag` bits, as it was sent.
+        flags: u8,
         memo: String,
         data: Vec<u8>,
     },
     // UI, public
-    Supply { token: Tid, issued: Amount, burned: Amount },
+    Supply { token: Tid, issued: Amount, retired: Amount },
     IconSet { token: Tid, hash: Hash },
     IconRemoved { token: Tid },
-    /// What `trustee` offers for a type of escrow in a token; `None`: the
+    /// What `trustee` offers for a kind of escrow in a token; `None`: the
     /// offer is withdrawn.
-    OfferSet { trustee: Account, token: Tid, kind: u8, settings: Option<u8> },
+    OfferSet { trustee: Account, token: Tid, kind: u8, terms: Option<u8> },
     // UI, to the account
     StateSet { account: Account, token: Tid, state: State },
     // UI, public
@@ -72,12 +73,17 @@ pub enum Event {
     /// changed it, so a reader that holds the list keeps it current and
     /// one that holds none of it loses nothing by that.
     OwnedSet { account: Account, token: Tid, held: u8 },
+    // UI, to the accounts of the address
+    /// The orders of the row at `addr` are these from now on, changed
+    /// outside a transfer: the issuer froze or unfroze it, or a party
+    /// cleared its standing order.
+    OrdersSet { token: Tid, addr: Addr, orders: u8 },
 }
 
 /// How many kinds of event there are. A service may have at most 56.
-pub const EVENT_COUNT: u8 = 13;
+pub const EVENT_COUNT: u8 = 11;
 /// Events with a number up to this are history; the rest are UI.
-pub const LAST_HISTORY: u8 = 5;
+pub const LAST_HISTORY: u8 = 2;
 
 fn put_addr(w: &mut Writer, a: &Addr) {
     w.u64(a.trustee).u64(a.beneficiary).u8(a.kind).u128(a.tag);
@@ -94,17 +100,15 @@ impl Event {
         match self {
             Event::TokenCreated { .. } => 0,
             Event::TokenFlagsSet { .. } => 1,
-            Event::Minted { .. } => 2,
-            Event::Burned { .. } => 3,
-            Event::Recalled { .. } => 4,
-            Event::Transferred { .. } => 5,
-            Event::Supply { .. } => 6,
-            Event::IconSet { .. } => 7,
-            Event::IconRemoved { .. } => 8,
-            Event::OfferSet { .. } => 9,
-            Event::StateSet { .. } => 10,
-            Event::SymbolSet { .. } => 11,
-            Event::OwnedSet { .. } => 12,
+            Event::Transferred { .. } => 2,
+            Event::Supply { .. } => 3,
+            Event::IconSet { .. } => 4,
+            Event::IconRemoved { .. } => 5,
+            Event::OfferSet { .. } => 6,
+            Event::StateSet { .. } => 7,
+            Event::SymbolSet { .. } => 8,
+            Event::OwnedSet { .. } => 9,
+            Event::OrdersSet { .. } => 10,
         }
     }
 
@@ -126,36 +130,15 @@ impl Event {
             Event::TokenFlagsSet { token, flags } => {
                 w.u32(*token).u8(*flags);
             }
-            Event::Minted { token, to: account, amount, memo }
-            | Event::Burned { token, account, amount, memo } => {
-                w.u32(*token).u64(*account).u64(*amount).str(memo);
-            }
-            Event::Recalled { token, from, from_settings, from_has_row, amount, memo } => {
+            Event::Transferred { token, from, from_terms, to, to_terms, to_orders, amount, flags, memo, data } => {
                 w.u32(*token);
                 put_addr(&mut w, from);
-                w.u8(*from_settings).u8(*from_has_row as u8).u64(*amount).str(memo);
-            }
-            Event::Transferred {
-                token,
-                from,
-                from_settings,
-                from_has_row,
-                to,
-                amount,
-                to_settings,
-                to_has_row,
-                memo,
-                data,
-            } => {
-                w.u32(*token);
-                put_addr(&mut w, from);
-                // Which of the two has a row: bit 0 `from`, bit 1 `to`.
-                w.u8(*from_settings).u8(*from_has_row as u8 | (*to_has_row as u8) << 1);
+                w.u8(*from_terms);
                 put_addr(&mut w, to);
-                w.u64(*amount).u8(*to_settings).str(memo).bytes(data);
+                w.u8(*to_terms).u8(*to_orders).u64(*amount).u8(*flags).str(memo).bytes(data);
             }
-            Event::Supply { token, issued, burned } => {
-                w.u32(*token).u64(*issued).u64(*burned);
+            Event::Supply { token, issued, retired } => {
+                w.u32(*token).u64(*issued).u64(*retired);
             }
             Event::IconSet { token, hash } => {
                 w.u32(*token).hash(hash);
@@ -163,10 +146,10 @@ impl Event {
             Event::IconRemoved { token } => {
                 w.u32(*token);
             }
-            Event::OfferSet { trustee, token, kind, settings } => {
+            Event::OfferSet { trustee, token, kind, terms } => {
                 w.u64(*trustee).u32(*token).u8(*kind);
-                match settings {
-                    Some(settings) => w.u8(1).u8(*settings),
+                match terms {
+                    Some(terms) => w.u8(1).u8(*terms),
                     None => w.u8(0),
                 };
             }
@@ -178,6 +161,11 @@ impl Event {
             }
             Event::OwnedSet { account, token, held } => {
                 w.u64(*account).u32(*token).u8(*held);
+            }
+            Event::OrdersSet { token, addr, orders } => {
+                w.u32(*token);
+                put_addr(&mut w, addr);
+                w.u8(*orders);
             }
         }
         w.0
@@ -195,66 +183,38 @@ impl Event {
                 nft: r.u32()?,
             },
             1 => Event::TokenFlagsSet { token: r.u32()?, flags: r.u8()? },
-            2 => Event::Minted { token: r.u32()?, to: r.u64()?, amount: r.u64()?, memo: r.str()? },
-            3 => Event::Burned {
-                token: r.u32()?,
-                account: r.u64()?,
-                amount: r.u64()?,
-                memo: r.str()?,
-            },
-            4 => Event::Recalled {
+            2 => Event::Transferred {
                 token: r.u32()?,
                 from: get_addr(&mut r)?,
-                from_settings: r.u8()?,
-                from_has_row: match r.u8()? {
-                    0 => false,
-                    1 => true,
-                    _ => return None,
-                },
+                from_terms: r.u8()?,
+                to: get_addr(&mut r)?,
+                to_terms: r.u8()?,
+                to_orders: r.u8()?,
                 amount: r.u64()?,
+                flags: r.u8()?,
                 memo: r.str()?,
+                data: r.bytes()?,
             },
-            5 => {
-                let token = r.u32()?;
-                let from = get_addr(&mut r)?;
-                let from_settings = r.u8()?;
-                let rows = r.u8()?;
-                if rows > 3 {
-                    return None;
-                }
-                Event::Transferred {
-                    token,
-                    from,
-                    from_settings,
-                    from_has_row: rows & 1 != 0,
-                    to: get_addr(&mut r)?,
-                    amount: r.u64()?,
-                    to_settings: r.u8()?,
-                    to_has_row: rows & 2 != 0,
-                    memo: r.str()?,
-                    data: r.bytes()?,
-                }
-            }
-            6 => Event::Supply { token: r.u32()?, issued: r.u64()?, burned: r.u64()? },
-            7 => Event::IconSet { token: r.u32()?, hash: r.hash()? },
-            8 => Event::IconRemoved { token: r.u32()? },
-            9 => Event::OfferSet {
+            3 => Event::Supply { token: r.u32()?, issued: r.u64()?, retired: r.u64()? },
+            4 => Event::IconSet { token: r.u32()?, hash: r.hash()? },
+            5 => Event::IconRemoved { token: r.u32()? },
+            6 => Event::OfferSet {
                 trustee: r.u64()?,
                 token: r.u32()?,
                 kind: r.u8()?,
-                settings: match r.u8()? {
+                terms: match r.u8()? {
                     0 => None,
                     1 => Some(r.u8()?),
                     _ => return None,
                 },
             },
-            10 => Event::StateSet {
+            7 => Event::StateSet {
                 account: r.u64()?,
                 token: r.u32()?,
                 state: State::from_u8(r.u8()?)?,
             },
-            11 => Event::SymbolSet { token: r.u32()?, symbol: r.u64()? },
-            12 => Event::OwnedSet {
+            8 => Event::SymbolSet { token: r.u32()?, symbol: r.u64()? },
+            9 => Event::OwnedSet {
                 account: r.u64()?,
                 token: r.u32()?,
                 held: match r.u8()? {
@@ -262,21 +222,19 @@ impl Event {
                     _ => return None,
                 },
             },
+            10 => Event::OrdersSet { token: r.u32()?, addr: get_addr(&mut r)?, orders: r.u8()? },
             _ => return None,
         };
         r.end()?;
         Some(event)
     }
 
-    /// The accounts the event is about. Every reader of a private event
-    /// is one of these, or (for a recall) the token's owner.
+    /// The accounts the event is about: the readers of a private event
+    /// are exactly these.
     pub fn parties(&self) -> Vec<Account> {
         let mut accounts = match self {
-            Event::Minted { to: a, .. }
-            | Event::Burned { account: a, .. }
-            | Event::StateSet { account: a, .. }
-            | Event::OwnedSet { account: a, .. } => vec![*a],
-            Event::Recalled { from, .. } => from.parties(),
+            Event::StateSet { account: a, .. } | Event::OwnedSet { account: a, .. } => vec![*a],
+            Event::OrdersSet { addr, .. } => addr.parties(),
             Event::Transferred { from, to, .. } => {
                 let mut both = from.parties();
                 both.extend(to.parties());

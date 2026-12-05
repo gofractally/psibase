@@ -2,9 +2,11 @@
 //! keeps of one account, written against a storage trait so that the same
 //! code runs on chain, in the plugin and in native tests.
 //!
-//! The design is gofractally/psibase#2325: one concept, the escrow (an
-//! amount of one token held by one account for another), and one action
-//! that moves funds between two addresses.
+//! The design is gofractally/psibase#2404 (`ONE-TRANSFER-DESIGN.md`):
+//! every amount of a token is at one address `{trustee, beneficiary,
+//! kind, tag}`, every address is one row (amount, terms, orders), and one
+//! rule moves funds between two addresses. Mint, burn, accepting and
+//! refusing are that rule with a convention on the addresses.
 //!
 //! - [`ledger`]: what the rules need from storage and from other services.
 //! - [`actions`]: every state change, as `execute(ledger, sender, action)`.
@@ -45,47 +47,93 @@ pub const MAX_DATA: usize = 256;
 pub const MAX_PRECISION: u8 = 8;
 /// The largest icon, in bytes.
 pub const MAX_ICON_SIZE: u32 = 32 * 1024;
-/// The most escrows that live in one balance record (claimable, untagged:
-/// one per trustee and type), and the most offers one account makes for
-/// one token. A record is rewritten whole, so both stay short.
-pub const MAX_INLINE: usize = 16;
-
-/// The type of an escrow: one byte of its address.
+/// The kind of an address: one byte of it.
 pub mod kind {
     /// No type: `trustee.beneficiary`. With trustee and beneficiary the
-    /// same account and no tag, this is that account's own balance.
+    /// same account and no tag, this is that account's own balance (the
+    /// issuer's own balance is its treasury).
     pub const NONE: u8 = 0;
-    /// A transfer that waits to be accepted. Reserved: made only by a
-    /// transfer that waits, never named as a destination. Its settings are
-    /// implied (the default ones) and it always has a tag.
+    /// The temporary escrow of a transfer that waits to be accepted.
+    /// Reserved: made only by a transfer that waits, never named as a
+    /// destination. Its terms are `terms::DEFAULT` and it has a tag.
     pub const PENDING: u8 = 1;
     /// Fuel held by the resource service.
     pub const FUEL: u8 = 2;
-    /// From here up a trustee gives the types its own meaning.
+    /// `{issuer, issuer, UNISSUED}`: what may still be issued, which is
+    /// authorized less issued. Not a row: the token row's own numbers.
+    /// Only the issuer takes from it (a mint); nothing is put into it.
+    pub const UNISSUED: u8 = 3;
+    /// `{issuer, issuer, RETIRED}`: what was destroyed. Not a row: the
+    /// token row's `retired`. Anyone deposits (a burn); nothing leaves.
+    pub const RETIRED: u8 = 4;
+    /// From here up a trustee gives the kinds its own meaning.
     pub const FIRST_FREE: u8 = 16;
 }
 
-/// The settings of an escrow, set when it is opened. Zero is the default,
-/// which is what a waiting transfer has: the beneficiary may withdraw,
-/// nothing arrives unasked, the escrow goes when it is empty, and funds
-/// leave only in full. An escrow with the default settings stores none.
-pub mod setting {
-    /// The beneficiary may NOT move funds out: only the trustee may.
-    pub const ONE_WAY: u8 = 1 << 0;
-    /// Deposits land without the trustee approving each.
-    pub const AUTO_DEPOSIT: u8 = 1 << 1;
-    /// Someone other than the beneficiary may deposit. Only with
-    /// `AUTO_DEPOSIT`.
-    pub const THIRD_PARTY: u8 = 1 << 2;
-    /// The escrow and its settings survive an empty balance.
-    pub const KEEP_ZERO: u8 = 1 << 3;
-    /// Funds may leave in part. Without it, only in full.
-    pub const PARTIAL: u8 = 1 << 4;
-    pub const ALL: u8 = ONE_WAY | AUTO_DEPOSIT | THIRD_PARTY | KEEP_ZERO | PARTIAL;
+/// What an address is: the terms of its row, fixed when an escrow opens
+/// (from its trustee's offer). Only the two arrival bits of an account's
+/// own balance change afterwards, by the account (`SetState`).
+pub mod terms {
+    /// The trustee may take funds out.
+    pub const TRUSTEE_WITHDRAWS: u8 = 0x01;
+    /// The beneficiary may take funds out.
+    pub const BENEFICIARY_WITHDRAWS: u8 = 0x02;
+    /// The third-party bit: somebody other than the trustee and the
+    /// beneficiary may deposit. A stranger never withdraws. On an
+    /// account's own balance this is "accept".
+    pub const ANYONE_DEPOSITS: u8 = 0x04;
+    /// An account's own balance only: a deposit by anybody else is
+    /// refused, even one that would only have waited. "Reject".
+    pub const REFUSES: u8 = 0x10;
+    /// The row stays when it is empty.
+    pub const KEEP_ZERO: u8 = 0x20;
+    /// Funds may leave in part. Without it, only all at once.
+    pub const PARTIAL: u8 = 0x40;
+
+    /// What a trustee may offer.
+    pub const OFFERABLE: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | ANYONE_DEPOSITS | KEEP_ZERO | PARTIAL;
+    /// An escrow opened by its trustee with no offer, and every transfer
+    /// that waits: either party takes it, whole.
+    pub const DEFAULT: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS;
+    /// What every own balance has besides its arrival bits.
+    pub const OWN: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | PARTIAL;
+    /// The arrival bits of an own balance: neither is "ask".
+    pub const ARRIVAL: u8 = ANYONE_DEPOSITS | REFUSES;
     /// What the resource service offers for fuel.
-    pub const FUEL: u8 = ALL;
+    pub const FUEL: u8 = TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS | KEEP_ZERO | PARTIAL;
     /// What an exchange offers for deposits.
-    pub const EXCHANGE: u8 = AUTO_DEPOSIT | KEEP_ZERO | PARTIAL;
+    pub const EXCHANGE: u8 = TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | KEEP_ZERO | PARTIAL;
+    /// The fixed terms of unissued and of retired.
+    pub const UNISSUED: u8 = TRUSTEE_WITHDRAWS | PARTIAL;
+    pub const RETIRED: u8 = ANYONE_DEPOSITS;
+}
+
+/// The bits of a row that change during its life, each by one party.
+pub mod orders {
+    /// The trustee's standing order: every transfer FROM this address
+    /// emits a merkle event.
+    pub const TRUSTEE_PROVES: u8 = 0x01;
+    /// The beneficiary's standing order, likewise.
+    pub const BENEFICIARY_PROVES: u8 = 0x02;
+    /// The issuer's: nothing arrives and nothing leaves, for everybody
+    /// but the issuer.
+    pub const FROZEN: u8 = 0x04;
+    pub const PROVES: u8 = TRUSTEE_PROVES | BENEFICIARY_PROVES;
+}
+
+/// The flags byte of a transfer.
+pub mod flag {
+    /// A merkle event for this transfer only.
+    pub const PROVE: u8 = 0x01;
+    /// Set the sender's standing order on the row the funds arrive at,
+    /// if the sender is a party of it. Implies `PROVE` for this transfer.
+    pub const SET_ORDER: u8 = 0x02;
+    /// Clear it there.
+    pub const CLEAR_ORDER: u8 = 0x04;
+    /// Wait for the receiver's acknowledgement even where the transfer
+    /// would have landed at once.
+    pub const WAIT: u8 = 0x08;
+    pub const ALL: u8 = PROVE | SET_ORDER | CLEAR_ORDER | WAIT;
 }
 
 /// What an account does with deposits of one token to its own balance.
@@ -103,6 +151,25 @@ pub enum State {
 }
 
 impl State {
+    /// As the arrival bits of an own balance's terms.
+    pub const fn bits(self) -> u8 {
+        match self {
+            State::Ask => 0,
+            State::Accept => terms::ANYONE_DEPOSITS,
+            State::Reject => terms::REFUSES,
+        }
+    }
+    /// From an own balance's terms. `REFUSES` wins: it is never stored
+    /// with accept.
+    pub const fn of(terms: u8) -> State {
+        if terms & terms::REFUSES != 0 {
+            State::Reject
+        } else if terms & terms::ANYONE_DEPOSITS != 0 {
+            State::Accept
+        } else {
+            State::Ask
+        }
+    }
     pub fn from_u8(v: u8) -> Option<State> {
         match v {
             0 => Some(State::Ask),
@@ -113,13 +180,17 @@ impl State {
     }
 }
 
-/// What a token's owner may set about the token.
+/// The issuer's rights are implied on every address of its token. These
+/// deny them; neither can be cleared once set.
 pub mod token_flag {
-    /// The owner can no longer recall. Cannot be cleared.
+    /// The issuer moves funds only as any other party does: no transfer
+    /// by the issuer's right, and a freeze binds it like anyone.
     pub const UNRECALLABLE: u8 = 1 << 0;
-    pub const ALL: u8 = UNRECALLABLE;
+    /// The issuer no longer freezes an address. It may still unfreeze.
+    pub const UNFREEZABLE: u8 = 1 << 1;
+    pub const ALL: u8 = UNRECALLABLE | UNFREEZABLE;
     /// Settings that cannot be turned off again.
-    pub const ONE_WAY: u8 = UNRECALLABLE;
+    pub const ONE_WAY: u8 = ALL;
 }
 
 /// Why an action was refused. The chain aborts the transaction with the
@@ -134,7 +205,9 @@ pub enum Error {
     Overflow,
     SameAddress,
     NoSuchAccount,
-    Unrecallable,
+    Unfreezable,
+    Frozen,
+    BadFlags,
     BadPrecision,
     BadFlag,
     OneWayFlag,
@@ -157,7 +230,6 @@ pub enum Error {
     NoAckHere,
     BadSettings,
     BadState,
-    TooManyOffers,
 }
 
 impl Error {
@@ -172,7 +244,9 @@ impl Error {
             Error::Overflow => "amount too large",
             Error::SameAddress => "from and to are the same",
             Error::NoSuchAccount => "account does not exist",
-            Error::Unrecallable => "token is unrecallable",
+            Error::Unfreezable => "token is unfreezable",
+            Error::Frozen => "this address is frozen",
+            Error::BadFlags => "no such transfer flags",
             Error::BadPrecision => "precision too large",
             Error::BadFlag => "no such setting",
             Error::OneWayFlag => "this setting cannot be turned off",
@@ -186,16 +260,15 @@ impl Error {
             Error::Unauthorized => "not authorized",
             Error::TooManyTokens => "no token numbers left",
             Error::BadAddress => "not an address",
-            Error::ReservedType => "a waiting transfer cannot be named as a destination",
-            Error::MayNotWithdraw => "only the trustee may move these funds",
+            Error::ReservedType => "this kind of address cannot be named here",
+            Error::MayNotWithdraw => "the sender may not take from this address",
             Error::WholeOnly => "these funds leave only in full",
             Error::Rejected => "the receiver rejects this token",
             Error::NotOpen => "no such escrow, and the trustee does not offer one",
             Error::NoDeposits => "the trustee has not opened this escrow to deposits",
             Error::NoAckHere => "an escrow cannot acknowledge a transfer",
-            Error::BadSettings => "no such escrow settings",
+            Error::BadSettings => "no such escrow terms",
             Error::BadState => "no such state",
-            Error::TooManyOffers => "too many offers for one token",
         }
     }
 }
@@ -203,8 +276,6 @@ impl Error {
 pub type Result<T> = core::result::Result<T, Error>;
 
 #[cfg(test)]
-mod read_once;
-#[cfg(test)]
-mod reference;
+mod rules;
 #[cfg(test)]
 mod tests;

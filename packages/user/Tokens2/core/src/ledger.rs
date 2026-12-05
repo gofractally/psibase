@@ -2,23 +2,20 @@
 //! services, and somewhere to put events. On chain this is the database
 //! and calls to `accounts`, `nft` and `sites`; in tests it is a few maps.
 //!
-//! Storage (gofractally/psibase#2325, section 10) is not fully normalized,
-//! on purpose. An account has one **balance record** per token, which
-//! holds what it can spend, the totals of what it holds for others and of
-//! what is held for it, its state for the token, the escrows it may
-//! withdraw from that have no tag, and the offers it makes as a trustee.
-//! Escrows that do not belong in the beneficiary's record have a **row**
-//! each: those the beneficiary may not withdraw from (their changes never
-//! move the beneficiary's total) and those with a tag (there can be
-//! thousands for one beneficiary).
+//! Storage (gofractally/psibase#2404, `ONE-TRANSFER-DESIGN.md` section
+//! (f)) has one form for every address: a **row**, keyed by the token and
+//! the address, holding an amount, the address's terms and its orders. An
+//! account's own balance is the row of the address `{a, a}`. Two kinds of
+//! address are not rows: unissued and retired are the token row's own
+//! numbers. A trustee's offers have a row each.
 //!
-//! Absent means zero and default: a record or a row that is not stored is
-//! empty, and one that becomes empty and default is removed. No query and
-//! no event shows whether one exists.
+//! Absent means zero: a row that is not stored holds nothing, and one
+//! that becomes empty is removed ([`Row::is_empty`]). Memo and data are
+//! in no row.
 
 use crate::events::{Audience, Event};
 use crate::owned::Entry;
-use crate::{kind, setting, Account, Amount, Hash, Nid, State, Tid};
+use crate::{kind, orders, terms, Account, Amount, Hash, Nid, Tid};
 use core::ops::Bound;
 
 /// The one row of service-wide settings.
@@ -36,12 +33,20 @@ pub struct Token {
     pub precision: u8,
     /// `token_flag` bits.
     pub flags: u8,
-    /// Whoever owns this NFT owns the token.
+    /// Whoever owns this NFT is the token's issuer.
     pub nft: Nid,
-    /// Ever minted, ever destroyed (burned or recalled), and the most
-    /// that may ever be minted. In circulation: `issued - burned`.
+    /// The issuer: the account that owns `nft`, kept here as the `nft`
+    /// service tells of each move (`Action::NftMoved`), so that no action
+    /// asks `nft`. 0: nobody (the NFT was burned): then nobody has the
+    /// issuer's rights and nothing is minted or retired.
+    pub issuer: Account,
+    /// THE TOKEN'S TOTALS, the only totals in objective state. The rule
+    /// reads them: `max_issued` is what is authorized, `max_issued -
+    /// issued` is what is at the unissued address, `retired` what is at
+    /// the retired address. In circulation, which is the sum of every
+    /// row of the token: `issued - retired`.
     pub issued: Amount,
-    pub burned: Amount,
+    pub retired: Amount,
     pub max_issued: Amount,
     /// The symbol the symbol service has put on the token, as an account
     /// number; 0 for none. This service keeps what it is told and decides
@@ -82,6 +87,20 @@ impl Addr {
     pub const fn is_pending(&self) -> bool {
         self.kind == kind::PENDING
     }
+    /// Unissued or retired: an address of the token itself, which is no
+    /// row but the token row's numbers.
+    pub const fn is_of_token(&self) -> bool {
+        self.kind == kind::UNISSUED || self.kind == kind::RETIRED
+    }
+    pub const fn unissued(issuer: Account) -> Addr {
+        Addr { trustee: issuer, beneficiary: issuer, kind: kind::UNISSUED, tag: 0 }
+    }
+    pub const fn retired(issuer: Account) -> Addr {
+        Addr { trustee: issuer, beneficiary: issuer, kind: kind::RETIRED, tag: 0 }
+    }
+    pub const fn has(&self, account: Account) -> bool {
+        self.trustee == account || self.beneficiary == account
+    }
     /// The accounts of the address: one, or two.
     pub fn parties(&self) -> Vec<Account> {
         if self.trustee == self.beneficiary {
@@ -92,102 +111,55 @@ impl Addr {
     }
 }
 
-/// Whether the beneficiary of an escrow with these settings may withdraw:
+/// Whether the beneficiary of an escrow with these terms may withdraw:
 /// such an escrow counts in what is held for the beneficiary.
-pub const fn claimable(settings: u8) -> bool {
-    settings & setting::ONE_WAY == 0
+pub const fn claimable(terms: u8) -> bool {
+    terms & terms::BENEFICIARY_WITHDRAWS != 0
 }
 
-/// The escrow at `addr`, wherever it is stored: one with no tag that its
-/// beneficiary may withdraw from is kept in the beneficiary's record
-/// while that has room, and any other in a row of its own (`is_inline`).
-/// `None` if there is none, and for an account's own balance, which is no
-/// escrow. Two reads by key at most. What is kept in a record has no memo
-/// and no data, so those are empty for it.
-///
-/// This is the one place that knows the two-place rule for a reader: the
-/// service's `getEscrow` and its query service go through it.
-pub fn escrow_at<L: Ledger + ?Sized>(l: &L, token: Tid, addr: &Addr) -> Option<Row> {
-    if addr.is_own() {
-        return None;
-    }
-    if addr.tag == 0 {
-        if let Some(kept) = l.record(addr.beneficiary, token).and_then(|r| r.inline(addr.trustee, addr.kind).copied()) {
-            return Some(Row { amount: kept.amount, settings: kept.settings, ..Default::default() });
-        }
-    }
-    l.row(token, addr)
-}
-
-/// Whether an escrow lives in its beneficiary's balance record: it may be
-/// withdrawn from and has no tag. Any other has a row of its own.
-pub const fn is_inline(addr: &Addr, settings: u8) -> bool {
-    addr.tag == 0 && claimable(settings)
-}
-
-/// An escrow kept in its beneficiary's record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Inline {
-    pub trustee: Account,
-    pub kind: u8,
-    pub amount: Amount,
-    pub settings: u8,
-}
-
-/// "Anyone may open an escrow of this type, in this token, for any
-/// beneficiary, with these settings."
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Offer {
-    pub kind: u8,
-    pub settings: u8,
-}
-
-/// One account's record for one token.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Record {
-    /// What the account can spend itself.
-    pub own: Amount,
-    /// The total of every escrow it is the trustee of.
-    pub held_for_others: Amount,
-    /// The total of the escrows it is the beneficiary of and may withdraw
-    /// from. With `own`, the most it could bring under its sole control.
-    pub held_for_me: Amount,
-    /// What it does with deposits of this token to its own balance.
-    pub state: State,
-    /// The escrows it may withdraw from that have no tag: at most one per
-    /// trustee and type.
-    pub claimable: Vec<Inline>,
-    /// What it offers as a trustee for this token: at most one per type.
-    pub offers: Vec<Offer>,
-}
-
-impl Record {
-    /// Nothing in it: it need not be stored.
-    pub fn is_empty(&self) -> bool {
-        self.own == 0
-            && self.held_for_others == 0
-            && self.held_for_me == 0
-            && self.state == State::Ask
-            && self.claimable.is_empty()
-            && self.offers.is_empty()
-    }
-    pub fn offer(&self, kind: u8) -> Option<u8> {
-        self.offers.iter().find(|o| o.kind == kind).map(|o| o.settings)
-    }
-    pub fn inline(&self, trustee: Account, kind: u8) -> Option<&Inline> {
-        self.claimable.iter().find(|e| e.trustee == trustee && e.kind == kind)
-    }
-}
-
-/// An escrow with a row of its own.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The row of an address: all that objective state holds of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Row {
     pub amount: Amount,
-    pub settings: u8,
-    /// The memo and data of the transfer that opened it. For a transfer
-    /// that waits, this is how the receiver sees what it is for.
-    pub memo: String,
-    pub data: Vec<u8>,
+    /// `terms` bits.
+    pub terms: u8,
+    /// `orders` bits.
+    pub orders: u8,
+}
+
+impl Row {
+    /// THE REMOVAL RULE. Whether a row at `addr` like this one need not
+    /// be stored: nothing in it, not kept at zero, not frozen, and, for
+    /// an own balance, the default arrival (ask). A standing order for
+    /// merkle events does not keep an empty row.
+    pub const fn is_empty(&self, addr: &Addr) -> bool {
+        self.amount == 0
+            && self.terms & terms::KEEP_ZERO == 0
+            && self.orders & orders::FROZEN == 0
+            && !(addr.is_own() && self.terms & terms::ARRIVAL != 0)
+    }
+    /// The row an own balance starts as: nothing, and ask.
+    pub const fn own() -> Row {
+        Row { amount: 0, terms: terms::OWN, orders: 0 }
+    }
+}
+
+/// What is at an address, for a reader: its row, or for unissued and
+/// retired the token's numbers under their fixed terms (only where the
+/// address names the token's issuer). `None`: nothing is stored there.
+pub fn at<L: Ledger + ?Sized>(l: &L, token: Tid, addr: &Addr) -> Option<Row> {
+    if addr.is_of_token() {
+        let t = l.token(token)?;
+        if t.issuer == 0 || addr.trustee != t.issuer || addr.beneficiary != t.issuer || addr.tag != 0 {
+            return None;
+        }
+        return Some(if addr.kind == kind::UNISSUED {
+            Row { amount: t.max_issued - t.issued, terms: terms::UNISSUED, orders: 0 }
+        } else {
+            Row { amount: t.retired, terms: terms::RETIRED, orders: 0 }
+        });
+    }
+    l.row(token, addr)
 }
 
 /// The kinds of image an icon may be.
@@ -226,14 +198,19 @@ pub trait Ledger {
     fn set_token(&mut self, token: &Token);
     fn icon(&self, token: Tid) -> Option<Hash>;
     fn set_icon(&mut self, token: Tid, hash: Option<Hash>);
-    /// `None`: no record, which is an empty one.
-    fn record(&self, account: Account, token: Tid) -> Option<Record>;
-    /// `None` removes it.
-    fn set_record(&mut self, account: Account, token: Tid, record: Option<&Record>);
-    /// An escrow that has a row of its own. `None`: no such row.
+    /// The row of an address. `None`: no such row. Never asked for
+    /// unissued or retired, which are the token's.
     fn row(&self, token: Tid, addr: &Addr) -> Option<Row>;
-    /// `None` removes it.
-    fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>);
+    /// Writes the row of an address; `None` removes it. `existed` says
+    /// whether a row was stored there before this write: the caller has
+    /// read it. (On chain the list of what a trustee holds is a display
+    /// index outside objective state, written only when a row is made
+    /// or removed; this is how it knows without reading.)
+    fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>, existed: bool);
+    /// The terms `trustee` offers for escrows of `kind` in `token`.
+    fn offer(&self, trustee: Account, token: Tid, kind: u8) -> Option<u8>;
+    /// `None` withdraws the offer.
+    fn set_offer(&mut self, trustee: Account, token: Tid, kind: u8, terms: Option<u8>);
 
     /// The record of `account`'s list of tokens (see `owned`) that holds
     /// `token` if any does: the one with the greatest lowest-number not
@@ -271,6 +248,9 @@ pub trait Ledger {
 
     /// Emits an event to its readers.
     fn emit(&mut self, audience: Audience, event: Event);
+    /// Emits the merkle event of a transfer: consensus, provable to
+    /// another chain.
+    fn prove(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8]);
 }
 
 /// A stretch of one of an account's lists, in the order of the list's
@@ -323,33 +303,32 @@ pub fn take_rows<K, T>(stretch: impl DoubleEndedIterator<Item = (K, T)>, limit: 
     Rows { rows, more }
 }
 
-/// The key of an escrow with a row of its own in its beneficiary's list:
-/// token, trustee, type, tag.
-pub type HeldKey = (Tid, Account, u8, u128);
-/// The key of a waiting transfer in the list of one of its two accounts:
-/// token, the other account, tag.
-pub type WaitKey = (Tid, Account, u128);
+/// The key of a row in one of its two accounts' lists: token, the OTHER
+/// account of the address, kind, tag.
+pub type RowKey = (Tid, Account, u8, u128);
 
-/// Where an escrow with a row of its own is in its beneficiary's list.
-pub const fn held_key(token: Tid, addr: &Addr) -> HeldKey {
+/// Where a row is in its beneficiary's list.
+pub const fn mine_key(token: Tid, addr: &Addr) -> RowKey {
     (token, addr.trustee, addr.kind, addr.tag)
+}
+/// Where a row is in its trustee's list.
+pub const fn held_key(token: Tid, addr: &Addr) -> RowKey {
+    (token, addr.beneficiary, addr.kind, addr.tag)
 }
 
 /// One account's rows, for the queries that start a view and page through
 /// what an account has. Each list is one account's, is in the order of
-/// its key, token first, and is read a [`Slice`] at a time.
+/// its key, token first, and is read a [`Slice`] at a time. No action
+/// reads these.
 pub trait LedgerRead: Ledger {
-    /// The account's balance records, by token.
-    fn records_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, Record>;
-    /// The escrows with rows of their own that the account is the
-    /// beneficiary of, other than transfers that wait.
-    fn held_for(&self, beneficiary: Account, slice: &Slice<HeldKey>) -> Rows<HeldKey, Row>;
-    /// The transfers that wait for the account to accept them; the key's
-    /// account is the sender.
-    fn waiting_for(&self, beneficiary: Account, slice: &Slice<WaitKey>) -> Rows<WaitKey, Row>;
-    /// The transfers the account sent to others that still wait; the
-    /// key's account is the receiver.
-    fn waiting_from(&self, trustee: Account, slice: &Slice<WaitKey>) -> Rows<WaitKey, Row>;
+    /// The rows the account is the beneficiary of: its own balance, what
+    /// is held for it, what waits for it. The key's account is the
+    /// trustee.
+    fn mine(&self, account: Account, slice: &Slice<RowKey>) -> Rows<RowKey, Row>;
+    /// The rows the account is the trustee of for somebody else: what it
+    /// holds for others, what it sent that waits. The key's account is
+    /// the beneficiary.
+    fn held_by(&self, account: Account, slice: &Slice<RowKey>) -> Rows<RowKey, Row>;
     /// The tokens the account controls and those offered to it, by
     /// number; `true` for one that is only offered.
     fn owned_of(&self, account: Account, slice: &Slice<Tid>) -> Rows<Tid, bool>;

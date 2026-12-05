@@ -409,3 +409,112 @@ All **chosen, to confirm**.
 - **Genesis, Invite, Credentials' test:** the same three mechanical changes.
 - **Exchange:** it calls the old `tokens` service, not this one; nothing changes for it
   here. Its balances are the model for the long-lived escrow in the table.
+
+## Withdraw delay (design only; not built)
+
+**owner:** "an extra feature on an escrow is a withdraw timelock; any funds moving out must
+go into a new escrow that is recallable by the sender for a configured length of time; then
+after that time the receiver can claim it. An optional field on the escrow balance sets the
+'delay on withdraw' and 'delay until accept'.. so if I configure my savings account to have
+a 1 day delay on withdraw, any money I send out gets put into a new escrow that is 1 way
+back to me until the delay, then 1 way to the receiver after the delay... goal is to
+protect an account against sudden withdraws by hackers, gives me time to recover and
+reclaim any initiated transfers."
+
+Everything below is a proposal, **to confirm**. Nothing of it is in the code; the row
+layout leaves room for it.
+
+### Fields
+
+Two more bits of `orders` say that a row carries optional fields after `orders`. A row with
+neither bit is the ten bytes it is today (amount 8, terms 1, orders 1): the fields cost
+nothing where they are not used, and no second row is read for them.
+
+| `orders` bit | the row then also holds | bytes |
+|---|---|---|
+| 0x08 `DELAYS` | `delay` (seconds, u32): the delay on withdraw. `next_delay` and `next_at` (u32 each): a shorter delay that has been asked for, and the time it takes effect; both 0 for none | 12 |
+| 0x10 `TIMED` | `release_at` (seconds, u32): "delay until accept". `origin_kind` (u8) and `origin_tag` (16 bytes): the row the funds came from | 21 |
+
+Time is the block's, in seconds. Nothing happens at the release moment: no timer, no write.
+
+### The rule, in four lines
+
+1. **Setting a delay** (`setDelay(token, address, seconds)`, not a transfer): by the account
+   of an address `{a, a, kind[, tag]}`, its own balance or a pocket of its own ("my savings
+   account"). A longer delay takes effect at once. A shorter one, or none, is written as
+   `next_delay` with `next_at` = now + the delay in force, and takes effect then: a thief
+   with the key cannot remove the delay faster than the delay itself.
+2. **A transfer out of a row that `DELAYS`**, whatever its destination, does not arrive. The
+   funds go to a temporary escrow `{sender, receiver, waiting, tag}` that is `TIMED`:
+   `release_at` = now + the delay in force, origin = the row they left. The receiver is the
+   account that would have controlled the funds at the destination: the account of an own
+   balance, the trustee of an escrow, the issuer for the retired address. The destination's
+   arrival rule (accept, ask, reject, frozen, the third-party bit) is not consulted at the
+   send, and the receiver's row is not read: arrival is decided when the receiver claims.
+3. **On a `TIMED` row the time picks which withdraw bit is live:** before `release_at` only
+   the trustee withdraws, and only to the origin row (a thief cannot "reclaim" to somewhere
+   else); at or after it only the beneficiary does, to where it likes. Whole only, as every
+   transfer that waits.
+4. **Reclaim and claim are ordinary transfers** out of that escrow (decision 9: two
+   transfers, two memos, two history events, linked by the escrow's address).
+
+### What a thief with the key could try
+
+| attempt | answer |
+|---|---|
+| shorten or remove the delay, then withdraw | line 1: the change waits out the old delay; the owner sees `next_delay` and cancels it by setting the delay again |
+| leave by another door: a deposit into an escrow, fuel, a burn, an offer of its own | line 2 covers every transfer whose `from` is the row, whatever `to` is. An offer moves no funds |
+| reclaim a delayed transfer to an address of its own | line 3: a reclaim lands only at the origin row |
+| move the funds before the owner notices by sending to itself | the send is delayed like any other; the owner reclaims with the same key, or a recovered one |
+| spend the balance on fees | billing takes fuel from the fuel escrow, whose trustee is the billing service; that row has no delay. What can be burnt this way is what was already bought as fuel |
+
+**Fees.** Buying fuel from a delayed row is itself delayed. Recommended: no exemption in the
+rule. An account puts the delay on a savings pocket `{a, a, savings}` and keeps an own
+balance for spending and fuel; a wallet that puts a delay on an own balance keeps the fuel
+topped up from it ahead of need. An exemption "for the fuel kind, up to an amount" would be
+a door of exactly the kind line 2 closes.
+
+**The issuer** is not bound by the delay or by `release_at`, as with the freeze bit, unless
+the token has denied it the right. **A freeze** binds a `TIMED` row like any other: frozen,
+it is neither reclaimed nor claimed.
+
+**Two sends to one receiver while one waits** are two escrows: the tag is made from the
+transaction's id. Two sends alike in everything within one transaction share a row, as
+today, and its `release_at` is the later of the two (they are equal).
+
+### After release
+
+- Only the receiver claims (recommended). Nobody else lands the funds for it: the receiver's
+  consent stays what it is for any transfer that waits, and nothing has to be written when
+  the time passes. A receiver that does nothing leaves the funds claimable for ever; the
+  sender cannot take them back after `release_at`.
+- **Proof of irreversibility** for a delayed transfer is the merkle event of the claiming
+  transfer (the sender's `SET_ORDER` on the send puts its standing order on the temporary
+  escrow, so the claim is proven without the receiver asking). The sending event with the
+  passing of `release_at` proves only that the sender can no longer reclaim.
+
+### Cost
+
+| case | gets | writes |
+|---|---|---|
+| a send from a row that delays | 2 (the row; the temporary escrow) and the transaction's id | 2, and 1 display-index write |
+| a reclaim | 2 (the escrow; the origin row) | 2, and 1 display-index remove |
+| a claim | 2 (the escrow; the receiver's balance) | 2, and 1 display-index remove |
+| any transfer between rows that use neither bit | as section (f): no field, no read, no byte more |
+
+### To confirm
+
+1. A delay is set only on an address whose trustee and beneficiary are one account (own
+   balance, own pocket). That is what lets the origin be 17 bytes and the reclaim rule be
+   "back to the sender's own row". A delay on what a trustee holds for somebody else (an
+   exchange balance that only pays out after a day) would need the whole origin address and
+   a decision on which party the delay protects.
+2. The temporary escrow is of the waiting kind with `TIMED`, not a new kind.
+3. Who the receiver is where the destination is an escrow or retired (line 2).
+4. Arrival is decided at the claim, not at the send; so a send from a delayed row to an
+   account that rejects the token succeeds and can never be claimed into that balance (the
+   receiver can pass it on, or the sender reclaims in time).
+5. No fuel exemption; no permissionless landing after release.
+6. Times in seconds as u32; the delay capped (a year?) so that a mistyped delay cannot lock
+   funds for ever.
+7. Lengthening is immediate and also cancels a pending shortening.
