@@ -480,3 +480,304 @@ fn the_commits_of_a_run_are_paid_over_several_calls() {
     assert!(chain.commit_index() + 2 >= chain.get_head().blockNum);
     eprintln!("{calls} calls paid the commits of {blocks} blocks, {owed_checkpoints} checkpoints among them");
 }
+
+/// The block of a frame with one bit of its producer's signature changed
+/// (the block's id is the same). `None`: the chain's blocks are not signed.
+fn with_changed_signature(frame: &[u8]) -> Option<psinode_net::Message> {
+    let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+        panic!("a block");
+    };
+    let mut signed = m.block.decode().unwrap();
+    let last = signed.signature.len().checked_sub(1)?;
+    signed.signature[last] ^= 1;
+    Some(psinode_net::Message::Block(psinode_net::BlockMessage {
+        block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)),
+    }))
+}
+
+/// Which signatures a node in catch-up verifies: as a light client, the
+/// blocks where the producers change, and the last block it has, which
+/// stands for the blocks it builds on. A changed signature on a block
+/// between is not noticed (the block is the same block: its id is over the
+/// header, and the header is what the next block links to); on the last
+/// block it is, before anything is executed.
+#[test]
+fn signatures_are_verified_where_the_producers_change_and_at_the_end() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["single/tap-a.p2pcap"], false);
+    let all = frames.blocks.len();
+    let (expected, _) = sync(&frames, all, false, false);
+    let run = |bad: usize, catch_up: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = node(dir.path(), OpenMode::CreateNew, catch_up);
+        for (i, (_, frame)) in frames.blocks.iter().enumerate() {
+            if i == bad {
+                let Some(message) = with_changed_signature(frame) else { return None };
+                node.harness.recv(0, message).unwrap();
+            } else {
+                node.feed(frame);
+            }
+        }
+        node.settle();
+        let chain = &node.harness.node.chain;
+        Some((
+            chain.get_head().blockNum,
+            *chain.get_head_state().block_id(),
+            chain.signatures_verified,
+            chain.signatures_by_link,
+            node.harness.disconnected.len(),
+        ))
+    };
+    if !signed(&frames) {
+        return;
+    }
+    // A block between: taken on its link, unless the node's run happened
+    // to end with it (runs are sized by time), in which case it is the
+    // block that is verified and it is refused. Three blocks in a row
+    // cannot all end a run.
+    let mut unnoticed = 0;
+    for at in [all / 2, all / 2 + 1, all / 2 + 2] {
+        let middle = run(at, true).unwrap();
+        let num = frames.blocks[at].0;
+        eprintln!("a changed signature on block {num}: head {}, {} signatures verified, {} by link", middle.0, middle.2, middle.3);
+        if middle.1 == expected.head {
+            unnoticed += 1;
+            assert!(middle.3 > 0, "blocks are taken on their links");
+        } else {
+            assert_eq!(middle.0, num - 1, "a block that ended a run is refused, what it builds on is not");
+        }
+    }
+    assert!(unnoticed > 0, "a changed signature between is not noticed");
+    let last = run(all - 1, true).unwrap();
+    eprintln!("a changed signature on the last block: head {}, {} verified, {} by link", last.0, last.2, last.3);
+    assert_eq!(last.0, frames.blocks[all - 1].0 - 1, "the last block is refused, what it builds on is not");
+    // The node that verifies every block refuses both when they come.
+    let plain = run(all / 2, false).unwrap();
+    assert_eq!(plain.0, frames.blocks[all / 2].0 - 1);
+    assert_eq!(plain.4, 1, "and disconnects who sent it");
+}
+
+fn id_of(frame: &[u8]) -> Checksum256 {
+    let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+        panic!("a block");
+    };
+    psibase::block_id(&m.block.decode().unwrap().block.header)
+}
+
+/// A block P taken on its hash link whose signature turns out wrong, and a
+/// block C that builds on it and was verified when it came (it changes the
+/// consensus): both go, the node stays on the block before P, and when the
+/// genuine P and C come the node goes on.
+#[test]
+fn what_builds_on_a_refused_block_goes_with_it() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["single/tap-a.p2pcap"], false);
+    if !signed(&frames) {
+        return;
+    }
+    // A P whose header changes nothing, followed by a C whose header does
+    // (so C is verified when it comes, and does not stand for P).
+    let when = changes_the_consensus(&frames);
+    let p = (1..when.len() - 1)
+        .find(|&i| !when[i] && when[i + 1] && with_changed_signature(&frames.blocks[i].1).is_some())
+        .expect("a signed block that changes nothing before one that changes the consensus");
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = node(dir.path(), OpenMode::CreateNew, true);
+    for (_, frame) in &frames.blocks[..p] {
+        node.feed(frame);
+    }
+    node.harness.recv(0, with_changed_signature(&frames.blocks[p].1).unwrap()).unwrap();
+    node.feed(&frames.blocks[p + 1].1);
+    node.settle();
+    let (p_id, c_id) = (id_of(&frames.blocks[p].1), id_of(&frames.blocks[p + 1].1));
+    {
+        let chain = &node.harness.node.chain;
+        assert_eq!(chain.get_head().blockNum, frames.blocks[p].0 - 1, "the head is the block before P");
+        assert!(chain.get_state(&p_id).is_none() && chain.get_state(&c_id).is_none(), "P and C are gone");
+    }
+    // The genuine blocks, and the rest.
+    for (_, frame) in &frames.blocks[p..] {
+        node.feed(frame);
+    }
+    node.settle();
+    let (expected, _) = sync(&frames, frames.blocks.len(), false, false);
+    assert_eq!(*node.harness.node.chain.get_head_state().block_id(), expected.head);
+    eprintln!("P is block {}, C is block {}: both refused, then accepted", frames.blocks[p].0, frames.blocks[p + 1].0);
+}
+
+/// The block of a frame, changed by `change` (anything in the header makes
+/// it another block, with another id, that the signature is not of).
+fn changed(frame: &[u8], change: impl FnOnce(&mut psibase::SignedBlock)) -> (Checksum256, psinode_net::Message) {
+    let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+        panic!("a block");
+    };
+    let mut signed = m.block.decode().unwrap();
+    change(&mut signed);
+    let id = psibase::block_id(&signed.block.header);
+    let message = psinode_net::Message::Block(psinode_net::BlockMessage {
+        block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)),
+    });
+    (id, message)
+}
+
+/// For each block, whether its header changes something of the consensus
+/// (true: it announces new producers, or its consensus state is not the
+/// block before's). Such a block is always verified itself, and so is the
+/// block before it; which of the others are taken on their links depends
+/// on how the node's runs fall. (The first block counts as a change.)
+fn changes_the_consensus(frames: &Frames) -> Vec<bool> {
+    let headers: Vec<psibase::BlockHeader> = frames
+        .blocks
+        .iter()
+        .map(|(_, frame)| {
+            let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+                panic!("a block");
+            };
+            m.block.decode().unwrap().block.header
+        })
+        .collect();
+    (0..headers.len())
+        .map(|i| i == 0 || headers[i].newConsensus.is_some() || headers[i].consensusState != headers[i - 1].consensusState)
+        .collect()
+}
+
+/// A stretch of blocks with wrong signatures and no validly signed block
+/// on top: nothing of it is executed, published or kept.
+#[test]
+fn a_forged_stretch_with_no_valid_block_on_top_is_not_executed() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["single/tap-a.p2pcap"], false);
+    if !signed(&frames) {
+        return;
+    }
+    let when = changes_the_consensus(&frames);
+    // Twenty blocks in a row whose headers change nothing.
+    let start = (1..frames.blocks.len() - 20)
+        .find(|&i| when[i..i + 20].iter().all(|v| !v))
+        .expect("twenty blocks in a row that change nothing of the consensus");
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = node(dir.path(), OpenMode::CreateNew, true);
+    for (_, frame) in &frames.blocks[..start] {
+        node.feed(frame);
+    }
+    node.settle();
+    let before = node.what();
+    assert_eq!(before.head_num, frames.blocks[start].0 - 1);
+    let executed = node.harness.node.chain.blocks_executed;
+    for (_, frame) in &frames.blocks[start..start + 20] {
+        node.harness.recv(0, with_changed_signature(frame).unwrap()).unwrap();
+    }
+    node.settle();
+    assert_eq!(node.what(), before, "the head, the state and the commit point are where they were");
+    assert_eq!(node.harness.node.chain.blocks_executed, executed, "nothing was executed");
+    for (_, frame) in &frames.blocks[start..start + 20] {
+        assert!(node.harness.node.chain.get_state(&id_of(frame)).is_none(), "none of the stretch is kept");
+    }
+    // The genuine blocks are taken afterwards.
+    for (_, frame) in &frames.blocks[start..] {
+        node.feed(frame);
+    }
+    node.settle();
+    let (expected, _) = sync(&frames, frames.blocks.len(), false, false);
+    assert_eq!(*node.harness.node.chain.get_head_state().block_id(), expected.head);
+}
+
+/// Two blocks on the same block inside a stretch, one of them forged (a
+/// changed header under the genuine block's signature): the forged one is
+/// refused when the run is settled, the genuine branch is executed.
+#[test]
+fn a_forged_branch_inside_a_stretch_is_refused_and_the_other_is_taken() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["single/tap-a.p2pcap"], false);
+    if !signed(&frames) {
+        return;
+    }
+    let when = changes_the_consensus(&frames);
+    let at = (1..frames.blocks.len() - 4)
+        .find(|&i| when[i..i + 4].iter().all(|v| !v))
+        .expect("blocks in a row that change nothing of the consensus");
+    let (expected, _) = sync(&frames, frames.blocks.len(), false, false);
+    // The forged sibling comes before the genuine block, and after it.
+    for forged_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = node(dir.path(), OpenMode::CreateNew, true);
+        let mut forged_id = None;
+        for (i, (_, frame)) in frames.blocks.iter().enumerate() {
+            let forge = |node: &mut Node| {
+                let (id, message) = changed(frame, |b| b.block.header.time = psibase::TimePointUSec::from_ticks(b.block.header.time.ticks() + 1));
+                node.harness.recv(0, message).unwrap();
+                id
+            };
+            if i == at && forged_first {
+                forged_id = Some(forge(&mut node));
+            }
+            node.feed(frame);
+            if i == at && !forged_first {
+                forged_id = Some(forge(&mut node));
+            }
+        }
+        node.settle();
+        let forged_id = forged_id.unwrap();
+        assert_ne!(forged_id, id_of(&frames.blocks[at].1));
+        let chain = &node.harness.node.chain;
+        assert_eq!(*chain.get_head_state().block_id(), expected.head, "the genuine chain is the head");
+        assert!(chain.get_state(&forged_id).is_none_or(|s| s.invalid), "the forged block is refused");
+        assert!(node.harness.disconnected.is_empty());
+    }
+}
+
+/// Around every change of the consensus (a producer's key, the set of
+/// producers, CFT to BFT and back) the blocks are verified themselves: a
+/// wrong signature on a block that is verified when it comes, or on the
+/// block before one, never gets the node past that block.
+#[test]
+fn a_wrong_signature_next_to_a_change_of_the_consensus_is_refused() {
+    let Some(corpus) = corpus() else { return };
+    let frames = frames(&corpus, &["cluster/relay-c-b.p2pcap", "cluster/relay-c-a.p2pcap"], true);
+    if !signed(&frames) {
+        return;
+    }
+    let when = changes_the_consensus(&frames);
+    let mut tried = 0;
+    let mut links = 0;
+    for i in 1..frames.blocks.len() {
+        // It changes the consensus, or the block after it does.
+        let next_to_a_change = when[i] || when.get(i + 1).copied().unwrap_or(true);
+        if !next_to_a_change {
+            links += 1;
+            continue;
+        }
+        let Some(bad) = with_changed_signature(&frames.blocks[i].1) else { continue };
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = node(dir.path(), OpenMode::CreateNew, true);
+        for (_, frame) in &frames.blocks[..i] {
+            node.feed(frame);
+        }
+        // (A block that is refused when it comes is an error of the peer.)
+        let _ = node.harness.recv(0, bad);
+        for (_, frame) in &frames.blocks[i + 1..] {
+            let _ = node.harness.recv_frame(0, frame);
+        }
+        node.settle();
+        let head = node.harness.node.chain.get_head().blockNum;
+        assert!(head < frames.blocks[i].0, "block {} has a wrong signature and the head is {head}", frames.blocks[i].0);
+        tried += 1;
+    }
+    eprintln!("{tried} blocks at or just before a change of the consensus each refused with a wrong signature; {links} other blocks");
+    assert!(tried >= 4 && links > 0);
+}
+
+/// Whether the chain's blocks carry signatures (the first block of a chain
+/// never does). A chain without them cannot show what these tests are
+/// about: SKIPPED, or a failure with `PSINODE_REQUIRE=1`.
+fn signed(frames: &Frames) -> bool {
+    let signed = with_changed_signature(&frames.blocks.last().unwrap().1).is_some();
+    if !signed {
+        assert!(
+            std::env::var_os("PSINODE_REQUIRE").is_none_or(|v| v != "1"),
+            "PSINODE_REQUIRE=1: the blocks of this chain are not signed"
+        );
+        eprintln!("SKIPPED: the blocks of this chain are not signed");
+    }
+    signed
+}
