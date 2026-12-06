@@ -123,6 +123,21 @@ fn main() -> ExitCode {
             1
         }
     };
+    // C++ `main`, the end of its loop: a restart asked for through x-admin
+    // (`POST /shutdown` with `restart`). The node has stopped and closed
+    // its database; the process is replaced by a new one on the same
+    // database (`admin_config.rs`).
+    if code == 0 {
+        if let Some(restart) = psinode::admin_config::take_restart(&startup.root.join("config")) {
+            let args = psinode::admin_config::restart_arguments(&options.command_line, &restart);
+            log::info!(target: "psinode", "{}", if restart.args.soft { "Soft restart (a new process, as every restart of psinode-rs)" } else { "Restart" });
+            psinode::logging::shutdown();
+            let program = std::env::args_os().next().unwrap_or_else(|| "psinode-rs".into());
+            let error = psinode::admin_config::exec_restart(&program, &options.database, &args);
+            eprintln!("psinode: restart failed: {}: {error}", program.to_string_lossy());
+            return ExitCode::FAILURE;
+        }
+    }
     psinode::logging::shutdown();
     ExitCode::from(code as u8)
 }

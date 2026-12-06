@@ -459,6 +459,28 @@ void ConfigFile::keep(std::string_view section, std::string_view key)
    }
 }
 
+bool ConfigFile::has(std::string_view section, std::string_view key) const
+{
+   auto pos = keys.find(fullKey(section, key));
+   return pos != keys.end() && !pos->second.enabled.empty();
+}
+
+void ConfigFile::keepIf(const std::function<bool(std::string_view fullKey)>& pred)
+{
+   for (const auto& [key, info] : keys)
+   {
+      if (!pred(key))
+         continue;
+      for (auto location : info.enabled)
+      {
+         // (a line that was set or kept already is empty)
+         std::string& ins = insertions[location + 1];
+         ins              = lines[location] + ins;
+         lines[location].clear();
+      }
+   }
+}
+
 std::size_t ConfigFile::findSection(std::string_view section)
 {
    auto iter = sectionInsertPoints.find(section);
@@ -487,6 +509,10 @@ void ConfigFile::set(std::string_view                             section,
    auto pos = keys.find(fullKey(section, key));
    if (pos == keys.end())
    {
+      // No value and no line: nothing to write. (It wrote the comment
+      // alone, once more at every rewrite: x-admin sends `peer: []`.)
+      if (values.empty())
+         return;
       // figure out where to insert the new key
       std::string& line = insertions[findSection(section)];
       if (!comment.empty())

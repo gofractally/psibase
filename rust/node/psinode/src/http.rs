@@ -169,6 +169,8 @@ impl Http {
             .with_native_defaults();
         // T23: push_boot and the key endpoints of a node that produces.
         crate::producer::install_native_endpoints(&mut http, hooks);
+        // Configuration changes, restart and shutdown through x-admin.
+        crate::admin_config::AdminConfig::new(options, startup).install(&mut http);
         // C++ `node.chain().onChangeNextTransaction(...)`: r-transact has
         // transactions for the producer. With `socket_p2p` below this is
         // the node's part of the database callbacks; `psinode-http` adds

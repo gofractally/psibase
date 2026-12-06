@@ -152,6 +152,11 @@ pub struct HttpConfig {
     /// gofractally/psibase#2396). `None`: the node has none, and the
     /// targets are not found.
     pub health: Option<crate::health::Health>,
+    /// C++ `ForkDb::onValidateHostConfig`: checks the bytes of a
+    /// `HostConfigRow` before a service's write of it is stored; the error
+    /// is the reason the write fails with. `None`: any row of the right
+    /// format is stored.
+    pub validate_host_config: Option<Rc<dyn Fn(&[u8]) -> std::result::Result<(), String>>>,
     /// A service changed the host configuration.
     pub on_host_config: Option<OnHostConfig>,
     /// A service asked the node to stop.
@@ -187,6 +192,7 @@ impl HttpConfig {
             socket_p2p: None,
             next_transaction: None,
             health: None,
+            validate_host_config: None,
             on_host_config: None,
             on_shutdown: None,
         }

@@ -1,0 +1,196 @@
+# Configuration changes, restart and shutdown through x-admin
+
+What the admin pages (`packages/local/XAdmin`, gofractally/psibase#2395) ask
+of a node, how the C++ `psinode` answers, and what `psinode-rs` does
+(`src/admin_config.rs`; gofractally/psibase#2389, gap 2). Where the two
+differ on purpose it says **Rust:**.
+
+## The path
+
+x-admin is a wasm service on the node. It has no native call for any of
+this: it writes a row of the node-local (subjective) database, and the
+node reacts to the write.
+
+| Request (host `x-admin.<host>`, administrator only) | x-admin (`XAdmin.cpp`) | Row | The node |
+|---|---|---|---|
+| `GET /config` | `readConfig`: the `host` member of the document, flattened, plus `p2p`, `hosts`, `peers` from its own `AdminOptionsRow` | reads `HostConfigRow` | nothing |
+| `PUT /config` (JSON, the object `GET` gave, edited) | `writeConfig`: every member but `p2p`, `hosts`, `peers` goes to `host` as it came; those three go to `service.config` as `p2p`, `host`, `peer`; `service.argv` is not written | writes `HostConfigRow` | checks the row before it is stored; then applies it (below) |
+| `POST /shutdown` `{"restart"?, "force"?, "soft"?}` | writes the arguments: `restart` = the node's unknown command-line arguments without `--admin-reset-passkey`, `soft`, `deadline` = now + 10 s (`force`: now) | writes `PendingShutdownRow` | stops; with `restart`, starts again (below) |
+
+The reply to `PUT /config` is 200 as soon as the row is stored. The node
+applies it afterwards; a config file that could not be written does not
+reach the page (C++: nor the log).
+
+The administrator is the unix socket, or a session of the admin passkey, or
+a chain account in x-admin's list (`XAdmin::checkAuth`); none of that is
+the node's.
+
+## The document
+
+`HostConfigRow::config` is JSON text:
+
+```json
+{"host": {"producer": "prod", "pkcs11_modules": [], "listen": [{"protocol": "http", "address": "0.0.0.0", "port": 8080}],
+          "tls": {"certificate": "", "key": "", "trustfiles": []},
+          "http_timeout": 4000000, "service_threads": 4,
+          "loggers": {"stderr": {"type": "console", "filter": "Severity >= info", "format": "..."}}},
+ "service": {"argv": ["--host", "psibase.localhost"], "config": {"p2p": "off", "host": ["psibase.localhost"], "peer": []}}}
+```
+
+The node writes it when it starts (from its options) and reads it when a
+service writes it. No key and no passphrase is ever in it: `key` is not a
+member (`tls.key` is a file name).
+
+**The check before the write** (C++ `onValidateHostConfig`,
+`parseCombinedConfig`): the row is PSSZ of a `HostConfigRow`, the document
+reads as the structure above (every member of `host` but `http_timeout` is
+required; unknown members are skipped), each `listen` entry is a listen
+spec, `loggers` is a logger configuration. A row that fails is not stored
+and the service's write fails with the reason, which x-admin answers the
+`PUT` with.
+
+**Rust:** also refused: a negative `http_timeout`, and more
+`service_threads` than the store has sessions for. The C++ node stores
+both and then fails (plan table: "`http_timeout: -1` and a huge
+`service_threads` take the node down").
+
+## What a change does
+
+| Option | C++ | Rust |
+|---|---|---|
+| `loggers` | replaced live (`loggers::configure`) | replaced live, only if they changed (`admin_config::reload_loggers`); loggers that cannot be started leave the old ones running, and it is logged |
+| `http_timeout` | live (the idle timeout of connections) | live (`psinode-http`, as before) |
+| `producer` | live (`set_producer_id`) | live (`admin_config::take_producer_change`, read by the node thread after each turn of its loop) |
+| `service_threads` | live (`tpool.setNumThreads`) | **at restart**: they are the HTTP threads and the run queue's workers, made when the server starts |
+| `listen` | stored in `http_config->listen`, which nothing reads again: **at restart** | **at restart** (`admin_config::reload_listeners` is the one marked place for a live reload; see "Listeners") |
+| `tls` | stored in variables: at a soft restart, or a restart | at restart |
+| `pkcs11_modules` | live (modules loaded and unloaded) | at restart (hardware keys are not wired into the node: gap 8) |
+| `service.config` (`p2p`, `host`, `peer`) | x-admin's and x-peers' own rows: live | the same services: live |
+| the config file | rewritten | rewritten |
+
+What applies at a restart is logged when the change is made ("... changed:
+written to the config file; it applies when the node restarts").
+
+## The config file rewrite
+
+`<database>/config` is read, edited and written (`ConfigFile`, the same
+editor in both nodes: `libraries/psibase/native/src/ConfigFile.cpp`,
+`psinode-config/src/config_file.rs`).
+
+* **The document's options** are set to the document's values:
+  `producer`, `pkcs11-module`, `listen`, `tls-cert`, `tls-key`,
+  `tls-trustfile`, `http-timeout`, `service-threads`, every
+  `[logger.<name>]` section, and each key of `service.config` (at the top
+  level, or in `[service]` if its name is one of the node's own).
+  A line whose value did not change keeps its spelling; a changed value
+  replaces the line where it stands; a new option is added at the end of
+  its section with a one-line comment; values of a repeated option
+  (`listen`, `host`, `peer`) are matched one by one, kept in the
+  document's order, and those the document no longer has are removed.
+* **An option of the document that the document no longer has** (no
+  producer, a logger that was removed) is commented out (`# producer =
+  prod`), and a `[logger.x]` section left with no key is removed.
+* **Every other line stays as it is**, in its place: comments, blank
+  lines, commented-out options, the options that are read only when the
+  node starts (`key`, `mount`, `database-*`, `usage-*`, `ui-events`,
+  `transaction-traces`, `proof-timeout-ms`, `max-websockets`,
+  `socket-lag-budget`, `consensus-record-wait-*`, `health-*`, the thread
+  options of psinode-rs, ...), and **keys nobody knows**. The order of the
+  file does not change.
+
+  This is the fix of the first rewrite fault, in both nodes
+  (`ConfigFile::keepIf`, `PsinodeConfig::isDocumentKey`). Before it the
+  rewrite kept eleven options by name and commented out everything else
+  that was enabled: one change on the admin page turned off `usage-*`,
+  `ui-events`, `transaction-traces` and the rest at the next start.
+* **A key nobody knows** (not the node's, not `p2p`, `host`, `peer`) no
+  longer stops the node: x-admin logs "Unknown option in the config file:
+  <key> (ignored; the line is kept)" at `warning` when the node starts
+  (`XAdmin::startSession`; a Rust node without services says it itself).
+  This is the fix of the second fault, in the service both nodes run and
+  in `psinode-options` (`AdminOptions`). An unknown *command-line*
+  argument still stops the node ("Unknown option: --x"): that is a typo
+  of the moment, not a line a later version or the other node wrote.
+* Secrets: the only secret a config file holds is `key` (a private key in
+  the clear, written by `POST /native/admin/keys`). The rewrite does not
+  read its value into the document and leaves the lines as they are.
+  Nothing here writes a key or a password anywhere.
+
+**How it is written.** C++: `std::ofstream out(path)` over the file, no
+check; a node that stops in the middle leaves a short or empty config
+file. **Rust:** `psinode_config::atomic::replace_file`: the new text goes
+to `.config.tmp.<pid>` in the same directory with the old file's
+permissions, is flushed (`fsync`), renamed over the config file, and the
+directory is flushed; a symbolic link is followed. On any error the file
+is as it was, the temporary file is removed, the error is logged, and the
+node does not count the configuration as written (see the restart). A
+rewrite that would not change a byte is not written.
+
+## Shutdown and restart
+
+`POST /shutdown` with no `restart`: the node stops listening, finishes the
+requests it has, closes its peers and exits with status 0, "Shutdown" its
+last record. C++: connections that are not done at `deadline` are dropped.
+**Rust:** the stop has its own fixed limit (`run::SHUTDOWN_LIMIT`, 2 s)
+whatever `deadline` and `force` say.
+
+With `restart`: the node stops the same way and then **replaces its own
+process**: `execvp(argv[0], database, arguments...)`, the same pid, no
+supervisor involved and no exit code for one. Both nodes log "Restart"
+first. If the exec fails the C++ exits with status 0 and no word;
+**Rust:** says why on standard error and exits with status 1.
+
+The arguments of the new process are the command line it was started
+with, filtered, then the arguments of the request:
+
+| Argument | C++ | Rust |
+|---|---|---|
+| `--key` | dropped if a key was added through the key endpoint (the file has every key) | the same (decided by comparing the file's `key` lines with those at start) |
+| `--skip-consensus-record-wait` | dropped | dropped |
+| what the node does not know (`--host`, `--peer`, `--p2p`, `--admin-reset-passkey`) | dropped; x-admin gives them back in the request unless the configuration was written through it (then the file has them), never the passkey reset | the same |
+| after a configuration change: the document's options (`-p`, `-l`, `--tls-*`, `--pkcs11-module`, `--http-timeout`, `--service-threads`) | dropped (the file has the new values) | dropped |
+| after a configuration change: every other option (`--database-sync`, `--database-max-size`, `--mount`, ...) | **dropped too**, although no rewrite puts them into the file | **kept** |
+
+`"soft": true` (not sent by the admin page): the C++ runs `run()` again in
+the same process, re-reading the config file but not reconfiguring the
+loggers. **Rust:** a soft restart is a restart (a new process image); it
+is logged as "Soft restart (a new process, ...)".
+
+**Rust:** after a rewrite that failed, the document's options are *not*
+dropped from the command line: the node restarts with what it was started
+with rather than with a file that does not have the change.
+
+## Listeners
+
+Not reloaded live, in either node. `listen` is written to the config file
+and the listeners are opened from it at the next start; the admin page
+says "Changing ports requires a restart". In `psinode-rs` the place for a
+live reload is one function, `admin_config::reload_listeners`, which today
+logs what a restart will do. It is left there because the HTTP server's
+sockets, sessions and timers are being moved off the block thread
+(gofractally/psibase#2277, `claude/http-off-main-2277`).
+
+## Where it is in psinode-rs
+
+| | |
+|---|---|
+| `src/admin_config.rs` | the check, the apply, the restart arguments, the exec; the hooks (`AdminConfig::install`) |
+| `psinode-config/src/atomic.rs` | the file replacement |
+| `psinode-config/src/config_file.rs`, `psinode-options/src/config.rs` | `keep_if`, `is_document_key`, `rewrite_config_file` |
+| `psinode-options/src/options.rs` | `AdminOptions::unknown_keys` |
+| `psinode-http`: `HttpConfig::validate_host_config`, `on_host_config`, `on_shutdown` | where the hooks are called from |
+| `src/main.rs`, `src/run.rs` | the restart after the node has stopped; the producer name |
+
+## Tests
+
+* `cargo test -p psinode-config` (`atomic`, `config_file`), `-p
+  psinode-options` (`config`, `options`, the recorded corpus of the C++
+  node's rewrites), `-p psinode --lib admin_config`.
+* `libraries/psibase/native/tests/ConfigFileTests.cpp` (ctest
+  `ConfigFileTests`).
+* `programs/psinode/tests/test_config.py` (ctest `psinode_test_config`):
+  the two faults and a restart against a running node. It takes
+  `--psinode`, so the same file runs against either node.
+* `live/admin_config_live.py` (ctest `rust-node-live-admin-config`): a
+  running `psinode-rs`, a logger and a setting changed, a refused
+  document, a restart, a shutdown.

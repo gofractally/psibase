@@ -233,7 +233,9 @@ impl Node {
                     }) as Box<dyn Fn()>
                 }),
                 run_queue: Some(Box::new(move || run_queue.set(true))),
-                validate_host_config: None,
+                validate_host_config: node.config.validate_host_config.clone().map(|validate| {
+                    Box::new(move |row: &[u8]| validate(row)) as psinode_native::db::ValidateHostConfig
+                }),
                 host_config: Some(Box::new(move || host_config.set(true))),
                 shutdown: Some(Box::new(move || shutdown.set(true))),
                 // C++ `node.chain().onSocketOpen(service.get_connector())`

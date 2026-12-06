@@ -23,6 +23,12 @@ target_link_directories(MountTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(MountTests psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME MountTests COMMAND MountTests)
 
+# The config file editor (gofractally/psibase#2389): what a rewrite keeps.
+add_executable(ConfigFileTests ConfigFileTests.cpp)
+target_link_directories(ConfigFileTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(ConfigFileTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME ConfigFileTests COMMAND ConfigFileTests)
+
 add_executable(SecretsTests SecretsTests.cpp)
 target_compile_definitions(SecretsTests PUBLIC -DCATCH_CONFIG_ENABLE_ALL_STRINGMAKERS=1)
 target_link_directories(SecretsTests PRIVATE ${ICU_LIBRARY_DIR})

@@ -45,6 +45,10 @@ in --out; the scratch directory is removed when the phase ends, however it
 ends. --out is removed when the phase passes (the reports hold a state dump
 of every node, hundreds of MB) and kept when it fails.
 
+The phase `admin-config` is a script of its own, live/admin_config_live.py
+(one Rust node, no C++ node: configuration changes, restart and shutdown
+through x-admin); it needs only the build and psinode-rs.
+
 `p2p` runs psinode-net/live/p2p_live.py the same way: the ignored tests of
 psinode-net/tests/live.rs against a C++ node it boots; its report is
 --out/report.txt.
@@ -79,6 +83,7 @@ NODE = os.path.abspath(os.path.join(HERE, '..', '..'))
 CAPTURE = os.path.join(NODE, 'psinode-difftest', 'capture', 'capture_chain.py')
 LOG_CAPTURE = os.path.join(NODE, 'psinode-config', 'capture', 'log_capture.py')
 SYNC_LIVE = os.path.join(NODE, 'psinode', 'live', 'sync_live.py')
+ADMIN_CONFIG_LIVE = os.path.join(NODE, 'psinode', 'live', 'admin_config_live.py')
 P2P_LIVE = os.path.join(NODE, 'psinode-net', 'live', 'p2p_live.py')
 LOGGING_LIVE = os.path.join(NODE, 'psinode', 'live', 'logging_live.py')
 
@@ -245,7 +250,26 @@ def passed(out):
     print('passed; removed %s' % out, flush=True)
 
 
+def step_admin_config(args):
+    """The live phase `admin-config`: live/admin_config_live.py, one Rust node
+    and no C++ node (configuration changes, restart and shutdown through
+    x-admin)."""
+    check_build(args.build)
+    need(args.psinode_rs, 'psinode-rs')
+    fresh(args.out)
+    work = scratch('psinode-rs-ci-')
+    try:
+        run([sys.executable, ADMIN_CONFIG_LIVE, '--build', args.build, '--psinode-rs', args.psinode_rs,
+             '--work', work, '--out', args.out, '--artifacts', os.path.join(work, 'artifacts'),
+             '--time-limit', str(args.time_limit)] + args.rest, args.time_limit + 60)
+    finally:
+        remove_scratch(work)
+    passed(args.out)
+
+
 def step_live(args):
+    if args.phase == 'admin-config':
+        return step_admin_config(args)
     check_build(args.build)
     check_tools(args.tools, ('p2p-tap', 'ws-relay', 'snapshot-file', 'p2p-dump', 'psinode-replay'))
     need(args.psinode_rs, 'psinode-rs')

@@ -494,6 +494,14 @@ async fn event_loop(
                 log::info!(target: "psinode", "Shutdown requested by a service");
                 break Exit::Signal;
             }
+            // C++ `node.set_producer_id(config.producer)`: a producer name
+            // changed through x-admin (`admin_config.rs`).
+            if let Some(producer) = crate::admin_config::take_producer_change() {
+                match node.set_producer_id(producer) {
+                    Ok(()) => log::info!(target: "psinode", "Producer name changed through x-admin: {producer}"),
+                    Err(e) => log::error!(target: "psinode", "The producer name was not changed to {producer}: {e:?}"),
+                }
+            }
         }
         // What the peers of the services brought (connections, messages,
         // their ends), until there is nothing more: a message's handling
