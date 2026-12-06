@@ -168,11 +168,12 @@ the directory):
 
 The counter starts at 0 and goes up by one for each file opened; `filename`
 and `target` use the same counter (a file is rotated to the target name
-with the counter it was opened with). When the logger starts, the files in
-the target's directory that match the target pattern (or, with no target,
-the files beside `filename` that match it) are found: they are the rotated
-files from before, they count toward `maxFiles` and `maxSize`, and the
-counter goes on from the highest one found.
+with the counter it was opened with). When the logger starts it reads the
+names in the target's directory (or, with no target, beside `filename`)
+and the counter goes on from the highest one a matching name has, whoever
+made the file: so that the next name is not one that is taken. Which files
+are the logger's own, to count toward `maxFiles` and `maxSize` and to
+delete, is a different question, answered by its manifest ("Collection").
 
 **Differs.**
 * The date in a name is **UTC**. Boost's is local time, although
@@ -257,10 +258,43 @@ skipped. The file being written is not counted. `maxFiles = 0` keeps the
 one just rotated. A file rotated into a directory where its name is taken
 gets a five digit number after its name.
 
-**Differs.** Each logger has its own collector. Boost has one for each
-target directory, shared by every file logger that keeps files there, with
-the smallest of their limits (and limits that are only ever tightened
-while one of them lives).
+**What may be deleted: only what this logger rotated itself.** The names
+of the files it has rotated are kept in a manifest beside them,
+`.<target pattern>.rotated` (with no target, `.<filename pattern>.rotated`),
+one name a line, rewritten (a new file renamed into place) at every
+rotation, read at every start. A file is deleted only if all of these
+hold at that moment:
+
+* its name is in the manifest, written there by a rotation of this logger
+  (this run or an earlier one);
+* the name has no directory part and is one the pattern can make (the
+  date and counter fields are parsed, not globbed);
+* it is a regular file, by `lstat`: a symbolic link is neither followed
+  nor removed;
+* it is in the collector's own directory.
+
+Anything else in the manifest is forgotten and left alone. A file that is
+in the directory and merely has a name the pattern could have made (put
+there by hand, by another program, by another logger) is never counted
+and never deleted. A manifest that is lost or cannot be written costs
+only the collection of those files: they stay until someone removes them.
+A rotated file is not renamed over a file the logger did not rotate
+either: the name gets a number after it.
+
+Why a manifest and not the names: a name can only say that a file LOOKS
+like one of the logger's. `node-%N.log` in a directory an administrator
+points anywhere matches files the node never wrote, and no check of the
+name can tell them apart; the record of what was rotated can.
+
+**Differs.** Boost deletes by scan: when the logger starts, every regular
+file in the target directory whose name matches the pattern becomes the
+collector's (`scan_for_files`, `text_file_backend.cpp:991-1054`, called
+from `log.cpp:1149` with `scan_matching`), and the oldest of them are
+removed at the next rotation (`store_file`, `:922-950`). Also: each logger
+here has its own collector. Boost has one for each target directory,
+shared by every file logger that keeps files there, with the smallest of
+their limits (and limits that are only ever tightened while one of them
+lives).
 
 ### A full disk, and every other failure to write
 
