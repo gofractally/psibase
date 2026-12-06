@@ -468,7 +468,13 @@ pub fn create_snapshot_file(database: &Path, file: &str, options: Options) -> Re
     } else {
         match std::fs::File::create(&target) {
             Ok(f) => {
-                on_disk = f.try_clone().ok();
+                match f.try_clone() {
+                    Ok(again) => on_disk = Some(again),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&target);
+                        return fail(format!("{file}: {e}"));
+                    }
+                }
                 Box::new(std::io::BufWriter::with_capacity(1 << 20, f))
             }
             Err(_) => return fail(format!("Failed to open {file}")),

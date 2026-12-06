@@ -319,6 +319,18 @@ fn drain_actions(
     }
 }
 
+/// A block the fork database did not execute because the store had no room
+/// for it stops the node, whether or not the store's callback reported the
+/// refusal (`storage_full.rs`, `Watch::block_refused`). One comparison per
+/// turn when there is none.
+fn note_block_refused_for_space(node: &Node, storage_full: &crate::storage_full::Watch) {
+    if let Some((id, why)) = node.chain.refused_for_space() {
+        if !storage_full.seen() {
+            storage_full.block_refused(&crate::node::hex(id), why);
+        }
+    }
+}
+
 async fn event_loop(
     node: &mut Node,
     settings: &Settings,
@@ -504,6 +516,7 @@ async fn event_loop(
                 Ok(None)
             }
         };
+        note_block_refused_for_space(node, &storage_full);
         if storage_full.seen() {
             // Nothing more is handled: whatever it is would write too.
             break Exit::StorageFull;
@@ -532,6 +545,7 @@ async fn event_loop(
             loop {
                 // (A block that had no room is offered again by the peer's
                 // next message: without this the turn would not end.)
+                note_block_refused_for_space(node, &storage_full);
                 if storage_full.seen() {
                     break;
                 }
@@ -572,6 +586,7 @@ async fn event_loop(
             crate::logging::critical("psinode", crate::producer::EMBEDDED_FOLLOWER);
             break Exit::ConsensusFailure;
         }
+        note_block_refused_for_space(node, &storage_full);
         match step {
             Ok(Some(exit)) => break exit,
             Ok(None) => {}

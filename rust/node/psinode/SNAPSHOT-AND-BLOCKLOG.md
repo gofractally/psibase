@@ -100,8 +100,9 @@ Nothing is kept unless every step passes.
    start at genesis loads only into a node that already has the block it
    starts at.**
 6. The footer's signatures over the checksum, by the verify services step 5
-   established: at least `n / 3 + 1` (BFT) or 1 (CFT) distinct current
-   producers. A signature that does not verify refuses the file even when
+   established: at least `(n + 2) / 3` (BFT) or 1 (CFT) distinct current
+   producers (`psibase/SnapshotThreshold.hpp`; until
+   gofractally/psibase#2424 both loaders asked for `n / 3 + 1`). A signature that does not verify refuses the file even when
    enough others do. A good signature by a key that is not a producer's is
    reported and not counted.
 
@@ -122,20 +123,24 @@ snapshot). Differences:
 | `-z` | zlib's deflate | another deflate | the compressed bytes differ, what they inflate to is equal; the gzip header (no name, no time, OS 255) is equal |
 | A run that fails | leaves the part it wrote under the file's name | writes beside the file and renames when whole | a partial file must not look like a snapshot |
 | A state without a status row or head | prints `No chain` and reads through an empty optional (`:297-301`) | `No chain`, status 1 | undefined behaviour |
-| Success | prints nothing | one line on stderr; a warning when the file has fewer signatures than `load-snapshot` asks for | see the next section |
+| Success | prints nothing | one line on stderr | |
+| The file on the disk | written and closed | flushed (`fsync`), renamed, and its directory flushed, before the program says it is done | a machine that stops right after must not leave a name without the whole file |
 | A store a node has open | (the engine decides) | refused: the store is locked by its writer | not tried against a running C++ node |
 
 ### C++ oddities that the format inherits (kept; logged for review)
 
-* **Two thresholds.** `create-snapshot` and the node's snapshot transfer
-  ask for `(n + 2) / 3` BFT signatures (`create-snapshot.cpp:305`,
-  `ForkDb.hpp` `ProducerSet::weak_threshold`); `load-snapshot` asks for
-  `n / 3 + 1` (`load-snapshot.cpp:96-99`). They differ when `n` is a
-  multiple of 3: a BFT chain of 3 producers with one signature on its
-  newest checkpoint makes a file that `load-snapshot` refuses (`Not enough
-  block producer signatures on snapshot`) though the same snapshot is
-  accepted over p2p. `create_snapshot::tests::create_and_load_thresholds_...`
-  shows the arithmetic. Not changed on either side.
+* **Two thresholds** (fixed, gofractally/psibase#2424). `create-snapshot`
+  and the node's snapshot transfer asked for `(n + 2) / 3` BFT signatures
+  and both loaders for `n / 3 + 1`, one more when `n` is a multiple of 3: a
+  file the node accepts from a peer was refused by `load-snapshot`. The
+  quorum is `n * 2 / 3 + 1`, so `f = ceil(n / 3) - 1` and one honest signer
+  is `(n + 2) / 3`: the loaders were wrong and now ask for the same.
+  `doc/consensus/vectors/snapshot-signature-threshold.json` pins the number
+  for n = 1..10 and both algorithms; `libraries/net/test/test_vectors.cpp`
+  (the function `create-snapshot` and `load-snapshot` use, and the node's
+  `ProducerSet::weak_threshold`) and
+  `tests/snapshot_threshold_vector.rs` (the Rust loader, writer and node)
+  read it.
 * **The signed checksum is not checked when the file is made**, see above.
 * `lastId` is read before it is set if a change's blocks are all at or
   below a block already copied (`:99-100`, `:150`); the Rust uses zeros.
@@ -191,16 +196,40 @@ snapshot start leaves it in, which both nodes read.
 
 Guarantees, checked before anything is written:
 
-1. `BLOCK` is at most the block of the newest snapshot the node can send
-   (default: exactly that block). A peer behind `BLOCK` gets that snapshot
-   and every block after it. **No such snapshot: nothing is truncated.**
-2. `create-snapshot` without `--blocks` writes the same bytes before and
+1. `BLOCK` is at most the block of the newest snapshot the node can send:
+   a peer behind `BLOCK` gets that snapshot and every block after it. **No
+   such snapshot: nothing is truncated.**
+2. `BLOCK` is at most the last irreversible block of this store: the
+   lower of the head header's `commitNum` and the oldest block the node
+   walks back to from its head when it starts (it reads each of those
+   blocks from the log and stops at the first that is missing). The
+   signatures of a snapshot can reach a node before it has committed the
+   snapshot's block, so 1 alone is not enough. The default is the lower of
+   1 and 2 (`start_for`).
+3. `create-snapshot` without `--blocks` writes the same bytes before and
    after.
-3. A `BLOCK` at or below the present start changes nothing.
+4. A `BLOCK` at or below the present start does not move the start (and
+   finishes a run that was stopped).
 
-The order of writes makes a stop at any point safe: the row first, then
-one stored state at a time, the head last. The store's file does not
-shrink; the space is the store's to reuse.
+The log below `BLOCK` is walked a row at a time; it is not held in memory.
+
+**Order and durability.** The row first, then one stored state at a time,
+the head last (its state under its id, then the published head). A run
+that writes opens the store so that every one of these commits is flushed
+before the next is made, the row's too (`DatabaseConfig::sync_local`, an
+opt-in of the storage adapter that only this tool sets: a node publishes
+node-local data without a flush, and such a publication is not made
+durable by a later flushed one). A stop at any point, of the process or of
+the machine, therefore leaves the row and the first k rewritten states, or
+nothing: never a state without blocks that the row says are there. The
+command run again finishes (`tests/create_snapshot.rs` kills the program
+after the row, after the first state, and between the head's state and
+its publication). A power loss itself was not tried. An error before the
+row is written says "Nothing was truncated"; one after it says that the
+truncation had begun and to run the command again.
+
+The store's file does not shrink; the space is the store's to reuse. The
+program is not part of an installation: nothing packages or starts it.
 
 ## 3. Storage full
 
@@ -244,9 +273,24 @@ The same lines, severity and status. Deliberate differences:
   consensus failure`, the stop it had posted never run (seen in the live
   phase `storage-full`: C++ of 797cca2ef, a follower with a 192 MiB limit).
   The Rust node warns about the block, does not mark it invalid and tries
-  no other fork (`fork_db.rs` `execute_block`: a block that fails after the
-  store refused a write is not known to be a bad block), takes no more
-  messages from peers, and stops.
+  no other fork, takes no more messages from peers, and stops. Which block
+  that is, is decided by **the block's own error**: the store's refusal is
+  a typed error (`psinode-storage` `Error::is_storage_full`,
+  `psinode-native` `Error::StorageFull`) that the failure of the block
+  carries (`BlockFailure::error`) to `fork_db.rs` `execute_fork`, and only
+  that block takes this arm (`Executed::NoRoom`). A block that fails for
+  any other reason is invalid as always, whether or not the store is full
+  or a write of anything else was ever refused (until the review of
+  2026-12-06 the arm read a flag of the store that any refused write on
+  any thread set for good). The fork database remembers the block
+  (`ForkDb::refused_for_space`) and the node's loop stops on it whether or
+  not the store's callback ran (`Watch::block_refused`).
+* A block that fails below a block that later headers made irreversible
+  before it was executed is executed once; everything on it is invalid and
+  the node ends with a consensus failure (`blacklist_subtree`). Before, it
+  was executed again without end, and the C++ `blacklist_subtree`
+  (`ForkDb.hpp:1033-1053`) has the same early end: read, not tried against
+  a C++ node.
 
 * The callback is installed when the store is opened, so a refusal while
   the node starts (reading the head, the start of the HTTP session, the

@@ -118,6 +118,15 @@ pub struct DatabaseConfig {
     /// a C++ power-loss rebuild has no checksum to tell a whole flush from a
     /// partial one.
     pub allow_sync_without_checksums: bool,
+    /// Not in the C++. `false` (the default, and what a node runs with):
+    /// the local root is published without a flush whatever `sync` says.
+    /// `true`: each publication of the local root is flushed as `sync`
+    /// says before the call returns, so that a node-local row is on the
+    /// disk before what is written after it. For an offline tool whose
+    /// writes must become durable in the order they are made
+    /// (`psinode-rs-truncate-block-log`); a publication made without a
+    /// flush is not made durable by a later flushed one.
+    pub sync_local: bool,
 }
 
 impl DatabaseConfig {
@@ -133,6 +142,7 @@ impl DatabaseConfig {
             max_bytes: 0,
             min_free_bytes: 1 << 30,
             allow_sync_without_checksums: false,
+            sync_local: false,
         }
     }
 }
@@ -1250,16 +1260,24 @@ impl WriteSession {
             let writer = self.engine()?;
             state.invoke(|| {
                 tx.primary().set_root(native_of(state, writer, &source)?)?;
-                // The one place a node-local section is committed, and
-                // never flushed, whatever `database-sync` says: the owner's
-                // rule (2026-12-06) is that only the commit of a block takes
-                // the configured level; every other commit is `none`.
-                // A commit made with `none` is not made durable by a later
-                // flushing commit, so at `flush` / `full` node-local rows
-                // can be older than the chain after a power loss, and a
+                // The one place a node-local section is committed, and not
+                // flushed, whatever `database-sync` says: the owner's rule
+                // (2026-12-06) is that only the commit of a block takes the
+                // configured level; every other commit is `none`. The one
+                // exception is a store opened with `sync_local` (an offline
+                // tool that writes node-local rows and no block: see the
+                // field). A commit made with `none` is not made durable by
+                // a later flushing commit, so at `flush` / `full` node-local
+                // rows can be older than the chain after a power loss, and a
                 // store whose node-local record is ahead of its data is
                 // refused (gofractally/psibase#2432: known, deferred).
-                Ok(tx.commit_synced(psitri::SyncMode::None)?)
+                let sync = match state.config.sync {
+                    _ if !state.config.sync_local || state.temporary.load(Ordering::Relaxed) => psitri::SyncMode::None,
+                    Durability::None => psitri::SyncMode::None,
+                    Durability::Flush => psitri::SyncMode::Fsync,
+                    Durability::Full => psitri::SyncMode::Full,
+                };
+                Ok(tx.commit_synced(sync)?)
             })?;
         }
         *locked(&self.read.view.local) = source;

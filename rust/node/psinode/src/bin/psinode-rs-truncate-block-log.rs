@@ -57,16 +57,17 @@ fn main() {
     if positional.len() != 1 {
         usage();
     }
-    // For the test of a kill in the middle only: `row`, or `state:N`.
+    // For the test of a kill in the middle only: `row`, `state:N` or `head`.
     if let Ok(point) = std::env::var("PSINODE_RS_TRUNCATE_ABORT_AFTER") {
         use psinode::truncate_block_log::AbortAfter;
         options.abort_after = match point.split_once(':') {
             None if point == "row" => Some(AbortAfter::Row),
+            None if point == "head" => Some(AbortAfter::HeadState),
             Some(("state", n)) => n.parse().ok().map(AbortAfter::States),
             _ => None,
         };
         if options.abort_after.is_none() {
-            eprintln!("PSINODE_RS_TRUNCATE_ABORT_AFTER: row or state:N");
+            eprintln!("PSINODE_RS_TRUNCATE_ABORT_AFTER: row, state:N or head");
             std::process::exit(2);
         }
     }
