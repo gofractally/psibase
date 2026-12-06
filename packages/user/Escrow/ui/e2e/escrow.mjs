@@ -289,12 +289,21 @@ const PSI = cli?.networkToken() || 0;
 const psi = (amount) => `${amount} PSI`;
 
 /**
- * What the billing service holds for an account as fuel, in the token's
- * smallest unit: the row `{vserver, account, 31}` of the network's token,
- * read with the token service's own action as its trustee, `vserver`
- * (the accounts of this walk sign with passkeys, which the command line
- * does not hold). On a network that bills, the reader pays for its read
- * too: `vserver` is given fuel of its own from the treasury first, once.
+ * What WAITS IN AN ACCOUNT'S FUEL ESCROW, in the token's smallest unit:
+ * the row `{vserver, account, 31}` of the network's token, read with the
+ * token service's own action as its trustee, `vserver` (the accounts of
+ * this walk sign with passkeys, which the command line does not hold). On
+ * a network that bills, the reader pays for its read too: `vserver` is
+ * given fuel of its own from the treasury first, once.
+ *
+ * IT IS NOT THE ACCOUNT'S FUEL (gofractally/psibase#2408). Billing charges
+ * a transaction to a CREDIT it keeps in its own table, and takes the
+ * escrow, whole, into that credit when the credit runs low: at an
+ * account's first billed transaction, and then rarely. The credit is told
+ * to the account alone (`get_resources`, `userResources`), so this walk
+ * cannot read it: it can say that an account was billed (its escrow was
+ * taken), not what a transaction cost. The wallet's fuel line shows both
+ * parts (Tokens2/ui/e2e/addresses.mjs walks that).
  */
 let readerFunded = false;
 const fuelOf = (account) => {
@@ -326,7 +335,7 @@ await step("0a", `the buyer signs up as ${M} and lands on the escrow site`, m, a
 });
 await step("0b", `the seller signs up as ${N}`, n, async () => signUp(n, N));
 await step("0c", `the agent signs up as ${EA}`, ea, async () => signUp(ea, EA));
-await step("0d", "BILLING IS ON: the network has a token and each new account has fuel held for it by the billing service", null, async () => {
+await step("0d", "BILLING IS ON: the network has a token and each new account has fuel waiting in its escrow with the billing service", null, async () => {
     if (!cli) throw new Error("no command-line client (PSIBASE, CHAIN_DIR)");
     if (!PSI) throw new Error("the chain has no network token: it does not bill");
     for (const account of [M, N, EA]) {
@@ -348,11 +357,13 @@ await step("1a", "the agent registers, and is listed with what it says of itself
     await page.click('[data-testid="register"]');
     await main(page).locator('[data-testid="registered"]').waitFor({ timeout: T });
     await main(page).locator(`[data-testid="agent"][data-agent="${EA}"]`).getByText("fair and slow").waitFor({ timeout: T });
+    // The agent's first transaction: billing took its fuel escrow into
+    // its credit to charge it (what it cost is in the credit, not here).
     const after = fuelOf(EA);
-    const charged = fuel[EA] - after;
-    if (!(charged > 0)) throw new Error(`registering cost no fuel (${fuel[EA]} before, ${after} after)`);
+    const taken = fuel[EA] - after;
+    if (!(taken > 0)) throw new Error(`registering was not billed to the agent: its fuel escrow is as it was (${fuel[EA]} before, ${after} after)`);
     fuel[EA] = after;
-    return `the transaction was charged ${charged} of the agent's fuel`;
+    return `the transaction was billed to the agent: ${taken} left its fuel escrow for its credit with the billing service (${after} waits there now)`;
 });
 await step("1b", "the buyer's Agents page lists the agent WITHOUT loading again (the public agentSet event)", m, async (page) => {
     await nav(page, "Agents");
@@ -405,8 +416,8 @@ await step("2a", "the buyer opens a deal of 10 PSI: the deal is stated in full, 
     await expectSteps(page, id, ["release", "dispute", "propose"]);
     await expectHistory(page, [["open", `@${M}`, "opened the deal", psi("10.0000"), "a bicycle"]]);
     await snap(m, "opened");
-    const charged = before - fuelOf(M);
-    return `ticket ${id}; prompts: ${prompts.join(", ") || "none"}${m.promptWords ? `; the prompt said: "${m.promptWords.join(" | ")}"` : ""}; fuel charged for it: ${charged}`;
+    const taken = before - fuelOf(M);
+    return `ticket ${id}; prompts: ${prompts.join(", ") || "none"}${m.promptWords ? `; the prompt said: "${m.promptWords.join(" | ")}"` : ""}; taken from the buyer's fuel escrow into its credit for it: ${taken}`;
 });
 await step("2b", "the seller's My deals shows the new deal WITHOUT loading again, with what is held for it", n, async (page) => {
     const loads = n.loads;
@@ -626,11 +637,14 @@ await step("7c", "the buyer looks for funds set aside for the escrow with no dea
     await main(page).locator('[data-testid="look-set-aside"]').click();
     await main(page).locator('[data-testid="none-set-aside"]').waitFor({ timeout: T });
 });
-await step("7b", "BILLING: what the whole walk cost each account, against the fuel a sign-up starts with", null, async () => {
-    const left = { [M]: fuelOf(M), [N]: fuelOf(N), [EA]: fuelOf(EA) };
-    const spent = (who, start) => `${start - left[who]} of ${start} (${left[who]} left)`;
-    for (const who of [M, N, EA]) if (!(left[who] > 0)) throw new Error(`${who} ran out of fuel`);
-    return `buyer ${spent(M, startFuel[M])}, seller ${spent(N, startFuel[N])}, agent ${spent(EA, startFuel[EA])}`;
+await step("7b", "BILLING: every account of the walk was billed (its fuel escrow was taken into its credit) and none ran out", null, async () => {
+    // Nobody ran out: a transaction its payer's credit and escrow cannot
+    // pay is refused whole, and every step above was applied. What is
+    // left of each credit is told to its account alone.
+    const waits = { [M]: fuelOf(M), [N]: fuelOf(N), [EA]: fuelOf(EA) };
+    const moved = (who, start) => `${start - waits[who]} of ${start} taken into its credit (${waits[who]} waits)`;
+    for (const who of [M, N, EA]) if (!(waits[who] < startFuel[who])) throw new Error(`${who} was never billed: its fuel escrow is as it was at sign-up (${waits[who]})`);
+    return `buyer ${moved(M, startFuel[M])}, seller ${moved(N, startFuel[N])}, agent ${moved(EA, startFuel[EA])}`;
 });
 
 // ---------------------------------------------------------------------
