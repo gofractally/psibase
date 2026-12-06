@@ -161,6 +161,8 @@ namespace psibase
       // The store's health figures for the node's health sampler
       // (storage::database::health): no lock, any thread.
       storage::health_info storageHealth() const noexcept;
+      // storage::database::commit_flushes
+      std::uint64_t storageCommitFlushes() const noexcept;
       std::uint32_t        storageHealthSegments(storage::health_segment* out,
                                                  std::uint32_t            capacity) const;
       // The store's segment size and compactor thresholds

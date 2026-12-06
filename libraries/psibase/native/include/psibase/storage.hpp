@@ -359,6 +359,10 @@ namespace psibase::storage
       // allocation, no segment read, nothing asked of the filesystem. Any
       // thread, at any time while this object lives.
       health_info health() const noexcept;
+      // How many times a commit has flushed the store since it was opened
+      // (the engine's count of store-wide flushes: a commit at a flushing
+      // level, never one at none). For tests of which commits flush.
+      std::uint64_t commit_flushes() const noexcept;
       // The meta of the first `capacity` segments, in the order of the file,
       // into `out`. Returns how many were written. Takes no lock either; it
       // allocates a buffer of `capacity` entries for the call.

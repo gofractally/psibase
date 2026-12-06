@@ -553,6 +553,11 @@ namespace psibase
       return impl->trie->health();
    }
 
+   std::uint64_t SharedDatabase::storageCommitFlushes() const noexcept
+   {
+      return impl->trie->commit_flushes();
+   }
+
    storage::store_sizes SharedDatabase::storageSizes() const
    {
       return impl->trie->sizes();

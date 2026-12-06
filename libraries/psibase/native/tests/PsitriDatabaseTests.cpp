@@ -1086,6 +1086,56 @@ TEST_CASE("psitri subjective writes and queries run beside block publication",
    REQUIRE(value(db, DbId::service) == "block-40");
 }
 
+// Which commits flush (gofractally/psibase#2432, the rule until it is done):
+// only the publication of the top root takes the store's sync mode
+// (database-sync). The node-local root and the module cache are published
+// through transactions committed with none, whatever the store's mode. The
+// Rust node's test of the same rule is only_the_top_root_is_flushed
+// (psinode-storage, tests/storage_contract.rs).
+TEST_CASE("only the top root's publication flushes the store", "[storage][psitri][sync]")
+{
+   using psibase::storage::durability;
+   const struct
+   {
+      const char* name;
+      durability  sync;
+   } levels[] = {{"none", durability::none}, {"flush", durability::flush}, {"full", durability::full}};
+   for (const auto& level : levels)
+   {
+      INFO("database-sync " << level.name);
+      auto path     = directory(std::string("flush-count-") + level.name);
+      auto leveled  = config;
+      leveled.sync  = level.sync;
+      SharedDatabase shared(path, leveled, psibase::storage::open_mode::create_new);
+      auto           writer = shared.createWriter();
+
+      const auto opened = shared.storageCommitFlushes();
+      shared.kvPutSubjective(*writer, DbId::nativeSubjective, span("node-local"), span("row"));
+      CHECK(shared.storageCommitFlushes() == opened);
+      shared.cacheRoot().put(span("module"), span("compiled"));
+      CHECK(shared.storageCommitFlushes() == opened);
+
+      auto first = revision(shared, writer, blockId(1), blockId(0), "block-1");
+      const auto stored = shared.storageCommitFlushes();
+      shared.setHead(*writer, first);
+      const auto headed = shared.storageCommitFlushes();
+      if (level.sync == durability::none)
+      {
+         CHECK(stored == opened);
+         CHECK(headed == opened);
+      }
+      else
+      {
+         // Two store-wide flushes for each publication: the commit flushes its
+         // data, stores the root record and flushes again (gofractally/psitri#58
+         // asks whether the second flush of the data is needed). When that
+         // changes, this is the number that changes.
+         CHECK(stored - opened == 2);
+         CHECK(headed - stored == 2);
+      }
+   }
+}
+
 TEST_CASE("psitri persistent subjective survives while session databases reset",
           "[storage][psitri]")
 {

@@ -58,6 +58,19 @@ namespace psibase::storage
    // refers to it.
    constexpr std::uint32_t cacheRootIndex = 2;
 
+   // How every root but the manifest is published: the tree becomes the root
+   // through a transaction of that root, committed without a flush. Never a
+   // bare set_root: a transaction takes the root's writer, so two sessions that
+   // publish the same root follow one another, and a session that already has
+   // a transaction of the root open is refused instead of overwriting it.
+   // Only the manifest's commit (set_top_root) takes the store's sync mode.
+   void publishUnflushed(Engine::write_session& ws, std::uint32_t root, Snapshot tree)
+   {
+      auto tx = ws.start_transaction(root);
+      tx.primary().set_root(std::move(tree));
+      tx.commit(psitri::sync_mode::none);
+   }
+
    std::string_view bytes(std::span<const char> data)
    {
       return {data.data(), data.size()};
@@ -286,7 +299,7 @@ namespace psibase::storage
                {
                   if (auto hook = cacheWriteHook.load())
                      hook();
-                  session->set_root(cacheRootIndex, (*request->change)(*session));
+                  publishUnflushed(*session, cacheRootIndex, (*request->change)(*session));
                }
                catch (...)
                {
@@ -951,9 +964,10 @@ namespace psibase::storage
          state->access.invoke(
              [&]
              {
-                // Published, never flushed: it becomes durable with the next
-                // flushed publication of the top root.
-                state->writer->set_root(localRootIndex, native(state, source));
+                // Published, never flushed. It survives the process, not a
+                // power loss: a later flushed publication of the top root
+                // does not make it durable (gofractally/psibase#2432).
+                publishUnflushed(*state->writer, localRootIndex, native(state, source));
              });
       else if (source && source->state != state)
          throw std::runtime_error("foreign storage root");
@@ -1463,7 +1477,7 @@ namespace psibase::storage
       }
       auto tree = edit.get_tree();
       // Committed: an immutable tree from here on
-      session.set_root(ownedRootIndex, tree);
+      publishUnflushed(session, ownedRootIndex, tree);
       source = retain(state, session.share(std::move(tree)));
    }
    std::shared_ptr<owned_writer> database::start_owned_writer()
@@ -1494,6 +1508,10 @@ namespace psibase::storage
    }
    // Node-local statistics (gofractally/psibase#2396): the engine's passive
    // accessor, copied field by field. No lock is taken here or there.
+   std::uint64_t database::commit_flushes() const noexcept
+   {
+      return view->state->engine->commit_flushes();
+   }
    health_info database::health() const noexcept
    {
       static_assert(std::tuple_size<decltype(sal::store_health::operations)>::value ==
