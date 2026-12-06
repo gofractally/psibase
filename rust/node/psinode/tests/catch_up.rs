@@ -655,10 +655,17 @@ fn a_forged_stretch_with_no_valid_block_on_top_is_not_executed() {
         return;
     }
     let when = changes_the_consensus(&frames);
-    // Twenty blocks in a row whose headers change nothing.
+    // Twenty blocks in a row whose headers change nothing, each of them
+    // signed: the blocks from before the chain's producer had a key carry
+    // no signature to change, and where the first quiet stretch of a
+    // capture falls depends on the capture (as at the other uses of
+    // `with_changed_signature` in this file).
     let start = (1..frames.blocks.len() - 20)
-        .find(|&i| when[i..i + 20].iter().all(|v| !v))
-        .expect("twenty blocks in a row that change nothing of the consensus");
+        .find(|&i| {
+            when[i..i + 20].iter().all(|v| !v)
+                && frames.blocks[i..i + 20].iter().all(|(_, frame)| with_changed_signature(frame).is_some())
+        })
+        .expect("twenty signed blocks in a row that change nothing of the consensus");
     let dir = tempfile::tempdir().unwrap();
     let mut node = node(dir.path(), OpenMode::CreateNew, true);
     for (_, frame) in &frames.blocks[..start] {
