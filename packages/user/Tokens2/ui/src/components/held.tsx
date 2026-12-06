@@ -22,8 +22,20 @@ const way = (held: Held) =>
         : held.withdrawable
           ? `It is yours, and ${held.custodian} keeps it until you take it back.`
           : isFuel(held)
-            ? `It pays for this account's transactions. Only ${held.custodian} moves it.`
+            ? `It pays for this account's transactions. ${fuelSplit(held)}Only ${held.custodian} moves it.`
             : `It is yours, but only ${held.custodian} can move it.`;
+
+/**
+ * Where fuel is, once the billing service has said: the credit its
+ * transactions are charged to, and what was bought since and waits to be
+ * taken into it (gofractally/psibase#2408).
+ */
+const fuelSplit = (held: Held) =>
+    held.credit === undefined || held.waiting === undefined
+        ? ""
+        : isZero(held.waiting)
+          ? `All of it is your credit with ${held.custodian}. `
+          : `${formatAmount(held.credit)} is your credit with ${held.custodian}; ${formatAmount(held.waiting)} waits in its escrow to be taken into it. `;
 
 /**
  * What others hold for the user, of one token or of all. Shown only when

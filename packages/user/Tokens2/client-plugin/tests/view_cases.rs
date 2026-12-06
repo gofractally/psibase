@@ -253,8 +253,10 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
     ("fueled", own("alice"), ("vserver", "bob"), "outgoing", "alice", "Bought fuel for @bob"),
     ("fueled", own("carol"), ("vserver", "bob"), "neither", "alice", "@carol bought fuel for @bob"),
     ("fueled", ("exchange", "carol"), ("vserver", "bob"), "neither", "alice", "Fuel was added for @bob"),
-    ("fuel-used", ("vserver", "alice"), own("vserver"), "neither", "alice", "Paid from your fuel"),
-    ("fuel-used", ("vserver", "bob"), own("vserver"), "neither", "alice", "Paid from the fuel of @bob"),
+    // (The billing service taking an escrow whole into the credit it
+    // charges: gofractally/psibase#2408. It read "Paid from your fuel".)
+    ("fuel-used", ("vserver", "alice"), own("vserver"), "neither", "alice", "@vserver took your fuel into your credit with it"),
+    ("fuel-used", ("vserver", "bob"), own("vserver"), "neither", "alice", "@vserver took the fuel of @bob into its credit"),
     ("fuel-returned", own("vserver"), ("vserver", "alice"), "neither", "alice", "@vserver gave fuel back"),
     ("fuel-returned", own("vserver"), ("vserver", "bob"), "neither", "alice", "@vserver gave fuel back to @bob"),
     // A deposit, from each side.

@@ -129,7 +129,30 @@ const zHeld = z.object({
     wholeOnly: z.boolean(),
     /** The token's issuer has frozen it. */
     frozen: z.boolean(),
+    /**
+     * Fuel only, once the billing service has said (lib/wallet.ts,
+     * `withFuelCredit`): of `amount`, the account's credit with the billing
+     * service, and what waits in the escrow to be taken into it.
+     */
+    credit: z.string().optional(),
+    waiting: z.string().optional(),
 });
+
+/**
+ * What an account has to spend on resources, as the billing service's
+ * plugin says it (`virtual-server:plugin/billing.fuel`): its credit with
+ * the service and what waits in its fuel escrow.
+ */
+export const zFuel = z
+    .object({
+        token: z.number().int(),
+        total: z.string(),
+        credit: z.string(),
+        waiting: z.string(),
+        billingEvents: z.number().int(),
+    })
+    .nullable();
+export type Fuel = z.infer<typeof zFuel>;
 
 /** What a custodian would take from the user and holds for them. */
 export const zCustody = z.object({

@@ -265,14 +265,12 @@ pub mod service {
         assert!(Accounts::call().exists(account), "no such account");
         let token = config().token;
 
-        // The sponsor's own fuel, read as the sponsor (it is the escrow's
-        // beneficiary, and this action's sender). This service issues the
-        // token, but the token was not created to let its issuer read
-        // others' balances, so it is not answered as the issuer.
-        let sponsor_fuel = Tokens2::call_from(sponsor)
-            .getEscrow(token, fuel_address(sponsor, None))
-            .amount
-            .value;
+        // The sponsor's own fuel, asked of the billing service as the
+        // sponsor (which is told its own and nobody else's): its credit and
+        // what waits in its fuel escrow (gofractally/psibase#2408). The
+        // escrow alone would read as empty whenever billing has taken it
+        // into the credit, and the sponsor would be topped up every time.
+        let sponsor_fuel = VirtualServer::call_from(sponsor).get_resources(sponsor).value;
         let top_up = SPONSOR_FUEL.saturating_sub(sponsor_fuel);
         let welcome_fuel = VirtualServer::call().std_buffer_cost().value;
         let needed = WELCOME_BALANCE + welcome_fuel + top_up;

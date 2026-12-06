@@ -37,9 +37,31 @@ pub(super) struct BillingConfig {
 #[derive(Deserialize)]
 pub(super) struct UserResources {
     pub balance: Decimal,
+    pub credit: Decimal,
+    pub escrow: Decimal,
     pub bufferCapacity: Decimal,
     pub balanceUnits: String,
+    pub creditUnits: String,
+    pub escrowUnits: String,
     pub bufferCapacityUnits: String,
+    pub billingEvents: u8,
+}
+
+/// One record of an account's billing in the history (`billedHistory`).
+#[allow(non_snake_case)]
+#[derive(Deserialize, Debug)]
+pub(super) struct BilledRecord {
+    pub account: String,
+    pub reserve: bool,
+    pub netBytes: u64,
+    pub cpuMs: u64,
+    pub diskBytes: i64,
+    pub netCost: String,
+    pub cpuCost: String,
+    pub diskCost: String,
+    pub cost: String,
+    pub costUnits: String,
+    pub creditUnits: String,
 }
 
 #[derive(Deserialize)]
@@ -72,7 +94,7 @@ pub(super) fn get_user_resources(
         Wrapper::SERVICE,
         "userResources",
         &format!(
-            r#"query {{ userResources(account: "{account}") {{ balance bufferCapacity balanceUnits bufferCapacityUnits }} }}"#
+            r#"query {{ userResources(account: "{account}") {{ balance credit escrow bufferCapacity balanceUnits creditUnits escrowUnits bufferCapacityUnits billingEvents }} }}"#
         ),
         auth_token,
     )?;
@@ -85,6 +107,14 @@ pub(super) fn get_user_resources(
     assert_eq!(
         resources.bufferCapacityUnits,
         resources.bufferCapacity.quantity.value.to_string()
+    );
+    // What an account has is its credit and what waits in its escrow, and
+    // each is told.
+    assert_eq!(resources.creditUnits, resources.credit.quantity.value.to_string());
+    assert_eq!(resources.escrowUnits, resources.escrow.quantity.value.to_string());
+    assert_eq!(
+        resources.balance.quantity.value,
+        resources.credit.quantity.value + resources.escrow.quantity.value
     );
     Ok(resources)
 }
@@ -152,41 +182,33 @@ pub(super) fn get_disk_state(chain: &psibase::Chain) -> DiskPricingState {
     query(chain, Wrapper::SERVICE, "diskPricing", DISK_PRICING_QUERY).unwrap()
 }
 
-pub(super) fn get_total_consumed_disk(
+/// The records of `account`'s billing that the network keeps, oldest
+/// first: none for an account that has not asked for them.
+pub(super) fn get_billed_history(
     chain: &psibase::Chain,
     account: AccountNumber,
     auth_token: &str,
-) -> i64 {
-    let result: serde_json::Value = chain
+) -> Vec<BilledRecord> {
+    let mut result: serde_json::Value = chain
         .graphql_auth(
             Wrapper::SERVICE,
             &format!(
                 r#"query {{
-                    consumedHistory(account: "{account}", last: 1000) {{
-                        edges {{ node {{ resource amount }} }}
+                    billedHistory(account: "{account}", last: 1000) {{
+                        edges {{ node {{ account reserve netBytes cpuMs diskBytes netCost cpuCost diskCost cost costUnits creditUnits }} }}
                     }}
                 }}"#
             ),
             auth_token,
         )
         .unwrap();
-
-    result["data"]["consumedHistory"]["edges"]
-        .as_array()
-        .map(|edges| {
-            edges
-                .iter()
-                .filter_map(|edge| {
-                    let node = &edge["node"];
-                    if node["resource"].as_str() == Some("Disk") {
-                        node["amount"].as_i64()
-                    } else {
-                        None
-                    }
-                })
-                .sum()
-        })
-        .unwrap_or(0)
+    assert!(result["errors"].is_null(), "{}", result["errors"]);
+    result["data"]["billedHistory"]["edges"]
+        .as_array_mut()
+        .expect("billedHistory")
+        .iter_mut()
+        .map(|edge| serde_json::from_value(edge["node"].take()).unwrap())
+        .collect()
 }
 
 pub(super) fn get_invite_cost(

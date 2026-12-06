@@ -45,6 +45,7 @@ import {
     spendable,
     stateOf,
     tokenName,
+    withFuelCredit,
 } from "./wallet";
 
 describe("amounts", () => {
@@ -331,11 +332,11 @@ describe("describeActivity", () => {
             "carol bought fuel for bob",
         );
         expect(say("fuel-used", hers, "vserver")).toEqual({
-            title: "Paid from your fuel",
+            title: "vserver took your fuel into your credit with it",
             effect: "none",
         });
         expect(title("fuel-used", bobs, "vserver")).toBe(
-            "Paid from the fuel of bob",
+            "vserver took the fuel of bob into its credit",
         );
         expect(say("fuel-returned", "vserver", hers)).toEqual({
             title: "vserver gave fuel back",
@@ -1131,5 +1132,82 @@ describe("a deposit with a custodian, or a withdrawal from one", () => {
                 amount: undefined,
             },
         });
+    });
+});
+
+// Fuel is the account's credit with the billing service and what waits in
+// its fuel escrow (gofractally/psibase#2408). The live wallet knows the
+// escrow; the billing service says the credit.
+describe("the fuel the billing service holds", () => {
+    const base: Wallet = zWallet.parse({
+        user: "alice",
+        block: 7,
+        since: 5,
+        moves: 0,
+        tokens: [],
+        balances: [],
+        pending: [],
+        heldForMe: [],
+        moreBalances: false,
+        morePending: false,
+        moreHeld: false,
+    });
+    const escrow = (amount: string, tokenId = 1) => ({
+        custodian: "vserver",
+        account: "alice",
+        tokenId,
+        amount,
+        kind: 31,
+        tag: "",
+        withdrawable: false,
+        wholeOnly: false,
+        frozen: false,
+    });
+    const said = (credit: string, waiting: string) => ({
+        token: 1,
+        total: "0.0000",
+        credit,
+        waiting,
+        billingEvents: 0,
+    });
+
+    it("is the credit and what waits, each said", () => {
+        const wallet = { ...base, heldForMe: [escrow("2.5000")] };
+        const [fuel] = withFuelCredit(wallet, said("10.0001", "2.5000")).heldForMe;
+        expect(fuel).toMatchObject({
+            amount: "12.5001",
+            credit: "10.0001",
+            waiting: "2.5000",
+            kind: 31,
+        });
+    });
+
+    it("takes what waits from the live wallet, which is current", () => {
+        // The billing service said 2.5 waited; since then 4 more arrived.
+        const wallet = { ...base, heldForMe: [escrow("6.5000")] };
+        const [fuel] = withFuelCredit(wallet, said("10.0000", "2.5000")).heldForMe;
+        expect(fuel).toMatchObject({ amount: "16.5000", waiting: "6.5000" });
+    });
+
+    it("is there when the escrow is empty or was never opened", () => {
+        const emptied = { ...base, heldForMe: [escrow("0.0000")] };
+        expect(withFuelCredit(emptied, said("10.0000", "0.0000")).heldForMe).toMatchObject([
+            { amount: "10.0000", credit: "10.0000", waiting: "0.0000" },
+        ]);
+        expect(withFuelCredit(base, said("3.0000", "0.0000")).heldForMe).toMatchObject([
+            { custodian: "vserver", account: "alice", tokenId: 1, amount: "3.0000", withdrawable: false },
+        ]);
+    });
+
+    it("leaves everything else, and a wallet nothing was said about, as it is", () => {
+        const other = { ...escrow("9.0000", 2) };
+        const exchange = { ...escrow("1.0000"), custodian: "exchange", kind: 16 };
+        const wallet = { ...base, heldForMe: [other, exchange, escrow("2.0000")] };
+        const merged = withFuelCredit(wallet, said("1.0000", "2.0000")).heldForMe;
+        expect(merged[0]).toEqual(other);
+        expect(merged[1]).toEqual(exchange);
+        expect(merged[2].amount).toBe("3.0000");
+        expect(withFuelCredit(wallet, undefined)).toBe(wallet);
+        expect(withFuelCredit(wallet, null)).toBe(wallet);
     });
 });

@@ -13,12 +13,29 @@
 //! and this service's own `refresh_res`, which raises the CPU limit of the
 //! very transaction the refill travels in to what the fuel then affords.
 //!
+//! FUEL IS IN TWO PLACES (gofractally/psibase#2408). The account's CREDIT
+//! with the resource service is what its transactions are charged to: a
+//! figure in the service's own table, lowered by each transaction with no
+//! token moved. What is bought arrives in the account's FUEL ESCROW at the
+//! token service and waits there until the service takes it, all at once,
+//! into the credit. What the user has is both; `fuel()` says each.
+//!
+//! THE STATEMENT. The service tells an account what each transaction cost
+//! it with a UI event, which the network does not keep. This plugin is
+//! subscribed to its own service as the user, so it is sent those events
+//! while it runs, and writes each down in a table the host keeps for this
+//! device (`Charge`): the account's statement, at no cost on the chain.
+//! `statement()` reads it back, newest first. What happened while no
+//! client of the user's was listening is not in it: an account that needs
+//! a complete record has the service keep one (`set_billing_events(1)`,
+//! which it pays for), read through the service's `billedHistory`.
+//!
 //! The rules are the legacy plugin's (`../plugin`: `auto_fill_gas_tank`,
 //! `refill_to_capacity`), which the browser's `transact` plugin calls the
 //! same way. Nothing here fails the transaction it travels with: whatever
 //! cannot be read or afforded adds nothing.
 
-use psibase_client_plugin::{self as pcp, envelope, host, interface, Error, Remote, Result};
+use psibase_client_plugin::{self as pcp, envelope, host, interface, table, Error, Page, Remote, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 
@@ -47,6 +64,85 @@ pub struct Fuel {
     /// Refilled when below this many percent of the capacity; 0: the user
     /// turned auto-fill off, and nothing is refilled for them.
     pub threshold_percent: u32,
+    /// Of the balance, the credit with the resource service: what
+    /// transactions are charged to.
+    pub credit: String,
+    pub credit_text: String,
+    /// Of the balance, what waits in the fuel escrow at the token service
+    /// for the resource service to take into the credit.
+    pub waiting: String,
+    pub waiting_text: String,
+}
+
+/// What one transaction cost the user, as the service said it in its
+/// billing event (`psibase::services::virtual_server::Billed`), with the
+/// block it was said in. Kept by the host, for this device: the statement.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Charge {
+    /// The account, as its number.
+    pub account: u64,
+    /// The key's order: the newest first (`newest_first`).
+    pub newest_first: u64,
+    pub block: u32,
+    /// Charged to one of the account's named reserves, and `credit` is
+    /// that reserve's.
+    pub reserve: bool,
+    pub net_bytes: u64,
+    pub cpu_ns: u64,
+    pub disk_bytes: i64,
+    /// What each cost, in the billing token's smallest unit; for disk,
+    /// what was charged for writes less what was refunded for frees.
+    pub net_cost: u64,
+    pub cpu_cost: u64,
+    pub disk_cost: i64,
+    /// What it cost in all; negative: more was refunded for freed state
+    /// than was charged.
+    pub cost: i64,
+    /// The credit that remained.
+    pub credit: u64,
+}
+table!(Charge, persistent, (u64, u64), |row| (row.account, row.newest_first));
+
+/// The key's second part for the `n`th billing event of `block`.
+pub fn newest_first(block: u32, n: usize) -> u64 {
+    u64::MAX - (((block as u64) << 16) | (n as u64).min(0xffff))
+}
+
+/// The billing event in what a subscriber is sent (a packed body: the
+/// service, the type, the data), if that is what it is: a UI event (the
+/// kind bit 56) of the service's event bit 1, whose data is 73 bytes, the
+/// fields of `Charge` from `account` to `credit` in little-endian
+/// (`psibase::services::virtual_server::Billed::pack`; the test below reads
+/// the bytes the service's own test writes).
+pub fn billed(body: &[u8], block: u32, n: usize) -> Option<Charge> {
+    let u16_at = |at: usize| Some(u16::from_le_bytes(body.get(at..at + 2)?.try_into().ok()?) as usize);
+    let fixed = u16_at(0)?;
+    if fixed < 18 {
+        return None;
+    }
+    let ty = u64::from_le_bytes(body.get(10..18)?.try_into().ok()?);
+    if ty != (1 << 56) | 1 {
+        return None;
+    }
+    let data = body.get(2 + u16_at(18)?..)?;
+    if data.len() != 73 || data[8] > 1 {
+        return None;
+    }
+    let u = |at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
+    Some(Charge {
+        account: u(0),
+        newest_first: newest_first(block, n),
+        block,
+        reserve: data[8] == 1,
+        net_bytes: u(9),
+        cpu_ns: u(17),
+        disk_bytes: u(25) as i64,
+        net_cost: u(33),
+        cpu_cost: u(41),
+        disk_cost: u(49) as i64,
+        cost: u(57) as i64,
+        credit: u(65),
+    })
 }
 
 interface! {
@@ -56,6 +152,10 @@ interface! {
         fn fuel() -> Fuel;
         /// The landing page's card: the user's fuel in a line.
         fn card() -> pcp::card::Card;
+        /// The user's statement on this device: what each of the last
+        /// `count` transactions (at most 100) cost, newest first, as the
+        /// service said it while this client was listening.
+        fn statement(count: u32) -> Vec<Charge>;
         /// Fills the user's fuel to its capacity now, from their balance
         /// of the billing token (as much as they have): one transaction of
         /// the wallet's transfer and this service's `refresh_res`. For
@@ -126,6 +226,10 @@ struct Held {
     billing: Option<((bool, Option<u32>), u64)>,
     /// (balance, capacity, threshold percent), read at (ms).
     resources: Option<((u64, u64, u64), u64)>,
+    /// Of the balance, what waits in the fuel escrow; the rest is credit.
+    waiting: u64,
+    /// The task that keeps the statement runs.
+    listening: bool,
     /// The block what is held of the resources is as of.
     stamp: Option<pcp::stamp::Stamp>,
     /// Not 0: what is held was changed by the user's own transaction,
@@ -193,7 +297,7 @@ async fn resources(user: &str, fresh: bool) -> Result<((u64, u64, u64), (String,
         }
     }
     // (The account's name is the host's word: letters, digits and dashes.)
-    let query = format!(r#"query {{ userResources(account: "{user}") {{ balance bufferCapacity autoFillThresholdPercent }} }}"#);
+    let query = format!(r#"query {{ userResources(account: "{user}") {{ balance bufferCapacity autoFillThresholdPercent escrow }} }}"#);
     // Read with the block the answer is of. (A client without that
     // service: the plain query, whose answer says no block.)
     let answer = match host::read(query.clone()).await {
@@ -205,6 +309,7 @@ async fn resources(user: &str, fresh: bool) -> Result<((u64, u64, u64), (String,
     let row = &data["userResources"];
     let ((balance, balance_text), (capacity, capacity_text)) = (units(&row["balance"])?, units(&row["bufferCapacity"])?);
     let read = (balance, capacity, row["autoFillThresholdPercent"].as_u64().unwrap_or(0));
+    let waiting = units(&row["escrow"]).map_or(0, |(waiting, _)| waiting);
     // An answer of an earlier block than what is held (the user's own
     // fill or setting, applied since) is dropped: what is held stands.
     let kept = HELD.with(|h| {
@@ -221,6 +326,7 @@ async fn resources(user: &str, fresh: bool) -> Result<((u64, u64, u64), (String,
             }
             _ => {
                 h.resources = Some((read, now));
+                h.waiting = waiting;
                 h.stamp = answer.block.clone();
                 h.provisional_until = 0;
                 None
@@ -244,11 +350,101 @@ pub fn refill(balance: u64, capacity: u64, threshold_percent: u64) -> u64 {
     capacity.saturating_sub(balance)
 }
 
+/// The user was charged: what is held of their fuel follows, without a
+/// read. (A charge to a named reserve is not the main fuel's.)
+fn charged(charge: &Charge) {
+    if charge.reserve {
+        return;
+    }
+    HELD.with(|h| {
+        let mut h = h.borrow_mut();
+        let waiting = h.waiting;
+        if let Some(((balance, capacity, threshold), at)) = h.resources {
+            // The event says the credit that remains; what waited still
+            // waits, unless the credit grew by more than was refunded:
+            // then the service took it.
+            let before = balance.saturating_sub(waiting);
+            let taken = charge.cost >= 0 && charge.credit > before;
+            let waiting = if taken { 0 } else { waiting };
+            h.waiting = waiting;
+            h.resources = Some(((charge.credit.saturating_add(waiting), capacity, threshold), at));
+        }
+    });
+}
+
+/// One subscription to the service as the user: every billing event it is
+/// sent is written into the statement. Returns when the stream ends.
+async fn listen(user: &str) -> Result<()> {
+    // (The query is what a subscription starts with; its answer is the
+    // fuel as of the block the events follow.)
+    let mut updates = host::subscribe(format!(r#"query {{ userResources(account: "{user}") {{ balanceUnits }} }}"#));
+    while let Some(update) = updates.next().await {
+        let update = update?;
+        let mut n = 0;
+        for body in &update.events {
+            let Some(charge) = billed(body, update.block, n) else { continue };
+            n += 1;
+            charged(&charge);
+            Table::<Charge>::new().put(&charge).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Keeps the statement for as long as the instance lives and somebody is
+/// signed in: subscribe, listen, and when the stream ends subscribe again
+/// (the host holds the next subscription until the node can be asked).
+async fn keep_statement() -> Result<()> {
+    loop {
+        let user = host::user();
+        if user.is_empty() {
+            HELD.with(|h| h.borrow_mut().listening = false);
+            return Ok(());
+        }
+        if let Err(error) = listen(&user).await {
+            pcp::log(&format!("the billing events are not being heard: {error}"));
+            // Refused (billing is not set up, or the query is not this
+            // node's): nothing to listen to until the next sign-in.
+            if error.kind() == pcp::kind::REFUSED {
+                HELD.with(|h| h.borrow_mut().listening = false);
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// From `login`, and from any call made for a signed-in user: starts the
+/// task that keeps the statement. Once.
+fn start() {
+    if host::user().is_empty() {
+        return;
+    }
+    let first = HELD.with(|h| !std::mem::replace(&mut h.borrow_mut().listening, true));
+    if first {
+        pcp::spawn(keep_statement());
+    }
+}
+
 struct Vserver;
 
 impl ApiHandler for Vserver {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        start();
         Ok(())
+    }
+
+    async fn statement(&self, count: u32) -> Result<Vec<Charge>> {
+        // The user's own: for this app's view (and the landing page).
+        if !pcp::card::for_this_caller() {
+            return Err(Error::new("an account's statement is its own to see"));
+        }
+        if host::user().is_empty() {
+            return Err(Error::of(pcp::kind::NOT_SIGNED_IN, "sign in first"));
+        }
+        start();
+        // The table is this user's on this device, newest first.
+        let rows = Table::<Charge>::new().range(Page::first(count.min(pcp::page::MAX_PAGE))).await?;
+        Ok(rows.nodes().cloned().collect())
     }
 
     async fn fuel(&self) -> Result<Fuel> {
@@ -262,7 +458,11 @@ impl ApiHandler for Vserver {
         }
         let (enabled, token) = billing().await?;
         let Some(token) = token.filter(|_| enabled) else { return Ok(Fuel::default()) };
+        start();
         let ((balance, capacity, threshold), (balance_text, capacity_text)) = resources(&user, true).await?;
+        let decimals = capacity_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+        let waiting = HELD.with(|h| h.borrow().waiting).min(balance);
+        let credit = balance - waiting;
         Ok(Fuel {
             enabled,
             token,
@@ -271,6 +471,10 @@ impl ApiHandler for Vserver {
             capacity: capacity.to_string(),
             capacity_text,
             threshold_percent: threshold as u32,
+            credit: credit.to_string(),
+            credit_text: written(credit, decimals),
+            waiting: waiting.to_string(),
+            waiting_text: written(waiting, decimals),
         })
     }
 
@@ -287,6 +491,9 @@ impl ApiHandler for Vserver {
         }
         let (balance, capacity): (u64, u64) = (fuel.balance.parse().unwrap_or(0), fuel.capacity.parse().unwrap_or(0));
         card.lines.push(format!("Fuel {} of {} ({}%)", fuel.balance_text, fuel.capacity_text, percent(balance, capacity)));
+        if fuel.waiting != "0" {
+            card.lines.push(format!("{} is credit, {} waits to be taken into it", fuel.credit_text, fuel.waiting_text));
+        }
         match fuel.threshold_percent {
             0 => {
                 card.lines.push("not refilled for you".to_string());
@@ -322,6 +529,9 @@ impl ApiHandler for Vserver {
         tx.add("refresh_res", psio::to_pssz(&())).await?;
         let applied = tx.submit().await?;
         let added: u64 = added.parse().unwrap_or(0);
+        // (`refresh_res` took what was bought, and all that waited, into
+        // the credit.)
+        HELD.with(|h| h.borrow_mut().waiting = 0);
         wrote(&applied, |(balance, capacity, threshold)| (balance.saturating_add(added), capacity, threshold));
         Ok(applied.id)
     }
@@ -387,7 +597,7 @@ impl ApiHandler for Vserver {
 
 psibase_client_plugin::export! {
     interfaces: [api::Tag],
-    tables: [],
+    tables: [Charge],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api_dispatch(&Vserver, &m.method, &m.body).await },
 }
 
@@ -406,6 +616,55 @@ mod tests {
         // Over capacity (it was lowered): nothing, and no underflow.
         assert_eq!(refill(5000, 1000, 100), 0);
         assert_eq!(refill(u64::MAX - 1, u64::MAX, 100), 1);
+    }
+
+    // The bytes are those the service's own test packs
+    // (rust/psibase/src/services/virtual_server.rs,
+    // `a_billing_event_is_these_bytes`), in the body a subscriber is sent.
+    #[test]
+    fn a_billing_event_is_read_from_what_a_subscriber_is_sent() {
+        let data = "00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff0100000000000000";
+        let data: Vec<u8> = (0..data.len() / 2).map(|i| u8::from_str_radix(&data[2 * i..2 * i + 2], 16).unwrap()).collect();
+        let body = |ty: u64, data: &[u8]| {
+            let mut body = Vec::new();
+            body.extend_from_slice(&18u16.to_le_bytes());
+            body.extend_from_slice(&0x1234u64.to_le_bytes());
+            body.extend_from_slice(&ty.to_le_bytes());
+            body.extend_from_slice(&18u16.to_le_bytes());
+            body.extend_from_slice(data);
+            body
+        };
+        let ui = (1u64 << 56) | 1;
+        let charge = billed(&body(ui, &data), 77, 2).expect("a billing event");
+        assert_eq!(
+            charge,
+            Charge {
+                account: 0x04dfae831b2ab800,
+                newest_first: u64::MAX - ((77 << 16) | 2),
+                block: 77,
+                reserve: true,
+                net_bytes: 113,
+                cpu_ns: 1_500_000,
+                disk_bytes: -92,
+                net_cost: 226,
+                cpu_cost: 15,
+                disk_cost: -248,
+                cost: -7,
+                credit: 1,
+            }
+        );
+        // A history event with the same bit, another UI event, a body cut
+        // short, data of another size: not one.
+        assert_eq!(billed(&body((1 << 57) | 1, &data), 77, 0), None);
+        assert_eq!(billed(&body((1 << 56) | 2, &data), 77, 0), None);
+        assert_eq!(billed(&body(ui, &data[..72]), 77, 0), None);
+        let whole = body(ui, &data);
+        for cut in 0..whole.len() {
+            assert_eq!(billed(&whole[..cut], 77, 0), None);
+        }
+        // Newer sorts first: a later block, and a later event of a block.
+        assert!(newest_first(78, 0) < newest_first(77, 5));
+        assert!(newest_first(77, 1) < newest_first(77, 0));
     }
 
     #[test]

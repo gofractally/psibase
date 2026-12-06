@@ -10,12 +10,13 @@ import { TokenIcon } from "@/components/token-icon";
 import { Banner, Summary, TokenList, tokenRows } from "@/components/token-list";
 
 import { useAfterPaint } from "@/hooks/use-after-paint";
+import { useFuel } from "@/hooks/use-fuel";
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useLiveWallet } from "@/hooks/use-live-wallet";
 import { useIssuedTokens } from "@/hooks/use-tokens";
 import { WalletContext, type WalletContextValue } from "@/hooks/use-wallet";
 import { formatAmount } from "@/lib/decimal";
-import { tokenName } from "@/lib/wallet";
+import { tokenName, withFuelCredit } from "@/lib/wallet";
 
 import { AccountMenu } from "@shared/components/account-menu";
 import { NetworkLogo } from "@shared/components/network-logo";
@@ -227,8 +228,17 @@ const Sidebar = ({ user, wallet }: WalletContextValue) => {
  */
 export const Layout = () => {
     const { data: user, isPending } = useCurrentUser();
-    const { wallet, status } = useLiveWallet(user);
+    const { wallet: live, status } = useLiveWallet(user);
     const desktop = useIsDesktop();
+
+    // The fuel the billing service holds for the user is its credit there
+    // and what waits in the escrow the live wallet knows: read again when
+    // the live wallet moves (lib/wallet.ts, `withFuelCredit`).
+    const fuel = useFuel(live ? user : undefined, live?.moves);
+    const wallet = useMemo(
+        () => (live ? withFuelCredit(live, fuel.data ?? undefined) : live),
+        [live, fuel.data],
+    );
 
     const value = useMemo(
         () => (user && wallet ? { user, wallet, status } : null),

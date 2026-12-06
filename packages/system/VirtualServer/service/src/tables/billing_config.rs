@@ -18,8 +18,28 @@ impl BillingConfig {
                 token,
                 fee_receiver,
                 enabled: false,
+                floor: 0,
+                history_price: 0,
+                quiet_discount_ppm: 0,
             })
             .unwrap();
+    }
+
+    /// The settings of prepaid credit (gofractally/psibase#2408).
+    pub fn set_params(floor: u64, history_price: u64, quiet_discount_ppm: u32) {
+        assert!(
+            quiet_discount_ppm <= 1_000_000,
+            "the discount is in parts per million: at most 1000000",
+        );
+        let table = crate::db::write::<BillingConfigTable, _>();
+        let mut config = table
+            .get_index_pk()
+            .get(&())
+            .expect("Billing not yet initialized");
+        config.floor = floor;
+        config.history_price = history_price;
+        config.quiet_discount_ppm = quiet_discount_ppm;
+        table.put(&config).unwrap();
     }
 
     pub fn get() -> Option<Self> {

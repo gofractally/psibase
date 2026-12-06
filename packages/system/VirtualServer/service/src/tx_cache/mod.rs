@@ -4,7 +4,6 @@ use std::cell::RefCell;
 use std::thread::LocalKey;
 
 pub mod billable;
-pub mod disk;
 
 pub mod accrual;
 pub mod balance_cache;

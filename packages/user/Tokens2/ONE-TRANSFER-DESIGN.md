@@ -557,6 +557,14 @@ All **chosen, to confirm**.
   this service's rows and the cost of entering it, per payer per transaction, at the price
   of fuel no longer being an address of the token (no refund path, no history entry, no
   proof, unless vserver builds them).
+- **Since built, as the owner then decided (gofractally/psibase#2408):** vserver keeps a
+  credit per payer in its own table and charges it per transaction with no entry into this
+  service; fuel that is bought still arrives in the escrow above, under the same offer, and
+  vserver takes it WHOLE into the credit, in one transfer, only when the credit runs low.
+  So the lines above about consumption ("one transfer per payer" at settlement, the read
+  before every run) describe what billing did before that: see
+  `packages/system/VirtualServer/DECISIONS-FOR-REVIEW.md` and its tests
+  (`service/src/tests/credit.rs`). Nothing of this service changed for it.
 - **Symbol:** `setOffer` terms restated; `transfer` with `flags` and `terms`; `getToken` field name.
 - **Genesis, Invite, Credentials' test:** the same mechanical changes. Every typed caller
   of `transfer` passes `terms`: billing passes 0; the wallet's deposit into somebody

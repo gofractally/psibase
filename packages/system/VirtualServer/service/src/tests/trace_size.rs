@@ -79,7 +79,7 @@ fn measure(label: &str, trace: &TransactionTrace) -> Measured {
 }
 
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn a_billed_transfer_is_settled_in_one_movement(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_billed_transfer_moves_no_tokens_at_settlement(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let alice = account!("alice");
     let bob = account!("bob");
@@ -138,5 +138,7 @@ fn a_billed_transfer_is_settled_in_one_movement(chain: psibase::Chain) -> Result
 }
 
 /// The token movements settling one plain transfer between two funded
-/// accounts makes: the payer's fuel to this service's balance.
-const MOVEMENTS_PER_PLAIN_TRANSFER: usize = 1;
+/// accounts makes: none. Its cost comes off the payer's credit, in this
+/// service's own row (gofractally/psibase#2408; it was 1, the payer's fuel
+/// to this service's balance).
+const MOVEMENTS_PER_PLAIN_TRANSFER: usize = 0;

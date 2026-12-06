@@ -124,11 +124,14 @@ function title(a: ActivityLike, me: string): string {
                 ? `${payer} bought fuel for ${to.owner}`
                 : `Fuel was added for ${to.owner}`;
         }
-        // Out of it: the service took the price of what the account did.
+        // Out of it: the service took what waited there, all of it, into
+        // the credit it charges the account's transactions to
+        // (gofractally/psibase#2408). Nothing was spent by this: what each
+        // transaction costs comes off the credit and moves no token.
         case "fuel-used":
             return from.owner === me
-                ? "Paid from your fuel"
-                : `Paid from the fuel of ${from.owner}`;
+                ? `${to.holder} took your fuel into your credit with it`
+                : `${to.holder} took the fuel of ${from.owner} into its credit`;
         // And back into it from the service: part of a price given back.
         case "fuel-returned":
             return to.owner === me
