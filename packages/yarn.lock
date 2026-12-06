@@ -2095,6 +2095,26 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@psibase/escrow-ui@workspace:user/Escrow/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/escrow-ui@workspace:user/Escrow/ui"
+  dependencies:
+    "@tanstack/react-query": "npm:^5.90.6"
+    "@types/node": "npm:^22.15.0"
+    "@types/react": "npm:^19.1.0"
+    "@types/react-dom": "npm:^19.1.0"
+    eslint: "npm:^9.15.0"
+    lucide-react: "npm:^0.475.0"
+    react: "npm:^19.1.0"
+    react-dom: "npm:^19.1.0"
+    react-router-dom: "npm:^6.26.1"
+    typescript: "npm:^5.7.3"
+    vite: "npm:^5.4.1"
+    vitest: "npm:2.1.9"
+    zod: "npm:^3.24.2"
+  languageName: unknown
+  linkType: soft
+
 "@psibase/evaluations-ui@workspace:user/Evaluations/ui":
   version: 0.0.0-use.local
   resolution: "@psibase/evaluations-ui@workspace:user/Evaluations/ui"

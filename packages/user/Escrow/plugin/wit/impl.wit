@@ -1,0 +1,13 @@
+package escrow:plugin;
+
+world impl {
+    include host:accounts/imports;
+    include transact:plugin/imports;
+    // The token service's actions of a deal (funding it, collecting from
+    // it) are added by the token service's own plugin.
+    include tokens2:plugin/imports;
+
+    export agents;
+    export deals;
+    export authorized;
+}
