@@ -237,16 +237,16 @@ async fn new_bytes(row: &UploadRow, chunks: &UploadChunks) -> Result<u64> {
     let mut bytes = core::cost::entry_row(row.upload.path.rsplit('/').next().unwrap_or("").len(), true, row.upload.content_type.len() + row.upload.encoding.len());
     let mut seen = std::collections::BTreeSet::new();
     for group in list.chunks(node::MAX_HAVE) {
-        let have = node::have(&group.iter().map(|(hash, _)| Cid::raw(*hash)).collect::<Vec<_>>()).await?;
+        let have = node::have(&group.iter().map(|(hash, _)| Cid::raw(*hash)).collect::<Vec<_>>(), row.upload.tier).await?;
         for ((hash, size), have) in group.iter().zip(have) {
             if !have && seen.insert(*hash) {
-                bytes += core::cost::chunk_rows(*size as u64);
+                bytes += if row.upload.tier == core::REPLICATED { core::cost::chunk_row() } else { core::cost::chunk_rows(*size as u64) };
             }
         }
     }
     let (_, nodes) = core::build_tree(&list);
     for group in nodes.chunks(node::MAX_HAVE) {
-        let have = node::have(&group.iter().map(|n| Cid::node(n.digest)).collect::<Vec<_>>()).await?;
+        let have = node::have(&group.iter().map(|n| Cid::node(n.digest)).collect::<Vec<_>>(), core::OBJECTIVE).await?;
         for (spec, have) in group.iter().zip(have) {
             if !have {
                 bytes += core::cost::node_row(spec.children.len());
@@ -262,7 +262,7 @@ async fn finish(mut row: UploadRow, chunks: &UploadChunks) -> Result<UploadRow> 
     let (root, nodes) = core::build_tree(&chunks.list());
     let mut missing = Vec::new();
     for group in nodes.chunks(node::MAX_HAVE) {
-        let have = node::have(&group.iter().map(|n| Cid::node(n.digest)).collect::<Vec<_>>()).await?;
+        let have = node::have(&group.iter().map(|n| Cid::node(n.digest)).collect::<Vec<_>>(), core::OBJECTIVE).await?;
         missing.extend(group.iter().zip(have).filter(|(_, have)| !have).map(|(spec, _)| spec.clone()));
     }
     let link = ("link", psio::to_pssz(&(row.upload.path.clone(), root.to_string(), row.upload.content_type.clone(), row.upload.encoding.clone())));
@@ -385,7 +385,7 @@ impl ApiHandler for Files {
         node::unpin_estimate(&user, &clean(&path)?).await
     }
 
-    async fn upload_begin(&self, path: String, size: u64, content_type: String, encoding: String) -> Result<String> {
+    async fn upload_begin(&self, path: String, size: u64, content_type: String, encoding: String, tier: u8) -> Result<String> {
         own_view()?;
         signed_in()?;
         let path = clean(&path)?;
@@ -395,9 +395,12 @@ impl ApiHandler for Files {
         if content_type.len() > core::TYPE_MAX || encoding.len() > core::TYPE_MAX {
             return Err(Error::new("a content type or encoding is at most 127 bytes"));
         }
+        if tier != core::OBJECTIVE && tier != core::REPLICATED {
+            return Err(Error::new("a file is kept objective (0) or replicated (1)"));
+        }
         let id = new_id("upload");
         STATE.with(|s| s.borrow_mut().hashing.insert(id.clone(), Hashing::default()));
-        save(&UploadRow { upload: Upload { id: id.clone(), path, size, content_type, encoding, state: state::HASHING.to_string(), ..Upload::default() }, next_chunk: 0 }).await?;
+        save(&UploadRow { upload: Upload { id: id.clone(), path, size, content_type, encoding, tier, state: state::HASHING.to_string(), ..Upload::default() }, next_chunk: 0 }).await?;
         Ok(id)
     }
 
@@ -460,7 +463,7 @@ impl ApiHandler for Files {
         while (row.next_chunk as usize) < count && first_missing.is_none() {
             let from = row.next_chunk as usize;
             let to = (from + WINDOW).min(count);
-            let have = match node::have(&(from..to).map(|i| Cid::raw(chunks.hash(i))).collect::<Vec<_>>()).await {
+            let have = match node::have(&(from..to).map(|i| Cid::raw(chunks.hash(i))).collect::<Vec<_>>(), row.upload.tier).await {
                 Ok(have) => have,
                 Err(error) => return failed(row, error).await,
             };
@@ -516,7 +519,7 @@ impl ApiHandler for Files {
         }
         drop(bytes);
         let mut transaction = host::transaction();
-        transaction.add("putChunks", psio::to_pssz(&(put,)));
+        transaction.add("putChunks", psio::to_pssz(&(put, row.upload.tier)));
         if let Err(error) = transaction.submit().await {
             return failed(row, error).await;
         }

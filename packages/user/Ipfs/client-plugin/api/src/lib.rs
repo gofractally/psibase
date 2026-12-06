@@ -71,6 +71,8 @@ pub struct Upload {
     pub size: u64,
     pub content_type: String,
     pub encoding: String,
+    /// Where its bytes are kept: `tier::*`.
+    pub tier: u8,
     /// `state::*`
     pub state: String,
     /// Bytes hashed so far (while `hashing`).
@@ -82,6 +84,17 @@ pub struct Upload {
     /// Why the last step failed; empty: it did not. The upload can be
     /// continued (`upload_next`).
     pub error: String,
+}
+
+/// Where a file's bytes are kept. Its name, size and place in a folder
+/// are on chain either way.
+pub mod tier {
+    /// On chain where a contract can read it: what service code needs.
+    /// The dearest.
+    pub const OBJECTIVE: u8 = 0;
+    /// On every node, served by every node, read by no contract: for an
+    /// app's pages and its client plugin.
+    pub const REPLICATED: u8 = 1;
 }
 
 pub mod state {
@@ -164,8 +177,9 @@ interface! {
         fn estimate_unpin(path: String) -> Option<Cost>;
 
         // ---- uploading ----
-        /// A file of `size` bytes to be put at `path`. Its id.
-        fn upload_begin(path: String, size: u64, content_type: String, encoding: String) -> String;
+        /// A file of `size` bytes to be put at `path`, its bytes kept in
+        /// `tier` (`tier::*`). Its id.
+        fn upload_begin(path: String, size: u64, content_type: String, encoding: String, tier: u8) -> String;
         /// The file's bytes, from the start, in pieces of any size up to
         /// 4 MiB. After the last piece the upload is `ready`.
         fn upload_hash(id: String, bytes: Vec<u8>) -> Upload;

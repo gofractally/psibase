@@ -76,6 +76,8 @@ already has) and before anything is sent.
 |    logo.png              18 KB                               |
 |    index.html            4.1 KB     replaces the one there   |
 |                                                              |
+|  Keep them:  (•) for pages and apps    ( ) for contracts     |
+|                                                              |
 |  Already stored on the network:       17.4 MB  (not sent)    |
 |  New storage:                         20.8 MB                |
 |  Cost:                                12.4830 PSI            |
@@ -89,7 +91,8 @@ already has) and before anything is sent.
 
 | Element | What it calls |
 |---|---|
-| reading each file | `upload_begin(path, size, type, encoding)` → id; `upload_hash(id, bytes)` in pieces, until `Upload.state` is `ready` |
+| "Keep them" | the `tier` of `upload_begin`: "for pages and apps" is replicated (every node serves it; no contract reads it), "for contracts" is objective (dearer; needed for a service's code). Changing it asks the estimate again |
+| reading each file | `upload_begin(path, size, type, encoding, tier)` → id; `upload_hash(id, bytes)` in pieces, until `Upload.state` is `ready` |
 | "New storage" and "Cost" | `estimate_upload([ids])` → `Cost { bytes, billed, amount }`; where `billed` is false the two cost lines are not shown |
 | "Already stored" | the files' sizes less `Cost.bytes` |
 | "replaces the one there" | the name is in `entries` |

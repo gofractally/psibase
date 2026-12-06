@@ -33,17 +33,28 @@ fn people(chain: &Chain) -> (AccountNumber, AccountNumber) {
 
 /// Stores a file's chunks and nodes as an uploader does; its handle.
 fn store(chain: &Chain, who: AccountNumber, bytes: &[u8]) -> Cid {
+    store_in(chain, who, bytes, core::OBJECTIVE)
+}
+
+fn store_in(chain: &Chain, who: AccountNumber, bytes: &[u8], tier: u8) -> Cid {
     let parts: Vec<&[u8]> = if bytes.is_empty() { vec![bytes] } else { bytes.chunks(CHUNK).collect() };
     let list: Vec<([u8; 32], u32)> = parts.iter().map(|p| (core::sha256(p), p.len() as u32)).collect();
     for group in parts.chunks(core::MAX_CHUNKS_PER_ACTION) {
         let chunks = group.iter().map(|p| ChunkIn { hash: core::sha256(p), data: p.to_vec() }).collect();
-        Wrapper::push_from(chain, who).putChunks(chunks).get().unwrap();
+        Wrapper::push_from(chain, who).putChunks(chunks, tier).get().unwrap();
     }
     let (root, nodes) = core::build_tree(&list);
     for node in nodes {
         Wrapper::push_from(chain, who).mkNode(node.digest, node.depth, node.children).get().unwrap();
     }
     root
+}
+
+/// A chunk's bytes as they are in a database, read from outside any service.
+fn bytes_in(chain: &Chain, db: DbId, hash: &[u8; 32]) -> Option<Vec<u8>> {
+    let mut key = psio::to_key(&(IPFS, CHUNK_DATA));
+    key.extend_from_slice(hash);
+    chain.kv_get_bytes(db, &key)
 }
 
 fn put(chain: &Chain, who: AccountNumber, path: &str, bytes: &[u8], content_type: &str) -> Cid {
@@ -115,18 +126,18 @@ fn only_what_hashes_to_its_name_is_stored_and_only_the_shape_the_tools_make(chai
     let a = Wrapper::push_from(&chain, alice);
     let good = b"the bytes".to_vec();
     let wrong = ChunkIn { hash: core::sha256(b"other bytes"), data: good.clone() };
-    assert!(refused(a.putChunks(vec![wrong])).contains("do not have the hash"));
+    assert!(refused(a.putChunks(vec![wrong], 0)).contains("do not have the hash"));
     assert!(chunk(&chain, &good).is_none() && chunk(&chain, b"other bytes").is_none());
     let big = vec![7u8; CHUNK + 1];
-    assert!(refused(a.putChunks(vec![ChunkIn { hash: core::sha256(&big), data: big }])).contains("at most 262144"));
+    assert!(refused(a.putChunks(vec![ChunkIn { hash: core::sha256(&big), data: big }], 0)).contains("at most 262144"));
     let nine: Vec<ChunkIn> = (0..9u8).map(|i| ChunkIn { hash: core::sha256(&[i]), data: vec![i] }).collect();
-    assert!(refused(a.putChunks(nine)).contains("1 to 8"));
+    assert!(refused(a.putChunks(nine, 0)).contains("1 to 8"));
 
     // A node: its hash is checked, its children must be stored, and a
     // short chunk may only be the last.
     let full = core::pattern(CHUNK);
     let short = b"tail".to_vec();
-    a.putChunks(vec![ChunkIn { hash: core::sha256(&full), data: full.clone() }, ChunkIn { hash: core::sha256(&short), data: short.clone() }]).get()?;
+    a.putChunks(vec![ChunkIn { hash: core::sha256(&full), data: full.clone() }, ChunkIn { hash: core::sha256(&short), data: short.clone() }], 0).get()?;
     let (root, nodes) = core::build_tree(&[(core::sha256(&full), CHUNK as u32), (core::sha256(&short), 4)]);
     assert!(refused(a.mkNode([9; 32], 1, nodes[0].children.clone())).contains("does not have the hash"));
     assert!(refused(a.mkNode(nodes[0].digest, 1, vec![core::sha256(&full), [1; 32]])).contains("not stored"));
@@ -287,6 +298,69 @@ fn a_large_folder_is_released_in_bounded_steps_and_anyone_may_take_them(chain: p
     assert!(!b.collect(2000).get()?, "nothing waits");
     assert_eq!((rows::<Chunk, ChunkTable>(&chain), rows::<Entry, EntryTable>(&chain), rows::<Work, WorkTable>(&chain)), (0, 0, 0));
     assert_eq!(rows::<Folder, FolderTable>(&chain), 1, "alice's top folder");
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queries_read_it(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    let wasm = core::pattern(CHUNK + 300);
+    let (first, tail) = (core::sha256(&wasm[..CHUNK]), core::sha256(&wasm[CHUNK..]));
+
+    // Stored replicated: the same handle, the same rows of hashes, sizes and counts.
+    let cid = store_in(&chain, bob, &wasm, core::REPLICATED);
+    assert_eq!(cid, core::handle_of(&wasm), "the handle does not depend on where the bytes are");
+    b.mkdir("/site".into()).get()?;
+    b.link("/site/client-plugin.wasm".into(), cid.to_string(), "application/wasm".into(), "".into()).get()?;
+    let row = chain.open::<_, ChunkTable>().get_index_pk().get(&first).unwrap();
+    assert_eq!((row.tier, row.size, row.refs), (core::REPLICATED, CHUNK as u32, 1));
+    assert_eq!(entry_at(&chain, bob, "/site/client-plugin.wasm").unwrap().size, wasm.len() as u64);
+    // Its bytes are in the write-only database and nowhere a transaction can read.
+    assert!(bytes_in(&chain, DbId::Service, &first).is_none() && bytes_in(&chain, DbId::Service, &tail).is_none());
+    assert_eq!(bytes_in(&chain, DbId::WriteOnly, &tail).as_deref(), Some(&wasm[CHUNK..]));
+    // A wrong hash is refused here too, before anything is written.
+    assert!(refused(b.putChunks(vec![ChunkIn { hash: [3; 32], data: b"x".to_vec() }], core::REPLICATED)).contains("do not have the hash"));
+    assert!(refused(b.putChunks(vec![ChunkIn { hash: core::sha256(b"x"), data: b"x".to_vec() }], 2)).contains("a tier is"));
+
+    // The query service serves it: listed, and read chunk by chunk.
+    chain.finish_block();
+    let listing: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, "/@bob/site")?.body)?;
+    assert_eq!(listing["entries"][0]["handle"], cid.to_string());
+    let list: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, &format!("/ipfs/{cid}?chunks=0"))?.body)?;
+    let mut assembled = Vec::new();
+    for c in list["chunks"].as_array().unwrap() {
+        let reply = chain.post(IPFS, "/graphql", HttpBody { contentType: r_ipfs::CHUNK_REQUEST.into(), body: c["handle"].as_str().unwrap().as_bytes().to_vec().into() })?;
+        assert_eq!(reply.status, 200, "{}", body(&reply));
+        assembled.extend_from_slice(&reply.body);
+    }
+    assert!(assembled == wasm);
+    let tiers: serde_json::Value = chain.graphql(IPFS, &format!(r#"query {{ tiers(handles: ["{}", "{cid}", "{}"]) }}"#, Cid::raw(first), Cid::of_chunk(b"never")))?;
+    assert_eq!(tiers["data"]["tiers"], serde_json::json!([1, 0, -1]));
+
+    // Shared like any other: alice names the same file; bob unpins; it is whole.
+    a.link("/plugin.wasm".into(), cid.to_string(), "application/wasm".into(), "".into()).get()?;
+    b.unpin("/site/client-plugin.wasm".into()).get()?;
+    assert_eq!(every_named_file_is_whole(&chain, "one of two names unpinned"), 1);
+    assert!(bytes_in(&chain, DbId::WriteOnly, &first).is_some());
+
+    // Put as objective, a replicated chunk becomes objective (the reverse changes nothing).
+    a.putChunks(vec![ChunkIn { hash: tail, data: wasm[CHUNK..].to_vec() }], core::OBJECTIVE).get()?;
+    assert_eq!(chain.open::<_, ChunkTable>().get_index_pk().get(&tail).unwrap().tier, core::OBJECTIVE);
+    assert_eq!(bytes_in(&chain, DbId::Service, &tail).as_deref(), Some(&wasm[CHUNK..]));
+    assert!(bytes_in(&chain, DbId::WriteOnly, &tail).is_none());
+    a.putChunks(vec![ChunkIn { hash: tail, data: wasm[CHUNK..].to_vec() }], core::REPLICATED).get()?;
+    assert_eq!(chain.open::<_, ChunkTable>().get_index_pk().get(&tail).unwrap().tier, core::OBJECTIVE);
+    a.unhold(vec![Cid::raw(tail).to_string()]).get()?;
+    assert_eq!(chain.open::<_, ChunkTable>().get_index_pk().get(&tail).unwrap().refs, 1, "the node's");
+
+    // Released like any other: rows of both databases are gone.
+    a.unpin("/plugin.wasm".into()).get()?;
+    assert_eq!((rows::<Chunk, ChunkTable>(&chain), rows::<Node, NodeTable>(&chain), rows::<Work, WorkTable>(&chain)), (0, 0, 0));
+    assert!(bytes_in(&chain, DbId::WriteOnly, &first).is_none() && bytes_in(&chain, DbId::Service, &tail).is_none());
+    chain.finish_block();
+    assert_eq!(chain.get(IPFS, &format!("/ipfs/{cid}"))?.status, 404);
     Ok(())
 }
 

@@ -135,7 +135,25 @@ pub mod read {
         if row.refs == 0 {
             return None;
         }
-        psibase::kv_get_bytes(&ipfs::store::chunk_data(IPFS, KvMode::Read), hash)
+        // A replicated chunk's bytes are in the write-only database, which
+        // a query may read (and a transaction may not).
+        if row.tier == core::REPLICATED {
+            let handle = psibase::KvHandle::new(psibase::DbId::WriteOnly, &psio::to_key(&(IPFS, CHUNK_DATA)), KvMode::Read);
+            return psibase::kv_get_bytes(&handle, hash);
+        }
+        psibase::kv_get_bytes(&ipfs::store::chunk_data(IPFS, core::OBJECTIVE, KvMode::Read), hash)
+    }
+
+    /// Where a chunk's bytes are: 0 objective, 1 replicated; -1: not
+    /// stored. A node is objective.
+    pub fn tier(cid: &Cid) -> i32 {
+        if cid.is_raw() {
+            ChunkTable::with_service(IPFS).get_index_pk().get(&cid.digest).filter(|c| c.refs > 0).map_or(-1, |c| c.tier as i32)
+        } else if stored(cid) {
+            0
+        } else {
+            -1
+        }
     }
 
     pub fn stored(cid: &Cid) -> bool {
@@ -221,7 +239,7 @@ pub mod read {
                 *reads -= 1;
                 if cid.is_raw() {
                     if let Some(chunk) = chunks.get_index_pk().get(&cid.digest).filter(|c| c.refs == 1) {
-                        bytes += core::cost::chunk_rows(chunk.size as u64);
+                        bytes += if chunk.tier == core::REPLICATED { core::cost::chunk_row() } else { core::cost::chunk_rows(chunk.size as u64) };
                     }
                 } else if let Some(node) = nodes.get_index_pk().get(&cid.digest).filter(|n| n.refs == 1) {
                     bytes += core::cost::node_row(node.children.len());
@@ -390,6 +408,16 @@ mod service {
                 return Err(async_graphql::Error::new("at most 1024 content ids in one question"));
             }
             Ok(handles.iter().map(|h| Cid::parse(h).is_some_and(|cid| read::stored(&cid))).collect())
+        }
+
+        /// For each content id: where its bytes are kept (0 objective, 1
+        /// replicated), or -1: not stored. An uploader that wants a chunk
+        /// objective sends it again if it is only replicated.
+        async fn tiers(&self, handles: Vec<String>) -> async_graphql::Result<Vec<i32>> {
+            if handles.len() > MAX_HAVE {
+                return Err(async_graphql::Error::new("at most 1024 content ids in one question"));
+            }
+            Ok(handles.iter().map(|h| Cid::parse(h).map_or(-1, |cid| read::tier(&cid))).collect())
         }
 
         /// A stored file's chunks, in order, 174 a page. Null: not stored.

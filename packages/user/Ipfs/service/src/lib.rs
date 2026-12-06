@@ -99,6 +99,10 @@ pub mod tables {
         /// The nodes, entries and uploaders that hold it. 0: it waits to
         /// be released, and is as good as absent.
         pub refs: u32,
+        /// Where its bytes are: 0 objective (`(ipfs, CHUNK_DATA)` in the
+        /// service database), 1 replicated (the same key in the
+        /// write-only database, which no transaction can read).
+        pub tier: u8,
     }
 
     /// A node of a file's tree: the hashes of its children in order.
@@ -234,9 +238,16 @@ pub mod service {
     /// and each refused unless its bytes hash to `hash`. A chunk the store
     /// has is not stored again. The sender holds each one until a node or
     /// a file of its own names it (`mkNode`, `link`) or it lets go (`unhold`).
+    ///
+    /// `tier` says where the bytes are kept: 0 objective (a transaction
+    /// can read them: needed for anything a contract reads), 1 replicated
+    /// (every node has them and serves them; no transaction can read
+    /// them). The hash is checked here either way. A chunk that is
+    /// replicated and is put as objective becomes objective; one that is
+    /// objective stays so.
     #[action]
-    fn putChunks(chunks: Vec<ChunkIn>) {
-        store::put_chunks(get_sender(), chunks);
+    fn putChunks(chunks: Vec<ChunkIn>, tier: u8) {
+        store::put_chunks(get_sender(), chunks, tier);
     }
 
     /// Makes the node of a file's tree over `children` (hashes, in order):

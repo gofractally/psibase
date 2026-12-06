@@ -17,9 +17,10 @@ fn require(condition: bool, message: &str) {
     }
 }
 
-/// The rows of the chunks' bytes.
-pub fn chunk_data(service: AccountNumber, mode: KvMode) -> KvHandle {
-    KvHandle::new(DbId::Service, &psio::to_key(&(service, CHUNK_DATA)), mode)
+/// The rows of the chunks' bytes, in the database of a tier.
+pub fn chunk_data(service: AccountNumber, tier: u8, mode: KvMode) -> KvHandle {
+    let db = if tier == core::REPLICATED { DbId::WriteOnly } else { DbId::Service };
+    KvHandle::new(db, &psio::to_key(&(service, CHUNK_DATA)), mode)
 }
 
 fn settings() -> Settings {
@@ -128,29 +129,44 @@ fn drop_folder_ref(id: u64) {
     }
 }
 
-pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>) {
+pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
     require(!chunks.is_empty() && chunks.len() <= MAX_CHUNKS_PER_ACTION, "1 to 8 chunks in one action");
+    require(tier == core::OBJECTIVE || tier == core::REPLICATED, "a tier is 0 (objective) or 1 (replicated)");
     let table = ChunkTable::new();
     let holds = HoldTable::new();
-    let data = chunk_data(Wrapper::SERVICE, KvMode::ReadWrite);
+    // The write-only database is written without being read: `Write`.
+    let data = chunk_data(Wrapper::SERVICE, tier, if tier == core::REPLICATED { KvMode::Write } else { KvMode::ReadWrite });
     for chunk in chunks {
         require(chunk.data.len() <= CHUNK, "a chunk is at most 262144 bytes");
         require(core::sha256(&chunk.data) == chunk.hash, "a chunk's bytes do not have the hash given for them");
         let cid = Cid::raw(chunk.hash);
-        if holds.get_index_pk().get(&hold_key(sender, &cid)).is_some() {
-            continue;
-        }
+        let held = holds.get_index_pk().get(&hold_key(sender, &cid)).is_some();
         match table.get_index_pk().get(&chunk.hash) {
             Some(mut row) => {
-                row.refs += 1;
-                table.put(&row).unwrap();
+                // Replicated, and wanted where a transaction can read it:
+                // the bytes given (they have the hash) are written there,
+                // and the write-only row is let go of.
+                let upgrade = row.tier == core::REPLICATED && tier == core::OBJECTIVE;
+                if upgrade {
+                    psibase::kv_put_bytes(&data, &chunk.hash, &chunk.data);
+                    psibase::kv_remove_bytes(&chunk_data(Wrapper::SERVICE, core::REPLICATED, KvMode::Write), &chunk.hash);
+                    row.tier = core::OBJECTIVE;
+                }
+                if !held {
+                    row.refs += 1;
+                }
+                if upgrade || !held {
+                    table.put(&row).unwrap();
+                }
             }
             None => {
                 psibase::kv_put_bytes(&data, &chunk.hash, &chunk.data);
-                table.put(&Chunk { hash: chunk.hash, size: chunk.data.len() as u32, refs: 1 }).unwrap();
+                table.put(&Chunk { hash: chunk.hash, size: chunk.data.len() as u32, refs: 1, tier }).unwrap();
             }
         }
-        holds.put(&Hold { account: sender, codec: RAW, hash: chunk.hash }).unwrap();
+        if !held {
+            holds.put(&Hold { account: sender, codec: RAW, hash: chunk.hash }).unwrap();
+        }
     }
 }
 
@@ -515,8 +531,10 @@ pub fn collect(mut budget: u32) -> bool {
             WORK_CHUNK => {
                 let chunks = ChunkTable::new();
                 // Taken back since it was put here: it stays.
-                if chunks.get_index_pk().get(&work.hash).is_some_and(|chunk| chunk.refs == 0) {
-                    psibase::kv_remove_bytes(&chunk_data(Wrapper::SERVICE, KvMode::ReadWrite), &work.hash);
+                if let Some(chunk) = chunks.get_index_pk().get(&work.hash).filter(|chunk| chunk.refs == 0) {
+                    // A write-only row is removed without being read.
+                    let mode = if chunk.tier == core::REPLICATED { KvMode::Write } else { KvMode::ReadWrite };
+                    psibase::kv_remove_bytes(&chunk_data(Wrapper::SERVICE, chunk.tier, mode), &work.hash);
                     chunks.erase(&work.hash);
                 }
                 works.erase(&work.seq);

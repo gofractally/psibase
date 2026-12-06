@@ -77,18 +77,19 @@ pub async fn folder(account: &str, path: &str, after: &str, at_least: Option<u32
     }))
 }
 
-/// For each content id: whether the store has it. At most [`MAX_HAVE`].
-pub async fn have(cids: &[Cid]) -> Result<Vec<bool>> {
+/// For each content id: whether the store has it where `tier` needs it
+/// (0: where a transaction can read it; 1: anywhere). At most [`MAX_HAVE`].
+pub async fn have(cids: &[Cid], tier: u8) -> Result<Vec<bool>> {
     if cids.is_empty() {
         return Ok(Vec::new());
     }
     let list: Vec<String> = cids.iter().map(|cid| quoted(&cid.to_string())).collect();
-    let (data, _) = ask(format!("query {{ have(handles: [{}]) }}", list.join(",")), None).await?;
-    let have: Vec<bool> = data.get("have").and_then(Value::as_array).map(|list| list.iter().map(|v| v.as_bool().unwrap_or(false)).collect()).unwrap_or_default();
-    if have.len() != cids.len() {
+    let (data, _) = ask(format!("query {{ tiers(handles: [{}]) }}", list.join(",")), None).await?;
+    let tiers: Vec<i64> = data.get("tiers").and_then(Value::as_array).map(|list| list.iter().map(|v| v.as_i64().unwrap_or(-1)).collect()).unwrap_or_default();
+    if tiers.len() != cids.len() {
         return Err(Error::new("the file store's answer does not match the question"));
     }
-    Ok(have)
+    Ok(tiers.into_iter().map(|stored| stored == 0 || (stored == 1 && tier == core::REPLICATED)).collect())
 }
 
 pub struct ChunkPage {

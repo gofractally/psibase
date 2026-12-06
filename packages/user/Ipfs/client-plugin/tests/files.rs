@@ -34,6 +34,8 @@ struct Host {
     folders: Vec<String>,
     /// Every transaction the plugin had the host submit: its actions' names.
     submitted: Vec<Vec<String>>,
+    /// The chunks whose bytes are replicated, not objective.
+    replicated: std::collections::BTreeSet<Digest>,
     /// How many chunks each `putChunks` carried.
     put: Vec<usize>,
     /// This many more transactions are applied; the one after fails.
@@ -57,7 +59,7 @@ fn arg(query: &str, name: &str) -> String {
 impl Host {
     fn start(user: &str) -> Host {
         broker::reset();
-        let mut host = Host { store: Store::default(), chunks: BTreeMap::new(), nodes: BTreeMap::new(), files: BTreeMap::new(), folders: vec!["/".into()], submitted: Vec::new(), put: Vec::new(), fail_after: None, corrupt: None, block: 40, next: 10 };
+        let mut host = Host { store: Store::default(), chunks: BTreeMap::new(), nodes: BTreeMap::new(), files: BTreeMap::new(), replicated: Default::default(), folders: vec!["/".into()], submitted: Vec::new(), put: Vec::new(), fail_after: None, corrupt: None, block: 40, next: 10 };
         broker::login(plugin, user, "ipfs", "c0ffee");
         host.serve(None);
         host
@@ -72,10 +74,23 @@ impl Host {
     }
 
     fn query(&self, query: &str) -> String {
-        let data = if query.contains("have(") {
+        let data = if query.contains("tiers(") {
             let list = query.split('[').nth(1).unwrap().split(']').next().unwrap();
-            let have: Vec<bool> = list.split(',').filter(|h| !h.trim().is_empty()).map(|h| self.has(&Cid::parse(h.trim().trim_matches('"')).unwrap())).collect();
-            format!(r#"{{"have":{}}}"#, serde_json::to_string(&have).unwrap())
+            let tiers: Vec<i32> = list
+                .split(',')
+                .filter(|h| !h.trim().is_empty())
+                .map(|h| {
+                    let cid = Cid::parse(h.trim().trim_matches('"')).unwrap();
+                    if !self.has(&cid) {
+                        -1
+                    } else if self.replicated.contains(&cid.digest) {
+                        1
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            format!(r#"{{"tiers":{}}}"#, serde_json::to_string(&tiers).unwrap())
         } else if query.contains("folder(") {
             let path = arg(query, "path");
             if arg(query, "account") != "alice" || !self.folders.contains(&path) {
@@ -138,11 +153,16 @@ impl Host {
         for action in actions {
             match action.method.as_str() {
                 "putChunks" => {
-                    let (chunks,): (Vec<ipfs::ChunkIn>,) = psio::from_pssz(&action.data).unwrap();
+                    let (chunks, tier): (Vec<ipfs::ChunkIn>, u8) = psio::from_pssz(&action.data).unwrap();
                     assert!(chunks.len() <= 8, "at most 8 chunks in a transaction");
                     self.put.push(chunks.len());
                     for chunk in chunks {
                         assert_eq!(core::sha256(&chunk.data), chunk.hash);
+                        if tier == 1 && !self.chunks.contains_key(&chunk.hash) {
+                            self.replicated.insert(chunk.hash);
+                        } else if tier == 0 {
+                            self.replicated.remove(&chunk.hash);
+                        }
                         self.chunks.insert(chunk.hash, chunk.data);
                     }
                 }
@@ -273,7 +293,11 @@ impl Host {
 
     /// Begins an upload and gives the file to be hashed, in pieces of 1 MiB.
     fn hashed(&mut self, path: &str, file: &[u8], kind: &str) -> Upload {
-        let id: String = self.ok("upload_begin", psio::to_pssz(&(path.to_string(), file.len() as u64, kind.to_string(), String::new())));
+        self.hashed_in(path, file, kind, 0)
+    }
+
+    fn hashed_in(&mut self, path: &str, file: &[u8], kind: &str, tier: u8) -> Upload {
+        let id: String = self.ok("upload_begin", psio::to_pssz(&(path.to_string(), file.len() as u64, kind.to_string(), String::new(), tier)));
         let mut upload = Upload::default();
         let pieces: Vec<&[u8]> = if file.is_empty() { vec![file] } else { file.chunks(1 << 20).collect() };
         for piece in pieces {
@@ -443,4 +467,33 @@ fn folders_moves_and_unpins_are_one_transaction_each_and_the_folder_is_read_agai
     rt::deliver(envelope, plugin);
     let reply = host.serve(Some(999)).unwrap();
     assert_eq!(reply.method, ERROR);
+}
+
+#[test]
+fn a_file_is_kept_where_the_uploader_says_and_sent_again_only_to_be_readable_by_contracts() {
+    let mut host = Host::start("alice");
+    let wasm = core::pattern(CHUNK + 300);
+    // Replicated: its price is its rows of names and counts, not its bytes.
+    let plugin_file = host.hashed_in("/client-plugin.wasm", &wasm, "application/wasm", 1);
+    assert_eq!(plugin_file.tier, 1);
+    let cost: Cost = host.ok("estimate_upload", psio::to_pssz(&(vec![plugin_file.id.clone()],)));
+    assert!(cost.bytes < 1024, "{}", cost.bytes);
+    host.send(&plugin_file.id, &wasm).unwrap();
+    assert_eq!((host.put.clone(), host.replicated.len()), (vec![2], 2));
+
+    // The same bytes wanted objective (a contract is to read them): sent
+    // again, and priced as bytes; the handle is the same.
+    let service_file = host.hashed_in("/service.wasm", &wasm, "application/wasm", 0);
+    assert_eq!(service_file.handle, plugin_file.handle);
+    let cost: Cost = host.ok("estimate_upload", psio::to_pssz(&(vec![service_file.id.clone()],)));
+    assert!(cost.bytes > wasm.len() as u64, "{}", cost.bytes);
+    host.send(&service_file.id, &wasm).unwrap();
+    assert_eq!((host.put.clone(), host.replicated.len()), (vec![2, 2], 0));
+
+    // Objective already: a replicated upload of it sends nothing.
+    let third = host.hashed_in("/again.wasm", &wasm, "application/wasm", 1);
+    host.send(&third.id, &wasm).unwrap();
+    assert_eq!(host.put, vec![2, 2]);
+    let refusal = host.call("upload_begin", psio::to_pssz(&("/x".to_string(), 1u64, String::new(), String::new(), 7u8))).unwrap_err();
+    assert!(refusal.contains("objective (0) or replicated (1)"), "{refusal}");
 }

@@ -1,5 +1,10 @@
 # The format of the `ipfs` file store
 
+Two accounts: `ipfs`, the service that holds everything and takes the
+actions; and `ipfs+1`, its sub-account, the query service that answers
+HTTP (the crate `query-service`, named `r-ipfs` as `profiles+1`'s crate is
+`r-profiles`). `ipfs+1` has no tables of its own yet.
+
 Everything else in this package depends on what is written here
 (gofractally/psibase#2431, piece 0). The one copy of it in code is
 `core/src/lib.rs`; the vectors are in `vectors/`.
@@ -168,6 +173,43 @@ in again with the new hash): one row for each name of the path.
 
 The cost: the sum makes a folder's row a little over 2 KiB.
 
+## Where a chunk's bytes are kept
+
+A file's name, its place in a folder, its tree, and each chunk's hash,
+size and count are objective state in `ipfs`, always: naming, sharing,
+counting, release and the rule below work the same for every file. Only a
+chunk's BYTES are in one of two places, written on its row (`tier`):
+
+| `tier` | Where the bytes are | Who reads them | For |
+|---|---|---|---|
+| 0 objective | the service database, key the hash under `(ipfs, 100)` | services in transactions, and queries | what a contract reads: service code |
+| 1 replicated | the write-only database, the same key | queries on every node; no transaction | an app's pages, its client plugin |
+
+- The uploader says which with each `putChunks(chunks, tier)`. The hash is
+  checked in the action before the bytes are written, either way, so the
+  objective row's hash and size are true of bytes no transaction can read.
+- A chunk that is replicated and is put as objective becomes objective
+  (the bytes given are written where transactions read, the write-only
+  row is removed). One that is objective and is put as replicated stays
+  objective. A handle does not depend on the tier.
+- Release removes the bytes from whichever database they are in.
+- What the platform allows (checked in `NativeFunctions.cpp`,
+  `checkDbAccess`, and on a simulated chain): the write-only database is
+  written and removed in transactions and read only in a query; its keys
+  begin with the WRITING service's account. So `ipfs` writes these rows,
+  under its own account, and `ipfs+1` (the query service) reads them. "The
+  replicated tier belongs to `ipfs+1`" is therefore true of who serves it,
+  not of whose key space it is in; for the rows to be `ipfs+1`'s own,
+  `ipfs` would have to call an action of `ipfs+1` for every chunk.
+- What it costs on this branch: an objective byte is billed as any row
+  (key and value, to the transaction's sender, refunded to whoever's
+  transaction removes it). A WRITE-ONLY BYTE IS NOT BILLED AT ALL:
+  `vserver`'s `useDiskSys` returns at once for that database (its comment:
+  "TODO: Event billing"). And the platform's own description of that
+  database is that a node may expire or wipe it. Both have to be settled
+  before the replicated tier holds anything that matters: a price, and
+  that nodes keep it.
+
 ## What a folder names is there
 
 This is the tier every node holds by consensus, so content a folder names
@@ -207,8 +249,8 @@ under it. Nothing detects that yet.
 
 | Table | Key | Value |
 |---|---|---|
-| chunk | hash | size, how many hold it |
-| chunk bytes | hash, under `(ipfs, 100)` | the bytes, raw |
+| chunk | hash | size, how many hold it, tier |
+| chunk bytes | hash, under `(ipfs, 100)`, in the service database (objective) or the write-only database (replicated) | the bytes, raw |
 | node | hash of its dag-pb bytes | depth, whether it is full, file bytes, `Tsize`, how many hold it, whether its release has begun, its children's hashes |
 | hold | account, codec, hash | an upload in progress holds this chunk or node |
 | folder | id | owner, how many name it, number of entries, read policy (0; nothing reads it yet), sum |

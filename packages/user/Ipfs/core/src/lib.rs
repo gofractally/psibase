@@ -22,6 +22,16 @@ pub const MAX_ENTRIES: u32 = 512;
 /// The most bytes of a content type or an encoding.
 pub const TYPE_MAX: usize = 127;
 
+/// Where a chunk's bytes are kept. Everything else about it (its hash,
+/// size and count, the nodes and folders that name it) is objective
+/// state either way.
+///
+/// `OBJECTIVE`: a row a service can read in a transaction (what a
+/// contract reads: service code). `REPLICATED`: a row of the write-only
+/// database: every node has it, queries read it, no transaction can.
+pub const OBJECTIVE: u8 = 0;
+pub const REPLICATED: u8 = 1;
+
 /// The multicodec of a raw leaf, and of a dag-pb node.
 pub const RAW: u8 = 0x55;
 pub const DAG_PB: u8 = 0x70;
@@ -420,7 +430,13 @@ mod tests {
 pub mod cost {
     /// A chunk's two rows: its bytes, and its hash, size and count.
     pub fn chunk_rows(size: u64) -> u64 {
-        (42 + size) + (43 + 44)
+        (42 + size) + chunk_row()
+    }
+    /// A chunk's row without its bytes: all that is billed of a chunk
+    /// whose bytes are replicated (the write-only database is not billed
+    /// on this branch).
+    pub fn chunk_row() -> u64 {
+        43 + 45
     }
     /// A node's row.
     pub fn node_row(children: usize) -> u64 {
