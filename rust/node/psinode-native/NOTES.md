@@ -581,8 +581,9 @@ callback failure.
 7. **Errors are text.** `Error::Other(String)`: an abort message that is
    not UTF-8 is carried with replacement characters, so the `error` of such
    a trace would differ from the C++'s bytes. `Timeout` and `Deferred` are
-   variants and every place the C++ catches treats them as the C++ does,
-   but nothing raises them yet; a cancelled storage call is an `Other`.
+   variants and every place the C++ catches treats them as the C++ does.
+   `Deferred` is raised by `emit_event` for a producer; nothing raises
+   `Timeout` yet; a cancelled storage call is an `Other`.
 8. **A service called while it is being initialized** (its start function
    or `start` export calls out, and the callee calls back) is refused with
    an error. The C++ would construct a second instance over the running
@@ -1130,8 +1131,10 @@ leaves it in `state_signatures_made` for the node to broadcast.
 
 Different from the C++: `finish_block` has no `makeData` argument (the
 caller sets the `auxConsensusData` of the stored block with
-`set_produced_block_data`); `push_transaction` never defers (no
-`deferUncompiledCode`). The events of a produced block are handed to the
+`set_produced_block_data`); `push_transaction` defers a transaction for
+one of the C++'s two reasons only, a block with no room left for its
+events (`BlockContext::emit_event`, gofractally/psibase#2423), never for
+code that is not compiled. The events of a produced block are handed to the
 node's hub when the block is the head ("Events" below).
 How it is driven, and every result: `../psinode/NOTES.md`, "Production".
 

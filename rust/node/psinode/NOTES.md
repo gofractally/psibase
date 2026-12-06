@@ -237,6 +237,7 @@ is selected, and `rust-node-fixtures-clean` afterwards.
 | `rust-node-psitest-compare` | `psitest/compare.py`; reports in `<build>/rust-node-psitest-compare` |
 | `rust-node-live-<phase>` | `live/sync_live.py`, phases `single`, `produce`, `produce-cft`, `produce-bft`, `snapshot`, `run-pool`, one at a time; databases in a `/tmp` directory removed at the end; reports in `<build>/rust-node-live/<phase>`, removed when the phase passes (about 260 MB of state dumps for `single`), kept when it fails |
 | `rust-node-live-p2p` | `psinode-net/live/p2p_live.py`: the ignored tests of `psinode-net/tests/live.rs` |
+| `rust-node-ui-events`, `rust-node-ui-events-<case>` | `rust_node_ci.py node-test`: `programs/psinode/tests/test_ui_events.py` with `psinode-rs` as the node. The first entry is the cases the node passes, with `test_block_without_room` (a transaction the block has no room for the events of is deferred, gofractally/psibase#2423). The two others are one case each that the node is known to fail (`test_first_subscriber_reads_again_once`, `test_slowest_is_shed`): `WILL_FAIL`, with what each needs beside the entry in `rust/CMakeLists.txt`. |
 
 Cargo runs with `--locked`, release profile, and one target directory below
 the build directory (`<build>/rust/rust-node-target`), so the source tree

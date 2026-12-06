@@ -222,7 +222,8 @@ impl HttpConfig {
             let timestamp = psinode_native::transaction_context::monotonic_nanos() / 1000;
             let memory = crate::perf::memory(&node.system.shared_database.directory());
             let tasks = crate::perf::tasks(chain_thread);
-            crate::perf::json(timestamp, memory.as_ref(), tasks.as_deref())
+            let events = node.system.ui_events.borrow().as_ref().map(|hub| crate::perf::EventStats::of(hub));
+            crate::perf::json(timestamp, memory.as_ref(), tasks.as_deref(), events.as_ref())
         }));
         // The usage totals per kind (C++ `write_om_usage`); the C++ node's
         // memory, task and event metrics before them are not here.

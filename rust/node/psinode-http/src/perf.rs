@@ -13,8 +13,12 @@
 //!  "tasks":[{"id":<number>,"group":"chain"|"http"|"database"|"",
 //!            "user":<microseconds>,"system":<microseconds>,
 //!            "pageFaults":<count>,"read":<bytes>,"written":<bytes>}] | null,
-//!  "events":null}
+//!  "events":{"written":<count>,"published":<count>,"dispatchLapped":<count>,
+//!            "subscribers":<count>,"socketsShed":<count>,"socketsRefused":<count>} | null}
 //! ```
+//!
+//! `events` is the C++ `EventStats` as far as this node has the thing
+//! counted ([`EventStats`]); null when the node keeps no UI events.
 //!
 //! An integer of 64 bits is written by PSIO's I-JSON rule, as the C++ node
 //! writes it: a number up to 2^53 - 1, a decimal string beyond ([`I`]). A
@@ -381,9 +385,49 @@ impl std::fmt::Display for I {
     }
 }
 
+/// What the node's event hub did since the node started (C++ `EventStats`,
+/// gofractally/psibase#2311), under the C++ names. Only what this node
+/// counts: the C++ members about the chain thread's waits for the dispatch
+/// thread and for the indexer, `skipped` and `answerOnly` are not written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventStats {
+    /// Events checked and kept for delivery
+    pub written: u64,
+    /// Blocks handed to the hub (the C++ counts transactions and block ends)
+    pub published: u64,
+    /// Blocks the dispatch thread was too far behind to be given
+    pub dispatch_lapped: u64,
+    /// Sockets subscribed now: counted against the limit
+    pub subscribers: u64,
+    /// Connections closed "too slow" for their backlog
+    pub sockets_shed: u64,
+    /// Subscriptions over --max-websockets
+    pub sockets_refused: u64,
+}
+
+impl EventStats {
+    pub fn of(hub: &psinode_native::ui_events::UiEventHub) -> EventStats {
+        use std::sync::atomic::Ordering::Relaxed;
+        let c = &hub.counters;
+        EventStats {
+            written: c.events.load(Relaxed),
+            published: c.published.load(Relaxed),
+            dispatch_lapped: c.dropped.load(Relaxed),
+            subscribers: u64::from(hub.subscribers()),
+            sockets_shed: c.shed.load(Relaxed),
+            sockets_refused: c.refused.load(Relaxed),
+        }
+    }
+}
+
 /// The body of the answer. `timestamp`: microseconds of the monotonic
 /// clock.
-pub fn json(timestamp: u64, memory: Option<&MemStats>, tasks: Option<&[ThreadInfo]>) -> Vec<u8> {
+pub fn json(
+    timestamp: u64,
+    memory: Option<&MemStats>,
+    tasks: Option<&[ThreadInfo]>,
+    events: Option<&EventStats>,
+) -> Vec<u8> {
     use std::fmt::Write;
     let mut out = String::new();
     let _ = write!(out, r#"{{"timestamp":{},"memory":"#, I(timestamp));
@@ -435,7 +479,23 @@ pub fn json(timestamp: u64, memory: Option<&MemStats>, tasks: Option<&[ThreadInf
             out.push(']');
         }
     }
-    out.push_str(r#","events":null}"#);
+    out.push_str(r#","events":"#);
+    match events {
+        None => out.push_str("null"),
+        Some(e) => {
+            let _ = write!(
+                out,
+                r#"{{"written":{},"published":{},"dispatchLapped":{},"subscribers":{},"socketsShed":{},"socketsRefused":{}}}"#,
+                I(e.written),
+                I(e.published),
+                I(e.dispatch_lapped),
+                I(e.subscribers),
+                I(e.sockets_shed),
+                I(e.sockets_refused)
+            );
+        }
+    }
+    out.push('}');
     out.into_bytes()
 }
 
@@ -1140,7 +1200,7 @@ mod tests {
             unclassified: 6,
         };
         let tasks = [ThreadInfo { id: 7, group: "http", user: 8, system: 9, page_faults: 0, read: 0, written: 0 }];
-        let text = String::from_utf8(json(10, Some(&memory), Some(&tasks))).unwrap();
+        let text = String::from_utf8(json(10, Some(&memory), Some(&tasks), None)).unwrap();
         assert_eq!(
             text,
             concat!(
@@ -1152,12 +1212,28 @@ mod tests {
         );
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["tasks"][0]["id"], 7);
-        let none = String::from_utf8(json(10, None, None)).unwrap();
+        let none = String::from_utf8(json(10, None, None, None)).unwrap();
         assert_eq!(none, r#"{"timestamp":10,"memory":null,"tasks":null,"events":null}"#);
+        let events = EventStats {
+            written: 1,
+            published: 2,
+            dispatch_lapped: 3,
+            subscribers: 4,
+            sockets_shed: 5,
+            sockets_refused: 6,
+        };
+        let with = String::from_utf8(json(10, None, None, Some(&events))).unwrap();
+        assert_eq!(
+            with,
+            concat!(
+                r#"{"timestamp":10,"memory":null,"tasks":null,"events":{"written":1,"published":2,"#,
+                r#""dispatchLapped":3,"subscribers":4,"socketsShed":5,"socketsRefused":6}}"#
+            )
+        );
         // The edge of what a double holds, as the C++ node's writer has it.
-        let edge = String::from_utf8(json(9007199254740991, None, None)).unwrap();
+        let edge = String::from_utf8(json(9007199254740991, None, None, None)).unwrap();
         assert!(edge.starts_with(r#"{"timestamp":9007199254740991,"#), "{edge}");
-        let over = String::from_utf8(json(9007199254740992, None, None)).unwrap();
+        let over = String::from_utf8(json(9007199254740992, None, None, None)).unwrap();
         assert!(over.starts_with(r#"{"timestamp":"9007199254740992","#), "{over}");
     }
 

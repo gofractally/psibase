@@ -358,6 +358,55 @@ foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limi
     )
 endforeach()
 
+# The C++ node's Python tests of UI events (programs/psinode/tests/
+# test_ui_events.py) with psinode-rs as the node: the cases it passes, and
+# test_block_without_room, the producer's deferral of a transaction the
+# block has no room for the events of (gofractally/psibase#2423). The
+# interpreter is the one of every Python entry here: it needs the modules of
+# programs/psinode/tests/requirements.txt (cryptography, websockets).
+set(rust_node_python_test ${rust_node_ci} node-test --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+    --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src)
+add_test(
+    NAME rust-node-ui-events
+    COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 1700
+            TestUiEvents.test_ui_events
+            TestUiEvents.test_query_then_exactly_what_follows
+            TestUiEvents.test_subscriber_limit
+            TestUiEvents.test_block_in_parts
+            TestUiEvents.test_query_over_socket
+            TestUiEvents.test_identity_gate
+            TestUiEvents.test_limits
+            TestUiEvents.test_block_without_room
+)
+# Two cases of that file the Rust node is known to fail
+# (gofractally/psibase#2423), each an entry that passes while the case
+# fails, so that the one who makes it pass is told to move it up:
+#  - test_first_subscriber_reads_again_once: the node keeps UI events when
+#    nobody is subscribed and delivers a block whole when it is the head, so
+#    a first subscriber is given the block and no EventsReset. It needs
+#    events written as they are emitted and not written while nobody wants
+#    them, as the C++ ring is.
+#  - test_slowest_is_shed: a subscriber that reads slowly is ended only
+#    when the dispatch thread comes late to a later block; two transactions
+#    of one block are one message to it. It needs a message per transaction
+#    and the backlog judged at each.
+foreach(case test_first_subscriber_reads_again_once test_slowest_is_shed)
+    add_test(
+        NAME rust-node-ui-events-${case}
+        COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 600 TestUiEvents.${case}
+    )
+    set_tests_properties(rust-node-ui-events-${case} PROPERTIES WILL_FAIL TRUE)
+endforeach()
+set_tests_properties(rust-node-ui-events
+    rust-node-ui-events-test_first_subscriber_reads_again_once
+    rust-node-ui-events-test_slowest_is_shed
+    PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 1800
+)
+
 # The ignored tests of psinode-net/tests/live.rs, run by
 # psinode-net/live/p2p_live.py against a C++ node it boots. The script
 # builds the test with cargo; the arguments name the target directory.
