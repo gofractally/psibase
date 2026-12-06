@@ -14,6 +14,8 @@
 // (gofractally/psibase#2390): this page has no copy of either.
 import { account } from "@psibase/common-lib/account";
 
+import { landingPage } from "./landing";
+
 const ROOT = location.host.slice(location.host.indexOf(".") + 1);
 const originOf = (app: string) => `${location.protocol}//${app}.${ROOT}`;
 
@@ -34,7 +36,7 @@ const LANDING_TITLE = document.title;
 
 // ---------------------------------------------------------------------
 // The landing page. Its words and pictures are in index.html; this fills
-// in where its links go and lets each part arrive as it scrolls into view.
+// in where its links go, and landing.ts moves what moves on it.
 
 const landing = () => {
     // Sign in and sign up are one page: a name, then a passkey.
@@ -53,22 +55,7 @@ const landing = () => {
     for (const el of document.querySelectorAll<HTMLElement>("[data-root]"))
         el.textContent = ROOT.replace(/:\d+$/, "");
 
-    const parts = document.querySelectorAll<HTMLElement>("#landing .reveal");
-    if (!("IntersectionObserver" in window)) {
-        for (const el of parts) el.classList.add("in");
-        return;
-    }
-    const seen = new IntersectionObserver(
-        (entries) => {
-            for (const entry of entries) {
-                if (!entry.isIntersecting) continue;
-                entry.target.classList.add("in");
-                seen.unobserve(entry.target);
-            }
-        },
-        { rootMargin: "0px 0px -8% 0px", threshold: 0.08 },
-    );
-    for (const el of parts) seen.observe(el);
+    landingPage();
 };
 
 landing();
