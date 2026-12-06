@@ -1120,12 +1120,19 @@ impl WriteSession {
             let writer = self.engine()?;
             state.invoke(|| {
                 tx.primary().set_root(native_of(state, writer, &source)?)?;
-                // The one place a node-local section is committed. Today
-                // `commit()` applies the store's sync mode (a flush per
-                // commit at `flush` / `full`; nothing at the default
-                // `none`). It becomes `commit(none)` when the pinned
-                // engine's commit takes a sync override: the node-local
-                // root was never flushed by its own publication before.
+                // The one place a node-local section is committed: the
+                // engine's ordinary commit, which applies the store's
+                // configured sync policy (a flush per commit at `flush` /
+                // `full`; nothing at the default `none`). The engine's
+                // rule is that a commit has the durability of the level it
+                // was made with: one made with sync `none` is not made
+                // durable by a later flushing commit. So this does not
+                // simply become `commit(none)` when the pinned engine's
+                // commit takes a sync override: which node-local commits
+                // may skip the flush at `flush` / `full` is the owner's
+                // decision about which rows must survive a power loss
+                // (psinode/NOTES.md, "What the persistent node-local
+                // databases hold").
                 Ok(tx.commit()?)
             })?;
         }

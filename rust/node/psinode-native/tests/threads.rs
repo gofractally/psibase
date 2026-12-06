@@ -634,3 +634,76 @@ fn a_run_that_keeps_its_writes_and_sections_of_other_threads_do_not_wait_for_eac
         assert_eq!(number(shared.kv_get_subjective(&writer, id, b"counter").unwrap()), published + ROUNDS, "{id:?}");
     }
 }
+
+/// The rule by which a section takes no writer of the store's node-local
+/// root: it never touches a persistent node-local database. What a section
+/// becomes the writer of is decided by what it touches, when it touches it.
+#[test]
+fn a_section_takes_the_root_only_if_it_touches_a_persistent_database() {
+    let scratch = Scratch::new("threads-rule");
+    let shared = SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
+    let writer = shared.create_writer();
+    publish(&shared, &writer, 1);
+    shared.kv_put_subjective(&writer, DbId::Session, b"s", b"1").unwrap();
+    let db = Database::new(shared.clone(), shared.get_head());
+    let _write = db.start_write(writer.clone()).unwrap();
+    let taken = |f: &dyn Fn(&Database)| {
+        let before = shared.subjective_stats();
+        section(&db, |db| f(db));
+        let after = shared.subjective_stats();
+        assert_eq!(after.sections, before.sections + 1);
+        (after.locked_sections - before.locked_sections, after.published_sections - before.published_sections)
+    };
+    // (the root taken, something published)
+    assert_eq!(taken(&|_| ()), (0, 0));
+    assert_eq!(taken(&|db| db.kv_put_raw(DbId::Temporary, b"t", b"1").unwrap()), (0, 0));
+    assert_eq!(taken(&|db| assert!(db.kv_get_raw(DbId::Session, b"s").unwrap().is_some())), (0, 0));
+    assert_eq!(taken(&|db| db.kv_put_raw(DbId::Session, b"s", b"2").unwrap()), (0, 1));
+    assert_eq!(taken(&|db| db.kv_remove_raw(DbId::NativeSession, b"none").unwrap()), (0, 1));
+    assert_eq!(taken(&|db| assert!(db.kv_get_raw(DbId::Subjective, b"n").unwrap().is_some())), (1, 0));
+    assert_eq!(taken(&|db| assert!(!db.kv_contains(DbId::NativeSubjective, b"none").unwrap())), (1, 0));
+    assert_eq!(
+        taken(&|db| {
+            // the memory database first, the persistent one after it
+            db.kv_put_raw(DbId::Session, b"s", b"3").unwrap();
+            db.kv_put_raw(DbId::Subjective, b"p", b"3").unwrap();
+        }),
+        (1, 1)
+    );
+
+    // While this thread is the root's writer (and so the writer of the
+    // memory databases), a section of another thread that touches neither
+    // kind of database is not held up; one that touches either waits, and
+    // reads what this one published.
+    db.checkout_subjective().unwrap();
+    db.kv_put_raw(DbId::Subjective, b"p", b"4").unwrap();
+    let share = shared.share();
+    let (free, waited) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let other = std::thread::spawn({
+        let (free, waited) = (free.clone(), waited.clone());
+        move || {
+            let shared = share.attach().unwrap();
+            let session = shared.create_writer();
+            let db = Database::new(shared.clone(), shared.get_head());
+            let _write = db.start_write(session).unwrap();
+            section(&db, |db| db.kv_put_raw(DbId::Temporary, b"t", b"2").unwrap());
+            assert_eq!(shared.subjective_stats().locked_sections, 0);
+            free.store(true, SeqCst);
+            let read = section(&db, |db| db.kv_get_raw(DbId::Session, b"s").unwrap()).0;
+            waited.store(true, SeqCst);
+            let persistent = section(&db, |db| db.kv_get_raw(DbId::Subjective, b"p").unwrap()).0;
+            (read, persistent, shared.subjective_stats().locked_sections)
+        }
+    });
+    while !free.load(SeqCst) {
+        std::thread::yield_now();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(!waited.load(SeqCst), "a section read a memory database while another thread was its writer");
+    db.kv_put_raw(DbId::Session, b"s", b"4").unwrap();
+    assert!(db.commit_subjective().unwrap());
+    let (read, persistent, locked) = other.join().expect("the thread failed");
+    assert_eq!(read.as_deref(), Some(&b"4"[..]));
+    assert_eq!(persistent.as_deref(), Some(&b"4"[..]));
+    assert_eq!(locked, 1);
+}

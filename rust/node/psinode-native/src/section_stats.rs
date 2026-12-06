@@ -127,6 +127,9 @@ struct ServiceSlot {
     /// sections are counted under [`NATIVE`].)
     service: AtomicU64,
     opened: AtomicU64,
+    /// Of those, the ones that became the writer of the store's node-local
+    /// root (they touched a persistent node-local database).
+    took_root: AtomicU64,
     no_write: AtomicU64,
     persistent: AtomicU64,
     memory: AtomicU64,
@@ -277,6 +280,13 @@ impl ThreadSections {
             bump(&slot.opened, 1);
         }
     }
+    /// An outermost section of `service` became the writer of the store's
+    /// node-local root.
+    pub fn took_root(&self, service: u64) {
+        if let Some(slot) = self.slot(service) {
+            bump(&slot.took_root, 1);
+        }
+    }
     /// And how it ended.
     pub fn ended(&self, service: u64, how: Ended) {
         let Some(slot) = self.slot(service) else {
@@ -312,7 +322,7 @@ pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
         memory: [HistogramSum; 3],
         depth: [u64; DEPTH_BUCKETS],
         max_depth: u64,
-        services: std::collections::BTreeMap<u64, [u64; 5]>,
+        services: std::collections::BTreeMap<u64, [u64; 6]>,
         unslotted: u64,
     }
     let mut sums: Vec<Sum> = Vec::new();
@@ -362,10 +372,10 @@ pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
             if service == 0 {
                 continue;
             }
-            let row = sum.services.entry(service).or_insert([0; 5]);
+            let row = sum.services.entry(service).or_insert([0; 6]);
             for (to, from) in row
                 .iter_mut()
-                .zip([&slot.opened, &slot.no_write, &slot.persistent, &slot.memory, &slot.aborted])
+                .zip([&slot.opened, &slot.no_write, &slot.persistent, &slot.memory, &slot.aborted, &slot.took_root])
             {
                 *to += from.load(Relaxed);
             }
@@ -380,8 +390,8 @@ pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
                 .map(|(service, n)| {
                     let name = if *service == NATIVE { "(native)".to_string() } else { name_of(*service) };
                     format!(
-                        "{{\"service\":\"{name}\",\"opened\":{},\"noWrite\":{},\"persistent\":{},\"memory\":{},\"aborted\":{}}}",
-                        n[0], n[1], n[2], n[3], n[4]
+                        "{{\"service\":\"{name}\",\"opened\":{},\"tookRoot\":{},\"noWrite\":{},\"persistent\":{},\"memory\":{},\"aborted\":{}}}",
+                        n[0], n[5], n[1], n[2], n[3], n[4]
                     )
                 })
                 .collect();
@@ -450,6 +460,8 @@ mod tests {
         for _ in 0..3 {
             block.opened(7);
         }
+        block.took_root(7);
+        block.took_root(7);
         block.ended(7, Ended::NoWrite);
         block.ended(7, Ended::Persistent { memory: true });
         block.ended(7, Ended::Aborted);
@@ -458,8 +470,8 @@ mod tests {
         block.opened_at_depth(1);
         block.opened_at_depth(4);
         let text = json(&|n| format!("s{n}"));
-        assert!(text.contains("{\"service\":\"s7\",\"opened\":3,\"noWrite\":1,\"persistent\":1,\"memory\":1,\"aborted\":1}"), "{text}");
-        assert!(text.contains("{\"service\":\"(native)\",\"opened\":1,\"noWrite\":0,\"persistent\":0,\"memory\":1,\"aborted\":0}"), "{text}");
+        assert!(text.contains("{\"service\":\"s7\",\"opened\":3,\"tookRoot\":2,\"noWrite\":1,\"persistent\":1,\"memory\":1,\"aborted\":1}"), "{text}");
+        assert!(text.contains("{\"service\":\"(native)\",\"opened\":1,\"tookRoot\":0,\"noWrite\":0,\"persistent\":0,\"memory\":1,\"aborted\":0}"), "{text}");
         assert!(text.contains("\"maxDepth\":4"), "{text}");
     }
 }

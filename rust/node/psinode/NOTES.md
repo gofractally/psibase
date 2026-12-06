@@ -1255,6 +1255,122 @@ loop, which panics with it: the node stops (exit status 101), as when a run
 worker panics (whose panic is a job of the HTTP thread, and takes the same
 way).
 
+### HTTP off the node thread, stage 2c: `session` and `nativeSession` in memory, and who takes the root (2026-12-06; gofractally/psibase#2277)
+
+**`session` and `nativeSession` are in process memory**, behind the `adb`
+traits of the pinned psitri (`psinode-storage/src/memory.rs`): roots 0 and 1
+of an engine whose map is `std::collections::BTreeMap<Vec<u8>, Vec<u8>>`,
+written against std map calls only (two type aliases; the crate `artr`
+replaces them). They are no longer trees of the store, and
+`IndependentRevision` is the two persistent trees. Delta tracking and undo,
+no copy-on-write: a root is its published map behind a read/write lock; a
+transaction is the root's one writer, keeps upserts and tombstones aside
+with an undo log, reads through them, and takes the write guard only to
+apply them; a nested section is a mark, an abort drops.
+
+**One use, without running anything again.** A section that can publish
+becomes the writer of both memory databases at its *first access* of either,
+read or write, and stays it to its commit or abort (both roots, always in
+the order `session`, `nativeSession`). Two requests that look a one-use row
+up and consume it are serialized there; the second finds the row gone. This
+was chosen over validation at the commit, which would fail a request that
+did nothing wrong (and whose earlier form, a section body run again, lost
+transactions). Tested on the node: 80 rounds of two connections asking for
+the same row at the same moment (`run-pool`).
+
+**The rule by which a section takes no writer of the store's node-local
+root: it never touches a persistent node-local database.** Opening a section
+takes nothing. It becomes the root's writer (the engine's transaction on
+root 1, from the thread's own session) at its first access, read or write,
+of `subjective` or `nativeSubjective` (`db.rs`, `persistent_begin`), and
+reads from then on what was published at that moment and its own writes.
+A section that touches only `session`, `nativeSession`, `temporary` and
+sockets never takes it. The order of the locks is the memory databases,
+then the root: a section may touch a memory database first, so a section
+that takes the root is the writer of the memory databases first. A section
+that touches no node-local database at all takes nothing and runs beside
+any other.
+
+*What the node cannot know.* Whether a section that touches a persistent
+database will only read it. Not by run mode: `rpc` and `callback` may both
+write the node-local databases (`check_open`, `get_db_write`). Not by the
+handle: a service's own tables are opened for reading and writing whatever
+it does with them (`DbTables()`: `KvMode::readWrite`; `Native::session()`
+defaults to the same), and the handle is usually opened inside the section.
+Not by service: x-admin and x-peers wrote no persistent row in the run
+below, and both can. Read-only sections that run in parallel need the
+service to say so before the section opens (a read mode on the handles it
+opens and an intent on `checkoutSubjective`): a change to code both nodes
+run, not made here.
+
+Sections of the live phase `run-pool`, by service (one run each; the
+counters are those of `/native/admin/rs/sections`):
+
+| service | opened | took the root, before | took the root, now | of those wrote nothing to it | wrote the root | wrote session rows |
+|---|---|---|---|---|---|---|
+| x-http | 112,731 | all | 56,497 | 56,337 | 160 | 0 |
+| r-transact | 10,403 | all | 10,403 | 3,904 | 6,499 | 3,808 |
+| x-admin | 9,131 | all | 1 | 1 | 0 | 4,565 |
+| x-peers | 4,565 | all | 0 | 0 | 0 | 4,565 |
+
+All threads together: 66,902 of 136,832 sections took the root (before: all
+of them), 6,660 wrote it. What x-http's remaining ones read
+(`packages/local/XHttp/src/XHttp.cpp`): `IdentityGateTable` (twice a
+request: `serveSys` and the gate), `TransportPolicyTable` and
+`RegServTable`, all three rows of x-http's own persistent database that
+only `PUT /identity_gate`, `PUT /transport_policy`, `/register_server` and
+`/unregister_server` write.
+
+**The 410 ms hold of the root on the HTTP thread** was the node's own
+section that installs the node-local services in a new database
+(`psinode-http/src/init.rs`, C++ `initialize_database`): it read the
+packages from the disk and loaded the seven services' modules while it was
+the writer (measured again: 490 ms, 370 ms of it module loads). The packages
+are now read and the modules compiled before the section opens
+(`TransactionContext::precompile_for_serve`). What is left is 84 to 104 ms
+of the services' own installation in that one section (no module load, 7
+instances made), once, at the first start of a new database, before the
+node listens and while the loop waits for it: nobody can be waiting for the
+root then. Elsewhere no hold loads a module, and the longest are 3.3 ms
+(the block thread) and 0.2 ms (HTTP service threads).
+
+**Locks, and how long they were held** (`run-pool`, one run):
+
+| Lock | Taken | Held | Waited for |
+|---|---|---|---|
+| the engine's writer of the node-local root | 63,619 times | median < 16 us on every thread, p99 < 512 us (HTTP thread), < 256 us (block thread), < 16 us (service threads); longest 104 ms (the installation), then 3.3 ms | p99 < 4 us, longest 0.07 ms |
+| the writer of the memory databases (`memory.rs`, `WriterLock`: a mutex and a condition variable per root, held across the section) | 106,968 times | median < 2 us (< 32 us on the block thread), p99 < 512 us; longest 104 ms (the installation), then 12.8 ms (a query worker's run that keeps its writes to its end) | p99 < 128 us, longest 5.4 ms |
+| a root's published map (`RwLock`), for writing | once per commit that changed something | p99 < 8 us, longest 0.1 ms | (readers: one operation each) |
+
+A run on an HTTP thread or query worker still keeps what it takes to the
+end of the run (`begin_deferred`), now the memory databases as well as the
+root: that is the 12.8 ms above, and it goes with the rest of step A.
+
+**What the persistent node-local databases hold** (for the owner's
+decision which node-local commits may skip the flush at `database-sync =
+flush / full`; today every one of them is the engine's ordinary commit with
+the store's sync policy, `commit_local`, and that is not changed. The
+engine's rule: a commit has the durability of the level it was made with; a
+later flushing commit does not make an earlier `none` commit durable).
+
+| Database | Rows | Written by |
+|---|---|---|
+| `nativeSubjective` | consensus and block-log state: `BlockDataRow` (auxiliary consensus data of a block: the signatures and proofs kept beside it), `ConsensusChangeRow`, `SnapshotRow` (which blocks are snapshot points and their state checksums and signatures), `LogTruncateRow` | native code, on the block thread, per block or per change |
+| `nativeSubjective` | the code of the node-local services (`CodeRow`, `CodeByHashRow` of x-http, x-admin, ...) | the installation; x-admin, x-packages |
+| `nativeSubjective` | the run queue (`RunRow`: speculative and verify runs that were posted and not finished) and `NotifyRow` (which service is called for `nextTransaction` and the other notifications) | services through `Native::subjective()`; r-transact |
+| `nativeSubjective` | usage metering: `UsageRow` per identity and `UsageConfigRow` | native code, in batches from the meter |
+| `subjective`, r-transact | pending transactions and their data (`PendingTransactionTable`, `TransactionDataTable`, `UnverifiedTransactionTable`, `PendingVerifyTable`, `ReverifySignaturesTable`, `SpeculativeTransactionTable`, `AvailableSequenceTable`), results kept for clients (`TxFailedTable`, `TxStatsTable`), the key that signs login tokens (`JWTKeyTable`), retired tokens and spent logins (`RetiredTokenTable`, `SpentLoginTable`: one-use state of sign-in) | r-transact, for every pushed transaction and in block callbacks |
+| `subjective`, x-admin | admin accounts, admin passkeys, admin sessions and tokens, spent enrolment codes (`AdminAccountTable`, `AdminPasskeyTable`, `AdminSessionTable`, `AdminTokenTable`, `AdminChainTokenTable`, `AdminEnrollSpentTable`), `CodeRefCountTable` | x-admin |
+| `subjective`, x-signup | sign-up configuration, the sponsor's key, links, tickets, auth requests, recovery grants, account lists | x-signup |
+| `subjective`, x-keys | the node's software private keys (`KeyTable`) | x-keys |
+| `subjective`, x-http | registered servers, the identity gate, the transport policy | x-http, on admin requests |
+| `subjective`, x-peers | peer user names and URL credentials | x-peers |
+| `subjective`, others | x-packages (installed and pending local packages), x-sites (the content of the node-local sites), x-proxy (origin servers), x-usage (quotas) | on admin requests |
+
+(The host configuration, the environment, sockets, timers, pending HTTP
+requests, admin challenges and x-peers' connections are session rows: in
+memory, gone with the process by design.)
+
 ### Adding a subsystem to the loop
 
 `run.rs` has the loop once; what runs beside it is a list.

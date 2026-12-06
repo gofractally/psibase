@@ -2049,11 +2049,14 @@ class Live(cc.Capture):
         self.check(http['other'] == 0 and http['native'] == 2 and http['upgrades'] == 0,
                    'the HTTP thread ran none of the queries and writing requests (%d), and the native endpoints this test asked for (%d, expected 2; %d upgrades)'
                    % (http['other'], http['native'], http['upgrades']))
-        self.check(others(t1, 'publishedSections') - others(t0, 'publishedSections') >= sent['write']
-                   and others(t1, 'lockedSections') - others(t0, 'lockedSections') >= sent['write'],
-                   'the HTTP threads wrote the node-local databases themselves: %d sections of theirs became the writer of the node-local root and %d published'
-                   % (others(t1, 'lockedSections') - others(t0, 'lockedSections'),
-                      others(t1, 'publishedSections') - others(t0, 'publishedSections')))
+        # (A section becomes the writer of the store's node-local root only
+        # if it touches a persistent node-local database; PUT /config writes
+        # session rows, so its sections publish without taking the root.)
+        self.check(others(t1, 'publishedSections') - others(t0, 'publishedSections') >= sent['write'],
+                   'the HTTP threads wrote the node-local databases themselves: of %d sections of theirs %d published and %d became the writer of the node-local root'
+                   % (others(t1, 'sections') - others(t0, 'sections'),
+                      others(t1, 'publishedSections') - others(t0, 'publishedSections'),
+                      others(t1, 'lockedSections') - others(t0, 'lockedSections')))
         # What the thread that executes blocks still does because of HTTP,
         # none of it a request's or a reply's work: r-transact's callbacks
         # in block execution answer `wait_for=applied` with socketSend,
@@ -2208,8 +2211,8 @@ class Live(cc.Capture):
             g['depth'] = [x + y for x, y in zip(g['depth'], t['depth'])]
             g['maxDepth'] = max(g['maxDepth'], t['maxDepth'])
             for row in t['services']:
-                into = g['services'].setdefault(row['service'], [0] * 5)
-                for k, field in enumerate(('opened', 'noWrite', 'persistent', 'memory', 'aborted')):
+                into = g['services'].setdefault(row['service'], [0] * 6)
+                for k, field in enumerate(('opened', 'noWrite', 'persistent', 'memory', 'aborted', 'tookRoot')):
                     into[k] += row[field]
 
         def quantile(buckets, q):
@@ -2239,13 +2242,13 @@ class Live(cc.Capture):
             all_depth = g['depth'] if all_depth is None else [x + y for x, y in zip(all_depth, g['depth'])]
             max_depth = max(max_depth, g['maxDepth'])
             for service, n in g['services'].items():
-                into = all_services.setdefault(service, [0] * 5)
-                for k in range(5):
+                into = all_services.setdefault(service, [0] * 6)
+                for k in range(6):
                     into[k] += n[k]
         self.say('sections, nesting: deepest %d; sections opened at depth 1, 2, ...: %s' % (max_depth, (all_depth or [])[1:max_depth + 1]))
         for service, n in sorted(all_services.items(), key=lambda kv: -kv[1][0])[:8]:
-            self.say('sections of %s: %d opened; committed with no write %d, wrote the persistent root %d, wrote session rows %d (of which with the persistent root: counted in both), left without a commit %d'
-                     % (service, n[0], n[1], n[2], n[3], n[4]))
+            self.say('sections of %s: %d opened; became the writer of the node-local root %d (%d of them wrote nothing to it); committed with no write %d, wrote the persistent root %d, wrote session rows %d (of which with the persistent root: counted in both), left without a commit %d'
+                     % (service, n[0], n[5], n[5] - n[2], n[1], n[2], n[3], n[4]))
         self.check(max_depth >= 1 and sum(all_depth or []) > 0 and 'main' in [t['thread'] for t in sections['threads']],
                    'the node counts its sections by thread and service (deepest nesting %d; %d threads reported)' % (max_depth, len(sections['threads'])))
         # Nothing of the steps above ran on the thread that executes blocks.
