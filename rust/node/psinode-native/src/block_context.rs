@@ -169,6 +169,10 @@ pub struct BlockContext {
     pub stream_ui_events: Cell<bool>,
     /// How many of `events` were handed over already
     events_streamed: Cell<usize>,
+    /// Says, when this context goes without the block having been handed
+    /// over as the head, that what was sent of it is taken back
+    /// (`ui_event_stream::StreamedBlock`). There from the first hand-over.
+    ui_stream: RefCell<Option<crate::ui_event_stream::StreamedBlock>>,
     /// How many transactions were applied (the next one's index)
     transactions_applied: Cell<u32>,
     /// C++ `indexing`: the block's history events are indexed when it is
@@ -258,6 +262,7 @@ impl BlockContext {
             keep_ui_events: Cell::new(false),
             stream_ui_events: Cell::new(false),
             events_streamed: Cell::new(0),
+            ui_stream: RefCell::new(None),
             transactions_applied: Cell::new(0),
             indexing: Cell::new(false),
             store_revision: Cell::new(true),
@@ -373,6 +378,7 @@ impl BlockContext {
             self.event_count.set([0; NUM_EVENT_KINDS as usize]);
             self.events.borrow_mut().clear();
             self.events_streamed.set(0);
+            self.ui_stream.borrow_mut().take();
             self.transactions_applied.set(0);
             if self.keep_ui_events.get() {
                 self.begin_indexing();
@@ -1136,6 +1142,10 @@ impl BlockContext {
             error: None,
         };
         let mut reached_commit = false;
+        // (Rust only) What the block's buffer of events held before this
+        // transaction: the buffer is cut back to it unless the transaction
+        // is committed.
+        let events_before = self.events.borrow().len();
         let result = (|| -> Result<Vec<Vec<u8>>> {
             self.check_active()?;
             *self.deferral.borrow_mut() = None;
@@ -1187,6 +1197,15 @@ impl BlockContext {
                 outcome?
             };
 
+            if !commit {
+                // Rust only: an execution that is not committed leaves no
+                // event in the block's buffer, whether or not it succeeded
+                // (a failed one took its own back already). Nothing that
+                // reads the buffer (the hub, the indexer, a tool) is given
+                // an event of a transaction that is not in the block. The
+                // counters are as they were: they are what the C++ has.
+                self.events.borrow_mut().truncate(events_before);
+            }
             if commit {
                 if let Some(session) = session {
                     session.commit()?;
@@ -1271,22 +1290,28 @@ impl BlockContext {
             return;
         }
         let hub = self.system_context.ui_events.borrow();
-        let Some(hub) = hub.as_ref().filter(|hub| hub.per_transaction()) else {
+        let Some(hub) = hub.as_ref() else {
             return;
         };
+        let block_num = self.current.borrow().header.blockNum;
+        // With nobody subscribed this is one check and nothing more (no
+        // copy, no allocation); the events stay for the next call.
+        if !hub.publish_transaction(block_num, index, *id, &events[from..]) {
+            return;
+        }
         self.events_streamed.set(events.len());
-        hub.publish_transaction(
-            self.current.borrow().header.blockNum,
-            index,
-            *id,
-            events[from..].to_vec(),
-        );
+        let mut stream = self.ui_stream.borrow_mut();
+        if stream.is_none() {
+            *stream = Some(crate::ui_event_stream::StreamedBlock::new(hub.clone(), block_num));
+        }
     }
 
-    /// Whether any of this block's events were handed to the hub a
-    /// transaction at a time.
-    pub fn streamed_ui_events(&self) -> bool {
-        self.events_streamed.get() != 0
+    /// What says that this block's events were sent in part, if they were:
+    /// taken by whoever hands the block over as the head, and told then
+    /// (`StreamedBlock::published`). Left here, it says "abandoned" when
+    /// the context goes.
+    pub fn take_ui_stream(&self) -> Option<crate::ui_event_stream::StreamedBlock> {
+        self.ui_stream.borrow_mut().take()
     }
 
     /// Forgets what was emitted since the mark: the transaction failed.

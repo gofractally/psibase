@@ -664,6 +664,10 @@ pub struct ExecutedBlock {
     /// The traces of the proof verifications, in order.
     pub proof_traces: Vec<TransactionTrace>,
     pub events: Vec<crate::block_context::EmittedEvent>,
+    /// Rust only: there if part of `events` was sent to subscribers as the
+    /// block was executed. Whoever publishes the block as the head says so
+    /// to it; dropped, it takes back what was sent.
+    pub ui_stream: Option<crate::ui_event_stream::StreamedBlock>,
 }
 
 /// Why a block was not accepted, with what had been executed by then.
@@ -744,8 +748,6 @@ pub fn execute_block_state(
     stream_ui_events: bool,
 ) -> std::result::Result<ExecutedBlock, BlockFailure> {
     let mut traces = Vec::new();
-    // The context of the block, for what is said if it fails
-    let mut streamed: Option<Rc<BlockContext>> = None;
     let result = (|| -> Result<ExecutedBlock> {
         let Some(prev_revision) = &prev.revision else {
             return Err(Error::msg("the block before has not been executed"));
@@ -754,8 +756,9 @@ pub fn execute_block_state(
         ctx.store_revision.set(store_revision);
         // C++ `ctx.keepUiEvents = true`
         ctx.keep_ui_events.set(true);
+        // (If the block fails, the context goes with what says so:
+        // `ui_event_stream::StreamedBlock`.)
         ctx.stream_ui_events.set(stream_ui_events);
-        streamed = Some(ctx.clone());
         let claim = if verify_signature {
             validate_block_signature(system_context, prev, &state.info, &block.signature)?
         } else {
@@ -783,17 +786,9 @@ pub fn execute_block_state(
             traces: std::mem::take(&mut traces),
             proof_traces,
             events,
+            ui_stream: ctx.take_ui_stream(),
         })
     })();
-    if result.is_err() {
-        // Part of the block may have been sent to subscribers: it is taken
-        // back (`EventsReset` to exactly those).
-        if let Some(ctx) = streamed.filter(|ctx| ctx.streamed_ui_events()) {
-            if let Some(hub) = system_context.ui_events.borrow().as_ref() {
-                hub.abandon(block.block.header.blockNum);
-            }
-        }
-    }
     result.map_err(|error| BlockFailure { error, traces })
 }
 
@@ -948,6 +943,9 @@ pub struct ForkDb {
     /// transaction's events to the hub as it is applied: it is published
     /// as the head as soon as it is executed, and so is the block before.
     stream_executed: bool,
+    /// Rust only: `ExecutedBlock::ui_stream` of the block `execute_block`
+    /// ran last, until that block is published as the head.
+    executed_ui_stream: Option<(Checksum256, crate::ui_event_stream::StreamedBlock)>,
     test_executor: Option<TestExecutor>,
     /// Ids of irreversible blocks read from the block log
     /// ([`ForkDb::get_block_id`]). Not in the C++, which reads and unpacks
@@ -1056,6 +1054,7 @@ impl ForkDb {
             blocks_produced: 0,
             executed_ui_events: None,
             stream_executed: false,
+            executed_ui_stream: None,
             test_executor: None,
             block_id_cache: RefCell::new(BTreeMap::new()),
             last_rejected: None,
@@ -1759,6 +1758,9 @@ impl ForkDb {
             .map(|executed| {
                 // For execute_fork, which makes the block the head
                 self.executed_ui_events = Some((*id, executed.events));
+                // (one that was there, of a block never published, goes
+                // here and says so)
+                self.executed_ui_stream = executed.ui_stream.map(|stream| (*id, stream));
                 executed.state
             })
             .map_err(|failure| failure.error),
@@ -2096,6 +2098,9 @@ impl ForkDb {
     /// subscribers are told to read their state again.
     fn publish_ui_events(&mut self, id: &Checksum256) {
         let events = self.executed_ui_events.take();
+        // (dropped at the end of this unless it is this block's and the
+        // block is handed over: then what was sent of it is taken back)
+        let stream = self.executed_ui_stream.take();
         let Some(hub) = self.system_context.ui_events.borrow().clone() else {
             return;
         };
@@ -2104,7 +2109,10 @@ impl ForkDb {
         };
         match events {
             Some((executed, events)) if executed == *id => {
-                hub.publish(published_block(&state.info.header, id, events))
+                hub.publish(published_block(&state.info.header, id, events));
+                if let Some((_, stream)) = stream.filter(|(of, _)| of == id) {
+                    stream.published();
+                }
             }
             _ => hub.head_changed(state.block_num(), *id),
         }
@@ -2731,8 +2739,9 @@ impl ForkDb {
         // C++ `blockContext->keepUiEvents = true`
         bc.keep_ui_events.set(true);
         // The block this node builds: each transaction's events go out
-        // when it is applied. If the block is given up, the hub is told
-        // (`abort_block`, `finish_block`).
+        // when it is applied. If the block is given up (this context goes
+        // without `finish_block` having handed it over), the hub is told:
+        // `ui_event_stream::StreamedBlock`.
         bc.stream_ui_events.set(true);
         bc.start(Some(time), producer, term, irreversible)?;
         bc.call_start_block()?;
@@ -2742,22 +2751,7 @@ impl ForkDb {
 
     /// C++ `abort_block`.
     pub fn abort_block(&mut self) {
-        if let Some(bc) = self.block_context.take() {
-            self.abandon_ui_events(&bc);
-        }
-    }
-
-    /// The block this node was building will not be a block: whoever was
-    /// sent part of it is told to read again (Rust only; gap 11). Every
-    /// way a block context of a producer ends without becoming the head
-    /// comes here: `abort_block`, and `finish_block` when it fails.
-    fn abandon_ui_events(&self, bc: &Rc<BlockContext>) {
-        if !bc.streamed_ui_events() {
-            return;
-        }
-        if let Some(hub) = self.system_context.ui_events.borrow().as_ref() {
-            hub.abandon(bc.current.borrow().header.blockNum);
-        }
+        self.block_context = None;
     }
 
     /// C++ `getBlockContext`.
@@ -2778,7 +2772,6 @@ impl ForkDb {
     pub fn finish_block(&mut self) -> Option<BlockHeaderState> {
         let bc = self.block_context.take()?;
         if bc.need_genesis_action.get() {
-            self.abandon_ui_events(&bc);
             return None;
         }
         let finish_started = std::time::Instant::now();
@@ -2807,6 +2800,9 @@ impl ForkDb {
             if let Some(hub) = self.system_context.ui_events.borrow().clone() {
                 let events = std::mem::take(&mut *bc.events.borrow_mut());
                 hub.publish(published_block(&bc.current.borrow().header, &id, events));
+                if let Some(stream) = bc.take_ui_stream() {
+                    stream.published();
+                }
             }
             let block = bc.current.borrow().clone();
             let info = BlockInfo {
@@ -2856,7 +2852,6 @@ impl ForkDb {
             Ok(state) => Some(state),
             Err(e) => {
                 log::error!(target: "chain", "{e}");
-                self.abandon_ui_events(&bc);
                 None
             }
         }

@@ -325,11 +325,11 @@ fn a_subscribed_socket_is_sent_each_transactions_events_as_it_is_applied() {
     // handed over, and they are on the socket before the block exists.
     let first = vec![event("tokens", None, 1, b"one"), event("tokens", None, 2, b"two")];
     let second = vec![event("symbol", None, 1, b"not asked for"), event("tokens", None, 1, b"three")];
-    hub.publish_transaction(5, 1, id(51), first.clone());
+    hub.publish_transaction(5, 1, id(51), &first.clone());
     let (num, _, events) = ws.events();
     assert_eq!(num, 5);
     assert_eq!(events.iter().map(|e| e.2.as_slice()).collect::<Vec<_>>(), [&b"one"[..], b"two"]);
-    hub.publish_transaction(5, 2, id(52), second.clone());
+    hub.publish_transaction(5, 2, id(52), &second.clone());
     let (num, _, events) = ws.events();
     assert_eq!((num, events.len()), (5, 1));
     assert_eq!(events[0].2, b"three");
@@ -341,7 +341,7 @@ fn a_subscribed_socket_is_sent_each_transactions_events_as_it_is_applied() {
 
     // Block 6 is given up after a transaction of it was sent: the socket
     // is told to read again, as of block 5, once
-    hub.publish_transaction(6, 1, id(61), vec![event("tokens", None, 1, b"withdrawn")]);
+    hub.publish_transaction(6, 1, id(61), &vec![event("tokens", None, 1, b"withdrawn")]);
     let (num, _, events) = ws.events();
     assert_eq!((num, events[0].2.as_slice()), (6, &b"withdrawn"[..]));
     hub.abandon(6);
@@ -350,7 +350,7 @@ fn a_subscribed_socket_is_sent_each_transactions_events_as_it_is_applied() {
         EventSocketMessage::EventsReset(psinode_native::ui_events::EventsReset { block: 5 })
     ));
     // What replaces it
-    hub.publish_transaction(6, 1, id(62), vec![event("tokens", None, 1, b"instead")]);
+    hub.publish_transaction(6, 1, id(62), &vec![event("tokens", None, 1, b"instead")]);
     hub.publish(block(6, vec![event("tokens", None, 1, b"instead")]));
     let (num, _, events) = ws.events();
     assert_eq!((num, events[0].2.as_slice()), (6, &b"instead"[..]));

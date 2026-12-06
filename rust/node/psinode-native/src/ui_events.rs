@@ -1197,13 +1197,16 @@ impl Dispatcher {
         } else {
             let forked = self.have_last && block.previous != self.last_id;
             // The block whose transactions were delivered as they were
-            // applied: this is it if it is that number and has exactly the
-            // events that were handed over (every event of a block is a
-            // transaction's). Then only the block's own event is left to
-            // send. Anything else that was in progress is taken back.
+            // applied: this is it if it is that number (a block of that
+            // number that is not it was said to be abandoned before this:
+            // `ui_event_stream::StreamedBlock`). What was handed over is
+            // the beginning of its events; what is left to send is the
+            // rest (events of transactions applied while nobody was
+            // subscribed) and the block's own event. Anything else that
+            // was in progress is taken back.
             let mut streamed: Option<OpenBlock> = None;
             if let Some(open) = self.open.take() {
-                if !forked && open.block_num == block.block_num && open.raw == block.events.len() {
+                if !forked && open.block_num == block.block_num && open.raw <= block.events.len() {
                     streamed = Some(open);
                 } else if forked {
                     // (everyone is told below)
@@ -1222,8 +1225,13 @@ impl Dispatcher {
             // How far behind the chain thread this thread is.
             self.check_lag(handed_off, now);
             let (mut events, sent) = match streamed {
-                Some(open) => {
+                Some(mut open) => {
                     let sent = open.events.len();
+                    open.events.extend(
+                        block.events[open.raw..]
+                            .iter()
+                            .filter_map(|e| check_event(e.service, e.kind, &e.event)),
+                    );
                     (open.events, sent)
                 }
                 None => {
@@ -1375,17 +1383,18 @@ impl UiEventHub {
     // ---- chain thread ----
 
     /// A transaction was applied in the block being built or executed, and
-    /// these are its events. One push onto the channel; never waits.
+    /// these are the block's events that were not handed over yet. With
+    /// nobody subscribed: one check, nothing else, `false` (the caller
+    /// offers them again with the next transaction's). Otherwise one copy
+    /// and one push onto the channel; never waits.
     pub fn publish_transaction(
         &self,
         block_num: BlockNum,
         tx_index: u32,
         tx_id: Checksum256,
-        events: Vec<EmittedEvent>,
-    ) {
-        if self.per_transaction() {
-            self.stream.publish(block_num, tx_index, tx_id, events);
-        }
+        events: &[EmittedEvent],
+    ) -> bool {
+        self.per_transaction() && self.stream.publish_if_wanted(block_num, tx_index, tx_id, events)
     }
 
     /// A block some of whose transactions were published will not be the
@@ -1415,10 +1424,10 @@ impl UiEventHub {
 
     // ---- any thread ----
 
-    pub fn subscribe(&self, sink: Arc<dyn UiEventSink>, subscription: UiSubscription) {
-        if self.enabled() {
-            self.stream.subscribe(sink, subscription);
-        }
+    /// `false`: refused, too many subscriptions wait for the dispatch
+    /// thread (`ui_event_stream::MAX_SUBSCRIPTIONS_WAITING`).
+    pub fn subscribe(&self, sink: Arc<dyn UiEventSink>, subscription: UiSubscription) -> bool {
+        !self.enabled() || self.stream.subscribe(sink, subscription)
     }
 
     /// The sink is going away.

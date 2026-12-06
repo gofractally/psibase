@@ -1472,7 +1472,11 @@ impl Host for NativeFunctions {
         let Some(sink) = socket.ui_event_sink() else {
             return Ok(-crate::socket::WASI_ERRNO_NOTSUP);
         };
-        hub.subscribe(sink, subscription);
+        if !hub.subscribe(sink, subscription) {
+            // Rust only: too many subscriptions wait for the hub's thread
+            // (`ui_event_stream::MAX_SUBSCRIPTIONS_WAITING`). EAGAIN.
+            return Ok(-6);
+        }
         Ok(0)
     }
 
