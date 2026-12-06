@@ -817,8 +817,12 @@ fn run_with(
     let chain = ForkDb::new(system_context).map_err(|e| e.to_string())?;
     {
         let head = chain.get_head_state();
-        log::info!(target: "chain", "block {} {}: Read head block",
-            head.block_num(), psio::hex::to_hex(head.block_id()));
+        // C++ `PSIBASE_LOG_CONTEXT_BLOCK(logger, head->info.header, ...)`
+        {
+            let _block = psinode_config::log::scope::block(&head.info.header, head.block_id());
+            log::info!(target: "chain", "block {} {}: Read head block",
+                head.block_num(), psio::hex::to_hex(head.block_id()));
+        }
         log::info!(target: "chain", "Last irreversible block: {}", chain.commit_index());
         // A subscription made before the first block of this run is told
         // where it starts.
