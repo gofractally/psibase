@@ -81,6 +81,9 @@ pub fn validate(document: &str, root: &Path, query_threads: usize) -> Result<Com
 /// * a file logger that the node does not have under that name, or whose
 ///   `filename` or `target` (the rotation directory) is not the running
 ///   one's.
+/// * a local logger (a unix datagram socket) that the node does not have
+///   under that name, or whose `path` is not the running one's: a path
+///   chosen by a client is a write to a socket of its choice.
 ///
 /// A logger of either kind that the document repeats as it runs is taken
 /// (its filter, its format and a file logger's rotation may change), and so
@@ -109,7 +112,13 @@ pub fn refuse_over_http(running: &LoggersConfig, new: &LoggersConfig) -> Result<
                     "{HOST_CONFIG_REFUSED}logger \"{name}\": where a file logger writes (filename, target): {WHERE}"
                 ))
             }
-            (Backend::Console | Backend::Local(_), _) => {}
+            (Backend::Local(new), Some(Backend::Local(old))) if new.path == old.path => {}
+            (Backend::Local(_), _) => {
+                return Err(format!(
+                    "{HOST_CONFIG_REFUSED}logger \"{name}\": the socket path of a local logger is a socket the node writes to: {WHERE}"
+                ))
+            }
+            (Backend::Console, _) => {}
         }
     }
     Ok(())
@@ -871,7 +880,10 @@ mod tests {
     // with /bin/sh as the node's user; a file logger writes where it is
     // told) -----------------------------------------------------------------
 
-    const OPERATORS: [(&str, &str); 9] = [
+    const OPERATORS: [(&str, &str); 12] = [
+        ("logger.syslog.type", "local"),
+        ("logger.syslog.format", "{Message}"),
+        ("logger.syslog.path", "log.sock"),
         ("logger.stderr.type", "console"),
         ("logger.stderr.filter", "Severity >= info"),
         ("logger.stderr.format", "{Message}"),
@@ -953,6 +965,22 @@ mod tests {
             }),
             &["\"drop\"", "file", "config file"],
         );
+        refused(
+            "a new local logger",
+            with_loggers(&running, |l| {
+                l.set("sock", logger(&[("type", "local"), ("format", "x"), ("path", "/tmp/any.sock")]));
+            }),
+            &["\"sock\"", "local", "config file"],
+        );
+        refused(
+            "the path of the local logger the node has changed",
+            with_loggers(&running, |l| {
+                let mut local = l.find("syslog").unwrap().clone();
+                local.set("path", "/tmp/other.sock");
+                l.set("syslog", local);
+            }),
+            &["\"syslog\"", "local", "config file"],
+        );
         for key in ["filename", "target"] {
             refused(
                 "a path of a running file logger changed",
@@ -996,6 +1024,7 @@ mod tests {
         assert!(written.contains("command = cat > /dev/null\n"), "{written}");
         assert!(written.contains("rotationSize = 1048576\n"), "{written}");
         let removed = with_loggers(&running, |l| {
+            l.erase("syslog");
             l.erase("sink");
             l.erase("file");
         });
@@ -1003,6 +1032,7 @@ mod tests {
         admin.apply(&removed);
         let written = std::fs::read_to_string(root.join("config")).unwrap();
         assert!(!written.contains("[logger.sink]") && !written.contains("[logger.file]"), "{written}");
+        assert!(!written.contains("[logger.syslog]"), "{written}");
         // Once removed it is the operator's to bring back.
         assert!(admin.validate_row(&row(as_given)).is_err());
         std::fs::remove_dir_all(&root).unwrap();

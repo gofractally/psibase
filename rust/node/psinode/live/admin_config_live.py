@@ -27,7 +27,8 @@ What it does, and checks after each step:
        - the new listener is NOT open (listeners change at a restart) and
          the log says so.
   2a. (A1) PUT /config with a new pipe logger, a changed command of the
-     pipe logger the node runs, a new file logger, a changed filename: each
+     pipe logger the node runs, a new file logger, a changed filename, a new
+     local logger: each
      refused with 403 and words that name the logger and the rule; the
      marker file the commands would make never appears; nothing changes.
      (The pipe and file loggers of the config file itself are repeated
@@ -343,6 +344,9 @@ class Test:
                 ['drop', 'file', 'config file'])
         refused('a changed filename of the file logger the node has',
                 lambda l: l['file'].update(filename=self.marker), ['file', 'config file'])
+        refused('a new local logger (a unix datagram socket of the client\'s choice)',
+                lambda l: l.update(sock={'type': 'local', 'path': os.path.join(self.args.work, 'any.sock')}),
+                ['sock', 'local', 'config file'])
         time.sleep(2)
         self.check(not os.path.exists(self.marker), 'and no command ran, no file was made: %s does not exist' % self.marker)
         self.check(self.get_config() == after and self.config() == text,
