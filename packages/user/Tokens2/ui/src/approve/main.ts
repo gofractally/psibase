@@ -22,10 +22,12 @@ import {
     balanceText,
     historyWords,
     isNoRequest,
+    isReadAsk,
     labelOf,
     mayApprove,
     meaningWords,
     minutesLeft,
+    readDecidedWords,
     requestId,
     requestUser,
     screenFor,
@@ -479,6 +481,21 @@ const decide = (allow: boolean, standing = false) => {
             // app wants the user back: there, if it is on that app's site.
             const to = deciding && backAddress(back, asker(deciding), host);
             if (to) return window.location.assign(to);
+            // A read grant: the plugin keeps the answer and not the
+            // request, and there is no path back but the app's own site,
+            // as a link.
+            if (deciding && isReadAsk(deciding)) {
+                asked = null;
+                return other(
+                    [allow ? "You allowed this" : "You said no"],
+                    readDecidedWords(deciding, allow),
+                    undefined,
+                    {
+                        label: `Back to @${asker(deciding)}`,
+                        href: siteOf(asker(deciding), host),
+                    },
+                );
+            }
             // Nowhere to go: show what the plugin now holds.
             return read();
         })

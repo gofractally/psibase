@@ -1011,25 +1011,21 @@ async fn settle(what: &str, token: u32, creditor: &str, debitor: &str, tag: &str
     commands(did, format!("{what} {} {}", row.amount, info.label()), actions).await
 }
 
-/// The app that asks to read the user's balances, if the user let it.
-/// The user decides once per app, in the wallet's own view; the answer is
-/// kept on this device, a refusal too, so that an app cannot ask until it
-/// wears the user down. (The wallet's own Permissions screen forgets it.)
-/// Until the decision: the failure `needs-user`, and the request shown.
+/// The app whose plugin is calling, where the signed-in user has let it
+/// read their balances and accepted tokens (the read grant: a `Reader`
+/// row of this user and that app, allowed). Without it: the failure
+/// `not-granted`, whether the user was never asked or said no. Nobody is
+/// asked here: the app asks with `request_read`.
 async fn readers_app() -> Result<String> {
     let app = calling_app()?;
     signed_in()?;
-    let allowed = match Table::<Reader>::new().get(&app).await? {
-        Some(reader) => reader.allowed,
-        None => {
-            let request = Asked { app: app.clone(), what: api::what::BALANCES.to_string(), ..Asked::default() };
-            return Err(to_the_user(request, "whether it may see your balances").await);
-        }
-    };
-    if !allowed {
-        return Err(Error::of(psibase_client_plugin::kind::DECLINED, format!("you did not let {app} see your balances")));
+    match Table::<Reader>::new().get(&(host::user(), app.clone())).await? {
+        Some(reader) if reader.allowed => Ok(app),
+        _ => Err(Error::of(
+            api::read::NOT_GRANTED,
+            format!("you have not let {app} read your balances and accepted tokens: it asks with request_read"),
+        )),
     }
-    Ok(app)
 }
 
 /// The two places of a movement beyond their accounts: their types and tags.
@@ -1518,7 +1514,7 @@ impl ApiHandler for Tokens2 {
         })
     }
 
-    async fn acceptance(&self, token: u32) -> Result<api::Acceptance> {
+    async fn acceptance_state(&self, token: u32) -> Result<api::Acceptance> {
         own_view_only()?;
         signed_in()?;
         let found = acceptance_of(token).await?;
@@ -2605,6 +2601,47 @@ impl ApiHandler for Tokens2 {
 
     // ---- for other apps' plugins ----
 
+    // THE READ GRANT. `request_read` asks; the three reads answer under it
+    // and otherwise fail `not-granted` (see the interface).
+
+    async fn request_read(&self) -> Result<String> {
+        let app = calling_app()?;
+        signed_in()?;
+        // Only the app the user is in asks: not a plugin it called.
+        if host::origin() != app {
+            return Err(crate::errors::ErrorType::NotAsShown.into());
+        }
+        // Decided: the answer stands until the user has the wallet forget
+        // it. An app that was refused is not put before the user again.
+        if let Some(reader) = Table::<Reader>::new().get(&(host::user(), app.clone())).await? {
+            return Ok(if reader.allowed { api::read::GRANTED } else { api::read::REFUSED }.to_string());
+        }
+        let request = Asked { app: app.clone(), what: api::what::BALANCES.to_string(), ..Asked::default() };
+        Err(to_the_user(request, "to read, on this device: your balances; which tokens you have accepted or rejected").await)
+    }
+
+    async fn acceptance(&self, token: u32) -> Result<String> {
+        readers_app().await?;
+        Ok(acceptance_of(token).await?.answer().name().to_string())
+    }
+
+    async fn acceptances(&self, page: Page) -> Result<Connection<api::AcceptanceOf>> {
+        page.size()?;
+        readers_app().await?;
+        state::ready().await?;
+        let block = state::block();
+        let mut rows = Table::<Balance>::new().range(page).await?;
+        // A line of the wallet for a token of which something only waits
+        // is no balance: the user has not accepted that token.
+        rows.edges.retain(|edge| edge.node.accepted);
+        Ok(rows
+            .map(|balance| api::AcceptanceOf {
+                token_id: balance.token_id,
+                state: if balance.state == api::state::REJECT { api::accepted::REJECTED } else { api::accepted::ACCEPTED }.to_string(),
+            })
+            .at_block(block))
+    }
+
     async fn balance_of_user(&self, token: u32) -> Result<api::OneBalance> {
         readers_app().await?;
         let info = known_token(token).await?;
@@ -2775,7 +2812,8 @@ impl ApiHandler for Tokens2 {
             // The answer is kept as the app's reader row; the request is
             // done with (and, allowed, noted as a first approval) in the
             // same write.
-            let mut batch = Batch::new().put(&Reader { app: row.app.clone(), allowed: allow }).erase::<Asked>(&id);
+            let user = row.user.clone().unwrap_or_else(host::user);
+            let mut batch = Batch::new().put(&Reader { user, app: row.app.clone(), allowed: allow }).erase::<Asked>(&id);
             if allow {
                 batch = with_first_approval(batch, &row).await?;
             }
@@ -3034,12 +3072,16 @@ impl ApiHandler for Tokens2 {
 
     async fn readers(&self, page: Page) -> Result<Connection<api::BalanceReader>> {
         own_view_only()?;
-        Ok(Table::<Reader>::new().range(page).await?.map(|row| api::BalanceReader { app: row.app, allowed: row.allowed }))
+        // This user's only: the device may keep other accounts' rows.
+        let user = host::user();
+        let mut rows = Table::<Reader>::new().range(page).await?;
+        rows.edges.retain(|edge| edge.node.user == user);
+        Ok(rows.map(|row| api::BalanceReader { app: row.app, allowed: row.allowed }))
     }
 
     async fn forget_reader(&self, app: String) -> Result<()> {
         own_view_only()?;
-        Table::<Reader>::new().erase(&app).await?;
+        Table::<Reader>::new().erase(&(host::user(), app)).await?;
         state::decisions_changed();
         Ok(())
     }

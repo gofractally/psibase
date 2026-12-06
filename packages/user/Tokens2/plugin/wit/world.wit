@@ -86,6 +86,18 @@ interface types {
         refused: bool,
     }
 
+    /// The one fact an app is told of the signed-in user and a token it
+    /// names (`helpers.acceptance`).
+    enum token-acceptance {
+        /// The user has not accepted the token.
+        none,
+        /// The user has accepted the token: agreed to its issuer's terms.
+        accepted,
+        /// The user accepted the token and now refuses it: nobody can
+        /// send it to them.
+        rejected,
+    }
+
     /// One holder of a token, as its issuer reads it.
     record holder-row {
         account: string,
@@ -718,7 +730,24 @@ interface queries {
 /// `queries.token` and `queries.find-token`.
 interface helpers {
     use host:types/types.{error};
-    use types.{user-balance};
+    use types.{user-balance, token-acceptance};
+
+    /// WHETHER THE SIGNED-IN USER HAS ACCEPTED A TOKEN, for an app that
+    /// will not act for a user who has not: one fact about the one token
+    /// the app names, for the signed-in user only. Nothing is listed, and
+    /// what the token's issuer recorded for the user is not said. It is
+    /// read as the account reads its own state (its own balance's row),
+    /// in the user's browser: the chain tells no app about another
+    /// account. The user is asked before an app other than the wallet is
+    /// told (token numbers can be tried one after another).
+    ///
+    /// The flow: the app asks; on `none` it shows the token's terms
+    /// address (`https://<issuer>.<network>/token/<symbol or
+    /// number>/terms?return=<the app's page>`); the user accepts there and
+    /// comes back; the app asks again. The answer is no proof of anything:
+    /// it is the user's own browser speaking, and the token service
+    /// enforces what it enforces whatever an app was told.
+    acceptance: func(token-id: u32) -> result<token-acceptance, error>;
 
     /// What the signed-in user can spend, a line per token they hold some
     /// of, with what is needed to show it. Balances are private: only the

@@ -5,7 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useAcceptance } from "@/hooks/use-acceptance";
 import { useCommand } from "@/hooks/use-command";
 import { commands } from "@/lib/commands";
-import { issuerRights, issuerSite } from "@/lib/issuer";
+import { issuerRights, termsUrl } from "@/lib/issuer";
 import QueryKey from "@/lib/query-keys";
 import { tokenName } from "@/lib/wallet";
 
@@ -44,18 +44,20 @@ export const IssuerTerms = ({
             </ul>
         )}
         <div className="text-sm">
-            The issuer's terms are on its own site:{" "}
-            {/* A link the user opens. The wallet does not load that page
+            The token's terms are on its issuer's own site, where you can
+            also accept or refuse it:{" "}
+            {/* A link the user opens: the address every issuer serves
+                its token's terms at. The wallet does not load that page
                 or show any of it here: it is the issuer's, not the
                 wallet's. */}
             <a
-                href={issuerSite(token.issuer)}
+                href={termsUrl(token.issuer, token)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="break-all underline underline-offset-2"
-                data-testid="issuer-site"
+                data-testid="issuer-terms-link"
             >
-                {issuerSite(token.issuer)}
+                {termsUrl(token.issuer, token)}
             </a>
         </div>
     </div>

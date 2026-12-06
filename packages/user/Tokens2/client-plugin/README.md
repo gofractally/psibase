@@ -75,8 +75,8 @@ clpsi --dev tokens2=<dir> call tokens2 balances '{"page":{"first":10}}'
 Reads: `summary`, `balances`, `waiting`, `held_for_me`, `token`,
 `find_token`, `issued_tokens` (the tokens the user created and so issues,
 for good; there is no NFT of a token and no ownership to accept),
-`acceptance` (whether the user has accepted a token, and what its issuer
-recorded for them), `history`,
+`acceptance_state` (whether the user has accepted a token, and what its issuer
+recorded for them; for the wallet's own views), `history`,
 `permissions`, `requests`, `symbols`, `symbol_price`, `custody` (what a
 custodian would do with the user's deposit under one of its types, and what
 it holds for them there: one stamped read; the legacy plugin's
@@ -94,7 +94,9 @@ forward and the broker delivers the call again when `decide` was given; the
 view's `decisions`, `request`, `decide`, `readers`, `forget_reader`), `request_payment`
 (below), `pay`,
 `my_permission`, `give_up`,
-`to_units`, `to_decimal`, `deposit_into`, `withdraw_from`, `balance_of_user`.
+`to_units`, `to_decimal`, `deposit_into`, `withdraw_from`, `balance_of_user`,
+`acceptance` (whether the signed-in user has accepted the one token the app
+names: "none", "accepted" or "rejected"; the user is not asked; `../TERMS-PAGE.md`).
 
 `withdraw_from` and `balance_of_user` have NATIVE TESTS ONLY (`tests/wallet.rs`): no
 second app calls them end to end yet, and they are not reachable from a browser page

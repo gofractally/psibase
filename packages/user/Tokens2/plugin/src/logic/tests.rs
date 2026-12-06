@@ -1089,7 +1089,7 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
 /// token, from this ledger.
 fn acceptance_json(l: &MemLedger, me: &str, token: u32) -> String {
     use tokens2_core::ledger::Ledger;
-    let own = l.row(token, &Addr::own(n(me))).map(|row| serde_json::json!({ "amount": row.amount.to_string() }));
+    let own = l.row(token, &Addr::own(n(me))).map(|row| serde_json::json!({ "amount": row.amount.to_string(), "terms": row.terms }));
     serde_json::json!({ "data": {
         "address": own,
         "holder": tokens2_core::Holder::to_u8(l.holder(token, n(me))),
@@ -1170,6 +1170,47 @@ fn an_account_that_has_not_accepted_a_token_is_told_so_and_what_its_issuer_recor
 
     assert!(acceptance_from_json(&acceptance_json(&l, "bob", 999)).is_err());
     assert!(acceptance_from_json(r#"{"errors":[{"message":"permission denied"}]}"#).is_err());
+}
+
+#[test]
+fn another_app_is_told_one_of_three_things_about_the_user_and_a_token() {
+    let (mut l, _) = world();
+    let t = l
+        .push(
+            n("alice"),
+            &Action::Create {
+                precision: 2,
+                max_issued: 1_000_000,
+                flags: token_flag::ISSUER_SEES_ALL,
+                may_proxy: tokens2_core::proxy::ACCEPT,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let told = |l: &MemLedger, who: &str| {
+        let found = acceptance_from_json(&acceptance_json(l, who, t)).unwrap();
+        (found.answer(), found.answer().name())
+    };
+    // NONE: bob has not accepted the token. So has carol, whom the issuer
+    // rejected in advance: what an issuer recorded is not what an app is told.
+    l.push(n("alice"), &Action::SetHolder { token: t, account: n("carol"), holder: Some(tokens2_core::Holder::Rejected) })
+        .unwrap();
+    assert_eq!(told(&l, "bob"), (Accepted::None, "none"));
+    assert_eq!(told(&l, "carol"), (Accepted::None, "none"));
+    // ACCEPTED: he accepts it; and whether payments then wait or land.
+    l.push(n("bob"), &Action::Accept { token: t }).unwrap();
+    assert_eq!(told(&l, "bob"), (Accepted::Accepted, "accepted"));
+    l.push(n("bob"), &Action::SetState { token: t, state: State::Accept }).unwrap();
+    assert_eq!(told(&l, "bob"), (Accepted::Accepted, "accepted"));
+    // REJECTED: he refuses the token from now on; and takes it again.
+    l.push(n("bob"), &Action::SetState { token: t, state: State::Reject }).unwrap();
+    assert_eq!(told(&l, "bob"), (Accepted::Rejected, "rejected"));
+    l.push(n("bob"), &Action::SetState { token: t, state: State::Ask }).unwrap();
+    assert_eq!(told(&l, "bob"), (Accepted::Accepted, "accepted"));
+    // A row read through its issuer's contract may carry no terms: accepted.
+    let bare = r#"{"data":{"address":{"amount":"5"},"holder":0,"token":TOKEN}}"#
+        .replace("TOKEN", &token_json(&l, t).to_string());
+    assert_eq!(acceptance_from_json(&bare).unwrap().answer(), Accepted::Accepted);
 }
 
 #[test]

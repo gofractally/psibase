@@ -61,6 +61,17 @@ pub mod service {
         check(get_sender() == get_service(), "only this service's own account");
     }
 
+    /// THE TERMS PAGE of each token this service issues, at
+    /// `/token/<symbol or number>/terms` on this service's host: the one
+    /// every issuer serves (`tokens2-terms`; gofractally/psibase#2404,
+    /// decision 33). This service's own text is its site's file
+    /// `/token/terms.txt`. Every other request goes to the site.
+    #[action]
+    #[allow(non_snake_case, unused_variables)]
+    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+        tokens2_terms::serve(&request)
+    }
+
     /// Creates a token that this service approves the holders of, mints
     /// 1,000 of it and gives its number. `rule`: 0 the list, 1 everybody.
     #[action]
