@@ -898,6 +898,11 @@ dispatch thread) is still the plan and is not built.
 
 ### UI events as built (2026-12-03; not phase 4)
 
+(Since 2026-12-06, gap 11: a transaction's events are handed to the hub
+when the transaction is applied, and delivered then. What follows describes
+the hand-off of a whole block, which is still how a block's own event and
+the blocks of a catch-up run go. `../psinode/UI-EVENTS.md`.)
+
 * **Chain (node) thread**: `ForkDb` hands the block's event buffer to
   `UiEventHub::publish` when the block is the head: one `Vec` moved into
   an unbounded channel, bounded by a count (64 blocks; one more is dropped
