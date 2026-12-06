@@ -52,8 +52,9 @@
 //! in the channel is the difference of the two, read by the publisher.
 
 use crate::block_context::EmittedEvent;
-use crate::ui_events::{Dispatcher, PublishedBlock, UiEventSink, UiSubscription};
+use crate::ui_events::{Dispatcher, PublishedBlock, UiEventHub, UiEventSink, UiSubscription};
 use psibase::{BlockNum, Checksum256};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -67,6 +68,10 @@ pub const MAX_TRANSACTIONS_WAITING: u64 = 4096;
 /// alone in the channel is taken whatever its size: the block's own limit
 /// of events bounds it).
 pub const MAX_BYTES_WAITING: u64 = 4 << 20;
+/// How many subscriptions (and sockets saying they go) may wait for the
+/// consumer. One more subscription is refused: `socketSubscribe` fails and
+/// the service closes the socket, which connects again later.
+pub const MAX_SUBSCRIPTIONS_WAITING: u64 = 8192;
 
 /// When a subscriber is sent a transaction's events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +133,18 @@ pub struct PublisherCounters {
     pub abandoned: AtomicU64,
 }
 
+/// What the threads that subscribe did (whichever thread runs
+/// `socketSubscribe`, once per client message: not a hot path, and so one
+/// line they share among themselves, apart from the executing thread's).
+#[derive(Debug, Default)]
+#[repr(align(128))]
+pub struct SubscriberCounters {
+    /// Subscriptions and departures put in the channel
+    pub sent: AtomicU64,
+    /// Subscriptions refused: too many were waiting
+    pub refused: AtomicU64,
+}
+
 /// How far the consumer has come. Written by the consumer only.
 #[derive(Debug, Default)]
 #[repr(align(128))]
@@ -135,6 +152,10 @@ pub struct ConsumerProgress {
     pub transactions: AtomicU64,
     pub transaction_bytes: AtomicU64,
     pub blocks: AtomicU64,
+    /// Subscriptions and departures taken
+    pub subscriptions: AtomicU64,
+    /// Sockets subscribed now
+    pub subscribers: AtomicU64,
     /// Frames given to sockets through [`send_to_subscriber`]
     pub frames: AtomicU64,
 }
@@ -151,6 +172,7 @@ pub struct Publisher {
     /// Touched by the publishing thread only.
     lost: AtomicBool,
     pub sent: Arc<PublisherCounters>,
+    pub subscriptions: Arc<SubscriberCounters>,
     pub taken: Arc<ConsumerProgress>,
 }
 
@@ -163,6 +185,7 @@ pub fn channel() -> (Publisher, mpsc::Receiver<Item>) {
             delivery: AtomicU8::new(Delivery::PerTransaction as u8),
             lost: AtomicBool::new(false),
             sent: Arc::new(PublisherCounters::default()),
+            subscriptions: Arc::new(SubscriberCounters::default()),
             taken: Arc::new(ConsumerProgress::default()),
         },
         rx,
@@ -187,8 +210,32 @@ impl Publisher {
         self.delivery.store(delivery as u8, Ordering::Relaxed);
     }
 
+    /// Whether anybody could be sent a transaction's events: a socket is
+    /// subscribed, or a subscription waits in the channel. Three loads of
+    /// counters other threads own, and nothing else: what the executing
+    /// thread does per transaction when nobody listens.
+    pub fn wanted(&self) -> bool {
+        self.taken.subscribers.load(Ordering::Relaxed) != 0
+            || self.subscriptions.sent.load(Ordering::Relaxed) != self.taken.subscriptions.load(Ordering::Relaxed)
+    }
+
+    /// The executing thread's call with the events where they lie: copies
+    /// them and publishes them if anybody could be sent them
+    /// ([`Publisher::wanted`]); otherwise does nothing, allocates nothing,
+    /// and says so (`false`): the caller keeps them for the next call, so
+    /// that a subscriber that arrives inside the block is still sent the
+    /// whole block, in order.
+    pub fn publish_if_wanted(&self, block_num: BlockNum, tx_index: u32, tx_id: Checksum256, events: &[EmittedEvent]) -> bool {
+        if !self.wanted() {
+            return false;
+        }
+        self.publish(block_num, tx_index, tx_id, events.to_vec());
+        true
+    }
+
     /// THE call of the executing thread: a transaction was applied in
-    /// block `block_num` and these are the events it emitted. Pushes onto
+    /// block `block_num` and these are the events emitted since the last
+    /// call for this block. Pushes onto
     /// the channel and returns; never waits. `false`: not taken (the
     /// consumer is too far behind, or there is none); the subscribers are
     /// told to read again.
@@ -270,11 +317,36 @@ impl Publisher {
         let _ = self.tx.send(Item::HeadIs(block_num, block_id));
     }
 
-    pub fn subscribe(&self, sink: Arc<dyn UiEventSink>, subscription: UiSubscription) {
-        let _ = self.tx.send(Item::Subscribe(sink, subscription));
+    fn subscriptions_waiting(&self) -> u64 {
+        self.subscriptions
+            .sent
+            .load(Ordering::Relaxed)
+            .wrapping_sub(self.taken.subscriptions.load(Ordering::Relaxed))
     }
 
+    /// `false`: refused, too many subscriptions wait for the consumer
+    /// ([`MAX_SUBSCRIPTIONS_WAITING`]). Nothing was queued.
+    pub fn subscribe(&self, sink: Arc<dyn UiEventSink>, subscription: UiSubscription) -> bool {
+        if self.subscriptions_waiting() >= MAX_SUBSCRIPTIONS_WAITING {
+            self.subscriptions.refused.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        // Counted before it is sent: the executing thread publishes from
+        // this moment on ([`Publisher::wanted`]).
+        self.subscriptions.sent.fetch_add(1, Ordering::Relaxed);
+        if self.tx.send(Item::Subscribe(sink, subscription)).is_err() {
+            return false;
+        }
+        true
+    }
+
+    /// The socket goes. Over the bound it is not said: the consumer finds
+    /// a socket that is gone by itself, at the next block.
     pub fn unsubscribe(&self, socket_id: u64) {
+        if self.subscriptions_waiting() >= MAX_SUBSCRIPTIONS_WAITING {
+            return;
+        }
+        self.subscriptions.sent.fetch_add(1, Ordering::Relaxed);
         let _ = self.tx.send(Item::Unsubscribe(socket_id));
     }
 
@@ -304,6 +376,48 @@ impl Publisher {
             .transactions
             .load(Ordering::Relaxed)
             .wrapping_sub(self.taken.transactions.load(Ordering::Relaxed))
+    }
+}
+
+/// A block some of whose transactions' events were published while it was
+/// not the head yet. Whoever holds it says [`StreamedBlock::published`]
+/// when the block is handed over as the head; **dropped without that, it
+/// tells the consumer that the block is abandoned** (`EventsReset` to the
+/// sockets that were sent part of it). So every way a block ends without
+/// becoming the head sends the reset, including ways added later: a
+/// producer's block that is aborted or cannot be finished, a received
+/// block that fails or is never made the head.
+///
+/// Made by the block's context at its first publication; it lives on the
+/// executing thread.
+pub struct StreamedBlock {
+    hub: Arc<UiEventHub>,
+    block_num: BlockNum,
+    published: Cell<bool>,
+}
+
+impl StreamedBlock {
+    pub fn new(hub: Arc<UiEventHub>, block_num: BlockNum) -> StreamedBlock {
+        StreamedBlock {
+            hub,
+            block_num,
+            published: Cell::new(false),
+        }
+    }
+    pub fn block_num(&self) -> BlockNum {
+        self.block_num
+    }
+    /// The block was handed to the hub as the head.
+    pub fn published(self) {
+        self.published.set(true);
+    }
+}
+
+impl Drop for StreamedBlock {
+    fn drop(&mut self) {
+        if !self.published.get() {
+            self.hub.abandon(self.block_num);
+        }
     }
 }
 
@@ -354,16 +468,26 @@ pub fn run(rx: mpsc::Receiver<Item>, mut dispatcher: Dispatcher, progress: Arc<C
             }
             Some(Item::Abandoned(block_num)) => dispatcher.abandoned(block_num),
             Some(Item::HeadIs(num, id)) => dispatcher.head_is(num, id),
-            Some(Item::Subscribe(sink, subscription)) => dispatcher.subscribe(sink, subscription, now),
-            Some(Item::Unsubscribe(key)) => dispatcher.unsubscribe(key),
+            Some(Item::Subscribe(sink, subscription)) => {
+                dispatcher.subscribe(sink, subscription, now);
+                // (the count of sockets first: there is no moment at which
+                // the executing thread sees neither)
+                progress.subscribers.store(dispatcher.subscribers() as u64, Ordering::Relaxed);
+                bump(&progress.subscriptions, 1);
+            }
+            Some(Item::Unsubscribe(key)) => {
+                dispatcher.unsubscribe(key);
+                bump(&progress.subscriptions, 1);
+            }
             Some(Item::Drain(done)) => {
                 let _ = done.send(());
             }
             Some(Item::Stop) => return,
             None => {}
         }
-        progress.frames.store(dispatcher.frames(), Ordering::Relaxed);
         dispatcher.tick(now);
+        progress.frames.store(dispatcher.frames(), Ordering::Relaxed);
+        progress.subscribers.store(dispatcher.subscribers() as u64, Ordering::Relaxed);
     }
 }
 
@@ -564,11 +688,21 @@ mod tests {
         head(&mut d, block(6, vec![event("tokens", "d", None)]));
         head(&mut d, block(7, vec![event("tokens", "e", None), event("tokens", "f", None)]));
         assert_eq!(sent(&s), ["6:d", "6:#", "7:e,f", "7:#"]);
+        // A block of which only the beginning was handed over a transaction
+        // at a time (nobody was subscribed when its later transactions were
+        // applied: the executing thread does nothing then): the rest comes
+        // when the block is the head, once, in order
+        tx(&mut d, 8, 1, vec![event("tokens", "g", None)]);
+        head(
+            &mut d,
+            block(8, vec![event("tokens", "g", None), event("tokens", "h", None), event("tokens", "i", None)]),
+        );
+        assert_eq!(sent(&s), ["8:g", "8:h,i", "8:#"]);
         assert_eq!(counters.resets.load(Ordering::Relaxed), 0);
         assert_eq!(counters.abandoned.load(Ordering::Relaxed), 0);
-        assert_eq!(counters.transactions.load(Ordering::Relaxed), 3);
-        // Each event was checked and counted once (6 of services, 3 blocks)
-        assert_eq!(counters.events.load(Ordering::Relaxed), 9);
+        assert_eq!(counters.transactions.load(Ordering::Relaxed), 4);
+        // Each event was checked and counted once (9 of services, 4 blocks)
+        assert_eq!(counters.events.load(Ordering::Relaxed), 13);
     }
 
     #[test]
@@ -646,10 +780,12 @@ mod tests {
         tx(&mut d, 5, 2, vec![event("tokens", "b", None)]);
         tx(&mut d, 5, 1, vec![event("tokens", "c", None)]);
         assert_eq!(sent(&s), ["5:a", "5:b", "reset 4", "5:c"]);
-        // Another block becomes the head in its place (received from
-        // another producer): not the events that were sent
-        head(&mut d, block(5, vec![event("tokens", "x", None), event("tokens", "y", None)]));
-        assert_eq!(sent(&s), ["reset 4", "5:x,y"]);
+        // Another block becomes the head in its place, and it cannot be
+        // the one in progress: it has fewer events than were handed over.
+        // (A block of the same number with as many or more is told apart
+        // by what says that the first was abandoned, `StreamedBlock`.)
+        head(&mut d, block(5, vec![]));
+        assert_eq!(sent(&s), ["reset 4"]);
         assert_eq!(counters.abandoned.load(Ordering::Relaxed), 2);
         // The node goes on to another block number with one open
         tx(&mut d, 6, 1, vec![event("tokens", "d", None)]);
@@ -775,7 +911,7 @@ mod tests {
         hub.subscribe(s.clone(), UiSubscription { filters: vec![filter("tokens", ALL, "", 1)] });
         let before = Instant::now();
         for i in 1..=50u32 {
-            hub.publish_transaction(5, i, id(i), vec![event("tokens", &i.to_string(), None)]);
+            hub.publish_transaction(5, i, id(i), &vec![event("tokens", &i.to_string(), None)]);
         }
         hub.publish(block(5, (1..=50u32).map(|i| event("tokens", &i.to_string(), None)).collect()));
         assert!(before.elapsed() < Duration::from_secs(2));
@@ -812,7 +948,7 @@ mod tests {
         let all = MAX_TRANSACTIONS_WAITING as u32 + 1000;
         let started = Instant::now();
         for i in 1..=all {
-            hub.publish_transaction(5, i, id(i), vec![event("tokens", &i.to_string(), None)]);
+            hub.publish_transaction(5, i, id(i), &vec![event("tokens", &i.to_string(), None)]);
         }
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
         let stream = hub.stream();
@@ -826,7 +962,7 @@ mod tests {
         hub.publish(block(5, vec![]));
         drop(held);
         hub.drain();
-        hub.publish_transaction(6, 1, id(1), vec![event("tokens", "six", None)]);
+        hub.publish_transaction(6, 1, id(1), &vec![event("tokens", "six", None)]);
         hub.publish(block(6, vec![event("tokens", "six", None)]));
         hub.drain();
         let frames = sent(&s);
@@ -855,6 +991,71 @@ mod tests {
     }
 
     #[test]
+    fn subscriptions_waiting_are_bounded_and_one_more_is_refused() {
+        let hub = UiEventHub::new(EventLimits::default());
+        hub.limits.lag_budget_ms.store(u32::MAX, Ordering::Relaxed);
+        hub.start();
+        let stream = hub.stream();
+        assert!(!stream.wanted());
+        // The consumer stops in the first socket's `EventsSubscribed`
+        let first = sink(1);
+        let held = first.gate.lock().unwrap();
+        let subscription = || UiSubscription { filters: vec![filter("tokens", ALL, "", 1)] };
+        assert!(hub.subscribe(first.clone(), subscription()));
+        // A subscription that waits counts as somebody listening
+        assert!(stream.wanted());
+        let mut taken = 1u64;
+        let mut refused = 0u64;
+        for key in 2..2 + MAX_SUBSCRIPTIONS_WAITING + 100 {
+            if hub.subscribe(sink(key), subscription()) {
+                taken += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        // (the consumer holds the first, or has not taken it yet)
+        assert!((MAX_SUBSCRIPTIONS_WAITING..=MAX_SUBSCRIPTIONS_WAITING + 1).contains(&taken), "{taken}");
+        assert_eq!(refused, stream.subscriptions.refused.load(Ordering::Relaxed));
+        assert!(refused >= 100, "{refused}");
+        // A socket that goes is not queued over the bound either
+        let before = stream.subscriptions.sent.load(Ordering::Relaxed);
+        hub.unsubscribe(7);
+        assert_eq!(stream.subscriptions.sent.load(Ordering::Relaxed), before);
+        drop(held);
+        hub.drain();
+        assert_eq!(u64::from(hub.subscribers()), taken.min(u64::from(hub.limits.max_subscribers.load(Ordering::Relaxed))));
+        // Room again
+        assert!(hub.subscribe(sink(1_000_000), subscription()));
+        hub.stop();
+    }
+
+    #[test]
+    fn a_streamed_block_dropped_unpublished_says_abandoned() {
+        let hub = UiEventHub::new(EventLimits::default());
+        hub.limits.lag_budget_ms.store(u32::MAX, Ordering::Relaxed);
+        hub.start();
+        let s = sink(1);
+        hub.head_changed(4, id(4));
+        hub.subscribe(s.clone(), UiSubscription { filters: vec![filter("tokens", ALL, "", 1)] });
+        hub.publish_transaction(5, 1, id(1), &vec![event("tokens", "a", None)]);
+        let guard = StreamedBlock::new(hub.clone(), 5);
+        assert_eq!(guard.block_num(), 5);
+        drop(guard);
+        hub.drain();
+        assert_eq!(sent(&s), ["subscribed 4", "5:a", "reset 4"]);
+        assert_eq!(hub.stream().sent.abandoned.load(Ordering::Relaxed), 1);
+        // Published: nothing is said
+        hub.publish_transaction(5, 1, id(2), &vec![event("tokens", "b", None)]);
+        let guard = StreamedBlock::new(hub.clone(), 5);
+        hub.publish(block(5, vec![event("tokens", "b", None)]));
+        guard.published();
+        hub.drain();
+        assert_eq!(sent(&s), ["5:b"]);
+        assert_eq!(hub.stream().sent.abandoned.load(Ordering::Relaxed), 1);
+        hub.stop();
+    }
+
+    #[test]
     fn a_block_at_a_time_is_still_there_as_a_setting() {
         let hub = UiEventHub::new(EventLimits::default());
         hub.limits.lag_budget_ms.store(u32::MAX, Ordering::Relaxed);
@@ -865,7 +1066,7 @@ mod tests {
         let s = sink(1);
         hub.head_changed(4, id(4));
         hub.subscribe(s.clone(), UiSubscription { filters: vec![filter("tokens", ALL, "", 1)] });
-        hub.publish_transaction(5, 1, id(1), vec![event("tokens", "a", None)]);
+        hub.publish_transaction(5, 1, id(1), &vec![event("tokens", "a", None)]);
         hub.abandon(5);
         hub.drain();
         assert_eq!(sent(&s), ["subscribed 4"]);

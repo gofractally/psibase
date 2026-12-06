@@ -98,13 +98,15 @@ leaves through). The matching and framing are `ui_events.rs`
 | hop | where | thread | time |
 |---|---|---|---|
 | emit | as before: one copy into the block's buffer | executing | a copy |
-| **transaction applied** | `BlockContext::exec`, after the commit and before the transaction callbacks: `publish_transaction_events` -> `UiEventHub::publish_transaction` -> `ui_event_stream::Publisher::publish(block_num, tx_index, tx_id, events)`. **A push onto a channel and nothing else**: no socket, no service code, no lock a subscriber could hold, no wait. The events are copied once more (the block keeps its buffer for the history indexer and for the block's own hand-off) | executing | one clone of the transaction's events, one clock read, one channel send; a transaction that emitted nothing does nothing |
+| **transaction applied** | `BlockContext::exec`, after the commit and before the transaction callbacks: `publish_transaction_events` -> `UiEventHub::publish_transaction` -> `ui_event_stream::Publisher::publish_if_wanted` -> `publish(block_num, tx_index, tx_id, events)`. **A push onto a channel and nothing else**: no socket, no service code, no lock a subscriber could hold, no wait. The events are copied once more (the block keeps its buffer for the history indexer and for the block's own hand-off). **With nobody subscribed it is one check** (`Publisher::wanted`: three relaxed loads of counters other threads own) and nothing else: no copy, no allocation; the events stay in the block's buffer and go with the next transaction's once somebody listens, or with the block | executing | with a subscriber: one clone of the events, one clock read, one channel send. Without: three loads. A transaction that emitted nothing does nothing |
 | dispatch | `ui_event_stream::run` on the `ui-events` thread -> `Dispatcher::transaction`: each event checked once, matched through `(service, account) -> subscriptions`, one `EventsOfBlock{block, sub, [the transaction's events for this subscription]}` per subscription that is sent any | consumer | a thread wake-up (the channel's), then per event and per matching subscription |
 | hand to the socket | `ui_event_stream::send_to_subscriber(socket, socket_id, frame)`: THE one place a frame leaves. Today it gives the frame to the sink the socket registered when it subscribed (`WsSink`: the socket's command queue, a wake of the connection's task) | consumer | a mutex-guarded queue push, a wake-up |
 | write | the connection's task on its service thread writes | service | a wake-up and a write |
-| block is the head | `UiEventHub::publish(PublishedBlock)` as before. The dispatcher sees that it is the block whose transactions it delivered (same number, as many events as were handed over) and sends only what is left: the `BlockEvent`. The events are not checked or sent again | executing, then consumer | |
+| block is the head | `UiEventHub::publish(PublishedBlock)` as before. The dispatcher sees that it is the block whose transactions it delivered (same number; what was handed over is the beginning of its events) and sends only what is left: events of transactions applied while nobody was subscribed, and the `BlockEvent`. What was sent is not checked or sent again | executing, then consumer | |
 
-A frame per transaction per subscription, each naming the block. Frames of
+A frame per transaction per subscription, each naming the block (a
+frame holds more than one transaction's events only for what was applied
+while nobody was subscribed). Frames of
 a block are in transaction order, blocks are in order (one channel, one
 consumer, one queue per socket).
 
@@ -133,9 +135,10 @@ and before the first frame of what replaces it.
 
 | what happens | what the node does | who is told |
 |---|---|---|
-| The producer gives up the block it is building. Every such path is `ForkDb::abort_block` or a failed `ForkDb::finish_block`. `abort_block` is called by `stop_leader` (`producer.rs:489`): the head changed under the pending block (`blocknet.rs:689`, a block of another producer or a fork switch), the node stops being leader (CFT: a higher term, a change of producers that leaves it non-voting, `cft.rs:257-529`; BFT: a view change, `bft.rs:363`, `896`), it may not sign (`stand_down`, `consensus_record.rs:1816`), the node shuts down (`producer.rs:718`); and when `start_block` or booting fails (`producer.rs:398`, `540-560`). `finish_block` fails when the node is not a producer of the next block, the pending block does not follow the head, or the block cannot be written | `ForkDb::abandon_ui_events` -> `Publisher::abandon(block_num)` -> `Dispatcher::abandoned` | exactly the sockets that were sent part of that block: `EventsReset(block - 1)` |
-| A received block fails while it is executed (after some of its transactions were applied) | `execute_block_state` on its error path -> `abandon` | the same |
-| A block in progress ends without a word (any path the two above miss): the next transaction published is of another block number, or its index does not go on; or the block that becomes the head is not the one in progress (another number of events) | inferred by the consumer (`Dispatcher::transaction`, `Dispatcher::block`) | the sockets that were sent part of it, before the first frame of what follows |
+| The producer gives up the block it is building. Every such path ends with the block's context dropped without `finish_block` having handed the block over: `ForkDb::abort_block` or a failed `ForkDb::finish_block`. `abort_block` is called by `stop_leader` (`producer.rs:489`): the head changed under the pending block (`blocknet.rs:689`, a block of another producer or a fork switch), the node stops being leader (CFT: a higher term, a change of producers that leaves it non-voting, `cft.rs:257-529`; BFT: a view change, `bft.rs:363`, `896`), it may not sign (`stand_down`, `consensus_record.rs:1816`), the node shuts down (`producer.rs:718`); and when `start_block` or booting fails (`producer.rs:398`, `540-560`). `finish_block` fails when the node is not a producer of the next block, the pending block does not follow the head, or the block cannot be written | the context's `ui_event_stream::StreamedBlock` is dropped unpublished -> `Publisher::abandon(block_num)` -> `Dispatcher::abandoned` | exactly the sockets that were sent part of that block: `EventsReset(block - 1)` |
+| A received block fails while it is executed (after some of its transactions were applied) | its context goes, and the `StreamedBlock` with it -> `abandon` | the same |
+| A received block is executed and never published as the head | `ExecutedBlock::ui_stream` (the `StreamedBlock`, moved out of the context) is dropped by whoever held it (`ForkDb::executed_ui_stream`) -> `abandon` | the same |
+| A block in progress ends without a word (no path is known that does; kept as a second line): the next transaction published is of another block number, or its index does not go on; or the block that becomes the head has fewer events than were handed over | inferred by the consumer (`Dispatcher::transaction`, `Dispatcher::block`) | the sockets that were sent part of it, before the first frame of what follows |
 | A fork switch executes a block at or below the last block delivered | seen at that block's first transaction (`Dispatcher::transaction`: `block_num <= last_num`) | everyone: `EventsReset(block - 1)`, then the other fork's frames |
 | A fork switch whose blocks emitted nothing; a head reached without executing (a fork switched back to) | `Dispatcher::block` (`previous` is not the last block delivered), `Dispatcher::head_is` (`ForkDb::ui_events_head_is`) | everyone |
 | The consumer was too far behind and events were dropped (below) | at the next block that becomes the head | everyone: `EventsReset(that block)` |
@@ -143,6 +146,17 @@ and before the first frame of what replaces it.
 
 A fork that fails half way and returns to the old head can send a socket
 more than one reset (one for each direction): each is a rollback.
+
+**The guard.** `StreamedBlock` is made by the block's context at its first
+hand-over and says "abandoned" when it is dropped, unless whoever hands the
+block over as the head told it `published()` (`ForkDb::finish_block`,
+`ForkDb::publish_ui_events`). So a way for a block to end that is added
+later is covered without a line for it.
+
+**An execution that is not committed** (`exec` without `commit`; no caller
+does it today) leaves no event in the block's buffer, whether it succeeded
+or failed: nothing of it can reach a later frame, the indexer or the
+block's hand-off.
 
 ### A slow subscriber, a slow consumer
 
@@ -153,7 +167,15 @@ more than one reset (one for each direction): each is a rollback.
 * **The consumer behind the executing thread**: the channel holds at most
   4,096 transactions' events or 4 MiB of them, and 64 blocks
   (`MAX_TRANSACTIONS_WAITING`, `MAX_BYTES_WAITING`, `MAX_BLOCKS_WAITING`).
-  One more is dropped and counted; nothing more of the block in progress is
+  Subscriptions (and sockets saying they go) are in the same channel, so
+  that a subscription and the blocks around it are in one order; at most
+  8,192 of them wait (`MAX_SUBSCRIPTIONS_WAITING`): one more subscription
+  is refused (`socketSubscribe` answers EAGAIN, `x-events` closes the
+  socket, the client connects again), and a departure that is not queued
+  is found by the consumer at the next block. (What the executing thread
+  itself adds beside events is one item per abandoned block and per head
+  change.)
+  One more transaction or block is dropped and counted; nothing more of the block in progress is
   sent; at the next block that becomes the head every subscriber is sent
   `EventsReset(that block)` and delivery goes on from the block after. That
   is the marker a client acts on: it reads again. The executing thread never
@@ -167,7 +189,8 @@ more than one reset (one for each direction): each is a rollback.
 Per thread, each on its own cache line, summed or subtracted by whoever
 reads: `ui_event_stream::PublisherCounters` (written by the executing
 thread: transactions and bytes handed over, blocks, what was dropped, blocks
-abandoned), `ConsumerProgress` and `ui_events::Counters` (written by the
+abandoned), `SubscriberCounters` (written by the threads that subscribe,
+once per client message), `ConsumerProgress` and `ui_events::Counters` (written by the
 consumer: what it took, frames, resets, blocks taken back, subscribers
 shed). The bound on the channel is the difference of the two ends' counts:
 no counter is written by two threads. (Before: `UiEventHub::waiting`, an
@@ -291,7 +314,17 @@ median from the answer to the event under 250 ms).
 
 ## Tests
 
-* `psinode-native/src/ui_event_stream.rs`, 9 unit tests: a frame per
+* `psinode-native/tests/ui_event_publish.rs`, 3 tests on real block
+  contexts and a real fork database, with a `transact` that emits for every
+  transaction: an execution that is not committed publishes nothing, ever
+  (it fails without the truncation); with nobody subscribed 10,000
+  publications allocate nothing (a counting allocator) and a subscriber
+  that arrives inside the block is sent the whole block; a block is said to
+  be abandoned by the context dropped, by `ForkDb::abort_block`, by a
+  received block that fails in `execute_block_state`, by an executed block
+  left unpublished, and not by `finish_block` or a published block.
+* `psinode-native/src/ui_event_stream.rs`, 11 unit tests (with the bound on
+  waiting subscriptions and the guard): a frame per
   transaction in order and blocks in order; two subscribers with different
   filters; an abandoned block (one reset, only to those sent part of it); a
   block given up without a word; a fork switch below the last block
@@ -304,6 +337,5 @@ median from the answer to the event under 250 ms).
   the same over a real WebSocket through `x-events`, the chain's side
   played by the test.
 * The `ui-events` live phase: real nodes, a producer and a follower.
-* Not tested live: a producer abandoning a block that holds a transaction
-  (a single producer never does). The calls from `ForkDb` to `abandon` are
-  exercised by no test.
+* Not tested on live nodes: a producer abandoning a block that holds a
+  transaction (a single producer never does).
