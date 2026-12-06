@@ -236,8 +236,13 @@ abruptly.
 The same lines, severity and status. Two deliberate differences:
 
 * The callback is installed when the store is opened, so a refusal while
-  the node starts is reported the same way. The C++ installs it later and
+  the node starts (reading the head, the start of the HTTP session, the
+  usage counters) is reported the same way. The C++ installs it later and
   ends such a start with the engine's text as an ordinary error.
+* In both nodes a limit at or below the engine's reserve (4 segments of 32
+  MiB) cannot even make a new store: the open itself fails with the
+  engine's text (`store full: ... cannot give a write the 1 segment(s) it
+  may need ...`) as an ordinary error, status 1 in the C++. Not changed.
 * The loop is left at the end of the turn in which the refusal was seen;
   the C++ runs what was queued before the stop first.
 

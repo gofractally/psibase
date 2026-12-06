@@ -6330,9 +6330,12 @@ class Live(cc.Capture):
         MIB = 1 << 20
         needed = self.store_bytes(rsref.dir)
         m = re.search(r'Storage size (\d+) MiB, may grow to (\d+) MiB', rsref.log_text())
-        # Below what a node needs for this chain, by at least a segment;
+        # Below what a node needs for this chain, by a segment (32 MiB) or
+        # more, and above the 128 MiB the engine keeps for removes and
+        # compaction (with a limit at or below that a new store cannot be
+        # made at all, and both nodes end with the engine's error);
         # --storage-full-limit overrides it.
-        limit = self.args.storage_full_limit or max(64 * MIB, (needed // (64 * MIB) - 1) * 64 * MIB)
+        limit = self.args.storage_full_limit or max(192 * MIB, (needed // (32 * MIB) - 1) * 32 * MIB)
         self.say('storage-full: a follower of this chain holds %d MiB (its log at start: %s); the limit is %d MiB' % (
             needed // MIB, m.group(0) if m else '?', limit // MIB))
         self.report['limit'] = {'reference_store_bytes': needed, 'limit_bytes': limit}
