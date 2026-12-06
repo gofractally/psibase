@@ -9,7 +9,7 @@ mod tests {
         curves::{get_curve, Curve},
         weighted_normalization, HasScore,
     };
-    use psibase::services::tokens::{Decimal, Precision};
+    use psibase::services::token_types::{Decimal, Precision};
     use psibase::{account, AccountNumber};
 
     struct Score(u64);
@@ -113,7 +113,7 @@ mod chain {
     };
     use crate::helpers::donation_sub_account;
     use crate::Wrapper;
-    use psibase::services::tokens::{BalanceFlags, Quantity, Wrapper as Tokens};
+    use psibase::services::{token_types::Quantity, tokens::{BalanceFlags, Wrapper as Tokens}};
     use psibase::*;
 
     const ALICE: AccountNumber = account!("alice");

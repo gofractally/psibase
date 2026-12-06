@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context};
-use psibase::services::tokens::{Quantity, Wrapper as Tokens};
+use psibase::services::{token_types::Quantity, tokens::Wrapper as Tokens};
 use psibase::{AnyPrivateKey, ServiceWrapper};
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq)]

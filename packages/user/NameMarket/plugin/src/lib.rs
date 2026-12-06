@@ -10,7 +10,7 @@ use bindings::host::http::api as CommonServer;
 use bindings::tokens::plugin::helpers as TokensHelpers;
 use bindings::tokens::plugin::user as TokensUser;
 
-use psibase::services::tokens::Quantity;
+use psibase::services::token_types::Quantity;
 use psibase::AccountNumber;
 mod errors;
 use errors::ErrorType;
@@ -264,7 +264,7 @@ impl Api for NameMarketPlugin {
 #[serde(rename_all = "camelCase")]
 struct MarketPrice {
     length: u8,
-    price: psibase::services::tokens::Decimal,
+    price: psibase::services::token_types::Decimal,
 }
 
 #[derive(serde::Deserialize)]

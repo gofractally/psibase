@@ -1,5 +1,5 @@
 use psibase::services::fractals::weighted_normalization::HasScore;
-use psibase::services::tokens::{Decimal, Precision};
+use psibase::services::token_types::{Decimal, Precision};
 use psibase::{AccountNumber, Table};
 
 use crate::{

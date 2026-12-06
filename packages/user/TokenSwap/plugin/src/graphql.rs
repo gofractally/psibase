@@ -2,7 +2,7 @@ use crate::bindings::host::http::api as server;
 use crate::errors::ErrorType;
 use psibase::services::{
     nft::NID,
-    tokens::{Decimal, TID},
+    token_types::{Decimal, TID},
 };
 use serde::{Deserialize, Serialize};
 

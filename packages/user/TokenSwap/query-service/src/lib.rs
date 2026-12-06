@@ -2,7 +2,7 @@
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::{connection::Connection, *};
-    use psibase::{services::tokens::TID, *};
+    use psibase::{services::token_types::TID, *};
     use token_swap::tables::tables::{Pool, PoolTable, Reserve, ReserveTable};
 
     struct Query;

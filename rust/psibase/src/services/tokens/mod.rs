@@ -1,10 +1,4 @@
-// The shared types live in `services::token_types`. They are re-exported
-// here for ONE landing only, for the code that still names this module and
-// leaves the build with it (gofractally/psibase#2375, step 3). Nothing new
-// imports them from here.
-pub use crate::services::token_types::{
-    decimal, precision, quantity, Decimal, Precision, Quantity, TokensError, TID,
-};
+use crate::services::token_types::{Precision, Quantity, TID};
 
 use async_graphql::{InputObject, SimpleObject};
 
@@ -130,7 +124,7 @@ mod service {
 
     use super::{Quantity, TokenRecord, TID};
     use crate::image_content_type::ImgContentType;
-    use crate::{services::tokens::Precision, AccountNumber, Memo};
+    use crate::{services::token_types::Precision, AccountNumber, Memo};
 
     #[action]
     fn init() {

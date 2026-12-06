@@ -19,7 +19,7 @@ pub mod service {
             auth_dyn::{self, policy::DynamicAuthPolicy},
             fractals::{action_structs as Actns, occu_wrapper, FractalRole},
             setcode as SetCode, staged_tx as StagedTx,
-            tokens::{Quantity, Wrapper as Tokens, TID},
+            token_types::{Quantity, TID}, tokens::Wrapper as Tokens,
             transact::ServiceMethod,
         },
         *,

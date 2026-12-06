@@ -9,7 +9,7 @@ mod service {
     };
     use name_market::Wrapper as NameMarketService;
     use psibase::services::diff_adjust::{RateLimit, Wrapper as DiffAdjust};
-    use psibase::services::tokens::{Decimal, Precision, Quantity, Wrapper as TokensWrapper};
+    use psibase::services::{token_types::{Decimal, Precision, Quantity}, tokens::Wrapper as TokensWrapper};
     use psibase::*;
     use serde::Deserialize;
     use serde_aux::field_attributes::deserialize_number_from_string;

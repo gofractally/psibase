@@ -4,7 +4,7 @@ pub mod tables {
     use async_graphql::{ComplexObject, SimpleObject};
     use psibase::services::accounts::Wrapper as Accounts;
     use psibase::services::nft::{Wrapper as Nfts, NID};
-    use psibase::services::tokens::{icon_hash, Decimal, Precision, Quantity};
+    use psibase::services::{token_types::{Decimal, Precision, Quantity}, tokens::icon_hash};
     use psibase::{
         abort_message, get_sender, AccountNumber, Memo, ServiceWrapper, TableRecord,
     };

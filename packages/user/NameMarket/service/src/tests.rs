@@ -9,7 +9,7 @@ mod tests {
 
     use crate::Wrapper as NameMarket;
     use psibase::services::nft::Wrapper as Nfts;
-    use psibase::services::tokens::{BalanceFlags, Precision, Quantity, Wrapper as Tokens, TID};
+    use psibase::services::{token_types::{Precision, Quantity, TID}, tokens::{BalanceFlags, Wrapper as Tokens}};
     use psibase::*;
     use psibase::{MAX_ACCOUNT_NAME_LENGTH, MIN_ACCOUNT_NAME_LENGTH};
 

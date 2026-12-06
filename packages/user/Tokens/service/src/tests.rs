@@ -5,7 +5,7 @@ mod tests {
     use crate::helpers::to_fixed;
     use crate::Wrapper;
     use psibase::services::http_server;
-    use psibase::services::tokens::{Decimal, Precision, Quantity, TokensError};
+    use psibase::services::token_types::{Decimal, Precision, Quantity, TokensError};
     use psibase::*;
     use std::str::FromStr;
 

@@ -1,7 +1,7 @@
 use crate::{
     services::{
         nft::NID,
-        tokens::{Quantity, TID},
+        token_types::{Quantity, TID},
     },
     TimePointSec,
 };
@@ -32,7 +32,7 @@ pub struct Stream {
 #[allow(non_snake_case, unused_variables)]
 pub mod Service {
     use crate::{
-        services::{token_stream::Stream, tokens::Quantity},
+        services::{token_stream::Stream, token_types::Quantity},
         AccountNumber,
     };
 

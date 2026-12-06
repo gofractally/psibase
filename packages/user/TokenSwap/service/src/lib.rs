@@ -8,7 +8,7 @@ pub mod service {
     use psibase::{
         services::{
             nft::NID,
-            tokens::{Quantity, TID},
+            token_types::{Quantity, TID},
         },
         *,
     };

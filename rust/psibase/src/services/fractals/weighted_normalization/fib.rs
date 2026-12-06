@@ -208,7 +208,7 @@
 //! Therefore, the rounding error accumulated inside the \\(K\\)-step Taylor
 //! recurrence provides the dominant contribution to the total error.
 
-use crate::services::tokens::{Decimal, Precision, Quantity};
+use crate::services::token_types::{Decimal, Precision, Quantity};
 
 // Fixed-point scales
 const S: u128 = 1_000_000_000_000; // 12 decimal places internal scale
@@ -368,7 +368,7 @@ fn exp_taylor_scaled(t: u128) -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::tokens::Precision;
+    use crate::services::token_types::Precision;
 
     fn from_fixed(y: u64) -> f64 {
         y as f64 / EXTERNAL_S as f64

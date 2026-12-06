@@ -5,7 +5,7 @@ use crate::constants::{
 };
 use crate::tables::tables::{Fractal, Levy, RewardStream, RewardStreamTable};
 
-use psibase::services::tokens::{Quantity, TID};
+use psibase::services::token_types::{Quantity, TID};
 use psibase::services::transact::Wrapper as TransactSvc;
 
 use psibase::services::nft::Wrapper as Nft;

@@ -5,7 +5,7 @@ mod events;
 mod service {
 
     use async_graphql::{connection::Connection, *};
-    use psibase::services::{http_server, nft::Wrapper as Nfts, tokens::TID};
+    use psibase::services::{http_server, nft::Wrapper as Nfts, token_types::TID};
 
     use psibase::*;
     use tokens::tables::tables::{UserPendingRecord, UserPendingTable};

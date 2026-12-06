@@ -5,7 +5,7 @@ mod tests {
     use crate::tables::Stream;
     use crate::Wrapper as TokenStream;
     use psibase::services::nft::Wrapper as Nfts;
-    use psibase::services::tokens::{Quantity, Wrapper as Tokens};
+    use psibase::services::{token_types::Quantity, tokens::Wrapper as Tokens};
     use psibase::*;
 
     static ALICE: AccountNumber = account!("alice");

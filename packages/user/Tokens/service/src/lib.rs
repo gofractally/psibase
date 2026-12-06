@@ -11,9 +11,7 @@ pub mod service {
     use psibase::image_content_type::{self, ImgContentType};
     use psibase::services::events;
     use psibase::services::sites::Wrapper as Sites;
-    use psibase::services::tokens::{
-        icon_path, is_icon_content_type, Decimal, Precision, Quantity, MAX_ICON_SIZE,
-    };
+    use psibase::services::{token_types::{Decimal, Precision, Quantity}, tokens::{icon_path, is_icon_content_type, MAX_ICON_SIZE}};
     use psibase::{get_sender, AccountNumber, Memo};
 
     use psibase::*;

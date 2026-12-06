@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use psibase::services::tokens::Decimal;
+use psibase::services::token_types::Decimal;
 
 use crate::bindings::exports::token_swap::plugin::liquidity::Pool as WitPool;
 use crate::graphql::GraphQLPool;

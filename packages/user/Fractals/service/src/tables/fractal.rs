@@ -2,7 +2,7 @@ use async_graphql::connection::Connection;
 use async_graphql::ComplexObject;
 use psibase::services::sites;
 use psibase::services::nft::Wrapper as Nft;
-use psibase::services::tokens::{Precision, Quantity, Wrapper as Tokens, TID};
+use psibase::services::{token_types::{Precision, Quantity, TID}, tokens::Wrapper as Tokens};
 
 use crate::constants::{token_distributions::TOKEN_SUPPLY, TOKEN_PRECISION};
 use crate::constants::{

@@ -2,7 +2,7 @@ pub mod curves;
 pub mod fib;
 
 use super::constants::PPM;
-use crate::services::tokens::{Decimal, Precision};
+use crate::services::token_types::{Decimal, Precision};
 
 /// Raw score for an item before the distribution curve is applied.
 pub trait HasScore {

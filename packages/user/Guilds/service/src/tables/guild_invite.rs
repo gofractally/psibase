@@ -1,7 +1,7 @@
 use async_graphql::ComplexObject;
 
 use psibase::{
-    get_sender, services::tokens::Quantity, AccountNumber, Memo, ServiceWrapper, Table,
+    get_sender, services::token_types::Quantity, AccountNumber, Memo, ServiceWrapper, Table,
     TimePointSec,
 };
 

@@ -11,7 +11,7 @@ pub fn pct_to_ppm(pct: u8) -> u32 {
 #[psibase::service_tables]
 pub mod tables {
     use async_graphql::SimpleObject;
-    use psibase::services::tokens::Quantity;
+    use psibase::services::token_types::Quantity;
     use psibase::AccountNumber;
 
 
@@ -60,7 +60,7 @@ pub mod service {
     use psibase::services::events;
     use psibase::services::nft as Nfts;
     use psibase::services::tokens::{self as Tokens, BalanceFlags};
-    use psibase::services::tokens::{Quantity, TID};
+    use psibase::services::token_types::{Quantity, TID};
     use psibase::AccountNumber;
     use psibase::*;
     use psibase::{MAX_ACCOUNT_NAME_LENGTH, MIN_ACCOUNT_NAME_LENGTH};

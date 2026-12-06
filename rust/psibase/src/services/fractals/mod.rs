@@ -135,7 +135,7 @@ impl From<FractalRole> for u8 {
 #[allow(non_snake_case, unused_variables)]
 pub mod Service {
     use crate::services::auth_dyn::policy::DynamicAuthPolicy;
-    use crate::services::tokens::{Quantity, TID};
+    use crate::services::token_types::{Quantity, TID};
     use crate::services::transact::ServiceMethod;
     use crate::AccountNumber;
 

@@ -1,4 +1,4 @@
-use psibase::services::tokens::Quantity;
+use psibase::services::token_types::Quantity;
 
 pub fn sqrt(n: u128) -> u128 {
     if n < 2 {

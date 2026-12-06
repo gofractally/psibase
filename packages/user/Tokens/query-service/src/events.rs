@@ -1,5 +1,5 @@
 use async_graphql::SimpleObject;
-use psibase::services::tokens::TID;
+use psibase::services::token_types::TID;
 use psibase::{AccountNumber, Memo};
 use serde::Deserialize;
 use serde_aux::field_attributes::deserialize_number_from_string;

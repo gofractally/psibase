@@ -21,7 +21,7 @@ mod graphql;
 
 mod errors;
 use errors::ErrorType;
-use psibase::services::tokens::{Decimal, Quantity};
+use psibase::services::token_types::{Decimal, Quantity};
 
 use psibase::services::token_swap::{mul_div, PPM};
 

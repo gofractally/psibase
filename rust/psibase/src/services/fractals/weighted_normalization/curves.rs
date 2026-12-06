@@ -1,4 +1,4 @@
-use crate::services::tokens::{Decimal, Precision, Quantity};
+use crate::services::token_types::{Decimal, Precision, Quantity};
 
 use super::fib::continuous_fibonacci;
 

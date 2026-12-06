@@ -1,7 +1,7 @@
 #[psibase::service_tables]
 pub mod tables {
     use async_graphql::{ComplexObject, SimpleObject};
-    use psibase::services::tokens::{Decimal, Precision, Quantity, TID};
+    use psibase::services::token_types::{Decimal, Precision, Quantity, TID};
     use psibase::{AccountNumber, ServiceWrapper, Table, TimePointSec};
 
     use psibase::services::nft::{Wrapper as Nfts, NID};
@@ -174,7 +174,7 @@ pub mod tables {
 
 #[psibase::service(name = "tok-stream", tables = "tables")]
 pub mod service {
-    use psibase::services::tokens::{Decimal, Quantity};
+    use psibase::services::token_types::{Decimal, Quantity};
 
     use psibase::services::nft::Wrapper as Nft;
     use psibase::services::tokens::Wrapper as Tokens;

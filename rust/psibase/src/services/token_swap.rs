@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::services::tokens::{Quantity, TID};
+use crate::services::token_types::{Quantity, TID};
 use crate::AccountNumber;
 
 pub type SID = AccountNumber;
@@ -197,8 +197,8 @@ pub fn find_path(
 #[allow(unused_variables)]
 pub mod Service {
     use crate::services::nft::NID;
-    use crate::services::tokens::Quantity;
-    use crate::services::tokens::TID;
+    use crate::services::token_types::Quantity;
+    use crate::services::token_types::TID;
     use crate::AccountNumber;
 
     #[action]

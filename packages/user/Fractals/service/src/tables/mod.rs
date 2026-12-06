@@ -12,7 +12,7 @@ pub mod tables {
 
     use async_graphql::SimpleObject;
     use psibase::{
-        services::tokens::{Quantity, TID},
+        services::token_types::{Quantity, TID},
         AccountNumber, TimePointSec, };
 
 

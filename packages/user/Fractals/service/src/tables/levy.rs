@@ -1,6 +1,6 @@
 use async_graphql::ComplexObject;
 use psibase::services::fractals::constants::PPM;
-use psibase::{services::tokens::Quantity, AccountNumber, ServiceWrapper, Table};
+use psibase::{services::token_types::Quantity, AccountNumber, ServiceWrapper, Table};
 
 use crate::tables::tables::{Config, Fractal, FractalMember, Levy, LevyTable, RewardStream};
 

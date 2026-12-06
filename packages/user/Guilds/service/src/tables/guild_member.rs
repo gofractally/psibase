@@ -1,6 +1,6 @@
 use async_graphql::ComplexObject;
 use psibase::services::fractals::weighted_normalization::HasScore;
-use psibase::services::tokens::{Decimal, Precision, Quantity};
+use psibase::services::token_types::{Decimal, Precision, Quantity};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 
 use crate::constants::{EMA_ALPHA_DENOMINATOR, GUILD_EVALUATION_GROUP_SIZE, SCORE_SCALE};

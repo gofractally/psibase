@@ -14,7 +14,7 @@ use bindings::{
     transact::plugin::{hooks as TransactHooks, types::ActionScope},
 };
 use psibase::{
-    services::tokens::{Decimal, Quantity},
+    services::token_types::{Decimal, Quantity},
     AccountNumber,
 };
 use psibase_plugin::{

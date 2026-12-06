@@ -4,7 +4,7 @@
 
 #[psibase::service_tables]
 pub mod tables {
-    use psibase::services::tokens::TID;
+    use psibase::services::token_types::TID;
     use psibase::*;
 
     #[table(name = "ConfigTable", index = 0)]
@@ -42,7 +42,7 @@ mod service {
     use psibase::services::{
         nft::Wrapper as Nft,
         symbol::{action_structs::admin_create, Wrapper as Symbol},
-        tokens::{action_structs::setSysToken, Precision, Wrapper as Tokens},
+        token_types::Precision, tokens::{action_structs::setSysToken, Wrapper as Tokens},
         transact::Wrapper as Transact,
     };
     use psibase::*;

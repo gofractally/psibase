@@ -1,5 +1,5 @@
 use psibase::{
-    services::tokens::{Decimal, Precision},
+    services::token_types::{Decimal, Precision},
     AccountNumber, Table,
 };
 

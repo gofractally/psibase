@@ -13,9 +13,7 @@ use Exports::{
 };
 
 use psibase::image_content_type;
-use psibase::services::tokens::{
-    is_icon_content_type, Decimal, Precision, Quantity, MAX_ICON_SIZE,
-};
+use psibase::services::{token_types::{Decimal, Precision, Quantity}, tokens::{is_icon_content_type, MAX_ICON_SIZE}};
 use psibase::FlagsType;
 use psibase_plugin::{trust::*, *};
 

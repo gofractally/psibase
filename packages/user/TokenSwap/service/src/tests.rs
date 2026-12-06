@@ -4,7 +4,7 @@
 mod tests {
     use crate::Wrapper;
     use psibase::services::nft::NID;
-    use psibase::services::tokens::{BalanceFlags, Quantity, Wrapper as Tokens, TID};
+    use psibase::services::{token_types::{Quantity, TID}, tokens::{BalanceFlags, Wrapper as Tokens}};
     use psibase::*;
 
     fn enable_token_auto_debit(chain: &psibase::Chain, account: AccountNumber) {

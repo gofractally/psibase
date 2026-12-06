@@ -1,5 +1,5 @@
 use crate::errors::ErrorType;
-use psibase::services::tokens::{Decimal, Precision};
+use psibase::services::token_types::{Decimal, Precision};
 use psibase::AccountNumber;
 use psibase_plugin::host::server;
 

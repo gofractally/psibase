@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use anyhow::{anyhow, Context};
 
-use psibase::services::tokens::{Quantity, Wrapper as Tokens};
+use psibase::services::{token_types::Quantity, tokens::Wrapper as Tokens};
 use psibase::{
     new_account_action, preapprove_action, ActionFormatter, AnyPrivateKey, HttpSchemaFetcher,
     PackageList, ServiceWrapper, TraceFormat,
