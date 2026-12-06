@@ -7,12 +7,12 @@ use sha2::{Digest as _, Sha256};
 
 /// A chunk is at most this many bytes; every chunk of a file but the last
 /// is exactly this many.
-pub const CHUNK: usize = 262_144;
+pub const CHUNK: usize = 1_048_576;
 /// The most links one node of a file's tree holds.
 pub const MAX_LINKS: usize = 174;
 /// The most chunks one `putChunks` action takes (and so one transaction
 /// of an upload): 2 MiB, half of a block's 4 MiB.
-pub const MAX_CHUNKS_PER_ACTION: usize = 8;
+pub const MAX_CHUNKS_PER_ACTION: usize = 2;
 /// The most bytes of a name in a folder.
 pub const NAME_MAX: usize = 96;
 /// The most names in a path.
@@ -346,14 +346,14 @@ mod tests {
         (0, "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"),
         (1, "bafkreidogqfzz75tpkmjzjke425xqcrmpcib2p5tg44hnbirumdbpl5adu"),
         (1000, "bafkreia7yxjfhl547jit4v4dozbgovkttat55e7lxe4ujjuwnxqa3kumfm"),
-        (262143, "bafkreibvbaollm3i4vb2whnxqniekgixcmmbkhwcnz3iejkn5r3aczje7q"),
-        (262144, "bafkreiecq6sthzzdvpdhqwwpdczxx26e4t3e5wmnzviqmqdphldgfqoe3m"),
-        (262145, "bafybeigipb3upfgc7d3pg3llsnskvcftvdsi6mhqvmuxde2mq3do4gk47m"),
-        (524288, "bafybeibfaehf3tx45r2sqf4y4pbuj2yba2wdsgr6tddras3aytujnuwzum"),
-        (3000001, "bafybeibokmk4rctchsunzh777oriu2o3ealuzkh7jy5srs5seb732khfzq"),
-        (45613056, "bafybeidimne5wf5ewfzo7j3i6rqielsyhrfd3gchn3xe5vjxbzxs5d5rye"),
-        (45613057, "bafybeiajrrb2wso56upygo5ncasyf7ychzfsllqzv4yen5vlyacji47x5q"),
-        (45875200, "bafybeibxhbctbq4zxgmtiismmvxcglymzryyvd5mhq6zhkw6c5zchsc65a"),
+        (1048575, "bafkreier2yx5dueo7mav2tptofagkmdc5pfv55jeeer76ne36uhaxstila"),
+        (1048576, "bafkreigkmbztslxhdw6ruljvnq6kuiz7r6bivyl7r6f2qvyo4nerxyjivm"),
+        (1048577, "bafybeicazqphgjf4g4qf4skxzdrp4q4ggibd5eun436hnrf7iftnvy4pde"),
+        (2097152, "bafybeigud4d2hbjksewzbbxoiveg4w2lqr7khnjuz3bijzytkeg3ulahce"),
+        (5242881, "bafybeidxyp5rabiw4wmk6oz7tdprglbfkvpwbw3toyccyns5n2ohbihyf4"),
+        (182452224, "bafybeidts55gce4zcfzxee57y5lh4ol36gdcnced5w7nosx4vslo7j3n74"),
+        (182452225, "bafybeigaqxbciwpfydgqpiedgv5zz64xss4mifd3ewxwrr37yzsoo4h2fe"),
+        (183500800, "bafybeiclplpapfzw555wz7dk6n2iy2irhdn3ojcc4sh4sewo3ze6ts4kli"),
     ];
 
     #[test]

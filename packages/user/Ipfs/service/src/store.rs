@@ -130,14 +130,14 @@ fn drop_folder_ref(id: u64) {
 }
 
 pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
-    require(!chunks.is_empty() && chunks.len() <= MAX_CHUNKS_PER_ACTION, "1 to 8 chunks in one action");
+    require(!chunks.is_empty() && chunks.len() <= MAX_CHUNKS_PER_ACTION, "1 or 2 chunks in one action");
     require(tier == core::OBJECTIVE || tier == core::REPLICATED, "a tier is 0 (objective) or 1 (replicated)");
     let table = ChunkTable::new();
     let holds = HoldTable::new();
     // The write-only database is written without being read: `Write`.
     let data = chunk_data(Wrapper::SERVICE, tier, if tier == core::REPLICATED { KvMode::Write } else { KvMode::ReadWrite });
     for chunk in chunks {
-        require(chunk.data.len() <= CHUNK, "a chunk is at most 262144 bytes");
+        require(chunk.data.len() <= CHUNK, "a chunk is at most 1048576 bytes");
         require(core::sha256(&chunk.data) == chunk.hash, "a chunk's bytes do not have the hash given for them");
         let cid = Cid::raw(chunk.hash);
         let held = holds.get_index_pk().get(&hold_key(sender, &cid)).is_some();

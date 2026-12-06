@@ -87,7 +87,7 @@ pub mod tables {
         fn pk(&self) {}
     }
 
-    /// A chunk: at most 262,144 bytes, keyed by their sha-256. The bytes
+    /// A chunk: at most 1,048,576 bytes, keyed by their sha-256. The bytes
     /// are not in this row: they are the value of the key `hash` under
     /// `(ipfs, CHUNK_DATA)`.
     #[table(name = "ChunkTable", index = 1)]
@@ -234,7 +234,7 @@ pub mod service {
     use crate::ChunkIn;
     use psibase::*;
 
-    /// Stores chunks: at most 8 in one action, each at most 262,144 bytes
+    /// Stores chunks: at most 2 in one action, each at most 1,048,576 bytes
     /// and each refused unless its bytes hash to `hash`. A chunk the store
     /// has is not stored again. The sender holds each one until a node or
     /// a file of its own names it (`mkNode`, `link`) or it lets go (`unhold`).
@@ -309,6 +309,15 @@ pub mod service {
     /// Releases what waits to be released, at most `max` steps (one step:
     /// one row). Anyone may call it. What is left afterwards is returned
     /// as true: call again.
+    ///
+    /// WHO IS REFUNDED: the network refunds a removed row to the account
+    /// whose transaction removes it, so the storage released here is
+    /// refunded to THE CALLER, whoever paid for it. An `unpin` takes its
+    /// own first steps (400) in the unpinner's transaction, which covers
+    /// an ordinary file; what is left of a large folder is refunded to
+    /// whoever collects it, so the account that unpinned should call
+    /// this itself, at once. Giving the refund to the account that paid
+    /// needs a billing rule this service cannot make.
     #[action]
     fn collect(max: u32) -> bool {
         store::collect(max.min(crate::MAX_STEPS))

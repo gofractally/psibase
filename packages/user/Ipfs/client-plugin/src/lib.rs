@@ -50,7 +50,7 @@ pub struct UploadChunks {
     pub id: String,
     /// 32 bytes of hash for each chunk.
     pub hashes: Vec<u8>,
-    /// The size of the last chunk (every other is 262,144 bytes).
+    /// The size of the last chunk (every other is 1,048,576 bytes).
     pub last: u32,
 }
 table!(UploadChunks, persistent, String, |row| row.id.clone());

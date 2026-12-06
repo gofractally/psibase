@@ -3,7 +3,7 @@
 //! answers and takes the transactions the plugin submits. No node and no
 //! broker.
 //!
-//! An upload of a file of 12 chunks is sent in transactions of at most 8,
+//! An upload of a file of 6 chunks is sent in transactions of at most 2,
 //! fails in the middle, and is continued without sending again what was
 //! stored; its handle is the content id the IPFS tools compute. A
 //! download is checked against its handle. Not found is an ordinary answer.
@@ -21,9 +21,9 @@ use psibase_client_plugin::{Connection, Page};
 use std::collections::BTreeMap;
 
 const VIEW: &str = "ipfs/view";
-/// vectors/vectors.json: 3,000,001 bytes of the pattern, 12 chunks.
-const FILE_SIZE: usize = 3_000_001;
-const FILE_ID: &str = "bafybeibokmk4rctchsunzh777oriu2o3ealuzkh7jy5srs5seb732khfzq";
+/// vectors/vectors.json: 5 MiB and a byte of the pattern, 6 chunks.
+const FILE_SIZE: usize = 5 * CHUNK + 1;
+const FILE_ID: &str = "bafybeidxyp5rabiw4wmk6oz7tdprglbfkvpwbw3toyccyns5n2ohbihyf4";
 
 struct Host {
     store: Store,
@@ -154,7 +154,7 @@ impl Host {
             match action.method.as_str() {
                 "putChunks" => {
                     let (chunks, tier): (Vec<ipfs::ChunkIn>, u8) = psio::from_pssz(&action.data).unwrap();
-                    assert!(chunks.len() <= 8, "at most 8 chunks in a transaction");
+                    assert!(chunks.len() <= 2, "at most 2 chunks in a transaction");
                     self.put.push(chunks.len());
                     for chunk in chunks {
                         assert_eq!(core::sha256(&chunk.data), chunk.hash);
@@ -337,20 +337,20 @@ fn an_upload_that_failed_is_continued_from_what_was_stored_and_its_handle_is_the
     assert!(cost.billed && cost.bytes > FILE_SIZE as u64 && cost.bytes < FILE_SIZE as u64 + 4096, "{}", cost.bytes);
     assert_eq!(cost.amount, (cost.bytes * 3).to_string());
 
-    // The first transaction (8 chunks) is applied; the second is lost.
+    // The first transaction (2 chunks) is applied; the second is lost.
     host.fail_after = Some(1);
     let failure = host.send(&upload.id, &file).unwrap_err();
     assert!(failure.contains("connection to the node was lost"), "{failure}");
-    assert_eq!(host.put, vec![8]);
+    assert_eq!(host.put, vec![2]);
     let now: Option<Upload> = host.ok("upload", psio::to_pssz(&(upload.id.clone(),)));
     let now = now.unwrap();
-    assert_eq!((now.state.as_str(), now.stored), (state::SENDING, 8 * CHUNK as u64));
+    assert_eq!((now.state.as_str(), now.stored), (state::SENDING, 2 * CHUNK as u64));
     assert!(now.error.contains("lost"));
     assert!(host.files.is_empty());
 
-    // Continued: only the 4 chunks that are not stored are sent, then the node and the link in one transaction.
+    // Continued: only the 4 chunks that are not stored (two transactions) are sent, then the node and the link in one transaction.
     host.send(&upload.id, &file).unwrap();
-    assert_eq!(host.put, vec![8, 4], "what was stored is not sent again");
+    assert_eq!(host.put, vec![2, 2, 2], "what was stored is not sent again");
     assert_eq!(host.submitted.last().unwrap(), &vec!["mkNode".to_string(), "link".to_string()]);
     assert_eq!(host.files["/big.bin"], (FILE_ID.to_string(), FILE_SIZE as u64, "application/octet-stream".to_string()));
     let done: Option<Upload> = host.ok("upload", psio::to_pssz(&(upload.id.clone(),)));
@@ -365,7 +365,7 @@ fn an_upload_that_failed_is_continued_from_what_was_stored_and_its_handle_is_the
     assert!(cost.bytes < 512, "only the entry is new: {}", cost.bytes);
     let before = host.submitted.len();
     host.send(&again.id, &file).unwrap();
-    assert_eq!(host.put, vec![8, 4]);
+    assert_eq!(host.put, vec![2, 2, 2]);
     assert_eq!(&host.submitted[before..], &[vec!["link".to_string()]]);
 
     // Bytes that are not the file that was hashed are not sent.
@@ -389,7 +389,7 @@ fn a_download_is_the_file_or_nothing_and_not_found_is_an_ordinary_answer() {
     // By name: the chunks, fetched one by one, are the file.
     let download: Option<Download> = host.ok("download_open", psio::to_pssz(&(String::new(), "/big.bin".to_string())));
     let download = download.unwrap();
-    assert_eq!((download.handle.as_str(), download.size, download.chunks, download.content_type.as_str()), (FILE_ID, FILE_SIZE as u64, 12, "video/mp4"));
+    assert_eq!((download.handle.as_str(), download.size, download.chunks, download.content_type.as_str()), (FILE_ID, FILE_SIZE as u64, 6, "video/mp4"));
     let mut assembled = Vec::new();
     for index in 0..download.chunks {
         let chunk: Vec<u8> = host.ok("download_chunk", psio::to_pssz(&(download.id.clone(), index)));
@@ -411,7 +411,7 @@ fn a_download_is_the_file_or_nothing_and_not_found_is_an_ordinary_answer() {
     assert!(refusal.contains("does not match the file's handle"), "{refusal}");
     host.nodes.get_mut(&root.digest).unwrap().swap(0, 1);
     let by_id: Option<Download> = host.ok("download_open_id", psio::to_pssz(&(FILE_ID.to_string(),)));
-    assert_eq!(by_id.unwrap().chunks, 12);
+    assert_eq!(by_id.unwrap().chunks, 6);
 
     // Not found: none, not a failure.
     let none: Option<Download> = host.ok("download_open", psio::to_pssz(&(String::new(), "/nothing".to_string())));

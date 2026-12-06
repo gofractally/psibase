@@ -12,7 +12,7 @@
 //!   plugin keeps only each chunk's hash), and then only the parts the
 //!   store does not have yet, as the plugin asks for them (`upload_next`
 //!   says which bytes, `upload_send` takes them: one transaction of at
-//!   most 8 chunks). When nothing is missing the plugin makes the file and
+//!   most 2 chunks). When nothing is missing the plugin makes the file and
 //!   puts it in its folder. An upload that failed is continued by asking
 //!   `upload_next` again: what was stored is not sent again.
 //! - A DOWNLOAD is read chunk by chunk (`download_chunk`); the plugin

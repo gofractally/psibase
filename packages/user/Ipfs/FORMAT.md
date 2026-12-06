@@ -19,17 +19,17 @@ compute for the same bytes with these parameters:
 | CID version | 1 |
 | hash | sha2-256 |
 | leaves | raw (`--raw-leaves`: a chunk is hashed as it is, codec `raw` 0x55) |
-| chunker | fixed size, 262,144 bytes (`--chunker=size-262144`, the tools' default) |
+| chunker | fixed size, 1,048,576 bytes (`--chunker=size-1048576`; the tools' own default is 262,144) |
 | layout | balanced, at most 174 links a node (the tools' default) |
 | node encoding | dag-pb (codec 0x70) holding a UnixFS `File` |
 | text form | base32, lower case, no padding, prefix `b` (59 characters) |
 
-    ipfs add --cid-version=1 --raw-leaves --chunker=size-262144 <file>
+    ipfs add --cid-version=1 --raw-leaves --chunker=size-1048576 <file>
 
-- A file of at most 262,144 bytes is ONE chunk, and its handle is the id of
+- A file of at most 1,048,576 bytes is ONE chunk, and its handle is the id of
   that raw chunk (`bafkrei…`). The empty file is the empty chunk.
-- A larger file is cut into chunks of exactly 262,144 bytes, the last one
-  1 to 262,144 bytes. Its handle is the id of the root node of a tree over
+- A larger file is cut into chunks of exactly 1,048,576 bytes, the last one
+  1 to 1,048,576 bytes. Its handle is the id of the root node of a tree over
   them (`bafybei…`): the chunks are taken 174 at a time under nodes of
   depth 1, those 174 at a time under nodes of depth 2, and so on until one
   node is left.
@@ -48,36 +48,55 @@ the top byte of `i * 2654435761 mod 2^32`) and asks two real
 implementations for its content id: **kubo 0.43.2** (`ipfs add -n`, the Go
 reference implementation, run offline) and **ipfs-unixfs-importer 17.1.1**
 (the JavaScript one). They agree on all eleven; `vectors/vectors.json` has
-the ids. The sizes are 0, 1, 1000, 262,143, 262,144 (exactly one chunk),
-262,145 (one chunk and a byte), 524,288, 3,000,001, 45,613,056 (174 chunks:
-one full node), 45,613,057 and 45,875,200 (175 chunks: a root over two
-nodes).
+the ids. The sizes are 0, 1, 1000, 1,048,575, 1,048,576 (exactly one
+chunk), 1,048,577 (one chunk and a byte), 2 MiB, 5 MiB + 1, 174 MiB (174
+chunks: one full node), 174 MiB + 1 and 175 MiB (175 chunks: a root over
+two nodes).
 
 - `core` computes the same eleven ids (its unit tests).
 - The service stores six of them through its actions on a simulated chain
-  and the handles it accepts are those ids (0, 1, 262,144, 262,145,
-  3,000,001 and 45,875,200 bytes).
-- The node's bytes above were also compared with the block kubo stores for
-  the 262,145-byte file.
+  and the handles it accepts are those ids (0, 1, 1 MiB, 1 MiB + 1,
+  5 MiB + 1 and 175 MiB).
+- The node's bytes above were compared with the block kubo stores for a
+  two-chunk file.
 
 Matched exactly: all of the parameters above, to a tree of depth 2.
 NOT verified: a tree of depth 3, which starts at 174 × 174 chunks + 1
-(about 7.9 GB); the code builds it by the same rule and nothing has
+(about 30 GiB); the code builds it by the same rule and nothing has
 checked it against the tools.
 
-**One thing differs from the node's existing `x-ipfs`** (the provider's
-file store, `packages/local/XIpfs`): it cuts files into parts of 1,048,576
-bytes, so the same file larger than 262,144 bytes has ANOTHER handle
-there. #2431 says the same handle may be found in any tier: one of the two
-has to change. 262,144 is what the IPFS tools do when told nothing, and it
-is what fits a block here (below).
+### The same as `x-ipfs`, up to 174 chunks; above that `x-ipfs` differs from the tools
+
+The chunk size is the one the node's file store `x-ipfs` uses
+(`packages/local/XIpfs`, `partSize`), so that one id means one file in
+every tier. Its format (`IpfsFormat.hpp`, `XIpfs.cpp`, `tools/upload.py`)
+was read and its uploader run on the same eleven inputs
+(`vectors/xipfs-check.sh`):
+
+- The same in both: CID version 1, sha2-256, raw leaves, 1,048,576-byte
+  chunks with only the last one short, the dag-pb bytes of a node (link:
+  `Hash`, empty `Name`, `Tsize`; UnixFS `File` with the file's size and a
+  size for each link), base32 lower case. **For every input of at most 174
+  chunks (174 MiB) its uploader computes the id in `vectors.json`: 9 of 9.**
+- **Different above 174 chunks.** `x-ipfs` knows a larger file only as ONE
+  node that links every chunk (`partsOf` refuses a node whose links are
+  not all raw chunks, and has no limit on their number but the 2 MiB a
+  node may be); `upload.py` builds that node. The IPFS tools, and this
+  service, put at most 174 links in a node and build a second level. So
+  for the two inputs of 175 chunks `upload.py` computes ANOTHER id than
+  kubo and the JS importer do (2 of 2 differ), and `x-ipfs` cannot store
+  the tree the tools make. Its header says its ids are what
+  `ipfs add --chunker=size-1048576` produces: that holds to 174 MiB only.
+  This service follows the tools; for one id to mean one file in every
+  tier above 174 MiB, `x-ipfs` has to accept the two-level tree (its
+  owner's change, not made here).
 
 ### Only this shape is stored
 
 The service makes a node itself from the hashes of its children, so a
 node's hash is true by construction; and it makes only the shape above:
 1 to 174 children, all chunks (depth 1) or all nodes of the depth below,
-every child but the last full (a chunk of 262,144 bytes; a node of 174
+every child but the last full (a chunk of 1,048,576 bytes; a node of 174
 full children), no empty chunk under a node. A file's handle may name a
 chunk, or a node of at least two children. So a handle in a folder is
 always the id the tools compute for the file's bytes, never another valid
@@ -96,16 +115,21 @@ tree over the same bytes.
 | services in a transaction | 32 (16 to 64) | same |
 | nested calls | 14 | same |
 
-- **A chunk is 262,144 bytes**: a sixteenth of a block and a thirty-second
-  of a value. Its bytes are a row of their own whose value is the raw
-  bytes and nothing else (key: the 32-byte hash under `(ipfs, 100)`), so
-  counting a reference rewrites a 40-byte row, never the bytes, and a
-  reply can be made of these rows as they are.
-- **At most 8 chunks in one `putChunks` action, and an uploader sends one
-  such action in a transaction**: 2 MiB of data, half of a block, so an
-  upload never needs a block to itself and leaves room for others. 19
-  would fit the 5 MiB limit of a pushed transaction, but anything over
-  4 MiB is included only as the single transaction of a block.
+- **A chunk is 1,048,576 bytes** (the owner's decision: one size in every
+  tier): a quarter of a block and an eighth of a value. Its bytes are a
+  row of their own whose value is the raw bytes and nothing else (key: the
+  32-byte hash under `(ipfs, 100)`), so counting a reference rewrites a
+  small row, never the bytes, and a reply can be made of these rows as
+  they are.
+- **At most 2 chunks in one `putChunks` action, and an uploader sends one
+  such action in a transaction**: 2 MiB of data, half of a block. One
+  chunk is already a quarter of a block; 3 chunks with their transaction
+  would leave under 1 MiB of the block for everyone else; 4 do not fit a
+  block beside anything and would be included only as a block's single
+  transaction (4 fit the 5 MiB limit of a pushed transaction, which is not
+  the bound). The service takes 1 or 2; a client that wants to be gentler
+  on a busy network sends 1. (Uploading smaller pieces and merging them
+  on chain is a later, open item; nothing here does it.)
 - **A node has at most 174 links**: its row is under 6 KiB. A
   transaction that finishes an upload carries at most 16 `mkNode` actions
   and the `link`.

@@ -18,10 +18,10 @@ const IPFS: AccountNumber = Wrapper::SERVICE;
 const VECTORS: &[(usize, &str)] = &[
     (0, "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"),
     (1, "bafkreidogqfzz75tpkmjzjke425xqcrmpcib2p5tg44hnbirumdbpl5adu"),
-    (262144, "bafkreiecq6sthzzdvpdhqwwpdczxx26e4t3e5wmnzviqmqdphldgfqoe3m"),
-    (262145, "bafybeigipb3upfgc7d3pg3llsnskvcftvdsi6mhqvmuxde2mq3do4gk47m"),
-    (3000001, "bafybeibokmk4rctchsunzh777oriu2o3ealuzkh7jy5srs5seb732khfzq"),
-    (45875200, "bafybeibxhbctbq4zxgmtiismmvxcglymzryyvd5mhq6zhkw6c5zchsc65a"),
+    (1048576, "bafkreigkmbztslxhdw6ruljvnq6kuiz7r6bivyl7r6f2qvyo4nerxyjivm"),
+    (1048577, "bafybeicazqphgjf4g4qf4skxzdrp4q4ggibd5eun436hnrf7iftnvy4pde"),
+    (5242881, "bafybeidxyp5rabiw4wmk6oz7tdprglbfkvpwbw3toyccyns5n2ohbihyf4"),
+    (183500800, "bafybeiclplpapfzw555wz7dk6n2iy2irhdn3ojcc4sh4sewo3ze6ts4kli"),
 ];
 
 fn people(chain: &Chain) -> (AccountNumber, AccountNumber) {
@@ -116,7 +116,7 @@ fn a_files_handle_is_the_content_id_the_ipfs_tools_compute(chain: psibase::Chain
     // 175 chunks: a root over a node of 174 and a node of 1.
     let root = Cid::parse(VECTORS[5].1).unwrap();
     let node = chain.open::<_, NodeTable>().get_index_pk().get(&root.digest).unwrap();
-    assert_eq!((node.depth, node.children.len(), node.size), (2, 2, 45875200));
+    assert_eq!((node.depth, node.children.len(), node.size), (2, 2, 183500800));
     Ok(())
 }
 
@@ -129,9 +129,9 @@ fn only_what_hashes_to_its_name_is_stored_and_only_the_shape_the_tools_make(chai
     assert!(refused(a.putChunks(vec![wrong], 0)).contains("do not have the hash"));
     assert!(chunk(&chain, &good).is_none() && chunk(&chain, b"other bytes").is_none());
     let big = vec![7u8; CHUNK + 1];
-    assert!(refused(a.putChunks(vec![ChunkIn { hash: core::sha256(&big), data: big }], 0)).contains("at most 262144"));
-    let nine: Vec<ChunkIn> = (0..9u8).map(|i| ChunkIn { hash: core::sha256(&[i]), data: vec![i] }).collect();
-    assert!(refused(a.putChunks(nine, 0)).contains("1 to 8"));
+    assert!(refused(a.putChunks(vec![ChunkIn { hash: core::sha256(&big), data: big }], 0)).contains("at most 1048576"));
+    let nine: Vec<ChunkIn> = (0..3u8).map(|i| ChunkIn { hash: core::sha256(&[i]), data: vec![i] }).collect();
+    assert!(refused(a.putChunks(nine, 0)).contains("1 or 2"));
 
     // A node: its hash is checked, its children must be stored, and a
     // short chunk may only be the last.
@@ -508,7 +508,7 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
     let a = Wrapper::push_from(&chain, alice);
     a.mkdir("/site".into()).get()?;
     let page = put(&chain, alice, "/site/index.html", b"<p>hi</p>", "text/html");
-    let big_bytes = core::pattern(262145);
+    let big_bytes = core::pattern(CHUNK + 1);
     let big = put(&chain, alice, "/site/big.bin", &big_bytes, "application/octet-stream");
     a.mkdir("/site/img".into()).get()?;
     chain.finish_block();
@@ -534,7 +534,7 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
         assert_eq!(said["chunks"], format!("/ipfs/{big}?chunks=0"));
     }
     let list: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, &format!("/ipfs/{big}?chunks=0"))?.body)?;
-    assert_eq!((list["size"].as_u64(), list["pages"].as_u64(), list["chunks"].as_array().unwrap().len()), (Some(262145), Some(1), 2));
+    assert_eq!((list["size"].as_u64(), list["pages"].as_u64(), list["chunks"].as_array().unwrap().len()), (Some(CHUNK as u64 + 1), Some(1), 2));
     // The chunks, fetched one by one as a client does, are the file.
     let mut assembled = Vec::new();
     for c in list["chunks"].as_array().unwrap() {
@@ -592,7 +592,7 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
     // What an unpin would release: the entry, and what only it holds.
     let estimate: serde_json::Value = chain.graphql(IPFS, r#"query { unpinEstimate(account: "alice", path: "/site/big.bin") { bytes complete billed } price(bytes: 1000) { billed cost } }"#)?;
     let bytes = estimate["data"]["unpinEstimate"]["bytes"].as_u64().unwrap();
-    assert!(bytes > 262145 && bytes < 262145 + 1024, "{bytes}");
+    assert!(bytes > CHUNK as u64 + 1 && bytes < CHUNK as u64 + 1025, "{bytes}");
     assert_eq!(estimate["data"]["unpinEstimate"]["complete"], true);
     assert_eq!(estimate["data"]["price"]["billed"], false, "this test chain does not bill");
     let none: serde_json::Value = chain.graphql(IPFS, r#"query { unpinEstimate(account: "alice", path: "/site/none") { bytes } }"#)?;
