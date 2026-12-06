@@ -21,22 +21,25 @@ use crate::tables::capacity_limit_pricing::Curve;
 use super::utils::{fmt_mb, fmt_num, fmt_sys};
 
 use super::helpers::{
-    FEES, Tokens2, assert_error, buy_fuel, check_balance, escrow_balance, fees_held, own_balance,
-    enable_billing as setup_enable_billing, initial_setup, send, system_writes,
+    FEES, Tokens2, assert_error, buy_fuel, check_balance, credit_of, credit_row, escrow_balance,
+    fees_held, own_balance, enable_billing as setup_enable_billing, initial_setup, send,
+    system_writes,
 };
 use super::query::{
     DiskPricingState, get_billing_config, get_disk_state, get_invite_cost, get_network_vars,
-    get_server_specs, get_total_consumed_disk, get_user_resources,
+    get_server_specs, get_user_resources,
 };
 
 fn consumption_details(
     label: &str,
     chain: &psibase::Chain,
-    account: AccountNumber,
-    auth_token: &str,
+    _account: AccountNumber,
+    _auth_token: &str,
 ) -> DiskPricingState {
-    let consumed = get_total_consumed_disk(chain, account, auth_token);
+    // (Billing is off in the tests that print this, and nothing is kept
+    // per account while it is: what was consumed is the curve's figure.)
     let disk = get_disk_state(chain);
+    let consumed = disk.max_capacity - disk.remaining_capacity;
     let (left, shortfall, excess) = (
         disk.remaining_capacity,
         disk.relay_shortfall.quantity.value,
@@ -267,7 +270,8 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
     send(&chain, token, alice, PRODUCER_ACCOUNT, min_resource_buffer).get()?;
 
     // Filling the resource buffer is a transfer into one's fuel: the resource
-    // service is not called, and reads the escrow when asked.
+    // service is not called. What is bought waits in the escrow, and is part
+    // of what the account has.
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, PRODUCER_ACCOUNT, min_resource_buffer / 2).get()?;
     assert_eq!(
         get_user_resources(&chain, PRODUCER_ACCOUNT, &auth_prod)?
@@ -295,7 +299,8 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
             1u64.into(),
             "".into(),
             vec![],
-            false,
+            0,
+            0,
         ),
         "",
     );
@@ -403,11 +408,13 @@ fn system_writes_accumulate_shortfall(chain: psibase::Chain) -> Result<(), psiba
     Ok(())
 }
 
-// Settling a transaction moves tokens once, for its payer. The fees it
-// collects stay in the resource service's balance and are counted as owed to
-// the fee receiver; `pay_fees`, which anybody may send, pays them into the
-// escrow held for the receiver, who withdraws from it. Settlement allocates
-// nothing: what it writes are fixed-size fields of rows that exist.
+// Settling a transaction moves no tokens: its cost comes off its payer's
+// credit. The fees it collects are counted as owed to the fee receiver, out of
+// what the resource service holds; `pay_fees`, which anybody may send, pays
+// them into the escrow held for the receiver, who withdraws from it.
+// Settlement allocates nothing: what it writes are fixed-size fields of rows
+// that exist. The one row that is made for a payer is its credit row, on the
+// system account, in the transaction that first takes its escrow.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn fees_are_owed_at_settlement_and_paid_on_request(
     chain: psibase::Chain,
@@ -431,14 +438,23 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
         .value)
     };
 
-    // The transaction that enables billing is the first to be settled, and
-    // allocates nothing on the system account.
+    // The transaction that enables billing is the first to be settled: its
+    // payer's escrow is taken, and the one thing allocated on the system
+    // account is that payer's credit row.
+    let row_bytes = |account: AccountNumber| {
+        super::helpers::credit_row_bytes(&chain, &credit_row(&chain, account, None).unwrap())
+    };
     let enabling = setup_enable_billing(&chain, token)?;
-    assert_eq!(enabling, Vec::<i64>::new());
+    assert_eq!(enabling, vec![row_bytes(PRODUCER_ACCOUNT)]);
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, FEES, 1_000_0000).get()?;
 
-    // Nor does any other, whether it only pays fees or also writes rows.
+    // The same for alice's first transaction; and then no transaction
+    // allocates anything there, whether it only pays fees or also writes
+    // rows.
+    let first = send(&chain, token, alice, bob, 1);
+    first.get()?;
+    assert_eq!(system_writes(&first.trace), vec![row_bytes(alice)]);
     let transfer = send(&chain, token, alice, bob, 1);
     transfer.get()?;
     assert_eq!(system_writes(&transfer.trace), Vec::<i64>::new());
@@ -480,7 +496,8 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
             amount.into(),
             "".into(),
             vec![],
-            false,
+            0,
+            0,
         )
     };
     assert_error(withdraw(alice, 1), "");
@@ -503,11 +520,18 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
     Ok(())
 }
 
-// A named reserve is not kept when it is empty. A transaction billed to one
-// that costs exactly what it holds takes its last unit at settlement, when
-// user billing is over: the row is freed on the system account.
+// A named reserve is not kept when it is empty: neither its escrow, which
+// goes when it is taken into the reserve's credit, nor its credit row, which
+// goes when a transaction takes the credit's last unit. Both are freed on the
+// system account, as the credit row was written on it.
+//
+// (CHANGED for gofractally/psibase#2408. This test was
+// `settlement_empties_a_named_reserve`: settlement took the transaction's
+// cost out of the reserve's escrow, and the escrow's row went with its last
+// unit. A reserve's escrow is now taken whole when the reserve is first billed
+// to, so it is the credit row that reaches zero.)
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn settlement_empties_a_named_reserve(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let alice = account!("alice");
     setup_enable_billing(&chain, token)?;
@@ -523,7 +547,8 @@ fn settlement_empties_a_named_reserve(chain: psibase::Chain) -> Result<(), psiba
                 amount.into(),
                 "".into(),
                 vec![],
-                false,
+                0,
+                0,
             )
             .get()
     };
@@ -543,24 +568,33 @@ fn settlement_empties_a_named_reserve(chain: psibase::Chain) -> Result<(), psiba
         Wrapper::push_from(&chain, alice)
             .del_res_sub("games".to_string())
             .get()?;
+        assert!(credit_row(&chain, alice, Some("games")).is_none());
         top_up(guess)?;
         let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
         if billed.trace.error.is_some() {
             assert_error(billed, "alice.games has insufficient resource balance");
+            // Refused whole: the reserve still waits in its escrow.
+            assert_eq!(escrow_balance(&chain, token, games.clone()), guess);
             guess += (guess / 50).max(1);
             continue;
         }
-        let left = escrow_balance(&chain, token, games.clone());
+        // The reserve's escrow was taken whole, whatever the transaction cost.
+        assert_eq!(escrow_balance(&chain, token, games.clone()), 0);
+        let left = credit_of(&chain, alice, Some("games"));
         if left == 0 {
             emptied = Some(system_writes(&billed.trace));
             break;
         }
         guess -= left;
     }
-    let freed = emptied.expect("no transaction took exactly what the reserve held");
-    println!("system writes, reserve emptied: {freed:?}");
-    assert_eq!(freed.len(), 1);
-    assert!(freed[0] < 0, "the reserve's row was not freed: {freed:?}");
+    let writes = emptied.expect("no transaction took exactly what the reserve held");
+    println!("system writes, reserve used up: {writes:?}");
+    // Its credit row written, its escrow's row freed by the transfer that
+    // took it, and the credit row freed again at settlement.
+    assert_eq!(writes.len(), 3, "{writes:?}");
+    assert!(writes[0] > 0 && writes[1] < 0, "{writes:?}");
+    assert_eq!(writes[2], -writes[0]);
+    assert!(credit_row(&chain, alice, Some("games")).is_none(), "an empty reserve kept its credit row");
 
     // The next deposit opens it again, paid for by whoever makes it.
     top_up(7)?;
@@ -568,6 +602,7 @@ fn settlement_empties_a_named_reserve(chain: psibase::Chain) -> Result<(), psiba
 
     chain.finish_block();
     assert!(check_disk_invariant("emptied reserve", &chain));
+    assert!(super::credit::holds_what_it_owes(&chain, token));
     Ok(())
 }
 
@@ -586,8 +621,9 @@ fn settlement_exhausts_resource_buffer(chain: psibase::Chain) -> Result<(), psib
     // Charge exactly alice's fuel using the trusted CPU-usage notification,
     // while the funded producer pays the transaction's ordinary CPU/network/disk
     // costs. This avoids depending on a measured execution time to hit zero
-    // exactly. A fuel escrow is kept when it is empty, so settlement frees
-    // nothing, and the next purchase finds it.
+    // exactly. Her escrow is taken when the charge finds her credit short; a
+    // fuel escrow and an account's credit row are kept when they are empty, so
+    // settlement frees nothing, and the next purchase finds them.
     for _ in 0..2 {
         let cost = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
             .get_cpu_cost(1)
@@ -622,11 +658,12 @@ fn settlement_exhausts_resource_buffer(chain: psibase::Chain) -> Result<(), psib
 // End to end: alice starts with only what her transaction's bytes cost and a
 // little CPU, buys fuel in her first action (a plain transfer into her fuel
 // escrow, of which the resource service is told nothing) and then does work
-// the purchase pays for. The transaction is settled against what the escrow
-// holds at its end.
+// the purchase pays for. What she bought is taken into her credit when she
+// says so (`refresh_res`), and would be at the end of the transaction if she
+// did not.
 //
-// The CPU limit is the one thing set ahead of the work, from what the fuel
-// held when the transaction started; `refresh_res` after the transfer raises
+// The CPU limit is the one thing set ahead of the work, from her credit when
+// the transaction started; `refresh_res` after the transfer raises
 // it (see tests/billed_balance.rs for which balance the limit follows). This
 // cannot show the limit rising by timing: at current prices the cost of
 // storing one byte buys most of a second of CPU.
@@ -661,7 +698,8 @@ fn resources_bought_in_a_transaction_pay_for_the_rest_of_it(
                 purchase,
                 memo.clone(),
                 vec![],
-                false,
+                0,
+                0,
             ));
             actions.push(Wrapper::pack_from(alice).refresh_res());
         }
@@ -673,7 +711,8 @@ fn resources_bought_in_a_transaction_pay_for_the_rest_of_it(
                 Quantity::from(1u64),
                 memo.clone(),
                 vec![],
-                false,
+                0,
+                0,
             ));
         }
         let mut trx = Transaction {
@@ -743,7 +782,8 @@ fn named_reserves(chain: psibase::Chain) -> Result<(), psibase::Error> {
             500_0000u64.into(),
             "".into(),
             vec![],
-            false,
+            0,
+            0,
         )
         .get()?;
     let before = fuel_of(&chain, alice)
@@ -919,7 +959,8 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
             min_cost,
             "".into(),
             vec![],
-            false,
+            0,
+            0,
         )
         .get()?;
     let inv_pubkey_der = pem::parse(public_key.trim())
@@ -1011,5 +1052,252 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
     );
     assert!(new_fuel.value > 0, "the invited account has no fuel");
 
+    Ok(())
+}
+
+/// A transfer that asks for a merkle event goes through on a network that
+/// bills. The event's tree is stored by the event indexer after the
+/// transaction is settled, where nothing can be billed to a user: that
+/// write is the system's (`Transact`, `saveEventMerkleRoot`). Without it
+/// the transaction failed with "resource billing attempted during
+/// end-of-tx settlement" (gofractally/psibase#2404).
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let token = initial_setup(&chain)?;
+    setup_enable_billing(&chain, token)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
+    chain.finish_block();
+    let proven = |flags: u8| {
+        Tokens2::push_from(&chain, alice).transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], flags, 0)
+    };
+    // Without a merkle event, and with one (flag 1), twice in one block
+    // and again in the next.
+    let plain = proven(0);
+    plain.get()?;
+    // (Alice's first transaction took her escrow, and her credit row was
+    // written on the system's account: not that one.)
+    let plain = proven(0);
+    plain.get()?;
+    // A TRANSACTION WITH NO MERKLE EVENT WRITES NOTHING ON THE SYSTEM'S
+    // ACCOUNT for the tree: the tree's row keeps its size, so the budget
+    // the system write is given is not drawn on.
+    assert!(system_writes(&plain.trace).iter().all(|bytes| *bytes <= 0), "{:?}", system_writes(&plain.trace));
+    let first = proven(1);
+    first.get()?;
+    // With one, what the system writes for it is the tree's growth, and
+    // well inside the budget (`Transact`, `merkleTreeBudget`).
+    let grown: i64 = system_writes(&first.trace).iter().filter(|bytes| **bytes > 0).sum();
+    assert!(grown > 0 && grown <= 4096, "the tree grew by {grown} bytes");
+    proven(1).get()?;
+    chain.finish_block();
+    proven(1).get()?;
+    proven(0).get()?;
+    Ok(())
+}
+
+/// THE BILLING TOKEN'S ISSUER CANNOT HALT THE CHAIN (review of 16c1b1bbe,
+/// B1). `init_billing` takes only a token that is never proxied and whose
+/// issuer has given up, for good, taking from any address, freezing and
+/// cancelling the issuance; so no account's action can block a
+/// settlement: not a freeze of this service's balance, not a freeze of a
+/// payer's fuel, not the issuer taking a payer's fuel, not its service
+/// refusing a transfer, not a cancellation.
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use psibase::services::tokens2::{PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL};
+    let token = initial_setup(&chain)?;
+    Wrapper::push(&chain).init().get()?;
+    chain.finish_block();
+    let issuer = super::helpers::ISSUER;
+    let precision = || psibase::services::token_types::Precision::new(4).unwrap();
+    let refused = |other: u32| {
+        chain.propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE).init_billing(FEES, other).trace.error_text().unwrap_or_default()
+    };
+    // EACH OF THE FOUR CHECKS, by a token that fails that one alone
+    // (settings: 0 unrecallable, 1 unfreezable, 2 uncancellable).
+    for (given_up, says) in [
+        (&[1u8, 2][..], "the billing token must be unrecallable"),
+        (&[0, 2], "the billing token must be unfreezable"),
+        (&[0, 1], "the billing token must be uncancellable"),
+        (&[], "the billing token must be unrecallable"),
+    ] {
+        let other = Tokens2::push_from(&chain, issuer).create(precision(), 1_000_000u64.into()).get()?;
+        for setting in given_up {
+            Tokens2::push_from(&chain, issuer).setTokenConf(other, *setting, true).get()?;
+        }
+        let said = refused(other);
+        assert!(said.contains(says), "a token with only {given_up:?} given up: {said}");
+    }
+    // A token that may be proxied (which keeps all three rights: the
+    // token service lets it give none of them up) is refused as proxied.
+    let proxied = Tokens2::push_from(&chain, issuer)
+        .createWith(precision(), 1_000_000u64.into(), TOKEN_ISSUER_SEES_ALL, PROXY_TRANSFER)
+        .get()?;
+    let said = refused(proxied);
+    assert!(said.contains("the billing token must not be proxied"), "{said}");
+    // Having given the proxy right up, and then the three rights, it is
+    // a token like the first: nothing is left of what it could do.
+    Tokens2::push_from(&chain, issuer).giveUpProxy(proxied, PROXY_TRANSFER).get()?;
+    assert!(refused(proxied).contains("the billing token must be unrecallable"));
+    // A token that does not exist; an account that does not; a sender
+    // that is not this service.
+    assert!(refused(9_999).contains("Billing token not found"), "{}", refused(9_999));
+    let nobody = chain.propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE).init_billing(account!("nobodyhere"), token);
+    assert!(nobody.trace.error_text().unwrap_or_default().contains("Fee_receiver DNE"));
+    assert_error(Wrapper::push_from(&chain, account!("alice")).init_billing(FEES, token), "Unauthorized");
+    // The one that is never proxied and gave all three up is taken.
+    setup_enable_billing(&chain, token)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    for payer in [alice, bob, issuer] {
+        buy_fuel(&chain, token, PRODUCER_ACCOUNT, payer, 1_000_0000).get()?;
+    }
+    chain.finish_block();
+    // The issuer can freeze nothing: not this service's balance, not a
+    // payer's fuel, not a payer's balance. Nor take from any of them.
+    let issuer_as = Tokens2::push_from(&chain, issuer);
+    for address in [Address::own(Wrapper::SERVICE), fuel_address(alice, None), Address::own(alice)] {
+        assert_error(issuer_as.freeze(token, address.clone(), true), "token is unfreezable");
+        assert_error(
+            issuer_as.transfer(token, address, Address::own(issuer), 1.into(), "".into(), vec![], 0, 0),
+            "not authorized",
+        );
+    }
+    // Nobody else freezes anything either, and a payer cannot take its
+    // fuel out or put a hold on settlement.
+    for other in [alice, bob, PRODUCER_ACCOUNT] {
+        assert_error(Tokens2::push_from(&chain, other).freeze(token, Address::own(Wrapper::SERVICE), true), "only the token's owner");
+    }
+    // And settlement goes on.
+    send(&chain, token, alice, bob, 1).get()?;
+    Ok(())
+}
+
+/// A PAYER MAY PLACE ITS OWN STANDING ORDER ON ITS FUEL (it is the row's
+/// beneficiary): every transfer out of the escrow then emits a merkle
+/// event. Billing's only transfer out of it is the one that takes it whole
+/// into the payer's credit; it goes through all the same, on the main fuel
+/// and on a named reserve.
+///
+/// (CHANGED for gofractally/psibase#2408: it was every settlement that
+/// moved tokens out of the escrow. The settlements here move none.)
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use super::helpers::token_calls;
+    let token = initial_setup(&chain)?;
+    setup_enable_billing(&chain, token)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
+    chain.finish_block();
+    let fuel = fuel_address(alice, None);
+    Tokens2::push_from(&chain, alice).setOrder(token, fuel.clone(), true, None).get()?;
+    // More is bought for her, and she has it taken: the transfer that takes
+    // it is proven.
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 500_0000).get()?;
+    let credit = credit_of(&chain, alice, None);
+    let taking = Wrapper::push_from(&chain, alice).refresh_res();
+    taking.get()?;
+    assert_eq!(token_calls(&taking.trace), vec!["transfer".to_string()]);
+    let grown: i64 = system_writes(&taking.trace).iter().filter(|bytes| **bytes > 0).sum();
+    assert!(grown > 0 && grown <= 4096, "the tree grew by {grown} bytes");
+    assert_eq!(escrow_balance(&chain, token, fuel.clone()), 0);
+    assert!(credit_of(&chain, alice, None) > credit, "what was bought is not in her credit");
+    send(&chain, token, alice, bob, 1).get()?;
+    send(&chain, token, alice, bob, 1).get()?;
+    chain.finish_block();
+    send(&chain, token, alice, bob, 1).get()?;
+    // A named reserve, with the order on it too.
+    let games = fuel_address(alice, Some("games"));
+    Tokens2::push_from(&chain, alice)
+        .transfer(token, Address::own(alice), games.clone(), 500_0000u64.into(), "".into(), vec![], 0, 0)
+        .get()?;
+    Tokens2::push_from(&chain, alice).setOrder(token, games.clone(), true, None).get()?;
+    let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
+    billed.get()?;
+    assert_eq!(token_calls(&billed.trace), vec!["transfer".to_string()]);
+    assert_eq!(escrow_balance(&chain, token, games), 0);
+    let left = credit_of(&chain, alice, Some("games"));
+    assert!(left > 0 && left < 500_0000, "the reserve was not charged: {left}");
+    assert!(super::credit::holds_what_it_owes(&chain, token));
+    Ok(())
+}
+
+/// WHAT WHOEVER SWEEPS A CANCELLED TOKEN IS PAID (gofractally/psibase#2404,
+/// "Cancelling an issuance"): the storage a sweep frees is refunded to
+/// the account its transaction is billed to, whoever first paid for the
+/// rows, by billing's ordinary rule for freed space. Held here for a
+/// STRANGER to the token, after the deadline: it sweeps eight funded rows
+/// of somebody else's cancelled token and its fuel GROWS; the same
+/// transaction naming rows that are not there (nothing freed) costs it
+/// fuel. The numbers are printed: what the node counts as freed, and
+/// what the sweeper is credited.
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let token = initial_setup(&chain)?;
+    let (alice, bob, sweeper) = (account!("alice"), account!("bob"), account!("sweeper"));
+    chain.new_account(sweeper).unwrap();
+    setup_enable_billing(&chain, token)?;
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 10_000_0000).get()?;
+    buy_fuel(&chain, token, PRODUCER_ACCOUNT, sweeper, 1_000_0000).get()?;
+    // (The sweeper's first transaction takes its escrow, and its credit row
+    // is written, on the system account: done here, so that the bytes
+    // counted below are the sweeps' own. gofractally/psibase#2408.)
+    Wrapper::push_from(&chain, sweeper).refresh_res().get()?;
+    chain.finish_block();
+    // Alice's own token, made and paid for with billing on: sixteen
+    // funded escrows she holds for bob; then she cancels it, with no days
+    // of her own: anybody may sweep at once.
+    let a = Tokens2::push_from(&chain, alice);
+    let doomed = a.create(psibase::services::token_types::Precision::new(0).unwrap(), 1_000_000u64.into()).get()?;
+    a.mint(doomed, 1_000u64.into(), "".into()).get()?;
+    let row = |kind: u8| Address { trustee: alice, beneficiary: bob, kind, tag: String::new() };
+    let paid = fuel_of(&chain, alice).value;
+    for kind in 16..32u8 {
+        a.transfer(doomed, Address::own(alice), row(kind), 10u64.into(), "".into(), vec![], 0, 0).get()?;
+    }
+    chain.finish_block();
+    println!("sweeper: the issuer's fuel went down by {} for the sixteen transfers that made the rows", paid - fuel_of(&chain, alice).value);
+    a.cancel(doomed, 0).get()?;
+    chain.finish_block();
+    let quote = |bytes: u64| {
+        psio::from_pssz::<Quantity>(
+            &chain.run_action(RunMode::RPC, false, Wrapper::pack_from(sweeper).disk_ref_quote(bytes)).action_traces[0].raw_retval,
+        )
+        .map(|q| q.value)
+        .unwrap_or(0)
+    };
+    let quoted = quote(768) as i64;
+    println!("sweeper: billing quotes a refund of {quoted} for 768 freed bytes, {} for 96", quote(96));
+
+    let sweep = |rows: Vec<Address>| {
+        let (fuel, disk) = (fuel_of(&chain, sweeper).value, disk_consumed(&chain));
+        Tokens2::push_from(&chain, sweeper).sweep(doomed, rows, vec![], vec![], false).get().unwrap();
+        chain.finish_block();
+        (fuel_of(&chain, sweeper).value as i64 - fuel as i64, disk as i64 - disk_consumed(&chain) as i64)
+    };
+    // Nothing there to free (the kinds 48 up were never opened): the
+    // transaction's own cost.
+    let (cost, freed_nothing) = sweep((48..56u8).map(row).collect());
+    // Eight rows, twice.
+    let (first, freed_first) = sweep((16..24u8).map(row).collect());
+    let (second, freed_second) = sweep((24..32u8).map(row).collect());
+    println!(
+        "sweeper: a sweep that frees nothing changes its fuel by {cost} (disk freed {freed_nothing}); \
+         eight rows: {first} (freed {freed_first} bytes); eight more: {second} (freed {freed_second} bytes)"
+    );
+    assert!(cost < 0, "a transaction that frees nothing costs its sender: {cost}");
+    assert!(first > 0 && second > 0, "the sweeper's fuel did not grow: {first}, {second}");
+    assert_eq!((freed_first - freed_nothing, freed_second - freed_nothing), (768, 768), "eight rows of 96 bytes");
+    // WHAT IT IS PAID: billing's refund for the freed bytes, which is
+    // what billing quotes: the price of that storage now, LESS THE HALF
+    // billing keeps as its fee on every refund (`refund_fee_ppm`, set at
+    // `init_billing`). Its own transaction's cost comes off that. (The
+    // display index's entries, 86 bytes a row, are in the write-only
+    // database: neither charged nor refunded.)
+    for gain in [first, second] {
+        let refund = gain - cost;
+        assert!((refund - quoted).abs() * 100 <= quoted, "refund {refund}, quoted {quoted}");
+    }
+    assert!((240_000..300_000).contains(&quoted), "the quote for 768 bytes on this test chain: {quoted}");
     Ok(())
 }

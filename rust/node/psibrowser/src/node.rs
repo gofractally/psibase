@@ -264,6 +264,9 @@ fn run(config: &NodeConfig, tell: Box<dyn Fn(NodeEvent) + Send>) -> Result<i32, 
     let startup = psinode::startup::prepare(&options, &env.current_dir, None, None)?;
     psinode::logging::configure(&startup.config.host.loggers, &startup.root).map_err(|e| e.0)?;
     let settings = Settings::new(&options, &startup, Some(packages))?;
+    // `--mount` and the config file's `mount`: what x-admin serves the
+    // packages from (psinode/MOUNTS.md).
+    psinode::mounts::install(&options, &startup, &settings)?;
     // What only a program that links the node may ask of it: light mode,
     // and, since this node never produces, that what it is given to
     // forward goes to its peers (forward.rs).

@@ -26,8 +26,17 @@ import {
     parsePermissionRequest,
     parseRequest,
 } from "./request-link";
+import {
+    balancesKeptByIssuer,
+    cancellation,
+    issuerRights,
+    termsUrl,
+    PROXY,
+    proxyWords,
+} from "./issuer";
 import { type Wallet, zWallet } from "./schemas";
 import {
+    acceptedIn,
     TOKEN_NAME_PATTERN,
     followsToken,
     listedBalances,
@@ -36,6 +45,8 @@ import {
     spendable,
     stateOf,
     tokenName,
+    waitingToClaim,
+    withFuelCredit,
 } from "./wallet";
 
 describe("amounts", () => {
@@ -208,7 +219,8 @@ describe("describeActivity", () => {
         effect,
         amount: "5.0000",
     });
-    const nowhere: Place = ["", ""];
+    // The token's own two addresses (unissued, retired) are its issuer's.
+    const issuers: Place = ["carol", "carol"];
     /** As alice reads it. */
     const say = (...args: Parameters<typeof entry>) =>
         describeActivity(entry(...args), "alice");
@@ -223,12 +235,16 @@ describe("describeActivity", () => {
             title: "Received from bob",
             effect: "in",
         });
-        expect(say("minted", nowhere, "alice", "incoming").title).toBe(
+        expect(say("minted", issuers, "alice", "incoming").title).toBe(
             "Minted",
         );
-        expect(say("burned", "alice", nowhere, "outgoing").title).toBe(
+        expect(say("burned", "alice", issuers, "outgoing").title).toBe(
             "Burned",
         );
+        // As the issuer reads a holder's burn.
+        expect(
+            describeActivity(entry("burned", "bob", issuers), "carol").title,
+        ).toBe("Burned by bob");
     });
 
     it("words a transfer that waits from each side", () => {
@@ -276,22 +292,22 @@ describe("describeActivity", () => {
         );
     });
 
-    it("words a recall by where it was taken from", () => {
-        expect(say("recalled", "alice", nowhere, "outgoing")).toEqual({
-            title: "Recalled by issuer",
+    it("words what the issuer took by where it was taken from", () => {
+        expect(say("taken", "alice", issuers, "outgoing")).toEqual({
+            title: "Taken by the issuer",
             effect: "out",
         });
-        expect(title("recalled", "bob", nowhere)).toBe("Recalled from bob");
+        expect(title("taken", "bob", issuers)).toBe("Taken from bob");
         // Not from a balance: nobody's balance moves.
-        expect(say("recalled", ["alice", "bob"], nowhere)).toEqual({
-            title: "The issuer recalled 5.0000 you held for bob",
+        expect(say("taken", ["alice", "bob"], issuers)).toEqual({
+            title: "The issuer took 5.0000 you held for bob",
             effect: "none",
         });
-        expect(title("recalled", ["exchange", "alice"], nowhere)).toBe(
-            "The issuer recalled 5.0000 that exchange held for you",
+        expect(title("taken", ["exchange", "alice"], issuers)).toBe(
+            "The issuer took 5.0000 that exchange held for you",
         );
-        expect(title("recalled", ["exchange", "bob"], nowhere)).toBe(
-            "Recalled from what exchange held for bob",
+        expect(title("taken", ["exchange", "bob"], issuers)).toBe(
+            "Taken from what exchange held for bob",
         );
     });
 
@@ -317,11 +333,11 @@ describe("describeActivity", () => {
             "carol bought fuel for bob",
         );
         expect(say("fuel-used", hers, "vserver")).toEqual({
-            title: "Paid from your fuel",
+            title: "vserver took your fuel into your credit with it",
             effect: "none",
         });
         expect(title("fuel-used", bobs, "vserver")).toBe(
-            "Paid from the fuel of bob",
+            "vserver took the fuel of bob into its credit",
         );
         expect(say("fuel-returned", "vserver", hers)).toEqual({
             title: "vserver gave fuel back",
@@ -528,9 +544,18 @@ describe("the wallet a plugin answers with", () => {
         id,
         precision: 4,
         symbol,
+        issuer: "carol",
         unrecallable: false,
+        unfreezable: false,
+        approvesHolders: false,
+        openToAll: false,
+        issuerSeesAll: false,
+        uncancellable: false,
+        proxies: 0,
+        mayProxy: 0,
+        cancelled: 0,
         issued: "100.0000",
-        burned: "0.0000",
+        retired: "0.0000",
         maxIssued: "1000.0000",
         iconHash: "",
     });
@@ -540,6 +565,8 @@ describe("the wallet a plugin answers with", () => {
         heldForMe: "0.0000",
         heldForOthers: "0.0000",
         state,
+        frozen: false,
+        accepted: true,
     });
     const answer = (balances: unknown[]) => ({
         user: "alice",
@@ -580,11 +607,156 @@ describe("the wallet a plugin answers with", () => {
             // Chosen, none yet: listed, nothing to send.
             balance(2, "0.0000", "accept"),
             // Only something waiting, and only a refusal: neither is listed.
-            { ...balance(3, "0.0000", "ask"), heldForMe: "2.0000" },
+            {
+                ...balance(3, "0.0000", "ask"),
+                heldForMe: "2.0000",
+                accepted: false,
+            },
             balance(4, "0.0000", "reject"),
         ]);
         expect(listedBalances(wallet).map((b) => b.tokenId)).toEqual([1, 2]);
         expect(spendable(wallet).map((b) => b.tokenId)).toEqual([1]);
+    });
+
+    it("knows which tokens the user has accepted: those it has a balance of, empty or not", () => {
+        const wallet = parse([
+            balance(1, "5.0000", "ask"),
+            // Accepted, and nothing in it yet.
+            balance(2, "0.0000", "ask"),
+            // Something waits, and the token is not accepted.
+            {
+                ...balance(3, "0.0000", "ask"),
+                heldForMe: "2.0000",
+                accepted: false,
+            },
+        ]);
+        expect(acceptedIn(wallet, 1)).toBe(true);
+        expect(acceptedIn(wallet, 2)).toBe(true);
+        expect(acceptedIn(wallet, 3)).toBe(false);
+        // No line of the token at all: not accepted.
+        expect(acceptedIn(wallet, 9)).toBe(false);
+        // An answer that does not say is refused, not guessed.
+        const { accepted: _, ...old } = balance(1, "5.0000", "ask");
+        expect(zWallet.safeParse(answer([old])).success).toBe(false);
+    });
+
+    it("says each right of a token's issuer, held or given up, in the same six sentences", () => {
+        const plain = token(1, "cfe");
+        const rights = (t: typeof plain) =>
+            Object.fromEntries(issuerRights(t).map((r) => [r.key, r]));
+        expect(issuerRights(plain).map((r) => r.key)).toEqual([
+            "proxies",
+            "take",
+            "freeze",
+            "cancel",
+            "holders",
+            "sees",
+        ]);
+        const all = rights(plain);
+        expect(all.take.held && all.freeze.held && all.holders.held).toBe(true);
+        expect(all.take.text).toContain("can take funds from any address");
+        expect(all.freeze.text).toContain("can freeze");
+        expect(all.holders.text).toContain("Anyone may hold it");
+        expect(all.sees.held).toBe(false);
+        expect(all.sees.text).toContain(
+            "cannot see your balance and transfers",
+        );
+
+        const given = rights({
+            ...plain,
+            unrecallable: true,
+            unfreezable: true,
+            openToAll: true,
+            issuerSeesAll: true,
+        });
+        expect(given.take.held || given.freeze.held || given.holders.held).toBe(
+            false,
+        );
+        expect(given.take.text).toContain("gave up taking funds");
+        expect(given.freeze.text).toContain("gave up freezing");
+        expect(given.holders.text).toContain(
+            "no say over who may hold it, for good",
+        );
+        expect(given.sees.text).toBe(
+            "The issuer can see your balance and transfers of this token.",
+        );
+        expect(
+            rights({ ...plain, approvesHolders: true }).holders.text,
+        ).toContain("The issuer chooses who may hold it");
+    });
+
+    it("says of a proxied token that only its interface is guaranteed, and what is asked of its issuer", () => {
+        const plain = token(1, "cfe");
+        const rights = (t: typeof plain) =>
+            Object.fromEntries(issuerRights(t).map((r) => [r.key, r]));
+        const all = rights(plain);
+        expect(all.proxies.held).toBe(false);
+        expect(all.proxies.text).toContain("network's own rules run this token");
+        expect(all.cancel.text).toBe(
+            "The issuer can cancel this token; balances are then gone.",
+        );
+        expect(rights({ ...plain, uncancellable: true }).cancel.text).toContain(
+            "gave up cancelling",
+        );
+        const run = rights({
+            ...plain,
+            issuerSeesAll: true,
+            proxies: PROXY.transfer,
+            mayProxy: PROXY.transfer | PROXY.read,
+        });
+        expect(run.proxies.held).toBe(true);
+        expect(run.proxies.text).toContain(
+            "this token is run by its issuer's contract; the network guarantees only its interface",
+        );
+        expect(run.proxies.text).toContain("Asked now about: transfers.");
+        expect(run.proxies.text).toContain(
+            "May come to be asked about: transfers, balances.",
+        );
+        expect(proxyWords(0)).toBe("nothing");
+        expect(balancesKeptByIssuer({ ...plain, proxies: PROXY.read })).toBe(
+            true,
+        );
+        expect(balancesKeptByIssuer(plain)).toBe(false);
+    });
+
+    it("lets the issuer remove a cancelled token at once and anyone from the deadline", () => {
+        const plain = token(1, "cfe");
+        const rights = (t: typeof plain) =>
+            Object.fromEntries(issuerRights(t).map((r) => [r.key, r]));
+        const gone = { ...plain, cancelled: 1000 };
+        expect(cancellation(plain, "bob", 2000).cancelled).toBe(false);
+        expect(cancellation(gone, "bob", 999).canRemove).toBe(false);
+        expect(cancellation(gone, "bob", 1000).canRemove).toBe(true);
+        expect(cancellation(gone, plain.issuer, 5).canRemove).toBe(true);
+        expect(cancellation(gone, null, 5).canRemove).toBe(false);
+        expect(rights(gone).cancel.text).toContain("has cancelled this token");
+    });
+
+    it("builds a token's terms address on its issuer's host, by symbol or number, keeping the port", () => {
+        // genesis.network/token/psi/terms: the convention.
+        expect(
+            termsUrl(
+                "genesis",
+                { id: 1, symbol: "psi" },
+                "https://tokens2.psibase.localhost:8080/token/1",
+            ),
+        ).toBe("https://genesis.psibase.localhost:8080/token/psi/terms");
+        // A token without a symbol is named by its number.
+        expect(
+            termsUrl("carol", { id: 3, symbol: "" }, "https://tokens2.example.org/"),
+        ).toBe("https://carol.example.org/token/3/terms");
+        expect(
+            termsUrl("carol", { id: 3 }, "https://tokens2.example.org/send?to=x#y"),
+        ).toBe("https://carol.example.org/token/3/terms");
+        // A symbol is written in small letters, whatever case it came in.
+        expect(
+            termsUrl("fee-issuer", { id: 9, symbol: "CFE" }, "https://tokens2.net.test/"),
+        ).toBe("https://fee-issuer.net.test/token/cfe/terms");
+        // Nothing of the page it is built on is carried along, and
+        // nothing a name could hold changes the path.
+        expect(
+            termsUrl("carol", { id: 3, symbol: "a/b?c" }, "https://tokens2.net.test/"),
+        ).toBe("https://carol.net.test/token/a%2Fb%3Fc/terms");
     });
 
     it("names a token by its symbol where it has one, by its number where not", () => {
@@ -619,6 +791,97 @@ describe("the wallet a plugin answers with", () => {
         for (const bad of ["", "0", "ab", "abcdefgh", "cf3", "#cfe", "3 "]) {
             expect(TOKEN_NAME_PATTERN.test(bad)).toBe(false);
         }
+    });
+});
+
+describe("a new account's welcome payment: it waits until the token is accepted", () => {
+    // gofractally/psibase#2404: the sign-up accepts nothing for the
+    // account. Its 100 PSI wait under genesis; its own balance is 0.
+    const psi = {
+        id: 1,
+        precision: 4,
+        symbol: "psi",
+        issuer: "genesis",
+        unrecallable: true,
+        unfreezable: true,
+        approvesHolders: false,
+        openToAll: true,
+        issuerSeesAll: false,
+        uncancellable: true,
+        proxies: 0,
+        mayProxy: 0,
+        cancelled: 0,
+        issued: "1000000000.0000",
+        retired: "0.0000",
+        maxIssued: "1000000000.0000",
+        iconHash: "",
+    };
+    const waits = (creditor: string, amount: string, tag: string) => ({
+        tokenId: 1,
+        creditor,
+        debitor: "alice",
+        amount,
+        memo: "Welcome",
+        tag,
+        frozen: false,
+    });
+    const line = (accepted: boolean, amount = "0.0000") => ({
+        tokenId: 1,
+        amount,
+        heldForMe: "0.0000",
+        heldForOthers: "0.0000",
+        state: "ask",
+        frozen: false,
+        accepted,
+    });
+    const wallet = (balances: unknown[], pending: unknown[]): Wallet =>
+        zWallet.parse({
+            user: "alice",
+            block: 7,
+            since: 5,
+            moves: 0,
+            tokens: [psi],
+            balances,
+            pending,
+            heldForMe: [],
+            moreBalances: false,
+            morePending: false,
+            moreHeld: false,
+        });
+
+    it("says what waits, from whom, and what claims it", () => {
+        noteTokens([psi]);
+        const welcome = waits("genesis", "100.0000", "aa");
+        // No line of PSI at all, or a line that says not accepted.
+        for (const balances of [[], [line(false)]]) {
+            const w = wallet(balances, [welcome]);
+            expect(acceptedIn(w, 1)).toBe(false);
+            expect(spendable(w)).toEqual([]);
+            expect(waitingToClaim(w, "alice", 1)).toBe(
+                "100.0000 waiting from @genesis: accept PSI's terms to claim it",
+            );
+        }
+        // From two senders: the total, and no one name.
+        expect(
+            waitingToClaim(
+                wallet([], [welcome, waits("bob", "2.5000", "bb")]),
+                "alice",
+                1,
+            ),
+        ).toBe("102.5000 waiting: accept PSI's terms to claim it");
+    });
+
+    it("says nothing once the token is accepted, of what the user sent, or with nothing waiting", () => {
+        noteTokens([psi]);
+        const welcome = waits("genesis", "100.0000", "aa");
+        // Accepted: what waits is taken with a plain Accept.
+        expect(
+            waitingToClaim(wallet([line(true)], [welcome]), "alice", 1),
+        ).toBeUndefined();
+        expect(waitingToClaim(wallet([], []), "alice", 1)).toBeUndefined();
+        // What alice sent that waits for somebody else is not hers to claim.
+        const sent = { ...welcome, creditor: "alice", debitor: "bob" };
+        expect(waitingToClaim(wallet([], [sent]), "alice", 1)).toBeUndefined();
     });
 });
 
@@ -979,5 +1242,82 @@ describe("a deposit with a custodian, or a withdrawal from one", () => {
                 amount: undefined,
             },
         });
+    });
+});
+
+// Fuel is the account's credit with the billing service and what waits in
+// its fuel escrow (gofractally/psibase#2408). The live wallet knows the
+// escrow; the billing service says the credit.
+describe("the fuel the billing service holds", () => {
+    const base: Wallet = zWallet.parse({
+        user: "alice",
+        block: 7,
+        since: 5,
+        moves: 0,
+        tokens: [],
+        balances: [],
+        pending: [],
+        heldForMe: [],
+        moreBalances: false,
+        morePending: false,
+        moreHeld: false,
+    });
+    const escrow = (amount: string, tokenId = 1) => ({
+        custodian: "vserver",
+        account: "alice",
+        tokenId,
+        amount,
+        kind: 31,
+        tag: "",
+        withdrawable: false,
+        wholeOnly: false,
+        frozen: false,
+    });
+    const said = (credit: string, waiting: string) => ({
+        token: 1,
+        total: "0.0000",
+        credit,
+        waiting,
+        billingEvents: 0,
+    });
+
+    it("is the credit and what waits, each said", () => {
+        const wallet = { ...base, heldForMe: [escrow("2.5000")] };
+        const [fuel] = withFuelCredit(wallet, said("10.0001", "2.5000")).heldForMe;
+        expect(fuel).toMatchObject({
+            amount: "12.5001",
+            credit: "10.0001",
+            waiting: "2.5000",
+            kind: 31,
+        });
+    });
+
+    it("takes what waits from the live wallet, which is current", () => {
+        // The billing service said 2.5 waited; since then 4 more arrived.
+        const wallet = { ...base, heldForMe: [escrow("6.5000")] };
+        const [fuel] = withFuelCredit(wallet, said("10.0000", "2.5000")).heldForMe;
+        expect(fuel).toMatchObject({ amount: "16.5000", waiting: "6.5000" });
+    });
+
+    it("is there when the escrow is empty or was never opened", () => {
+        const emptied = { ...base, heldForMe: [escrow("0.0000")] };
+        expect(withFuelCredit(emptied, said("10.0000", "0.0000")).heldForMe).toMatchObject([
+            { amount: "10.0000", credit: "10.0000", waiting: "0.0000" },
+        ]);
+        expect(withFuelCredit(base, said("3.0000", "0.0000")).heldForMe).toMatchObject([
+            { custodian: "vserver", account: "alice", tokenId: 1, amount: "3.0000", withdrawable: false },
+        ]);
+    });
+
+    it("leaves everything else, and a wallet nothing was said about, as it is", () => {
+        const other = { ...escrow("9.0000", 2) };
+        const exchange = { ...escrow("1.0000"), custodian: "exchange", kind: 16 };
+        const wallet = { ...base, heldForMe: [other, exchange, escrow("2.0000")] };
+        const merged = withFuelCredit(wallet, said("1.0000", "2.0000")).heldForMe;
+        expect(merged[0]).toEqual(other);
+        expect(merged[1]).toEqual(exchange);
+        expect(merged[2].amount).toBe("3.0000");
+        expect(withFuelCredit(wallet, undefined)).toBe(wallet);
+        expect(withFuelCredit(wallet, null)).toBe(wallet);
     });
 });

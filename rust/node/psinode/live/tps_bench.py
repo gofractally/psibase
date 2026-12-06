@@ -328,11 +328,11 @@ class Bench:
         def address(trustee, beneficiary, kind):
             return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': ''}
         # Fuel: a tokens2 transfer of the billing token (PSI, token 1 of
-        # tokens2 on a booted chain) to vserver.<account>.fuel (kind 2).
+        # tokens2 on a booted chain) to vserver.<account>.31 (the billing service's fuel kind).
         fuel = int(a.fuel * 10000)
         node.push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
-                    'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', name, 2),
-                             'amount': {'value': fuel}, 'memo': 'fuel', 'data': '', 'requireAck': False}}
+                    'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', name, 31),
+                             'amount': {'value': fuel}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}
                    for name in names + ['transact']], name='fuel')
         first = names[0]
         node.push([{'sender': first, 'service': 'tokens', 'method': 'create',

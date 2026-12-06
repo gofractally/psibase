@@ -10,7 +10,12 @@ import { useWallet } from "@/hooks/use-wallet";
 import { commands, give } from "@/lib/commands";
 import { formatAmount, fromUnits, toUnits } from "@/lib/decimal";
 import QueryKey from "@/lib/query-keys";
-import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
+import {
+    balanceOf,
+    tokenName,
+    tokenOf,
+    waitingToClaim,
+} from "@/lib/wallet";
 
 import { callPluginFunction, symbol } from "@shared/lib/plugins";
 import { SYMBOL_PAYMENT } from "@shared/lib/plugins/symbol";
@@ -175,7 +180,13 @@ export const BuySymbol = ({
             if (paidIn > 0n) {
                 says += ` You have ${written(paidIn)} paid in already, which counts toward it.`;
             }
-            if (!canPay) says += ` You have ${written(have)}.`;
+            if (!canPay) {
+                says += ` You have ${written(have)}.`;
+                // The price is paid from the user's own balance: what
+                // waits of a token not accepted yet is not in it.
+                const toClaim = waitingToClaim(wallet, user, netId);
+                if (toClaim) says += ` ${toClaim}, on its screen in this wallet.`;
+            }
         }
     }
 

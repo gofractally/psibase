@@ -23,7 +23,7 @@ fn hex(text: &str) -> Vec<u8> {
 #[test]
 fn recorded_events_take_the_first_query_to_the_last() {
     let path = std::env::var("TOKENS2_RECORDING")
-        .unwrap_or_else(|_| "/tmp/tokens2-recording.json".to_string());
+        .unwrap_or_else(|_| "/tmp/t2-proxies/tokens2-recording.json".to_string());
     let Ok(text) = std::fs::read_to_string(&path) else {
         eprintln!("no recording at {path}: nothing was checked");
         return;
@@ -81,6 +81,9 @@ fn recorded_events_take_the_first_query_to_the_last() {
         eprintln!("{user:>8} watching {watch:?}: {applied} events applied, views agree");
     }
     // The recording has to have exercised the stream, not just sat there.
-    // Of the thirteen kinds: all but the icon, the system token and the symbol.
+    // Of the twelve kinds: all but the two of an icon and the symbol
+    // (a token created, its flags, a movement, supply, an offer, a state,
+    // what an issuer recorded for an account, an address's orders, an
+    // acceptance).
     assert!(kinds_seen.len() >= 9, "only these events were recorded: {kinds_seen:?}");
 }

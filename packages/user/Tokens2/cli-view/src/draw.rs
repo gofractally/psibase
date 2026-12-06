@@ -170,34 +170,40 @@ fn more<T>(list: &crate::List<T>) -> &'static str {
     }
 }
 
-/// An account's row: every word of it is the plugin's. `group`: its
-/// heading, where it is the first of its group.
-fn account<'a>(w: &Wallet, row: &api::AccountRow, group: bool) -> Row<'a> {
-    let shown = &row.shown;
-    Row::new(vec![
-        Cell::from(Line::from(if group { said(&row.group, &shown.names, w) } else { Vec::new() })),
-        Cell::from(shown.what.clone()).style(Style::new().add_modifier(Modifier::BOLD)),
-        right(&shown.amount),
-        Cell::from(shown.detail.clone()),
-    ])
-}
-
-const ACCOUNT_WIDTHS: [Constraint; 4] = [Constraint::Length(20), Constraint::Fill(3), Constraint::Length(24), Constraint::Fill(4)];
-
+/// The user's tokens: each with the three figures of its three groups
+/// (yours, held for you, held by you) under the plugin's own labels, and
+/// what waits to be claimed of one not accepted yet. Enter opens a token.
 fn balances(frame: &mut Frame, area: Rect, w: &Wallet) {
-    let mut group = "";
     let rows = w
-        .accounts
+        .tokens
         .rows
         .iter()
-        .map(|row| {
-            let first = std::mem::replace(&mut group, &row.group) != row.group;
-            account(w, row, first)
+        .map(|token| {
+            let mut cells = vec![Cell::from(token.token_name.clone()).style(Style::new().add_modifier(Modifier::BOLD))];
+            for figure in &token.figures {
+                cells.push(right(&figure.figure).style(if figure.zero { DIM } else { Style::new() }));
+            }
+            let mut last = said(&token.to_claim, &token.names, w);
+            if !token.status.is_empty() {
+                last.push(Span::styled(token.status.clone(), Style::new().fg(Color::LightRed)));
+            }
+            cells.push(Cell::from(Line::from(last)));
+            Row::new(cells)
         })
         .collect();
-    let header = ["KEPT BY", "ACCOUNT", "                  AMOUNT", ""];
+    // The headings of the three figures are the plugin's labels.
+    let labels: Vec<String> = match w.tokens.rows.first() {
+        Some(token) => token.figures.iter().map(|f| format!("{:>16}", f.label)).collect(),
+        None => Vec::new(),
+    };
+    let mut header = vec!["Token"];
+    header.extend(labels.iter().map(String::as_str));
+    header.push("");
+    let mut widths = vec![Constraint::Length(12)];
+    widths.extend(labels.iter().map(|_| Constraint::Length(16)));
+    widths.push(Constraint::Fill(1));
     let empty = w.home.as_ref().map(|h| h.empty.clone()).unwrap_or_default();
-    list(frame, area, &w.accounts, &empty, table(&header, rows, &ACCOUNT_WIDTHS));
+    list(frame, area, &w.tokens, &empty, table(&header, rows, &widths));
 }
 
 fn subs(frame: &mut Frame, area: Rect, w: &Wallet) {
@@ -260,7 +266,13 @@ fn activity(frame: &mut Frame, area: Rect, w: &Wallet) {
                 // Of every token: the figure with its sign, and the token's name.
                 Cell::from(Line::from(format!("{} {}", a.figure, a.token_name)).right_aligned()).style(Style::new().fg(colour)),
                 // As it was written: not a place where a name is marked.
-                Cell::from(a.memo.clone()),
+                // A transfer that waited has two: what its sender said,
+                // then what was said on ending it.
+                Cell::from(match (a.sent_memo.is_empty(), a.memo.is_empty()) {
+                    (true, _) => a.memo.clone(),
+                    (false, true) => a.sent_memo.clone(),
+                    (false, false) => format!("{} / {}", a.sent_memo, a.memo),
+                }),
             ])
         })
         .collect();
@@ -321,8 +333,7 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
         .owned
         .rows
         .iter()
-        .map(|o| {
-            let t = &o.token;
+        .map(|t| {
             Row::new(vec![
                 Cell::from(t.label()).style(Style::new().add_modifier(Modifier::BOLD)),
                 Cell::from(format!("#{}", t.id)),
@@ -330,7 +341,15 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
                 right(&t.max_issued),
                 Cell::from(if t.unrecallable { "no" } else { "yes" }),
                 Cell::from(if t.icon_hash.is_empty() { "—" } else { "yes" }),
-                Cell::from(if o.ownership_pending { "offered to you: o accepts" } else { "yours" }),
+                Cell::from(if t.cancelled != 0 {
+                    "cancelled, to be removed"
+                } else if t.open_to_all {
+                    "anyone, for good"
+                } else if t.approves_holders {
+                    "those you approve"
+                } else {
+                    "anyone"
+                }),
             ])
         })
         .collect();
@@ -343,9 +362,9 @@ fn owned(frame: &mut Frame, area: Rect, w: &Wallet) {
         Constraint::Length(5),
         Constraint::Min(8),
     ];
-    let header = ["TOKEN", "NUMBER", "            ISSUED", "           AT MOST", "RECALLABLE", "ICON", "OWNERSHIP"];
+    let header = ["TOKEN", "NUMBER", "            ISSUED", "           AT MOST", "RECALLABLE", "ICON", "HOLDERS"];
     let [tokens, symbols] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
-    list(frame, tokens, &w.owned, "You own no token. n makes one.", table(&header, rows, &widths));
+    list(frame, tokens, &w.owned, "You issue no token. n makes one.", table(&header, rows, &widths));
     let free = match w.symbols.len() {
         0 => "  Your symbols on no token: none (y buys one for the token selected)".to_string(),
         _ => format!(
@@ -506,7 +525,8 @@ fn asking(frame: &mut Frame, area: Rect, approval: &crate::Approval, w: &Wallet)
         api::what::BALANCES => {
             lines.push(Line::from(vec![name(app), Span::styled(" asks to see your balances", HEAD)]));
             lines.push(Line::from(""));
-            lines.push(says!["  The app ", name(app), " asks the wallet which tokens you hold and how much of each."]);
+            lines.push(says!["  The app ", name(app), " wants to read, on this device: your balances;"]);
+            lines.push(Line::from("  which tokens you have accepted or rejected."));
             lines.push(Line::from("  It can read them whenever you use it; it cannot move anything."));
             lines.push(says!["  It asked while you were in the app ", name(asker), "."]);
             lines.push(Line::from(""));
@@ -647,39 +667,192 @@ fn confirm(frame: &mut Frame, area: Rect, f: &api::Form, w: &Wallet) {
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
-fn token(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
-    let name = w.of_token.first().map_or_else(|| token.label(), |r| r.token_name.clone());
+/// A token's facts, over its balances (i): its record's members, under
+/// the view's own labels.
+fn facts(frame: &mut Frame, area: Rect, w: &Wallet, token: &api::TokenInfo) {
+    let name = w.groups.as_ref().map_or_else(|| token.label(), |g| g.token_name.clone());
     let title = if token.symbol.is_empty() { format!(" {name} ") } else { format!(" Token {name} ") };
-    let inner = popup(frame, area, 110, 12 + 3 * w.of_token.len().min(10) as u16, &title);
-    // (A token's facts are its record's members, under the view's own
-    // labels; what is the user's of it is the plugin's rows.)
-    let mut lines = vec![
+    let inner = popup(frame, area, 110, 13, &title);
+    let lines = vec![
         Line::from(format!("  number        #{}", token.id)),
         Line::from(format!("  symbol        {}", if token.symbol.is_empty() { "(none)" } else { &token.symbol })),
         Line::from(format!("  decimals      {}", token.precision)),
         Line::from(format!("  issued        {}", token.issued)),
-        Line::from(format!("  burned        {}", token.burned)),
+        Line::from(format!("  retired       {}", token.retired)),
         Line::from(format!("  at most       {}", token.max_issued)),
         Line::from(format!("  recallable    {}", if token.unrecallable { "no" } else { "yes, by its issuer" })),
+        Line::from(format!(
+            "  cancellable   {}",
+            if token.cancelled != 0 {
+                "cancelled, to be removed"
+            } else if token.uncancellable {
+                "no"
+            } else {
+                "yes, by its issuer; balances are then gone"
+            }
+        )),
+        Line::from(if token.may_proxy == 0 {
+            "  run by        the network's own rules, for good".to_string()
+        } else {
+            format!(
+                "  run by        its issuer's contract ({}; may come to: {})",
+                tokens2_client_api::proxy::words(token.proxies),
+                tokens2_client_api::proxy::words(token.may_proxy)
+            )
+        }),
         Line::from(format!("  icon          {}", if token.icon_hash.is_empty() { "(none)" } else { "yes" })),
-        Line::from(""),
     ];
-    let mut group = "";
-    for row in w.of_token.iter().take(10) {
-        let shown = &row.shown;
-        if std::mem::replace(&mut group, &row.group) != row.group {
-            lines.push(Line::from(said(&format!("  {}", row.group), &shown.names, w)).style(DIM));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+/// The widths of a group's columns: the other account, the name, the amount.
+const PARTY: usize = 15;
+const NAME_COLUMN: usize = 32;
+const AMOUNT: usize = 16;
+
+fn padded(text: &str, width: usize) -> String {
+    format!("{text:<width$}")
+}
+
+/// ONE TOKEN'S BALANCES IN THREE GROUPS, as the plugin answers them: the
+/// user's own, what is held for the user, what the user holds for others.
+/// Each group is a table (the other account, the name, the amount, then
+/// what the row's terms let the user do, or who may move it); an empty
+/// group is the plugin's one line. The row the selection is on shows the
+/// rest of what the plugin says of it under it; its actions and their
+/// keys are on the line below the body.
+fn token(frame: &mut Frame, area: Rect, w: &Wallet) {
+    frame.render_widget(Clear, area);
+    let Some(g) = &w.groups else {
+        frame.render_widget(Paragraph::new("  …").style(DIM), area);
+        return;
+    };
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let width = (area.width as usize).min(2 + PARTY + NAME_COLUMN + AMOUNT);
+    let selected = w.token_rows().get(w.group_selected).map(|row| row.key.clone());
+    let mut picked_line = 0;
+    let mut lines: Vec<Line> = vec![Line::styled(format!("  {}", g.title), bold)];
+    if !g.to_claim.is_empty() {
+        lines.push(Line::from(said(&format!("  {}", g.to_claim), &g.names, w)).style(Style::new().fg(Color::Yellow)));
+    }
+    for note in &g.notes {
+        lines.push(Line::from(said(&format!("  {note}"), &g.names, w)).style(DIM));
+    }
+    // What is said of a row beside its figure: who may move it, then
+    // what its terms let the user do.
+    let beside = |row: &api::GroupRow| -> Vec<Span<'static>> {
+        let mut spans = Vec::new();
+        if !row.note.is_empty() {
+            spans.extend(said(&row.note, &row.names, w));
         }
-        let mut spans = vec![Span::raw(format!("    {}  {}", shown.what, shown.amount))];
-        for part in [&shown.detail, &shown.status] {
-            if !part.is_empty() {
-                spans.push(Span::raw("  ·  "));
-                spans.extend(said(part, &shown.names, w));
+        for action in &row.actions {
+            if !spans.is_empty() {
+                spans.push(Span::styled("  ·  ", DIM));
+            }
+            spans.push(Span::styled(action.label.clone(), if action.primary { bold } else { Style::new() }));
+        }
+        spans
+    };
+    // Under a row: its sentences always (fuel says what is credit and
+    // what waits); under the row the selection is on, also its memo as
+    // written and its terms as marks.
+    let under = |row: &api::GroupRow, picked: bool, lines: &mut Vec<Line>| {
+        let indent = " ".repeat(6);
+        for sentence in &row.detail {
+            lines.push(Line::from(said(&format!("{indent}{sentence}"), &row.names, w)).style(DIM));
+        }
+        if picked {
+            if !row.memo.is_empty() {
+                // As it was written: not a place where a name is marked.
+                lines.push(Line::from(format!("{indent}“{}”", row.memo)));
+            }
+            if !row.marks.is_empty() {
+                let mut spans = vec![Span::raw(indent.clone())];
+                for (i, mark) in row.marks.iter().enumerate() {
+                    if i > 0 {
+                        spans.push(Span::styled("  ·  ", DIM));
+                    }
+                    let style = match mark.tone.as_str() {
+                        "frozen" => Style::new().fg(Color::LightRed),
+                        "order" => Style::new().fg(Color::Cyan),
+                        _ => DIM,
+                    };
+                    spans.extend(said(&mark.text, &row.names, w).into_iter().map(|span| if span.style == NAME { span } else { span.style(style) }));
+                }
+                lines.push(Line::from(spans));
             }
         }
-        lines.push(Line::from(spans));
+    };
+    for group in [&g.yours, &g.held_for_you, &g.held_by_you] {
+        // The group's heading, with what it adds up to at the amounts' column.
+        let total = if group.total_note.is_empty() { group.total.clone() } else { format!("{} {}", group.total, group.total_note) };
+        let head = if group.role.is_empty() { group.heading.clone() } else { format!("{}  {}", group.heading, group.role) };
+        // The user's own balance, where it has no rows of its own under
+        // it, is this line: it can be stepped onto like a row.
+        let own_line = group.id == api::group::YOURS && group.rows.is_empty();
+        let picked = own_line && selected.as_deref() == Some(g.balance.key.as_str());
+        if picked {
+            picked_line = lines.len();
+        }
+        let pad = width.saturating_sub(2 + head.chars().count() + total.chars().count()).max(2);
+        let mut spans = vec![
+            Span::raw(if picked { "› " } else { "  " }),
+            Span::styled(group.heading.clone(), HEAD),
+            Span::styled(if group.role.is_empty() { String::new() } else { format!("  {}", group.role) }, DIM),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(total, bold),
+        ];
+        if own_line {
+            let said_beside = beside(&g.balance);
+            if !said_beside.is_empty() {
+                spans.push(Span::raw("   "));
+                spans.extend(said_beside);
+            }
+        }
+        lines.push(Line::from(spans).style(if picked { PICK } else { Style::new() }));
+        if own_line {
+            under(&g.balance, picked, &mut lines);
+        }
+        if !group.empty.is_empty() {
+            lines.push(Line::styled(format!("    {}", group.empty), DIM));
+        }
+        if !group.rows.is_empty() {
+            lines.push(Line::styled(
+                format!("    {}{}{:>AMOUNT$}", padded(&group.party_heading, PARTY), padded(&group.name_heading, NAME_COLUMN - 2), group.amount_heading),
+                DIM,
+            ));
+        }
+        for row in &group.rows {
+            let picked = selected.as_deref() == Some(row.key.as_str());
+            if picked {
+                picked_line = lines.len();
+            }
+            let mut spans = vec![Span::raw(if picked { "  › " } else { "    " })];
+            if row.party.is_empty() {
+                spans.push(Span::raw(" ".repeat(PARTY)));
+            } else {
+                spans.push(name(&row.party));
+                spans.push(Span::raw(" ".repeat(PARTY.saturating_sub(row.party.chars().count() + 1))));
+            }
+            // (A name that begins with what somebody wrote is shown as it
+            // is: not a place where an account is marked.)
+            spans.push(Span::styled(padded(&row.name, NAME_COLUMN - 2), bold));
+            spans.push(Span::raw(format!("{:>AMOUNT$}", row.figure)));
+            let said_beside = beside(row);
+            if !said_beside.is_empty() {
+                spans.push(Span::raw("   "));
+                spans.extend(said_beside);
+            }
+            lines.push(Line::from(spans).style(if picked { PICK } else { Style::new() }));
+            under(row, picked, &mut lines);
+        }
     }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    if !g.more.is_empty() {
+        lines.push(Line::styled(format!("  {}", g.more), DIM));
+    }
+    // The row the selection is on stays in sight.
+    let scroll = (picked_line as u16 + 3).saturating_sub(area.height);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((scroll, 0)), area);
 }
 
 pub fn wallet(frame: &mut Frame, w: &Wallet) {
@@ -774,9 +947,10 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
 
     // The row the selection is on, in full: a table's column cuts a
     // sentence, this line has the screen's width.
+    let subs = w.subs();
     let selected = match (&w.mode, w.tab) {
-        (Mode::Normal, Tab::Balances) => w.accounts.current().map(|r| &r.shown),
         (Mode::Normal, Tab::Waiting) => w.waiting.current().map(|r| &r.shown),
+        (Mode::Normal, Tab::Subs) => subs.get(w.sub_selected.min(subs.len().saturating_sub(1))).map(|r| &r.shown),
         _ => None,
     };
     if let Some(shown) = selected {
@@ -790,17 +964,22 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
             }
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), about);
+    } else if let (Mode::Normal, Tab::Balances, Some(token)) = (&w.mode, w.tab, w.tokens.current()) {
+        // What waits of the token the selection is on, in full.
+        let mut spans = vec![Span::raw("  ")];
+        spans.extend(said(&token.to_claim, &token.names, w));
+        frame.render_widget(Paragraph::new(Line::from(spans)), about);
     }
 
     // What can be done to the row the selection is on: the plugin's
     // actions, each with the key this view gives it.
-    let row_actions = w.actions();
-    if !row_actions.is_empty() && matches!(w.mode, Mode::Normal) {
-        let keys = crate::action_keys(row_actions, crate::RESERVED);
+    let (row_actions, reserved) = w.actions();
+    if !row_actions.is_empty() && matches!(w.mode, Mode::Normal | Mode::Token(_)) && !w.facts {
+        let keys = crate::action_keys(&row_actions, reserved);
         let mut spans = vec![Span::raw("  ")];
         for (action, key) in row_actions.iter().zip(keys) {
             // (On Waiting the keys are the screen's own: a, d, c.)
-            if w.tab == Tab::Balances {
+            if matches!(w.mode, Mode::Token(_)) {
                 spans.push(Span::styled(format!("{key} "), HEAD));
             }
             spans.push(Span::styled(format!("{}   ", action.label), if action.primary { Style::new().add_modifier(Modifier::BOLD) } else { DIM }));
@@ -810,7 +989,8 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
 
     // The foot: the command line, or what the last command came to.
     let below = match w.tab {
-        Tab::Balances | Tab::Subs => more(&w.accounts),
+        Tab::Balances => more(&w.tokens),
+        Tab::Subs => more(&w.accounts),
         Tab::Waiting => more(&w.waiting),
         Tab::Activity => more(&w.activity),
         Tab::Requests => more(&w.requests),
@@ -843,7 +1023,12 @@ pub fn wallet(frame: &mut Frame, w: &Wallet) {
 
     match &w.mode {
         Mode::Form(ticket) => form(frame, body, ticket, w),
-        Mode::Token(t) => token(frame, body, w, t),
+        Mode::Token(t) => {
+            token(frame, body, w);
+            if w.facts {
+                facts(frame, body, w, t);
+            }
+        }
         Mode::Confirm(f) => confirm(frame, body, f, w),
         _ => {}
     }

@@ -969,8 +969,29 @@ impl AdminOptions {
         out
     }
 
-    /// `Err` is x-admin's message for an option it does not know ("Unknown
-    /// option: ..."), with which the C++ node does not come up.
+    /// The keys of the config file that neither the node nor x-admin knows,
+    /// in order of name. They do not stop the node (x-admin logs a warning
+    /// for each when the node starts, "Unknown option in the config file:
+    /// ..."; a node without services says it itself), and their lines stay
+    /// in the file when the node rewrites it.
+    pub fn unknown_keys(service: &ServiceConfig) -> Vec<&str> {
+        service
+            .config
+            .keys()
+            .map(String::as_str)
+            .filter(|key| !matches!(*key, "p2p" | "host" | "peer"))
+            .collect()
+    }
+
+    /// x-admin's warning for a key of [`AdminOptions::unknown_keys`]
+    pub fn unknown_key_warning(key: &str) -> String {
+        format!("Unknown option in the config file: {key} (ignored; the line is kept)")
+    }
+
+    /// `Err` is x-admin's message for an argument of the command line it
+    /// does not know ("Unknown option: ..."), with which the node does not
+    /// come up. A key of the config file it does not know is not an error
+    /// ([`AdminOptions::unknown_keys`]).
     pub fn of(service: &ServiceConfig) -> Result<AdminOptions, String> {
         fn truth(value: &str, default: bool) -> bool {
             match value {
@@ -1021,7 +1042,10 @@ impl AdminOptions {
                 "p2p" => result.p2p = items(field).and_then(|l| l.last()).is_some_and(|v| truth(v, false)),
                 "host" => result.hosts = items(field).map(<[String]>::to_vec).unwrap_or_default(),
                 "peer" => result.peers = items(field).map(<[String]>::to_vec).unwrap_or_default(),
-                _ => return Err(format!("Unknown option: {key}")),
+                // A key of the config file that nobody knows does not
+                // stop the node (gofractally/psibase#2389; x-admin, the
+                // same): [`AdminOptions::unknown_keys`] is what to say.
+                _ => {}
             }
         }
         let (mut hosts, mut peers) = (Vec::new(), Vec::new());
@@ -1760,9 +1784,19 @@ mod tests {
         assert_eq!(stripped.argv.as_deref().unwrap(), ["--host", "h", "--p2p"]);
         assert!(!stripped.config.contains_key("peer") && stripped.config.contains_key("host"));
         assert_eq!(AdminOptions::of(&stripped).unwrap().peers, Vec::<String>::new());
+        // A key of the config file that nobody knows is not an error
+        // (gofractally/psibase#2389): it is named, for a warning, and the
+        // options x-admin does know are read as if it were not there.
+        let odd = service(&["--p2p"], &[("Producer", &["x"]), ("host", &["h1"]), ("no-such-option", &["1", "2"])]);
         assert_eq!(
-            AdminOptions::of(&service(&[], &[("Producer", &["x"])])).unwrap_err(),
-            "Unknown option: Producer"
+            AdminOptions::of(&odd).unwrap(),
+            AdminOptions { p2p: true, hosts: vec!["h1".into()], peers: vec![] }
         );
+        assert_eq!(AdminOptions::unknown_keys(&odd), ["Producer", "no-such-option"]);
+        assert_eq!(
+            AdminOptions::unknown_key_warning("Producer"),
+            "Unknown option in the config file: Producer (ignored; the line is kept)"
+        );
+        assert!(AdminOptions::unknown_keys(&service(&["--no-such"], file)).is_empty());
     }
 }

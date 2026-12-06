@@ -191,23 +191,25 @@ without a command, which is refused ("Missing command"): a node with a pipe
 logger cannot be reconfigured through x-admin without re-entering the
 command. Kept, and worth fixing in both.
 
-## The logging core (`core.rs`): what is not done
+## The logging core (`core.rs`, `rotation.rs`, `stream.rs`)
 
-The acceptance of this task is about configuration and formats. The core
-is enough to write records to the configured loggers and no more:
+Written out as a contract in `rust/node/psinode/LOGGING.md` (gap 6 of the
+Rust node's parity list, gofractally/psibase#2389): the logger types and
+keys, every attribute and where it comes from, the file logger's rotation
+and collection rules against Boost's, the admin log stream's protocol and
+its source side, what a record costs, and each place where this differs
+from the C++ on purpose.
 
 | | C++ (Boost.Log) | Here |
 |---|---|---|
 | console | `std::clog`, flushed | the same |
-| file | name patterns (`%N`, `%Y%m%d`...), rotation by size and time, a collector that enforces `maxFiles` / `maxSize`, scanning for old files | appends to `filename` if it has no `%`; **no rotation, no patterns, no collection**; `rotationTime` is checked, not acted on |
+| file | name patterns, rotation by size and time, a collector that enforces `maxFiles` / `maxSize`, scanning for old files | the same (`rotation.rs`), with the differences LOGGING.md section 5 lists |
 | local | one datagram per record | the same |
 | pipe | `/bin/sh -c`, working directory the database directory | the same |
-| reconfiguration while running (`update_sink`: keep the open file, restart the command only if it changed) | yes | no: make a new `Core` |
-| the HTTP log stream (`LogReader`, `LogQueue`) | yes | only its configuration (`LogReaderConfig`) |
-| loggers with attributes (channel loggers, scoped attributes, `PSIBASE_LOG_CONTEXT_BLOCK`) | Boost sources | `Record::new(...).with(...)`; no logger objects yet |
-
-The tasks that port the code that logs (plan T17 onward) will want logger
-objects that carry attributes; they are a layer over `Record`.
+| reconfiguration while running (`update_sink`) | yes | `Logger::reload`: the set is replaced at once; a logger that writes to the same thing keeps it open |
+| the HTTP log stream (`LogReader`, `LogQueue`) | yes, unbounded | the source side: a bounded queue for each reader, with a marker for what was dropped (`stream.rs`). Not attached to a WebSocket |
+| loggers with attributes (channel loggers, scoped attributes, `PSIBASE_LOG_CONTEXT_BLOCK`) | Boost sources | `scope.rs`: attributes of what the thread is doing; `Record::new(...).with(...)` |
+| a record nobody wants | the core's shared lock, the attribute set, every sink's filter | one atomic load (`Logger::wants`) |
 
 ## How to run
 

@@ -9,6 +9,11 @@ publish.workspace = true
 
 [package.metadata.psibase]
 flags = ["isPrivileged"]
+# This service answers its own host: the terms page of the network's token
+# (`/token/psi/terms`). Everything else on the host is its site's.
+server = "genesis"
+# The site: the issuer's own text for its token, which the terms page shows.
+data = [{ src = "site", dst = "/" }]
 # Each step runs as the service whose authority it needs.
 postinstall = [
     { sender = "genesis", service = "genesis", method = "create_token" },
@@ -32,6 +37,7 @@ psibase.workspace = true
 psibase_service.workspace = true
 psibase-user-workspace-hack.workspace = true
 serde.workspace = true
+tokens2-terms = { path = "../../Tokens2/terms", version = "0.29.0" }
 
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
@@ -39,6 +45,7 @@ Homepage = "0.29.0"
 HttpServer = "0.29.0"
 Nft = "0.29.0"
 Producers = "0.29.0"
+Sites = "0.29.0"
 Symbol = "0.29.0"
 Tokens2 = "0.29.0"
 Transact = "0.29.0"

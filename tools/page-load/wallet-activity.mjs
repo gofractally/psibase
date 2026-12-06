@@ -197,37 +197,47 @@ const verify = {
         // No list has a count; one that says there is more is reported
         // with a "+".
         const list = (name, fields) => `${name}(user: "${USER}", first: 100) { edges { node { ${fields} } } pageInfo { hasNextPage } }`;
-        const w = await ask(page, `{ ${list("holdings", "tokenId own state token { precision }")} ${list("waitingForMe", "tokenId trustee amount")} ${list("waitingFromMe", "tokenId beneficiary amount")} }`);
+        // Two lists (gofractally/psibase#2404): `mine`, the rows the account
+        // is the beneficiary of (its own balances: itself the trustee, kind
+        // 0; what waits for it: kind 1), and `heldByMe`, the rows it is the
+        // trustee of for somebody else (what it sent that waits: kind 1).
+        const w = await ask(page, `{ ${list("mine", "tokenId trustee beneficiary kind amount terms token { precision }")} ${list("heldByMe", "tokenId trustee beneficiary kind amount")} }`);
         if (w.errors) return { error: w.errors[0].message };
         const rows = (name) => w.data[name].edges.map((edge) => edge.node);
-        const count = (name) => `${rows(name).length}${w.data[name].pageInfo.hasNextPage ? "+" : ""}`;
+        const count = (name, rowsOfIt) => `${rowsOfIt.length}${w.data[name].pageInfo.hasNextPage ? "+" : ""}`;
+        const balances = rows("mine").filter((r) => r.kind === 0 && r.trustee === USER);
+        const WAITS = 1; // the kind of a transfer that waits
         const out = {
-            balances: count("holdings"),
-            precisions: rows("holdings").map((h) => h.token.precision).sort((a, b) => a - b),
-            waitingForAccount: count("waitingForMe"),
-            awaitingOthers: count("waitingFromMe"),
-            // Per token since #2325 (0 ask, 1 accept, 2 reject): the tokens the account accepts without being asked.
-            autoAccept: rows("holdings").filter((h) => h.state === 1).map((h) => `#${h.tokenId}`).join(", ") || "none",
+            balances: count("mine", balances),
+            precisions: balances.map((r) => r.token.precision).sort((a, b) => a - b),
+            waitingForAccount: count("mine", rows("mine").filter((r) => r.kind === WAITS)),
+            awaitingOthers: count("heldByMe", rows("heldByMe").filter((r) => r.kind === WAITS)),
+            // Per token: the tokens the account accepts without being asked (bit 4 of its own balance's terms, and not 16, which rejects).
+            autoAccept: balances.filter((r) => (r.terms & 20) === 4).map((r) => `#${r.tokenId}`).join(", ") || "none",
             history: { entries: 0, byKind: {}, counterparties: new Set(), tokens: new Set(), firstPageBytes: 0 },
         };
         let before = "";
         for (let pageNo = 0; pageNo < 200; pageNo++) {
-            const h = await ask(page, `{ history(user: "${USER}", last: 100${before ? `, before: "${before}"` : ""}) { edges { cursor node { tokenId kind a b amount } } pageInfo { hasPreviousPage } } }`);
+            // One entry is one movement: from the address `a` holds for `b` (kind `fromKind`) to the one `c` holds for `d` (`toKind`).
+            const h = await ask(page, `{ history(user: "${USER}", last: 100${before ? `, before: "${before}"` : ""}) { edges { cursor node { tokenId a b c d fromKind toKind amount } } pageInfo { hasPreviousPage } } }`);
             if (h.errors) return { ...out, error: h.errors[0].message };
             const edges = h.data.history.edges;
             for (const { node } of edges) {
                 out.history.entries++;
-                const dir = node.a === USER ? "a = the account" : node.b === USER ? "b = the account" : "other";
-                const k = `kind ${node.kind}, ${dir}`;
+                // Kinds: 0 a balance, 1 a transfer that waits, 2 unissued (a mint leaves it), 3 retired (a burn arrives there), 16 up a trustee's.
+                const left = node.a === USER || node.b === USER;
+                const came = node.c === USER || node.d === USER;
+                const dir = left && came ? "between the account's addresses" : left ? "left the account's" : came ? "came to the account's" : "other";
+                const k = `kind ${node.fromKind} to kind ${node.toKind}, ${dir}`;
                 out.history.byKind[k] = (out.history.byKind[k] || 0) + 1;
-                for (const who of [node.a, node.b]) if (who && who !== USER) out.history.counterparties.add(who);
+                for (const who of [node.a, node.b, node.c, node.d]) if (who && who !== USER) out.history.counterparties.add(who);
                 out.history.tokens.add(node.tokenId);
             }
             if (!h.data.history.pageInfo.hasPreviousPage || !edges.length) break;
             // newest first is asked with `last`; the oldest edge of the page is where the next one ends
             before = edges.map((e) => e.cursor).sort((a, b) => Number(a) - Number(b))[0];
         }
-        const first = await ask(page, `query { history(user: "${USER}", last: 25) { edges { cursor node { block { blockTime } tokenId kind a b amount memo sub } } pageInfo { hasPreviousPage } } }`);
+        const first = await ask(page, `query { history(user: "${USER}", last: 25) { edges { cursor node { block { blockTime } tokenId a b c d fromKind toKind fromTag toTag amount flags memo by } } pageInfo { hasPreviousPage } } headBlock }`);
         out.history.firstPageBytes = first.bytes;
         out.history.counterparties = out.history.counterparties.size;
         out.history.tokens = out.history.tokens.size;

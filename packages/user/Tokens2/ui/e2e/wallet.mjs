@@ -20,6 +20,8 @@ const pwHome =
     process.env.PLAYWRIGHT_CORE ??
     path.join(os.homedir(), "psibase-page-load/tools/page-load");
 import { findCli } from "./chain-cli.mjs";
+import { act, heldBy, heldFor, noRows, openRow, rowButton, rowFigureIs, rows } from "./groups.mjs";
+import { WAITING_LINE, claimWelcome, welcomeWaits } from "./welcome.mjs";
 
 const { chromium, request } = createRequire(path.join(pwHome, "package.json"))(
     "playwright-core",
@@ -94,7 +96,7 @@ const watchPage = (p, page) => {
     page.on("request", (r) => {
         if (r.method() !== "POST" || !r.url().includes("/graphql")) return;
         const body = r.postData() ?? "";
-        if (/\b(holdings|heldForMe|waitingForMe|waitingFromMe)\s*\(/.test(body)) p.walletOverHttp.push(`${r.url()} ${body.slice(0, 80)}`);
+        if (/\b(mine|heldByMe)\s*\(/.test(body)) p.walletOverHttp.push(`${r.url()} ${body.slice(0, 80)}`);
     });
     page.on("response", (r) => {
         if (r.status() >= 400)
@@ -227,14 +229,27 @@ const nav = async (page, label) => {
 };
 const toast = (page, text, timeout = T) =>
     page.locator("[data-sonner-toast]").filter({ hasText: text }).first().waitFor({ timeout });
-/** A part of a screen, by what it is. */
+/**
+ * A part of a screen, by what it is. ("Waiting for you" and "Awaiting
+ * acceptance" are parts of ACTIVITY, where what waits of every token is
+ * pinned above the list. On a token's own screen what waits and what is
+ * held are rows of its three groups: see below.)
+ */
 const PARTS = {
     "Waiting for you": "waiting-for-you",
     "Awaiting acceptance": "awaiting-acceptance",
     "Your tokens": "your-tokens",
-    "Held for you": "held-for-you",
     History: "history",
 };
+// A TOKEN'S SCREEN: its balances in three groups (groups.mjs).
+/** The payments that wait for the user: rows under HELD FOR YOU. */
+const waitingRows = (page) => rows(main(page), "held-for-you", { what: "waiting" });
+/** The payments the user sent that wait: rows under HELD BY YOU FOR OTHERS. */
+const sentRows = (page) => rows(main(page), "held-by-you", { what: "waiting" });
+/** What somebody keeps for the user (not fuel, not a payment that waits): rows under HELD FOR YOU. */
+const holdingRows = (page) => rows(main(page), "held-for-you", { what: "holding" });
+/** One of a token's three figures on its row of the list: "held-for-you", "held-by-you". */
+const rowFigure = (page, id, which) => tokenRow(page, id).locator(`[data-testid="token-${which}"]`);
 const card = (page, title) => main(page).locator(`[data-testid="${PARTS[title]}"]`);
 /** That part is not on the screen (any more). */
 const none = (page, title, timeout = T) => card(page, title).waitFor({ state: "detached", timeout });
@@ -346,6 +361,9 @@ const signUp = async (p, name) => {
     const end = Date.now() + 90000;
     let approved = false;
     let created = false;
+    let how = false;
+    let named = false;
+    let kept = false;
     while (!onApp()) {
         if (Date.now() > end) throw new Error("sign-up did not reach the wallet");
         if (!approved && (await visible("#login"))) {
@@ -355,6 +373,22 @@ const signUp = async (p, name) => {
         } else if (!created && (await visible("#acct-create:not([disabled])"))) {
             await page.click("#acct-create");
             created = true;
+        } else if (!how && new URL(page.url()).host.startsWith("x-signup.") && (await visible("#providers button"))) {
+            // The sign-up service's own first page: the ways it offers
+            // (gofractally/psibase#2390). The first is taken.
+            await page.click("#providers button >> nth=0");
+            how = true;
+        } else if (!named && new URL(page.url()).host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
+            // Its second: the username, and the button that goes on to
+            // the passkey.
+            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
+            await page.waitForSelector("#create:not([disabled])", { timeout: T });
+            await page.click("#create");
+            named = true;
+        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
+            // A passkey that gives no secret: its password, shown once.
+            await page.click("#fb-kept");
+            kept = true;
         }
         await page.waitForTimeout(250);
     }
@@ -438,17 +472,60 @@ await step("0a", `A signs up as ${A} and lands on the wallet`, a, async () => {
 await step("0b", `B signs up as ${B} and lands on the wallet`, b, async () => {
     await signUp(b, B);
 });
-// On a network that bills from its boot, somebody who signs up starts
-// with 100.0000 of the network's token and a buffer of fuel.
+// On a network that bills from its boot, somebody who signs up is SENT
+// 100.0000 of the network's token and given a buffer of fuel. The sign-up
+// accepts nothing for them (gofractally/psibase#2404): the 100.0000 wait,
+// held by genesis, their own balance is 0.0000, and they have not accepted
+// the token. The fuel is held by vserver and needs no acceptance.
 const PSI = cli?.networkToken() || 0;
+/** An amount of a token with 4 decimal places as the wallet writes it, to its smallest unit and back. */
+const units4 = (text) => Number(text.replace(/[^\d]/g, ""));
+const amount4 = (units) => {
+    const text = String(units).padStart(5, "0");
+    return `${text.slice(0, -4).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${text.slice(-4)}`;
+};
 if (PSI) {
-    await step("0c", "a new account starts with 100.0000 of the network's token, accepted, with nothing waiting, and with fuel held for it", b, async (page) => {
+    await step("0c", "a new account has 0.0000 of the network's token of its own and has NOT accepted it: 100.0000 waits from genesis, and the wallet says that accepting PSI's terms claims it; fuel is held for it", b, async (page) => {
+        // The first screen: PSI's row says both figures.
         const row = tokenRow(page, PSI);
         await row.locator('[data-testid="token-name"]', { hasText: "PSI" }).waitFor({ timeout: 60000 });
-        await row.getByText("100.0000", { exact: true }).waitFor({ timeout: T });
-        if (await banner(page).count()) throw new Error("something waits to be accepted");
-        const held = (await row.innerText()).replace(/\s+/g, " ").match(/([\d,]+\.\d{4}) held by vserver/);
-        if (!held || !/[1-9]/.test(held[1])) throw new Error(`no fuel is shown as held for it: ${(await row.innerText()).replace(/\s+/g, " ")}`);
+        await row.locator('[data-testid="token-amount"]').getByText("0.0000", { exact: true }).waitFor({ timeout: T });
+        const says = (await row.locator('[data-testid="token-waiting"]').innerText()).replace(/\s+/g, " ").trim();
+        if (says !== WAITING_LINE) throw new Error(`the row says "${says}", not "${WAITING_LINE}"`);
+        // The row's three figures: yours 0.0000; held for you, the welcome
+        // and the fuel together; held by you, nothing.
+        const heldForYou = units4((await row.locator('[data-testid="token-held-for-you"]').innerText()).trim());
+        if (!(heldForYou > 1000000)) throw new Error(`the row does not show the welcome and the fuel as held for it: ${(await row.innerText()).replace(/\s+/g, " ")}`);
+        await row.locator('[data-testid="token-held-by-you"]').getByText("0.0000", { exact: true }).waitFor({ timeout: T });
+        const held = [null, amount4(heldForYou - 1000000)];
+        // The newest thing that needs a decision is a banner, with its memo.
+        await banner(page).getByText("genesis sent you 100.0000 PSI").waitFor({ timeout: T });
+        await banner(page).getByText("Welcome").waitFor({ timeout: T });
+        const file = await snap(b, "new-account");
+        // PSI's own screen: 0.0000, not accepted (the accept step, naming
+        // genesis and linking to its terms page), and the payment that
+        // waits, to be taken only with the acceptance.
+        await tokenRow(page, PSI).click();
+        await welcomeWaits(page, { root, psi: PSI });
+        // Nothing to send: the Send page says so, and where the rest is.
+        await nav(page, "Send");
+        await see(page, "You have no tokens to send yet.");
+        const hint = (await main(page).locator('[data-testid="send-waiting-to-claim"]').innerText()).replace(/\s+/g, " ").trim();
+        if (hint !== `PSI: ${WAITING_LINE}.`) throw new Error(`the Send page says "${hint}"`);
+        await nav(page, "Wallet");
+        return `fuel at sign-up: ${held[1]} PSI; ${file}; ${await snap(b, "new-account-psi")}`;
+    });
+    await step("0d", "A and B each accept PSI and claim the welcome payment on PSI's screen (one press: the acceptance and the claim), and choose to take PSI in automatically from now on: each has 100.0000 and nothing waits", null, async () => {
+        const out = [];
+        for (const p of [a, b]) {
+            await tokenRow(p.page, PSI).click();
+            out.push(`${p.label}: ${await claimWelcome(p.page, { root, psi: PSI })}`);
+            await nav(p.page, "Wallet");
+            const row = tokenRow(p.page, PSI);
+            await row.locator('[data-testid="token-amount"]').getByText("100.0000", { exact: true }).waitFor({ timeout: T });
+            if (await row.locator('[data-testid="token-waiting"]').count()) throw new Error(`${p.label}'s row still says something waits`);
+            if (await banner(p.page).count()) throw new Error(`something still waits for ${p.label}`);
+        }
         // This script sends hundreds of transactions from each of the two:
         // they are given fuel from the treasury, so that what follows tests
         // the wallet and not what fuel costs. The gift itself is not touched.
@@ -457,7 +534,7 @@ if (PSI) {
         // And the symbol service, which this script acts as from the
         // command line: a service's own transactions are paid for too.
         cli.fuel("symbol");
-        return `fuel at sign-up: ${held[1]} PSI; ${await snap(b, "new-account")}`;
+        return out.join("; ");
     });
 }
 if (results.some((r) => !r.ok)) {
@@ -498,8 +575,8 @@ await step("4a", "the supervisor's frame, not the page, opens the socket to x-ev
     const q = readQuery(out[1]);
     if (!q || q.service !== TOKENS2 || q.target !== "/graphql")
         throw new Error("the second message is not one query to tokens2: " + describeFrames(sock));
-    // The wallet: the first page of each of A's four lists, in one query.
-    for (const list of ["holdings", "heldForMe", "waitingForMe", "waitingFromMe"])
+    // The wallet: the first page of each of A's two lists, in one query.
+    for (const list of ["mine", "heldByMe"])
         if (!q.body.includes(`${list}(user: "${A}", first: 100)`)) throw new Error(`the query does not ask for A's ${list}: ` + q.body.slice(0, 160));
     if (q.body.includes(readToken(out[0]))) throw new Error("the query carries the token");
     // The node's answer (a packed QueryResult: [u32 14], the size of its
@@ -526,11 +603,10 @@ await step("4a", "the supervisor's frame, not the page, opens the socket to x-ev
 });
 
 /**
- * A creates a token on the issuer's page and gives its number. If its
- * ownership waits to be accepted, the wallet's "Accept ownership" is used,
- * and `notes` says so.
+ * A creates a token on the issuer's page and gives its number. Whoever
+ * creates a token is its issuer at once, for good: there is no ownership
+ * to accept, and the page must not offer any.
  */
-const ownershipNotes = [];
 const createToken = async (page, precision, max) => {
     await nav(page, "Issue");
     await see(page, "Create a token");
@@ -547,12 +623,7 @@ const createToken = async (page, precision, max) => {
         id = Number(all.find((t) => !known.has(t)) ?? 0);
         if (!id) await page.waitForTimeout(250);
     }
-    const waiting = main(page).locator(`[data-testid="pending-ownership"][data-token="${id}"]`);
-    if (await waiting.count()) {
-        ownershipNotes.push(`Token #${id}: ownership waited and was accepted with the wallet's "Accept ownership" button`);
-        await waiting.getByRole("button", { name: "Accept ownership" }).click();
-        await toast(page, "You own the token");
-    }
+    if (await main(page).getByRole("button", { name: "Accept ownership" }).count()) throw new Error("the page offers to accept an ownership: a token's issuer is the account that created it");
     await main(page).locator(`[data-testid="owned-token"][data-token="${id}"]`).getByRole("button", { name: "Mint" }).waitFor({ timeout: T });
     return id;
 };
@@ -564,13 +635,17 @@ const mint = async (page, id, amount) => {
     await toast(page, "Minted into your balance");
 };
 
-await step("3a.1", "A creates a token with 4 decimal places and owns it", a, async (page) => {
+await step("3a.1", "A creates a token with 4 decimal places and is its issuer at once: the token names A as its issuer, and says A cannot see others' balances of it", a, async (page) => {
     await nav(page, "Issue");
     await see(page, "Create a token");
     await snap(a, "issue-empty");
     token = await createToken(page, "4", "1000000");
+    const mine = main(page).locator(`[data-testid="owned-token"][data-token="${token}"]`);
+    // Created without letting its issuer see all (the switch was left off).
+    await mine.locator('[data-testid="not-seen"]').waitFor({ timeout: T });
+    await mine.getByText("The issuer cannot see your balance and transfers of this token").first().waitFor({ timeout: T });
     a.loads = 0;
-    return `Token #${token}${ownershipNotes.length ? " (ownership had to be accepted: see the end)" : ", owned at once"}; ${await snap(a, "issue-owned")}`;
+    return `Token #${token}, issued by ${A}; ${await snap(a, "issue-owned")}`;
 });
 
 await step("3a.3", "A mints 1000 and the home screen lists the token with 1,000.0000, without a reload", a, async (page) => {
@@ -641,12 +716,16 @@ await step("3b.1", "A sends 25.5 to B with a memo; A is taken to the token, wher
     await main(page).getByRole("button", { name: "Send", exact: true }).click();
     await toast(page, "Sent");
     bal.a -= 255000;
-    const sent = card(page, "Awaiting acceptance");
-    await sent.getByText(`You sent ${B}`).waitFor({ timeout: T });
-    await sent.getByText("25.5000").waitFor({ timeout: T });
-    await sent.getByText(`Waiting for ${B} to accept`).waitFor({ timeout: T });
-    // What the sender said it is for is shown with it.
-    await sent.locator('[data-testid="pending-memo"]', { hasText: "lunch on friday" }).waitFor({ timeout: T });
+    // Under HELD BY YOU FOR OTHERS: B, what A said it is for and that it
+    // waits, the amount, and the way to take it back.
+    const sent = heldBy(main(page), B, { what: "waiting" });
+    await sent.locator('[data-testid="row-party"]').getByText(B, { exact: true }).waitFor({ timeout: T });
+    await sent.locator('[data-testid="row-name"]').getByText("lunch on friday · waiting", { exact: true }).waitFor({ timeout: T });
+    await rowFigureIs(sent, "25.5000");
+    await rowButton(sent, "Take back").waitFor({ timeout: T });
+    // What the sender said it is for is there whole, with the row's terms.
+    await openRow(sent);
+    await sent.locator('[data-testid="waiting-memo"]').getByText("lunch on friday").waitFor({ timeout: T });
     await balanceIs(page, amount(bal.a));
     return await snap(a, "token-awaiting");
 });
@@ -656,7 +735,8 @@ await liveStep("3b.2", "B, with the wallet open and no reload, is told on the ho
     await banner(page).getByText("lunch on friday").waitFor({ timeout: T });
     await banner(page).getByText("Tap to accept or decline").waitFor({ timeout: T });
     // B holds none of it yet: the token is on the list all the same.
-    await tokenRow(page, token).getByText("+25.5000 waiting").waitFor({ timeout: T });
+    await rowFigure(page, token, "held-for-you").getByText("25.5000", { exact: true }).waitFor({ timeout: T });
+    await tokenRow(page, token).locator('[data-testid="token-waiting"]').getByText(`25.5000 waiting from @${A}: accept Token #${token}'s terms to claim it`).waitFor({ timeout: T });
     await see(page, "1 transfer waiting for you");
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     console.log(`     B's socket: ${describeFrames(eventsSocket(b)).slice(-300)}`);
@@ -681,19 +761,61 @@ await step("3d.1", "B's Activity shows what is waiting pinned above the list", b
  * in the page, where the transfer stood, and not in a corner of it.
  */
 const offer = (page, id = token) => main(page).locator(`[data-testid="always-accept-offer"][data-token="${id}"]`);
+/** The step before a token can be held: who issues it, the issuer's rights, the way to accept it. */
+const acceptPanel = (page, id) => main(page).locator(`[data-testid="accept-token"][data-token="${id}"]`);
+/** One right of the issuer on that panel: held or given up, and in these words. */
+const right = async (panel, key, held, text) => {
+    const line = panel.locator(`[data-testid="issuer-right-${key}"]`);
+    await line.getByText(text).waitFor({ timeout: T });
+    if ((await line.getAttribute("data-held")) !== String(held)) throw new Error(`the issuer's right "${key}" is marked ${held ? "given up" : "held"}, and should be ${held ? "held" : "given up"}`);
+};
 const cornerOffers = (page) => page.locator("[data-sonner-toast]").filter({ hasText: "Always accept" }).count();
-await step("3b.3", "B taps the banner, which opens the token; B accepts there; the balance shows 25.5000, no reload; B is asked whether to always accept this token, or just this once", b, async (page) => {
+await step("3b.2", "B taps the banner, which opens the token: B has not accepted it, and before anything can be claimed the page names the issuer, says each right the issuer holds, and links to the issuer's own site", b, async (page) => {
     await banner(page).click();
-    const waiting = card(page, "Waiting for you");
-    await waiting.getByText(`${A} sent you 25.5000`).waitFor({ timeout: T });
-    // Accepting a token for the first time is agreeing to its terms, and says so.
-    await waiting.getByText("accepting it is agreeing to its terms").waitFor({ timeout: T });
+    const panel = acceptPanel(page, token);
+    await panel.waitFor({ timeout: T });
+    if ((await panel.getAttribute("data-refused")) !== "false") throw new Error("the panel says the issuer rejected B");
+    if ((await panel.locator('[data-testid="token-issuer"]').innerText()).trim() !== A) throw new Error("the panel does not name A as the issuer");
+    // The four rights, each said as held or given up: A gave none up, and
+    // did not create the token to see its holders.
+    await right(panel, "take", true, "The issuer can take funds from any address of this token");
+    await right(panel, "freeze", true, "The issuer can freeze any address of this token");
+    // A token made with nothing its issuer's contract may run: open to
+    // all for good, and said so; the issuer can still cancel it.
+    await right(panel, "holders", false, "The issuer has no say over who may hold it, for good");
+    await right(panel, "proxies", false, "The network's own rules run this token, for good");
+    await right(panel, "cancel", true, "The issuer can cancel this token; balances are then gone.");
+    await right(panel, "sees", false, "The issuer cannot see your balance and transfers of this token");
+    // The link to the token's terms on its issuer's site: a link, on this
+    // network and this port, that opens elsewhere. Nothing of that site is
+    // in the page.
+    const link = panel.locator('[data-testid="issuer-terms-link"]');
+    const href = await link.getAttribute("href");
+    // The token's terms address on its issuer's host (TERMS-PAGE.md): the token has no symbol, so by its number.
+    const termsOf = Number(await panel.getAttribute("data-token"));
+    if (href !== `https://${A}.${root}/token/${termsOf}/terms`) throw new Error(`the link to the token's terms is ${href}`);
+    if ((await link.getAttribute("target")) !== "_blank") throw new Error("the issuer's site would replace the wallet");
+    if (await panel.locator("iframe, embed, object").count()) throw new Error("the panel embeds the issuer's page");
+    await panel.getByRole("button", { name: "Accept this token", exact: true }).waitFor({ timeout: T });
+    return `${href}; ${await snap(b, "accept-token")}`;
+});
+await step("3b.3", "B takes the payment there, which accepts the token and claims it in one go; the balance shows 25.5000, no reload; the panel is gone; B is asked whether to always accept this token, or just this once", b, async (page) => {
+    // Under HELD FOR YOU, with A as its trustee.
+    const waiting = heldFor(main(page), A, { what: "waiting" });
+    await rowFigureIs(waiting, "25.5000");
+    // Taking a first payment accepts the token: the row's button says so,
+    // and there is no plain Claim.
+    const accept = `Accept Token #${token}'s terms to claim`;
+    await rowButton(waiting, accept).waitFor({ timeout: T });
+    if (await rowButton(waiting, "Claim").count()) throw new Error("a payment of a token B has not accepted is offered with a plain Claim");
     await snap(b, "token-waiting");
-    await waiting.getByRole("button", { name: "Agree and accept", exact: true }).click();
-    await toast(page, "Accepted");
+    // Its form says that this accepts the token, and whose terms those are.
+    await act(page, waiting, accept, { submit: "Accept token and claim", says: [`You have not accepted Token #${token}`, `its issuer, @${A}`] });
+    await toast(page, "It is in your balance");
+    await acceptPanel(page, token).waitFor({ state: "detached", timeout: T });
     bal.b += 255000;
     await balanceIs(page, amount(bal.b));
-    await none(page, "Waiting for you");
+    await noRows(waitingRows(page));
     await offer(page).getByText(`Accepted. Always accept Token #${token} from now on?`).waitFor({ timeout: T });
     // Both answers are there, in plain words.
     await offer(page).getByRole("button", { name: `Always accept Token #${token}` }).waitFor({ timeout: T });
@@ -704,7 +826,7 @@ await step("3b.3", "B taps the banner, which opens the token; B accepts there; t
 });
 
 await liveStep("3b.4", "what A sent no longer shows as waiting on A's open page, no reload", a, async (page, { reloaded } = {}) => {
-    await none(page, "Awaiting acceptance");
+    await noRows(sentRows(page));
     await balanceIs(page, amount(bal.a));
     if (!reloaded && a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
     return await snap(a, "token-after-accept");
@@ -715,7 +837,7 @@ await step("3c.1", "B answers always accept, for THIS token; the switch under th
     await toast(page, `Token #${token} is accepted automatically from now on`);
     await offer(page).waitFor({ state: "detached", timeout: T });
     await openDetails(page);
-    await see(page, "Accept this token automatically");
+    await see(page, "Take payments of this token in automatically");
     await page.locator('#token-auto-accept[aria-checked="true"]').waitFor({ timeout: T });
     await page.locator('#token-reject[aria-checked="false"]').waitFor({ timeout: T });
     const file = await snap(b, "token-details");
@@ -784,10 +906,12 @@ if (HISTORY_N > 0) {
         await list.getByText("lunch on friday").first().waitFor({ timeout: T });
         const after = await list.locator("li").count();
         // 2 for the first transfer (sent, accepted), 1 for the second, and the
-        // rest. On a network that bills, three before them: the gift a new
-        // account starts with, its fuel, and the fuel this script added.
-        // (What the fuel paid for is not listed.)
-        const expected = HISTORY_N + 3 + (PSI ? 3 : 0);
+        // rest. On a network that bills, four before them: the welcome
+        // payment a new account is sent (which waits) and B's claim of it
+        // (step 0d), its fuel, and the fuel this script added. (What the
+        // fuel paid for is not listed. NOT RUN since the welcome payment
+        // waits: on the run before, this count was already off.)
+        const expected = HISTORY_N + 3 + (PSI ? 4 : 0);
         if (after !== expected) throw new Error(`${after} entries after Load more, expected ${expected}`);
         if (await more.count()) throw new Error("Load more is still offered at the end");
         const texts = await list.locator('li [data-testid="memo"]').allInnerTexts();
@@ -820,27 +944,30 @@ await step("3c.4a", "A sends 1 and asks B to accept it first", a, async (page) =
     await main(page).getByRole("button", { name: "Send", exact: true }).click();
     await toast(page, "Sent");
     bal.a -= 10000;
-    await card(page, "Awaiting acceptance").getByText(`You sent ${B}`).waitFor({ timeout: T });
+    await heldBy(main(page), B, { what: "waiting" }).first().waitFor({ timeout: T });
     await balanceIs(page, amount(bal.a));
     a.loads = 0;
 });
 await nav(b.page, "Wallet");
 await liveStep("3c.4", "it waits for B though B accepts this token automatically; accepting it is not agreeing again; B accepts", b, async (page, { reloaded } = {}) => {
     await banner(page).getByText(`${A} sent you 1.0000 Token #${token}`).waitFor({ timeout: T });
-    await tokenRow(page, token).getByText("+1.0000 waiting").waitFor({ timeout: T });
+    await rowFigure(page, token, "held-for-you").getByText("1.0000", { exact: true }).waitFor({ timeout: T });
+    // (Accepted: no line says its terms are still to be accepted.)
+    if (await tokenRow(page, token).locator('[data-testid="token-waiting"]').count()) throw new Error("the row says B has still to accept the token's terms");
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     await banner(page).click();
-    const waiting = card(page, "Waiting for you");
-    await waiting.getByText("1.0000").waitFor({ timeout: T });
-    await waiting.locator('[data-testid="pending-memo"]', { hasText: "sign for this" }).waitFor({ timeout: T });
-    if (await waiting.getByText("agreeing to its terms").count()) throw new Error("B is asked to agree to a token B already accepts");
-    if (await waiting.getByRole("button", { name: "Agree and accept" }).count()) throw new Error("the button says Agree and accept");
+    const waiting = heldFor(main(page), A, { what: "waiting" });
+    await rowFigureIs(waiting, "1.0000");
+    await waiting.locator('[data-testid="row-name"]').getByText("sign for this · waiting", { exact: true }).waitFor({ timeout: T });
+    if (await waiting.getByRole("button", { name: /terms to claim/ }).count()) throw new Error("B is asked to accept the terms of a token B has accepted");
+    if (await main(page).locator('[data-testid="waiting-to-claim"]').count()) throw new Error("the screen says the token's terms are still to be accepted");
+    if (await acceptPanel(page, token).count()) throw new Error("B is shown the step of accepting a token B has accepted");
     const file = await snap(b, "waits-for-ack");
-    await waiting.getByRole("button", { name: "Accept", exact: true }).click();
-    await toast(page, "Accepted");
+    await act(page, waiting, "Claim", { submit: "Claim" });
+    await toast(page, "It is in your balance");
     bal.b += 10000;
     await balanceIs(page, amount(bal.b));
-    await none(page, "Waiting for you");
+    await noRows(waitingRows(page));
     // Nothing is asked this time: there is nothing left to choose.
     if ((await offer(page).count()) || (await cornerOffers(page))) throw new Error("B is asked to always accept a token B already always accepts");
     await nav(page, "Wallet");
@@ -863,30 +990,42 @@ await step("3c.3a", "A creates and mints a second token and sends B 3 of it", a,
     await mint(page, other, "100");
     await sendOther(page, "another token");
     await toast(page, "Sent");
-    await card(page, "Awaiting acceptance").getByText(`You sent ${B}`).waitFor({ timeout: T });
+    await heldBy(main(page), B, { what: "waiting" }).first().waitFor({ timeout: T });
     a.loads = 0;
     return `Token #${other}`;
 });
-await liveStep("3c.3", "the transfer of the DIFFERENT token waits for B, live: it is on B's list with nothing in its balance; B refuses that token, which leaves what waits alone, and declines it; then it is off the list", b, async (page, { reloaded } = {}) => {
+await liveStep("3c.3", "the transfer of the DIFFERENT token waits for B, live: it is on B's list with nothing in its balance; B has not accepted that token, so B has no setting for it yet; B accepts the token by itself (no payment), then refuses it, which leaves what waits alone, and declines it; then it is off the list", b, async (page, { reloaded } = {}) => {
     const row = tokenRow(page, other);
-    await row.getByText("+3 waiting").waitFor({ timeout: T });
+    await rowFigure(page, other, "held-for-you").getByText("3", { exact: true }).waitFor({ timeout: T });
     if ((await row.locator('[data-testid="token-amount"]').innerText()).trim() !== "0") throw new Error("the other token went straight into B's balance");
     await see(page, tokensText(2));
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     const file = await snap(b, "other-token-waits");
     await row.click();
-    await card(page, "Waiting for you").getByText(`${A} sent you 3`).waitFor({ timeout: T });
+    await rowFigureIs(heldFor(main(page), A, { what: "waiting" }), "3");
     await openDetails(page);
     await page.locator('#token-auto-accept[aria-checked="false"]').waitFor({ timeout: T });
     await page.locator('#token-reject[aria-checked="false"]').waitFor({ timeout: T });
+    // Not accepted: neither choice can be made yet, and the page says why.
+    await main(page).locator('[data-testid="settings-need-acceptance"]').waitFor({ timeout: T });
+    if (!(await page.locator("#token-reject").isDisabled()) || !(await page.locator("#token-auto-accept").isDisabled())) throw new Error("a token B has not accepted has its two switches enabled");
+    // B accepts the token itself, from the panel: nothing is claimed.
+    await acceptPanel(page, other).getByRole("button", { name: "Accept this token", exact: true }).click();
+    await toast(page, `You accepted Token #${other}`);
+    await acceptPanel(page, other).waitFor({ state: "detached", timeout: T });
+    await main(page).locator('[data-testid="settings-need-acceptance"]').waitFor({ state: "detached", timeout: T });
+    // Accepted now: the payment still waits, and its button is a plain Claim.
+    await rowFigureIs(heldFor(main(page), A, { what: "waiting" }), "3");
+    await rowButton(heldFor(main(page), A, { what: "waiting" }), "Claim").waitFor({ timeout: T });
+    await balanceIs(page, "0");
     await page.locator("#token-reject").click();
     await page.locator('#token-reject[aria-checked="true"]').waitFor({ timeout: T });
     await see(page, `Nobody can send you Token #${other}.`);
     await snap(b, "token-refused");
     // What already waits is not touched by refusing the token.
-    await card(page, "Waiting for you").getByRole("button", { name: "Decline" }).click();
-    await toast(page, "Declined");
-    await none(page, "Waiting for you");
+    await act(page, heldFor(main(page), A, { what: "waiting" }), "Send back", { submit: "Send back", says: [`It goes back into @${A}'s balance`] });
+    await toast(page, "Sent back");
+    await noRows(waitingRows(page));
     await nav(page, "Settings");
     await main(page).locator('[data-testid="rejected-tokens"]').getByRole("link", { name: `Token #${other}`, exact: true }).waitFor({ timeout: T });
     await nav(page, "Wallet");
@@ -896,7 +1035,7 @@ await liveStep("3c.3", "the transfer of the DIFFERENT token waits for B, live: i
     return file;
 });
 await liveStep("3c.3b", "what B declined is back in A's balance, live", a, async (page, { reloaded } = {}) => {
-    await none(page, "Awaiting acceptance");
+    await noRows(sentRows(page));
     await balanceIs(page, "100");
     if (!reloaded && a.loads) throw new Error(`the page was loaded again ${a.loads} time(s)`);
 });
@@ -907,7 +1046,7 @@ await step("3c.3c", "A cannot send B the token B refuses: it fails, and nothing 
     const said = (await failed.innerText()).replace(/\s+/g, " ");
     await openToken(page, other);
     await page.waitForTimeout(1500);
-    if (await card(page, "Awaiting acceptance").count()) throw new Error("it waits for B all the same");
+    if (await sentRows(page).count()) throw new Error("it waits for B all the same");
     await balanceIs(page, "100");
     return said;
 });
@@ -955,7 +1094,7 @@ await liveStep("3e.3", "what A paid from the link arrives in B's balance, live",
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
 });
 
-await step("3f.1", "the wallet has four places and none of them is for holding tokens for others; nothing is shown as held while nothing is", b, async (page) => {
+await step("3f.1", "the wallet has four places and none of them is for holding tokens for others; a token's screen has its three groups (yours, held for you, held by you for others), and a group that holds nothing is one line, not an empty table", b, async (page) => {
     for (const p of [a, b]) {
         const links = p.page.locator('[data-testid="tabbar"]').getByRole("link");
         const names = (await links.allInnerTexts()).map((t) => t.trim());
@@ -963,12 +1102,20 @@ await step("3f.1", "the wallet has four places and none of them is for holding t
     }
     await nav(page, "Wallet");
     // (The network's token, where there is one, says what fuel is held.)
-    if (await tokenRow(page, token).getByText("held", { exact: false }).count()) throw new Error("something is shown as held with nothing held");
+    // The row's three figures: nothing is held for B, and B holds nothing for others.
+    await rowFigure(page, token, "held-for-you").getByText("0.0000", { exact: true }).waitFor({ timeout: T });
+    await rowFigure(page, token, "held-by-you").getByText("0.0000", { exact: true }).waitFor({ timeout: T });
     await openToken(page, token);
-    if (await card(page, "Held for you").count()) throw new Error("Held for you is shown with nothing held");
-    // The words of the ledger are not the wallet's.
-    const text = (await main(page).innerText()).toLowerCase();
-    for (const word of ["escrow", "trustee", "beneficiary"]) if (text.includes(word)) throw new Error(`the token's screen says "${word}"`);
+    // The token's screen has its three groups, each saying the user's
+    // part in it; the two that hold nothing are one line each, no table.
+    const groupsOf = main(page).locator('[data-testid="group"]');
+    const headings = (await groupsOf.locator('[data-testid="group-heading"]').allInnerTexts()).map((t) => t.trim().toUpperCase());
+    if (headings.join(" | ") !== "YOURS | HELD FOR YOU | HELD BY YOU FOR OTHERS") throw new Error(`the token's groups are ${headings.join(" | ")}`);
+    const roles = (await groupsOf.locator('[data-testid="group-role"]').allInnerTexts()).map((t) => t.trim());
+    if (roles.join(" | ") !== "(you are the beneficiary) | (you are the trustee)") throw new Error(`the groups say the user's part as ${roles.join(" | ")}`);
+    await main(page).locator('[data-testid="none-held-for-me"]').getByText("Nothing is held for you", { exact: true }).waitFor({ timeout: T });
+    await main(page).locator('[data-testid="none-held-for-others"]').getByText("You hold nothing for others", { exact: true }).waitFor({ timeout: T });
+    if (await main(page).locator('[data-testid="address-row"], [data-testid="group-columns"]').count()) throw new Error("a group that holds nothing is drawn as a table");
     await nav(page, "Wallet");
 });
 
@@ -1002,13 +1149,17 @@ await step("3h.1", "one page for a desk and for a phone: wide, the four places a
         // Under the token's head, its figures: how what B is sent arrives
         // (B accepts this token automatically), and nothing said to be
         // waiting or held while nothing is.
-        const figures = main(page).locator('[data-testid="token-figures"]');
-        await figures.getByText("Goes straight into your balance").waitFor({ timeout: T });
-        const said = (await figures.innerText()).toLowerCase();
-        for (const word of ["waiting", "held"]) if (said.includes(word)) throw new Error(`wide: the token's figures say "${word}" with nothing ${word}`);
+        // Under YOURS: how what B is sent arrives (B accepts this token
+        // automatically); the other two groups say they hold nothing.
+        const figures = main(page).locator('[data-testid="own-balance"]');
+        await figures.locator('[data-testid="mark"]').getByText("What others send lands").waitFor({ timeout: T });
+        await main(page).locator('[data-testid="none-held-for-me"]').waitFor({ timeout: T });
+        await main(page).locator('[data-testid="none-held-for-others"]').waitFor({ timeout: T });
         // Its "Change" opens where that is changed.
         await figures.getByRole("button", { name: "Change" }).click();
         await page.locator('#token-auto-accept[aria-checked="true"]').waitFor({ timeout: T });
+        // The list beside it shows the token's three figures.
+        for (const which of ["amount", "held-for-you", "held-by-you"]) await beside.locator(`[data-testid="token-row"][data-token="${token}"] [data-testid="token-${which}"]`).waitFor({ timeout: T });
         // Under the list, the way to the tokens the account issues.
         await beside.locator('[data-testid="issued-tokens"]').getByRole("link", { name: "Create a token" }).waitFor({ timeout: T });
     };
@@ -1018,7 +1169,7 @@ await step("3h.1", "one page for a desk and for a phone: wide, the four places a
         await bar.waitFor({ timeout: T });
         if ((await bar.count()) !== 1) throw new Error("narrow: the places are shown twice");
         if (await page.locator("aside").count()) throw new Error("narrow: the list is beside the screen");
-        if (await page.locator('[data-testid="token-figures"], [data-testid="issued-tokens"]').count()) throw new Error("narrow: parts of the wide layout are on the page");
+        if (await page.locator('[data-testid="issued-tokens"]').count()) throw new Error("narrow: parts of the wide layout are on the page");
         // A token's screen has the window to itself, with a way back.
         await openToken(page, token);
         if (await main(page).locator('[data-testid="token-row"]').count()) throw new Error("narrow: the list is on a token's screen");
@@ -1043,9 +1194,10 @@ const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag
 const escrow = (trustee, beneficiary, kind) => ({ trustee, beneficiary, kind, tag: "" });
 const SAVINGS = 16;
 const LOCKED = 17;
-// An escrow's settings: the beneficiary may not withdraw, deposits land,
-// anyone may deposit, it may leave in part.
-const ONE_WAY = 1, AUTO_DEPOSIT = 2, THIRD_PARTY = 4, PARTIAL = 16;
+// An escrow's terms (tokens2_core::terms): who may take funds out, whether
+// somebody other than its two accounts may deposit, whether it stays when
+// empty, and whether it leaves only whole.
+const TRUSTEE_WITHDRAWS = 1, BENEFICIARY_WITHDRAWS = 2, ANYONE_DEPOSITS = 4, KEEP_ZERO = 32, ALL_OR_NOTHING = 64;
 const ORDER_PJSON = "c0006f72646572276974656d73b501020303006e6f74659074776f206f66206561636879f88e0005060511040300";
 
 // A trustee is a service. Here it is an account nobody signs for, which
@@ -1064,38 +1216,45 @@ if (!cli) {
     // encoder writes). No page sends data, so this is where a transfer
     // with some goes through the node, the event and the live view.
     const move = (from, to, units, memo = "") =>
-        asCustodian("transfer", { token_id: token, from, to, amount: { value: units }, memo, data: ORDER_PJSON, requireAck: false });
-    const held = (page) => card(page, "Held for you").locator('[data-testid="held"]');
-    await step("3f.2", `a custodian, ${custodian}, says it accepts the token and is sent 11 by A, which lands`, a, async (page) => {
+        asCustodian("transfer", { token_id: token, from, to, amount: { value: units }, memo, data: ORDER_PJSON, flags: 0, terms: 0 });
+    /** What the custodian holds for B on the token's screen: rows under HELD FOR YOU (`tag`: which of several). */
+    const held = (page, more = {}) => heldFor(main(page), custodian, { what: "holding", ...more });
+    await step("3f.2", `a custodian, ${custodian}, accepts the token (it holds none for anybody before that), says deposits land, and is sent 11 by A, which lands`, a, async (page) => {
         cliAccount(custodian);
+        // Accepting the token is an act of its own, and comes first: an
+        // account that has not accepted it has no setting for it.
+        asCustodian("accept", { token_id: token });
         asCustodian("setState", { token_id: token, state: 1 });
         // What it will hold for B below: 5, then 3 and 1, then 2.
         await send(a, custodian, "11", "deposit");
         bal.a -= 110000;
         await balanceIs(page, amount(bal.a));
-        if (await card(page, "Awaiting acceptance").count()) throw new Error("it waits though the custodian accepts the token");
+        if (await sentRows(page).count()) throw new Error("it waits though the custodian accepts the token");
     });
     await liveStep("3f.3", "the custodian holds 5 for B: B's open home screen shows it on the token's row, and B's balance does not move; the token's screen says who holds it and offers Withdraw", b, async (page, { reloaded } = {}) => {
         if (!reloaded) move(own(custodian), escrow(custodian, B, SAVINGS), 50000, "savings");
         else await nav(page, "Wallet");
         const row = tokenRow(page, token);
-        await row.getByText(`5.0000 held by ${custodian}`).waitFor({ timeout: T });
-        await row.getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
+        await rowFigure(page, token, "held-for-you").getByText("5.0000", { exact: true }).waitFor({ timeout: T });
+        await row.locator('[data-testid="token-amount"]').getByText(amount(bal.b), { exact: true }).waitFor({ timeout: T });
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         const file = await snap(b, "home-held");
         await row.click();
-        await held(page).getByText(`5.0000 more is held for you by ${custodian}.`).waitFor({ timeout: T });
-        await held(page).getByRole("button", { name: "Withdraw" }).waitFor({ timeout: T });
+        // Under HELD FOR YOU: the custodian is its trustee; B may take it back.
+        await held(page).locator('[data-testid="row-party"]').getByText(custodian, { exact: true }).waitFor({ timeout: T });
+        await rowFigureIs(held(page), "5.0000");
+        await rowButton(held(page), "Withdraw").waitFor({ timeout: T });
         await card(page, "History").getByText(`${custodian} now holds 5.0000 for you`).waitFor({ timeout: T });
         await snap(b, "token-held");
         return file;
     });
     await step("3f.4", "B withdraws it: it is in B's balance, nothing is held any more, and the history says where it came from", b, async (page) => {
-        await held(page).getByRole("button", { name: "Withdraw" }).click();
+        // (All of it, at once: the row's own button asks nothing.)
+        await rowButton(held(page), "Withdraw").click();
         await toast(page, "It is in your balance");
         bal.b += 50000;
         await balanceIs(page, amount(bal.b));
-        await none(page, "Held for you");
+        await noRows(holdingRows(page));
         if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         const entry = card(page, "History").locator("li", { hasText: `From what ${custodian} held for you` }).first();
         await entry.waitFor({ timeout: T });
@@ -1111,37 +1270,39 @@ if (!cli) {
             move(own(custodian), escrow(custodian, B, SAVINGS), 30000);
             move(own(custodian), { ...escrow(custodian, B, SAVINGS), tag: TAG }, 10000);
         }
-        await held(page).filter({ hasText: "3.0000" }).waitFor({ timeout: T });
-        const tagged = held(page).filter({ hasText: "1.0000" });
-        await tagged.waitFor({ timeout: T });
+        await rowFigureIs(held(page, { tag: "" }), "3.0000");
+        const tagged = held(page, { tag: TAG });
+        await rowFigureIs(tagged, "1.0000");
         if ((await held(page).count()) !== 2) throw new Error(`${await held(page).count()} holdings are shown for B, not 2`);
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         const file = await snap(b, "held-two-of-a-kind");
-        await tagged.getByRole("button", { name: "Withdraw" }).click();
+        await rowButton(tagged, "Withdraw").click();
         await toast(page, "It is in your balance");
         bal.b += 10000;
         await balanceIs(page, amount(bal.b));
         await tagged.waitFor({ state: "detached", timeout: T });
-        await held(page).filter({ hasText: "3.0000" }).waitFor({ timeout: T });
+        await rowFigureIs(held(page, { tag: "" }), "3.0000");
         // And the other, which has no tag.
-        await held(page).filter({ hasText: "3.0000" }).getByRole("button", { name: "Withdraw" }).click();
+        await rowButton(held(page, { tag: "" }), "Withdraw").click();
         bal.b += 30000;
         await balanceIs(page, amount(bal.b));
-        await none(page, "Held for you");
+        await noRows(holdingRows(page));
         return file;
     });
     await liveStep("3f.5", "the custodian holds 2 more that B may not take (as fuel is): it is shown with no button", b, async (page, { reloaded } = {}) => {
         if (!reloaded) {
-            asCustodian("setOffer", { token_id: token, kind: LOCKED, settings: ONE_WAY | AUTO_DEPOSIT | THIRD_PARTY | PARTIAL });
+            asCustodian("setOffer", { token_id: token, kind: LOCKED, terms: TRUSTEE_WITHDRAWS | ANYONE_DEPOSITS });
             move(own(custodian), escrow(custodian, B, LOCKED), 20000, "locked");
         }
-        await held(page).getByText(`2.0000 more is held for you by ${custodian}.`).waitFor({ timeout: T });
-        await held(page).getByText(`only ${custodian} can move it`).waitFor({ timeout: T });
-        if (await card(page, "Held for you").getByRole("button").count()) throw new Error("there is a button for what B may not take");
-        // An escrow with a row of its own keeps the data of the transfer
-        // that opened it: the service gives B the bytes as they were sent.
-        const kept = await askService(`{ heldForMe(user: "${B}", tokenId: ${token}) { edges { node { kind data } } } }`, await b.context.cookies(`${APP}/`));
-        if (!kept.body.toLowerCase().includes(`"data":"${ORDER_PJSON}"`)) throw new Error("the escrow does not hold the data its opening transfer carried: " + kept.body.slice(0, 300));
+        await rowFigureIs(held(page), "2.0000");
+        // Where an action would stand, the words for who may move it.
+        await held(page).locator('[data-testid="row-note"]').getByText(`only @${custodian} moves it`).waitFor({ timeout: T });
+        if (await held(page).getByRole("button", { name: /Withdraw|Take back|Claim/ }).count()) throw new Error("there is a button for what B may not take");
+        // Memo and data are in no row: the transfer that opened the escrow
+        // carries them in its history event, which the service gives B, the
+        // bytes as they were sent, by the escrow's address.
+        const kept = await askService(`{ history(user: "${B}", tokenId: ${token}, trustee: "${custodian}", kind: ${LOCKED}, tag: "") { edges { node { toKind data } } } }`, await b.context.cookies(`${APP}/`));
+        if (!kept.body.toLowerCase().includes(`"data":"${ORDER_PJSON}"`)) throw new Error("the history of the escrow does not have the data its opening transfer carried: " + kept.body.slice(0, 300));
         await balanceIs(page, amount(bal.b));
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         return await snap(b, "held-locked");
@@ -1153,7 +1314,7 @@ if (!cli) {
             move(escrow(custodian, B, LOCKED), own(custodian), 5000);
         }
         await balanceIs(page, amount(bal.b));
-        await none(page, "Held for you");
+        await noRows(holdingRows(page));
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         // The record says where it went, not who moved it.
         await card(page, "History").getByText(`0.5000 that ${custodian} held for you went to ${custodian}'s own balance`).waitFor({ timeout: T });
@@ -1191,21 +1352,25 @@ if (!cli) {
         ]);
         cli.push([
             as("tokens2", "mint", { token_id: sym, amount: { value: 50000 }, memo: "" }),
-            as("tokens2", "transfer", { token_id: sym, from: own(issuer), to: own(B), amount: { value: 400 }, memo: "with a symbol", data: "", requireAck: false }),
+            as("tokens2", "transfer", { token_id: sym, from: own(issuer), to: own(B), amount: { value: 400 }, memo: "with a symbol", data: "", flags: 0, terms: 0 }),
         ]);
         return `Token #${sym} is ${NAME}`;
     });
     await liveStep("3s.2", "what waits for B is named by the symbol, on the banner and on the list, with its letter on the mark; B accepts and it is listed by its symbol", b, async (page, { reloaded } = {}) => {
         await banner(page).getByText(`${issuer} sent you 4.00 ${NAME}`).waitFor({ timeout: T });
         const row = tokenRow(page, sym);
-        await row.getByText("+4.00 waiting").waitFor({ timeout: T });
+        await rowFigure(page, sym, "held-for-you").getByText("4.00", { exact: true }).waitFor({ timeout: T });
         if ((await row.locator('[data-testid="token-name"]').innerText()).trim() !== NAME) throw new Error("the token is not called by its symbol on the list");
         if ((await row.locator("span[aria-hidden]").first().innerText()).trim() !== NAME[0]) throw new Error("the mark does not carry the symbol's letter");
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         const file = await snap(b, "symbol-waits");
         await row.click();
-        await card(page, "Waiting for you").getByRole("button", { name: "Agree and accept", exact: true }).click();
-        await toast(page, "Accepted");
+        // A token B has not accepted: the panel names its issuer, and the
+        // payment's button accepts the token with it.
+        if ((await acceptPanel(page, sym).locator('[data-testid="token-issuer"]').innerText()).trim() !== issuer) throw new Error("the panel does not name the token's issuer");
+        // (The button names the token by its symbol.)
+        await act(page, heldFor(main(page), issuer, { what: "waiting" }), `Accept ${NAME}'s terms to claim`, { submit: "Accept token and claim", says: [`You have not accepted ${NAME}`] });
+        await toast(page, "It is in your balance");
         await balanceIs(page, "4.00");
         // The question names it the same way; this time B says no, and
         // the next transfer of it will wait again.
@@ -1270,11 +1435,11 @@ if (!cli) {
         await main(page).getByRole("button", { name: "Send", exact: true }).click();
         await toast(page, "Sent");
         // The issuer has said nothing about its own token: it waits.
-        const waiting = card(page, "Awaiting acceptance");
-        await waiting.getByText(`You sent ${issuer}`).waitFor({ timeout: T });
-        await waiting.getByRole("button", { name: "Cancel" }).click();
-        await toast(page, "Cancelled");
-        await none(page, "Awaiting acceptance");
+        const waiting = heldBy(main(page), issuer, { what: "waiting" });
+        await waiting.first().waitFor({ timeout: T });
+        await act(page, waiting, "Take back", { submit: "Take back" });
+        await toast(page, "It is back in your balance");
+        await noRows(sentRows(page));
         await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
         b.loads = 0;
         return file;
@@ -1341,8 +1506,8 @@ if (!cli) {
     // Buying a symbol where the token is. A symbol is paid for in the
     // token the symbol service names (the token service has no token of
     // the network's: each service says which it takes). The boot names
-    // the network's token, PSI, of which A has had 100.0000 since signing
-    // up. Seven-letter symbols are put on sale here at 2.5000; on a chain
+    // the network's token, PSI, of which A has had 100.0000 since claiming
+    // the welcome payment (step 0d). Seven-letter symbols are put on sale here at 2.5000; on a chain
     // an earlier run left them on sale on, the price is whatever it has
     // come to since (it moves with demand), so the price is read from what
     // the wallet says.
@@ -1542,7 +1707,7 @@ await step("3j.1", "the plugin's helpers: B's balances with what is needed to sh
 // one account buys another fuel.
 if (cli) {
     await step("3j.2", `the plugin's deposit-for: B puts 0.25 into what ${custodian} holds for A; it leaves B's balance and is A's there; into a holding that takes no third-party deposits it is refused`, b, async (page) => {
-        const heldForA = () => Number(pushed([{ sender: custodian, service: "tokens2", method: "getEscrow", data: { token_id: token, address: escrow(custodian, A, LOCKED) } }], "tokens2", "getEscrow")?.value ?? -1);
+        const heldForA = () => Number(pushed([{ sender: custodian, service: "tokens2", method: "getEscrow", data: { token_id: token, address: escrow(custodian, A, LOCKED) } }], "tokens2", "getEscrow")?.amount?.value ?? -1);
         const before = heldForA();
         const call = (kind) =>
             page.evaluate(
@@ -1566,7 +1731,7 @@ if (cli) {
         const after = heldForA();
         if (after !== before + 2500) throw new Error(`${custodian} held ${before} for ${A} and holds ${after}`);
         // It is A's now, not B's to take back: nothing is shown as held for B.
-        await none(page, "Held for you");
+        await noRows(holdingRows(page));
         b.loads = 0;
         return `${custodian} holds ${after} units for ${A}; refused where not offered: "${refused.slice(0, 70)}"`;
     });
@@ -1578,17 +1743,16 @@ if (cli) {
     // chain's, and nothing moves before the wallet's own button.
     const HELD = 18;
     const WHOLE = 19;
-    const KEEP_ZERO = 8;
     const asCustodian = (method, data) => cli.push([{ sender: custodian, service: "tokens2", method, data }]);
     const heldForB = (kind) =>
-        Number(pushed([{ sender: custodian, service: "tokens2", method: "getEscrow", data: { token_id: token, address: escrow(custodian, B, kind) } }], "tokens2", "getEscrow")?.value ?? -1);
+        Number(pushed([{ sender: custodian, service: "tokens2", method: "getEscrow", data: { token_id: token, address: escrow(custodian, B, kind) } }], "tokens2", "getEscrow")?.amount?.value ?? -1);
     const part = (page, name) => main(page).locator(`[data-testid="custody-${name}"]`);
     const custodyPage = (way, query) => `${APP}/${way}?custodian=${custodian}&token=${token}&${query}`;
     const button = (page, name) => main(page).getByRole("button", { name });
-    await step("3k.1", "the deposit page refuses, before any button, what cannot be: a holding that is the network's own (fuel), a custodian that has not opened one to deposits, B's own account, and an address that names nobody; the withdraw page offers nothing where nothing is held", b, async (page) => {
-        await page.goto(custodyPage("deposit", "kind=2&amount=1"));
+    await step("3k.1", "the deposit page refuses, before any button, what cannot be: a holding that is the token rule's own (a transfer that waits), a custodian that has not opened one to deposits, B's own account, and an address that names nobody; the withdraw page offers nothing where nothing is held", b, async (page) => {
+        await page.goto(custodyPage("deposit", "kind=1&amount=1"));
         await part(page, "problem").getByText("not a custodian's").waitFor({ timeout: 60000 });
-        if (await button(page, /^Deposit/).count()) throw new Error("the deposit page offers to deposit into fuel");
+        if (await button(page, /^Deposit/).count()) throw new Error("the deposit page offers to deposit into a transfer that waits");
         await page.goto(custodyPage("deposit", `kind=${HELD}&amount=1`));
         await part(page, "problem").getByText(`${custodian} has not opened this holding to deposits`).waitFor({ timeout: 60000 });
         if (await button(page, /^Deposit/).count()) throw new Error("a deposit is offered where the custodian takes none");
@@ -1608,7 +1772,7 @@ if (cli) {
     });
     const back = `https://${custodian}.${root}/market?pair=7`;
     await step("3k.2", `${custodian} opens a holding to deposits, as an exchange does: the page says, from the chain, who will hold it and that B can take it back in part; the amount the address suggested is B's to change; no text of the address is shown; more than B has cannot be deposited; nothing has moved`, b, async (page) => {
-        asCustodian("setOffer", { token_id: token, kind: HELD, settings: AUTO_DEPOSIT | KEEP_ZERO | PARTIAL });
+        asCustodian("setOffer", { token_id: token, kind: HELD, terms: TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | KEEP_ZERO });
         await page.goto(custodyPage("deposit", `kind=${HELD}&amount=2&memo=TEXTFROMTHEADDRESS&return=${encodeURIComponent(back)}`));
         await part(page, "custodian").getByText(custodian, { exact: true }).waitFor({ timeout: 60000 });
         // Who that is: the page says what to do about a name anybody could have made; it has no profile, so nothing is said of what it calls itself.
@@ -1635,17 +1799,17 @@ if (cli) {
     });
     await step("3k.2b", "what was sent to B and waits to be accepted is not B's to deposit yet: the page says how much waits and leads to where B accepts it; accepted, it is in the balance the page shows when B comes back", b, async (page) => {
         // The custodian sends B 0.1 and asks that B accept it by hand.
-        asCustodian("transfer", { token_id: token, from: own(custodian), to: own(B), amount: { value: 1000 }, memo: "to accept", data: "", requireAck: true });
+        asCustodian("transfer", { token_id: token, from: own(custodian), to: own(B), amount: { value: 1000 }, memo: "to accept", data: "", flags: 2, terms: 0 });
         const note = part(page, "waiting");
         await note.getByText("0.1000").waitFor({ timeout: T });
         await part(page, "balance").getByText(amount(bal.b)).waitFor({ timeout: T });
         const file = await snap(b, "deposit-something-waits");
         b.loads = 0;
         await note.getByRole("link").click();
-        const waits = card(page, "Waiting for you");
-        await waits.getByText("0.1000").waitFor({ timeout: T });
-        await waits.getByRole("button", { name: "Accept", exact: true }).click();
-        await toast(page, "Accepted");
+        const waits = heldFor(main(page), custodian, { what: "waiting" });
+        await rowFigureIs(waits, "0.1000");
+        await act(page, waits, "Claim", { submit: "Claim" });
+        await toast(page, "It is in your balance");
         bal.b += 1000;
         await balanceIs(page, amount(bal.b));
         // Back to the deposit page, as the browser's own way back does it.
@@ -1669,16 +1833,16 @@ if (cli) {
         const file = await snap(b, "deposit-done");
         await main(page).getByRole("link", { name: "See it in your wallet" }).click();
         await balanceIs(page, amount(bal.b), 60000);
-        const row = card(page, "Held for you").locator('[data-testid="held"]');
-        await row.getByText(`2.5000 more is held for you by ${custodian}.`).waitFor({ timeout: T });
-        await row.locator('[data-testid="held-deposit"]').waitFor({ timeout: T });
-        await row.locator('[data-testid="held-withdraw-part"]').waitFor({ timeout: T });
+        const row = heldFor(main(page), custodian, { what: "holding", kind: HELD });
+        await rowFigureIs(row, "2.5000");
+        await rowButton(row, "Deposit more").waitFor({ timeout: T });
+        await rowButton(row, "Withdraw part").waitFor({ timeout: T });
         b.loads = 0;
         return file;
     });
     await step("3k.3b", "Deposit more, on the token's screen, opens the deposit page: that the custodian holds something for B does not take the caution away (a custodian can put funds there itself); the name the custodian gives itself is shown as its own claim, under its account's name, never in its place", b, async (page) => {
         cli.push([{ sender: custodian, service: "profiles", method: "setProfile", data: { display_name: "Grand Exchange", bio: "" } }]);
-        await card(page, "Held for you").locator('[data-testid="held-deposit"]').click();
+        await rowButton(heldFor(main(page), custodian, { what: "holding", kind: HELD }), "Deposit more").click();
         await part(page, "held").getByText("2.5000").waitFor({ timeout: 60000 });
         await part(page, "custodian").getByText(custodian, { exact: true }).waitFor({ timeout: T });
         await part(page, "calls-itself").getByText("calls itself “Grand Exchange”").waitFor({ timeout: T });
@@ -1687,12 +1851,12 @@ if (cli) {
         const file = await snap(b, "deposit-more-known");
         // Back to the token's screen for the next step.
         await page.goBack();
-        await card(page, "Held for you").locator('[data-testid="held-withdraw-part"]').waitFor({ timeout: T });
+        await rowButton(heldFor(main(page), custodian, { what: "holding", kind: HELD }), "Withdraw part").waitFor({ timeout: T });
         if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         return file;
     });
     await step("3k.4", "Withdraw part, on the token's screen, opens the withdraw page for that holding without loading the wallet again: more than is held cannot be taken; B takes 1 back and the rest stays held; with no address to go back to, the way back is the custodian's own site by its name", b, async (page) => {
-        await card(page, "Held for you").locator('[data-testid="held-withdraw-part"]').click();
+        await rowButton(heldFor(main(page), custodian, { what: "holding", kind: HELD }), "Withdraw part").click();
         await part(page, "held").getByText("2.5000").waitFor({ timeout: 60000 });
         if (b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
         await snap(b, "withdraw");
@@ -1713,8 +1877,9 @@ if (cli) {
         return await snap(b, "withdraw-done");
     });
     await step("3k.5", "a holding that leaves only all at once is taken back whole, whatever amount the address suggested, and an address to go elsewhere afterwards is not followed; then the rest of the first holding, by the button on the token's screen: nothing is held any more", b, async (page) => {
-        // Opened by the custodian itself under no offer: B may take it, all or nothing.
-        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 3000 }, memo: "", data: "", requireAck: false });
+        // Opened by the custodian under its offer of all or nothing: B may take it, whole.
+        asCustodian("setOffer", { token_id: token, kind: WHOLE, terms: TRUSTEE_WITHDRAWS | BENEFICIARY_WITHDRAWS | ALL_OR_NOTHING });
+        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 3000 }, memo: "", data: "", flags: 0, terms: 0 });
         await page.goto(custodyPage("withdraw", `kind=${WHOLE}&amount=0.1&return=${encodeURIComponent("https://example.com/next")}`));
         await part(page, "whole").getByText("leaves only all at once").waitFor({ timeout: 60000 });
         await part(page, "return").getByText("is not followed").waitFor({ timeout: T });
@@ -1727,24 +1892,35 @@ if (cli) {
         bal.b += 3000;
         const href = await part(page, "back").getAttribute("href");
         if (!href || new URL(href).host !== `${custodian}.${root}`) throw new Error("the way back is " + href);
-        // Such a holding takes no deposit either: the page says so of it.
-        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 1000 }, memo: "", data: "", requireAck: false });
+        // A holding that exists takes its beneficiary's own deposit, whatever
+        // its terms say of taking out: the page offers it.
+        asCustodian("transfer", { token_id: token, from: own(custodian), to: escrow(custodian, B, WHOLE), amount: { value: 1000 }, memo: "", data: "", flags: 0, terms: 0 });
         await page.goto(custodyPage("deposit", `kind=${WHOLE}`));
         await part(page, "held").getByText("0.1000").waitFor({ timeout: 60000 });
         // What it holds for B in its other holding is said beside its name.
         await part(page, "also-holds").getByText("It also holds 1.5000").waitFor({ timeout: T });
-        await part(page, "problem").getByText("has not opened this holding to deposits").waitFor({ timeout: T });
+        if (await part(page, "problem").count()) throw new Error("the deposit page refuses a holding that exists: " + (await part(page, "problem").innerText()));
         // What is left of both, by the buttons on the token's screen.
         await page.goto(`${APP}/token/${token}`);
         await balanceIs(page, amount(bal.b), 60000);
-        const rows = card(page, "Held for you").locator('[data-testid="held"]');
-        await rows.filter({ hasText: "0.1000" }).getByRole("button", { name: "Withdraw", exact: true }).click();
+        // (The one that leaves only whole has no "Withdraw part".)
+        const whole = heldFor(main(page), custodian, { what: "holding", kind: WHOLE });
+        await rowFigureIs(whole, "0.1000");
+        if (await rowButton(whole, "Withdraw part").count()) throw new Error("a holding that leaves only whole offers to take a part");
+        await rowButton(whole, "Withdraw").click();
         bal.b += 1000;
         await balanceIs(page, amount(bal.b), 60000);
-        await rows.filter({ hasText: "1.5000" }).getByRole("button", { name: "Withdraw", exact: true }).click();
+        const rest = heldFor(main(page), custodian, { what: "holding", kind: HELD });
+        await rowFigureIs(rest, "1.5000");
+        await rowButton(rest, "Withdraw").click();
         bal.b += 15000;
         await balanceIs(page, amount(bal.b), 60000);
-        await none(page, "Held for you");
+        // Nothing is held any more. (The first holding was opened to be
+        // kept when empty: its row stays, at 0.0000, with nothing to take.)
+        await noRows(heldFor(main(page), custodian, { what: "holding", kind: WHOLE }));
+        await rowFigureIs(rest, "0.0000");
+        if (await rest.getByRole("button", { name: /Withdraw/ }).count()) throw new Error("an empty holding offers a withdrawal");
+        await rowFigure(page, token, "held-for-you").getByText("0.0000", { exact: true }).waitFor({ timeout: T });
         b.loads = 0;
         return file;
     });
@@ -1760,9 +1936,9 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
     for (const secret of [B, A, "lunch on friday", amount(bal.b)])
         if (text.includes(secret)) throw new Error(`a signed-out page shows "${secret}"`);
     await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-V-signed-out.png`, fullPage: true });
-    const w = await askService(`{ holdings(user: "${B}") { edges { node { tokenId own } } } }`);
+    const w = await askService(`{ mine(user: "${B}") { edges { node { tokenId amount } } } }`);
     const h = await askService(`{ history(user: "${B}") { edges { node { amount memo } } } }`);
-    for (const r of [w, h]) if (/"own"|"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
+    for (const r of [w, h]) if (/"amount"|lunch/.test(r.body)) throw new Error("a private query was answered: " + r.body);
     // And it is refused for what it asks, not for how it is written: by
     // the node, which asks a visitor with no session to sign in before
     // the service is reached, or by the service.
@@ -1781,8 +1957,8 @@ await step("3g.2", "B signs out from the account menu; nothing of B's is left on
     const text = await page.locator("body").innerText();
     for (const secret of ["lunch on friday", "Your tokens", "Waiting for you"])
         if (text.includes(secret)) throw new Error(`after signing out the page shows "${secret}"`);
-    const r = await askService(`{ holdings(user: "${B}") { edges { node { tokenId own } } } }`, await b.context.cookies(`${APP}/`));
-    if (/"own"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
+    const r = await askService(`{ mine(user: "${B}") { edges { node { tokenId amount } } } }`, await b.context.cookies(`${APP}/`));
+    if (/"amount"/.test(r.body)) throw new Error("the wallet query is still answered: " + r.body);
     if (!/permission denied/.test(r.body)) throw new Error("the wallet query was not refused as private: " + r.body.slice(0, 200));
     const where = new URL(page.url());
     return `page is ${where.host}${where.pathname}; wallet query with what cookies are left -> ${r.status} ${r.body.slice(0, 80)}; ${await snap(b, "signed-out")}`;
@@ -1831,8 +2007,10 @@ await step("4e", "over the whole run no page opened a WebSocket to x-events itse
 await step("4.1", "loading the wallet again asks for no plugin file, and asks sites once which are current", a, async (page) => {
     const wasm = [];
     const versions = [];
+    const asked = [];
     const seen = (r) => {
         const url = r.url();
+        asked.push([Date.now(), `${r.method()} ${url.slice(0, 120)}`]);
         if (r.method() === "GET" && /\.wasm(\?|$)/.test(url)) wasm.push(url);
         if (r.method() === "POST" && url.includes("//sites.") && url.includes("/plugin-hashes"))
             versions.push(url);
@@ -1850,7 +2028,21 @@ await step("4.1", "loading the wallet again asks for no plugin file, and asks si
     try {
         await page.reload();
         await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
-        await page.waitForLoadState("networkidle");
+        // The page has fallen quiet when it has asked for nothing for two
+        // seconds. (Not Playwright's "networkidle": the wallet reads its
+        // balances through its client plugin on every load now, whose host
+        // runs in a worker of the supervisor's frame, and Playwright never
+        // reports that worker's script as finished, so the page is never
+        // "idle" to it though it asks for nothing.)
+        await main(page).locator('[data-testid="balance-groups"], [data-testid="your-tokens"]').first().waitFor({ timeout: T });
+        const end = Date.now() + T;
+        while (asked.length === 0 || asked[asked.length - 1][0] > Date.now() - 2000) {
+            if (Date.now() > end) {
+                const late = asked.filter(([at]) => at > Date.now() - 10000).map(([, what]) => what);
+                throw new Error(`the page never fell quiet: in its last 10 s it asked ${late.length} times: ${[...new Set(late)].slice(0, 12).join(" | ")}`);
+            }
+            await page.waitForTimeout(250);
+        }
     } finally {
         page.off("request", seen);
     }
@@ -1873,10 +2065,6 @@ for (const p of [a, b]) {
     }
     for (const s of p.sockets.filter((s) => s.url.includes("x-events.")))
         console.log(`[${p.label}] frames: ${describeFrames(s).slice(0, 700)}`);
-}
-if (ownershipNotes.length) {
-    console.log("\n== Ownership ==");
-    for (const l of ownershipNotes) console.log(l);
 }
 console.log("\n== Problems seen on the pages (console errors, page errors, HTTP >= 400) ==");
 const counted = new Map();

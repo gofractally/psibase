@@ -18,6 +18,8 @@
 # node yourself (`kill $(cat <chain-dir>/psinode.pid)`) before running it
 # again for the same directory.
 #   BUILD  the build directory (default ~/psibase-tokens2-build)
+#   PSINODE_BIN  the node to start (default the build's C++ psinode; the Rust
+#                node is PSINODE_BIN=<path>/psinode-rs: see boot-chain.sh)
 #   PSIBASE_HOST  the network's host name (default psibase.localhost); give each
 #                 test network its own, e.g. mynet.localhost, so a browser's
 #                 passkeys and cookies for one are not offered to another
@@ -44,19 +46,19 @@ refuse() { echo "demo-chain.sh: $1" >&2; exit 3; }
 # (Compared with the directory as it is named and as it resolves: /tmp is /private/tmp on a Mac.)
 REAL=$( (cd "$CHAIN" 2>/dev/null && pwd -P) || echo "$CHAIN")
 RUNNING=$(ps -axo pid=,command= | awk -v dir="${CHAIN%/}" -v real="$REAL" -v host="$HOST" '
-    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode") next
+    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode" && exe != "psinode-rs") next
       for (i = 3; i <= NF; i++) {
           d = $i; sub(/\/+$/, "", d)
           if (d == dir || d == real) { print "pid " $1 " runs with the directory " $i; next }
           if (($i == "--host" && $(i + 1) == host) || $i == "--host=" host) { print "pid " $1 " runs with --host " host; next }
       } }')
-[ -z "$RUNNING" ] || refuse "a psinode is running for this chain ($(echo "$RUNNING" | head -1)): stop it yourself, or choose another directory and host; nothing was removed"
+[ -z "$RUNNING" ] || refuse "a node is running for this chain ($(echo "$RUNNING" | head -1)): stop it yourself, or choose another directory and host; nothing was removed"
 # (lsof exits 1 when nothing listens, which is the usual case.)
 LISTENING=$( (lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true) | awk 'NR > 1 { print $1 " (pid " $2 ")"; exit }')
 [ -z "$LISTENING" ] || refuse "port $PORT is in use by $LISTENING: stop it yourself, or choose another port; nothing was removed"
 # The directory of a chain that is not running: wiped, as this script says it does.
 rm -rf "$CHAIN"
-bash "$HERE/../page-load/boot-chain.sh" "$BUILD" "$PORT" "$CHAIN" 2>&1 | tail -6
+bash "$HERE/../page-load/boot-chain.sh" "$BUILD" "$PORT" "$CHAIN" 2>&1 | tail -7
 cd "$BUILD"
 P() { ./rust/release/psibase "$@" -a "http://$HOST/" --proxy "unix:$CHAIN/socket"; }
 P install --package-source share/psibase/packages --local -y XIndex XEvents 2>&1 | tail -1
@@ -96,18 +98,21 @@ def walk(x):
 walk(json.load(sys.stdin))' "$@"
 }
 # The network's token, PSI, is made by the boot (the Genesis package): it
-# exists, billing in it is on, and somebody who signs up starts with 100.00
-# of it and fuel. The first producer, `prod`, holds the treasury, which is
+# exists, billing in it is on, and somebody who signs up is given fuel and
+# is SENT 100.00 of it, which waits, held by genesis, until they accept PSI
+# in their wallet and claim it (the sign-up accepts nothing for them). The first producer, `prod`, holds the treasury, which is
 # what give.sh pays from. Nothing here makes a token.
 TOKEN=$(echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | P push --trace json - | returned prod get_token)
 [ -n "$TOKEN" ] && [ "$TOKEN" != "None" ] || { echo "the boot made no network token: is the Genesis package in this build?" >&2; exit 1; }
-# `prod` may have accounts that the command line makes funded as a page
-# sign-up is (fund.sh, store.sh): 100.0000 PSI, accepted, and fuel.
+# `prod` is named a sign-up sponsor (it may ask `genesis.welcome` for an
+# account). fund.sh and store.sh do not use that: an account the command
+# line acts as accepts PSI itself and is paid from the treasury.
 echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"prod","enabled":true}}]' | P push - > /dev/null \
     || echo "prod could not be named a sponsor: accounts made by the command line will have no fuel" >&2
 echo "$TOKEN" > "$CHAIN/psi-token"
 echo "token #$TOKEN is PSI; prod holds the treasury"
 echo "open:  https://$HOST:$PORT"
 echo "admin: https://x-admin.$HOST:$PORT   one-time password: $(cat "$CHAIN/admin-enroll-password.txt" 2>/dev/null)"
-echo "then:  CHAIN=$CHAIN $HERE/give.sh <your account>     (sends it another 100.0000 PSI)"
+echo "first: sign up; your wallet shows 0.0000 PSI of your own and 100.0000 waiting from genesis: open PSI, accept its terms and claim it"
+echo "then:  CHAIN=$CHAIN $HERE/give.sh <your account>     (sends it another 100.0000 PSI; it waits in your wallet unless you take PSI in automatically)"
 echo "and:   CHAIN=$CHAIN $HERE/store.sh     (a small store that is paid through the wallet)"

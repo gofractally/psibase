@@ -53,6 +53,7 @@ set(UI_PROJECTS
     user/FractalCore/ui:FractalCore_js
     user/TokenStream/ui:TokenStream_js
     user/Tokens2/ui:Tokens2_js
+    user/Escrow/ui:Escrow_js
     user/Profiles/ui:Profiles_js
     user/Www/ui:Www_js
     user/Vault/ui:Vault_js
@@ -97,6 +98,18 @@ ExternalProject_Add(Favor_js
     BUILD_ALWAYS 1
 )
 set(Favor_js_DEP Favor_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Favor/ui/dist/index.html)
+
+# The Exchange's page: plain files copied by Node alone (no Yarn, no
+# dependencies); a view of the exchange's client plugin.
+ExternalProject_Add(Exchange_js
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui
+    CONFIGURE_COMMAND ""
+    BUILD_COMMAND node ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/build.mjs
+    BUILD_BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html
+    INSTALL_COMMAND ""
+    BUILD_ALWAYS 1
+)
+set(Exchange_js_DEP Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html)
 
 # The Tokens transfer confirmation: plain files and the built common-lib.
 ExternalProject_Add(Tokens_js

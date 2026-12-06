@@ -25,3 +25,21 @@ button.account-picker{padding:10px 12px;gap:9px;font-size:12px;max-width:220px}.
 /* Bounded market, depth and private account browsing. */
 .browse-toolbar{display:flex;align-items:end;gap:10px;flex-wrap:wrap;padding:16px 20px}.browse-toolbar label{font-size:10px;max-width:220px}.browse-toolbar input,.browse-toolbar select{padding:8px 10px}.browse-toolbar>span{color:var(--muted);font-size:10px;line-height:1.7;flex:1;min-width:160px}.book-side{max-height:280px;overflow-y:auto}.book-pagination{display:flex;gap:5px;flex-wrap:wrap;padding:5px 10px}.book-pagination span{font-size:9px;color:var(--muted);line-height:1.6}.book-pagination .button{font-size:9px;padding:4px 6px}.funding-progress{margin:14px;padding:12px;border:1px solid #385335;border-radius:7px;background:#17251b}.funding-progress p{font-size:11px;line-height:1.8;color:#bbd3b2;margin-bottom:12px}.funding-progress button{font-size:10px;padding:8px}.account-tabs{gap:22px}.account-dialog #own-position-rows{max-height:45dvh}#own-position-rows td:last-child{white-space:normal}#own-position-rows td:last-child button{margin:2px}
 @media(max-width:640px){.browse-toolbar{padding:14px 16px}.browse-toolbar label{max-width:none;flex:1 1 120px}.account-tabs{gap:16px;overflow-x:auto;white-space:nowrap}.account-tabs .tab{font-size:10px;flex-shrink:0}.book-side{max-height:280px}}
+
+/* An account's name, as every app draws it (the wallet's session fixed it): #8ab4ff on a dark page, which this one always is (#1d4ed8 on a light one). */
+.account-name{color:#8ab4ff;font-weight:650;white-space:nowrap}
+a.account-name{text-decoration:underline}
+a.network-badge{text-decoration:none;color:inherit}
+.liveness{font-variant-numeric:tabular-nums;color:var(--muted)}.liveness.fresh{color:var(--muted)}.liveness.behind{color:#f2c14e;font-weight:600}.liveness.stalled{color:var(--red);font-weight:700}.liveness.off{opacity:.7}
+#account-view .panel{margin-bottom:16px}.history-filter{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted)}
+#history-rows td small{display:block;color:var(--muted)}#history-rows tr.fresh-row{animation:fresh-row 2.4s ease-out}@keyframes fresh-row{from{background:rgba(197,244,107,.18)}to{background:transparent}}
+#history-rows .role{font-size:10px;text-transform:uppercase;letter-spacing:.06em;border:1px solid var(--line);border-radius:4px;padding:0 4px;margin-left:6px;color:var(--muted)}
+#account-balances tr.asked-for{outline:1px solid var(--accent)}
+
+/* What a token's issuer has a say over, its terms, the user's markets, and the line that asks to read the wallet. */
+.pair-issuers,.issuer-say{display:block;color:var(--muted);font-size:.72rem;line-height:1.35;max-width:46rem}
+.link-address{color:var(--muted);word-break:break-all}
+.market-mark{font-size:.68rem;padding:.1rem .4rem;border-radius:.6rem;border:1px solid currentColor}
+.market-mark.yours{color:var(--green,#2e9e6b)}.market-mark.rejected{color:var(--red,#c44)}
+.access-line{color:var(--muted);font-size:.8rem}
+.form-notice,.form-link{font-size:.8rem;color:var(--muted)}

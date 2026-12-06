@@ -142,6 +142,14 @@ export const UsageCreditsSection = () => {
                 <KeyValue label="Available">
                     {amount(resources?.balance)}
                 </KeyValue>
+                {/* Where it is: what actions are charged to, and what was
+                    bought since and waits to be taken into it. */}
+                <KeyValue label="Of that, in use as credit">
+                    {amount(resources?.credit)}
+                </KeyValue>
+                <KeyValue label="Of that, bought and waiting">
+                    {amount(resources?.waiting)}
+                </KeyValue>
                 <KeyValue label="Reserve size">
                     {amount(resources?.bufferCapacity)}
                 </KeyValue>

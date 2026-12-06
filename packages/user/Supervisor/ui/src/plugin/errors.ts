@@ -1,8 +1,14 @@
 import { PluginError, QualifiedPluginId } from "@psibase/common-lib";
 
 export class PluginDownloadFailed extends PluginError {
-    constructor(pluginId: QualifiedPluginId) {
-        super(pluginId, "Plugin download failed.");
+    /** `url`: the address that was tried. The message names the plugin and that address. */
+    constructor(pluginId: QualifiedPluginId, url?: string) {
+        super(
+            pluginId,
+            url
+                ? `Plugin download failed: ${pluginId.service}:${pluginId.plugin} could not be fetched from ${url}`
+                : "Plugin download failed.",
+        );
     }
 }
 

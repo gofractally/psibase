@@ -203,6 +203,10 @@ namespace SystemService
       /// The fees collected for `receiver` and not yet paid into its escrow.
       UserService::Quantity get_fees_owed(psibase::AccountNumber receiver);
 
+      /// The escrow kind, of this service's own, of an account's fuel: what
+      /// it has prepaid for resources. (The token service knows nothing of
+      /// fuel: this is a trustee's kind like any other.)
+      static constexpr std::uint8_t kindFuel = UserService::Tokens2::Kind::firstFree + 15;
       /// The escrow type of a named reserve of fuel. Unlike an account's main
       /// fuel, a reserve is not kept when it is empty.
       static constexpr std::uint8_t kindReserve = UserService::Tokens2::Kind::firstFree + 16;
@@ -216,8 +220,7 @@ namespace SystemService
                                                      std::string_view       subAccount = {})
       {
          if (subAccount.empty())
-            return UserService::Tokens2Address::held(service, account,
-                                                     UserService::Tokens2::Kind::fuel);
+            return UserService::Tokens2Address::held(service, account, kindFuel);
          auto address = UserService::Tokens2Address::held(service, account, kindReserve);
          auto hash    = psibase::sha256(subAccount.data(), subAccount.size());
          // The token service reads an all-zero tag as "no tag".
@@ -260,14 +263,16 @@ namespace SystemService
       bool is_billing_enabled();
 
       /// Empties the sender's named reserve `sub_account` (`fuelAddress(sender,
-      /// sub_account)`) into the sender's main fuel.
+      /// sub_account)`) into the sender's main credit: what waits in the
+      /// reserve's escrow and what is left of the reserve's credit.
       void del_res_sub(std::string sub_account);
 
-      /// Tells the service that the fuel the running transaction is billed to may
-      /// have grown since the transaction started (a `tokens2` transfer into it
-      /// earlier in the same transaction), so that the transaction's CPU limit is
-      /// raised to what that fuel now affords. Never needed for the purchase to
-      /// count: fuel is read from its escrow when the transaction is settled.
+      /// Takes what waits in the fuel escrow the running transaction is billed to
+      /// into its credit now (a `tokens2` transfer into the escrow earlier in the
+      /// same transaction), so that the transaction's CPU limit is raised to
+      /// what that fuel affords. Never needed for the purchase to count: when a
+      /// transaction costs more than its payer's credit, the escrow is taken
+      /// before anything is refused (gofractally/psibase#2408).
       void refresh_res();
 
       /// Register or update the sender as a resource provider.
@@ -430,6 +435,26 @@ namespace SystemService
       /// on the resources available for the specified account.
       void setBillableAcc(psibase::AccountNumber account);
 
+      /// The settings of prepaid credit (gofractally/psibase#2408), in the
+      /// billing token's smallest unit: the credit below which a payer's fuel
+      /// escrow is looked at before its transaction runs (`floor`); what an
+      /// account pays for each record of its billing in the history
+      /// (`history_price`); and what is taken off the bandwidth and CPU charges
+      /// of an account that is sent no billing event, in parts per million
+      /// (`quiet_discount_ppm`). The service itself sends this.
+      void set_billing_params(UserService::Quantity floor,
+                              UserService::Quantity history_price,
+                              uint32_t              quiet_discount_ppm);
+
+      /// The sender's choice of billing events: 0, a UI event for each
+      /// transaction and nothing kept (the default); `billingHistory`, a
+      /// history event as well, which the sender pays for; `billingQuiet`, no
+      /// event at all.
+      void set_billing_events(uint8_t events);
+
+      static constexpr uint8_t billingHistory = 1;
+      static constexpr uint8_t billingQuiet   = 2;
+
       std::optional<psibase::HttpReply> serveSys(psibase::HttpRequest                  request,
                                                  std::optional<std::int32_t>           socket,
                                                  std::optional<psibase::AccountNumber> user);
@@ -438,10 +463,19 @@ namespace SystemService
       {
          struct History
          {
-            void consumed(psibase::AccountNumber account,
-                          uint8_t                resource,
-                          int64_t                amount,
-                          int64_t                cost);
+            // What one transaction cost `account`, kept for an account that
+            // asked for it (`set_billing_events`). Negative `cost`: refunded
+            // more than charged.
+            void billed(psibase::AccountNumber account,
+                        uint8_t                reserve,
+                        uint64_t               net_bytes,
+                        uint64_t               cpu_ns,
+                        int64_t                disk_bytes,
+                        uint64_t               net_cost,
+                        uint64_t               cpu_cost,
+                        int64_t                disk_cost,
+                        int64_t                cost,
+                        uint64_t               credit);
             void block_summary(uint32_t net_usage_ppm,
                                uint32_t cpu_usage_ppm,
                                uint32_t disk_usage_ppm);
@@ -489,11 +523,23 @@ namespace SystemService
                 method(notifyBlock, block_num),
                 method(prestartTx, actor),
                 method(setBillableAcc, account),
+                method(set_billing_params, floor, history_price, quiet_discount_ppm),
+                method(set_billing_events, events),
                 method(serveSys, request, socket, user))
 
    PSIBASE_REFLECT_HISTORY_EVENTS(
        VirtualServer,
-       method(consumed, account, resource, amount, cost),
+       method(billed,
+              account,
+              reserve,
+              net_bytes,
+              cpu_ns,
+              disk_bytes,
+              net_cost,
+              cpu_cost,
+              disk_cost,
+              cost,
+              credit),
        method(block_summary, net_usage_ppm, cpu_usage_ppm, disk_usage_ppm));
 
 }  // namespace SystemService

@@ -15,19 +15,76 @@ export type TokenInfo = {
     precision: number;
     /** The token's symbol ("cfe"); empty if it has none. */
     symbol: string;
+    /** The token's issuer: the account that created it, for good. */
+    issuer: string;
+    /** The issuer gave up taking it from holders. */
     unrecallable: boolean;
+    /** The issuer gave up freezing addresses. */
+    unfreezable: boolean;
+    /** The issuer gave up cancelling the issuance. */
+    uncancellable: boolean;
+    /** The issuer chooses who may accept the token (bit 2 of `proxies`). */
+    approvesHolders: boolean;
+    /** The issuer has no say over who holds it, for good. */
+    openToAll: boolean;
+    /**
+     * Issuer overrides, as bits (1 transfers, 2 who may hold it, 4
+     * set-up, 8 balances): the groups of the token's actions routed to
+     * its issuer's contract now, and those it may still come to route.
+     * `mayProxy` not 0: this token is run by its issuer's contract; the
+     * network guarantees only its interface.
+     */
+    proxies: number;
+    mayProxy: number;
+    /**
+     * 0, or the issuance is cancelled and this is the time (seconds
+     * since 1970) from which anyone may remove what is left of it.
+     */
+    cancelled: number;
+    /** The issuer may read every balance and transfer of the token. */
+    issuerSeesAll: boolean;
     issued: Decimal;
-    burned: Decimal;
+    /** What was destroyed: the amount at the token's retired address. */
+    retired: Decimal;
     maxIssued: Decimal;
     /** Hex sha-256 of the icon; empty for none. */
     iconHash: string;
 };
 
-/** A token on the issuer's page. */
-export type OwnedToken = {
+/** The first hundred tokens a user issues (those it created). */
+export type IssuedTokenList = {
+    tokens: TokenInfo[];
+    /** The user issues more than these. */
+    more: boolean;
+};
+
+/** What a token's issuer recorded for an account before it accepts the token. */
+export type HolderStanding = "none" | "approved" | "rejected";
+
+/** What an app is told of the user and a token: `helpers.acceptance`. */
+export type TokenAcceptance = "none" | "accepted" | "rejected";
+
+/** Where the signed-in user stands with one token. */
+export type AcceptanceState = {
     token: TokenInfo;
-    /** Ownership waits for the user to accept it (`acceptOwnership`). */
-    ownershipPending: boolean;
+    /** The user has accepted the token: it has a balance of it. */
+    accepted: boolean;
+    standing: HolderStanding;
+    /** Not accepted, and rejected by the issuer: accepting would fail. */
+    refused: boolean;
+};
+
+/** One holder of a token, as its issuer reads it. */
+export type HolderRow = {
+    account: string;
+    amount: Decimal;
+    frozen: boolean;
+};
+
+export type HolderPage = {
+    holders: HolderRow[];
+    /** Pass as `after` for the next page; empty at the end. */
+    next: string;
 };
 
 /**
@@ -45,6 +102,74 @@ export type Balance = {
     /** The total the user holds for others. */
     heldForOthers: Decimal;
     state: TokenState;
+    /** The token's issuer has frozen the user's balance. */
+    frozen: boolean;
+    /** The user has accepted the token: it has a balance of it. */
+    accepted: boolean;
+};
+
+/**
+ * Where funds are: `trustee` holds them for `beneficiary`. The same
+ * account as both, kind 0 and no tag is that account's own balance.
+ */
+export type Address = {
+    trustee: string;
+    beneficiary: string;
+    /** 0 none, 1 a transfer that waits; from 16 up, the trustee's. */
+    kind: number;
+    /** Empty, or 32 hex digits. */
+    tag: string;
+};
+
+/** An address's terms, each as a plain yes or no. */
+export type EscrowTerms = {
+    trusteeWithdraws: boolean;
+    beneficiaryWithdraws: boolean;
+    /** Somebody other than its two accounts may deposit. */
+    strangersDeposit: boolean;
+    /** The row stays when it is empty. */
+    keptAtZero: boolean;
+    /** Funds leave it only as the whole amount. */
+    allOrNothing: boolean;
+};
+
+/**
+ * One row of a token as its trustee and its beneficiary read it: an own
+ * balance, an escrow, or a transfer that waits (kind 1).
+ */
+export type AddressRow = {
+    tokenId: TID;
+    trustee: string;
+    beneficiary: string;
+    kind: number;
+    tag: string;
+    amount: Decimal;
+    terms: EscrowTerms;
+    /** The token's issuer has frozen it. */
+    frozen: boolean;
+    /** The standing orders for proofs of what leaves it. */
+    trusteeProves: boolean;
+    beneficiaryProves: boolean;
+    /** For a transfer that waits: what its sender said. */
+    memo: string;
+};
+
+/** A page of the user's rows of one token, from both of its lists. */
+export type AddressPage = {
+    rows: AddressRow[];
+    /** Where each list goes on; nothing: it was read to its end. */
+    nextMine?: string | null;
+    nextHeld?: string | null;
+    /** The block the page was read at. */
+    block: number;
+};
+
+/** What is at an address of a token. */
+export type AddressState = {
+    amount: Decimal;
+    /** There is a row there. */
+    exists: boolean;
+    frozen: boolean;
 };
 
 /** A transfer that waits: `creditor` sent it, `debitor` has not accepted it. */
@@ -53,10 +178,12 @@ export type PendingTransfer = {
     creditor: string;
     debitor: string;
     amount: Decimal;
-    /** What the sender said it is for. */
+    /** What the sender said it is for; read from the history. */
     memo: string;
     /** Which transfer this is, for `accept`, `decline` and `cancel`. */
     tag: string;
+    /** The token's issuer has frozen it. */
+    frozen: boolean;
 };
 
 /**
@@ -112,7 +239,7 @@ export type Held = {
     account: string;
     tokenId: TID;
     amount: Decimal;
-    /** The type of the escrow: 2 is fuel. */
+    /** The kind of the escrow: whatever its custodian means by it. */
     kind: number;
     /** Which of several escrows this is; empty for the one without a tag. */
     tag: string;
@@ -120,6 +247,8 @@ export type Held = {
     withdrawable: boolean;
     /** They leave only all at once. */
     wholeOnly: boolean;
+    /** The token's issuer has frozen it. */
+    frozen: boolean;
 };
 
 /**
@@ -136,6 +265,8 @@ export type Custody = {
     wholeOnly: boolean;
     /** There is an escrow there already (it may hold nothing). */
     opened: boolean;
+    /** The token's issuer has frozen it: nothing goes in or out. */
+    frozen: boolean;
     /** What is held for the user there now. */
     held: Decimal;
 };
@@ -161,7 +292,7 @@ export type LiveView = {
 export type ActivityKind =
     | "minted"
     | "burned"
-    | "recalled"
+    | "taken"
     | "transferred"
     | "credited"
     | "debited"
@@ -176,17 +307,27 @@ export type Activity = {
     tokenId: TID;
     /**
      * Where the funds were: `fromHolder` held them for `fromOwner` (the
-     * same account twice is that account's own balance). Empty for minted.
+     * same account twice is that account's own balance), under `fromKind`.
+     * For minted both are the issuer (its unissued address, kind 2).
      */
     fromHolder: string;
     fromOwner: string;
-    /** Where they went, likewise. Empty for burned and recalled. */
+    fromKind: number;
+    /** Where they went, likewise. For burned both are the issuer (kind 3). */
     toHolder: string;
     toOwner: string;
+    toKind: number;
     /** What it did to the user's own balance. */
     effect: "neither" | "incoming" | "outgoing";
     amount: Decimal;
+    /** What whoever made this movement said. */
     memo: string;
+    /** The tag of the waiting transfer it sent or ended; else empty. */
+    waitingTag: string;
+    /** For one that ended a waiting transfer: what its sender said. */
+    sentMemo: string;
+    /** Whose act it was: a party of the address it left, or the issuer. */
+    by: string;
     /** ISO-8601; empty if not known. */
     time: string;
 };
@@ -197,7 +338,17 @@ export type ActivityPage = {
     next: string;
 };
 
-export type TokenFlag = "unrecallable";
+/**
+ * A token's settings. `issuer-sees-all` is given when a token is created
+ * (`createWith`) and is refused by `setFlag`.
+ */
+export type TokenFlag =
+    | "unrecallable"
+    | "unfreezable"
+    | "uncancellable"
+    | "approves-holders"
+    | "open-to-all"
+    | "issuer-sees-all";
 
 class Live extends PluginInterface {
     protected override readonly _intf = "live" as const;
@@ -242,22 +393,60 @@ class Transfer extends PluginInterface {
         >("send");
     }
 
-    /** Accepts the waiting transfer `tag`: all of it, which is `amount`. */
+    /**
+     * Accepts the waiting transfer `tag`: all of it, which is `amount`.
+     * `memo` is what the user says on accepting (empty for nothing).
+     */
     get accept() {
         return this._call<
-            [tokenId: TID, creditor: Account, tag: string, amount: Decimal]
+            [
+                tokenId: TID,
+                creditor: Account,
+                tag: string,
+                amount: Decimal,
+                memo: string,
+            ]
         >("accept");
+    }
+
+    /**
+     * The first payment of a token: the user accepts the token (agrees to
+     * its issuer's terms) and the waiting transfer `tag`, in one
+     * transaction.
+     */
+    get acceptFirst() {
+        return this._call<
+            [
+                tokenId: TID,
+                creditor: Account,
+                tag: string,
+                amount: Decimal,
+                memo: string,
+            ]
+        >("acceptFirst");
     }
 
     get decline() {
         return this._call<
-            [tokenId: TID, creditor: Account, tag: string, amount: Decimal]
+            [
+                tokenId: TID,
+                creditor: Account,
+                tag: string,
+                amount: Decimal,
+                memo: string,
+            ]
         >("decline");
     }
 
     get cancel() {
         return this._call<
-            [tokenId: TID, debitor: Account, tag: string, amount: Decimal]
+            [
+                tokenId: TID,
+                debitor: Account,
+                tag: string,
+                amount: Decimal,
+                memo: string,
+            ]
         >("cancel");
     }
 
@@ -312,10 +501,42 @@ class Transfer extends PluginInterface {
             "burn",
         );
     }
+
+    /**
+     * Places (`on`) or withdraws the user's own standing order on an
+     * address the user is a party of.
+     */
+    get setOrder() {
+        return this._call<[tokenId: TID, at: Address, on: boolean]>(
+            "setOrder",
+        );
+    }
+
+    /**
+     * The user, as its trustee, opens an escrow before it is funded, on
+     * these terms and with the user's standing order (`order`).
+     */
+    get setUpEscrow() {
+        return this._call<
+            [
+                tokenId: TID,
+                beneficiary: Account,
+                kind: number,
+                tag: string,
+                terms: EscrowTerms,
+                order: boolean,
+            ]
+        >("setUpEscrow");
+    }
 }
 
 class Settings extends PluginInterface {
     protected override readonly _intf = "settings" as const;
+
+    /** Accepting a token: agreeing to its issuer's terms. Once. */
+    get acceptToken() {
+        return this._call<[tokenId: TID]>("acceptToken");
+    }
 
     get setTokenState() {
         return this._call<[tokenId: TID, state: TokenState]>("setTokenState");
@@ -329,8 +550,55 @@ class Issuer extends PluginInterface {
         return this._call<[precision: number, maxIssued: Decimal]>("create");
     }
 
-    get acceptOwnership() {
-        return this._call<[tokenId: TID]>("acceptOwnership");
+    /**
+     * `create`, with the settings the token starts with and the groups
+     * of its actions its issuer may come to route to its own contract
+     * (bits: 1 transfers, 2 who may hold it, 4 set-up, 8 balances).
+     */
+    get createWith() {
+        return this._call<
+            [
+                precision: number,
+                maxIssued: Decimal,
+                settings: TokenFlag[],
+                mayProxy: number,
+            ]
+        >("createWith");
+    }
+
+    /** Which groups ask the issuer's contract first, from now on. */
+    get setProxies() {
+        return this._call<[tokenId: TID, proxies: number]>("setProxies");
+    }
+
+    /** Gives up, for good, the right to route these groups. */
+    get giveUpProxy() {
+        return this._call<[tokenId: TID, groups: number]>("giveUpProxy");
+    }
+
+    /** Cancels the issuance, for good: holders lose what they held. */
+    get cancel() {
+        return this._call<[tokenId: TID, days: number]>("cancel");
+    }
+
+    /** Removes what is stored of a cancelled token: at most 32 things. */
+    get sweep() {
+        return this._call<
+            [
+                tokenId: TID,
+                rows: Address[],
+                offers: [trustee: Account, kind: number][],
+                holders: Account[],
+                withRecord: boolean,
+            ]
+        >("sweep");
+    }
+
+    /** What the issuer records for an account before it accepts the token. */
+    get setHolder() {
+        return this._call<
+            [tokenId: TID, account: Account, standing: HolderStanding]
+        >("setHolder");
     }
 
     get mint() {
@@ -339,10 +607,27 @@ class Issuer extends PluginInterface {
         );
     }
 
-    get recall() {
+    /**
+     * The issuer's transfer out of any address of its token (what was
+     * "recall"): to the retired address (`destroy`), or to its own balance.
+     */
+    get take() {
         return this._call<
-            [tokenId: TID, from: Account, amount: Decimal, memo: string]
-        >("recall");
+            [
+                tokenId: TID,
+                from: Address,
+                amount: Decimal,
+                memo: string,
+                destroy: boolean,
+            ]
+        >("take");
+    }
+
+    /** The issuer freezes or unfreezes an address of its token. */
+    get freeze() {
+        return this._call<[tokenId: TID, at: Address, frozen: boolean]>(
+            "freeze",
+        );
     }
 
     get setFlag() {
@@ -379,8 +664,37 @@ class Queries extends PluginInterface {
         );
     }
 
-    get ownedTokens() {
-        return this._call<[], OwnedToken[]>("ownedTokens");
+    /** The tokens the signed-in user issues: those it created. */
+    get issuedTokens() {
+        return this._call<[], IssuedTokenList>("issuedTokens");
+    }
+
+    /** Where the signed-in user stands with a token. */
+    get acceptance() {
+        return this._call<[tokenId: TID], AcceptanceState>("acceptance");
+    }
+
+    /** What a token's issuer recorded for `account`: for it and the issuer. */
+    get holder() {
+        return this._call<[tokenId: TID, account: Account], HolderStanding>(
+            "holder",
+        );
+    }
+
+    /** The holders of a token created to let its issuer see all. */
+    get holders() {
+        return this._call<
+            [tokenId: TID, first: number, after: string],
+            HolderPage
+        >("holders");
+    }
+
+    /** The whole history of such a token, newest first. */
+    get tokenHistory() {
+        return this._call<
+            [tokenId: TID, first: number, after: string],
+            ActivityPage
+        >("tokenHistory");
     }
 
     /** `tokenId` 0 is every token; `after` empty is the newest. */
@@ -401,11 +715,55 @@ class Queries extends PluginInterface {
             Custody
         >("custody");
     }
+
+    /**
+     * What is at one address of a token, and whether it is frozen: for its
+     * two accounts and the token's issuer.
+     */
+    get addressAt() {
+        return this._call<[tokenId: TID, at: Address], AddressState>(
+            "addressAt",
+        );
+    }
+
+    /**
+     * A page of the user's rows of one token, from both lists: `first` of
+     * each, each after its own cursor (empty: from the start; undefined:
+     * that list is not asked for).
+     */
+    get addresses() {
+        return this._call<
+            [
+                tokenId: TID,
+                first: number,
+                afterMine: string | undefined,
+                afterHeld: string | undefined,
+            ],
+            AddressPage
+        >("addresses");
+    }
+
+    /** The history of one address of a token the user is a party of. */
+    get addressHistory() {
+        return this._call<
+            [tokenId: TID, at: Address, first: number, after: string],
+            ActivityPage
+        >("addressHistory");
+    }
 }
 
 /** For other apps: the user's balances, and amounts as decimals. */
 class Helpers extends PluginInterface {
     protected override readonly _intf = "helpers" as const;
+
+    /**
+     * Whether the signed-in user has accepted a token: one fact about the
+     * one token named, for an app that will not act for a user who has
+     * not. On "none", show the token's terms address.
+     */
+    get acceptance() {
+        return this._call<[tokenId: TID], TokenAcceptance>("acceptance");
+    }
 
     /** What the signed-in user can spend, a line per token they hold. */
     get getUserBalances() {

@@ -151,22 +151,26 @@ namespace
       if (amount.value > 0)
          to<Tokens2>().transfer(token, std::move(from), std::move(to_), amount,
                                 psibase::Memo{std::string{memo}}, std::vector<std::uint8_t>{},
-                                false);
+                                std::uint8_t{0}, std::uint8_t{0});
    }
 }  // namespace
 
 void Invite::openDeposits()
 {
    auto token = billingToken();
-   using Settings = Tokens2::Settings;
-   // A deposit: its owner pays in and may take it back out, in part.
+   using Terms = Tokens2::Terms;
+   // This service accepts the billing token: a trustee holds only a token
+   // it has accepted, and offers nothing in one it has not.
+   to<Tokens2>().accept(token);
+   // A deposit: its owner pays in (a beneficiary always may) and may take
+   // it back out, in part; this service takes from it.
    to<Tokens2>().setOffer(
        token, kindDeposit,
-       std::optional<std::uint8_t>{std::uint8_t(Settings::autoDeposit | Settings::partial)});
+       std::optional<std::uint8_t>{
+           std::uint8_t(Terms::trusteeWithdraws | Terms::beneficiaryWithdraws)});
    // What an invite holds: this service's alone to move, in part; gone when empty.
-   to<Tokens2>().setOffer(
-       token, kindHeld,
-       std::optional<std::uint8_t>{std::uint8_t(Settings::oneWay | Settings::partial)});
+   to<Tokens2>().setOffer(token, kindHeld,
+                          std::optional<std::uint8_t>{std::uint8_t(Terms::trusteeWithdraws)});
 }
 
 uint32_t Invite::createInvite(uint32_t             inviteId,
@@ -210,7 +214,7 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
          // The escrows opened below take their settings from these offers
          openDeposits();
          auto deposit = depositOf(sender);
-         check(to<Tokens2>().getEscrow(token, deposit) >= resources, notEnoughDeposited.data());
+         check(to<Tokens2>().getEscrow(token, deposit).amount >= resources, notEnoughDeposited.data());
 
          // Reserve the exact amount needed for basic resource buffering for new accounts)
          auto resource_buffers_reserve =
@@ -275,7 +279,7 @@ void Invite::createAccount(AccountNumber newAccount, Spki newAccountKey)
    {
       auto token   = billingToken();
       auto held    = heldFor(invite->inviter, invite->id);
-      auto balance = to<Tokens2>().getEscrow(token, held);
+      auto balance = to<Tokens2>().getEscrow(token, held).amount;
 
       // If the amount needed to fill a standard buffer is less than the amount available
       // for the new account, only use what's needed - This leaves more resources available per
@@ -328,7 +332,7 @@ Quantity Invite::delInvite(uint32_t inviteId)
    {
       // What the invite still holds goes back to the inviter's deposit
       auto held = heldFor(invite->inviter, invite->id);
-      refund    = to<Tokens2>().getEscrow(*token, held);
+      refund    = to<Tokens2>().getEscrow(*token, held).amount;
       moveFunds(*token, held, depositOf(invite->inviter), refund, "Unused invite resources returned");
    }
 

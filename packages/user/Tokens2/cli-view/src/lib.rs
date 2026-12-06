@@ -190,22 +190,31 @@ pub struct Wallet {
     pub summary: Option<api::Summary>,
     /// The head of the first screen, and the liveness line.
     pub home: Option<api::Home>,
-    /// The user's accounts, in groups (Balances; Sub-accounts shows the
-    /// user's own among them).
+    /// The user's tokens, each with its three figures: yours, held for
+    /// you, held by you (Balances).
+    pub tokens: List<api::TokenFigures>,
+    /// The user's accounts (Sub-accounts shows the user's own among them).
     pub accounts: List<api::AccountRow>,
     pub waiting: List<api::WaitingRow>,
     pub activity: List<api::ActivityRow>,
     /// With what the user's own fuel was used for (f, on Activity).
     pub fuel_use: bool,
     pub requests: List<api::Request>,
-    pub owned: List<api::OwnedToken>,
+    pub owned: List<api::TokenInfo>,
     /// The user's symbols that are on no token (the first page).
     pub symbols: Vec<api::HeldSymbol>,
     pub permissions: List<api::StandingPermission>,
     /// What other apps asked that waits for the user's decision.
     pub asked: Vec<api::Asking>,
-    /// A token's own accounts (for a token's details).
-    pub of_token: Vec<api::AccountRow>,
+    /// The balances of the token that is open, in three groups; the row
+    /// the selection is on among them ([`Wallet::token_rows`]); and
+    /// whether the token's facts are shown over them (i).
+    pub groups: Option<api::Groups>,
+    pub group_selected: usize,
+    pub facts: bool,
+    /// The token whose screen a form was opened from: when the form is
+    /// done or left, that screen is shown again.
+    back: Option<api::TokenInfo>,
     /// The display names of the accounts shown, as Profiles gave them
     /// through the wallet's plugin ("": it has none). What a view holds
     /// to draw with; asked for an account at a time, as accounts are shown.
@@ -235,6 +244,7 @@ thread_local! {
         sub_selected: 0,
         summary: None,
         home: None,
+        tokens: List::default(),
         accounts: List::default(),
         waiting: List::default(),
         activity: List::default(),
@@ -244,7 +254,10 @@ thread_local! {
         symbols: Vec::new(),
         permissions: List::default(),
         asked: Vec::new(),
-        of_token: Vec::new(),
+        groups: None,
+        group_selected: 0,
+        facts: false,
+        back: None,
         names: std::collections::BTreeMap::new(),
         names_refused: false,
         opening: false,
@@ -258,6 +271,7 @@ thread_local! {
     // One read in flight for each thing shown; the newest answer wins.
     static SUMMARY: Watcher = Watcher::new();
     static BALANCES: Watcher = Watcher::new();
+    static ACCOUNTS: Watcher = Watcher::new();
     static WAITING: Watcher = Watcher::new();
     static ACTIVITY: Watcher = Watcher::new();
     static REQUESTS: Watcher = Watcher::new();
@@ -389,7 +403,11 @@ macro_rules! reader {
     };
 }
 
-reader!(load_balances, BALANCES, accounts, |page| plugin().accounts(0, page));
+// (A terminal has no word from the billing service of the user's credit
+// with it: the plugin is told none, and says of fuel what the token
+// service holds.)
+reader!(load_balances, BALANCES, tokens, |page| plugin().figures(None, page));
+reader!(load_accounts, ACCOUNTS, accounts, |page| plugin().accounts(0, page));
 reader!(load_waiting, WAITING, waiting, |page| plugin().waiting_rows(page, false));
 reader!(load_requests, REQUESTS, requests, |page| plugin().requests(page));
 async fn load_permissions() -> Result<()> {
@@ -426,7 +444,7 @@ async fn load_home() -> Result<()> {
         .await
 }
 
-/// The accounts of the token whose details are shown.
+/// The balances of the token that is open, in their three groups.
 async fn load_of_token() -> Result<()> {
     let watcher = HELD.with(Watcher::clone);
     watcher
@@ -437,8 +455,15 @@ async fn load_of_token() -> Result<()> {
             }) else {
                 return Ok(());
             };
-            let rows = plugin().accounts(token, Page::first(12)).await?;
-            with(|w| w.of_token = rows.edges.into_iter().map(|e| e.node).collect());
+            let groups = plugin().groups(token, None, 0).await?;
+            with(|w| {
+                // (Answered for the token that is open still.)
+                if matches!(&w.mode, Mode::Token(open) if open.id == token) || w.back.as_ref().is_some_and(|open| open.id == token) {
+                    w.groups = Some(groups);
+                    let last = w.token_rows().len().saturating_sub(1);
+                    w.group_selected = w.group_selected.min(last);
+                }
+            });
             Ok(())
         })
         .await
@@ -467,7 +492,7 @@ async fn load_owned() -> Result<()> {
                 let size = w.page_size();
                 w.owned.again(size)
             });
-            let rows = plugin().owned_tokens(page).await?;
+            let rows = plugin().issued_tokens(page).await?;
             with(|w| w.owned.set(rows));
             // The symbols that could be put on one. Another app's word
             // (symbol's plugin, through the wallet's): shown if it comes.
@@ -541,14 +566,15 @@ async fn load(tab: Tab) -> Result<()> {
         Tab::Requests => load_requests().await,
         Tab::Issuer => load_owned().await,
         Tab::Permissions => load_permissions().await,
-        Tab::Subs => load_balances().await,
+        Tab::Subs => load_accounts().await,
     }
 }
 
 impl Wallet {
     fn loaded(&self, tab: Tab) -> bool {
         match tab {
-            Tab::Balances | Tab::Subs => self.accounts.loaded,
+            Tab::Balances => self.tokens.loaded,
+            Tab::Subs => self.accounts.loaded,
             Tab::Waiting => self.waiting.loaded,
             Tab::Activity => self.activity.loaded,
             Tab::Requests => self.requests.loaded,
@@ -594,11 +620,12 @@ async fn load_more() -> Result<()> {
     }
     let fuel_use = with(|w| w.fuel_use);
     match tab {
-        Tab::Balances | Tab::Subs => more!(accounts, |page| plugin().accounts(0, page)),
+        Tab::Balances => more!(tokens, |page| plugin().figures(None, page)),
+        Tab::Subs => more!(accounts, |page| plugin().accounts(0, page)),
         Tab::Waiting => more!(waiting, |page| plugin().waiting_rows(page, false)),
         Tab::Activity => more!(activity, |page| plugin().activity(0, None, fuel_use, page)),
         Tab::Requests => more!(requests, |page| plugin().requests(page)),
-        Tab::Issuer => more!(owned, |page| plugin().owned_tokens(page)),
+        Tab::Issuer => more!(owned, |page| plugin().issued_tokens(page)),
         Tab::Permissions => more!(permissions, |page| plugin().permissions(page)),
     }
     Ok(())
@@ -687,7 +714,7 @@ fn word(text: &str) -> String {
 /// it is (`api::draft::*`), and what the command itself says of it
 /// (`Draft::option`). A command's other words are its form's fields, in
 /// the form's order; `-` leaves one empty and the last takes the rest.
-const COMMANDS: [(&str, &str, &str); 29] = [
+const COMMANDS: [(&str, &str, &str); 32] = [
     ("send", api::draft::SEND, ""),
     ("burn", api::draft::BURN, ""),
     ("deposit", api::draft::DEPOSIT, ""),
@@ -700,11 +727,14 @@ const COMMANDS: [(&str, &str, &str); 29] = [
     ("unwatch", api::draft::WATCH, "off"),
     ("create", api::draft::CREATE, ""),
     ("mint", api::draft::MINT, ""),
-    ("recall", api::draft::RECALL, ""),
+    ("take", api::draft::TAKE, "destroy"),
+    ("takeback", api::draft::TAKE, "keep"),
+    ("freeze", api::draft::FREEZE, "on"),
+    ("unfreeze", api::draft::FREEZE, "off"),
     ("flag", api::draft::FLAG, ""),
     ("icon", api::draft::ICON, ""),
     ("noicon", api::draft::REMOVE_ICON, ""),
-    ("own", api::draft::ACCEPT_OWNERSHIP, ""),
+    ("accepttoken", api::draft::ACCEPT_TOKEN, ""),
     ("price", api::draft::PRICE, ""),
     ("buy", api::draft::BUY_SYMBOL, ""),
     ("name", api::draft::NAME_TOKEN, ""),
@@ -722,7 +752,7 @@ const COMMANDS: [(&str, &str, &str); 29] = [
 const HELP: &str = "send <to> <amount> <token> [memo] · burn <amount> <token> · deposit <amount> <token> <custodian> <type> [memo] · \
 depositfor <amount> <token> <custodian> <beneficiary> <type> [memo] · withdraw <amount> <token> <custodian> <type> [tag] · \
 accept|ask|reject <token> · watch|unwatch <token> · token <token> · create <decimals> <at most> · mint <amount> <token> [memo] · \
-recall <amount> <token> <from> [memo] · flag <token> unrecallable on|off · icon <token> <file> · noicon <token> · own <token> · \
+take|takeback <amount> <token> <from> [memo] · freeze|unfreeze <token> <account> · flag <token> unrecallable|unfreezable|uncancellable|approves-holders|open-to-all on|off · icon <token> <file> · noicon <token> · own <token> · \
 price <symbol> · buy <symbol> <token> [at most] · name <token> <symbol> · unname <token> · \
 sub new <name> <token> <amount> [keep] · sub in|out <name> <token> <amount> · sub move <from> <to> <token> <amount> · \
 allow <app> <token> <each> <total> <days> · revoke <app> <token> · open <address of the wallet's> · q";
@@ -914,7 +944,8 @@ async fn line(text: String) {
 async fn open_form(draft: api::Draft) {
     match plugin().form(draft.clone()).await {
         // Nothing to fill in, and a reason: said, not drawn as a form.
-        Ok(form) if form.fields.is_empty() && !form.problem.is_empty() => say(&Err(pcp::Error::new(form.problem))),
+        // (With what it was that could not be done: the form's title.)
+        Ok(form) if form.fields.is_empty() && !form.problem.is_empty() => say(&Err(pcp::Error::new(format!("{}: {}", form.title, form.problem)))),
         Ok(form) => {
             with(|w| {
                 w.mode = Mode::Form(Box::new(Ticket::new(form, draft)));
@@ -964,7 +995,30 @@ async fn working() {
     redraw();
 }
 
+/// Does what a key came to; and where a form that was opened from a
+/// token's screen is done or left, shows that screen again, read anew
+/// (what was done may have changed it).
 async fn run(act: Act) {
+    run_act(act).await;
+    let again = with(|w| match (&w.mode, w.back.take()) {
+        (Mode::Normal, Some(token)) => {
+            w.mode = Mode::Token(token);
+            true
+        }
+        (_, back) => {
+            w.back = back;
+            false
+        }
+    });
+    if again {
+        redraw();
+        // (What a command just said stays on the foot line.)
+        let _ = load_of_token().await;
+        redraw();
+    }
+}
+
+async fn run_act(act: Act) {
     match act {
         Act::Nothing => redraw(),
         Act::Quit => term::client().quit(),
@@ -1052,12 +1106,18 @@ async fn run(act: Act) {
             match result {
                 Ok(Some(token)) => {
                     with(|w| {
-                        w.of_token.clear();
+                        w.groups = None;
+                        w.group_selected = 0;
+                        w.facts = false;
+                        w.back = None;
                         w.mode = Mode::Token(token);
                     });
                     redraw();
-                    // Its accounts: what is the user's of it, and where.
-                    let _ = load_of_token().await;
+                    // Its balances: the user's own, what is held for
+                    // them, what they hold for others.
+                    if let Err(error) = load_of_token().await {
+                        say(&Err(error));
+                    }
                     redraw();
                 }
                 Ok(None) => say(&Err(pcp::Error::new(format!("there is no token {id}")))),
@@ -1170,6 +1230,9 @@ pub fn action_keys(actions: &[api::RowAction], reserved: &str) -> Vec<char> {
 
 /// The keys that mean something else where rows have actions.
 pub const RESERVED: &str = "qjk";
+/// And on a token's screen, whose own keys these are (send, deposit,
+/// withdraw, burn, accept, ask, reject, its facts).
+pub const TOKEN_RESERVED: &str = "qsdwbakri";
 
 fn act_of(action: &api::RowAction) -> Act {
     if action.form {
@@ -1180,18 +1243,35 @@ fn act_of(action: &api::RowAction) -> Act {
 }
 
 impl Wallet {
-    /// The row the selection is on, where rows have actions: its actions.
-    pub fn actions(&self) -> &[api::RowAction] {
-        match self.tab {
-            Tab::Balances => self.accounts.current().map_or(&[][..], |r| &r.shown.actions),
-            Tab::Waiting => self.waiting.current().map_or(&[][..], |r| &r.shown.actions),
-            _ => &[],
+    /// The rows of the token that is open, in the order they are drawn
+    /// and stepped through: the user's own (the balance, then its
+    /// sub-accounts; the balance alone where there is none), what is held
+    /// for the user, what the user holds for others.
+    pub fn token_rows(&self) -> Vec<&api::GroupRow> {
+        let Some(groups) = &self.groups else { return Vec::new() };
+        let own: Vec<&api::GroupRow> = if groups.yours.rows.is_empty() { vec![&groups.balance] } else { groups.yours.rows.iter().collect() };
+        own.into_iter().chain(&groups.held_for_you.rows).chain(&groups.held_by_you.rows).collect()
+    }
+
+    /// The row the selection is on, where rows have actions: its actions
+    /// (on a token's screen: what its terms let the user do, then what
+    /// is a step away), and the keys that mean something else there.
+    pub fn actions(&self) -> (Vec<api::RowAction>, &'static str) {
+        match (&self.mode, self.tab) {
+            (Mode::Token(_), _) => {
+                let row = self.token_rows().get(self.group_selected).copied();
+                (row.map_or_else(Vec::new, |r| r.actions.iter().chain(&r.more).cloned().collect()), TOKEN_RESERVED)
+            }
+            (Mode::Normal, Tab::Waiting) => (self.waiting.current().map_or_else(Vec::new, |r| r.shown.actions.clone()), RESERVED),
+            // (On Sub-accounts the keys are the screen's own: d, w, m, r.)
+            (Mode::Normal, Tab::Subs) => (self.sub().map_or_else(Vec::new, |r| r.shown.actions.clone()), RESERVED),
+            _ => (Vec::new(), RESERVED),
         }
     }
 
     fn step(&mut self, by: isize) -> bool {
         match self.tab {
-            Tab::Balances => self.accounts.step(by),
+            Tab::Balances => self.tokens.step(by),
             Tab::Waiting => self.waiting.step(by),
             Tab::Activity => self.activity.step(by),
             Tab::Requests => self.requests.step(by),
@@ -1347,16 +1427,50 @@ impl Wallet {
                 }
             }
             Mode::Token(token) => {
-                let of = |kind: &str| api::Draft { token: token.id, ..api::Draft::of(kind) };
+                let token = token.clone();
+                let id = token.id;
+                let of = move |kind: &str| api::Draft { token: id, ..api::Draft::of(kind) };
                 let state = |state: &str| Act::Place(api::Draft { option: state.to_string(), ..of(api::draft::TOKEN_STATE) });
+                // Its facts, over its balances: any of these keys puts them away.
+                if self.facts {
+                    if matches!(code, "Esc" | "Backspace" | "q" | "Enter" | "i") {
+                        self.facts = false;
+                    }
+                    return Act::Nothing;
+                }
                 // What a keeper holds of it that the user can take back:
                 // the row's own draft, opened as a form (the amount is the
                 // user's to change).
-                let held = self.of_token.iter().flat_map(|r| &r.shown.actions).find(|a| a.draft.kind == api::draft::WITHDRAW).map(|a| a.draft.clone());
-                match code {
+                let held = self
+                    .token_rows()
+                    .iter()
+                    .flat_map(|r| &r.actions)
+                    .find(|a| a.draft.kind == api::draft::WITHDRAW || (a.draft.kind == api::draft::BETWEEN && a.draft.option == api::between::WITHDRAW))
+                    .map(|a| a.draft.clone());
+                // What the row the selection is on lets the user do, each
+                // by the key the screen says.
+                let (actions, reserved) = self.actions();
+                let keys = action_keys(&actions, reserved);
+                let act = match code {
                     "Esc" | "Backspace" | "q" | "Enter" => {
                         self.mode = Mode::Normal;
-                        Act::Nothing
+                        self.back = None;
+                        return Act::Nothing;
+                    }
+                    "Down" | "Up" | "PageDown" | "PageUp" => {
+                        let by: isize = match code {
+                            "Down" => 1,
+                            "Up" => -1,
+                            "PageDown" => 10,
+                            _ => -10,
+                        };
+                        let last = self.token_rows().len().saturating_sub(1) as isize;
+                        self.group_selected = (self.group_selected as isize + by).clamp(0, last) as usize;
+                        return Act::Nothing;
+                    }
+                    "i" => {
+                        self.facts = true;
+                        return Act::Nothing;
                     }
                     "s" => Act::Form(of(api::draft::SEND)),
                     "d" => Act::Form(of(api::draft::DEPOSIT)),
@@ -1365,8 +1479,16 @@ impl Wallet {
                     "a" => state(api::state::ACCEPT),
                     "k" => state(api::state::ASK),
                     "r" => state(api::state::REJECT),
-                    _ => Act::Nothing,
+                    _ => match keys.iter().position(|k| k.to_string() == code) {
+                        Some(at) => act_of(&actions[at]),
+                        None => return Act::Nothing,
+                    },
+                };
+                // A form takes the screen: the token's comes back after it.
+                if matches!(act, Act::Form(_)) {
+                    self.back = Some(token);
                 }
+                act
             }
             Mode::Normal => {
                 let at = TABS.iter().position(|t| *t == self.tab).unwrap_or(0);
@@ -1387,25 +1509,16 @@ impl Wallet {
                     }
                     _ => {}
                 }
-                // What can be done to the row the selection is on: the
-                // plugin's actions, each by its key.
-                if matches!(self.tab, Tab::Balances) {
-                    let actions = self.actions();
-                    let keys = action_keys(actions, RESERVED);
-                    if let Some(at) = keys.iter().position(|k| k.to_string() == code) {
-                        return act_of(&actions[at]);
-                    }
-                }
                 if code == "s" {
                     // Send, of the token the selection is on.
                     let token = match self.tab {
-                        Tab::Balances => self.accounts.current().map_or(0, |r| r.token.id),
+                        Tab::Balances => self.tokens.current().map_or(0, |r| r.token.id),
                         _ => 0,
                     };
                     return Act::Form(api::Draft { token, ..api::Draft::of(api::draft::SEND) });
                 }
                 match self.tab {
-                    Tab::Balances if code == "Enter" => match self.accounts.current() {
+                    Tab::Balances if code == "Enter" => match self.tokens.current() {
                         Some(row) => Act::Details(row.token.id),
                         None => Act::Nothing,
                     },
@@ -1475,21 +1588,24 @@ impl Wallet {
             return Act::Form(api::Draft::of(api::draft::CREATE));
         }
         let Some(owned) = self.owned.current().cloned() else {
-            return if matches!(code, "m" | "r" | "f" | "i" | "x" | "y" | "e" | "u" | "o") {
-                self.refuse("You own no token yet: n makes one")
+            return if matches!(code, "m" | "r" | "t" | "z" | "v" | "f" | "i" | "x" | "y" | "e" | "u") {
+                self.refuse("You issue no token yet: n makes one")
             } else {
                 Act::Nothing
             };
         };
-        let of = |kind: &str| api::Draft { token: owned.token.id, ..api::Draft::of(kind) };
+        let of = |kind: &str| api::Draft { token: owned.id, ..api::Draft::of(kind) };
         match code {
-            "o" if owned.ownership_pending => Act::Place(of(api::draft::ACCEPT_OWNERSHIP)),
-            "o" => self.refuse("You own this token already"),
             "m" => Act::Form(of(api::draft::MINT)),
-            "r" => Act::Form(of(api::draft::RECALL)),
+            // The issuer's transfer out of any address: destroyed, or
+            // into its own balance; and freezing an address.
+            "r" => Act::Form(api::Draft { option: "destroy".to_string(), ..of(api::draft::TAKE) }),
+            "t" => Act::Form(api::Draft { option: "keep".to_string(), ..of(api::draft::TAKE) }),
+            "z" => Act::Form(api::Draft { option: "on".to_string(), ..of(api::draft::FREEZE) }),
+            "v" => Act::Form(api::Draft { option: "off".to_string(), ..of(api::draft::FREEZE) }),
             "f" => Act::Place(api::Draft {
                 option: api::flag::UNRECALLABLE.to_string(),
-                second: if owned.token.unrecallable { "off" } else { "on" }.to_string(),
+                second: if owned.unrecallable { "off" } else { "on" }.to_string(),
                 ..of(api::draft::FLAG)
             }),
             "i" => Act::Form(of(api::draft::ICON)),
@@ -1517,11 +1633,12 @@ impl Wallet {
             (Mode::Asking(approval), _) if approval.limits.is_some() => "Tab next field   Enter on the last field: approve with these limits   Esc back",
             (Mode::Asking(approval), _) if approval.request.what == api::what::PAYMENT => "a approve once   f approve and allow in future   d decline",
             (Mode::Asking(_), _) => "a allow   d decline",
-            (Mode::Token(_), _) => "s send  d deposit  w withdraw  b burn  a accept deposits  k ask first  r reject  Esc back",
+            (Mode::Token(_), _) if self.facts => "Esc back to its balances",
+            (Mode::Token(_), _) => "↑↓ rows (a row's keys are on the line below)   s send  d deposit  w withdraw  b burn  a accept deposits  k ask first  r reject  i facts  Esc back",
             (_, Tab::Balances) => "1-7 screens   ↑↓ move   Enter token   s send   : command   q quit",
             (_, Tab::Waiting) => "1-7 screens   ↑↓ move   a accept   d decline   c take back   q quit",
             (_, Tab::Activity) => "1-7 screens   ↑↓ move (more is loaded as you go)   f with or without fuel use   s send   : command   q quit",
-            (_, Tab::Issuer) => "n new  m mint  r recall  f recallable  i icon  x no icon  y buy symbol  e name  u unname  o own",
+            (_, Tab::Issuer) => "n new  m mint  r take+destroy  t take  z freeze  v unfreeze  f recallable  i icon  x no icon  y buy symbol  e name  u unname  o own",
             (_, Tab::Subs) => "1-7 screens   ↑↓ move   n new   d put in   w take out   m move to another   r name it   Esc leave",
             (_, Tab::Permissions) => "1-7 screens   ↑↓ move   a allow an app   x take it back   r decide a request   q quit",
             _ => "1-7 screens   ↑↓ move (more is loaded as you go)   s send   : command   q quit",
@@ -1618,9 +1735,9 @@ impl ViewHandler for View {
                 };
                 match w.tab {
                     Tab::Balances => {
-                        let len = w.accounts.rows.len();
-                        if pick(&mut w.accounts.selected, len) {
-                            return match w.accounts.current() {
+                        let len = w.tokens.rows.len();
+                        if pick(&mut w.tokens.selected, len) {
+                            return match w.tokens.current() {
                                 Some(row) => Act::Details(row.token.id),
                                 None => Act::Nothing,
                             };
@@ -1659,6 +1776,16 @@ impl ViewHandler for View {
         term::client().hint(with(|w| w.hint()).to_string());
         Ok(())
     }
+}
+
+/// Something of the token that is open changed: its groups are read again
+/// (they are read at a block and are not kept current by the plugin).
+async fn token_changed_under() -> Result<()> {
+    if with(|w| matches!(w.mode, Mode::Token(_))) {
+        load_of_token().await?;
+        redraw();
+    }
+    Ok(())
 }
 
 // What the plugin says changed. The view reads again what it shows of it;
@@ -1700,17 +1827,16 @@ impl EventsHandler for View {
     }
 
     async fn balance_changed(&self, _balance: api::BalanceLine) -> Result<()> {
-        changed(Tab::Balances).await
+        changed(Tab::Balances).await?;
+        changed(Tab::Subs).await?;
+        token_changed_under().await
     }
 
     async fn escrow_changed(&self, _token_id: u32) -> Result<()> {
         changed(Tab::Waiting).await?;
         changed(Tab::Balances).await?;
-        if with(|w| matches!(w.mode, Mode::Token(_))) {
-            load_of_token().await?;
-            redraw();
-        }
-        Ok(())
+        changed(Tab::Subs).await?;
+        token_changed_under().await
     }
 
     async fn token_changed(&self, token: api::TokenInfo) -> Result<()> {
@@ -1733,7 +1859,7 @@ impl EventsHandler for View {
         Ok(())
     }
 
-    async fn owned_changed(&self) -> Result<()> {
+    async fn issued_changed(&self) -> Result<()> {
         changed(Tab::Issuer).await
     }
 

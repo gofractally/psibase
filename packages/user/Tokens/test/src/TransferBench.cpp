@@ -141,7 +141,7 @@ namespace
          if (kind == Kind::tokens2_direct)
             REQUIRE(bob.to<Tokens2>().setState(token2, std::uint8_t{1}).succeeded());
          REQUIRE(a2.transfer(token2, Tokens2Address::own(alice.id), Tokens2Address::own(bob.id),
-                             Quantity{std::uint64_t{10'000}}, psibase::Memo{"warm"}, std::vector<std::uint8_t>{}, false)
+                             Quantity{std::uint64_t{10'000}}, psibase::Memo{"warm"}, std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0})
                      .succeeded());
       }
 
@@ -172,7 +172,7 @@ namespace
                             .method  = "transfer"_m,
                             .rawData = psio::to_pssz(std::tuple(
                                 token2, Tokens2Address::own(alice.id), Tokens2Address::own(bob.id),
-                                Quantity{std::uint64_t{1}}, psibase::Memo{std::to_string(i)}, std::vector<std::uint8_t>{}, false))};
+                                Quantity{std::uint64_t{1}}, psibase::Memo{std::to_string(i)}, std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0}))};
          if (kind == Kind::null_action)
             // The id only makes each transaction distinct; the service ignores it.
             action = Action{.sender  = alice.id,

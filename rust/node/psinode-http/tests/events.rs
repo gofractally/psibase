@@ -297,6 +297,74 @@ fn a_subscribed_socket_is_sent_the_events_of_each_block() {
     });
 }
 
+/// gofractally/psibase#2389, gap 11: a transaction's events are on the
+/// socket when the transaction is applied, in a message of their own that
+/// names the block; the block's own event follows when the block is the
+/// head; and a block that is given up is one `EventsReset`.
+#[test]
+fn a_subscribed_socket_is_sent_each_transactions_events_as_it_is_applied() {
+    let Some((node, hub)) = events_node("events-per-transaction", Some(EventLimits::default())) else {
+        return;
+    };
+    let hub = hub.unwrap();
+    let id = |n: u32| {
+        let mut bytes = [0u8; 32];
+        bytes[..4].copy_from_slice(&n.to_be_bytes());
+        psibase::Checksum256::from(bytes)
+    };
+    hub.head_changed(4, id(4));
+    let mut ws = Ws::connect(&node);
+    ws.stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    ws.subscribe(&[("tokens", None), ("transact", Some(BLOCK_EVENT_BIT))]);
+    assert!(matches!(
+        ws.message(),
+        EventSocketMessage::EventsSubscribed(psinode_native::ui_events::EventsSubscribed { block: 4 })
+    ));
+
+    // Block 5 is being built. Nothing but the transaction's own events is
+    // handed over, and they are on the socket before the block exists.
+    let first = vec![event("tokens", None, 1, b"one"), event("tokens", None, 2, b"two")];
+    let second = vec![event("symbol", None, 1, b"not asked for"), event("tokens", None, 1, b"three")];
+    hub.publish_transaction(5, 1, id(51), &first.clone());
+    let (num, _, events) = ws.events();
+    assert_eq!(num, 5);
+    assert_eq!(events.iter().map(|e| e.2.as_slice()).collect::<Vec<_>>(), [&b"one"[..], b"two"]);
+    hub.publish_transaction(5, 2, id(52), &second.clone());
+    let (num, _, events) = ws.events();
+    assert_eq!((num, events.len()), (5, 1));
+    assert_eq!(events[0].2, b"three");
+    // The block is the head: its own event, and nothing a second time
+    hub.publish(block(5, first.into_iter().chain(second).collect()));
+    let (num, _, events) = ws.events();
+    assert_eq!((num, events.len()), (5, 1));
+    assert_eq!((events[0].0.as_str(), events[0].1), ("transact", UI | BLOCK_EVENT_BIT));
+
+    // Block 6 is given up after a transaction of it was sent: the socket
+    // is told to read again, as of block 5, once
+    hub.publish_transaction(6, 1, id(61), &vec![event("tokens", None, 1, b"withdrawn")]);
+    let (num, _, events) = ws.events();
+    assert_eq!((num, events[0].2.as_slice()), (6, &b"withdrawn"[..]));
+    hub.abandon(6);
+    assert!(matches!(
+        ws.message(),
+        EventSocketMessage::EventsReset(psinode_native::ui_events::EventsReset { block: 5 })
+    ));
+    // What replaces it
+    hub.publish_transaction(6, 1, id(62), &vec![event("tokens", None, 1, b"instead")]);
+    hub.publish(block(6, vec![event("tokens", None, 1, b"instead")]));
+    let (num, _, events) = ws.events();
+    assert_eq!((num, events[0].2.as_slice()), (6, &b"instead"[..]));
+    let (num, _, events) = ws.events();
+    assert_eq!((num, events[0].0.as_str()), (6, "transact"));
+    hub.drain();
+    let stream = hub.stream();
+    assert_eq!(stream.sent.transactions.load(Ordering::Relaxed), 4);
+    assert_eq!(stream.sent.abandoned.load(Ordering::Relaxed), 1);
+    assert_eq!(hub.counters.resets.load(Ordering::Relaxed), 1);
+    assert_eq!(hub.counters.abandoned.load(Ordering::Relaxed), 1);
+    drop(ws);
+}
+
 /// The owner's rules: the chain thread never waits for a subscriber, and a
 /// subscriber that cannot keep up is closed, not waited for.
 #[test]

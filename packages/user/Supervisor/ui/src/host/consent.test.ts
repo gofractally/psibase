@@ -19,11 +19,12 @@ const act = (service: string, method = "act", data: Uint8Array = Uint8Array.of(1
 const refill = (change: Partial<Transfer> = {}, user = "alice"): Transfer => ({
     token: 1,
     from: { trustee: n(user), beneficiary: n(user), kind: 0, tag: "" },
-    to: { trustee: n("vserver"), beneficiary: n(user), kind: 2, tag: "" },
+    to: { trustee: n("vserver"), beneficiary: n(user), kind: 31, tag: "" },
     amount: 801n,
     memo: "Refilling resource buffer",
     data: new Uint8Array(0),
-    requireAck: false,
+    flags: 0,
+    terms: 0,
     ...change,
 });
 /** The fuel prefix as the resource app's and the wallet's plugins add it. */
@@ -221,7 +222,7 @@ describe("FUEL: the one case where another service's action is signed unasked", 
         expect(await shaped(fuel({ to: { ...refill().to, kind: 16 } }))).toMatch(/not to the user's own fuel/);
         expect(await shaped(fuel({ to: { ...refill().to, tag: "00112233445566778899aabbccddeeff" } }))).toMatch(/not to the user's own fuel/);
         expect(await shaped(fuel({ from: { ...refill().from, beneficiary: n("bob") } }))).toMatch(/not from the user's own balance/);
-        expect(await shaped(fuel({ from: { ...refill().from, kind: 2 } }))).toMatch(/not from the user's own balance/);
+        expect(await shaped(fuel({ from: { ...refill().from, kind: 31 } }))).toMatch(/not from the user's own balance/);
         // Bounded by the user's own auto-fill setting.
         expect(await shaped(fuel({ amount: 1001n }))).toMatch(/more than the user's auto-fill setting allows/);
         expect(await shaped(fuel({ amount: 2n ** 64n - 1n }))).toMatch(/more than the user's auto-fill setting allows/);
@@ -235,7 +236,9 @@ describe("FUEL: the one case where another service's action is signed unasked", 
         expect(await shaped(fuel({ token: 2 }))).toMatch(/not of the billing token/);
         // Nothing a refill does not carry.
         expect(await shaped(fuel({ data: Uint8Array.of(1) }))).toMatch(/carries what a refill does not/);
-        expect(await shaped(fuel({ requireAck: true }))).toMatch(/carries what a refill does not/);
+        expect(await shaped(fuel({ flags: 2 }))).toMatch(/carries what a refill does not/);
+        // (Terms stated: a refill states none.)
+        expect(await shaped(fuel({ terms: 37 }))).toMatch(/carries what a refill does not/);
         expect(await shaped([act("tokens2", "transfer", Uint8Array.of(1, 2, 3)), fuel()[1]])).toMatch(/arguments are not a transfer's/);
         expect(await shaped([fuel()[0], act("vserver", "refresh_res", new Uint8Array(0))])).toMatch(/refresh_res has no arguments/);
         expect(await shaped([fuel()[0], act("vserver", "refresh_res", Uint8Array.of(0, 0))])).toMatch(/refresh_res has no arguments/);

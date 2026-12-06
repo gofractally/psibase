@@ -1,105 +1,229 @@
-//! Every state change of the token service (gofractally/psibase#2325).
+//! Every state change of the token service (gofractally/psibase#2404,
+//! `ONE-TRANSFER-DESIGN.md`).
 //!
-//! One action moves funds: `Transfer`, from one address to another. It is
-//! checked in two independent halves: may these funds LEAVE `from` (the
-//! sender is its trustee, or its beneficiary where the escrow lets the
-//! beneficiary withdraw), and what happens when they ARRIVE at `to` (they
-//! land, they wait, or the transfer fails).
+//! ONE RULE MOVES FUNDS: [`transfer`], from one address to another,
+//! checked in two halves that do not know of each other: may these funds
+//! LEAVE `from` ([`leave`]), and what happens when they ARRIVE at `to`
+//! ([`arrive`]: they land, they wait, or the transfer is refused). Mint
+//! is that rule from the issuer's unissued address, burn that rule to
+//! the issuer's retired address; accepting, refusing and cancelling a
+//! transfer that waits are that rule out of its temporary escrow; what
+//! was "recall" is that rule used by the issuer's right.
 //!
-//! A transfer that waits IS an escrow: the sender holds the funds for the
-//! receiver, the receiver may take them (accept), either may send them
-//! back, and they move only in full.
+//! WHAT IS READ: each row at most once in an action ([`Work`]), by its
+//! whole key; no range call. Every transfer reads the token's record
+//! first (its issuer and settings), then the rows of its addresses.
 
 use crate::events::{Audience, Event};
-use crate::ledger::{claimable, is_inline, Addr, IconType, Inline, Ledger, Offer, Record, Row, Token};
-use crate::owned::{self, moved};
+use crate::ledger::{claimable, Addr, Ask, IconType, Ledger, Reply, Row, Token, Totals};
 use crate::{
-    kind, setting, token_flag, Account, Amount, Error, Hash, Nid, Result, State, Tid, MAX_DATA,
-    MAX_ICON_SIZE, MAX_INLINE, MAX_MEMO, MAX_PRECISION,
+    flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Hash, Holder, Result, State, Tid,
+    MAX_CANCEL_DAYS, MAX_DATA, MAX_ICON_SIZE, MAX_MEMO, MAX_PRECISION, MAX_SWEEP,
 };
+
+/// One thing a `Sweep` removes of a cancelled token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SweepItem {
+    /// The row of an address, whatever it holds.
+    Row(Addr),
+    /// What `trustee` offers for a kind.
+    Offer { trustee: Account, kind: u8 },
+    /// What the issuer recorded for an account.
+    Holder(Account),
+    /// The token's record, its totals and its icon: when no funds of the
+    /// token are left.
+    Record,
+}
+
+/// HOW AN ACTION THAT CAN BE PROXIED IS RUN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// As anybody calls it: where the token proxies the action's group,
+    /// the issuer is asked first.
+    Ask,
+    /// The built-in, without asking: after the issuer answered
+    /// "continue", and for the acts that are never proxied.
+    Plain,
+    /// A BASE ACTION: the built-in, never proxied, for the token's issuer
+    /// only and only while the group is proxied.
+    Base,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// A new token, owned by the sender. Gives its number.
-    Create { precision: u8, max_issued: Amount },
-    /// The owner makes `amount` new tokens, into its own balance.
+    /// A new token, issued by the sender, for good. Gives its number.
+    /// `flags`: the `token_flag` settings it starts with; the one that
+    /// lets the issuer read every balance and transfer of the token
+    /// (`ISSUER_SEES_ALL`) is given here or never.
+    /// `may_proxy`: the `proxy` groups of actions the issuer may come to
+    /// route to its own service; given here or never.
+    Create { precision: u8, max_issued: Amount, flags: u8, may_proxy: u8 },
+    /// ALIAS: a transfer from `{sender, sender, UNISSUED}` to the
+    /// sender's own balance. Only the issuer is that address's trustee.
     Mint { token: Tid, amount: Amount, memo: String },
-    /// Destroys `amount` of the sender's own balance.
+    /// ALIAS: a transfer from the sender's own balance to `{issuer,
+    /// issuer, RETIRED}`.
     Burn { token: Tid, amount: Amount, memo: String },
-    /// The token's owner destroys `amount` at an address.
-    Recall { token: Tid, from: Addr, amount: Amount, memo: String },
-    /// Moves `amount` of `token` from one address to another. With
-    /// `require_ack`, a transfer to an account's balance waits to be
-    /// accepted even where it would have landed at once.
-    Transfer {
-        token: Tid,
-        from: Addr,
-        to: Addr,
-        amount: Amount,
-        memo: String,
-        data: Vec<u8>,
-        require_ack: bool,
-    },
-    /// From the `nft` service and nobody else: an NFT this service issued
-    /// moved, by somebody else's act. `what` is one of `owned::moved`.
-    /// Keeps the lists of who controls which token.
-    NftMoved { nft: Nid, what: u8, from: Account, to: Account },
-    /// What the sender does with deposits of this token to its balance
-    /// from now on. What it holds and what already waits are untouched.
+    /// THE RULE. Moves `amount` of `token` from one address to another;
+    /// `flags` are `flag` bits.
+    ///
+    /// `terms`: THE TERMS THIS TRANSFER EXPECTS THE DESTINATION TO HAVE,
+    /// creating it so if the sender is the one who creates it; 0 states
+    /// nothing (no row has the terms 0: an escrow lets at least one
+    /// party withdraw, and only retired has neither). Stated, and `to`
+    /// an escrow:
+    /// - a row that exists must have exactly these terms;
+    /// - a row a deposit opens under its trustee's offer must open with
+    ///   exactly these (what a depositor was shown is what is enforced;
+    ///   and a trustee does not open a row on terms its own offer
+    ///   denies);
+    /// - a row its TRUSTEE opens where it offers nothing for the kind
+    ///   OPENS WITH THESE TERMS (with none stated: either party takes
+    ///   from it). One transfer sets an escrow up on chosen terms.
+    /// To an own balance or to retired it is not looked at.
+    Transfer { token: Tid, from: Addr, to: Addr, amount: Amount, memo: String, data: Vec<u8>, flags: u8, terms: u8 },
+    /// ACCEPTING A TOKEN: the sender agrees to the token's issuer's
+    /// terms. It is what lets an account hold the token as a trustee at
+    /// all, its own balance and anything it holds for others; it opens
+    /// the sender's own balance row, which is never removed and is the
+    /// record of it. Where the token's issuer chooses its holders, the
+    /// issuer must have approved the sender in advance or approve now.
+    Accept { token: Tid },
+    /// THE ISSUER'S SAY OVER WHO HOLDS ITS TOKEN, IN ADVANCE: the issuer
+    /// records that `account` is approved or rejected, or (`None`) takes
+    /// the record away. It binds an account that has not yet accepted
+    /// the token and does nothing to what an account already holds.
+    SetHolder { token: Tid, account: Account, holder: Option<Holder> },
+    /// Not a transfer. What happens to strangers' deposits of this token
+    /// into the sender's balance from now on (held under their sender,
+    /// landing, refused): the arrival bits of its own address. For an
+    /// account that has accepted the token.
     SetState { token: Tid, state: State },
-    /// The sender, as a trustee, offers escrows of a type in this token
-    /// to anyone, with these settings; `None` withdraws the offer.
-    /// Escrows already opened keep the settings they were opened with.
-    SetOffer { token: Tid, kind: u8, settings: Option<u8> },
-    /// One of a token's `token_flag` settings, by bit number. Owner only.
+    /// Not a transfer. The sender, as a trustee, offers escrows of a
+    /// kind in this token to anyone, on these terms; `None` withdraws the
+    /// offer. Escrows already opened keep the terms they opened with.
+    SetOffer { token: Tid, kind: u8, terms: Option<u8> },
+    /// Not a transfer. Sets or clears the sender's own standing order
+    /// for merkle events on the row at `addr`: the trustee the
+    /// trustee's, the beneficiary the beneficiary's. Where there is no
+    /// row and the sender is the address's trustee, setting the order
+    /// OPENS the row, empty: this is how an escrow is set up before it
+    /// is funded. `terms`: the terms it opens with, if the trustee
+    /// gives them.
+    SetOrder { token: Tid, addr: Addr, on: bool, terms: Option<u8> },
+    /// Not a transfer. The issuer sets or clears the freeze bit of the
+    /// row at `addr`.
+    Freeze { token: Tid, addr: Addr, frozen: bool },
+    /// One of a token's `token_flag` settings, by bit number. Issuer only.
     SetTokenConf { token: Tid, index: u8, enabled: bool },
-    /// The token's icon: a file already stored, by its hash. Owner only.
+    /// The token's icon: a file already stored, by its hash. Issuer only.
     SetIcon { token: Tid, hash: Hash, kind: IconType },
     RemoveIcon { token: Tid },
     /// The symbol on a token; 0 for none. The symbol service only: it
     /// owns symbols and says which token each is on.
     SetSymbol { token: Tid, symbol: Account },
+    /// ISSUER OVERRIDES. The groups of actions (`proxy` bits) routed to
+    /// the issuer's service from now on; within what the token may proxy.
+    /// Issuer only.
+    SetProxies { token: Tid, proxies: u8 },
+    /// The issuer gives up, for good, the right to proxy these groups.
+    GiveUpProxy { token: Tid, bits: u8 },
+    /// THE BASE ACTIONS: the built-in rule, never proxied, run as the
+    /// token's issuer. Authenticated only as sender == the token's
+    /// issuer, and refused unless the token proxies the action's group.
+    BaseTransfer { token: Tid, from: Addr, to: Addr, amount: Amount, memo: String, data: Vec<u8>, flags: u8, terms: u8 },
+    BaseSetOrder { token: Tid, addr: Addr, on: bool, terms: Option<u8> },
+    BaseSetOffer { token: Tid, kind: u8, terms: Option<u8> },
+    /// The issuer's own account of a movement of a token whose transfers
+    /// it runs: emitted as this service's transfer event for that token,
+    /// marked `flag::BY_ISSUER`. It changes no row and is never proven.
+    IssuerEvent { token: Tid, from: Addr, to: Addr, amount: Amount, memo: String, data: Vec<u8> },
+    /// CANCELLING THE ISSUANCE, for good: from now on every action of
+    /// the token is refused, for everybody, and what is stored of it is
+    /// swept: by the issuer at once, by anyone after `days` (0 to 30).
+    Cancel { token: Tid, days: u8 },
+    /// Removes what is stored of a cancelled token, the items named.
+    Sweep { token: Tid, items: Vec<SweepItem> },
 }
 
-/// Runs one action as `sender`. `service` is the token service's own
-/// account. On `Err` the caller must discard everything the ledger was
+/// Runs one action as `sender`. (`_service`, the token service's own
+/// account, is no longer looked at: no rule names it.) On `Err` the caller must discard everything the ledger was
 /// told to do: on chain the transaction aborts.
-pub fn execute<L: Ledger>(
-    l: &mut L,
-    service: Account,
-    sender: Account,
-    action: &Action,
-) -> Result<Option<Tid>> {
+pub fn execute<L: Ledger>(l: &mut L, _service: Account, sender: Account, action: &Action) -> Result<Option<Tid>> {
+    let m = Mode::Ask;
     match action {
-        Action::Create { precision, max_issued } => {
-            create(l, service, sender, *precision, *max_issued).map(Some)
+        Action::Create { precision, max_issued, flags, may_proxy } => {
+            create(l, sender, *precision, *max_issued, *flags, *may_proxy).map(Some)
         }
-        Action::Mint { token, amount, memo } => mint(l, sender, *token, *amount, memo),
-        Action::Burn { token, amount, memo } => burn(l, sender, *token, *amount, memo),
-        Action::Recall { token, from, amount, memo } => {
-            recall(l, sender, *token, from, *amount, memo)
+        // (A mint is the issuer's own act: never proxied.)
+        Action::Mint { token, amount, memo } => {
+            let (from, to) = (Addr::unissued(sender), Addr::own(sender));
+            transfer(l, sender, *token, Some(&from), Some(&to), *amount, memo, &[], 0, 0, Mode::Plain)
         }
-        Action::Transfer { token, from, to, amount, memo, data, require_ack } => {
-            transfer(l, sender, *token, from, to, *amount, memo, data, *require_ack)
+        Action::Burn { token, amount, memo } => transfer(l, sender, *token, None, None, *amount, memo, &[], 0, 0, m),
+        Action::Transfer { token, from, to, amount, memo, data, flags, terms } => {
+            transfer(l, sender, *token, Some(from), Some(to), *amount, memo, data, *flags, *terms, m)
         }
-        Action::NftMoved { nft, what, from, to } => nft_moved(l, sender, *nft, *what, *from, *to),
+        Action::BaseTransfer { token, from, to, amount, memo, data, flags, terms } => {
+            transfer(l, sender, *token, Some(from), Some(to), *amount, memo, data, *flags, *terms, Mode::Base)
+        }
+        Action::SetHolder { token, account, holder } => set_holder(l, sender, *token, *account, *holder),
+        Action::Accept { token } => accept(l, sender, *token, m),
         Action::SetState { token, state } => set_state(l, sender, *token, *state),
-        Action::SetOffer { token, kind, settings } => {
-            set_offer(l, sender, *token, *kind, *settings)
-        }
-        Action::SetTokenConf { token, index, enabled } => {
-            set_token_conf(l, sender, *token, *index, *enabled)
-        }
+        Action::SetOffer { token, kind, terms } => set_offer(l, sender, *token, *kind, *terms, m),
+        Action::SetOrder { token, addr, on, terms } => set_order(l, sender, *token, addr, *on, *terms, m),
+        Action::BaseSetOffer { token, kind, terms } => set_offer(l, sender, *token, *kind, *terms, Mode::Base),
+        Action::BaseSetOrder { token, addr, on, terms } => set_order(l, sender, *token, addr, *on, *terms, Mode::Base),
+        Action::Freeze { token, addr, frozen } => freeze(l, sender, *token, addr, *frozen),
+        Action::SetTokenConf { token, index, enabled } => set_token_conf(l, sender, *token, *index, *enabled),
         Action::SetIcon { token, hash, kind } => set_icon(l, sender, *token, hash, *kind),
         Action::RemoveIcon { token } => remove_icon(l, sender, *token),
         Action::SetSymbol { token, symbol } => set_symbol(l, sender, *token, *symbol),
+        Action::SetProxies { token, proxies } => set_proxies(l, sender, *token, *proxies, 0),
+        Action::GiveUpProxy { token, bits } => set_proxies(l, sender, *token, 0, *bits),
+        Action::IssuerEvent { token, from, to, amount, memo, data } => {
+            issuer_event(l, sender, *token, from, to, *amount, memo, data)
+        }
+        Action::Cancel { token, days } => cancel(l, sender, *token, *days),
+        Action::Sweep { token, items } => sweep(l, sender, *token, items),
     }
 }
 
 // ---- helpers ----
 
+/// A token's record, for an action that changes something: a token whose
+/// issuance was cancelled takes no action from anybody.
 pub(crate) fn get_token<L: Ledger>(l: &L, id: Tid) -> Result<Token> {
-    l.token(id).ok_or(Error::TokenNotFound)
+    let t = l.token(id).ok_or(Error::TokenNotFound)?;
+    require(t.live(), Error::Cancelled)?;
+    Ok(t)
+}
+
+/// THE GATE OF AN ACTION THAT CAN BE PROXIED, passed right after the
+/// token's record is read and before anything else is: a base action is
+/// the issuer's alone and only while the group is proxied; any other call
+/// of a proxied group asks the issuer. `Ok(None)`: go on with the
+/// built-in. `Ok(Some(reply))`: the issuer answered; on `Continue` the
+/// caller STARTS AGAIN FROM ITS FIRST READ in `Mode::Plain`, using
+/// nothing it has read so far.
+fn gate<L: Ledger>(
+    l: &mut L,
+    t: &Token,
+    sender: Account,
+    group: u8,
+    mode: Mode,
+    question: impl FnOnce() -> Ask,
+) -> Result<Option<Reply>> {
+    match mode {
+        Mode::Plain => Ok(None),
+        Mode::Base => {
+            require_owner(t, sender)?;
+            require(t.proxies & group != 0, Error::NotProxied)?;
+            Ok(None)
+        }
+        Mode::Ask if t.proxies & group != 0 => l.ask(t.issuer, t.id, &question()).map(Some),
+        Mode::Ask => Ok(None),
+    }
 }
 
 pub(crate) fn require(ok: bool, error: Error) -> Result<()> {
@@ -114,236 +238,131 @@ pub(crate) fn check_memo(memo: &str) -> Result<()> {
     require(memo.len() <= MAX_MEMO, Error::MemoTooLong)
 }
 
-fn is_owner<L: Ledger>(l: &L, token: &Token, account: Account) -> bool {
-    l.nft_owner(token.nft) == Some(account)
+/// The issuer is the account the token row names: the one that created
+/// the token.
+pub(crate) fn require_owner(token: &Token, account: Account) -> Result<()> {
+    require(token.issuer == account, Error::NotOwner)
 }
 
-pub(crate) fn require_owner<L: Ledger>(l: &L, token: &Token, account: Account) -> Result<()> {
-    require(is_owner(l, token, account), Error::NotOwner)
-}
-
-/// An address is two accounts and a type. A tag needs a type: with none,
-/// `trustee.beneficiary` is the only escrow there is.
+/// An address is two accounts and a kind. A tag needs a kind: with none,
+/// `trustee.beneficiary` is the only escrow there is. Unissued and
+/// retired are one address each per token: `{issuer, issuer, kind}`.
 pub(crate) fn check_addr(a: &Addr) -> Result<()> {
     require(a.trustee != 0 && a.beneficiary != 0, Error::BadAddress)?;
-    require(a.tag == 0 || a.kind != kind::NONE, Error::BadAddress)
+    require(a.tag == 0 || a.kind != kind::NONE, Error::BadAddress)?;
+    // (Kinds between the rule's own and the trustees' are reserved.)
+    require(a.kind <= kind::RETIRED || a.kind >= kind::FIRST_FREE, Error::BadAddress)?;
+    require(!a.is_of_token() || (a.trustee == a.beneficiary && a.tag == 0), Error::BadAddress)
 }
 
-/// The balance records one action touches, read once and written once.
-/// An account can be several things in one transfer (the sender, the
-/// trustee of one address and the beneficiary of the other), and each of
-/// those changes the same record.
-///
-/// The escrows with rows of their own likewise: a row is read when the
-/// escrow is looked for (`find`), changed here, and written once at the
-/// end (gofractally/psibase#2402). `None` is no row.
+/// One row as an action has it: as it was stored, and as it is by now.
+struct Slot {
+    addr: Addr,
+    /// As it was read: `None` is no row.
+    was: Option<Row>,
+    now: Option<Row>,
+}
+
+/// READ ONCE, WRITTEN ONCE. The rows and the token row one action
+/// touches. An address can be met several times in one transfer (the
+/// row funds leave, the beneficiary's own balance asked whether it
+/// rejects the token, the temporary escrow); each row is read from the
+/// ledger the first time and from here after that, and written once at
+/// the end, as it is then (gofractally/psibase#2402).
 struct Work<'a, L: Ledger> {
     l: &'a mut L,
     token: Tid,
-    records: Vec<(Account, Record, bool)>,
-    rows: Vec<(Addr, Option<Row>, bool)>,
+    /// The token row, if this action has read it: `Some(None)` is "read,
+    /// and there is no such token".
+    t: Option<Option<Token>>,
+    /// The token's totals, if this action has read them.
+    totals: Option<Totals>,
+    totals_changed: bool,
+    rows: Vec<Slot>,
 }
 
 impl<'a, L: Ledger> Work<'a, L> {
-    fn new(l: &'a mut L, token: Tid) -> Self {
-        Work { l, token, records: Vec::new(), rows: Vec::new() }
+    fn new(l: &'a mut L, token: Tid, t: Option<Token>) -> Self {
+        Work { l, token, t: t.map(Some), totals: None, totals_changed: false, rows: Vec::new() }
     }
-    /// The row of the escrow at `addr`, as this action has it by now, and
-    /// whether the action changed it.
-    fn row(&mut self, addr: &Addr) -> &mut (Addr, Option<Row>, bool) {
-        let i = match self.rows.iter().position(|(a, _, _)| a == addr) {
+    /// The slot of the row at `addr`, read if this action has not yet.
+    fn slot(&mut self, addr: &Addr) -> usize {
+        match self.rows.iter().position(|s| s.addr == *addr) {
             Some(i) => i,
             None => {
                 let row = self.l.row(self.token, addr);
-                self.rows.push((*addr, row, false));
+                self.rows.push(Slot { addr: *addr, was: row, now: row });
                 self.rows.len() - 1
             }
-        };
-        &mut self.rows[i]
-    }
-    fn slot(&mut self, account: Account) -> usize {
-        if let Some(i) = self.records.iter().position(|(a, _, _)| *a == account) {
-            return i;
         }
-        let record = self.l.record(account, self.token).unwrap_or_default();
-        self.records.push((account, record, false));
-        self.records.len() - 1
     }
-    fn peek(&mut self, account: Account) -> &Record {
-        let i = self.slot(account);
-        &self.records[i].1
+    fn row(&mut self, addr: &Addr) -> Option<Row> {
+        let i = self.slot(addr);
+        self.rows[i].now
     }
-    fn record(&mut self, account: Account) -> &mut Record {
-        let i = self.slot(account);
-        self.records[i].2 = true;
-        &mut self.records[i].1
+    fn peek_token(&mut self) -> Option<Token> {
+        if self.t.is_none() {
+            self.t = Some(self.l.token(self.token));
+        }
+        self.t.unwrap()
     }
-    /// Whether the account has anything of this token, or exists at all:
-    /// funds are not sent to a name that is nobody's.
+    fn tok(&mut self) -> Result<Token> {
+        self.peek_token().ok_or(Error::TokenNotFound)
+    }
+    fn totals(&mut self) -> Totals {
+        if self.totals.is_none() {
+            self.totals = Some(self.l.totals(self.token));
+        }
+        self.totals.unwrap()
+    }
+    fn set_totals(&mut self, totals: Totals) {
+        self.totals = Some(totals);
+        self.totals_changed = true;
+    }
+    /// THE ISSUER'S RIGHT. Whether `sender` acts with the rights implied
+    /// for the issuer on every address of its token: it is the account
+    /// the token row names, and the token has not denied the right
+    /// (`token_flag::UNRECALLABLE`). Reads the token row, so it is asked
+    /// only where a party's own rights do not already allow the act.
+    fn right(&mut self, sender: Account) -> bool {
+        self.peek_token()
+            .is_some_and(|t| t.issuer == sender && t.flags & token_flag::UNRECALLABLE == 0)
+    }
+    /// WHOM A FREEZE BINDS: everybody but the issuer acting by its
+    /// right. Asked only when a frozen row is met.
+    fn freeze_binds(&mut self, sender: Account) -> bool {
+        !self.right(sender)
+    }
+    /// Whether the account has an own balance of this token, or exists
+    /// at all: funds are not sent to a name that is nobody's.
     fn known(&mut self, account: Account) -> bool {
-        !self.peek(account).is_empty() || self.l.account_exists(account)
+        self.row(&Addr::own(account)).is_some() || self.l.account_exists(account)
     }
     /// Writes what changed: the rows in the order they were first looked
-    /// for (where the funds left, then where they went), then the records.
-    ///
-    /// Each row is written once, as it is at the end. That is every write
-    /// the rules made when they wrote a row as they went, but for one
-    /// case: a transfer that leaves a row and arrives at the same row.
-    /// Then the row was removed and made again (two writes), and is now
-    /// written once. This service's rows and its event are the same; what
-    /// the chain makes of the writes is not (each write that changes what
-    /// is stored is told to the resource service, which charges and frees
-    /// by it: a row freed and a row made are not one row that changed
-    /// size). The case cannot arise: `from` and `to` differ, so it is only
-    /// a transfer that waits under the tag of the transfer it leaves, and
-    /// a tag is the first 16 bytes of sha256(transaction id, `about`),
-    /// where `about` holds `from` and with it that very tag: a hash that
-    /// contains itself, 2^-128 a try.
+    /// for, then the token's totals. A row that is empty by the removal rule
+    /// (`Row::is_empty`) is removed.
     fn finish(self) {
-        for (addr, row, changed) in &self.rows {
-            if *changed {
-                self.l.set_row(self.token, addr, row.as_ref());
+        for slot in &self.rows {
+            let now = slot.now.filter(|row| !row.is_empty(&slot.addr));
+            if now != slot.was {
+                self.l.set_row(self.token, &slot.addr, now.as_ref(), slot.was.is_some());
             }
         }
-        for (account, record, changed) in &self.records {
-            if *changed {
-                let stored = (!record.is_empty()).then_some(record);
-                self.l.set_record(*account, self.token, stored);
+        if self.totals_changed {
+            if let Some(totals) = &self.totals {
+                self.l.set_totals(self.token, Some(totals));
             }
         }
     }
 }
 
-/// An escrow as it is stored.
-#[derive(Clone, Copy)]
-struct Found {
-    amount: Amount,
-    settings: u8,
-    inline: bool,
+pub(crate) fn emit_supply<L: Ledger>(l: &mut L, token: Tid, totals: &Totals) {
+    l.emit(Audience::Public, Event::Supply { token, issued: totals.issued, retired: totals.retired });
 }
 
-fn find<L: Ledger>(w: &mut Work<L>, addr: &Addr) -> Option<Found> {
-    if addr.tag == 0 {
-        if let Some(e) = w.peek(addr.beneficiary).inline(addr.trustee, addr.kind) {
-            return Some(Found { amount: e.amount, settings: e.settings, inline: true });
-        }
-    }
-    w.row(addr).1.as_ref().map(|r| Found { amount: r.amount, settings: r.settings, inline: false })
-}
-
-/// Takes `amount` out of an escrow. It goes when it is empty, unless it
-/// is kept at zero.
-fn take<L: Ledger>(w: &mut Work<L>, addr: &Addr, found: Found, amount: Amount) -> Result<()> {
-    let left = found.amount.checked_sub(amount).ok_or(Error::Insufficient)?;
-    let gone = left == 0 && found.settings & setting::KEEP_ZERO == 0;
-    let trustee = w.record(addr.trustee);
-    trustee.held_for_others = trustee.held_for_others.checked_sub(amount).ok_or(Error::Insufficient)?;
-    if claimable(found.settings) {
-        let beneficiary = w.record(addr.beneficiary);
-        beneficiary.held_for_me = beneficiary.held_for_me.checked_sub(amount).ok_or(Error::Insufficient)?;
-    }
-    if found.inline {
-        let list = &mut w.record(addr.beneficiary).claimable;
-        if gone {
-            list.retain(|e| !(e.trustee == addr.trustee && e.kind == addr.kind));
-        } else if let Some(e) = list.iter_mut().find(|e| e.trustee == addr.trustee && e.kind == addr.kind) {
-            e.amount = left;
-        }
-    } else {
-        let (_, row, changed) = w.row(addr);
-        *changed = true;
-        // (`found` is this row as it was read: it is there.)
-        match row {
-            Some(row) if !gone => row.amount = left,
-            _ => *row = None,
-        }
-    }
-    Ok(())
-}
-
-/// Puts `amount` into an escrow: the one `found`, or a new one with
-/// `settings`, which keeps the memo and data of the transfer opening it.
-/// Says whether the escrow is kept in its beneficiary's record (`true`)
-/// or has a row of its own.
-fn put<L: Ledger>(
-    w: &mut Work<L>,
-    addr: &Addr,
-    found: Option<Found>,
-    settings: u8,
-    amount: Amount,
-    memo: &str,
-    data: &[u8],
-) -> Result<bool> {
-    let settings = found.map_or(settings, |f| f.settings);
-    let trustee = w.record(addr.trustee);
-    trustee.held_for_others = trustee.held_for_others.checked_add(amount).ok_or(Error::Overflow)?;
-    if claimable(settings) {
-        let beneficiary = w.record(addr.beneficiary);
-        beneficiary.held_for_me = beneficiary.held_for_me.checked_add(amount).ok_or(Error::Overflow)?;
-    }
-    // A new escrow of the kind that lives in its beneficiary's record
-    // goes there while the record has room, and has a row of its own once
-    // it is full. Being full refuses nobody: anyone can open escrows in an
-    // account's name (a trustee, on its own offer), so a limit that
-    // refused would be one account's to use up for another.
-    let inline = match found {
-        Some(f) => f.inline,
-        None => is_inline(addr, settings) && w.peek(addr.beneficiary).claimable.len() < MAX_INLINE,
-    };
-    if inline {
-        let list = &mut w.record(addr.beneficiary).claimable;
-        match list.iter_mut().find(|e| e.trustee == addr.trustee && e.kind == addr.kind) {
-            Some(e) => e.amount = e.amount.checked_add(amount).ok_or(Error::Overflow)?,
-            None => list.push(Inline { trustee: addr.trustee, kind: addr.kind, amount, settings }),
-        }
-    } else {
-        let (_, row, changed) = w.row(addr);
-        match row {
-            Some(row) => row.amount = row.amount.checked_add(amount).ok_or(Error::Overflow)?,
-            // A row keeps the memo and data of the transfer that opened
-            // it, where the escrow has a tag or cannot be withdrawn from.
-            // One that is in a row only because the record was full keeps
-            // none, as it would have kept none there.
-            None if is_inline(addr, settings) => {
-                *row = Some(Row { amount, settings, memo: String::new(), data: Vec::new() })
-            }
-            None => *row = Some(Row { amount, settings, memo: memo.into(), data: data.into() }),
-        }
-        *changed = true;
-    }
-    Ok(inline)
-}
-
-fn add_own<L: Ledger>(w: &mut Work<L>, account: Account, amount: Amount) -> Result<()> {
-    let record = w.record(account);
-    record.own = record.own.checked_add(amount).ok_or(Error::Overflow)?;
-    Ok(())
-}
-
-fn sub_own<L: Ledger>(w: &mut Work<L>, account: Account, amount: Amount) -> Result<()> {
-    let record = w.record(account);
-    record.own = record.own.checked_sub(amount).ok_or(Error::Insufficient)?;
-    Ok(())
-}
-
-pub(crate) fn emit_supply<L: Ledger>(l: &mut L, token: &Token) {
-    l.emit(
-        Audience::Public,
-        Event::Supply { token: token.id, issued: token.issued, burned: token.burned },
-    );
-}
-
-/// Counts `amount` of a token as destroyed. The token is the one the
-/// action read when it began: nothing in between writes it.
-fn destroyed<L: Ledger>(l: &mut L, mut t: Token, amount: Amount) -> Result<Token> {
-    t.burned = t.burned.checked_add(amount).ok_or(Error::Overflow)?;
-    l.set_token(&t);
-    Ok(t)
-}
-
-/// The accounts an event about these addresses is for, and `also`.
-pub(crate) fn readers(addresses: &[&Addr], also: &[Account]) -> Audience {
-    let mut accounts: Vec<Account> = also.to_vec();
+/// The accounts an event about these addresses is for.
+pub(crate) fn readers(addresses: &[&Addr]) -> Audience {
+    let mut accounts: Vec<Account> = Vec::new();
     for a in addresses {
         accounts.push(a.trustee);
         accounts.push(a.beneficiary);
@@ -355,318 +374,496 @@ pub(crate) fn readers(addresses: &[&Addr], also: &[Account]) -> Audience {
 
 // ---- tokens ----
 
+/// THE ISSUER IS THE ACCOUNT THAT CREATES THE TOKEN, FOR GOOD: nothing
+/// here or anywhere changes it. Creating a token is accepting it: the
+/// creator's balance (its treasury) is opened, with the event of an
+/// acceptance.
 fn create<L: Ledger>(
     l: &mut L,
-    service: Account,
     sender: Account,
     precision: u8,
     max_issued: Amount,
+    flags: u8,
+    may_proxy: u8,
 ) -> Result<Tid> {
     require(precision <= MAX_PRECISION, Error::BadPrecision)?;
     require(max_issued > 0, Error::ZeroAmount)?;
+    require(flags & !token_flag::ALL == 0, Error::BadFlag)?;
+    require(may_proxy & !proxy::ALL == 0, Error::BadProxy)?;
+    proxied_keeps_rights(flags, may_proxy)?;
     let mut config = l.config();
-    // (An account's list of its tokens holds a number in 31 bits.)
-    let id = config.last_token.checked_add(1).filter(|id| *id <= owned::MAX_TOKEN).ok_or(Error::TooManyTokens)?;
+    let id = config.last_token.checked_add(1).ok_or(Error::TooManyTokens)?;
     config.last_token = id;
     l.set_config(&config);
-    let nft = l.nft_mint();
-    l.set_token(&Token { id, precision, flags: 0, nft, issued: 0, burned: 0, max_issued, symbol: 0 });
-    // Ownership is offered to the creator: nobody is made an owner
-    // without accepting it (the nft service decides whether that takes
-    // an act of the creator's). The service itself holds what it mints.
-    if sender != service {
-        l.nft_credit(nft, sender, id);
-        // This service is not told of what it does itself: it records it.
-        // The creator has the NFT already if it takes NFTs as they come,
-        // and has been offered it otherwise.
-        let taken = l.nft_owner(nft) == Some(sender);
-        owned::put(l, sender, id, !taken);
-    } else {
-        owned::put(l, service, id, false);
+    l.set_token(&Token {
+        id,
+        precision,
+        flags,
+        proxies: 0,
+        may_proxy,
+        issuer: sender,
+        max_issued,
+        symbol: 0,
+        cancelled: 0,
+    });
+    l.set_totals(id, Some(&Totals::default()));
+    l.list_issued(sender, id);
+    l.emit(Audience::Public, Event::TokenCreated { token: id, precision, max_issued, issuer: sender, flags });
+    if may_proxy != 0 {
+        l.emit(Audience::Public, Event::ProxiesSet { token: id, proxies: 0, may_proxy });
     }
-    l.emit(Audience::Public, Event::TokenCreated { token: id, precision, max_issued, nft });
+    open_balance(l, id, sender, sender, flags);
     Ok(id)
 }
 
-/// An NFT of this service's moved, as `nft` tells it. Nothing here can
-/// refuse: an account's list has no limit, taking out what is not there
-/// is nothing, and an NFT that is no token's is not this function's
-/// business. (The issuer of an NFT may refuse a movement by failing this
-/// call; this issuer never does.)
-fn nft_moved<L: Ledger>(l: &mut L, sender: Account, nft: Nid, what: u8, from: Account, to: Account) -> Result<Option<Tid>> {
-    require(sender == l.nft_service(), Error::Unauthorized)?;
-    let Some(token) = l.token_of_nft(nft) else {
-        return Ok(None);
-    };
-    match what {
-        moved::OFFERED => owned::put(l, to, token, true),
-        moved::TAKEN_BACK => owned::remove(l, to, token, true),
-        moved::TAKEN => {
-            owned::remove(l, from, token, false);
-            owned::put(l, to, token, false);
-        }
-        moved::BURNED => owned::remove(l, from, token, false),
-        _ => {}
+/// A PROXIED TOKEN PROMISES ONLY ITS INTERFACE. Rules about taking and
+/// freezing cannot be enforced by this service on a token whose issuer's
+/// service runs its actions, so a token that may be proxied at all is
+/// one whose issuer holds the full rights to take and to freeze (and, to
+/// confirm, to cancel, and reads everything): the two exclude each other.
+fn proxied_keeps_rights(flags: u8, may_proxy: u8) -> Result<()> {
+    require(
+        may_proxy == 0
+            || (flags & token_flag::DENIED_TO_PROXIED == 0 && flags & token_flag::ISSUER_SEES_ALL != 0),
+        Error::ProxyNeedsRights,
+    )
+}
+
+// ---- moving funds: the rule ----
+
+/// Where the funds of a transfer come from.
+enum Source {
+    /// The token's unissued amount: a mint.
+    Unissued,
+    /// The row in this slot.
+    Row(usize),
+}
+
+/// Where the funds of a transfer come to rest.
+enum Dest {
+    /// The token's retired amount: a burn.
+    Retired,
+    /// The row in this slot, at this address (the temporary escrow if the
+    /// transfer waits), opened with these terms if it is not there yet.
+    Row(usize, Addr, u8),
+}
+
+/// THE RULE, FIRST HALF: may `amount` LEAVE `from` by `sender`'s act.
+///
+/// - Unissued: only its trustee, who must be the token's issuer, and no
+///   more than authorized less issued. Retired: nobody, the issuer
+///   included.
+/// - Any other address: the sender is its trustee and the row has
+///   `TRUSTEE_WITHDRAWS`, or its beneficiary and the row has
+///   `BENEFICIARY_WITHDRAWS`; the row is not `FROZEN`; and the amount is
+///   all of it if the row is `ALL_OR_NOTHING` (which constrains what
+///   leaves, never what arrives).
+/// - Or the sender has the issuer's right (`Work::right`), which none of
+///   those three binds. A stranger without it is refused before the row
+///   is read.
+fn leave<L: Ledger>(w: &mut Work<L>, sender: Account, from: &Addr, amount: Amount) -> Result<Source> {
+    if from.is_of_token() {
+        let t = w.tok()?;
+        require(from.kind == kind::UNISSUED, Error::MayNotWithdraw)?;
+        require(t.issuer == sender && from.trustee == sender, Error::NotOwner)?;
+        require(t.max_issued.saturating_sub(w.totals().issued) >= amount, Error::SupplyExceeded)?;
+        return Ok(Source::Unissued);
     }
-    Ok(None)
+    let party = from.has(sender);
+    if !party {
+        require(w.right(sender), Error::Unauthorized)?;
+    }
+    let i = w.slot(from);
+    let row = w.rows[i].now.ok_or(Error::Insufficient)?;
+    let frozen = row.orders & orders::FROZEN != 0;
+    let may = (sender == from.trustee && row.terms & terms::TRUSTEE_WITHDRAWS != 0)
+        || (sender == from.beneficiary && row.terms & terms::BENEFICIARY_WITHDRAWS != 0);
+    let part = amount < row.amount && row.terms & terms::ALL_OR_NOTHING != 0;
+    let frozen = frozen && w.freeze_binds(sender);
+    if (frozen || !may || part) && !w.right(sender) {
+        require(!frozen, Error::Frozen)?;
+        require(may, Error::MayNotWithdraw)?;
+        return Err(Error::WholeOnly);
+    }
+    require(row.amount >= amount, Error::Insufficient)?;
+    Ok(Source::Row(i))
 }
 
-fn mint<L: Ledger>(l: &mut L, sender: Account, token: Tid, amount: Amount, memo: &str) -> Result<Option<Tid>> {
-    let mut t = get_token(l, token)?;
-    require_owner(l, &t, sender)?;
-    require(amount > 0, Error::ZeroAmount)?;
-    check_memo(memo)?;
-    t.issued = t.issued.checked_add(amount).ok_or(Error::SupplyExceeded)?;
-    require(t.issued <= t.max_issued, Error::SupplyExceeded)?;
-    l.set_token(&t);
-    let mut w = Work::new(l, token);
-    add_own(&mut w, sender, amount)?;
-    w.finish();
-    l.emit(Audience::of(&[sender]), Event::Minted { token, to: sender, amount, memo: memo.into() });
-    emit_supply(l, &t);
-    Ok(None)
-}
-
-fn burn<L: Ledger>(l: &mut L, sender: Account, token: Tid, amount: Amount, memo: &str) -> Result<Option<Tid>> {
-    let t = get_token(l, token)?;
-    require(amount > 0, Error::ZeroAmount)?;
-    check_memo(memo)?;
-    let mut w = Work::new(l, token);
-    sub_own(&mut w, sender, amount)?;
-    w.finish();
-    let t = destroyed(l, t, amount)?;
-    l.emit(Audience::of(&[sender]), Event::Burned { token, account: sender, amount, memo: memo.into() });
-    emit_supply(l, &t);
-    Ok(None)
-}
-
-fn recall<L: Ledger>(
-    l: &mut L,
-    sender: Account,
-    token: Tid,
-    from: &Addr,
-    amount: Amount,
-    memo: &str,
-) -> Result<Option<Tid>> {
-    let t = get_token(l, token)?;
-    require_owner(l, &t, sender)?;
-    require(t.flags & token_flag::UNRECALLABLE == 0, Error::Unrecallable)?;
-    require(amount > 0, Error::ZeroAmount)?;
-    check_memo(memo)?;
-    check_addr(from)?;
-    let mut w = Work::new(l, token);
-    let (from_settings, from_has_row) = if from.is_own() {
-        sub_own(&mut w, from.trustee, amount)?;
-        (0, false)
-    } else {
-        // The owner takes what it names: an escrow that otherwise moves
-        // only in full can lose part of itself to a recall.
-        let found = find(&mut w, from).ok_or(Error::Insufficient)?;
-        take(&mut w, from, found, amount)?;
-        (found.settings, !found.inline)
-    };
-    w.finish();
-    let t = destroyed(l, t, amount)?;
-    l.emit(
-        readers(&[from], &[sender]),
-        Event::Recalled { token, from: *from, from_settings, from_has_row, amount, memo: memo.into() },
-    );
-    emit_supply(l, &t);
-    Ok(None)
-}
-
-// ---- moving funds ----
-
-/// What a transfer does on arriving.
-enum Arrival {
-    /// Into the balance of the account.
-    Balance(Account),
-    /// Into an escrow: the one found, or a new one with these settings.
-    Escrow(Addr, Option<Found>, u8),
-}
-
+/// THE RULE, SECOND HALF: what happens when the funds ARRIVE at `to`.
+/// `Ok` is where they come to rest (they land, or they wait in a
+/// temporary escrow); `Err` is the transfer refused. The table is in
+/// `ONE-TRANSFER-DESIGN.md`, section (b); each arm below is one line of it.
 #[allow(clippy::too_many_arguments)]
-fn transfer<L: Ledger>(
-    l: &mut L,
+fn arrive<L: Ledger>(
+    w: &mut Work<L>,
     sender: Account,
-    token: Tid,
     from: &Addr,
     to: &Addr,
     amount: Amount,
     memo: &str,
     data: &[u8],
-    require_ack: bool,
+    flags: u8,
+    expect: u8,
+) -> Result<Dest> {
+    let wait = flags & flag::WAIT != 0;
+    if to.kind == kind::RETIRED {
+        // Retired: lands, from anyone who could take the funds. The
+        // address must name the issuer.
+        require(!wait, Error::NoAckHere)?;
+        let t = w.tok()?;
+        require(to.trustee == t.issuer, Error::BadAddress)?;
+        return Ok(Dest::Retired);
+    }
+    let i = w.slot(to);
+    let row = w.rows[i].now;
+    // A frozen address takes nothing in, from anybody but the issuer:
+    // refused, never left waiting.
+    if row.is_some_and(|r| r.orders & orders::FROZEN != 0) {
+        require(!w.freeze_binds(sender), Error::Frozen)?;
+    }
+    if to.is_own() {
+        let account = to.trustee;
+        // The account's own act (this is how a transfer that waits is
+        // accepted), or funds going back to the account that held them
+        // as trustee (cancelled, sent back, released): nothing to ask.
+        if sender == account || (from.trustee == account && !from.is_of_token()) {
+            // AN ACCOUNT HOLDS A TOKEN ONLY IF IT ACCEPTED IT: its balance
+            // row is there. A claim does not accept by itself.
+            require(row.is_some(), Error::NotAccepted)?;
+            return Ok(Dest::Row(i, *to, terms::OWN));
+        }
+        require(row.is_some() || w.l.account_exists(account), Error::NoSuchAccount)?;
+        let arrival = row.map_or(0, |r| r.terms);
+        require(arrival & terms::REFUSES == 0, Error::Rejected)?;
+        if arrival & terms::ANYONE_DEPOSITS != 0 && !wait {
+            return Ok(Dest::Row(i, *to, terms::OWN));
+        }
+        // It waits: the sender holds it for the receiver, in a temporary
+        // escrow of its own.
+        let mut about = Vec::with_capacity(96 + memo.len() + data.len());
+        for a in [from, to] {
+            about.extend_from_slice(&a.trustee.to_le_bytes());
+            about.extend_from_slice(&a.beneficiary.to_le_bytes());
+            about.push(a.kind);
+            about.extend_from_slice(&a.tag.to_le_bytes());
+        }
+        about.extend_from_slice(&w.token.to_le_bytes());
+        // The amount too: two transfers in one transaction that differ
+        // only in it are two transfers, each to be taken or sent back by
+        // itself.
+        about.extend_from_slice(&amount.to_le_bytes());
+        about.push(memo.len() as u8);
+        about.extend_from_slice(memo.as_bytes());
+        about.extend_from_slice(data);
+        let tag = w.l.pending_tag(&about);
+        let waiting = Addr::tagged(sender, account, kind::PENDING, tag);
+        let j = w.slot(&waiting);
+        // (One alike in everything in this transaction, frozen since.)
+        if w.rows[j].now.is_some_and(|r| r.orders & orders::FROZEN != 0) {
+            require(!w.freeze_binds(sender), Error::Frozen)?;
+        }
+        return Ok(Dest::Row(j, waiting, terms::WAITING));
+    }
+    // An escrow cannot acknowledge by hand, and nothing waits forever.
+    require(!wait, Error::NoAckHere)?;
+    let opens_with = match row {
+        Some(row) => row.terms,
+        None => {
+            if sender != to.beneficiary {
+                require(w.known(to.beneficiary), Error::NoSuchAccount)?;
+            }
+            // ONLY THE TRUSTEE CREATES AN ESCROW IN ITS NAMESPACE. A row
+            // that somebody else's deposit opens rests on the trustee's
+            // prior act: its standing offer for the kind.
+            match w.l.offer(to.trustee, w.token, to.kind) {
+                // Opened under the trustee's offer, on the trustee's
+                // terms, never the depositor's (and never, by the trustee
+                // itself, on terms its public offer denies: stated terms
+                // must be the offer's, which the check below holds).
+                Some(offered) => offered,
+                // No offer: only its trustee opens it, by its own act;
+                // and a trustee holds only a token it has accepted. (A
+                // trustee with an offer accepted before it could offer.)
+                // IT OPENS ON THE TERMS THE TRUSTEE'S TRANSFER STATES
+                // (owner, #2410: one transfer opens an escrow on chosen
+                // terms), which must be terms an escrow can have; with
+                // none stated, either party takes from it.
+                None => {
+                    require(sender == to.trustee, Error::NotOpen)?;
+                    require(w.row(&Addr::own(to.trustee)).is_some(), Error::NotAccepted)?;
+                    if expect != 0 {
+                        check_terms(expect)?;
+                        expect
+                    } else {
+                        terms::DEFAULT
+                    }
+                }
+            }
+        }
+    };
+    // THE TERMS THE SENDER EXPECTS OF THE DESTINATION, where it states
+    // them: the row's own, or those it opens with. ONE READING FOR
+    // EVERYBODY: "the terms this transfer expects the destination to
+    // have, creating it so if the sender is the one who creates it".
+    if expect != 0 {
+        require(opens_with == expect, Error::TermsDiffer)?;
+    }
+    // The trustee and the beneficiary always deposit. Anybody else only
+    // where the third-party bit says so, or by the issuer's right.
+    if !to.has(sender) {
+        if opens_with & terms::ANYONE_DEPOSITS != 0 {
+            // Nobody is given something they could withdraw of a token
+            // they reject; what cannot be withdrawn (fuel) cannot be
+            // refused.
+            if claimable(opens_with) {
+                let theirs = w.row(&Addr::own(to.beneficiary));
+                require(theirs.map_or(0, |r| r.terms) & terms::REFUSES == 0, Error::Rejected)?;
+            }
+        } else {
+            require(w.right(sender), Error::NoDeposits)?;
+        }
+    }
+    Ok(Dest::Row(i, *to, opens_with))
+}
+
+/// THE RULE. Every movement of funds is this function and nothing else.
+///
+/// THE FLAGS (`flag`): `PROVE` asks for a merkle event of this transfer;
+/// `WAIT` asks for the receiver's acknowledgement. A transfer changes no
+/// row's orders.
+///
+/// THE MERKLE EVENT is emitted when any of three bits is set: the
+/// transfer's own `PROVE`; `TRUSTEE_PROVES` on the row the funds LEAVE;
+/// `BENEFICIARY_PROVES` on that row. (The two standing orders are set
+/// and cleared by `set_order` alone.)
+///
+/// `expect`: the terms the sender expects of the escrow it pays into; 0
+/// states nothing.
+///
+/// `from`: `None` is the sender's own balance. `to`: `None` is the
+/// token's retired address (a burn), named once the record is read.
+#[allow(clippy::too_many_arguments)]
+fn transfer<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    from: Option<&Addr>,
+    to: Option<&Addr>,
+    amount: Amount,
+    memo: &str,
+    data: &[u8],
+    flags: u8,
+    expect: u8,
+    mode: Mode,
 ) -> Result<Option<Tid>> {
-    get_token(l, token)?;
+    // The shape of the call, which reads nothing: the same for every
+    // token, proxied or not.
     require(amount > 0, Error::ZeroAmount)?;
     check_memo(memo)?;
     require(data.len() <= MAX_DATA, Error::DataTooLong)?;
     require(data.is_empty() || l.data_ok(data), Error::BadData)?;
+    require(flags & !flag::ALL == 0, Error::BadFlags)?;
+    let own = Addr::own(sender);
+    let from = from.unwrap_or(&own);
     check_addr(from)?;
-    check_addr(to)?;
-    require(from != to, Error::SameAddress)?;
-    // A transfer that waits is made by a transfer; nobody deposits into one.
-    require(!to.is_pending(), Error::ReservedType)?;
+    if let Some(to) = to {
+        check_addr(to)?;
+        require(from != to, Error::SameAddress)?;
+        // A transfer that waits is made by a transfer; nobody deposits
+        // into one. And nothing is put back into unissued.
+        require(!to.is_pending() && to.kind != kind::UNISSUED, Error::ReservedType)?;
+    }
 
-    let mut w = Work::new(l, token);
-
-    // ---- may the funds leave `from`? ----
-    let source = if from.is_own() {
-        require(sender == from.trustee, Error::Unauthorized)?;
-        require(w.peek(sender).own >= amount, Error::Insufficient)?;
-        None
-    } else {
-        let found = find(&mut w, from).ok_or(Error::Insufficient)?;
-        // The trustee can always move what it holds; the beneficiary only
-        // where the escrow lets it.
-        if sender != from.trustee {
-            require(sender == from.beneficiary, Error::Unauthorized)?;
-            require(claimable(found.settings), Error::MayNotWithdraw)?;
+    // EVERY TRANSFER READS THE TOKEN'S RECORD, once, first (owner): its
+    // issuer, its settings and what it proxies are what the rest is
+    // judged by.
+    let record = get_token(l, token)?;
+    let retired = Addr::retired(record.issuer);
+    let to = to.unwrap_or(&retired);
+    let asked = gate(l, &record, sender, proxy::TRANSFER, mode, || Ask::Transfer {
+        sender,
+        from: *from,
+        to: *to,
+        amount,
+        memo: memo.into(),
+        data: data.into(),
+        flags,
+        terms: expect,
+    })?;
+    match asked {
+        Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
+        // FROM THE FIRST READ: the issuer may have changed anything.
+        // (The addresses are carried: an issuer is for good.)
+        Some(Reply::Continue) => {
+            return transfer(l, sender, token, Some(from), Some(to), amount, memo, data, flags, expect, Mode::Plain)
         }
-        require(found.amount >= amount, Error::Insufficient)?;
-        require(
-            found.settings & setting::PARTIAL != 0 || amount == found.amount,
-            Error::WholeOnly,
-        )?;
-        Some(found)
-    };
-
-    // ---- what happens when they arrive at `to`? ----
-    let arrival = if to.is_own() {
-        let account = to.trustee;
-        require(w.known(account), Error::NoSuchAccount)?;
-        if sender == account || from.trustee == account {
-            // The account's own act (this is how a waiting transfer is
-            // accepted), or funds going back to the account that already
-            // held them (a transfer cancelled or sent back, an escrow
-            // released): nothing to ask.
-            Arrival::Balance(account)
-        } else {
-            match w.peek(account).state {
-                State::Reject => return Err(Error::Rejected),
-                State::Accept if !require_ack => Arrival::Balance(account),
-                _ => {
-                    // It waits: the sender holds it for the receiver.
-                    let mut about = Vec::with_capacity(96 + memo.len() + data.len());
-                    for a in [from, to] {
-                        about.extend_from_slice(&a.trustee.to_le_bytes());
-                        about.extend_from_slice(&a.beneficiary.to_le_bytes());
-                        about.push(a.kind);
-                        about.extend_from_slice(&a.tag.to_le_bytes());
-                    }
-                    about.extend_from_slice(&token.to_le_bytes());
-                    // The amount too: two transfers in one transaction
-                    // that differ only in it are two transfers, each to
-                    // be taken or sent back by itself. (Without it they
-                    // shared a tag and waited as one sum, which moves
-                    // only whole.)
-                    about.extend_from_slice(&amount.to_le_bytes());
-                    about.push(memo.len() as u8);
-                    about.extend_from_slice(memo.as_bytes());
-                    about.extend_from_slice(data);
-                    let tag = w.l.pending_tag(&about);
-                    let waiting = Addr::tagged(sender, account, kind::PENDING, tag);
-                    let found = find(&mut w, &waiting);
-                    Arrival::Escrow(waiting, found, 0)
-                }
-            }
-        }
-    } else {
-        // An escrow cannot acknowledge by hand, and nothing waits forever.
-        require(!require_ack, Error::NoAckHere)?;
-        match find(&mut w, to) {
-            Some(found) => {
-                if sender != to.trustee {
-                    require(found.settings & setting::AUTO_DEPOSIT != 0, Error::NoDeposits)?;
-                    if sender != to.beneficiary {
-                        require(found.settings & setting::THIRD_PARTY != 0, Error::NoDeposits)?;
-                        // As when one is opened: nobody is given something
-                        // they could withdraw of a token they reject.
-                        require(
-                            !claimable(found.settings)
-                                || w.peek(to.beneficiary).state != State::Reject,
-                            Error::Rejected,
-                        )?;
-                    }
-                }
-                Arrival::Escrow(*to, Some(found), found.settings)
-            }
-            None => {
-                require(w.known(to.beneficiary), Error::NoSuchAccount)?;
-                match w.peek(to.trustee).offer(to.kind) {
-                    // The trustee's standing offer opens it, on the
-                    // trustee's terms, never the depositor's.
-                    Some(settings) => {
-                        if sender != to.trustee {
-                            require(settings & setting::AUTO_DEPOSIT != 0, Error::NoDeposits)?;
-                            if sender != to.beneficiary {
-                                require(settings & setting::THIRD_PARTY != 0, Error::NoDeposits)?;
-                                // Nobody is given something they could
-                                // withdraw of a token they reject; what
-                                // cannot be withdrawn (fuel) cannot be
-                                // refused.
-                                require(
-                                    !claimable(settings)
-                                        || w.peek(to.beneficiary).state != State::Reject,
-                                    Error::Rejected,
-                                )?;
-                            }
-                        }
-                        Arrival::Escrow(*to, None, settings)
-                    }
-                    // No offer: only its trustee opens it, with the
-                    // default settings.
-                    None => {
-                        require(sender == to.trustee, Error::NotOpen)?;
-                        Arrival::Escrow(*to, None, 0)
-                    }
-                }
-            }
-        }
-    };
+        None => {}
+    }
+    let mut w = Work::new(l, token, Some(record));
+    let source = leave(&mut w, sender, from, amount)?;
+    let dest = arrive(&mut w, sender, from, to, amount, memo, data, flags, expect)?;
 
     // ---- move them ----
-    let (from_settings, from_has_row) = source.as_ref().map_or((0, false), |found| (found.settings, !found.inline));
-    match source {
-        None => sub_own(&mut w, from.trustee, amount)?,
-        Some(found) => take(&mut w, from, found, amount)?,
-    }
-    let (now_at, to_settings, to_has_row) = match arrival {
-        Arrival::Balance(account) => {
-            add_own(&mut w, account, amount)?;
-            (Addr::own(account), 0, false)
+    let (from_terms, from_orders) = match source {
+        Source::Unissued => {
+            let mut totals = w.totals();
+            totals.issued += amount; // (`leave` checked it against max_issued)
+            w.set_totals(totals);
+            (0, 0)
         }
-        Arrival::Escrow(addr, found, settings) => {
-            let in_record = put(&mut w, &addr, found, settings, amount, memo, data)?;
-            (addr, found.map_or(settings, |f| f.settings), !in_record)
+        Source::Row(i) => {
+            let row = w.rows[i].now.as_mut().ok_or(Error::Insufficient)?;
+            row.amount -= amount; // (`leave` checked it)
+            (if from.is_own() { 0 } else { row.terms }, row.orders)
         }
     };
+    let (now_at, to_terms) = match dest {
+        Dest::Retired => {
+            let mut totals = w.totals();
+            totals.retired = totals.retired.checked_add(amount).ok_or(Error::Overflow)?;
+            w.set_totals(totals);
+            (*to, 0)
+        }
+        Dest::Row(i, at, opens_with) => {
+            let row = w.rows[i].now.get_or_insert(Row { amount: 0, terms: opens_with, orders: 0 });
+            row.amount = row.amount.checked_add(amount).ok_or(Error::Overflow)?;
+            (at, if at.is_own() { 0 } else { row.terms })
+        }
+    };
+    let supply = if w.totals_changed { w.totals } else { None };
     w.finish();
+    // For the accounts of the two addresses; and for the issuer of a
+    // token that was created letting its issuer see all.
+    let seen = Addr::own(record.issuer);
+    let audience = if record.flags & token_flag::ISSUER_SEES_ALL != 0 {
+        readers(&[from, &now_at, &seen])
+    } else {
+        readers(&[from, &now_at])
+    };
     l.emit(
-        readers(&[from, &now_at], &[]),
+        audience,
         Event::Transferred {
             token,
             from: *from,
-            from_settings,
-            from_has_row,
+            from_terms,
             to: now_at,
+            to_terms,
             amount,
-            to_settings,
-            to_has_row,
+            flags,
             memo: memo.into(),
             data: data.into(),
+            by: sender,
         },
     );
+    if let Some(totals) = supply {
+        emit_supply(l, token, &totals);
+    }
+    if flags & flag::PROVE != 0 || from_orders & orders::PROVES != 0 {
+        l.prove(token, from, &now_at, amount, memo, data);
+    }
     Ok(None)
 }
 
-// ---- an account's settings ----
+// ---- what is not a transfer: an address's settings ----
+
+/// ACCEPTING A TOKEN. The balance row is the record: opened here, at
+/// zero, and never removed. Accepting again is nothing. (The token row
+/// is read: no row is made for a token that does not exist.)
+///
+/// THE ISSUER'S SAY. Unless the token is open to all: an account the
+/// issuer rejected in advance is refused; and where the issuer chooses
+/// its holders (`APPROVES_HOLDERS`), an account is accepted only if the
+/// issuer approved it in advance or, with nothing recorded for it, the
+/// issuer's service approves now ([`Ledger::holder_asks`], the one call
+/// this service makes to an issuer). THE ROW IS WRITTEN AFTER THE CALL
+/// RETURNS: whatever the issuer's service does while it is asked, the
+/// account holds nothing yet.
+fn accept<L: Ledger>(l: &mut L, sender: Account, token: Tid, mode: Mode) -> Result<Option<Tid>> {
+    let t = get_token(l, token)?;
+    if l.row(token, &Addr::own(sender)).is_some() {
+        return Ok(None);
+    }
+    // THE ISSUER'S SAY, while it has not given it up (`ACCEPT` in what
+    // the token may proxy): what it recorded in advance binds; with
+    // nothing recorded and `ACCEPT` proxied now, its service is asked.
+    if t.may_proxy & proxy::ACCEPT != 0 {
+        match l.holder(token, sender) {
+            Some(Holder::Rejected) => return Err(Error::HolderRejected),
+            Some(Holder::Approved) => {}
+            None => match gate(l, &t, sender, proxy::ACCEPT, mode, || Ask::Accept { account: sender })? {
+                // (The issuer keeps its own record of who holds.)
+                Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
+                // From the first read: the issuer may have recorded
+                // something for the account while it was asked.
+                Some(Reply::Continue) => return accept(l, sender, token, Mode::Plain),
+                None => {}
+            },
+        }
+    }
+    open_balance(l, token, sender, t.issuer, t.flags);
+    Ok(None)
+}
+
+/// Opens the balance of an account that accepts a token (which its
+/// issuer does by creating it), and says so: to the account, and to the
+/// issuer where it sees all that happens in its token. Such a token's
+/// holders are also listed for the issuer's queries.
+fn open_balance<L: Ledger>(l: &mut L, token: Tid, account: Account, issuer: Account, flags: u8) {
+    l.set_row(token, &Addr::own(account), Some(&Row::own()), false);
+    let seen = flags & token_flag::ISSUER_SEES_ALL != 0;
+    if seen {
+        l.list_holder(token, account);
+    }
+    let told = if seen || account == issuer { issuer } else { 0 };
+    let readers = if told != 0 && told != account { vec![account, told] } else { vec![account] };
+    l.emit(Audience::of(&dedup(readers)), Event::Accepted { token, account, issuer: told });
+}
+
+fn dedup(mut accounts: Vec<Account>) -> Vec<Account> {
+    accounts.sort_unstable();
+    accounts.dedup();
+    accounts
+}
+
+/// THE ISSUER'S SAY, IN ADVANCE. Only the issuer; refused (for a record
+/// to be made) once the token is open to all, when it would bind
+/// nobody. Taking a record away is never refused: that is how the
+/// records of a token that became open to all are cleared. It does
+/// nothing to what an account already holds: a rejected account that
+/// accepted before keeps its balance and goes on using it (the issuer's
+/// tool there is the freeze, where it kept it).
+fn set_holder<L: Ledger>(l: &mut L, sender: Account, token: Tid, account: Account, holder: Option<Holder>) -> Result<Option<Tid>> {
+    let t = get_token(l, token)?;
+    require_owner(&t, sender)?;
+    if holder.is_some() {
+        require(t.may_proxy & proxy::ACCEPT != 0, Error::OpenToAll)?;
+    }
+    let was = l.holder(token, account);
+    if was != holder {
+        if was.is_none() {
+            require(l.account_exists(account), Error::NoSuchAccount)?;
+        }
+        l.set_holder(token, account, holder);
+        l.emit(
+            Audience::of(&dedup(vec![account, sender])),
+            Event::HolderSet { token, account, issuer: sender, holder: Holder::to_u8(holder) },
+        );
+    }
+    Ok(None)
+}
 
 fn set_state<L: Ledger>(l: &mut L, sender: Account, token: Tid, state: State) -> Result<Option<Tid>> {
-    get_token(l, token)?;
-    let mut w = Work::new(l, token);
-    if w.peek(sender).state != state {
-        w.record(sender).state = state;
+    let own = Addr::own(sender);
+    // (Read for one thing: a cancelled token takes no action.)
+    let t = get_token(l, token)?;
+    let mut w = Work::new(l, token, Some(t));
+    // (An account that has not accepted the token has no balance to
+    // set: what is sent to it is held under its sender.)
+    let mut row = w.row(&own).ok_or(Error::NotAccepted)?;
+    if State::of(row.terms) != state {
+        row.terms = row.terms & !terms::ARRIVAL | state.bits();
+        let i = w.slot(&own);
+        w.rows[i].now = Some(row);
         w.finish();
         l.emit(Audience::of(&[sender]), Event::StateSet { account: sender, token, state });
     }
@@ -678,28 +875,159 @@ fn set_offer<L: Ledger>(
     sender: Account,
     token: Tid,
     kind_: u8,
-    settings: Option<u8>,
+    offered: Option<u8>,
+    mode: Mode,
 ) -> Result<Option<Tid>> {
-    get_token(l, token)?;
-    require(kind_ != kind::PENDING, Error::ReservedType)?;
-    if let Some(settings) = settings {
-        require(settings & !setting::ALL == 0, Error::BadSettings)?;
-        // Third-party deposits mean something only where deposits land.
-        require(
-            settings & setting::THIRD_PARTY == 0 || settings & setting::AUTO_DEPOSIT != 0,
-            Error::BadSettings,
-        )?;
+    let t = get_token(l, token)?;
+    match gate(l, &t, sender, proxy::SET_UP, mode, || Ask::SetOffer { sender, kind: kind_, terms: offered })? {
+        Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
+        Some(Reply::Continue) => return set_offer(l, sender, token, kind_, offered, Mode::Plain),
+        None => {}
     }
-    let mut w = Work::new(l, token);
-    if w.peek(sender).offer(kind_) != settings {
-        let offers = &mut w.record(sender).offers;
-        offers.retain(|o| o.kind != kind_);
-        if let Some(settings) = settings {
-            require(offers.len() < MAX_INLINE, Error::TooManyOffers)?;
-            offers.push(Offer { kind: kind_, settings });
+    require(kind_ == kind::NONE || kind_ >= kind::FIRST_FREE, Error::ReservedType)?;
+    if let Some(offered) = offered {
+        check_terms(offered)?;
+        // A trustee holds only a token it has accepted.
+        require(l.row(token, &Addr::own(sender)).is_some(), Error::NotAccepted)?;
+    }
+    if l.offer(sender, token, kind_) != offered {
+        l.set_offer(sender, token, kind_, offered);
+        l.emit(Audience::Public, Event::OfferSet { trustee: sender, token, kind: kind_, terms: offered });
+    }
+    Ok(None)
+}
+
+/// What a trustee may offer, or open an escrow with.
+fn check_terms(offered: u8) -> Result<()> {
+    require(offered & !terms::OFFERABLE == 0, Error::BadSettings)?;
+    // Funds nobody could take out would be retired funds the token's
+    // totals do not count: only the retired address has neither bit.
+    require(offered & terms::DEFAULT != 0, Error::BadSettings)
+}
+
+/// THE STANDING ORDERS are set and cleared here and nowhere else: a
+/// party of an address sets or clears ITS OWN bit on that row (the
+/// trustee `TRUSTEE_PROVES`, the beneficiary `BENEFICIARY_PROVES`; an
+/// account that is both, both), without moving funds. Anybody else is
+/// refused, the issuer too: it has no bit, and uses `PROVE` on its own
+/// transfers. It never changes an amount or the freeze bit. One get,
+/// one put; the token row is read only to open a row.
+///
+/// SETTING UP AN ESCROW BEFORE IT IS FUNDED. Where the address has no
+/// row, setting the order opens one, empty, with the sender's bit (the
+/// order keeps it at zero; clearing the order removes it again unless
+/// its terms keep it). ONLY THE TRUSTEE CREATES AN ESCROW IN ITS
+/// NAMESPACE: for an address whose trustee is not its beneficiary the
+/// sender must be the trustee, and the row opens with `given` terms,
+/// else with the terms the trustee offers for that kind, else with
+/// `terms::DEFAULT`. A beneficiary is refused there. An account opens
+/// its own balance. The temporary escrow of a transfer that waits is
+/// made only by that transfer.
+///
+/// On a row that exists `given` must be absent or the row's own terms:
+/// terms are fixed at opening.
+fn set_order<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    addr: &Addr,
+    on: bool,
+    given: Option<u8>,
+    mode: Mode,
+) -> Result<Option<Tid>> {
+    check_addr(addr)?;
+    require(!addr.is_of_token(), Error::BadAddress)?;
+    let t = get_token(l, token)?;
+    match gate(l, &t, sender, proxy::SET_UP, mode, || Ask::SetOrder { sender, addr: *addr, on, terms: given })? {
+        Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
+        Some(Reply::Continue) => return set_order(l, sender, token, addr, on, given, Mode::Plain),
+        None => {}
+    }
+    require(addr.has(sender), Error::Unauthorized)?;
+    let mine = if addr.trustee == sender { orders::TRUSTEE_PROVES } else { 0 }
+        | if addr.beneficiary == sender { orders::BENEFICIARY_PROVES } else { 0 };
+    let mut w = Work::new(l, token, Some(t));
+    let i = w.slot(addr);
+    let mut row = match w.rows[i].now {
+        Some(row) => {
+            require(given.is_none_or(|given| given == row.terms), Error::BadSettings)?;
+            row
         }
+        // Clearing where there is no row is nothing.
+        None if !on => return Ok(None),
+        None => {
+            require(!addr.is_pending(), Error::ReservedType)?;
+            // (An own balance is opened by accepting the token, and by
+            // nothing else.)
+            require(!addr.is_own(), Error::NotAccepted)?;
+            let opens_with = {
+                require(sender == addr.trustee, Error::NotOpen)?;
+                // A trustee holds only a token it has accepted.
+                require(w.row(&Addr::own(sender)).is_some(), Error::NotAccepted)?;
+                require(w.known(addr.beneficiary), Error::NoSuchAccount)?;
+                // WHERE THE TRUSTEE OFFERS THIS KIND, THE ROW OPENS ON THE
+                // OFFER'S TERMS AND NO OTHER: a depositor relies on the
+                // public offer, and the row's terms govern from then on.
+                // A trustee that wants other terms uses another kind, or
+                // changes its public offer first.
+                match (w.l.offer(addr.trustee, token, addr.kind), given) {
+                    (Some(offered), given) => {
+                        require(given.is_none_or(|given| given == offered), Error::BadSettings)?;
+                        offered
+                    }
+                    (None, Some(given)) => {
+                        check_terms(given)?;
+                        given
+                    }
+                    (None, None) => terms::DEFAULT,
+                }
+            };
+            Row { amount: 0, terms: opens_with, orders: 0 }
+        }
+    };
+    let orders = if on { row.orders | mine } else { row.orders & !mine };
+    if orders != row.orders {
+        row.orders = orders;
+        w.rows[i].now = Some(row);
         w.finish();
-        l.emit(Audience::Public, Event::OfferSet { trustee: sender, token, kind: kind_, settings });
+        l.emit(
+            readers(&[addr]),
+            Event::OrdersSet { token, addr: *addr, terms: if addr.is_own() { 0 } else { row.terms }, orders },
+        );
+    }
+    Ok(None)
+}
+
+/// THE FREEZE BIT is the issuer's: only the token's issuer sets and
+/// clears it. Setting it is refused once the token is `UNFREEZABLE`;
+/// clearing never is. Only a row that exists is frozen: an escrow that
+/// is not open has no terms, and an account that has not accepted the
+/// token has no balance and can be paid nothing.
+fn freeze<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, frozen: bool) -> Result<Option<Tid>> {
+    let t = get_token(l, token)?;
+    require_owner(&t, sender)?;
+    check_addr(addr)?;
+    require(!addr.is_of_token(), Error::BadAddress)?;
+    require(!frozen || t.flags & token_flag::UNFREEZABLE == 0, Error::Unfreezable)?;
+    let mut w = Work::new(l, token, Some(t));
+    let i = w.slot(addr);
+    let mut row = match w.rows[i].now {
+        Some(row) => row,
+        None if !frozen => return Ok(None),
+        // Nothing is frozen where there is no row: an escrow that is not
+        // open has no terms, and a balance that is not there is that of
+        // an account that has not accepted the token, where nothing can
+        // land.
+        None => return Err(if addr.is_own() { Error::NotAccepted } else { Error::NotOpen }),
+    };
+    if (row.orders & orders::FROZEN != 0) != frozen {
+        row.orders = if frozen { row.orders | orders::FROZEN } else { row.orders & !orders::FROZEN };
+        w.rows[i].now = Some(row);
+        w.finish();
+        l.emit(
+            readers(&[addr]),
+            Event::OrdersSet { token, addr: *addr, terms: if addr.is_own() { 0 } else { row.terms }, orders: row.orders },
+        );
     }
     Ok(None)
 }
@@ -714,11 +1042,16 @@ fn set_token_conf<L: Ledger>(
     enabled: bool,
 ) -> Result<Option<Tid>> {
     let mut t = get_token(l, token)?;
-    require_owner(l, &t, sender)?;
+    require_owner(&t, sender)?;
     require(index < 8 && (1u8 << index) & token_flag::ALL != 0, Error::BadFlag)?;
     let bit = 1u8 << index;
+    // Given when the token was created, or never; and never taken off.
+    require(bit & token_flag::AT_CREATION == 0, Error::FixedAtCreation)?;
     let flags = if enabled { t.flags | bit } else { t.flags & !bit };
     require(t.flags & !flags & token_flag::ONE_WAY == 0, Error::OneWayFlag)?;
+    // A token that may still be proxied keeps its issuer's rights: the
+    // issuer first gives up every proxy right, then these.
+    require(t.may_proxy == 0 || flags & token_flag::DENIED_TO_PROXIED == 0, Error::GiveUpProxyFirst)?;
     if flags != t.flags {
         t.flags = flags;
         l.set_token(&t);
@@ -729,7 +1062,7 @@ fn set_token_conf<L: Ledger>(
 
 fn set_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid, hash: &Hash, kind: IconType) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
-    require_owner(l, &t, sender)?;
+    require_owner(&t, sender)?;
     let size = l.file_size(hash).ok_or(Error::IconMissing)?;
     require(size <= MAX_ICON_SIZE, Error::IconTooLarge)?;
     l.link_icon(token, kind, hash);
@@ -740,7 +1073,7 @@ fn set_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid, hash: &Hash, kind
 
 fn remove_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
-    require_owner(l, &t, sender)?;
+    require_owner(&t, sender)?;
     require(l.icon(token).is_some(), Error::NoIcon)?;
     l.unlink_icon(token);
     l.set_icon(token, None);
@@ -750,11 +1083,214 @@ fn remove_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid) -> Result<Opti
 
 fn set_symbol<L: Ledger>(l: &mut L, sender: Account, token: Tid, symbol: Account) -> Result<Option<Tid>> {
     require(sender == l.symbol_service(), Error::Unauthorized)?;
-    let mut t = get_token(l, token)?;
+    // (A cancelled token takes no symbol; the one it has may be taken off.)
+    let mut t = l.token(token).ok_or(Error::TokenNotFound)?;
+    require(t.live() || symbol == 0, Error::Cancelled)?;
     if t.symbol != symbol {
         t.symbol = symbol;
         l.set_token(&t);
         l.emit(Audience::Public, Event::SymbolSet { token, symbol });
+    }
+    Ok(None)
+}
+
+// ---- issuer overrides ----
+
+/// WHAT THE TOKEN PROXIES, and giving the right up. `proxies` is set
+/// within `may_proxy`; `give_up` takes bits out of `may_proxy` for good
+/// (and out of `proxies` with them). Never proxied itself: a handler
+/// could otherwise make itself permanent.
+fn set_proxies<L: Ledger>(l: &mut L, sender: Account, token: Tid, proxies: u8, give_up: u8) -> Result<Option<Tid>> {
+    let mut t = get_token(l, token)?;
+    require_owner(&t, sender)?;
+    require((proxies | give_up) & !proxy::ALL == 0, Error::BadProxy)?;
+    let was = (t.proxies, t.may_proxy);
+    if give_up != 0 {
+        t.may_proxy &= !give_up;
+        t.proxies &= t.may_proxy;
+    } else {
+        require(proxies & !t.may_proxy == 0, Error::BadProxy)?;
+        t.proxies = proxies;
+    }
+    if was != (t.proxies, t.may_proxy) {
+        l.set_token(&t);
+        l.emit(Audience::Public, Event::ProxiesSet { token, proxies: t.proxies, may_proxy: t.may_proxy });
+    }
+    Ok(None)
+}
+
+/// THE ISSUER'S OWN ACCOUNT OF A MOVEMENT, for a token whose transfers
+/// its service runs: this service's transfer event, for that token and
+/// no other, marked `flag::BY_ISSUER`, which no event of a movement this
+/// service made has. No row is read or written and nothing is proven: a
+/// proof is of what this service itself accounted for.
+#[allow(clippy::too_many_arguments)]
+fn issuer_event<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    from: &Addr,
+    to: &Addr,
+    amount: Amount,
+    memo: &str,
+    data: &[u8],
+) -> Result<Option<Tid>> {
+    require(amount > 0, Error::ZeroAmount)?;
+    check_memo(memo)?;
+    require(data.len() <= MAX_DATA, Error::DataTooLong)?;
+    require(data.is_empty() || l.data_ok(data), Error::BadData)?;
+    check_addr(from)?;
+    check_addr(to)?;
+    let t = get_token(l, token)?;
+    require_owner(&t, sender)?;
+    require(t.proxies & proxy::TRANSFER != 0, Error::NotProxied)?;
+    l.emit(
+        readers(&[from, to, &Addr::own(t.issuer)]),
+        Event::Transferred {
+            token,
+            from: *from,
+            from_terms: 0,
+            to: *to,
+            to_terms: 0,
+            amount,
+            flags: flag::BY_ISSUER,
+            memo: memo.into(),
+            data: data.into(),
+            by: sender,
+        },
+    );
+    Ok(None)
+}
+
+/// WHAT IS AT AN ADDRESS, for whoever may know: its trustee, its
+/// beneficiary, and the issuer of a token that lets its issuer see all.
+/// Anybody else is refused. Where the token proxies `READ` the issuer's
+/// service is asked, and may answer in the built-in's place (a token
+/// whose balances are in its issuer's own tables). `base`: the issuer's
+/// base read of the built-in rows, of any address of its token.
+///
+/// THE ANSWER IS THE ROW: its amount, its terms and its orders, so that a
+/// contract can check, in the transaction, what it set up; `None` where
+/// nothing is stored at the address (which is not the same as a row kept
+/// at zero). The row is what was read anyway: no read more.
+pub fn read<L: Ledger>(l: &mut L, asker: Account, token: Tid, addr: &Addr, base: bool) -> Result<Option<Row>> {
+    read_as(l, asker, token, addr, if base { Mode::Base } else { Mode::Ask })
+}
+
+fn read_as<L: Ledger>(l: &mut L, asker: Account, token: Tid, addr: &Addr, mode: Mode) -> Result<Option<Row>> {
+    check_addr(addr)?;
+    // (A cancelled token is still read. One that does not exist holds
+    // nothing, and a party of the address is told so.)
+    let t = l.token(token);
+    if let Some(t) = &t {
+        match gate(l, t, asker, proxy::READ, mode, || Ask::Read { asker, addr: *addr })? {
+            Some(Reply::Handled(amount)) => return Ok(Some(Row { amount, terms: 0, orders: 0 })),
+            Some(Reply::Answered(row)) => return Ok(row),
+            Some(Reply::Continue) => return read_as(l, asker, token, addr, Mode::Plain),
+            None => {}
+        }
+    } else {
+        require(mode != Mode::Base, Error::TokenNotFound)?;
+    }
+    let sees_all = t.is_some_and(|t| t.issuer == asker && (mode == Mode::Base || t.flags & token_flag::ISSUER_SEES_ALL != 0));
+    // A TRUSTEE'S OWN SUB-ACCOUNT ASKS AS THE TRUSTEE (its query service,
+    // `trustee+1`: only an account makes its own sub-accounts). The
+    // trustee's, as the owner said; a beneficiary's sub-account is nobody.
+    require(addr.has(asker) || addr.trustee == crate::parent(asker) || sees_all, Error::Unauthorized)?;
+    Ok(crate::ledger::at(l, token, addr))
+}
+
+// ---- cancelling an issuance ----
+
+/// CANCELLING THE ISSUANCE. The issuer's, unless it gave the right up
+/// (`UNCANCELLABLE`); for good. The record keeps the time from which
+/// anyone may sweep; until then only the issuer does.
+fn cancel<L: Ledger>(l: &mut L, sender: Account, token: Tid, days: u8) -> Result<Option<Tid>> {
+    let mut t = get_token(l, token)?;
+    require_owner(&t, sender)?;
+    require(t.flags & token_flag::UNCANCELLABLE == 0, Error::Uncancellable)?;
+    require(days <= MAX_CANCEL_DAYS, Error::BadDays)?;
+    t.cancelled = l.now().saturating_add(u32::from(days) * 86_400).max(1);
+    l.set_token(&t);
+    l.emit(Audience::Public, Event::Cancelled { token, deadline: t.cancelled });
+    Ok(None)
+}
+
+/// SWEEPING A CANCELLED TOKEN: removes the items named, at most
+/// `MAX_SWEEP` of them (an action never ranges over a table: the caller
+/// names what goes). By the issuer from the moment it cancelled, by
+/// anyone from the record's deadline. Holders lose what they held: each
+/// row removed lowers `issued` by its amount, so the token's sum still
+/// holds. An item that is not there is nothing (two sweepers may race).
+///
+/// THE RECORD goes when no FUNDS of the token are left (`issued ==
+/// retired`), with the totals and the icon. NOTHING IS STRANDED BY ITS
+/// GOING: a token number that was allotted and has no record is a
+/// cancelled token whose record was swept, and what is still stored
+/// under it (rows that hold nothing, offers, holder records) is swept by
+/// anyone. Numbers come from a counter that only grows, so none is ever
+/// a token again.
+fn sweep<L: Ledger>(l: &mut L, sender: Account, token: Tid, items: &[SweepItem]) -> Result<Option<Tid>> {
+    require(items.len() <= MAX_SWEEP, Error::TooManyRows)?;
+    let mut record = l.token(token);
+    match &record {
+        Some(t) => {
+            require(!t.live(), Error::NotCancelled)?;
+            require(sender == t.issuer || l.now() >= t.cancelled, Error::NotYet)?;
+        }
+        None => require(token != 0 && token <= l.config().last_token, Error::TokenNotFound)?,
+    }
+    let mut totals = record.map(|_| l.totals(token));
+    let mut lowered = false;
+    for item in items {
+        match *item {
+            SweepItem::Row(addr) => {
+                check_addr(&addr)?;
+                require(!addr.is_of_token(), Error::BadAddress)?;
+                if let Some(row) = l.row(token, &addr) {
+                    l.set_row(token, &addr, None, true);
+                    if addr.is_own() {
+                        l.unlist_holder(token, addr.trustee);
+                    }
+                    if let (Some(totals), true) = (totals.as_mut(), row.amount > 0) {
+                        totals.issued = totals.issued.saturating_sub(row.amount);
+                        lowered = true;
+                    }
+                    l.emit(readers(&[&addr]), Event::Swept { token, addr });
+                }
+            }
+            SweepItem::Offer { trustee, kind } => {
+                if l.offer(trustee, token, kind).is_some() {
+                    l.set_offer(trustee, token, kind, None);
+                    l.emit(Audience::Public, Event::OfferSet { trustee, token, kind, terms: None });
+                }
+            }
+            SweepItem::Holder(account) => {
+                if l.holder(token, account).is_some() {
+                    l.set_holder(token, account, None);
+                    let issuer = record.map_or(0, |t| t.issuer);
+                    let told = if issuer != 0 { dedup(vec![account, issuer]) } else { vec![account] };
+                    l.emit(Audience::of(&told), Event::HolderSet { token, account, issuer, holder: 0 });
+                }
+            }
+            SweepItem::Record => {
+                let t = record.take().ok_or(Error::TokenNotFound)?;
+                let left = totals.take().unwrap_or_default();
+                require(left.issued == left.retired, Error::FundsLeft)?;
+                if l.icon(token).is_some() {
+                    l.unlink_icon(token);
+                    l.set_icon(token, None);
+                }
+                l.remove_token(token);
+                l.set_totals(token, None);
+                l.unlist_issued(t.issuer, token);
+                l.emit(Audience::Public, Event::TokenRemoved { token });
+            }
+        }
+    }
+    if let (Some(totals), true) = (&totals, lowered) {
+        l.set_totals(token, Some(totals));
+        emit_supply(l, token, totals);
     }
     Ok(None)
 }

@@ -21,6 +21,8 @@
 //! amounts, links, movements, what is listed) are carried here and in
 //! tests/words.rs: the logic they tested is the plugin's now.
 
+mod group_cases;
+
 use serde_json::{json, Value};
 use tokens2_client_plugin::api::{self, draft as kind, Address, Draft};
 use tokens2_client_plugin::show::{self, AccountFacts};
@@ -97,7 +99,7 @@ fn alice() -> Context {
 }
 
 fn terms(takes: bool, withdrawable: bool, whole: bool, held: &str) -> Option<Result<api::CustodyTerms, String>> {
-    Some(Ok(api::CustodyTerms { takes_deposits: takes, withdrawable, whole_only: whole, opened: true, held: held.into(), block: 120 }))
+    Some(Ok(api::CustodyTerms { takes_deposits: takes, withdrawable, whole_only: whole, opened: true, held: held.into(), block: 120, frozen: false }))
 }
 
 /// The same, read on a host that stamps no read: of no block that is known.
@@ -109,7 +111,7 @@ fn account(address: Address, t: &api::TokenInfo, amount: &str) -> AccountFacts<'
     // (Leaked: a test's rows live as long as the test.)
     let t: &'static api::TokenInfo = Box::leak(Box::new(t.clone()));
     let amount: &'static str = Box::leak(amount.to_string().into_boxed_str());
-    AccountFacts { me: "alice", token: t, address, amount, state: api::state::ASK, waiting: "", held_for_others: "", name: "", named: false, withdrawable: false, whole_only: false }
+    AccountFacts { me: "alice", token: t, address, amount, state: api::state::ASK, waiting: "", held_for_others: "", name: "", named: false, withdrawable: false, whole_only: false, frozen: false }
 }
 
 fn sub(name: &str, kind_: u8) -> Address {
@@ -154,7 +156,11 @@ fn rows() -> Vec<Value> {
         show::account_row(AccountFacts { withdrawable: true, whole_only: true, ..account(kept("bridge", 17), &psi(), "3.0000") }),
     );
     add("what only its keeper can move", show::account_row(account(kept("escrowapp", 20), &psi(), "9.0000")));
-    add("fuel", show::account_row(account(kept("vserver", 2), &psi(), "0.3000")));
+    // Fuel is the billing service's escrow of its own fuel kind; the same
+    // kind under another keeper is whatever that keeper means by it.
+    add("fuel", show::account_row(account(kept("vserver", tokens2_client_plugin::logic::FUEL_KIND), &psi(), "0.3000")));
+    add("another keeper's account of the kind fuel has", show::account_row(account(kept("bridge", tokens2_client_plugin::logic::FUEL_KIND), &psi(), "0.3000")));
+    add("a keeper's account the issuer froze", show::account_row(AccountFacts { withdrawable: true, frozen: true, ..account(kept("exchange", 16), &psi(), "12.5000") }));
     rows
 }
 
@@ -168,6 +174,7 @@ fn waiting() -> Vec<Value> {
         memo: "for lunch, thanks @carol".into(),
         tag: "000000000000000000000000000000a7".into(),
         incoming,
+        frozen: false,
     };
     let mut out = Vec::new();
     for (name, incoming, first, from_now_on) in [
@@ -175,8 +182,9 @@ fn waiting() -> Vec<Value> {
         ("a first transfer of a token: accepting is agreeing to its terms", true, true, false),
         ("a transfer to accept, where the view asked for the offer", true, false, true),
         ("a transfer the user sent, not accepted yet", false, false, false),
+        ("a transfer to the user that the issuer froze", true, false, false),
     ] {
-        let t = transfer(incoming);
+        let t = api::PendingTransfer { frozen: name.contains("froze"), ..transfer(incoming) };
         let row = api::WaitingRow { shown: show::waiting_shown(&t, "PSI", first, from_now_on), transfer: t };
         let mut lists = row_says(&row.shown, "PSI", false);
         // The memo as it was written: shown, and never a name.
@@ -191,7 +199,9 @@ type Place = (&'static str, &'static str);
 const fn own(account: &'static str) -> Place {
     (account, account)
 }
-const NOWHERE: Place = ("", "");
+/// The token's own two addresses are its issuer's: here carol's.
+const UNISSUED: Place = ("carol", "carol");
+const RETIRED: Place = ("carol", "carol");
 
 fn movement(kind_: &str, from: Place, to: Place, effect: &str, me: &str) -> api::ActivityRow {
     let activity = api::Activity {
@@ -206,6 +216,7 @@ fn movement(kind_: &str, from: Place, to: Place, effect: &str, me: &str) -> api:
         amount: "5.0000".into(),
         memo: String::new(),
         time: "2026-12-03T10:00:01.000Z".into(),
+        ..api::Activity::default()
     };
     show::activity_row(activity, &psi(), me)
 }
@@ -215,8 +226,10 @@ fn movement(kind_: &str, from: Place, to: Place, effect: &str, me: &str) -> api:
 const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
     ("transferred", own("alice"), own("bob"), "outgoing", "alice", "Sent to @bob"),
     ("transferred", own("bob"), own("alice"), "incoming", "alice", "Received from @bob"),
-    ("minted", NOWHERE, own("alice"), "incoming", "alice", "Minted"),
-    ("burned", own("alice"), NOWHERE, "outgoing", "alice", "Burned"),
+    ("minted", UNISSUED, own("carol"), "incoming", "carol", "Minted"),
+    ("burned", own("alice"), RETIRED, "outgoing", "alice", "Burned"),
+    // As the issuer reads a holder's burn (the retired address is its own).
+    ("burned", own("bob"), RETIRED, "neither", "carol", "Burned by @bob"),
     // A transfer that waits, from each side.
     ("credited", own("alice"), ("alice", "bob"), "outgoing", "alice", "Sent to @bob, for them to accept"),
     ("debited", ("alice", "bob"), own("bob"), "neither", "alice", "@bob accepted your transfer"),
@@ -227,12 +240,14 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
     // A bystander is not told that a transfer was sent to them.
     ("credited", ("exchange", "alice"), ("exchange", "carol"), "neither", "alice", "@exchange sent @carol 5.0000 out of what it held for you, for them to accept"),
     ("credited", ("alice", "bob"), ("bob", "carol"), "neither", "alice", "@bob sent @carol 5.0000 out of what you held for them, for them to accept"),
-    // A recall, by where it was taken from.
-    ("recalled", own("alice"), NOWHERE, "outgoing", "alice", "Recalled by issuer"),
-    ("recalled", own("bob"), NOWHERE, "neither", "alice", "Recalled from @bob"),
-    ("recalled", ("alice", "bob"), NOWHERE, "neither", "alice", "The issuer recalled 5.0000 you held for @bob"),
-    ("recalled", ("exchange", "alice"), NOWHERE, "neither", "alice", "The issuer recalled 5.0000 that @exchange held for you"),
-    ("recalled", ("exchange", "bob"), NOWHERE, "neither", "alice", "Recalled from what @exchange held for @bob"),
+    // The issuer taking by its right, by where it was taken from: to
+    // destroy it, or into its own balance.
+    ("taken", own("alice"), RETIRED, "outgoing", "alice", "Taken by the issuer"),
+    ("taken", own("bob"), RETIRED, "neither", "carol", "Taken from @bob"),
+    ("taken", own("bob"), own("carol"), "incoming", "carol", "Taken from @bob"),
+    ("taken", ("alice", "bob"), RETIRED, "neither", "alice", "The issuer took 5.0000 you held for @bob"),
+    ("taken", ("exchange", "alice"), RETIRED, "neither", "alice", "The issuer took 5.0000 that @exchange held for you"),
+    ("taken", ("exchange", "bob"), RETIRED, "neither", "carol", "Taken from what @exchange held for @bob"),
     // Fuel is fuel: bought, given, and paid from.
     ("fueled", own("alice"), ("vserver", "alice"), "outgoing", "alice", "Bought fuel"),
     ("fueled", own("genesis"), ("vserver", "alice"), "neither", "alice", "@genesis gave you fuel"),
@@ -240,8 +255,10 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
     ("fueled", own("alice"), ("vserver", "bob"), "outgoing", "alice", "Bought fuel for @bob"),
     ("fueled", own("carol"), ("vserver", "bob"), "neither", "alice", "@carol bought fuel for @bob"),
     ("fueled", ("exchange", "carol"), ("vserver", "bob"), "neither", "alice", "Fuel was added for @bob"),
-    ("fuel-used", ("vserver", "alice"), own("vserver"), "neither", "alice", "Paid from your fuel"),
-    ("fuel-used", ("vserver", "bob"), own("vserver"), "neither", "alice", "Paid from the fuel of @bob"),
+    // (The billing service taking an escrow whole into the credit it
+    // charges: gofractally/psibase#2408. It read "Paid from your fuel".)
+    ("fuel-used", ("vserver", "alice"), own("vserver"), "neither", "alice", "@vserver took your fuel into your credit with it"),
+    ("fuel-used", ("vserver", "bob"), own("vserver"), "neither", "alice", "@vserver took the fuel of @bob into its credit"),
     ("fuel-returned", own("vserver"), ("vserver", "alice"), "neither", "alice", "@vserver gave fuel back"),
     ("fuel-returned", own("vserver"), ("vserver", "bob"), "neither", "alice", "@vserver gave fuel back to @bob"),
     // A deposit, from each side.
@@ -289,8 +306,22 @@ fn activity() -> Vec<Value> {
     row.memo = "thanks @alice, say hi to @mallory".into();
     row.activity.memo = row.memo.clone();
     out.push(json!({ "name": "a memo that looks like names", "me": "alice", "row": record(&row), "says": [row.title, row.figure, row.memo], "says_among_tokens": [row.token_name] }));
+    // A transfer that waited is two movements with a memo each: the one
+    // that ended it shows what its sender said beside what was said on
+    // accepting it.
+    let accepted = api::Activity {
+        memo: "thanks".into(),
+        sent_memo: "for lunch".into(),
+        from_kind: 1,
+        waiting_tag: "000000000000000000000000000000a7".into(),
+        by: "alice".into(),
+        ..movement("debited", ("bob", "alice"), own("alice"), "incoming", "alice").activity
+    };
+    let row = show::activity_row(accepted, &psi(), "alice");
+    assert_eq!((row.memo.as_str(), row.sent_memo.as_str()), ("thanks", "for lunch"));
+    out.push(json!({ "name": "a transfer that waited, accepted: both memos", "me": "alice", "row": record(&row), "says": [row.title, row.figure, row.sent_memo, row.memo], "says_among_tokens": [row.token_name] }));
     // A large amount is grouped; a token without a symbol is named by its number.
-    let big = api::Activity { amount: "1234567".into(), token_id: 3, token: "#3".into(), ..movement("minted", NOWHERE, own("alice"), "incoming", "alice").activity };
+    let big = api::Activity { amount: "1234567".into(), token_id: 3, token: "#3".into(), ..movement("minted", own("alice"), own("alice"), "incoming", "alice").activity };
     let row = show::activity_row(big, &token(3, "", 0), "alice");
     out.push(json!({ "name": "a large amount of a token without a symbol", "me": "alice", "row": record(&row), "says": [row.title, row.figure], "says_among_tokens": [row.token_name] }));
     out
@@ -463,11 +494,20 @@ fn forms() -> Vec<Value> {
     add("a mint of what can still be minted", Draft { amount: "250".into(), token_text: "psi".into(), ..Draft::of(kind::MINT) }, &mintable);
     add("a mint of more than can still be minted", Draft { amount: "250.0001".into(), token_text: "psi".into(), ..Draft::of(kind::MINT) }, &mintable);
     add("a mint of more than could be minted when last heard of, while the wallet is not live: not refused", Draft { amount: "251".into(), token_text: "psi".into(), ..Draft::of(kind::MINT) }, &Context { basis: None, ..mintable.clone() });
-    add("a recall", Draft { amount: "1".into(), token_text: "psi".into(), account: "bob".into(), ..Draft::of(kind::RECALL) }, &a);
+    add("the issuer takes from a balance and destroys it", Draft { amount: "1".into(), token_text: "psi".into(), account: "bob".into(), ..Draft::of(kind::TAKE) }, &a);
+    add("the issuer takes from a balance into its own", Draft { amount: "1".into(), token_text: "psi".into(), account: "bob".into(), option: "keep".into(), ..Draft::of(kind::TAKE) }, &a);
+    add("the issuer takes from what a keeper holds", Draft { amount: "1".into(), token_text: "psi".into(), from: Address::held("exchange", "bob", 16), ..Draft::of(kind::TAKE) }, &a);
+    add("a take that says neither destroy nor keep", Draft { amount: "1".into(), token_text: "psi".into(), account: "bob".into(), option: "burn".into(), ..Draft::of(kind::TAKE) }, &a);
+    add("a freeze that says neither on nor off", Draft { token_text: "psi".into(), account: "bob".into(), ..Draft::of(kind::FREEZE) }, &a);
+    add("freezing a balance", Draft { token_text: "psi".into(), account: "bob".into(), option: "on".into(), ..Draft::of(kind::FREEZE) }, &a);
+    add("unfreezing a balance", Draft { token_text: "psi".into(), account: "bob".into(), option: "off".into(), ..Draft::of(kind::FREEZE) }, &a);
     add("giving up recalling", Draft { token_text: "psi".into(), option: api::flag::UNRECALLABLE.into(), second: "on".into(), ..Draft::of(kind::FLAG) }, &a);
+    add("giving up freezing", Draft { token_text: "psi".into(), option: api::flag::UNFREEZABLE.into(), second: "on".into(), ..Draft::of(kind::FLAG) }, &a);
+    add("choosing who may hold the token", Draft { token_text: "psi".into(), option: api::flag::APPROVES_HOLDERS.into(), second: "on".into(), ..Draft::of(kind::FLAG) }, &a);
+    add("opening the token to all, for good", Draft { token_text: "psi".into(), option: api::flag::OPEN_TO_ALL.into(), second: "on".into(), ..Draft::of(kind::FLAG) }, &a);
     add("an icon", Draft { token_text: "psi".into(), second: "/tmp/icon.png".into(), ..Draft::of(kind::ICON) }, &a);
     add("an icon that is not an image", Draft { token_text: "psi".into(), second: "notes.txt".into(), ..Draft::of(kind::ICON) }, &a);
-    for kind_ in [kind::REMOVE_ICON, kind::ACCEPT_OWNERSHIP, kind::UNNAME_TOKEN] {
+    for kind_ in [kind::REMOVE_ICON, kind::ACCEPT_TOKEN, kind::UNNAME_TOKEN] {
         add(&format!("{kind_} of a token"), Draft { token_text: "psi".into(), ..Draft::of(kind_) }, &a);
     }
     add("a symbol's price", Draft { option: "cat".into(), ..Draft::of(kind::PRICE) }, &none);
@@ -512,8 +552,99 @@ fn forms() -> Vec<Value> {
     add("a keeper's link to deposit", asked("/deposit", "custodian=exchange&kind=16&token=1&amount=10"), &Context { custody: terms(true, true, false, "12.5000"), ..a.clone() });
     add("a keeper's link to deposit, the amount left to the user", asked("/deposit", "custodian=exchange&kind=16&token=1"), &Context { custody: terms(true, true, false, "12.5000"), ..a.clone() });
     add("a keeper's link to withdraw", asked("/withdraw", "custodian=exchange&kind=16&token=1&amount=2.5"), &Context { custody: terms(true, true, false, "12.5000"), ..a.clone() });
+    // THE ACTIONS OF A ROW OF A TOKEN'S GROUPS, each as the row gives its
+    // draft (tests/group_cases): what it does in a sentence, the memo or
+    // the amount it asks, and its own words on the button.
+    let genesis = Context { token: Some(group_cases::psi()), ..a.clone() };
+    // (One case of each: a label says which action it is.)
+    let mut drawn = std::collections::BTreeSet::new();
+    for case in group_cases::cases() {
+        let groups = case.groups();
+        let rows = groups.yours.rows.iter().chain(&groups.held_for_you.rows).chain(&groups.held_by_you.rows);
+        for row in rows {
+            for action in row.actions.iter().chain(&row.more) {
+                // (The forms of a sub-account's row and of the issuer's
+                // rights have their cases above.)
+                if !matches!(action.draft.kind.as_str(), kind::ACCEPT | kind::DECLINE | kind::CANCEL | kind::BETWEEN | kind::ORDER) || case.token.id != 1 {
+                    continue;
+                }
+                if !drawn.insert((action.label.clone(), action.draft.option.clone())) {
+                    continue;
+                }
+                let name = format!("a row's action: {} ({}, {})", action.label, row.name, case.name);
+                add(&name, action.draft.clone(), &genesis);
+            }
+        }
+    }
+    let between = |option: &str, from: Address, to: Address, amount: &str, most: &str| Draft { token: 1, from, to, amount: amount.into(), second: most.into(), option: option.into(), ..Draft::of(kind::BETWEEN) };
+    let held = Address::held("exchange", "alice", 16);
+    add("a withdrawal from a row, of more than the row held", between(api::between::WITHDRAW, held.clone(), Address::own("alice"), "20", "12.5000"), &a);
+    add("a withdrawal from a row, in part", between(api::between::WITHDRAW, held.clone(), Address::own("alice"), "2.5", "12.5000"), &a);
+    add("a deposit into a row, of more than there is", between(api::between::DEPOSIT, Address::own("alice"), held.clone(), "5000", ""), &a);
+    add("adding fuel", between(api::between::FUEL, Address::own("alice"), Address::held("vserver", "alice", tokens2_client_plugin::logic::FUEL_KIND), "5", ""), &a);
+    add("a movement between two addresses that are not a row's", between(api::between::WITHDRAW, Address::own("bob"), Address::own("alice"), "1", ""), &a);
+    add("a standing order asked for outside a row", Draft { token: 1, ..Draft::of(kind::ORDER) }, &a);
     add("a form that does not exist", Draft::of("teleport"), &a);
     forms
+}
+
+/// What every view shows of one token's balances in three groups: each
+/// group's heading, role and total (or the line that stands for an empty
+/// one), each row's other account, name, figure, note, sentences and
+/// actions. `says_when_open`, by a row's key: what a view shows of the
+/// row once it is opened (a page) or selected (a terminal): its memo
+/// whole, its terms as marks, and what is a step away.
+fn groups() -> Vec<Value> {
+    group_cases::cases()
+        .iter()
+        .map(|case| {
+            let g = case.groups();
+            let mut says = vec![g.title.clone()];
+            let mut open = serde_json::Map::new();
+            let opened = |row: &api::GroupRow| {
+                let mut texts = texts(&[&row.memo]);
+                texts.extend(row.marks.iter().map(|m| m.text.clone()));
+                texts.extend(row.more.iter().map(|a| a.label.clone()));
+                json!(texts)
+            };
+            for group in [&g.yours, &g.held_for_you, &g.held_by_you] {
+                says.extend(texts(&[&group.heading, &group.role, &group.total, &group.total_note, &group.empty]));
+                if !group.rows.is_empty() {
+                    says.extend(texts(&[&group.party_heading, &group.name_heading, &group.amount_heading]));
+                }
+                for row in &group.rows {
+                    says.extend(texts(&[&row.party, &row.name, &row.figure, &row.note]));
+                    says.extend(row.detail.iter().cloned());
+                    says.extend(row.actions.iter().map(|a| a.label.clone()));
+                    open.insert(row.key.clone(), opened(row));
+                }
+            }
+            // The user's own balance is always there: its figure, what is
+            // said of it, and (opened) its marks.
+            says.extend(texts(&[&g.balance.figure, &g.balance.note, &g.to_claim, &g.more]));
+            says.extend(g.notes.iter().cloned());
+            open.insert(g.balance.key.clone(), opened(&g.balance));
+            json!({ "name": case.name, "me": group_cases::ME, "groups": record(&g), "says": says, "says_when_open": open })
+        })
+        .collect()
+}
+
+/// What every view shows of a token in the list of tokens: its name and
+/// its three figures, each under its label; what waits to be claimed.
+fn figures() -> Vec<Value> {
+    group_cases::cases()
+        .iter()
+        .filter(|case| case.kept.is_none())
+        .map(|case| {
+            let f = case.figures();
+            let mut says = vec![f.token_name.clone()];
+            for figure in &f.figures {
+                says.extend([figure.label.clone(), figure.figure.clone()]);
+            }
+            says.extend(texts(&[&f.to_claim, &f.status]));
+            json!({ "name": case.name, "me": group_cases::ME, "row": record(&f), "says": says })
+        })
+        .collect()
 }
 
 const ROOT: &str = "psibase.localhost:8080";
@@ -655,7 +786,7 @@ fn said() -> Vec<Value> {
 
 fn cases() -> Value {
     json!({
-        "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Every view draws every case of `rows`, `waiting`, `activity`, `forms`, `links` and `said` and must show every text of its `says`. `says_among_tokens` (the token's name) is required only where rows of several tokens are listed together; a screen of one token shows the figure alone. `not_held_yet` lists texts the plugin answers whose words are still to be chosen: no view is held to them yet. `typed` is the table of amounts as typed (what `amount_typed` answers): each of its refusals is also said by a form.",
+        "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Every view draws every case of `groups`, `figures`, `rows`, `waiting`, `activity`, `forms`, `links` and `said` and must show every text of its `says`. `groups` is one token's balances in three groups (the user's own, held for the user, held by the user for others) and `figures` the same token's row in the list of tokens: the layout of gofractally/psibase#2404; a case of `groups` also has `says_when_open`, by a row's key: what a view shows of that row once it is opened or selected. Of `rows` (what `accounts` answers) a view draws the user's sub-accounts, which is the one list it still makes of them: a balance and what a keeper holds are rows of a token's groups now. `says_among_tokens` (the token's name) is required only where rows of several tokens are listed together; a screen of one token shows the figure alone. `not_held_yet` lists texts the plugin answers whose words are still to be chosen: no view is held to them yet. `typed` is the table of amounts as typed (what `amount_typed` answers): each of its refusals is also said by a form.",
         "rows": rows(),
         "waiting": waiting(),
         "activity": activity(),
@@ -663,6 +794,8 @@ fn cases() -> Value {
         "links": links(),
         "said": said(),
         "typed": typed(),
+        "groups": groups(),
+        "figures": figures(),
     })
 }
 
@@ -678,6 +811,7 @@ fn the_cases_every_view_is_held_to_are_what_the_plugin_answers() {
     // Enough of them: every list, every kind of form, every state of the liveness.
     let cases = cases();
     let count = |list: &str| cases[list].as_array().unwrap().len();
+    assert!(count("groups") >= 16 && count("figures") >= 14);
     assert!(count("rows") >= 11 && count("waiting") >= 4 && count("activity") >= 50 && count("forms") >= 80 && count("links") >= 60 && count("said") >= 15 && count("typed") >= 36);
     // Every kind of form has a case.
     for kind_ in ticket::KINDS {

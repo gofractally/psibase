@@ -10,7 +10,9 @@ publish.workspace = true
 
 [package.metadata.psibase]
 package-name = "Tokens2"
-services = ["tokens2"]
+# `t2-terms`: the terms page for an issuer that has no service of its
+# own (TERMS-PAGE.md).
+services = ["tokens2", "t2-terms"]
 
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
@@ -20,7 +22,6 @@ Events = "0.29.0"
 EventsService = "0.29.0"
 Host = "0.29.0"
 HttpServer = "0.29.0"
-Nft = "0.29.0"
 Permissions = "0.29.0"
 Sites = "0.29.0"
 Transact = "0.29.0"
@@ -31,5 +32,6 @@ crate-type = ["rlib"]
 [dependencies]
 tokens2 = { path = "service", version = "0.29.0" }
 r-tokens2 = { path = "query-service", version = "0.29.0" }
+t2-terms = { path = "terms-service", version = "0.29.0" }
 tokens2-plugin = { path = "plugin", version = "0.29.0" }
 psibase-user-workspace-hack.workspace = true

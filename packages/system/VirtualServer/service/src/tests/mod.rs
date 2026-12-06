@@ -3,6 +3,7 @@
 mod billed_balance;
 mod call_limits;
 mod chain;
+mod credit;
 mod curve_math;
 mod differential;
 mod helpers;

@@ -399,7 +399,7 @@ arguments, whoever made them:
 
 | # | service | method | arguments (pssz) | what is required |
 |---|---|---|---|---|
-| 1 | `tokens2` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, requireAck: bool`, with `Address { trustee: Account, beneficiary: Account, kind: u8, tag: String }` | `from` = `{ u, u, 0, "" }` (the user's own balance); `to` = `{ vserver, u, 2, "" }` (the user's OWN fuel escrow); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `memo` EXACTLY `Refilling resource buffer` (the text the resource app's plugin writes: no text a page chose); `data` empty; `requireAck` false; the bytes are the canonical packing of those arguments |
+| 1 | `tokens2` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, flags: u8` (1 a merkle event is asked for, 2 the transfer waits), with `Address { trustee: Account, beneficiary: Account, kind: u8, tag: String }` | `from` = `{ u, u, 0, "" }` (the user's own balance); `to` = `{ vserver, u, 31, "" }` (the user's OWN fuel: the billing service's kind for it); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `memo` EXACTLY `Refilling resource buffer` (the text the resource app's plugin writes: no text a page chose); `data` empty; `flags` 0; the bytes are the canonical packing of those arguments |
 | 2 | `vserver` | `refresh_res` | none: the one byte `00` that packing no arguments gives | exactly that byte |
 
 Exactly these two, in this order, each sent by `u`; and no other action of `vserver` later
@@ -1366,8 +1366,8 @@ tests):
   as a new instance that rebuilds from the node, its view is started again, and the frame
   says so.
 
-- tokens2's node queries are connections (landed in e74e0cce0 and 6dc0f9d60): `holdings`,
-  `heldForMe`, `waitingForMe`, `waitingFromMe` and `ownedTokens`, with stored keys token-first;
+- tokens2's node queries are connections (landed in e74e0cce0 and 6dc0f9d60): `mine`,
+  `heldByMe` and `ownedTokens`, with stored keys token-first;
   a view holds the first page of each list and knows how far it reaches. The client plugin's
   subscription is that first page, kept current by events; what is beyond it is read with
   `host.query` from the same connections. Two known shortcuts: a live view does not yet read
@@ -1417,7 +1417,7 @@ tests):
   the user, to the user's own balance; the custodian is never an argument) and
   `balance_of_user(token)` (one balance, under the same decision as `balances_of_user`).
   `sub_accounts_of(token, page)` lists one token's sub-accounts with the service's
-  `heldForMe(user, tokenId, trustee: user)`; a sub-account is looked up with `escrow(...)`.
+  `mine(user, tokenId, trustee: user)`; a sub-account is looked up with `address(...)`.
 - An app whose plugin holds no subscription is not said to be "connecting": the title bar
   says nothing of a connection until one is opened. `exchange` is among the apps the
   landing page lists where its modules exist (a candidate without modules is not listed).
@@ -1427,15 +1427,25 @@ tests):
   themselves. With it every write action of tokens2's service has a client method and a
   screen: the table is in `packages/user/Tokens2/client-plugin/README.md`.
 
-- The exchange's reads (`packages/user/Exchange/client-plugin`, `cli-view`; terminal only,
-  covered by `rust/clpsi/tests/exchange_test.py` against a node and by native tests): markets,
-  a market opened with both sides of its book at one block, the book's pages with running
-  totals, executions, bars drawn as characters, the user's positions; tabs, rows, levels and
-  the chart's controls as hit regions. It is NOT live and has no commands: the exchange
-  service streams no event (its events have no audience), which is a gap in the service, so
-  the plugin reads when a view opens, on a page, and when the user asks; and its reads need
-  the query service's GraphQL (`claude/exchange-query-entry`, a candidate, not on head). The
-  commands follow the service's port to `tokens2`.
+- The exchange (`packages/user/Exchange/client-plugin`, `cli-view`, and its web page
+  `ui/`, a view of the same plugin through the host-only frame; covered by
+  `rust/clpsi/tests/exchange_test.py` against a node, by native tests and, for the page, by
+  `packages/user/Exchange/e2e/page.mjs` in a browser; a CANDIDATE stack with the service's
+  port to `tokens2`, not on head). The build makes `Exchange.psi` with the page and both
+  modules (`/client-plugin.wasm`, `/cli.view.wasm`) on the exchange's site; the package is
+  in the index, so it can be installed, and in none of the sets a chain boots with. What
+  the plugin does: an opened market followed by
+  the service's events (relay, book, the user's trading balances), every action a command,
+  and tickets: a command as a person fills it in, with the plugin's estimate before it is
+  sent (`estimate`, `place`). The terminal view has a ticket or a key for each, every one
+  also a hit region (a level of the book opens a limit ticket at its price), and says
+  "applied in block N" from the receipt; what changed arrives by events. The user's
+  positions are read once and then kept from `positionChanged`, `levelsChanged` and
+  `stopBatch` (an order is folded entirely by the crate the service shares,
+  `exchange_core::owner::Orders`); a new stop, a new loan and a liquidated loan are read
+  again at the event's block, because no event carries the pool's trigger or the cohort's
+  units (the plugin's README says what would). Deposits and withdrawals are one
+  transaction the wallet's plugin adds its transfer to, asked of the user by the client.
 
 - The ETH bridge (`packages/user/EthBridge/client-plugin`, `cli-view`; tested against a node by
   `rust/clpsi/tests/bridge_test.py`, not in ctest): the bridge's state, deposits, withdrawals

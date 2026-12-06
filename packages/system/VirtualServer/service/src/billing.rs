@@ -1,20 +1,10 @@
+use crate::events;
 use crate::fuel;
 use crate::resource_type::ResourceType;
 use crate::tables::tables::{BillingConfig, CapacityPricing, FeesOwed, FeesOwedTable};
 use crate::tx_cache::{accrual, balance_cache};
-use psibase::{
-    AccountNumber, ServiceWrapper, Table,
-    services::transact::Wrapper as Transact,
-};
+use psibase::{AccountNumber, Table};
 use std::collections::HashMap;
-
-/// The allowance under which a payer's named reserve is charged. Charging
-/// allocates nothing, so this is the smallest allowance there is: it is there
-/// because a named reserve is not kept when it is empty, so charging one its
-/// last unit frees its row (106 bytes, measured in tests/chain.rs
-/// `settlement_empties_a_named_reserve`), and what is freed during settlement
-/// has to be the system account's as well (user billing is over).
-const PAYER_CHARGE_MAX_BYTES: u64 = 1;
 
 impl FeesOwed {
     /// The row of fees owed to `receiver`, created empty. `init_billing` does
@@ -80,13 +70,24 @@ impl FeesOwed {
     }
 }
 
-/// End-of-tx settlement: ONE token movement per payer, between the payer's fuel
-/// and this service's own balance, in whichever direction the transaction's net
-/// goes. Everything else is bookkeeping in this service's own rows, because the
-/// tokens it concerns stay where that movement puts them, in this service's
-/// balance: how much of it is each relay's collateral (a number in the
-/// resource's pricing row) and how much is owed to the fee receiver (a number
-/// in its `FeesOwed` row, paid out by `pay_fees`).
+/// End-of-tx settlement (gofractally/psibase#2408). NO TOKENS MOVE for a
+/// payer whose credit covers what the transaction cost it: its credit row,
+/// in this service's own table, is written once with the cost taken off.
+/// The token service is entered only for a payer whose credit does not
+/// cover it, to take ALL that waits in its fuel escrow into this service's
+/// own balance (`balance_cache::settle`).
+///
+/// Everything else is bookkeeping in this service's own rows, because the
+/// tokens it concerns are already in this service's balance, where an
+/// escrow's contents arrive when it is taken: how much of that balance is
+/// each payer's unspent credit (its `Credit` row), how much is each
+/// relay's collateral (a number in the resource's pricing row) and how
+/// much is owed to the fee receiver (a number in its `FeesOwed` row, paid
+/// out by `pay_fees`). The three always add up to the balance.
+///
+/// Each payer is then told what the transaction cost it: a UI event,
+/// which is stored nowhere, and, for an account that asked for it, a
+/// history event.
 ///
 /// [DB_WRITE] WARNING:
 /// As of this point in the lifecycle of the transaction, we can no longer service subsequent user billing events.
@@ -94,53 +95,23 @@ impl FeesOwed {
 /// created to avoid an allocation, or must be attributed to the system account which will cause its billing to
 /// be handled as drift settlement.
 pub fn reconcile() {
-    let payer_accruals = balance_cache::drain_balances();
+    let config = BillingConfig::get_enabled();
+    // 1. Each payer's net, off its credit. The accounts of the resources
+    //    are closed after it: taking an escrow may free a reserve's row.
+    let settled = balance_cache::settle(config.as_ref());
     let capacity_accruals = accrual::capacity_limited::drain();
     let rate_accruals = accrual::rate_limited::drain();
 
-    let Some(config) = BillingConfig::get_enabled() else {
+    let Some(config) = config else {
         return;
     };
-    // The token is read once, here, and used for every payer below, across
-    // the transfers made for the payers before it (the configuration used to
-    // be read again for each uncovered payer). It cannot differ: the token
-    // is written by `init_billing` alone, which refuses a second call.
-    let token = config.token;
 
-    // 1. Each payer's net, in one movement.
-    for ((account, sub), net, covered) in &payer_accruals {
-        if *net < 0 {
-            let cost = (-net) as u64;
-            // What was last read of the payer's fuel may be older than a transfer
-            // into it, and disk is charged without reading at all: read it now
-            // before refusing.
-            if !covered && fuel::balance(token, fuel::fuel(*account, sub)) < cost {
-                balance_cache::insufficient(*account, sub.clone());
-            }
-            // [DB WRITE] No allocation: the payer's escrow exists (it holds at
-            // least `cost`), and this service's balance record exists since
-            // `init_billing`, which stored its offers in it. Both keep their size.
-            // An account's main fuel is kept when it reaches zero; a named reserve
-            // is not, and its row is freed here on the system account.
-            if sub.is_some() {
-                Transact::call().systemWrite(PAYER_CHARGE_MAX_BYTES);
-            }
-            fuel::transfer(token, fuel::fuel(*account, sub), fuel::own(), cost);
-            if sub.is_some() {
-                Transact::call().systemWrite(0);
-            }
-        } else if *net > 0 {
-            // [DB WRITE] No allocation: a payer is refunded for bytes freed in a
-            // transaction whose bandwidth it was charged for first, out of an
-            // escrow that therefore exists and holds something; the refund is
-            // added to it. It is paid from this service's balance, where the
-            // relays' collateral rests.
-            fuel::transfer(token, fuel::own(), fuel::fuel(*account, sub), *net as u64);
-        }
-    }
-
-    // 2. Rate-limited resources: entire fee goes to the fee receiver.
-    let mut to_fee_receiver: u64 = rate_accruals.iter().map(|(_, r)| r.fee).sum();
+    // 2. Rate-limited resources: entire fee goes to the fee receiver, with
+    //    what was charged for records in the history, less what accounts
+    //    that are sent no billing event were let off.
+    let mut to_fee_receiver: u64 = rate_accruals.iter().map(|(_, r)| r.fee).sum::<u64>()
+        + settled.history_fees
+        - settled.discounts;
 
     // 3. Capacity-limited resources: the relay's collateral follows what was
     //    charged and refunded; its drift is settled out of the relay's own
@@ -151,8 +122,8 @@ pub fn reconcile() {
         .collect();
     //    Every capacity-limited resource has one pricing row, under its own
     //    id, so each is fetched by that key and settled as read. The row is
-    //    read here and not earlier: the payers' movements above write to disk,
-    //    which moves the curve.
+    //    read here and not earlier: closing the payers' accounts above may
+    //    write to disk, which moves the curve.
     for resource in ResourceType::CAPACITY_LIMITED {
         let Some(pricing) = CapacityPricing::get(resource) else {
             continue;
@@ -163,4 +134,9 @@ pub fn reconcile() {
 
     // 4. What is owed to the fee receiver grows; `pay_fees` pays it out.
     FeesOwed::add(config.fee_receiver, to_fee_receiver);
+
+    // 5. Each payer is told. Emitting writes no row.
+    for closed in &settled.closed {
+        events::billed(closed);
+    }
 }

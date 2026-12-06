@@ -5,8 +5,8 @@ import { Link } from "react-router-dom";
 
 import { useCommand } from "@/hooks/use-command";
 import { commands } from "@/lib/commands";
-import { formatAmount, isZero } from "@/lib/decimal";
-import { balanceOf, stateOf, tokenName } from "@/lib/wallet";
+import { formatAmount } from "@/lib/decimal";
+import { acceptedIn, stateOf, tokenName } from "@/lib/wallet";
 
 import { Button } from "@shared/shadcn/ui/button";
 
@@ -54,20 +54,31 @@ const Waiting = ({
                 “{transfer.memo}”
             </div>
         )}
-        {note && <div className="mt-1 text-xs">{note}</div>}
-        <div className="mt-2.5 flex flex-wrap gap-2">{children}</div>
+        {transfer.frozen ? (
+            // Frozen by the token's issuer: neither of its two accounts
+            // moves it until it is unfrozen, so nothing is offered.
+            <div className="mt-1 text-xs" data-testid="pending-frozen">
+                The token's issuer has frozen this transfer: it can be
+                neither accepted nor sent back until it is unfrozen.
+            </div>
+        ) : (
+            <>
+                {note && <div className="mt-1 text-xs">{note}</div>}
+                <div className="mt-2.5 flex flex-wrap gap-2">{children}</div>
+            </>
+        )}
     </div>
 );
 
 /**
- * Asked right after the user accepts, for the first time, a token they do
- * not accept automatically: whether to accept that token, and no other,
+ * Asked right after the user claims the first payment of a token (which
+ * accepted the token itself) and does not take it in automatically: whether to accept that token, and no other,
  * from now on. It stands where the transfer stood, in the page and not in
  * a corner of it. The transfer is already accepted: this only asks about
  * the future, with a plain way to say no. The same choice is on the
  * token's screen, under its details.
  */
-const AlwaysAcceptOffer = ({
+export const AlwaysAcceptOffer = ({
     tokenId,
     onDone,
 }: {
@@ -129,26 +140,32 @@ export const WaitingForYou = ({
     wallet,
     user,
     tokenId,
+    refused = false,
 }: {
     wallet: Wallet;
     user: string;
     tokenId?: number;
+    /**
+     * On one token's screen: its issuer has rejected the user, who has
+     * not accepted it. A payment of it can only be sent back.
+     */
+    refused?: boolean;
 }) => {
-    // Accepting a token for the first time is agreeing to its terms. The
-    // ledger keeps no record of a first time, so the wallet says so for a
-    // token the user holds none of and has said nothing about.
+    // THE FIRST PAYMENT OF A TOKEN: the user has not accepted the token
+    // itself (it has no balance of it), and a payment cannot be claimed
+    // before that. Accepting a token is agreeing to its issuer's terms,
+    // which are shown on the token's own screen (`AcceptToken`): there
+    // the payment's button accepts the token and claims the payment in
+    // one transaction; on a list of every token it leads to that screen.
     const firstOf = useRef(new Set<number>());
-    // The tokens just accepted for the first time, about which the user
-    // is asked whether to accept them from now on.
+    // The tokens just accepted with a first payment, about which the user
+    // is asked whether to take them in automatically from now on.
     const [asked, setAsked] = useState<number[]>([]);
-    const isFirst = (id: number) => {
-        const have = balanceOf(wallet, id);
-        return (
-            stateOf(wallet, id) === "ask" &&
-            (have === undefined || isZero(have))
-        );
-    };
+    const isFirst = (id: number) => !acceptedIn(wallet, id);
     // The wallet is not refetched after these: the events update it.
+    // (Where the token is not accepted yet the plugin sends its
+    // acceptance first, in the same transaction; a refusal of the
+    // acceptance, by the issuer, fails both and is shown as it is said.)
     const accept = useCommand(commands.accept, {
         toast: {
             loading: "Accepting",
@@ -195,6 +212,11 @@ export const WaitingForYou = ({
                 <div className="space-y-2.5" data-testid="waiting-for-you">
                     {incoming.map((p) => {
                         const first = isFirst(p.tokenId);
+                        // The issuer's terms are on the token's own
+                        // screen: a list of every token sends the user
+                        // there for a token not accepted yet.
+                        const elsewhere = first && tokenId === undefined;
+                        const barred = first && refused;
                         return (
                             <Waiting
                                 key={p.tag}
@@ -209,11 +231,29 @@ export const WaitingForYou = ({
                                     </>
                                 }
                                 note={
-                                    first
-                                        ? "You hold none of this token: accepting it is agreeing to its terms."
-                                        : undefined
+                                    !first
+                                        ? undefined
+                                        : barred
+                                          ? `The issuer has rejected this account for ${tokenName(p.tokenId)}: you cannot take this payment. You can send it back.`
+                                          : elsewhere
+                                          ? `You have not accepted ${tokenName(p.tokenId)}. See who issues it and what the issuer may do before you take this payment.`
+                                          : `You have not accepted ${tokenName(p.tokenId)}: taking this payment accepts the token, which is agreeing to its issuer's terms, shown above.`
                                 }
                             >
+                                {barred ? null : elsewhere ? (
+                                    <Button
+                                        asChild
+                                        size="sm"
+                                        className="rounded-xl bg-indigo-500 text-white hover:bg-indigo-500/90"
+                                    >
+                                        <Link
+                                            to={`/token/${p.tokenId}`}
+                                            data-testid="review-token"
+                                        >
+                                            Review {tokenName(p.tokenId)}
+                                        </Link>
+                                    </Button>
+                                ) : (
                                 <Button
                                     size="sm"
                                     className="rounded-xl bg-indigo-500 text-white hover:bg-indigo-500/90"
@@ -229,8 +269,11 @@ export const WaitingForYou = ({
                                         ]);
                                     }}
                                 >
-                                    {first ? "Agree and accept" : "Accept"}
+                                    {first
+                                        ? "Accept token and claim"
+                                        : "Accept"}
                                 </Button>
+                                )}
                                 <Button
                                     size="sm"
                                     variant="secondary"

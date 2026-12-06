@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { createBrowserRouter } from "react-router-dom";
 
+import { AddressesPage } from "@/pages/addresses";
 import { DepositPage, WithdrawPage } from "@/pages/custody";
 import { History } from "@/pages/history";
 import { Home } from "@/pages/home";
@@ -48,6 +49,7 @@ export const router = createBrowserRouter([
             },
             { path: "history", element: <History /> },
             { path: "token/:id", element: <TokenPage /> },
+            { path: "token/:id/addresses", element: <AddressesPage /> },
             { path: "settings", element: <SettingsPage /> },
             { path: "issuer", element: <Issuer /> },
             { path: "*", element: <Home /> },

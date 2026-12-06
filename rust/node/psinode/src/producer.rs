@@ -804,6 +804,7 @@ impl Node {
         };
         // TODO (C++): This can run concurrently
         let usage_start = std::time::Instant::now();
+        let mut trace = None;
         let result = (|| -> psinode_native::Result<()> {
             let bc = psinode_native::block_context::BlockContext::new(
                 &system,
@@ -812,12 +813,22 @@ impl Node {
                 true,
             )?;
             *bc.usage.borrow_mut() = usage.clone();
-            let (_trace, result) = psinode_native::run_queue::exec_async_export(&bc, "recv", action);
+            let (made, result) = psinode_native::run_queue::exec_async_export(&bc, "recv", action);
+            trace = Some(made);
             result
         })();
         if let Some(usage) = &usage {
             usage.add_time(psinode_native::usage::UsageField::RequestNs, usage_start.elapsed());
         }
+        // The record carries the trace, if anything will read the record
+        // (C++ `BOOST_LOG_SCOPED_LOGGER_TAG(bc.trxLogger, "Trace", ...)`).
+        let severity = match result.is_ok() {
+            true => psinode_config::log::Level::Debug,
+            false => psinode_config::log::Level::Warning,
+        };
+        let _trace = trace.filter(|_| crate::logging::wants("transaction", severity)).map(|trace| {
+            psinode_config::log::scope::scoped("Trace", psinode_config::log::Value::Trace(std::sync::Arc::new(trace)))
+        });
         match result {
             Ok(()) => log::debug!(target: "transaction", "x-http::recv succeeded"),
             Err(e) => log::warn!(target: "transaction", "x-http::recv failed: {e}"),

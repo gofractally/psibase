@@ -31,7 +31,7 @@ const EFFECT = {
 /** The sign of an entry: which way, or what kind of thing it was. */
 const iconOf = (item: Activity, effect: "in" | "out" | "none"): LucideIcon => {
     if (item.kind === "minted") return Plus;
-    if (item.kind === "burned" || item.kind === "recalled") return X;
+    if (item.kind === "burned" || item.kind === "taken") return X;
     if (effect === "in") return ArrowDown;
     if (effect === "out") return ArrowUp;
     if (item.kind === "credited" || item.kind === "debited") return Clock;
@@ -134,6 +134,18 @@ export const ActivityList = ({
                                             {text.title}
                                         </div>
                                         <div className="text-muted-foreground flex gap-1.5 text-xs">
+                                            {/* A transfer that waited has two
+                                                memos: what its sender said, and
+                                                what was said on ending it. */}
+                                            {item.sentMemo && (
+                                                <span
+                                                    className="truncate"
+                                                    data-testid="sent-memo"
+                                                >
+                                                    “{item.sentMemo}”
+                                                </span>
+                                            )}
+                                            {item.sentMemo && <span>·</span>}
                                             {item.memo && (
                                                 <span
                                                     className="truncate"

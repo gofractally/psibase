@@ -244,6 +244,9 @@ struct HubArgs {
     status: Arc<Mutex<String>>,
     thread_status: Arc<Mutex<Option<Arc<psinode_http::threads::ThreadsStatus>>>>,
     stop_limit: std::time::Duration,
+    /// The node's side of a host configuration change and of a shutdown
+    /// request (made with the options and the startup, which do not cross).
+    admin: Arc<crate::admin_config::AdminConfig>,
 }
 
 /// What the HTTP thread answers when the listeners are open.
@@ -353,9 +356,22 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
             let _ = events.send(HubEvent::TransactionsAvailable);
         })
     });
+    // Configuration changes, restart and shutdown through x-admin: the
+    // check of a new document, and what follows its write (the config file,
+    // the loggers, the producer name: on `psinode-rs-config`, not on this
+    // thread and never on the one that executes blocks).
+    args.admin.clone().install(&mut http);
+    // A shutdown request does two things, in this order: its arguments are
+    // kept for `main` (`admin_config::take_restart`: with `restart` the
+    // node starts again when it has stopped), then the loop is told to
+    // stop.
+    let keep_restart = http.on_shutdown.take();
     http.on_shutdown = Some({
         let events = events.clone();
-        Box::new(move |_, _| {
+        Box::new(move |node, shutdown| {
+            if let Some(keep_restart) = &keep_restart {
+                keep_restart(node, shutdown);
+            }
             let _ = events.send(HubEvent::ShutdownRequested);
         })
     });
@@ -612,6 +628,11 @@ impl Http {
             }
             None => None,
         };
+        // Configuration changes, restart and shutdown through x-admin
+        // (`admin_config.rs`). Made here, where the options are; its hooks
+        // are installed on the HTTP thread (`hub_config`), and its check of
+        // a new document goes to every thread that can execute the write.
+        let admin = Arc::new(crate::admin_config::AdminConfig::new(options, startup));
         // Test only (`crash-points`): PSINODE_RS_RUN_FAULT.
         #[cfg(feature = "crash-points")]
         psinode_http::run_pool::fault::arm_from_env();
@@ -636,6 +657,7 @@ impl Http {
                 artifacts: settings.artifacts.clone(),
                 cache_size: 128,
                 logger: Arc::new(log),
+                validate_host_config: Some(admin.validator()),
             }),
             router: psinode_native::socket::SocketRouter::new(),
             usage: system.usage.borrow().clone(),
@@ -654,6 +676,7 @@ impl Http {
                 let flag = hooks.transactions_available.clone();
                 Box::new(move || flag.set(true))
             }),
+            Some(admin.validator()),
             Box::new(log),
         )?;
         let status = Arc::new(Mutex::new(String::from("{}")));
@@ -688,6 +711,7 @@ impl Http {
             status: status.clone(),
             thread_status: thread_status.clone(),
             stop_limit,
+            admin,
         };
         let (events_tx, events) = mpsc::unbounded_channel();
         let (prepared_tx, prepared) = std::sync::mpsc::channel();

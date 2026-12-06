@@ -11,6 +11,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+/**
+ * The kind the network's billing service (`vserver`) holds an account's
+ * fuel under: its own (`psibase::services::virtual_server::KIND_FUEL`),
+ * and no kind of the token service.
+ */
+export const FUEL_KIND = 31;
+
 /** The client for the node behind `port`; `null` if it or the node's socket cannot be found. */
 export function findCli(port) {
     const bin = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens2-build/rust/release/psibase");
@@ -93,18 +100,19 @@ export function findCli(port) {
                 sender: "prod",
                 service: "tokens2",
                 method: "transfer",
-                data: { token_id: token, from: own("prod"), to: { trustee: "vserver", beneficiary: account, kind: 2, tag: "" }, amount: { value: units }, memo: "fuel for a test", data: "", requireAck: false },
+                data: { token_id: token, from: own("prod"), to: { trustee: "vserver", beneficiary: account, kind: FUEL_KIND, tag: "" }, amount: { value: units }, memo: "fuel for a test", data: "", flags: 0, terms: 0 },
             },
         ]);
     };
     let sponsorNamed = false;
     /**
-     * Funds an account that exists as a page sign-up is funded (100.0000
-     * of the network's token, accepted, and a buffer of fuel), and then
-     * gives it fuel for a script's worth of transactions. For an account
-     * the command line made: one that nobody signed up has nothing, and on
-     * a network that bills it can send nothing. Once for an account: the
-     * welcome is paid each time it is asked for.
+     * Funds an account that exists as a page sign-up is funded: a buffer
+     * of fuel, and 100.0000 of the network's token that WAIT for it, held
+     * by genesis (the sign-up accepts nothing for an account:
+     * gofractally/psibase#2404); and then gives it fuel for a script's
+     * worth of transactions. It has NO balance of its own after this: for
+     * an account that is to act (it has fuel) and not to pay. Once for an
+     * account: the welcome is paid each time it is asked for.
      */
     cli.fund = (name) => {
         if (!cli.networkToken()) return;
@@ -115,10 +123,33 @@ export function findCli(port) {
         push([{ sender: "prod", service: "genesis", method: "welcome", data: { account: name } }]);
         cli.fuel(name);
     };
-    /** Makes an account the command line acts as, and funds it. */
+    /**
+     * Makes an account the command line acts as (nobody signs for it), and
+     * gives it what a script's custodian or issuer needs: fuel, and
+     * 100.0000 of the network's token IN ITS OWN BALANCE. Nothing lands in
+     * a balance without its account's act, so the account acts, here, by
+     * the command line that is its only hand: it accepts the token and
+     * lets payments of it land, and then the treasury pays it. (No welcome
+     * is asked for it: a welcome waits, and is claimed by its tag, which a
+     * person's wallet reads and this client does not.)
+     */
     cli.account = (name) => {
         run(["create", "-i", name]);
-        cli.fund(name);
+        const token = cli.networkToken();
+        if (!token) return;
+        cli.fuel(name);
+        push([
+            { sender: name, service: "tokens2", method: "accept", data: { token_id: token } },
+            { sender: name, service: "tokens2", method: "setState", data: { token_id: token, state: 1 } },
+        ]);
+        push([
+            {
+                sender: "prod",
+                service: "tokens2",
+                method: "transfer",
+                data: { token_id: token, from: own("prod"), to: own(name), amount: { value: 1_000_000 }, memo: "for a test", data: "", flags: 0, terms: 0 },
+            },
+        ]);
     };
     return cli;
 }

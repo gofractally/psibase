@@ -252,11 +252,12 @@ const refill = [
         data: packTransfer({
             token: 1,
             from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: "" },
-            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 2, tag: "" },
+            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: "" },
             amount: 801n,
             memo: "Refilling resource buffer",
             data: new Uint8Array(0),
-            requireAck: false,
+            flags: 0,
+            terms: 0,
         }),
     },
     { service: "vserver", method: "refresh_res", data: NO_ARGUMENTS },
@@ -926,7 +927,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         // The caller changes its own object while the vault is asked.
         handed.actions.push(action("tokens2", "burn"));
-        handed.actions[0].method = "recall";
+        handed.actions[0].method = "freeze";
         handed.actions[0].data[0] = 99;
         answer.resolve(SIGNED);
         await submit;
@@ -983,7 +984,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         await vi.waitFor(() => expect(vault.request).toHaveBeenCalledTimes(1));
         // The first submit is between its rounds: the lock is released, the vault has not answered.
         const before = calls.length;
-        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "holdings", params: [] });
+        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "issuedTokens", params: [] });
         const two = supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens2", "b")])).then(() => order.push("second submit done"));
         const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens2", plugin: "plugin" }]).then(() => order.push("preload done"));
         describedPlugins(supervisor);
@@ -1008,7 +1009,7 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         vi.spyOn(supervisor as unknown as { replyToParent: () => void }, "replyToParent").mockImplementation(() => undefined);
         const running = deferred<void>();
         vi.spyOn(supervisor as unknown as { lockedEntry: () => Promise<void> }, "lockedEntry").mockImplementation(() => running.promise);
-        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "holdings", params: [] });
+        const legacy = supervisor.entry(ORIGIN, "id-1", { service: "tokens2", plugin: "plugin", intf: "queries", method: "issuedTokens", params: [] });
         expect(await settled(legacy)).toBe(false);
         expect((supervisor as unknown as { hostTx?: unknown }).hostTx).toBeUndefined();
         const preload = supervisor.preloadPlugins(ORIGIN, "id-2", [{ service: "tokens2", plugin: "plugin" }]);
@@ -1204,7 +1205,7 @@ describe("what is left when a call is over", () => {
         });
         await new Promise((r) => setTimeout(r, 5));
         const now = Date.now();
-        await supervisor.entry(ORIGIN, "id-next", { service: "tokens2", plugin: "plugin", intf: "queries", method: "holdings", params: [] });
+        await supervisor.entry(ORIGIN, "id-next", { service: "tokens2", plugin: "plugin", intf: "queries", method: "issuedTokens", params: [] });
         expect(during).toBeGreaterThanOrEqual(now);
         expect(during).toBeGreaterThan(began);
         expect(left(supervisor)).toEqual(NOTHING);

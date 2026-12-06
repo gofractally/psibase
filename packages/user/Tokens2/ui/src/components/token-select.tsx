@@ -39,7 +39,13 @@ export const TokenSelect = ({
 }: Props) => (
     <Select
         value={value === undefined ? (noneLabel ? NONE : "") : String(value)}
-        onValueChange={(v) => onChange(v === NONE ? undefined : Number(v))}
+        onValueChange={(v) => {
+            // (The select reports "" when its value is none of its items,
+            // e.g. a token chosen elsewhere that is not listed here, one
+            // whose balances its issuer keeps: that is not a choice.)
+            if (v === "") return;
+            onChange(v === NONE ? undefined : Number(v));
+        }}
     >
         <SelectTrigger id={id} className="w-full">
             <SelectValue placeholder={placeholder} />

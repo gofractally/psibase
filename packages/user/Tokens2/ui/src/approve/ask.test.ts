@@ -17,6 +17,8 @@ import {
     placeWords,
     plain,
     requestId,
+    READ_SCOPE,
+    readDecidedWords,
     requestUser,
     screenFor,
     sender,
@@ -519,5 +521,78 @@ describe("what is left", () => {
                 ?.enough,
         ).toBe(false);
         expect(balanceText(fromEscrow, "alice", "12.0000", 4)).toBeUndefined();
+    });
+});
+
+describe("an app asks to read the user's balances and accepted tokens", () => {
+    const EMPTY = { trustee: "", beneficiary: "", kind: 0, tag: "", name: "" };
+    /** The exchange asks alice for the read grant: no token, no amount. */
+    const read = (over: Partial<Asking> = {}): Asking =>
+        deposit({
+            what: "balances",
+            token: 0,
+            label: "",
+            amount: "",
+            units: "",
+            from: EMPTY,
+            to: EMPTY,
+            ...over,
+        });
+
+    it("is decided on this page while it waits, and is nothing to show afterwards", () => {
+        expect(screenFor(read(), "alice", NOW)).toEqual({
+            kind: "decide",
+            ask: read(),
+        });
+        expect(screenFor(read(), "alice", NOW + 601)).toEqual({
+            kind: "over",
+            ask: read(),
+            how: "expired",
+        });
+        // Decided: the plugin keeps the answer, not the request.
+        expect(screenFor(read({ state: "approved" }), "alice", NOW).kind).toBe(
+            "unknown",
+        );
+        // Another account's is nothing here, as any request.
+        expect(screenFor(read(), "bob", NOW).kind).toBe("unknown");
+    });
+
+    it("names the app and what is shared, in plain words", () => {
+        expect(said(askWords, read(), "alice")).toBe(
+            "@exchange wants to read, on this device: your balances; which tokens you have accepted or rejected.",
+        );
+        expect(READ_SCOPE).toBe(
+            "your balances; which tokens you have accepted or rejected",
+        );
+        expect(approveLabel(read())).toBe("Let @exchange read these");
+        const meaning = said(meaningWords, read(), "alice");
+        expect(meaning).toContain("Nothing is moved");
+        expect(meaning).toContain("not what others hold for you");
+        // It is the app whose view asked that is named, and the plugin
+        // that carried it is said too.
+        expect(said(askWords, read({ sender: "helper" }), "alice")).toContain(
+            "@exchange wants to read",
+        );
+    });
+
+    it("promises nothing about where the data goes afterwards", () => {
+        const all = [
+            said(askWords, read(), "alice"),
+            said(meaningWords, read(), "alice"),
+            plain(readDecidedWords(read(), true)),
+        ]
+            .join(" ")
+            .toLowerCase();
+        for (const promise of ["never leave", "cannot leave", "stays on", "private", "safe"])
+            expect(all).not.toContain(promise);
+    });
+
+    it("says what was decided, and where it is taken back", () => {
+        expect(plain(readDecidedWords(read(), true))).toBe(
+            '@exchange can now read, on this device: your balances; which tokens you have accepted or rejected. You take this back in the wallet\'s Settings, under "Apps that can read your balances".',
+        );
+        expect(plain(readDecidedWords(read(), false))).toContain(
+            "@exchange reads nothing of yours.",
+        );
     });
 });

@@ -230,6 +230,29 @@ impl PsinodeConfig {
         })
     }
 
+    /// Whether a line of the config file (`section.key`) is the
+    /// document's to write (C++ `isDocumentKey`): an option of the host
+    /// configuration, a logger, or a service option that the document has
+    /// (under either spelling: `key` or `[service] key`). Every other line
+    /// is kept as it is when the file is rewritten.
+    pub fn is_document_key(key: &[u8], service_has: impl Fn(&str) -> bool) -> bool {
+        const OPTS: [&[u8]; 8] = [
+            b"producer",
+            b"pkcs11-module",
+            b"listen",
+            b"tls-key",
+            b"tls-cert",
+            b"tls-trustfile",
+            b"http-timeout",
+            b"service-threads",
+        ];
+        if OPTS.contains(&key) || key.starts_with(b"logger.") {
+            return true;
+        }
+        let key = key.strip_prefix(b"service.").unwrap_or(key);
+        std::str::from_utf8(key).is_ok_and(service_has)
+    }
+
     /// Whether a config file key is the node's own (C++ `isNative`): a
     /// service option with such a name is written in the `[service]`
     /// section.
@@ -436,7 +459,12 @@ impl CombinedConfig {
     pub fn to_config(&self, file: &mut ConfigFile) -> Result<(), String> {
         self.host.to_config(file)?;
         for (key, value) in &self.service.config {
-            let section = if PsinodeConfig::is_native(key) { "service" } else { "" };
+            // In `[service]` if its name is one of the node's own, or if
+            // that is where the file has it (and only there): a line is
+            // edited where it stands, not written a second time at the
+            // top level.
+            let in_service = PsinodeConfig::is_native(key) || (file.has("service", key) && !file.has("", key));
+            let section = if in_service { "service" } else { "" };
             match value {
                 ExtraConfigField::String(s) => file.set(section, key, s, "Service defined option"),
                 ExtraConfigField::List(list) => {
@@ -445,6 +473,16 @@ impl CombinedConfig {
             }
             .map_err(|e| e.0)?;
         }
+        // A rewrite keeps every line it read and does not own
+        // (gofractally/psibase#2389; C++ `to_config`, the same rule): only
+        // a key of the document that the document no longer has is
+        // commented out. Before this every option that was not listed in
+        // `PsinodeConfig::to_config` (usage-*, ui-events,
+        // transaction-traces, proof-timeout-ms, max-websockets, ..., and
+        // any key the node does not know) was commented out by the first
+        // change made through x-admin.
+        let service = &self.service.config;
+        file.keep_if(|key| !PsinodeConfig::is_document_key(key, |name| service.contains_key(name)));
         Ok(())
     }
 
@@ -584,5 +622,192 @@ mod tests {
         // to the [service] section)
         assert!(PsinodeConfig::is_native("consensus-record-wait-min"));
         assert!(PsinodeConfig::is_native("consensus-record-wait-max"));
+    }
+
+    fn options_of(name: &str, file: &str) -> (Box<Options>, std::path::PathBuf) {
+        use crate::options::{parse, Environment, Outcome};
+        let dir = std::env::temp_dir().join(format!("psinode-rs-config-roundtrip-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("db")).unwrap();
+        std::fs::write(dir.join("db/config"), file).unwrap();
+        let env = Environment {
+            current_dir: dir.clone(),
+            prefix: dir.join("no-installation"),
+            passphrase: None,
+        };
+        match parse(&["db".to_string()], &env) {
+            Outcome::Run(options) => (options, dir),
+            Outcome::Error(message) => panic!("{message}"),
+            _ => panic!("help or version"),
+        }
+    }
+
+    /// A config file with every kind of option the node has (a name, a
+    /// number, a size with a unit, a duration, a boolean, a path with a
+    /// variable, a quoted value with a `#`, options that repeat, a
+    /// commented-out option, two loggers), keys of the services
+    /// under both spellings, a key nobody knows, comments and blank lines.
+    const EVERYTHING: &str = "# psinode configuration\n\
+        \n\
+        # services\n\
+        p2p      = on\n\
+        host     = psibase.localhost\n\
+        host     = second.example\n\
+        peer     = http://one.example:8080/\n\
+        # the node\n\
+        producer = prod\n\
+        # key      = <private key>\n\
+        listen   = 0.0.0.0:8080\n\
+        listen   = /tmp/psinode.sock\n\
+        mount    = $PSIBASE_DATADIR/packages\n\
+        mount    = /srv/site:/site\n\
+        database-cache-policy = disabled\n\
+        database-sync = flush\n\
+        database-max-size = 64 GiB   # with a comment after the value\n\
+        database-min-free-space = 2G\n\
+        service-threads = 4\n\
+        http-timeout = 4 s\n\
+        proof-timeout-ms = 300\n\
+        ui-events = off\n\
+        transaction-traces = no\n\
+        max-websockets = 100\n\
+        socket-lag-budget = 20\n\
+        usage-metering = on\n\
+        usage-trusted-proxy = 10.0.0.0/8\n\
+        usage-trusted-proxy = 192.168.1.1\n\
+        usage-max-records = 100\n\
+        usage-window = 1800\n\
+        usage-flush-interval = 5\n\
+        consensus-record-wait-min = 11\n\
+        consensus-record-wait-max = 12\n\
+        health-span = 3600\n\
+        health-recorder = off\n\
+        query-threads = 3\n\
+        no-such-option = \"a # b\"   # a key nobody knows\n\
+        \n\
+        [service]\n\
+        another-unknown = 1\n\
+        \n\
+        [logger.stderr]\n\
+        type   = console\n\
+        filter = Severity >= info\n\
+        format = [{TimeStamp}] [{Severity}]: {Message}\n\
+        \n\
+        [logger.errors]\n\
+        type   = console\n\
+        filter = Severity >= error\n\
+        format = {Message}\n";
+
+    /// A file logger is the exception to "a line whose value did not
+    /// change keeps its spelling": the document holds its file names made
+    /// absolute and its sizes in bytes, so the first rewrite respells
+    /// those lines (the C++ node, the same: `log.cpp`). Nothing is lost.
+    #[test]
+    fn a_file_logger_is_respelled_by_the_first_rewrite() {
+        let file = "service-threads = 1\n\n[logger.file]\ntype     = file\nfilter   = Severity >= warning\nformat   = {Message}\n\
+            filename = psinode.log\ntarget   = psinode-%N.log\nrotationSize = 64 MiB\nmaxFiles = 10\nflush    = on\n";
+        let (options, dir) = options_of("file-logger", file);
+        let root = dir.join("db");
+        let config = CombinedConfig::from_options(&options, &root).unwrap();
+        let written = String::from_utf8(config.rewrite_config_file(file.as_bytes()).unwrap()).unwrap();
+        assert!(written.contains("\nfilename = /") && written.contains("/db/psinode.log\n"), "{written}");
+        let _ = &root;
+        assert!(written.contains("\nrotationSize = 67108864\n"), "{written}");
+        assert!(written.contains("\ntype     = file\n") && written.contains("\nmaxFiles = 10\n"), "{written}");
+        // The second rewrite changes nothing.
+        let again = String::from_utf8(config.rewrite_config_file(written.as_bytes()).unwrap()).unwrap();
+        assert_eq!(again, written);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Read, turned into the document, and written back: not one byte of
+    /// the file changes. (gofractally/psibase#2389: before `keep_if` the
+    /// options that are not the document's were commented out.)
+    #[test]
+    fn a_config_file_written_back_with_its_own_document_is_unchanged() {
+        let (options, dir) = options_of("same", EVERYTHING);
+        let config = CombinedConfig::from_options(&options, &dir.join("db")).unwrap();
+        // (x-admin and the node agree on what the file's service keys are)
+        assert_eq!(
+            config.service.config.keys().collect::<Vec<_>>(),
+            ["another-unknown", "host", "no-such-option", "p2p", "peer"]
+        );
+        let written = String::from_utf8(config.rewrite_config_file(EVERYTHING.as_bytes()).unwrap()).unwrap();
+        assert_eq!(written, EVERYTHING);
+        // And through the JSON a service reads and writes.
+        let again = CombinedConfig::parse(&config.to_json_text(), &dir.join("db")).unwrap();
+        let written = String::from_utf8(again.rewrite_config_file(EVERYTHING.as_bytes()).unwrap()).unwrap();
+        assert_eq!(written, EVERYTHING);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The document x-admin writes for a `PUT /config` has the host options
+    /// and three service keys (`p2p`, `host`, `peer`), nothing else. With
+    /// every document option changed, the lines that change are those
+    /// options' and no other.
+    #[test]
+    fn a_change_of_every_document_option_changes_only_their_lines() {
+        let (options, dir) = options_of("change", EVERYTHING);
+        let root = dir.join("db");
+        let mut config = CombinedConfig::from_options(&options, &root).unwrap();
+        config.host.producer = "other".parse().unwrap();
+        config.host.listen = vec![ListenSpec::parse("/tmp/psinode.sock").unwrap(), ListenSpec::parse("127.0.0.1:9090").unwrap()];
+        config.host.http_timeout = Timeout(1_500_000);
+        config.host.service_threads = 8;
+        config.host.tls.certificate = "cert.pem".into();
+        config.host.tls.key = "key.pem".into();
+        config.host.loggers = log::config::Config::from_options(
+            [
+                ("logger.stderr.type", "console"),
+                ("logger.stderr.filter", "Severity >= debug"),
+                ("logger.stderr.format", "[{TimeStamp}] [{Severity}]: {Message}"),
+            ],
+            &root,
+        )
+        .unwrap();
+        config.service = ServiceConfig {
+            argv: None,
+            config: [
+                ("p2p".to_string(), ExtraConfigField::String("off".into())),
+                ("host".to_string(), ExtraConfigField::List(vec!["second.example".into(), "third.example".into()])),
+                ("peer".to_string(), ExtraConfigField::List(vec![])),
+            ]
+            .into(),
+        };
+        let written = String::from_utf8(config.rewrite_config_file(EVERYTHING.as_bytes()).unwrap()).unwrap();
+        let expected = EVERYTHING
+            .replace("p2p      = on\n", "p2p = off\n")
+            .replace("host     = psibase.localhost\nhost     = second.example\n", "host     = second.example\nhost = third.example\n")
+            .replace("peer     = http://one.example:8080/\n", "")
+            // (a new option goes after the last one that was set before
+            // it: the certificate and its key after the producer)
+            .replace(
+                "producer = prod\n",
+                "producer = other\n# A file containing the server's certificate chain\ntls-cert = cert.pem\n# A file containing the key corresponding to tls-cert\ntls-key = key.pem\n",
+            )
+            .replace(
+                "listen   = 0.0.0.0:8080\nlisten   = /tmp/psinode.sock\n",
+                "listen   = /tmp/psinode.sock\nlisten = 127.0.0.1:9090\n",
+            )
+            .replace(
+                "service-threads = 4\nhttp-timeout = 4 s\n",
+                "service-threads = 8\nhttp-timeout = 1500 ms\n",
+            )
+            .replace("filter = Severity >= info\n", "filter = Severity >= debug\n");
+        // The second logger is gone from the document: its section is too.
+        let expected = &expected[..expected.find("\n[logger.errors]").unwrap()];
+        assert_eq!(written, expected);
+        // What is written reads back as the same document.
+        let (reread, dir2) = options_of("reread", &written);
+        let host = CombinedConfig::from_options(&reread, &dir2.join("db")).unwrap().host;
+        assert_eq!(host.to_json(), {
+            // (logger file names are relative to the directory)
+            let mut expected = config.host.clone();
+            expected.loggers = host.loggers.clone();
+            expected.to_json()
+        });
+        assert_eq!(host.loggers.sinks.keys().collect::<Vec<_>>(), ["stderr"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir2).unwrap();
     }
 }

@@ -6,13 +6,18 @@ edition.workspace = true
 publish.workspace = true
 [package.metadata.psibase]
 server = "r-exchange"
-plugins = ["exchange-plugin"]
-data = [{ src = "../ui/dist", dst = "/" }]
+# The exchange's site: its page (../ui/dist), and its client plugin and
+# terminal view (`/client-plugin.wasm`, `/cli.view.wasm`, which the build puts
+# in ../client-plugin/dist).
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+]
 postinstall = [
     { sender = "exchange", service = "exchange", method = "init", data = {} },
-    { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "traded", column = 0 } },
-    { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "liquidated", column = 0 } },
-    { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "stoptraded", column = 0 } },
+    { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "traded", column = 1 } },
+    { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "liquidated", column = 1 } },
+    { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "stoptraded", column = 1 } },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "candle5s", column = 0 } },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "candle15s", column = 0 } },
     { sender = "exchange", service = "events", method = "addIndex", data = { db = 0, service = "exchange", event = "candle1m", column = 0 } },
@@ -26,7 +31,16 @@ psibase_service.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 async-graphql.workspace = true
-tokens = { path = "../../Tokens/service" }
-symbol = { path = "../../Symbol/service" }
+# The arithmetic of claims and the events' records, shared with the client plugin.
+exchange-core = { path = "../core", features = ["graphql"] }
 [dev-dependencies]
 exchange-pkg = { path = ".." }
+# The chain tests compare the token ledger's rows before and after a refused
+# action (never interpreting them). Nothing but the tests reads them.
+tokens2 = { path = "../../Tokens2/service" }
+# The envelope of an emitted event (its audience and body), to read what
+# the test chain's blocks carry.
+event-wire = { path = "../../EventWire" }
+# An issuer's service that refuses its token's transfers, for the test of a
+# proxied token's refusal (the package T2Issuers, in the test chain).
+t2-hostile = { path = "../../Tokens2/test-issuers/hostile" }

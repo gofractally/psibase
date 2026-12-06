@@ -22,10 +22,10 @@ accounts whose keys are in clpsi's vault, and checks, through `clpsi call`,
       VIEW to the front, which explains the request and takes the answer;
       the permission is kept, shown and revoked; and the same without a
       view to present (the request stays on record, the caller asks again)
-  C4  the wallet complete: a token created, minted, sent, recalled; a symbol
+  C4  the wallet complete: a token created, minted, sent, taken back; a symbol
       bought and put on it in ONE transaction with the payment (through
-      symbol's plugin); its icon (through sites' plugin); ownership accepted
-      (through nft's plugin); deposits and withdrawals; standing permissions
+      symbol's plugin); its icon (through sites' plugin); a token accepted
+      and the issuer's say over its holders; deposits and withdrawals; standing permissions
       for another app (the echo plugin as a "shop") and its read of the
       balances, each asked of the wallet and DECIDED IN THE WALLET'S OWN
       VIEW (presented in a terminal; on record and decided in another run
@@ -59,6 +59,8 @@ Environment (defaults in brackets):
   CLPSI_ECHO   a directory with the echo test plugin's client-plugin.wasm        [/tmp/clpsi-dev/echo]
   CLPSI_APPS   a directory with symbol/, nft/, sites/, profiles/, shop/ (each a client-plugin.wasm; shop/ also the echo view)   [/tmp/clpsi-dev]
   CLPSI_PORT   [8693]      CLPSI_CHAIN  [/tmp/clpsi-test-chain]
+  CLPSI_HOST   the chain's host name; with another than the default, set PSIBASE_HOST (and
+               PSIBASE_CA) to match for the boot script                 [psibase.localhost]
   CLPSI_OLD          a clpsi built before hit regions existed            [none]
   CLPSI_OLD_MODULES  a directory with tokens2/cli.view.wasm built then   [none]
 
@@ -105,7 +107,10 @@ APPS = os.environ.get('CLPSI_APPS', '/tmp/clpsi-dev')
 PORT = os.environ.get('CLPSI_PORT', '8693')
 CHAIN = os.environ.get('CLPSI_CHAIN', '/tmp/clpsi-test-chain')
 PSIBASE = NODE + '/rust/release/psibase'
-API = ['-a', 'http://psibase.localhost/', '--proxy', 'unix:' + CHAIN + '/socket']
+# The chain's host name: another name (with PSIBASE_HOST and PSIBASE_CA set to match, for
+# the boot script) where a node of somebody else's already runs as psibase.localhost.
+HOSTNAME = os.environ.get('CLPSI_HOST', 'psibase.localhost')
+API = ['-a', 'http://' + HOSTNAME + '/', '--proxy', 'unix:' + CHAIN + '/socket']
 PASSPHRASE = 'not a secret: a test'
 
 checks = 0
@@ -155,7 +160,8 @@ def boot():
     psibase('install', *packages, '--local', '-y', 'XIndex', 'XEvents')
     psibase('install', *packages, '-y', 'Tokens2')
     # `prod` may have the accounts the command line makes funded as a
-    # sign-up is: 100.0000 PSI and fuel.
+    # sign-up is: fuel, and 100.0000 PSI that wait until the account accepts
+    # PSI and claims them (`User.claim_welcome`).
     push([{'sender': 'prod', 'service': 'genesis', 'method': 'set_sponsor',
            'data': {'account': 'prod', 'enabled': True}}])
 
@@ -196,7 +202,7 @@ class User:
                         # test's home: NEVER in the Keychain of whoever runs the test.
                         CLPSI_PASSPHRASE_STORE='file')
         USERS.append(self)
-        self.node = (['-a', 'https://psibase.localhost:' + PORT, '--cacert', HOME + '/.psibase-dev-ca/ca.pem']
+        self.node = (['-a', 'https://' + HOSTNAME + ':' + PORT, '--cacert', HOME + '/.psibase-dev-ca/ca.pem']
                      if tcp else API)
         self.dev = ['--dev', 'tokens2=' + DEV, '--dev', 'echo=' + ECHO, '--dev', 'echo2=' + ECHO,
                     # The plugins of the apps the wallet works with, and the
@@ -253,6 +259,30 @@ class User:
         push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': self.name}}])
         out = self.clpsi('login', self.name)
         check('signed in as ' + self.name in out, '%s signs in: the node gives a token' % self.name)
+        self.claim_welcome()
+
+    def claim_welcome(self):
+        """THE ACCOUNT ACCEPTS PSI AND CLAIMS ITS WELCOME PAYMENT, through
+        its own wallet (gofractally/psibase#2404): the sign-up accepts
+        nothing for an account, so the 100.0000 PSI `genesis.welcome` sends
+        wait, held by genesis, and the account's own balance is 0 until it
+        does this. The wallet's `accept` sends the acceptance of the token
+        and the claim in one transaction. It then lets PSI land from now
+        on, which is what these phases were written against (the welcome
+        used to set that for the account). NOT RUN since the change."""
+        s = self.session()
+        mine = []
+        for _ in range(40):
+            mine = [e['node'] for e in s.call('waiting', PAGE)['edges'] if e['node']['incoming'] and e['node']['creditor'] == 'genesis']
+            if mine:
+                break
+            time.sleep(0.5)
+        check(len(mine) == 1 and mine[0]['amount'] == '100.0000',
+              '%s: the welcome payment waits, held by genesis: nothing was accepted for the account' % self.name)
+        s.call('accept', {'token': mine[0]['token_id'], 'creditor': 'genesis', 'tag': mine[0]['tag'], 'memo': ''})
+        until(s, '100.0000', '%s accepts PSI and claims it: 100.0000' % self.name)
+        s.call('set_token_state', {'token': mine[0]['token_id'], 'state': 'accept'})
+        s.close()
 
     def session(self, service='tokens2', yes=False):
         return Session(self, service, yes)
@@ -354,7 +384,7 @@ def give(account, units):
     own = lambda who: {'trustee': who, 'beneficiary': who, 'kind': 0, 'tag': ''}
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
            'data': {'token_id': 1, 'from': own('prod'), 'to': own(account), 'amount': {'value': units},
-                    'memo': 'from the treasury', 'data': '', 'requireAck': False}}])
+                    'memo': 'from the treasury', 'data': '', 'flags': 0, 'terms': 0}}])
 
 
 def m1_runtime(alice):
@@ -472,7 +502,7 @@ def m2_reads(alice, bob):
     check(a.call('token', {'id': 1})['precision'] == 4, 'token by number')
     check(a.call('find_token', {'name': 'PSI'})['id'] == 1, 'token by symbol')
     check(a.call('find_token', {'name': 'nosuchsym'}) is None, 'no such token')
-    check(a.call('owned_tokens', PAGE)['edges'] == [], 'alice owns no token')
+    check(a.call('issued_tokens', PAGE)['edges'] == [], 'alice issues no token')
     a.drain()
 
     block = a.call('summary')['block']
@@ -515,7 +545,7 @@ def m3_commands(alice, bob, a):
     until(a, '120.0000', 'alice\'s balance is 120.0000 while it waits')
     check(a.call('waiting', PAGE)['edges'][0]['node']['incoming'] is False, 'and alice sees it as sent by her')
     transfer = waiting[0]['node']
-    b.call('accept', {'token': 1, 'creditor': 'alice', 'tag': transfer['tag']})
+    b.call('accept', {'token': 1, 'creditor': 'alice', 'tag': transfer['tag'], 'memo': ''})
     until(b, '105.0000', 'bob accepts: 105.0000')
     check(b.call('waiting', PAGE)['edges'] == [], 'nothing waits any more')
 
@@ -523,12 +553,12 @@ def m3_commands(alice, bob, a):
     a.call('send', {'token': 1, 'to': 'bob', 'amount': '2', 'memo': 'no', 'require_ack': True})
     b.wait('escrow_changed')
     tag = b.call('waiting', PAGE)['edges'][0]['node']['tag']
-    b.call('decline', {'token': 1, 'creditor': 'alice', 'tag': tag})
+    b.call('decline', {'token': 1, 'creditor': 'alice', 'tag': tag, 'memo': ''})
     until(a, '120.0000', 'bob declines: alice has it back')
     a.call('send', {'token': 1, 'to': 'bob', 'amount': '3', 'memo': '', 'require_ack': True})
     until(a, '117.0000', 'another waits')
     tag = a.call('waiting', PAGE)['edges'][0]['node']['tag']
-    a.call('cancel', {'token': 1, 'debitor': 'bob', 'tag': tag})
+    a.call('cancel', {'token': 1, 'debitor': 'bob', 'tag': tag, 'memo': ''})
     until(a, '120.0000', 'alice takes it back')
     check(a.fails('cancel', {'token': 1, 'debitor': 'bob', 'tag': tag}) is not None, 'which cannot be done twice')
 
@@ -558,7 +588,7 @@ def m4_terminal(alice, bob):
     print('M4: the terminal wallet')
     screen = alice.headless('until:PSI')
     print(screen)
-    check('clpsi' in screen.splitlines()[0] and 'alice @ psibase.localhost' in screen.splitlines()[0],
+    check('clpsi' in screen.splitlines()[0] and ('alice @ ' + HOSTNAME) in screen.splitlines()[0],
           'clpsi\'s bar: the app, the user, the network')
     check('● live' in screen.splitlines()[0], 'and that it is live')
     check('PSI' in screen and '118.0000' in screen, 'Balances: PSI 118.0000')
@@ -578,8 +608,18 @@ def m4_terminal(alice, bob):
     check('Nothing waits' in parts[2], 'Waiting: nothing')
     check('You have asked for nothing' in parts[3], 'Requests: nothing in this session')
 
-    screen = alice.headless('until:PSI Enter until:decimals dump Esc')
-    check('Token PSI' in screen and 'decimals      4' in screen, 'a token\'s details')
+    # (UNRUN since the balances were laid out in three groups,
+    # gofractally/psibase#2404: the list of tokens shows each token's three
+    # figures under "Yours", "Held for you", "Held by you"; Enter opens the
+    # token's three groups; its facts are under i.)
+    screen = alice.headless('until:PSI dump Enter until:HELD_FOR_YOU dump i until:decimals dump Esc Esc')
+    parts = screen.split('----\n')
+    check('Yours' in parts[0] and 'Held for you' in parts[0] and 'Held by you' in parts[0], 'the list of tokens: the three figures of each')
+    check('PSI · Token #1' in parts[1] and 'YOURS' in parts[1] and 'HELD FOR YOU  (you are the beneficiary)' in parts[1]
+          and 'HELD BY YOU FOR OTHERS  (you are the trustee)' in parts[1], 'a token\'s screen: its balances in three groups')
+    fuel = [l for l in parts[1].splitlines() if '@vserver' in l and 'Fuel' in l]
+    check(len(fuel) == 1 and 'only @vserver moves it' in fuel[0], 'fuel is a row under HELD FOR YOU: its trustee, its name, who moves it')
+    check('Token PSI' in parts[2] and 'decimals      4' in parts[2], 'a token\'s facts, under i')
 
     # The send form. Nothing is asked per transaction; the vault's
     # passphrase is, once in a run, by clpsi and in its colour.
@@ -651,14 +691,14 @@ def c4b_symbol_pages():
     paige.create()
     p = paige.session(yes=True)
     p.call('create', {'precision': 0, 'max_issued': '10'})
-    p.wait('owned_changed', 20)
-    token = p.call('owned_tokens', PAGE)['edges'][0]['node']['token']['id']
+    p.wait('issued_changed', 20)
+    token = p.call('issued_tokens', PAGE)['edges'][0]['node']['id']
     # 103 symbols made by the symbol service and OFFERED to paige.
     names = ['pg' + x + y for x in 'abcd' for y in 'abcdefghijklmnopqrstuvwxyz'][:103]
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
-                    'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 2, 'tag': ''},
-                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'requireAck': False}}])
+                    'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 31, 'tag': ''},
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}])
     for i in range(0, len(names), 10):
         push([{'sender': 'symbol', 'service': 'symbol', 'method': 'admin_create', 'data': {'symbol': name, 'recipient': 'paige'}}
               for name in names[i:i + 10]])
@@ -749,17 +789,20 @@ def c4_issuer(alice, bob):
     check(a.fails('symbol_price', {'name': 'x1'}) is not None, 'what is not a symbol has no price')
 
     psi = balance_of(a)
-    check(a.call('owned_tokens', PAGE)['edges'] == [], 'alice owns no token')
+    check(a.call('issued_tokens', PAGE)['edges'] == [], 'alice issues no token')
     a.drain()
     receipt = a.call('create', {'precision': 2, 'max_issued': '1000000'})
     check(len(receipt['transaction']) == 64, 'create: one transaction')
-    # The list follows the service's event (OwnedSet), which comes with the
-    # block the transaction is in: waited for, not read again on a timer.
-    a.wait('owned_changed', 20)
-    owned = a.call('owned_tokens', PAGE)['edges']
-    check(len(owned) == 1 and owned[0]['node']['ownership_pending'] is False and owned[0]['node']['token']['precision'] == 2,
-          'the new token is in the table of owned tokens, kept current')
-    token = owned[0]['node']['token']['id']
+    # The list follows the service's event (TokenCreated, which names the
+    # account that created the token: its issuer, for good), which comes
+    # with the block the transaction is in: waited for, not read again on
+    # a timer.
+    a.wait('issued_changed', 20)
+    owned = a.call('issued_tokens', PAGE)['edges']
+    check(len(owned) == 1 and owned[0]['node']['issuer'] == 'alice' and owned[0]['node']['precision'] == 2
+          and owned[0]['node']['issuer_sees_all'] is False,
+          'the new token is in the table of the tokens alice issues, kept current')
+    token = owned[0]['node']['id']
     a.call('mint', {'token': token, 'amount': '500', 'memo': 'first'})
     until_token(a, token, '500.00', 'mint: 500.00 of it in alice\'s balance')
 
@@ -791,8 +834,8 @@ def c4_issuer(alice, bob):
     # (Billing is on: the account `symbol` needs fuel to send an action.)
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
-                    'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 2, 'tag': ''},
-                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'requireAck': False}}])
+                    'to': {'trustee': 'vserver', 'beneficiary': 'symbol', 'kind': 31, 'tag': ''},
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}])
     push([{'sender': 'symbol', 'service': 'symbol', 'method': 'admin_create', 'data': {'symbol': 'gift', 'recipient': 'alice'}}])
 
     def offered_to(user):
@@ -851,15 +894,22 @@ def c4_issuer(alice, bob):
     stray = alice.clpsi('call', 'sites', 'store', json.dumps({'tx': 1, 'path': '/x', 'mime': 'text/plain', 'content': '00'}), ok=False)
     check(stray.returncode != 0 and 'called by a plugin' in stray.stderr, 'sites\' store is another plugin\'s to call, not a view\'s')
 
-    # Sent, and recalled by its issuer.
+    # Sent, and taken back by its issuer.
+    # Bob accepts alice's token (agrees to its issuer's terms) before he
+    # can say what happens to deposits of it: an act of its own.
+    check(b.fails('set_token_state', {'token': token, 'state': 'accept'}) is not None,
+          'set_token_state: refused for a token bob has not accepted')
+    check(b.call('acceptance', {'token': token})['accepted'] is False, 'acceptance: bob has not accepted the token')
+    b.call('accept_token', {'token': token})
     b.call('set_token_state', {'token': token, 'state': 'accept'})
     a.call('send', {'token': token, 'to': 'bob', 'amount': '10', 'memo': '', 'require_ack': False})
     until_token(b, token, '10.00', 'send: bob has 10.00 CAT')
-    a.call('recall', {'token': token, 'from': 'bob', 'amount': '4', 'memo': 'back'})
-    until_token(b, token, '6.00', 'recall: the issuer took 4.00 back')
+    bobs = {'trustee': 'bob', 'beneficiary': 'bob', 'kind': 0, 'tag': '', 'name': ''}
+    a.call('take', {'token': token, 'from': bobs, 'amount': '4', 'memo': 'back', 'destroy': False})
+    until_token(b, token, '6.00', 'take: the issuer took 4.00 back')
     a.call('set_flag', {'token': token, 'flag': 'unrecallable', 'enabled': True})
     check(a.call('token', {'id': token})['unrecallable'], 'set_flag: unrecallable')
-    check(a.fails('recall', {'token': token, 'from': 'bob', 'amount': '1', 'memo': ''}) is not None, 'which the chain then refuses')
+    check(a.fails('take', {'token': token, 'from': bobs, 'amount': '1', 'memo': '', 'destroy': False}) is not None, 'which the chain then refuses')
     failed = a.call('requests', {'page': {'first': 1}})['edges'][0]['node']
     check(failed['status'] == 'failed' and failed['kind'] == 'chain' and failed['error'],
           'the failure has a kind: refused by the chain, with the service\'s sentence: ' + failed['error'][:50])
@@ -876,31 +926,43 @@ def c4_issuer(alice, bob):
     a.call('deposit_for', {'token': 1, 'custodian': 'vserver', 'beneficiary': 'bob', 'kind': 2, 'amount': '1', 'memo': 'fuel'})
     check('deposit 1 PSI with vserver for bob' in a.call('requests', {'page': {'first': 1}})['edges'][0]['node']['what'], 'deposit_for: fuel for bob')
 
-    # Ownership: bob makes a token and offers it to alice (the offer is
-    # bob's own action of the nft service, pushed with the psibase tool).
-    b.call('owned_tokens', PAGE)
+    # The issuer is the account that created the token, for good: bob
+    # makes one, letting its issuer see all (said at creation or never).
+    # It is in bob's list and not in alice's; nothing hands it over.
+    b.call('issued_tokens', PAGE)
     b.drain()
-    b.call('create', {'precision': 0, 'max_issued': '100'})
-    b.wait('owned_changed', 20)
-    theirs = b.call('owned_tokens', PAGE)['edges'][0]['node']
-    key = bob.home + '/bob.pem'
-    open(key, 'w').write(bob.clpsi('key', 'export', 'bob'))
-    subprocess.run([PSIBASE, 'push', '-', '--sign', key, *API], check=True, capture_output=True, text=True, input=json.dumps(
-        [{'sender': 'bob', 'service': 'nft', 'method': 'credit', 'data': {'nft_id': theirs['nft'], 'debitor': 'alice', 'memo': 'yours'}}]))
-    os.remove(key)
-    a.close()
-    offers = [e['node'] for e in alice.call('nft', 'offers', PAGE)['edges']]
-    check(any(o['id'] == theirs['nft'] and o['incoming'] and o['creditor'] == 'bob' for o in offers), 'nft\'s plugin lists the offer (a connection)')
-    a = alice.session(yes=True)
-    pending = [e['node'] for e in a.call('owned_tokens', PAGE)['edges'] if e['node']['ownership_pending']]
-    check(len(pending) == 1 and pending[0]['token']['id'] == theirs['token']['id'], 'owned_tokens: one offered to alice')
-    a.drain()
-    a.call('accept_ownership', {'token': theirs['token']['id']})
-    a.wait('owned_changed', 20)
-    check('transaction for tokens2 (origin tokens2, the user is asked): nft.debit' in log_of(alice),
-          'accept_ownership: the nft service\'s action, added by its plugin')
-    check(not [e for e in a.call('owned_tokens', PAGE)['edges'] if e['node']['ownership_pending']] and
-          len(a.call('owned_tokens', PAGE)['edges']) == 2, 'alice owns both tokens now')
+    b.call('create_with', {'precision': 0, 'max_issued': '100', 'issuer_sees_all': True})
+    b.wait('issued_changed', 20)
+    theirs = b.call('issued_tokens', PAGE)['edges'][0]['node']
+    check(theirs['issuer'] == 'bob' and theirs['issuer_sees_all'] is True, 'create_with: bob issues a token that lets its issuer see all')
+    check([e['node']['id'] for e in a.call('issued_tokens', PAGE)['edges']] == [token], 'alice issues her own token and not bob\'s')
+    check(a.fails('set_flag', {'token': theirs['id'], 'flag': 'unrecallable', 'enabled': True}) is not None,
+          'a token\'s settings are its issuer\'s alone')
+
+    # The issuer's say over who holds its token. Read from the chain: a
+    # read just after a command can be a block short, so it is asked again.
+    def stands(session, wanted, what, seconds=20):
+        end = time.time() + seconds
+        while True:
+            got = session.call('acceptance', {'token': theirs['id']})
+            if (got['accepted'], got['standing'], got['refused']) == wanted:
+                return check(True, what)
+            if time.time() > end:
+                raise AssertionError('%s: %s' % (what, got))
+            time.sleep(0.5)
+    stands(a, (False, 'none', False), 'acceptance: alice has not accepted bob\'s token, and nothing is recorded for her')
+    b.call('set_holder', {'token': theirs['id'], 'account': 'alice', 'standing': 'rejected'})
+    stands(a, (False, 'rejected', True), 'set_holder: bob rejected alice in advance, and she is told')
+    refusal = a.fails('accept_token', {'token': theirs['id']})
+    check(refusal is not None and 'rejected' in str(refusal), 'accept_token: refused in the service\'s words: %s' % refusal)
+    b.call('set_flag', {'token': theirs['id'], 'flag': 'approves-holders', 'enabled': True})
+    b.call('set_holder', {'token': theirs['id'], 'account': 'alice', 'standing': 'approved'})
+    stands(a, (False, 'approved', False), 'set_holder: bob approved alice')
+    a.call('accept_token', {'token': theirs['id']})
+    stands(a, (True, 'approved', False), 'accept_token: alice holds a balance of bob\'s token, empty')
+    b.call('set_flag', {'token': theirs['id'], 'flag': 'open-to-all', 'enabled': True})
+    check(b.fails('set_flag', {'token': theirs['id'], 'flag': 'open-to-all', 'enabled': False}) is not None,
+          'set_flag: open to all cannot be turned off')
     a.close()
     b.close()
     return token
@@ -1162,7 +1224,7 @@ def c3b_profiles(alice, bob):
     b = bob.session()
     for edge in b.call('waiting', PAGE)['edges']:
         if edge['node']['incoming']:
-            b.call('accept', {'token': edge['node']['token_id'], 'creditor': edge['node']['creditor'], 'tag': edge['node']['tag']})
+            b.call('accept', {'token': edge['node']['token_id'], 'creditor': edge['node']['creditor'], 'tag': edge['node']['tag'], 'memo': ''})
     b.close()
     alice.call('profiles', 'grant', {'app': 'tokens2'})
 
@@ -1187,11 +1249,14 @@ def c5_terminal(alice, bob, token):
     b.close()
 
     # A token's details: deposit and withdraw from there.
-    keys = ('until:PSI Enter until:decimals d text:1 Tab Tab text:symbol Tab text:16 Tab Enter until:Deposited_1.0000_PSI_with_@symbol '
-            'Enter until:Kept_by_@symbol dump w Enter until:It_is_in_your_balance')
+    # (UNRUN since #2404: after the form the token's screen comes back by
+    # itself, with what symbol holds for alice as a row under HELD FOR YOU.)
+    keys = ('until:PSI Enter until:YOURS d text:1 Tab Tab text:symbol Tab text:16 Tab Enter until:Deposited_1.0000_PSI_with_@symbol '
+            'until:Holding_·_type_16 dump w Enter until:It_is_in_your_balance')
     screen = alice.headless(keys)
     check('Deposited 1.0000 PSI with @symbol: applied in block' in screen, 'token details: d deposits (a form)')
-    check('Kept by @symbol' in screen and 'account type 16' in screen and 'It is yours, and @symbol' in screen, 'what is held for alice is listed there')
+    held = [l for l in screen.splitlines() if '@symbol' in l and 'Holding · type 16' in l]
+    check('HELD FOR YOU' in screen and held and '1.0000' in held[0] and 'Withdraw' in held[0], 'what is held for alice is a row there: its trustee, its name, the amount, what she may do')
     check('It is in your balance, 1.0000 PSI from @symbol' in screen, 'w withdraws it, the form filled from the list')
 
     # The Issuer screen; a second token; a symbol with its price first,
@@ -1246,7 +1311,7 @@ def c6_shell(alice):
         time.sleep(6)
         give('alice', 30000)
     threading.Thread(target=later, daemon=True).start()
-    keys = 'until:Your_apps dump 1 until:PSI F1 until:live_in_the_background dump until:You_received dump 1 until:KEPT_BY dump'
+    keys = 'until:Your_apps dump 1 until:PSI F1 until:live_in_the_background dump until:You_received dump 1 until:Held_for_you dump'
     screen = alice.headless(keys, app=None)
     parts = screen.split('----\n')
     check('Your apps' in parts[0] and 'tokens2' in parts[0] and 'signed in as alice' in parts[0], 'no app named: the home screen, with the apps that have a view')
@@ -1254,7 +1319,7 @@ def c6_shell(alice):
     check('open, live in the background' in parts[1], 'F1: back at home, the wallet stays live behind it')
     bar = parts[2].splitlines()[0]
     check('✉ tokens2: You received 3.0000 PSI from prod' in bar, 'what its plugin says in the background is a notice on clpsi\'s frame: ' + bar.strip()[-60:])
-    check('KEPT BY' in parts[3] and '✉' not in parts[3].splitlines()[0], 'back in the wallet (the same instance), the notice is gone')
+    check('Held for you' in parts[3] and '✉' not in parts[3].splitlines()[0], 'back in the wallet (the same instance), the notice is gone')
 
     # Another account of the vault: one user per broker, so a new session.
     carla = alice.clpsi('key', 'generate', 'carla')
@@ -1299,6 +1364,8 @@ def v2_key_types(alice):
     push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': 'kay'}}])
     out = kay.clpsi('login', 'kay')
     check('signed in as kay' in out, 'the node takes the sign-in it signed: the claim names the key as the account stores it')
+    # (kay's own PSI: it accepts the token and claims the welcome payment.)
+    kay.claim_welcome()
     receipt = kay.call('tokens2', 'send', {'token': 1, 'to': 'alice', 'amount': '1', 'memo': 'k1', 'require_ack': False})
     check(len(receipt['transaction']) == 64, 'and a transaction signed with it is applied')
     check(kay.clpsi('key', 'export', 'kay').strip() == wif and kay.clpsi('key', 'export', 'kay', '--wif').strip() == wif,
@@ -1418,7 +1485,7 @@ def c9_landing(alice, bob):
         parts = screen.split('----\n')
         landing('1. signed out: the landing page', parts[0])
         blocks = [int(re.search(r'block #(\d+)', part).group(1)) for part in parts[:2]]
-        check('www │ not signed in' in parts[0].splitlines()[0] and 'psibase.localhost' in parts[0] and 'a psibase network' in parts[0],
+        check('www │ not signed in' in parts[0].splitlines()[0] and HOSTNAME in parts[0] and 'a psibase network' in parts[0],
               'no app named, nobody signed in: the landing page (the app www), with the network')
         check(blocks[1] > blocks[0], 'its head block ticks, with no account: #%d, then #%d' % tuple(blocks))
         check('▸ Sign in' in parts[0] and 'Create an account' in parts[0] and 'Apps on this network' in parts[0] and 'tokens2' in parts[0],
@@ -1458,7 +1525,7 @@ def c9_landing(alice, bob):
             time.sleep(8)
             b.call('send', {'token': 1, 'to': 'alice', 'amount': '2', 'memo': 'for the card', 'require_ack': False})
         threading.Thread(target=later, daemon=True).start()
-        keys = 'until:Your_apps until:%s_PSI dump until:%s_PSI dump Enter until:KEPT_BY dump F1 until:Your_apps dump' % (before, after)
+        keys = 'until:Your_apps until:%s_PSI dump until:%s_PSI dump Enter until:Held_for_you dump F1 until:Your_apps dump' % (before, after)
         screen = alice.headless(keys, app=None, size='110x30')
         b.close()
         parts = screen.split('----\n')
@@ -1515,16 +1582,16 @@ def c12_navigation(alice):
     try:
         # From the landing page into the wallet (a press on its card), Ctrl-G
         # home, F1 back to the wallet, a press on the bar's `clpsi` home again.
-        screen = alice.headless('until:Your_apps until:PSI clickon:Wallet until:KEPT_BY dump Ctrl-G until:Your_apps dump '
-                                'F1 until:KEPT_BY dump clickon:clpsi until:Your_apps dump', app=None, size='110x30')
+        screen = alice.headless('until:Your_apps until:PSI clickon:Wallet until:Held_for_you dump Ctrl-G until:Your_apps dump '
+                                'F1 until:Held_for_you dump clickon:clpsi until:Your_apps dump', app=None, size='110x30')
         parts = screen.split('----\n')
-        check('KEPT BY' in parts[0] and 'tokens2 │ alice' in parts[0].splitlines()[0], 'a press on the wallet\'s card opens the wallet (the card is a hit region for its number)')
+        check('Held for you' in parts[0] and 'tokens2 │ alice' in parts[0].splitlines()[0], 'a press on the wallet\'s card opens the wallet (the card is a hit region for its number)')
         check('Esc back  F1 or ^G home' in parts[0].splitlines()[-1], 'the bar says the way back and the way home')
         check('Your apps' in parts[1] and 'F1 back to tokens2' in parts[1].splitlines()[-1], 'Ctrl-G: home; the bar says F1 goes back to the wallet')
-        check('KEPT BY' in parts[2], 'F1 at home: back to the app the user came from')
+        check('Held for you' in parts[2], 'F1 at home: back to the app the user came from')
         check('Your apps' in parts[3], 'a press on the bar\'s `clpsi` is the home key')
         # Esc: back one level inside the wallet, and at its top level out to the landing page.
-        screen = alice.headless('until:Your_apps 1 until:KEPT_BY 6 until:EACH_PAYMENT a until:Let_an_app dump Esc gone:Let_an_app dump '
+        screen = alice.headless('until:Your_apps 1 until:Held_for_you 6 until:EACH_PAYMENT a until:Let_an_app dump Esc gone:Let_an_app dump '
                                 'Esc until:Your_apps dump', app=None, size='110x30')
         parts = screen.split('----\n')
         check('Let an app take payments' in parts[0] and 'Let an app take payments' not in parts[1] and 'EACH PAYMENT' in parts[1],
@@ -1532,9 +1599,9 @@ def c12_navigation(alice):
         check('Your apps' in parts[2], 'Esc at the wallet\'s top level: the landing page')
         check('F1 back to tokens2' in parts[2].splitlines()[-1], 'and F1 there goes back to the app just left')
         # A tab is a hit region: a press on it is its number's key.
-        screen = alice.headless('until:Your_apps 1 until:KEPT_BY clickon:6_Permissions until:EACH_PAYMENT dump clickon:1_Balances until:KEPT_BY dump',
+        screen = alice.headless('until:Your_apps 1 until:Held_for_you clickon:6_Permissions until:EACH_PAYMENT dump clickon:1_Balances until:Held_for_you dump',
                                 app=None, size='110x30')
-        check('EACH PAYMENT' in screen.split('----\n')[0] and 'KEPT BY' in screen.split('----\n')[1], 'a press on a tab of the wallet shows that screen')
+        check('EACH PAYMENT' in screen.split('----\n')[0] and 'Held for you' in screen.split('----\n')[1], 'a press on a tab of the wallet shows that screen')
         # The account on the bar opens the client's own sign-in screen.
         screen = alice.headless('until:Your_apps clickon:alice_@ until:Sign_in_with_your_browser dump Esc', app=None, size='110x30')
         check('sign in │' in screen.splitlines()[0], 'a press on the account in the bar: the client\'s sign-in screen')
@@ -1542,7 +1609,7 @@ def c12_navigation(alice):
         screen = alice.headless('until:Your_apps clickon:alice_@ until:Sign_in_with_your_browser clickon:I_have_a_key_file until:Key_file dump Esc Esc',
                                 app=None, size='110x30')
         check('Key file' in screen, 'a press on a row of the sign-in screen chooses it')
-        screen = alice.headless('until:Your_apps 1 until:KEPT_BY clickon:PSI___ wait:300 clickon:PSI___ until:accept_deposits dump Esc', app=None, size='110x30')
+        screen = alice.headless('until:Your_apps 1 until:Held_for_you clickon:PSI___ wait:300 clickon:PSI___ until:accept_deposits dump Esc', app=None, size='110x30')
         check('accept deposits' in screen, 'a press on a row of the wallet selects it, a second opens the token (the row is a hit region: `row:N`)')
     finally:
         alice.dev = dev
@@ -1577,7 +1644,7 @@ def c13_sub_accounts(alice):
 
     def raw(source, to, units):
         action = [{'sender': 'alice', 'service': 'tokens2', 'method': 'transfer',
-                   'data': {'token_id': 1, 'from': source, 'to': to, 'amount': {'value': units}, 'memo': 'raw', 'data': '', 'requireAck': False}}]
+                   'data': {'token_id': 1, 'from': source, 'to': to, 'amount': {'value': units}, 'memo': 'raw', 'data': '', 'flags': 0, 'terms': 0}}]
         return subprocess.run([PSIBASE, 'push', '-s', pem, '-', *API], input=json.dumps(action), capture_output=True, text=True)
 
     w = alice.session('tokens2')
@@ -1597,16 +1664,16 @@ def c13_sub_accounts(alice):
         return got
 
     # WITHOUT the user's offer for a type, the service still lets the user
-    # open such an escrow, with no settings: it leaves only whole, and is
-    # gone when empty. Shown with the service itself (the wallet never
-    # makes one this way).
+    # open such an escrow, on terms 3 (the trustee and the beneficiary may
+    # withdraw): it leaves in part, and is gone when empty. Shown with the
+    # service itself (the wallet never makes one this way).
     bare = own(30, tag_of('bare'))
     check(raw(own(), bare, 30000).returncode == 0, 'the service: alice.alice.30.<tag> opens without an offer')
     part = raw(bare, own(), 10000)
-    check(part.returncode != 0, 'the service: without the offer a PART cannot be taken out: ' + part.stderr.strip().splitlines()[-1][-70:])
-    check(raw(bare, own(), 30000).returncode == 0, 'the service: all of it can')
+    check(part.returncode == 0, 'the service: without the offer a PART can be taken out')
+    check(raw(bare, own(), 20000).returncode == 0, 'the service: and the rest')
 
-    # The wallet's sub-accounts: the offer (partial; keep at zero or not) and the first deposit, one transaction.
+    # The wallet's sub-accounts: the offer (both may withdraw; keep at zero or not) and the first deposit, one transaction.
     spendable = float(balance_of(w))
     receipt = w.call('create_sub_account', {'token': 1, 'name': 'rent', 'amount': '10', 'keep_when_empty': True})
     check(len(receipt['transaction']) == 64, 'create_sub_account: one transaction')
@@ -1630,7 +1697,7 @@ def c13_sub_accounts(alice):
     until_sub('trip', '7.0000', 'sub_move: from one sub-account to another')
     until_sub('rent', '10.0000', 'and out of the first')
     # One token's sub-accounts: the service's own list of exactly those
-    # (heldForMe within the token and the trustee), a page at a time.
+    # (`mine` within the token and the trustee), a page at a time.
     of_one = w.call('sub_accounts_of', {'token': 1, 'page': {'first': 1}})
     names = [e['node']['name'] for e in of_one['edges']]
     check(len(names) == 1 and of_one['pageInfo']['hasNextPage'], 'sub_accounts_of(1), first 1: one row and more to follow: %s' % names)
@@ -1676,8 +1743,8 @@ def c13_sub_accounts(alice):
     w.call('sub_withdraw', {'token': 1, 'name': 'old', 'amount': '2'})
     until_sub('old', '0.0000', 'and emptied by that name (its type is the one that stays at 0)')
     # The offer itself, for a type of the user's own.
-    check(len(w.call('set_offer', {'token': 1, 'kind': 40, 'settings': 24})['transaction']) == 64, 'set_offer: what the user offers for a type of their own')
-    error = w.fails('set_offer', {'token': 1, 'kind': 2, 'settings': 24})
+    check(len(w.call('set_offer', {'token': 1, 'kind': 40, 'terms': 35})['transaction']) == 64, 'set_offer: what the user offers for a type of their own')
+    error = w.fails('set_offer', {'token': 1, 'kind': 2, 'terms': 35})
     check(error and '16 or more' in error, 'not for the service\'s own types')
     w.close()
     # The terminal: screen 7.
@@ -1849,13 +1916,13 @@ def payment_requests(alice, bob):
 
 def c13b_custody(alice, bob):
     print('C13b: what a custodian would do with a deposit, and what it holds: one read of the wallet\'s plugin')
-    # alice offered type 40 in C13 (settings 24: kept at zero, leaves in part; deposits do NOT land unasked).
+    # alice offered type 40 in C13 (terms 35: its trustee and its beneficiary may withdraw, kept at zero; a beneficiary may always deposit).
     terms = bob.call('tokens2', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 40})
-    check(terms['takes_deposits'] is False and terms['withdrawable'] is True and terms['whole_only'] is False
+    check(terms['takes_deposits'] is True and terms['withdrawable'] is True and terms['whole_only'] is False
           and terms['opened'] is False and terms['held'] == '0.0000' and terms['block'] > 0,
           'custody(alice, 40) for bob: the offer\'s terms, nothing opened, nothing held, read at block %d' % terms['block'])
-    # An offer that takes deposits (18: they land, and leave in part), read by bob no earlier than its block.
-    receipt, block = alice.call_applied('tokens2', 'set_offer', {'token': 1, 'kind': 41, 'settings': 18})
+    # A new offer (3: its trustee and its beneficiary may withdraw, in part), read by bob no earlier than its block.
+    receipt, block = alice.call_applied('tokens2', 'set_offer', {'token': 1, 'kind': 41, 'terms': 3})
     terms = bob.call('tokens2', 'custody', {'token': 1, 'custodian': 'alice', 'kind': 41}, at_least=block)
     check(terms['takes_deposits'] is True and terms['withdrawable'] is True and terms['whole_only'] is False and terms['opened'] is False
           and terms['block'] >= block > 0, 'an offer that takes deposits is said so, as of its block or later (%d >= %d)' % (terms['block'], block))
@@ -1875,13 +1942,13 @@ def c14_contract(alice):
     try:
         # A view built for a contract this clpsi does not know (99): not
         # started; clpsi says so where it would have been; the rest works.
-        screen = alice.headless('until:Your_apps clickon:future until:cannot_be_shown_here dump F1 until:Your_apps 1 until:KEPT_BY dump', app=None, size='120x30')
+        screen = alice.headless('until:Your_apps clickon:future until:cannot_be_shown_here dump F1 until:Your_apps 1 until:Held_for_you dump', app=None, size='120x30')
         parts = screen.split('----\n')
         show('V1. a view of a contract this clpsi does not know', parts[0])
         check('future cannot be shown here' in parts[0] and 'it was built for a newer clpsi than this one: update clpsi' in parts[0]
               and 'Your other apps are not affected' in parts[0] and 'The shop' not in parts[0],
               'a view built for a newer contract is not started, and clpsi says so in words where it would have been shown')
-        check('KEPT BY' in parts[1], 'the way home is still clpsi\'s, and the other apps work')
+        check('Held for you' in parts[1], 'the way home is still clpsi\'s, and the other apps work')
     finally:
         alice.dev = dev
     # Additive changes: a clpsi built BEFORE hit regions existed runs the
@@ -2005,11 +2072,11 @@ def c16_block_tags(alice):
     p.close()
     # Another process reads this one's write: a token made by one call is
     # in the list the next call reads, no earlier than the block it is in.
-    had = len(alice.call('tokens2', 'owned_tokens', PAGE)['edges'])
+    had = len(alice.call('tokens2', 'issued_tokens', PAGE)['edges'])
     made, block = alice.call_applied('tokens2', 'create', {'precision': 1, 'max_issued': '10'})
     check(made.get('block') == block and block > 0, 'create says the block its transaction is in: %s' % made.get('block'))
-    listed = alice.call('tokens2', 'owned_tokens', PAGE, at_least=block)['edges']
-    check(len(listed) == had + 1, 'owned_tokens --at-least-block %d in another process has the new token: %d -> %d' % (block, had, len(listed)))
+    listed = alice.call('tokens2', 'issued_tokens', PAGE, at_least=block)['edges']
+    check(len(listed) == had + 1, 'issued_tokens --at-least-block %d in another process has the new token: %d -> %d' % (block, had, len(listed)))
     # The same in Resources: what the buffer is set to is what a read at once says.
     dev = alice.dev
     alice.dev = dev + ['--dev', 'vserver=' + APPS + '/vserver']
@@ -2041,6 +2108,10 @@ def c11_fuel(alice, bob):
         if welcome:
             push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': name}}])
         user.clpsi('login', name)
+        if welcome:
+            # Its 100 PSI are its own once it has accepted PSI and claimed
+            # them (two transactions, paid from the fuel it was given).
+            user.claim_welcome()
         user.dev = user.dev + vserver
         return user
 
@@ -2048,7 +2119,8 @@ def c11_fuel(alice, bob):
     # (Names nobody has: a run with --from comes here more than once.)
     tail = ''.join(chr(97 + int(c)) for c in str(int(time.time()) % 100000)) if '--from' in sys.argv else ''
 
-    # An account funded as a sign-up is: 100 PSI and a full buffer of fuel.
+    # An account funded as a sign-up is (a full buffer of fuel, 100 PSI that
+    # wait), which has then accepted PSI and claimed them.
     wet = made('wet' + tail, True)
     before = fuel_of(wet)
     check(before['enabled'] and before['token'] == 1 and before['threshold_percent'] == 20 and int(before['balance']) > 0,
@@ -2116,7 +2188,7 @@ def c11_fuel(alice, bob):
     for edge in d.call('waiting', PAGE)['edges']:
         node = edge['node']
         if node['incoming']:
-            d.call('accept', {'token': node['token_id'], 'creditor': node['creditor'], 'tag': node['tag']})
+            d.call('accept', {'token': node['token_id'], 'creditor': node['creditor'], 'tag': node['tag'], 'memo': ''})
     until(d, '40.0000', 'dry has 40 PSI, and next to no fuel')
     d.close()
     # With nobody keeping fuel up ($CLPSI_FUEL_APP empty) dry runs dry
@@ -2303,8 +2375,8 @@ def served(alice):
     # Billing is on: the app's account needs fuel to store its files.
     push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
-                    'to': {'trustee': 'vserver', 'beneficiary': 'tokens2', 'kind': 2, 'tag': ''},
-                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'requireAck': False}}])
+                    'to': {'trustee': 'vserver', 'beneficiary': 'tokens2', 'kind': 31, 'tag': ''},
+                    'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}])
     for name in ['client-plugin.wasm', 'cli.view.wasm']:
         psibase('upload', '-S', 'tokens2', '-t', 'application/wasm', DEV + '/' + name, '/' + name)
     alice.dev = [arg for i, arg in enumerate(alice.dev) if 'tokens2=' not in arg and

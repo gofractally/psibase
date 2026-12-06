@@ -94,3 +94,55 @@ describe("a page whose app's client plugin could not be had", () => {
         expect(h.loads()).toBe(1);
     });
 });
+
+// One app's plugin calls another's whose page nobody has open (the
+// exchange's asks the wallet's): the broker keeps the call and asks the
+// host for the plugin (`load_plugin`), and is told what came of it.
+describe("a plugin that another plugin addressed and that is not started", () => {
+    const asked = (h: ReturnType<typeof made>) => {
+        const told: [string, boolean][] = [];
+        const empty = { error: null, request: 0, hostCalls: [], outside: [], log: [], nextDeadline: 0 };
+        (h.host as unknown as { broker: unknown }).broker = { pluginLoaded: (app: string, added: boolean) => (told.push([app, added]), empty) };
+        const call = (from: string, app: string, notification: boolean) =>
+            (h.host as unknown as { hostCall(call: unknown): void }).hostCall({ id: notification ? 0 : 7, from, app, origin: app, root: 0, method: "load_plugin", json: JSON.stringify({ app: "tokens2" }), notification, confirm: false });
+        return { told, call };
+    };
+    it("is asked for at the app's own site, as for a page of the app, and the broker is told what came of it", async () => {
+        const h = made(["none"]);
+        const { told, call } = asked(h);
+        call("host", "tokens2", true);
+        await turns();
+        expect(h.loads()).toBe(1);
+        expect(told).toEqual([["tokens2", false]]);
+        // Could not be asked (the node refused the token): said as not added, and asked again the next time.
+        const again = made(["refused", "none"]);
+        const second = asked(again);
+        second.call("host", "tokens2", true);
+        await turns();
+        second.call("host", "tokens2", true);
+        await turns();
+        expect(again.loads()).toBe(2);
+        expect(second.told).toEqual([["tokens2", false], ["tokens2", false]]);
+    });
+    it("only on the BROKER's own word: a plugin's host call of that name loads nothing, whatever name it carries", async () => {
+        const h = made(["none"]);
+        const { told, call } = asked(h);
+        const failed: string[] = [];
+        (h.host as unknown as { fail(id: number, text: string): void }).fail = (_id, text) => void failed.push(text);
+        call("exchange", "exchange", true);
+        call("exchange", "exchange", false);
+        await turns();
+        expect(h.loads()).toBe(0);
+        expect(told).toEqual([]);
+        expect(failed).toEqual(["host: load_plugin: only the broker asks for a plugin"]);
+    });
+    it("a name that is not an account's is not fetched", async () => {
+        const h = made(["none"]);
+        const { told, call } = asked(h);
+        call("host", "x-admin", true);
+        call("host", "tokens2/view", true);
+        await turns();
+        expect(h.loads()).toBe(0);
+        expect(told).toEqual([["x-admin", false], ["tokens2/view", false]]);
+    });
+});

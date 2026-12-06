@@ -54,13 +54,21 @@ TEST_CASE("Steal resources")
                .to<Tokens2>()
                .mint(fuelToken, Quantity{std::uint64_t{1'000'000'0000}}, psibase::Memo{""})
                .succeeded());
+   // Billing takes only a token whose issuer has given up, for good,
+   // transferring from any address (0), freezing (1) and cancelling (2).
+   for (std::uint8_t setting : {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{2}})
+      REQUIRE(t.from(alice)
+                  .with(aliceKeys)
+                  .to<Tokens2>()
+                  .setTokenConf(fuelToken, setting, true)
+                  .succeeded());
    auto buyFuel = [&](Tokens2Address to, std::uint64_t amount)
    {
       return t.from(alice)
           .with(aliceKeys)
           .to<Tokens2>()
           .transfer(fuelToken, Tokens2Address::own(alice), to, Quantity{amount}, psibase::Memo{""},
-                    std::vector<std::uint8_t>{}, false)
+                    std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0})
           .succeeded();
    };
 

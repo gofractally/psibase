@@ -508,6 +508,29 @@ ExternalProject_Add(VServerClientPlugin
     INSTALL_COMMAND     ""
 )
 
+# The exchange's `/client-plugin.wasm` and its terminal view,
+# `/cli.view.wasm`. Each crate is a workspace of its own (the plugin with its
+# interface crate) and depends on none of the chain's crates, so both are
+# plain wasm32-unknown-unknown modules, built into one target directory and
+# put where the Exchange package takes its site's files from,
+# `Exchange/client-plugin/dist`.
+set(EXCHANGE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange)
+set(EXCHANGE_MODULES_TARGET ${CMAKE_CURRENT_BINARY_DIR}/exchange-client-plugin)
+set(EXCHANGE_CLIENT_PLUGIN_FILE ${EXCHANGE_DIR}/client-plugin/dist/client-plugin.wasm)
+set(EXCHANGE_CLI_VIEW_FILE ${EXCHANGE_DIR}/client-plugin/dist/cli.view.wasm)
+ExternalProject_Add(ExchangeClientPlugin
+    SOURCE_DIR          ${EXCHANGE_DIR}/client-plugin
+    CONFIGURE_COMMAND   ""
+    BUILD_COMMAND       cargo build -r --target wasm32-unknown-unknown --manifest-path ${EXCHANGE_DIR}/client-plugin/Cargo.toml --target-dir ${EXCHANGE_MODULES_TARGET}
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${EXCHANGE_DIR}/cli-view/Cargo.toml --target-dir ${EXCHANGE_MODULES_TARGET}
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${EXCHANGE_DIR}/client-plugin/dist
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${EXCHANGE_MODULES_TARGET}/wasm32-unknown-unknown/release/exchange_client_plugin.wasm ${EXCHANGE_CLIENT_PLUGIN_FILE}
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${EXCHANGE_MODULES_TARGET}/wasm32-unknown-unknown/release/exchange_cli_view.wasm ${EXCHANGE_CLI_VIEW_FILE}
+    BUILD_BYPRODUCTS    ${EXCHANGE_CLIENT_PLUGIN_FILE} ${EXCHANGE_CLI_VIEW_FILE}
+    BUILD_ALWAYS        1
+    INSTALL_COMMAND     ""
+)
+
 add_rs_component(packages/user/CommonApi/common/packages/component-parser:ComponentParser component_parser.wasm wasm32-unknown-unknown)
 add_dependencies(CommonApiCommonLib_js ComponentParser)
 
@@ -838,6 +861,37 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${Tokens2_js_DEP} ClientPlugins
 )
+
+# The escrow demo over tokens2 (gofractally/psibase#2410).
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Escrow.psi
+    PATH packages/user/Escrow
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Escrow_js_DEP}
+)
+
+# Example and test issuer services for tokens2's issuer overrides (proxied
+# tokens): in the package index, so that a test chain can install them
+# (`psibase install T2Issuers`); in no default set and not installed.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/T2Issuers.psi
+    PATH packages/user/Tokens2/test-issuers
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
+# Built and listed in the package index, so `psibase install Exchange` finds
+# it; it is in none of the default packages a chain boots with.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Exchange.psi
+    PATH packages/user/Exchange
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Exchange_js_DEP} ExchangeClientPlugin
+)
+# cargo_psibase_package takes ONE value after DEPENDS (the page's target);
+# the rest is dropped. The package takes `/client-plugin.wasm` and
+# `/cli.view.wasm` from Exchange/client-plugin/dist, so without this line it
+# was packed with whatever was there from an earlier build.
+add_dependencies(Exchange_ext ExchangeClientPlugin)
 
 
 cargo_psibase_package(
@@ -1872,8 +1926,8 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault ProdWithFG PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations FaucetTok Favor Fractals FractalCore FractalGen FractalTester Genesis Guilds Explorer Host HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TokenUsers Tokens Tokens2 TokenStream TokenSwap NameMarket Transact TransactService Homepage VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Vault BtcWallet Config
+    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange FaucetTok Favor Fractals FractalCore FractalGen FractalTester Genesis Guilds Explorer Host HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TokenUsers Tokens Tokens2 T2Issuers Escrow TokenStream TokenSwap NameMarket Transact TransactService Homepage VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -1909,9 +1963,11 @@ install(
           ${SERVICE_DIR}/Events.psi
           ${SERVICE_DIR}/EventsService.psi
           ${SERVICE_DIR}/Evaluations.psi
+          ${SERVICE_DIR}/Exchange.psi
           ${SERVICE_DIR}/Explorer.psi
           ${SERVICE_DIR}/FaucetTok.psi
           ${SERVICE_DIR}/Tokens2.psi
+          ${SERVICE_DIR}/Escrow.psi
           ${SERVICE_DIR}/Fractals.psi
           ${SERVICE_DIR}/Guilds.psi
           ${SERVICE_DIR}/FractalCore.psi

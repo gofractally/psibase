@@ -270,7 +270,8 @@ export function parseCustody(
     const kind = params.get("kind") ?? "";
     if (!/^(0|[1-9]\d{0,2})$/.test(kind) || Number(kind) > 255)
         return { problem: "It does not say in which of its holdings." };
-    // The types below are the network's own (a transfer that waits, fuel):
+    // The kinds below are the token rule's own (a transfer that waits,
+    // unissued, retired):
     // nobody deposits into them or takes from them by hand.
     if (Number(kind) < FIRST_CUSTODIAN_KIND)
         return {

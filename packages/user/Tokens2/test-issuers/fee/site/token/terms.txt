@@ -1,0 +1,7 @@
+This is an example token for trying out a token whose transfers are run by its issuer's contract.
+
+Every payment out of an account's own balance pays a fee of 1% of the amount (at least one unit of the smallest size) to fee-issuer, on top of the amount: the contract takes the fee and then lets the network's own transfer run. A sender needs the amount and the fee. No fee is taken on a burn, on a payment to fee-issuer, or on funds leaving an escrow, such as claiming a payment that waited.
+
+fee-issuer keeps every right an issuer can have: it can take this token from any address, freeze any address, cancel the token, and see every balance and transfer of it. A token whose issuer's contract runs any part of it must be created so. The contract can be changed by whoever controls the fee-issuer account.
+
+It is a test token and stands for nothing.

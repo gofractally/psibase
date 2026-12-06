@@ -6,7 +6,7 @@ mod query;
 use errors::ErrorType;
 
 use bindings::exports::virtual_server::plugin as Exports;
-use Exports::types::{CpuPricingParams, NetPricingParams, NetworkVariables, FuelQuote, ServerSpecs};
+use Exports::types::{CpuPricingParams, FuelBalance, FuelQuote, NetPricingParams, NetworkVariables, ServerSpecs};
 use Exports::{
     admin::Guest as Admin, authorized::Guest as Authorized, billing::Guest as Billing,
     transact::Guest as TransactInterface,
@@ -14,7 +14,7 @@ use Exports::{
 
 use bindings::host::accounts as HostAccounts;
 use bindings::tokens2::plugin as TokensPlugin;
-use psibase::services::tokens2::KIND_FUEL;
+use psibase::services::virtual_server::KIND_FUEL;
 use psibase::AccountNumber;
 use psibase_plugin::*;
 
@@ -188,6 +188,38 @@ fn refill_to_capacity(capacity: Option<u64>, force: bool, at_most: Option<u64>) 
 }
 
 impl Billing for VirtualServerPlugin {
+    fn fuel() -> Result<Option<FuelBalance>, Error> {
+        // An account's fuel is its own: told to the pages that show an
+        // account what it has, not to any app.
+        assert_caller(
+            &["homepage", "config", "explorer", "tokens2", &host::client::get_receiver()],
+            "fuel",
+        );
+        let Some(user) = HostAccounts::api::get_current_user() else {
+            return Ok(None);
+        };
+        let Some(token) = query::get_billing_config()?.token else {
+            return Ok(None);
+        };
+        let fuel = query::get_fuel(&user)?;
+        Ok(Some(FuelBalance {
+            token,
+            total: fuel.balance.to_string(),
+            credit: fuel.credit.to_string(),
+            waiting: fuel.escrow.to_string(),
+            billing_events: fuel.billing_events,
+        }))
+    }
+
+    fn set_billing_events(events: u8) -> Result<(), Error> {
+        assert_caller(
+            &["homepage", "config", "tokens2", &host::client::get_receiver()],
+            "set_billing_events",
+        );
+        VirtualServer::add_to_tx().set_billing_events(events);
+        Ok(())
+    }
+
     fn fill_gas_tank() -> Result<(), Error> {
         assert_caller(
             &["homepage", "config", &host::client::get_receiver()],

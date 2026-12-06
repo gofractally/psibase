@@ -197,6 +197,11 @@ impl ApiHandler for Echo {
         wallet().give_up(token).await
     }
     async fn shop_balances(&self) -> Result<Vec<String>> {
+        // The read grant is asked for first (the user decides in the
+        // wallet's own view); the read itself asks nobody.
+        if wallet().request_read().await? != tokens2_client_api::read::GRANTED {
+            return Err(pcp::Error::of(pcp::kind::DECLINED, "you did not let shop see your balances"));
+        }
         let page = wallet().balances_of_user(pcp::Page::first(20)).await?;
         Ok(page.nodes().map(|b| format!("{} {}", b.balance, if b.symbol.is_empty() { format!("#{}", b.token_id) } else { b.symbol.to_uppercase() })).collect())
     }

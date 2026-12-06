@@ -1,80 +1,55 @@
-import { atoms, decimal, integer, committed as commit, priceTick, priceText, relayOutput, relayPrice, safeText as esc, ceilDiv } from './amounts.js';
-import { creditStatus, fundingPaused } from './market-policy.js';
-import { depthRows, orderSpread, quoteForSize, maximumBidSize, unitsFromAmount, ownershipForDeposit, ownershipForWithdrawal, tradePriceAtoms } from './order-book.js';
-import { depthBounds } from './market-chart.js';
-import { candleHistory, candleTimeLabel, chartWindow, CANDLE_INTERVALS, CANDLE_ZOOMS } from './candle-history.js';
-import { getSupervisor, siblingUrl, isRedirectErrorObject, handlePluginUserPrompt } from '/common/common-lib.js';
-import { createNativeWallet } from './native-wallet.js';
-import { transferHistory } from './token-history.js';
-import { projectPortfolio } from './portfolio.js';
-import { createPageView, mergeRows, initialMarket, marketUrl } from './page-view.js';
-import { ownStops, stopPayouts, stopRemaining, canCancelStop, stopStatus, validateStopTrigger, minimumStopAmount } from './stop-orders.js';
-const wallet=createNativeWallet(getSupervisor(),{isPrompt:isRedirectErrorObject,onPrompt:(error,intent)=>{rememberDraft(intent);handlePluginUserPrompt(error,'/');}});
-const PROFILE=new URLSearchParams(location.search).get('profile')==='1';
-const profile=(kind,metrics)=>{if(PROFILE)console.debug('[exchange-profile]',JSON.stringify({kind,...metrics}));};
+// The exchange's page: a VIEW of the exchange's client plugin
+// (`/client-plugin.wasm`, through `clientPlugin()` of common-lib).
+//
+// It draws what the plugin answers and tells it what the user did. It holds
+// no credential, makes no request of its own (no fetch, no GraphQL, no REST,
+// no legacy supervisor) and no timer asks for anything: what is shown
+// changes when the plugin says so (`market_changed`, `book_changed`,
+// `executed`, `positions_changed`, `funds_changed`).
+//
+// Every figure and every word of what is the exchange's is the plugin's: a
+// ticket is the plugin's `form` (what it asks, with which defaults), drawn by
+// draw.js; `estimate(draft)` says what it would do (or why not) and
+// `place(draft)` sends it; a row of the user's own comes with its words and
+// with what can be done to it; a receipt, a collecting and the line of news
+// come as the text to show. The terminal draws the same answers, so both say
+// the same of the same state. Nothing on the screen is changed from a reply.
+//
+// What this file computes: the two SVG charts' geometry, the book's depth
+// bars and change flashes.
+import * as lib from '/common/common-lib.js';
+import { accessHtml, issuersHtml, empty, estimateParts, fieldValues, formDraft, formHtml, historyHtml, livenessLine, loansHtml, marketRowHtml, ordersHtml, positionHtml, sentHtml, shareHtml, typed, typedValues, u64, safeText as esc } from './draw.js';
+import { bars, chartWindow, depthBounds, CANDLE_INTERVALS, CANDLE_ZOOMS } from './charts.js';
+import { account, accountRoute, accountText, approvalPage, initialMarket, marketUrl, moveFunds, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
 
+const exchange = lib.clientPlugin();
 const $ = selector => document.querySelector(selector);
-const state = { account: null, market: null, data: null, side: 'buy', type: 'market', ticket: 'spot', orderTab: 'orders', pending: false, online: false, activity: [], refresh: 0, fetches: 0, chart: 'price', interval: 5, depthRange: 2, bookView: 'orders', trades: new Map(), tradeRequests: new Set() };
-state.olderStops=null;state.stopPageLoading=false;state.stopPageRequest=0;
-state.accountTab='assets';state.fundsToken=null;state.history=null;state.historyToken=null;state.historyLoading=false;state.historySequence=0;state.historyNeedsLoad=false;state.accountSync=0;
-state.candles=new Map();state.candleRequests=new Set();state.candleCount=60;
-state.catalog=createPageView('markets',row=>key(row.id));state.pointMarkets=new Map();
-state.assetsPage=createPageView('',row=>key(row.token??row.token_id));
-state.positionsPage=createPageView('',row=>`${key(row.market)}:${key(row.generation??row.price??'')}:${row.bid??row.base??''}`);
-state.positionLoans=[];state.privateEpoch=0;state.fundsSequence=0;state.extraAssets=new Map();state.bookPages=new Map();state.fundingContinue=null;
-let toastTimer;
-let previousDepth = new Map();
-let previousChartSignature='';
-let previousTapeSignature='';
-const tokenCache = new Map();
-const value = v => BigInt(v?.value ?? v ?? 0);
-const key = v => String(v?.value ?? v ?? '');
-const own = row => key(row.owner ?? row.account) === state.account;
-const sameMarket = row => key(row.market) === key(state.market);
-const token = id => state.data?.tokens?.find(t => key(t.id ?? t.token_id) === key(id)) || tokenCache.get(key(id)) || { id, symbol: `#${id}`, precision: 0 };
-const precision = t => Number(t.precision?.value ?? t.precision ?? 0);
-const symbol = t => String(t.symbol || t.ticker || `#${t.id}`).toUpperCase();
-const market = () => state.data?.markets?.find(m => key(m.id) === key(state.market));
-const knownTokens=()=>mergeRows([...tokenCache.values()],state.data?.tokens||[],row=>key(row.id));
-const catalogMarkets=()=>mergeRows(mergeRows(state.catalog.rows,[...state.pointMarkets.values()],row=>key(row.id)),state.data?.markets||[],row=>key(row.id));
-const assets = m => ({ b: token(m.base), q: token(m.quote) });
-const fmt = (v, t, places = precision(t)) => decimal(value(v), precision(t), places);
-const price = (p, m = market()) => { const { b, q } = assets(m); return priceText(p, m, { ...b, precision: precision(b) }, { ...q, precision: precision(q) }); };
-let portfolio=projectPortfolio(null,null);
-const balance = id => portfolio.balance(id);
-const available = id => portfolio.available(id);
-const committed = id => portfolio.committed(id);
-const levels = m => (state.data?.levels || []).filter(l => key(l.market) === key(m.id) && l.active !== false && value(l.outgoing) > 0n);
-const coin = t => `<span class="coin ${symbol(t) === 'BTC' ? 'coin-btc' : symbol(t) === 'USD' ? 'coin-usd' : 'coin-other'}">${symbol(t) === 'BTC' ? '₿' : symbol(t) === 'USD' ? '$' : esc(symbol(t).slice(0, 1))}</span>`;
-const empty = (heading, message, icon = '≋') => `<div class="empty-state"><span class="empty-icon">${icon}</span><strong>${esc(heading)}</strong><span>${esc(message)}</span></div>`;
+const first = (n, after = null) => ({ first: n, after, last: null, before: null });
+const last = (n, before = null) => ({ first: null, after: null, last: n, before });
+const side = () => ({ rows: [], more: false, shown: 14, expanded: false });
+const ownLists = () => ({ orders: [], stops: [], loans: [], lending: [], liquidity: [], more: {} });
+const state = {
+  user: null, accounts: [], market: null, m: null, catalog: [], catalogMore: null, catalogRead: false,
+  side: 'buy', type: 'market', ticket: 'spot', orderTab: 'orders', pending: false,
+  chart: 'price', interval: 5, depthRange: 2, candleCount: 60, bookView: 'orders',
+  book: { true: side(), false: side() }, trades: [], tradesFor: null, candles: new Map(),
+  own: ownLists(), funds: new Map(), reserved: new Map(), tokens: new Map(), extraAssets: new Set(),
+  fundsToken: null, accountTab: 'assets', collect: null, positions: { rows: [], more: null, read: false, loading: false, scope: '' },
+  epoch: 0, hostState: null, view: 'trade', lendBase: false,
+  history: { rows: [], more: null, read: false, loading: false, scope: null }, liveness: null, heardAt: 0,
+};
+let toastTimer, previousDepth = new Map(), previousChartSignature = '', previousTapeSignature = '';
+const key = v => String(v ?? '');
+const live = () => state.m && key(state.m.id) === key(state.market) ? state.m : null;
+const coin = t => `<span class="coin ${t.symbol === 'BTC' ? 'coin-btc' : t.symbol === 'USD' ? 'coin-usd' : 'coin-other'}">${t.symbol === 'BTC' ? '₿' : t.symbol === 'USD' ? '$' : esc(t.symbol.replace('#', '').slice(0, 1))}</span>`;
+// Every draft the plugin is asked about or sent is made here: its four texts
+// are what was typed (amounts.js `typed`), never a figure the page made of it.
+const draft = (kind, fields = {}) => { const d = { kind, market: u64(state.market || 0), side: false, price: '', ticks: 0, amount: '', second: '', owned: 0, token: 0, other: 0, lot: '', token_text: '', other_text: '', ...fields }; for (const text of ['price', 'amount', 'second', 'lot']) d[text] = typed(d[text]); return d; };
+const rememberTokens = m => { for (const t of [m.base, m.quote]) state.tokens.set(key(t.id), t); };
+const knownTokens = () => [...state.tokens.values()].sort((a, b) => a.id - b.id);
+const token = id => state.tokens.get(key(id)) || { id: Number(id), symbol: `#${id}`, precision: 0 };
+const catalogMarkets = () => { const rows = new Map(state.catalog.map(m => [key(m.id), m])); if (state.m) rows.set(key(state.m.id), state.m); return [...rows.values()].sort((a, b) => Number(BigInt(a.id) - BigInt(b.id))); };
 
-async function api(path, body) {
-  const started=PROFILE?performance.now():0;
-  const response = await fetch(path, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
-  const received=PROFILE?performance.now():0;
-  let data;
-  try {
-    if(PROFILE){const text=await response.text();data=JSON.parse(text);const decoded=performance.now();profile('api',{path,status:response.status,bytes:new TextEncoder().encode(text).byteLength,fetchMs:+(received-started).toFixed(2),decodeMs:+(decoded-received).toFixed(2),totalMs:+(decoded-started).toFixed(2)});}
-    else data = await response.json();
-  } catch { throw new Error(`Psibase returned HTTP ${response.status}.`); }
-  if (!response.ok || data.error || data.ok === false) {
-    const error=new Error(typeof data.error==='string'?data.error:data.error?.message||data.message||`Transaction rejected (HTTP ${response.status}).`);
-    if(data.progress)error.progress=data.progress;
-    throw error;
-  }
-  return data;
-}
-async function resolveToken(id) {
-  const n = integer(id, 'Token ID');
-  if (n > 4294967295n) throw new Error('Token ID must fit a native u32.');
-  const cached = state.data?.tokens?.find(t => key(t.id ?? t.token_id) === String(n)) || tokenCache.get(String(n));
-  if (cached) return cached;
-  const result = await api(`/api/tokens?after=${n - 1n}&limit=1`);
-  const found = (result.tokens || result.rows || []).find(t => key(t.id ?? t.token_id) === String(n));
-  if (!found) throw new Error(`Native token #${n} does not exist.`);
-  tokenCache.set(String(n), found);
-  return found;
-}
 function toast(text, type = '') {
   clearTimeout(toastTimer);
   $('#toast').textContent = text;
@@ -84,925 +59,915 @@ function toast(text, type = '') {
 }
 function setPending(pending) {
   state.pending = pending;
-  document.querySelectorAll('button[type="submit"], button[data-action], button[data-position-action], button[data-stop-page], button[data-release-stop],button[data-release-position]').forEach(button => { button.disabled = button.closest('#market-search-form')?pending:pending || !state.account || key(state.data?.owner)!==state.account || button.dataset.locked === 'true'; });
-  document.querySelectorAll('#ticket-content input,#ticket-content select,#ticket-content button,#market-select,#market-search-form input,#market-search-form button,#asset-search-form input,#asset-search-form button,[data-paged-repay],#continue-funding,[data-ticket],[data-select-market],[data-open="create"],[data-funds],#lend-form input,#lend-form select,#liquidity-form input,#modal input,#modal select').forEach(control=>{if(control.matches('button[type=submit],button[data-action]'))return;control.disabled=pending||control.dataset.locked==='true';});
-  $('#account').disabled = pending;
-  $('#account-button').disabled=pending;
-  $('#connect-account').disabled=pending;
-  $('#logout').disabled=pending;
+  document.querySelectorAll('button[type="submit"], button[data-action], button[data-row-action], #collect, #continue-collect').forEach(button => { button.disabled = button.closest('#market-search-form,#asset-search-form') ? pending : pending || !state.user || button.dataset.locked === 'true'; });
+  document.querySelectorAll('#market-select,[data-select-market],[data-open="create"]').forEach(control => { control.disabled = pending; });
 }
-async function transact(label, method, args) {
-  return submit(label,owner=>wallet.execute(method,args,owner),{kind:'execute',method,args,owner:state.account});
+
+// ---- who is signed in: the supervisor's frame says; signing in, switching,
+// connecting and logging out are VISITS to the sign-in page (`signInUrls`).
+async function readSession() {
+  const answer = await exchange.session();
+  if (answer.unavailable) {
+    // The frame cannot say (always so on WebKit): who the host runs as.
+    const user = exchange.state().user || null;
+    state.user = user; state.accounts = user ? [user] : [];
+  } else { state.user = answer.user; state.accounts = answer.accounts; }
+  renderAccount();
 }
-async function submit(label, operation,request=null) {
-  if (state.pending) return;
-  if(!state.account){toast('Connect your Psibase account to continue.','error');return;}
-  if(key(state.data?.owner)!==state.account){toast('Your account balances are still loading. Please review them before submitting.','error');return;}
-  const owner=state.account;
-  clearOlderStops();
+function leaveFor(url) { rememberDraft(); location.href = url; }
+function signIn() { leaveFor(lib.signInUrls.connect()); }
+function renderAccount() {
+  $('#account-name').innerHTML = state.user ? account(state.user) : 'Sign in';
+  $('#account-identity').innerHTML = state.user ? account(state.user) : 'Your Psibase account';
+  $('#balance-account').innerHTML = state.user ? account(state.user) : 'Sign in';
+  $('#account-view-app').innerHTML = $('#account-view-app2').innerHTML = account(thisApp(), { app: true });
+  $('#account-view-user').innerHTML = state.user ? account(state.user) : 'you';
+  $('#logout').hidden = !state.user;
+  $('#connect-account').textContent = state.user ? 'Connect another' : 'Sign in';
+  $('#account').innerHTML = state.accounts.map(name => `<option value="${esc(name)}">${esc(accountText(name))}</option>`).join('') || '<option value="">No account connected</option>';
+  $('#account').value = state.user || '';
+  for (const [id, path] of [['#wallet-link', '/'], ['#wallet-history-link', '/history'], ['#wallet-settings-link', '/settings']]) $(id).href = walletPage(path);
+  renderRecentActions();
+}
+
+// ---- commands: a receipt says the block; the screen changes by events
+// What is said of a transaction that was applied is the plugin's (`Receipt.text`).
+async function run(command) {
+  if (state.pending) return null;
   setPending(true);
-  if(market())renderOrders();
-  state.pendingLabel=label;
-  state.pendingDraft=viewDraft();
-  toast(`${label} · confirming with Psibase…`, 'pending');
+  toast('Sending…', 'pending');
   try {
-    if(await wallet.currentUser()!==owner)throw new Error('Your connected account changed. Refresh before submitting.');
-    const result = await operation(owner);
-    if(result?.executed===false||result?.status==='scan_progress'){if(result.status!=='scan_progress')resetPrivatePages();if(request){state.fundingContinue={...request,summary:request.summary||describeRequest(label,request),label,owner,cursor:Object.hasOwn(result,'funding_cursor')?result.funding_cursor:request.cursor,status:result.status};if($('#modal').open)$('#modal').close();renderFundingProgress();}toast(result.status==='scan_progress'?'More funds may be available. Continue the bounded search when ready.':'Some funds were prepared. Continue the same request when ready.');await refresh();return result;}
-    const id = result?.transactionId || result?.transaction_id || result?.id || '';
-    resetPrivatePages();
-    state.bookPages.clear();
-    state.activity.unshift({ label, time: new Date().toISOString(), id: key(id), account:owner });
-    state.activity = state.activity.slice(0, 100);
-    try{localStorage.setItem('relay-recent-actions',JSON.stringify(state.activity));}catch{}
-    toast(`${label} confirmed${id ? ` · ${key(id).slice(0, 12)}…` : ''}`);
+    const receipt = await command();
+    toast(receipt.text);
     if ($('#modal').open) $('#modal').close();
-    state.history=null;
-    await refresh();
     renderRecentActions();
-    return result;
-  } catch (error) { resetPrivatePages();renderFundingProgress();await refresh();toast(error.message || String(error), 'error'); }
-  finally { state.pendingLabel=null;state.pendingDraft=null;setPending(false); }
+    return receipt;
+  } catch (error) { toast(error.message || String(error), 'error'); return null; }
+  finally { setPending(false); }
 }
-function fundingRequest(intent){
-  if(intent?.service!=='exchange'||intent.intf!=='user')return null;
-  const p=intent.params||[];
-  if(intent.method==='execute'){try{return {kind:'execute',method:p[0],args:JSON.parse(p[1]),owner:p[2],cursor:p[3]};}catch{return null;}}
-  return intent.method==='withdraw'?{kind:'withdraw',tokenId:p[0],amount:p[1],owner:p[2],cursor:p[3]}:null;
+const place = d => run(() => exchange.call('place', { draft: d }));
+
+// ---- reads. Each is asked again when the plugin says what it shows changed.
+async function loadMarkets(more = false) {
+  const got = await exchange.attempt('markets', { page: first(100, more ? state.catalogMore : null) });
+  if (!got.ok) { refused(got.error); return; }
+  takeMarkets(got.value, more);
 }
-function describeRequest(label,request){
-  const form=$('#modal').open?$('#modal form'):request?.method==='lend'?$('#lend-form'):request?.method==='addliq'?$('#liquidity-form'):$('#ticket-content form');
-  const fields=[];
-  for(const field of form?.elements||[]){if(!field.name||!['INPUT','SELECT'].includes(field.tagName)||field.type==='file')continue;
-    const labelText=[...(field.closest('label')?.childNodes||[])].filter(n=>n.nodeType===3).map(n=>n.textContent.trim()).join(' ');
-    const text=field.tagName==='SELECT'?field.selectedOptions[0]?.textContent:field.value,unit=field.closest('.input-wrap')?.querySelector('span')?.textContent||'';
-    if(text)fields.push(`${labelText||field.name}: ${text}${unit?' '+unit:''}`);
+function takeMarkets(found, more = false) {
+  const rows = more ? state.catalog : [];
+  for (const { node } of found.edges) { rememberTokens(node); if (!rows.some(m => key(m.id) === key(node.id))) rows.push(node); }
+  state.catalog = rows; state.catalogMore = found.pageInfo.hasNextPage ? found.pageInfo.endCursor : null; state.catalogRead = true;
+  renderMarketSelect(); renderMarketList();
+}
+// A read the node refused because nobody is signed in: the exchange's host
+// is not public, so a visitor is sent to sign in (once; then it is said).
+function refused(error) {
+  if (state.user) { toast(error.message, 'error'); return; }
+  $('#connection-banner').innerHTML = 'Sign in to use the exchange: its markets are shown to signed-in accounts. <button class="button small subtle" data-connect>Sign in</button>';
+  $('#connection-banner').hidden = false;
+  if (!sessionStorage.getItem('relay-sent-to-sign-in')) { try { sessionStorage.setItem('relay-sent-to-sign-in', '1'); } catch {} signIn(); }
+}
+async function openMarket(id) {
+  const epoch = ++state.epoch;
+  const got = await exchange.attempt('open', { market: u64(id) });
+  if (epoch !== state.epoch) return false;
+  if (!got.ok) { if (!state.user && got.error.source === 'host') refused(got.error); else toast(got.error.message, 'error'); return false; }
+  await showOpened(got.value);
+  return true;
+}
+// A market the plugin opened (and now follows) becomes the one on screen.
+async function showOpened(market) {
+  state.market = key(market.id); state.m = market; rememberTokens(market);
+  state.book = { true: side(), false: side() }; state.trades = []; state.tradesFor = null; state.own = ownLists(); state.reserved = new Map(); state.collect = null;
+  previousDepth = new Map(); previousChartSignature = ''; previousTapeSignature = '';
+  $('#ticket-content').dataset.ready = '';
+  render();
+  await Promise.all([readBook(), readOwn(), readFunds()]);
+  if (!$('#trade-view').hidden) { if (state.bookView === 'trades') readTrades(); if (state.chart === 'price') readCandles(); }
+}
+async function readMarket() {
+  if (!state.market) return;
+  const id = state.market, got = await exchange.attempt('market', { id: u64(id) });
+  if (!got.ok || id !== state.market) return;
+  state.m = got.value; rememberTokens(got.value); render();
+}
+async function readBook() {
+  const id = state.market; if (!id) return;
+  for (const bid of [true, false]) {
+    const held = state.book[bid], rows = []; let after = null, more = false;
+    // The first rows are the plugin's own; a deeper page is one read a call.
+    do {
+      const got = await exchange.attempt('book', { market: u64(id), bid, page: first(100, after) });
+      if (id !== state.market) return;
+      if (!got.ok) break;
+      rows.push(...got.value.edges.map(e => e.node)); more = got.value.pageInfo.hasNextPage; after = got.value.pageInfo.endCursor;
+    } while (more && held.expanded && rows.length < held.shown);
+    held.rows = rows; held.more = more;
   }
-  return [label,request?.args?.market?'Market #'+request.args.market:'',...fields].filter(Boolean).join(' · ');
+  if (live()) { renderBook(); renderChart(); }
 }
-function renderFundingProgress(){
-  const request=state.fundingContinue;$('#funding-progress').hidden=!request;
-  if(request)$('#funding-progress-note').textContent=`${request.summary||request.label}. `+(request.status==='scan_progress'?'This page submitted no transaction. Continue to check another bounded page for funds for this exact request.':'Some proceeds were returned to your balance. Review your balances, then continue this exact request.');
+async function readTrades() {
+  const id = state.market; if (!id) return;
+  const got = await exchange.attempt('trades', { market: u64(id), page: first(35) });
+  if (!got.ok || id !== state.market) return;
+  state.trades = got.value.edges.map(e => e.node); state.tradesFor = id; renderTape();
 }
-async function continueFunding(){
-  const r=state.fundingContinue;if(!r||state.pending)return;
-  if(r.owner!==state.account){state.fundingContinue=null;renderFundingProgress();return;}
-  await submit(r.label,owner=>r.kind==='execute'?wallet.execute(r.method,r.args,owner,r.cursor):wallet.withdraw(r.tokenId,r.amount,owner,r.cursor),r);
+async function readCandles({ before = null } = {}) {
+  const id = state.market, interval = state.interval, name = `${id}:${interval}`; if (!id) return;
+  const held = state.candles.get(name);
+  if (held?.loading) return;
+  state.candles.set(name, { ...held, loading: true });
+  const got = await exchange.attempt('candles', { market: u64(id), interval, page: last(state.candleCount, before) });
+  const revision = (held?.revision || 0) + 1;
+  if (got.ok) { const page = bars(got.value); state.candles.set(name, { candles: page.candles, older: page.older, before, revision, error: null }); }
+  else state.candles.set(name, { ...held, loading: false, revision, error: got.error.message });
+  if (id === state.market && interval === state.interval && state.chart === 'price') renderChart();
 }
-function cacheMetadata(data){for(const t of data.tokens||[])tokenCache.set(key(t.id),t);}
-async function loadMarkets(more=false){
-  const ticket=state.catalog.begin();if(!ticket)return;
-  try{const data=await api(`/markets?limit=100${more&&state.catalog.next?`&after=${encodeURIComponent(state.catalog.next)}`:''}`);cacheMetadata(data);state.catalog.accept(ticket,{rows:data.markets||[],next:data.next_after},{append:more});if(state.market==null)state.market=state.catalog.rows[0]?.id??null;if(state.data)render();}
-  catch(error){toast(error.message,'error');}finally{state.catalog.finish(ticket);renderMarketDiscovery();}
+async function readOwn() {
+  const id = state.market; if (!id || !state.user) return;
+  const market = u64(id), page = first(100);
+  const [orders, stops, loans, lending, liquidity, reserved] = await Promise.all([
+    exchange.attempt('orders', { market, page }), exchange.attempt('stops', { page }), exchange.attempt('loans', { market, page }),
+    exchange.attempt('lending', { market, page }), exchange.attempt('liquidity', { market, page }), exchange.attempt('reserved', { market }),
+  ]);
+  if (id !== state.market) return;
+  const rows = got => got.ok ? got.value.edges.map(e => e.node) : [], more = got => got.ok && got.value.pageInfo.hasNextPage;
+  state.own = { orders: rows(orders), stops: rows(stops).filter(s => key(s.market) === id), loans: rows(loans), lending: rows(lending), liquidity: rows(liquidity),
+    more: { orders: more(orders), stops: more(stops), loans: more(loans) } };
+  state.reserved = new Map((reserved.ok ? reserved.value : []).map(r => [key(r.token.id), r]));
+  if (!live()) return;
+  renderOrders(); renderEarn(); updateEstimates();
+  if ($('#account-dialog').open && state.accountTab === 'assets') renderBalances();
 }
-async function refresh() {
-  const seq=++state.refresh,owner=state.account,selected=key(state.market);state.fetches++;
-  try{
-    let data;
-    if(owner)data=await wallet.scopedSnapshot(selected||undefined);
-    else if(selected){
-      const [point,bids,asks]=await Promise.all([api(`/market?market=${encodeURIComponent(selected)}`),api(`/book?market=${encodeURIComponent(selected)}&bid=true&limit=200`),api(`/book?market=${encodeURIComponent(selected)}&bid=false&limit=200`)]);
-      data={markets:point.market?[point.market]:[],tokens:point.tokens||[],levels:[...(bids.levels||[]),...(asks.levels||[])],continuations:{book_bid:bids.next_after,book_ask:asks.next_after},coverage_complete:false};
-    }else data={markets:[],tokens:[],levels:[]};
-    if(seq!==state.refresh||owner!==state.account||selected!==key(state.market))return;
-    data=data.snapshot||data.data||data;
-    if(owner&&key(data.owner)!==owner){if(await wallet.currentUser()!==owner){await syncAccount();refresh();return;}throw new Error('Native wallet response did not match your connected account.');}
-    if(owner&&['deposit','withdraw'].includes(state.ticket)&&state.fundsToken&&!(data.balances||[]).some(row=>key(row.token??row.token_id)===state.fundsToken)){const point=await wallet.asset(Number(state.fundsToken));if(key(point.owner)!==owner)throw new Error('Asset response did not match your connected account.');data.balances=mergeRows(data.balances||[],point.balances||[],row=>key(row.token??row.token_id));data.tokens=mergeRows(data.tokens||[],point.tokens||[],row=>key(row.id));}
-    if(seq!==state.refresh||owner!==state.account||selected!==key(state.market))return;
-    if(owner&&key(data.owner)!==owner)throw new Error('Native wallet response did not match your connected account.');
-    state.privateEpoch++;state.data=data;cacheMetadata(data);portfolio=projectPortfolio(data,owner);
-    if(state.market==null)state.market=data.markets?.[0]?.id??null;
-    state.online=true;$('#connection-banner').hidden=true;renderAccount();
-    if(state.historyNeedsLoad&&owner&&$('#account-dialog').open&&state.accountTab==='history'){state.historyNeedsLoad=false;loadHistory();}
-    $('#chain-status').innerHTML='<i></i> Psibase connected';$('#chain-status').className='';render();
-    if($('#account-dialog').open&&owner){if(state.accountTab==='assets'&&!state.assetsPage.openedAt&&!state.assetsPage.loading)loadAssets();if(state.accountTab==='positions'&&!state.positionsPage.openedAt&&!state.positionsPage.loading)loadOwnPositions();}
-    if(market()&&!$('#trade-view').hidden){if(state.bookView==='trades')loadTrades(market().id);if(state.chart==='price')loadCandles(market().id);}
-    return true;
-  }catch(error){
-    if(seq!==state.refresh||owner!==state.account||selected!==key(state.market))return false;
-    state.online=false;$('#connection-banner').textContent=`Psibase connection unavailable: ${error.message} Retrying automatically.`;$('#connection-banner').hidden=false;
-    $('#chain-status').innerHTML='<i></i> Reconnecting';$('#chain-status').className='offline';
-    if(!state.data)$('#orders-content').innerHTML=empty('Connecting to your exchange','The interface reads live native chain state.');return false;
-  }finally{state.fetches--;}
+// The trading balances: what the exchange holds for the user. Read once,
+// then kept by the plugin from what the exchange moves.
+function assetTokens() {
+  const ids = new Set(catalogMarkets().flatMap(m => [key(m.base.id), key(m.quote.id)]));
+  for (const id of state.extraAssets) ids.add(id);
+  if (state.fundsToken) ids.add(key(state.fundsToken));
+  return [...ids].map(Number).sort((a, b) => a - b);
 }
-function resetPrivatePages(){
-  state.fundsSequence++;state.privateEpoch++;
-  state.assetsPage.reset(state.account||'');state.positionsPage.reset('');state.positionLoans=[];state.extraAssets.clear();state.fundingContinue=null;
-  if($('#account-positions'))$('#account-positions').querySelector('#own-position-rows').innerHTML='';renderFundingProgress();
+async function readFunds(only = null) {
+  if (!state.user) return;
+  const user = state.user, ids = only ?? assetTokens();
+  for (let at = 0; at < ids.length; at += 16) {
+    const got = await exchange.attempt('funds', { tokens: ids.slice(at, at + 16) });
+    if (!got.ok || user !== state.user) return;
+    for (const row of got.value) { state.funds.set(key(row.token.id), row); state.tokens.set(key(row.token.id), row.token); }
+  }
+  if ($('#account-dialog').open && state.accountTab === 'assets') renderBalances();
+  if (state.view === 'account') renderAccountView();
+  if (['deposit', 'withdraw'].includes(state.ticket)) updateFundsTicket(); else updateEstimates();
 }
-function renderMarketDiscovery(){
-  $('#more-markets').hidden=!state.catalog.next;$('#more-markets').disabled=state.catalog.loading;
-  $('#market-discovery-note').textContent=`${state.catalog.rows.length} markets loaded${state.catalog.next?' · More available':''}. Catalog values reflect the last page query. Open any market by ID.`;
-}
-function positionScope(){return `${state.account||''}:${$('#position-kind').value}:${$('#position-market').value.trim()}`;}
-async function loadOwnPositions(more=false){
-  if(!state.account)return;
-  const owner=state.account,kind=$('#position-kind').value;let filter=$('#position-market').value.trim();
-  try{if(filter){filter=String(integer(filter,'Market ID'));$('#position-market').value=filter;}}catch(error){toast(error.message,'error');return;}
-  const scope=positionScope();if(!more||state.positionsPage.scope!==scope){state.positionsPage.reset(scope);state.positionLoans=[];}
-  const view=state.positionsPage,ticket=view.begin();if(!ticket)return;renderOwnPositions();
-  try{
-    const response=kind==='stops'?await wallet.stops(more?view.next:undefined,100):await wallet.positions(kind,filter||undefined,more?view.next:undefined,100);
-    const data=kind==='stops'?{...response,rows:response.stop_positions,next_after:response.next_before}:response;
-    if(owner!==state.account||scope!==positionScope())return;if(key(data.owner)!==owner||(data.rows||[]).some(row=>key(row.owner??row.account)!==owner))throw new Error('Position response did not match your connected account.');
-    if(!view.accept(ticket,{rows:data.rows||[],next:data.next_after},{append:more}))return;
-    cacheMetadata(data);state.positionLoans=mergeRows(state.positionLoans,data.loans||[],row=>key(row.generation??row.id));
-    view.markets=mergeRows(view.markets||[],data.markets||[],row=>key(row.id));
-  }catch(error){if(owner===state.account)toast(error.message,'error');}finally{view.finish(ticket);if(owner===state.account&&scope===positionScope())renderOwnPositions();}
-}
-function renderOwnPositions(){
-  const view=state.positionsPage,kind=$('#position-kind').value,marketMap=new Map((view.markets||[]).map(m=>[key(m.id),m])),loanMap=new Map(state.positionLoans.map(g=>[key(g.generation??g.id),g]));
-  $('#position-page-note').textContent=view.loading?'Reading your positions…':view.openedAt?`${view.rows.length} positions loaded${view.next?' · More available':''}. Values reflect each page’s last query; refresh to return to the first page.`:'Choose a position type and read your positions.';
-  $('#more-positions').hidden=!view.next;$('#more-positions').disabled=view.loading;
-  const shownRows=kind==='stops'&&$('#position-market').value.trim()?view.rows.filter(row=>key(row.market)===$('#position-market').value.trim()):view.rows;
-  if(kind==='stops'&&$('#position-market').value.trim())$('#position-page-note').textContent+=' Stop pages traverse all markets; this filter applies to the loaded rows.';
-  $('#own-position-rows').innerHTML=shownRows.length?`<table class="data-table"><thead><tr><th>Market</th><th>Position</th><th>Amount / status</th><th></th></tr></thead><tbody>${shownRows.map(row=>{
-    const m=marketMap.get(key(row.market));if(!m)return '';
-    const {b,q}=assets(m);let detail='',amount='',action='';
-    if(kind==='stops'){const input=row.sell_base?b:q;detail=`${row.sell_base?'Sell':'Buy'} stop · ${price(row.trigger,m)} ${symbol(q)}`;amount=`${fmt(stopRemaining(row),input)} ${symbol(input)} · ${stopStatus(row)}`;action=canCancelStop(row)?`<button class="button small subtle" data-position-action="cancelstop" data-generation="${esc(row.generation)}">Cancel</button>`:`<button class="button small subtle" data-release-stop="${esc(row.generation)}">Return proceeds</button>`;}
-    else if(kind==='orders'){detail=`${row.bid?'Buy':'Sell'} · ${price(row.price,m)} ${symbol(q)}`;amount=`${fmt(value(row.refund),row.bid?q:b)} ${symbol(row.bid?q:b)} remaining`;action=row.active===false?`<button class="button small subtle" data-release-position="orders" data-position-market="${esc(row.market)}" data-side="${Boolean(row.bid)}" data-price="${esc(row.price)}">Receive proceeds</button>`:`<button class="button small subtle" data-position-action="cancel" data-position-market="${esc(row.market)}" data-bid="${Boolean(row.bid)}" data-price="${esc(row.price)}">Cancel</button>`;}
-    else if(kind==='loans'){const loan=loanMap.get(key(row.generation));if(!loan)return '';detail=loan.long?'Long':'Short';amount=loan.active!==false?`${fmt(value(row.units)*value(loan.face_unit),loan.long?q:b)} ${symbol(loan.long?q:b)} owed`:`${fmt(loan.claimable_surplus??0,loan.long?q:b)} ${symbol(loan.long?q:b)} proceeds`;action=loan.active!==false?`<button class="button small subtle" data-paged-repay="${esc(row.generation)}" data-position-market="${esc(row.market)}">Repay</button>`:`<button class="button small subtle" data-release-position="loans" data-position-market="${esc(row.market)}" data-price="${esc(row.price??loan.price)}" data-side="${Boolean(loan.long)}">Close</button>`;}
-    else if(kind==='lenders'){const t=row.base?b:q,supply=value(row.base?m.lending_base:m.lending_quote)||1n,nav=value(row.base?m.vault_base:m.vault_quote)+value(row.base?m.debt_base:m.debt_quote);detail=`${symbol(t)} lending`;amount=`${fmt(value(row.shares)*nav/supply,t)} ${symbol(t)}`;}
-    else{detail='Market making';amount=`${fmt(value(row.shares)*value(m.x)/(value(m.lp_supply)||1n),b)} ${symbol(b)} + ${fmt(value(row.shares)*value(m.y)/(value(m.lp_supply)||1n),q)} ${symbol(q)}`;}
-    return `<tr><td>${esc(symbol(b))}/${esc(symbol(q))}<small class="order-kind">#${esc(row.market)}</small></td><td>${esc(detail)}</td><td>${esc(amount)}</td><td>${action}<button class="button small ghost" data-select-market="${esc(row.market)}">Open market</button></td></tr>`;
-  }).join('')}</tbody></table>`:empty('No positions in this page','Search another market or position type.');setPending(state.pending);
-}
-async function loadAssets(more=false){
-  if(!state.account)return;const owner=state.account,view=state.assetsPage;if(!more)view.reset(owner);const ticket=view.begin();if(!ticket)return;
-  try{const data=await wallet.assets(more?view.next:undefined,100);if(owner!==state.account||key(data.owner)!==owner)return;cacheMetadata(data);view.accept(ticket,{rows:data.balances||[],next:data.next_after},{append:more});}
-  catch(error){if(owner===state.account)toast(error.message,'error');}finally{view.finish(ticket);if(owner===state.account)renderBalances();}
-}
-async function loadAsset(id){
-  if(!state.account)return;const owner=state.account,epoch=state.privateEpoch,n=integer(id,'Token ID');if(n>4294967295n)throw new Error('Token ID must fit a native u32.');
-  const data=await wallet.asset(Number(n));if(owner!==state.account||epoch!==state.privateEpoch)return;if(key(data.owner)!==owner||key(state.data?.owner)!==owner)throw new Error('Your account balances are still loading.');cacheMetadata(data);
-  const row=(data.balances||[])[0]||data.balance;if(row){state.extraAssets.set(key(n),row);state.data.balances=mergeRows(state.data.balances||[],[row],r=>key(r.token??r.token_id));state.data.tokens=mergeRows(state.data.tokens||[],data.tokens||[],r=>key(r.id));portfolio=projectPortfolio(state.data,owner);}
-  renderAccount();renderBalances();return row;
-}
-function reviewPositions(kind,filter=key(state.market)){
-  $('#position-kind').value=kind;$('#position-market').value=filter;state.positionsPage.reset(positionScope());state.positionLoans=[];$('#account-dialog').showModal();selectAccountTab('positions');
-}
-async function loadBookSide(bid){
-  const id=key(state.market),scope=`${id}:${bid}`,view=state.bookPages.get(scope)||createPageView(scope,row=>`${row.bid}:${key(row.price)}`);
-  if(!view.openedAt){const seed=view.begin();view.accept(seed,{rows:levels(market()).filter(row=>Boolean(row.bid)===bid),next:state.data.continuations?.[bid?'book_bid':'book_ask']});}
-  state.bookPages.set(scope,view);if(!view.next){renderBook();return;}const ticket=view.begin();if(!ticket)return;
-  try{const data=await api(`/book?market=${encodeURIComponent(id)}&bid=${bid}&limit=100&after=${encodeURIComponent(view.next)}`);if(id!==key(state.market))return;view.accept(ticket,{rows:data.levels||[],next:data.next_after},{append:true});}
-  catch(error){toast(error.message,'error');}finally{view.finish(ticket);if(id===key(state.market))renderBook();}
-}
-async function loadTrades(id) {
-  const request = key(id);
-  if (state.tradeRequests.has(request)) return;
-  state.tradeRequests.add(request);
-  try {
-    const cached=state.trades.get(request);
-    const after=cached?.[0]?.event_id;
-    const afterQuery=after?`&after=${encodeURIComponent(after)}`:'';
-    let data = await api(`/api/trades?market=${encodeURIComponent(request)}&limit=100${afterQuery}`);
-    const incoming=[...(data.trades||[])];
-    const supportsDelta=!after||(data.trades||[]).every(t=>value(t.event_id)>value(after));
-    for(let page=1;page<5&&data.next_before&&(!cached||supportsDelta);page++){
-      data=await api(`/api/trades?market=${encodeURIComponent(request)}&limit=100&before=${encodeURIComponent(data.next_before)}${afterQuery}`);
-      incoming.push(...(data.trades||[]));
-    }
-    const merged=new Map((state.trades.get(request)||[]).map(t=>[key(t.event_id),t]));
-    for(const trade of incoming)merged.set(key(trade.event_id),trade);
-    state.trades.set(request,[...merged.values()].sort((a,b)=>value(a.event_id)>value(b.event_id)?-1:1).slice(0,2000));
-    if (key(state.market) === request) { if(state.chart==='price')renderChart(); renderTape(); }
-  } catch { /* Existing native order and balance state remains usable. */ }
-  finally { state.tradeRequests.delete(request); }
+// The user's WALLET balance is the wallet's to tell (with the user's
+// permission), through the wallet's plugin. THE ONE PLACE that asks: in a
+// browser the wallet's plugin is not loaded for another app's page yet, so
+// this answers null there and the page links to the wallet instead.
+const walletBalances = new Map();
+async function walletBalance(id) {
+  const got = await exchange.attempt('wallet_balance', { token: Number(id) });
+  walletBalances.set(key(id), got.ok ? got.value.text : null);
+  return walletBalances.get(key(id));
 }
 
-async function loadCandles(id,{before=null,force=false}={}){
-  const interval=state.interval,request=`${key(id)}:${interval}`,cached=state.candles.get(request),now=Date.now();
-  if(state.candleRequests.has(request)||(!force&&(cached?.before||now-(cached?.requestedAt||0)<(interval>=3600?10000:2000))))return;
-  state.candleRequests.add(request);
-  const record={...cached,requestedAt:now};state.candles.set(request,record);
-  try{
-    const result=await api(`/candles?market=${encodeURIComponent(key(id))}&interval=${interval}&limit=${state.candleCount}${before?`&before=${encodeURIComponent(before)}`:''}`);
-    const page=candleHistory(result,interval);
-    state.candles.set(request,{candles:page.candles,pricePrecision:page.pricePrecision,beforeCursor:page.before,before,requestedAt:now,revision:(cached?.revision||0)+1,error:null});
-  }catch(error){state.candles.set(request,{...record,error:error.message,revision:(cached?.revision||0)+1});}
-  finally{state.candleRequests.delete(request);if(key(state.market)===key(id)&&state.interval===interval&&state.chart==='price')renderChart();}
-}
-
+// ---- drawing
 function render() {
-  const started=PROFILE?performance.now():0;
-  renderState();
-  if(PROFILE)profile('render',{durationMs:+(performance.now()-started).toFixed(2)});
-}
-function renderState() {
-  const markets = catalogMarkets();
-  const signature = markets.map(m => `${m.id}:${m.base}:${m.quote}`).join(',');
-  if ($('#market-select').dataset.signature !== signature) {
-    $('#market-select').innerHTML = markets.length ? markets.map(m => `<option value="${esc(m.id)}">${esc(symbol(token(m.base)))} / ${esc(symbol(token(m.quote)))} · #${esc(m.id)}</option>`).join('') : '<option value="">No market yet</option>';
-    $('#market-select').dataset.signature = signature;
-  }
-  $('#market-select').value = key(state.market);
-  $('#balance-account').textContent = state.account ? `@${state.account}` : 'Connect account';
-  if($('#account-dialog').open&&state.accountTab==='assets')renderBalances();
-  renderMarketList();renderMarketDiscovery();
-  if(['deposit','withdraw'].includes(state.ticket)&&!$('#ticket-content').dataset.ready)renderTicket();
-  const m = market();
+  renderMarketSelect(); renderMarketList();
+  if (['deposit', 'withdraw'].includes(state.ticket) && !$('#ticket-content').dataset.ready) renderTicket();
+  const m = live();
   if (!m) {
     $('#depth-chart').innerHTML = '<div class="chart-empty">Supply liquidity to create the first market.</div>';
     $('#orders-content').innerHTML = empty('Your next market starts here', 'Create a market with two native tokens and initial liquidity.');
     if (!$('#ticket-content').innerHTML) $('#ticket-content').innerHTML = empty('No active market', 'Create and fund a market to start trading.');
     return;
   }
-  const { b, q } = assets(m);
-  const mid = relayPrice(m, { ...b, precision: precision(b) }, { ...q, precision: precision(q) });
-  for (const selector of ['#ticker-price', '#book-mid-price', '#chart-price']) $(selector).textContent = mid;
+  const b = m.base, q = m.quote;
+  for (const selector of ['#ticker-price', '#book-mid-price', '#chart-price']) $(selector).textContent = m.price;
   $('.pair-select>.coin').outerHTML = coin(b);
-  document.querySelectorAll('.base-symbol').forEach(el => { el.textContent = symbol(b); });
-  document.querySelectorAll('.quote-symbol').forEach(el => { el.textContent = symbol(q); });
-  $('#reserve-base-label').textContent = `${symbol(b)} liquidity`;
-  $('#reserve-quote-label').textContent = `${symbol(q)} liquidity`;
-  $('#ticker-base').textContent = `${fmt(m.x, b, 5)} ${symbol(b)}`;
-  $('#ticker-quote').textContent = `${fmt(m.y, q, 2)} ${symbol(q)}`;
-  const spread = orderSpread(levels(m), m);
-  $('#ticker-levels').textContent = spread ? `${price(spread.ticks, m)} ${symbol(q)}` : '—';
-  $('#pair-subtitle').textContent = `Min ${fmt(m.base_lot, b)} ${symbol(b)} · price step ${price(1n, m)} ${symbol(q)}`;
-  $('#pair-subtitle').title = `Market #${m.id}: minimum order size ${fmt(m.base_lot, b)} ${symbol(b)}, price increment ${price(1n, m)} ${symbol(q)}.`;
-  const credit = creditStatus(m);
-  $('#market-mode').textContent = credit.label;
-  $('#market-mode').className = `market-mode ${credit.enabled ? 'enabled' : fundingPaused(m) ? 'paused' : 'spot-only'}`;
-  $('#market-mode').title = credit.reason || 'This book was funded with tokens eligible for protected margin lending.';
-  if (!$('#ticket-content').dataset.ready || (state.ticket === 'margin' && $('#ticket-content').dataset.credit !== String(credit.enabled))) renderTicket();
+  document.querySelectorAll('.base-symbol').forEach(el => { el.textContent = b.symbol; });
+  document.querySelectorAll('.quote-symbol').forEach(el => { el.textContent = q.symbol; });
+  $('#reserve-base-label').textContent = `${b.symbol} liquidity`;
+  $('#reserve-quote-label').textContent = `${q.symbol} liquidity`;
+  $('#ticker-base').textContent = m.base_reserve_text;
+  $('#ticker-quote').textContent = m.quote_reserve_text;
+  $('#ticker-levels').textContent = $('#book-spread').textContent = m.spread_text;
+  $('#pair-subtitle').textContent = m.rules_text;
+  $('#pair-subtitle').title = `Market #${m.id}: ${m.rules_text}. As of block ${m.block}.`;
+  // What each token's issuer has a say over, and its terms: stated for whoever trades here.
+  $('#pair-issuers').innerHTML = issuersHtml(m);
+  $('#market-mode').textContent = m.mode;
+  $('#market-mode').className = `market-mode ${m.funding_paused ? 'paused' : m.margin_enabled ? 'enabled' : 'spot-only'}`;
+  $('#market-mode').title = m.no_credit || 'This book was funded with tokens eligible for protected margin lending.';
+  const credit = String(!m.no_credit);
+  if (!$('#ticket-content').dataset.ready || (state.ticket === 'margin' && $('#ticket-content').dataset.credit !== credit)) renderTicket();
   renderBook(); renderChart(); renderOrders(); renderEarn(); updateEstimates();
-  if($('#funds-available')){const t=token(state.fundsToken);$('#funds-available').textContent=`${fmt(state.ticket==='deposit'?balance(t.id).wallet:available(t.id),t)} ${symbol(t)}`;}
 }
-
+function renderMarketSelect() {
+  const markets = catalogMarkets();
+  const signature = markets.map(m => `${m.id}:${m.pair}`).join(',');
+  if ($('#market-select').dataset.signature !== signature) {
+    $('#market-select').innerHTML = markets.length ? markets.map(m => `<option value="${esc(m.id)}">${esc(m.base.symbol)} / ${esc(m.quote.symbol)} · #${esc(m.id)}</option>`).join('') : `<option value="">${state.catalogRead ? 'No market yet' : 'Loading markets…'}</option>`;
+    $('#market-select').dataset.signature = signature;
+  }
+  $('#market-select').value = key(state.market);
+}
+// The list of markets IN THE PLUGIN'S ORDER (the user's markets lead it,
+// where the user lets the exchange read their balances: worked out by the
+// plugin on this device), each with the plugin's mark.
+const listedMarkets = () => state.catalog.map(m => state.m && key(state.m.id) === key(m.id) ? { ...state.m, yours: m.yours, mark: m.mark } : m);
+function renderAccess() { const el = $('#access-line'); el.innerHTML = accessHtml(state.access); el.hidden = !state.access?.text; }
+async function readAccess() { const got = await exchange.attempt('access', {}); state.access = got.ok ? got.value : null; renderAccess(); }
+// The user pressed the button: the wallet asks them; then the list and
+// the ticket are the plugin's to answer again. In a browser the wallet
+// asks on its own approval page (the plugin's answer is `needs-user` with
+// the request's id): it is opened beside this page, and the button asks
+// again when the user is back.
+async function grantAccess() {
+  const got = await exchange.attempt('grant', {});
+  if (!got.ok) {
+    const decide = approvalPage(got.error.message, state.user);
+    if (!decide) { toast(got.error.message, 'error'); return; }
+    window.open(decide, '_blank', 'noopener');
+    toast('Decide in your wallet (opened in another tab), then press the button again.');
+    return;
+  }
+  state.access = got.value; renderAccess();
+  const list = await exchange.attempt('markets', { page: first(100) }); if (list.ok) takeMarkets(list.value);
+  await renderTicket({ keep: true });
+}
+function renderMarketList() {
+  $('#market-list').innerHTML = listedMarkets().map(m => marketRowHtml(m, coin(m.base))).join('')
+    || `<tr><td colspan="6" style="text-align:center;padding:35px;color:var(--muted)">${state.catalogRead ? 'Supply liquidity to create the first market.' : 'Reading the markets…'}</td></tr>`;
+  $('#more-markets').hidden = !state.catalogMore;
+  $('#market-discovery-note').textContent = `${state.catalog.length} markets read${state.catalogMore ? ' · more available' : ''}. A market's figures here are as of when it was read; the open market is live. Open any market by its number.`;
+}
 function renderBook() {
-  const m = market(); const { b, q } = assets(m);
+  const m = live(); if (!m) return;
   const nextDepth = new Map();
   for (const bid of [false, true]) {
-    const page=state.bookPages.get(`${key(m.id)}:${bid}`);
-    const candidates=page?.openedAt?page.rows:levels(m),localMore=!page?.openedAt&&candidates.filter(row=>Boolean(row.bid)===bid).length>14;
-    let rows = depthRows(candidates,m,bid,page?.openedAt?1000000:14);
-    const cursor=page?.openedAt?page.next:state.data.continuations?.[bid?'book_bid':'book_ask'];
-    $(bid?'#more-bids':'#more-asks').hidden=!cursor&&!localMore;
-    $(bid?'#more-bids':'#more-asks').disabled=Boolean(page?.loading);
-    const total = rows.at(-1)?.totalBase || 1n;
-    if (!bid) rows.reverse();
+    const held = state.book[bid];
+    let rows = held.rows.slice(0, held.shown);
+    $(bid ? '#more-bids' : '#more-asks').hidden = !(held.rows.length > held.shown || held.more);
+    // The depth bar: this level's running total against the deepest shown.
+    const total = BigInt(rows.at(-1)?.total_base || 1) || 1n;
+    if (!bid) rows = [...rows].reverse();
     const content = rows.map(l => {
-      const id = `${m.id}:${bid}:${l.price}`;
-      const before = previousDepth.get(id);
-      nextDepth.set(id, l.size);
-      const change = before !== undefined && before !== l.size ? (l.size > before ? 'depth-added' : 'depth-reduced') : '';
-      const depth = String(l.totalBase * 10000n / total / 100n);
-      return `<div class="book-row ${change}" style="--depth:${depth}%" data-price="${esc(l.price)}" tabindex="0" role="button" aria-label="Set limit price ${esc(price(l.price))}" title="Cumulative depth: ${esc(fmt(l.totalBase, b))} ${esc(symbol(b))}"><span>${esc(price(l.price))}</span><span>${esc(fmt(l.size, b, 6))}</span><span>${esc(fmt(l.totalQuote, q, 2))}</span></div>`;
+      const id = `${m.id}:${bid}:${l.price_ticks}`, size = BigInt(l.size), before = previousDepth.get(id);
+      nextDepth.set(id, size);
+      const change = before !== undefined && before !== size ? (size > before ? 'depth-added' : 'depth-reduced') : '';
+      const depth = String(BigInt(l.total_base) * 10000n / total / 100n);
+      return `<div class="book-row ${change}" style="--depth:${depth}%" data-price="${esc(l.price)}" data-ticks="${esc(l.price_ticks)}" data-bid="${bid}" tabindex="0" role="button" aria-label="Set limit price ${esc(l.price)}" title="Cumulative depth: ${esc(l.total_base_text)} ${esc(m.base.symbol)}"><span>${esc(l.price)}</span><span>${esc(l.size_text)}</span><span>${esc(l.total_quote_text)}</span></div>`;
     }).join('');
-    const side=$(bid?'#bids':'#asks'),atBest=bid?side.scrollTop<5:side.scrollTop+side.clientHeight>=side.scrollHeight-5;
-    side.innerHTML = content || `<div class="empty-book"><strong>No open ${bid ? 'buy' : 'sell'} orders</strong><span>Market maker liquidity is available.</span></div>`;
-    if(!bid&&(atBest||!page?.openedAt))side.scrollTop=side.scrollHeight;
+    const el = $(bid ? '#bids' : '#asks'), atBest = bid ? el.scrollTop < 5 : el.scrollTop + el.clientHeight >= el.scrollHeight - 5;
+    el.innerHTML = content || `<div class="empty-book"><strong>No open ${bid ? 'buy' : 'sell'} orders</strong><span>Market maker liquidity is available.</span></div>`;
+    if (!bid && (atBest || !held.expanded)) el.scrollTop = el.scrollHeight;
   }
-  $('#book-page-note').textContent=state.bookPages.size?'Expanded depth is a page view. Refresh depth for current nearest orders.':(state.data.continuations?.book_bid||state.data.continuations?.book_ask)?'Nearest orders shown · more depth available.':'';
+  const expanded = state.book.true.expanded || state.book.false.expanded, more = state.book.true.more || state.book.false.more;
+  $('#book-page-note').textContent = expanded ? 'Deeper levels are as of when they were read; the nearest are live. Refresh depth to read all again.' : more ? 'Nearest orders shown · more depth available.' : '';
   previousDepth = nextDepth;
-  const spread = orderSpread(levels(m), m);
-  $('#book-spread').textContent = spread ? `${price(spread.ticks)} ${symbol(q)} · ${decimal(spread.percentScaled, 4, 4)}%` : '—';
   renderTape();
 }
 function renderTape() {
-  if (!market()) return;
+  const m = live(); if (!m) return;
   $('#recent-trades').hidden = state.bookView !== 'trades';
-  for (const selector of ['.book-columns', '#asks', '.book-mid', '.book-spread', '#bids', '.book-foot', '.book-pagination']) $(selector).hidden = state.bookView === 'trades';
-  if(state.bookView!=='trades')return;
-  const { b, q } = assets(market());
-  const trades = state.trades.get(key(state.market)) || [];
-  const signature=`${state.market}:${trades[0]?.event_id}:${trades.length}:${b.id}:${q.id}`;
-  if(signature===previousTapeSignature)return;
-  previousTapeSignature=signature;
-  $('#recent-trades').innerHTML = `<div class="trade-columns"><span>Price ${esc(symbol(q))}</span><span>Size ${esc(symbol(b))}</span><span>Time</span></div>${trades.slice(0, 35).map(t => {
-    const p = tradePriceAtoms(t, precision(b)); if (p === null) return '';
-    const time = new Date(t.time);
-    return `<div class="trade-print"><span class="${t.sell_base ? 'side-sell' : 'side-buy'}">${esc(decimal(p, precision(q), Math.min(precision(q), 2)))}</span><span>${esc(fmt(t.base_amount, b, 6))}</span><time>${esc(Number.isNaN(time.valueOf()) ? `#${t.block_num}` : time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }))}</time></div>`;
-  }).join('')}${trades.length ? '' : empty('No trades yet', 'Completed trades will appear here.', '↗')}`;
+  for (const selector of ['.book-columns', '#asks', '.book-mid', '.book-spread', '#bids', '.book-foot']) $(selector).hidden = state.bookView === 'trades';
+  document.querySelectorAll('.book-pagination').forEach(el => { el.hidden = state.bookView === 'trades'; });
+  if (state.bookView !== 'trades') return;
+  const trades = state.tradesFor === state.market ? state.trades : [];
+  const signature = `${state.market}:${trades[0]?.id}:${trades.length}`;
+  if (signature === previousTapeSignature) return;
+  previousTapeSignature = signature;
+  $('#recent-trades').innerHTML = `<div class="trade-columns"><span>Price ${esc(m.quote.symbol)}</span><span>Size ${esc(m.base.symbol)}</span><span>Time (UTC)</span></div>${trades.map(t => `<div class="trade-print" title="${esc(t.kind)}"><span class="${t.sell ? 'side-sell' : 'side-buy'}">${esc(t.price)}</span><span>${esc(t.size)}</span><time>${esc(t.time)}</time></div>`).join('')}${trades.length ? '' : empty('No trades yet', 'Completed trades will appear here.', '↗')}`;
 }
 function renderChart() {
-  const started=PROFILE?performance.now():0;
-  const changed=drawChart();
-  if(PROFILE)profile('chart',{view:state.chart,changed:Boolean(changed),durationMs:+(performance.now()-started).toFixed(2)});
-}
-function drawChart() {
-  const m = market(); const { b, q } = assets(m);
-  if($('#trade-view').hidden)return;
-  $('#chart-heading').textContent = state.chart === 'price' ? `${symbol(b)} / ${symbol(q)}` : 'Market depth';
-  $('#chart-subtitle').textContent = state.chart === 'price' ? (state.interval===86400?'Daily candles · UTC':state.interval===3600?'Hourly candles · UTC':'Trading prices') : 'Cumulative buy and sell liquidity';
+  const m = live(); if (!m || $('#trade-view').hidden) return;
+  const b = m.base, q = m.quote;
+  $('#chart-heading').textContent = state.chart === 'price' ? `${b.symbol} / ${q.symbol}` : 'Market depth';
+  $('#chart-subtitle').textContent = state.chart === 'price' ? (state.interval === 86400 ? 'Daily candles · UTC' : state.interval === 3600 ? 'Hourly candles · UTC' : 'Trading prices') : 'Cumulative buy and sell liquidity';
   document.querySelector('.curve-label').textContent = state.chart === 'price' ? '' : 'BUY / SELL DEPTH';
-  $('#depth-controls').hidden=state.chart!=='depth';$('#candle-resolution').hidden=state.chart!=='price';$('#candle-pagination').hidden=state.chart!=='price';
-  const foot=document.querySelectorAll('.chart-foot span');foot[0].textContent=state.chart==='price'?'':`−${state.depthRange}%`;foot[1].textContent=state.chart==='price'?(state.interval>=3600?'Times in UTC':'Trade volume'):'Cumulative liquidity';foot[2].textContent=state.chart==='price'?'':`+${state.depthRange}%`;
-  const rect=$('#depth-chart').getBoundingClientRect(),history=state.candles.get(`${key(m.id)}:${state.interval}`);
-  const signature=state.chart==='price'?`${m.id}:price:${state.interval}:${state.candleCount}:${history?.revision||0}:${history?.before||''}:${rect.width}:${rect.height}`:`${m.id}:depth:${state.depthRange}:${m.x}:${m.y}:${m.k}:${levels(m).map(l=>`${l.bid}:${l.price}:${l.outgoing}`).join(',')}:${rect.width}:${rect.height}`;
-  if(signature===previousChartSignature)return;
-  previousChartSignature=signature;
-  if (state.chart === 'price') { renderPriceChart(m, b, q); return true; }
-  const x = value(m.x), y = value(m.y), k = value(m.k);
+  $('#depth-controls').hidden = state.chart !== 'depth'; $('#candle-resolution').hidden = state.chart !== 'price'; $('#candle-pagination').hidden = state.chart !== 'price';
+  const foot = document.querySelectorAll('.chart-foot span'); foot[0].textContent = state.chart === 'price' ? '' : `−${state.depthRange}%`; foot[1].textContent = state.chart === 'price' ? (state.interval >= 3600 ? 'Times in UTC' : 'Trade volume') : 'Cumulative liquidity'; foot[2].textContent = state.chart === 'price' ? '' : `+${state.depthRange}%`;
+  const rect = $('#depth-chart').getBoundingClientRect(), history = state.candles.get(`${m.id}:${state.interval}`);
+  const levels = [...state.book.true.rows, ...state.book.false.rows];
+  const signature = state.chart === 'price' ? `${m.id}:price:${state.interval}:${state.candleCount}:${history?.revision || 0}:${history?.before || ''}:${rect.width}:${rect.height}` : `${m.id}:depth:${state.depthRange}:${m.x}:${m.y}:${m.k}:${levels.map(l => `${l.bid}:${l.price_ticks}:${l.size}`).join(',')}:${rect.width}:${rect.height}`;
+  if (signature === previousChartSignature) return;
+  previousChartSignature = signature;
+  if (state.chart === 'price') renderPriceChart(m, history); else renderDepthChart(m, levels);
+}
+// SVG geometry only: no plotted Number is ever used for a transaction.
+function renderDepthChart(m, levels) {
+  const b = m.base, q = m.quote, x = Number(m.x), y = Number(m.y), k = Number(m.k);
   if (!x || !y || !k) return;
-  // SVG geometry only: no plotted Number is ever used for a transaction.
-  const box=$('#depth-chart').getBoundingClientRect();
-  const W = Math.max(280,box.width-17), H = Math.max(210,box.height), left = 60, right = W - 22, top = 15, bottom = H - 29;
-  const mid = Number(y) / Number(x) * 10 ** (precision(b) - precision(q));
-  const {low,high}=depthBounds(mid,state.depthRange);
-  const nativePrices = levels(m).map(l => Number(value(l.price) * value(m.quote_tick)) / Number(value(m.base_lot)) * 10 ** (precision(b) - precision(q))).filter(p=>p>=low&&p<=high);
+  const box = $('#depth-chart').getBoundingClientRect();
+  const W = Math.max(280, box.width - 17), H = Math.max(210, box.height), left = 60, right = W - 22, top = 15, bottom = H - 29;
+  const unit = 10 ** (b.precision - q.precision), mid = y / x * unit;
+  const { low, high } = depthBounds(mid, state.depthRange);
+  const resting = levels.map(l => ({ bid: l.bid, p: Number(l.price_ticks) * Number(m.quote_tick) / Number(m.base_lot) * unit, size: Number(l.size) }));
+  const nativePrices = resting.map(l => l.p).filter(p => p >= low && p <= high);
   const range = high - low;
   const px = p => left + (p - low) / range * (right - left);
   const py = n => bottom - n * (bottom - top);
   const bids = [], asks = [];
-  const bidPrices = [...new Set([mid, low, ...nativePrices.filter(p => p < mid), ...Array.from({length:49},(_,i)=>mid-(mid-low)*i/48)])].sort((a,b)=>b-a);
-  const askPrices = [...new Set([mid, high, ...nativePrices.filter(p => p > mid), ...Array.from({length:49},(_,i)=>mid+(high-mid)*i/48)])].sort((a,b)=>a-b);
-  for (const priceLow of bidPrices) {
-    const sell = Math.sqrt(Number(k) / (priceLow / 10 ** (precision(b) - precision(q)))) - Number(x);
-    const resting = levels(m).filter(l=>l.bid && Number(value(l.price)*value(m.quote_tick))/Number(value(m.base_lot))*10**(precision(b)-precision(q)) >= priceLow).reduce((sum,l)=>sum+Number(value(l.outgoing)/(value(l.price)*value(m.quote_tick))*value(m.base_lot)),0);
-    bids.push({ p: priceLow, amount: Math.max(0, sell) + resting });
-  }
-  for (const priceHigh of askPrices) {
-    const buy = Number(x) - Math.sqrt(Number(k) / (priceHigh / 10 ** (precision(b) - precision(q))));
-    const resting = levels(m).filter(l=>!l.bid && Number(value(l.price)*value(m.quote_tick))/Number(value(m.base_lot))*10**(precision(b)-precision(q)) <= priceHigh).reduce((sum,l)=>sum+Number(value(l.outgoing)/value(m.base_lot)*value(m.base_lot)),0);
-    asks.push({ p: priceHigh, amount: Math.max(0, buy) + resting });
-  }
+  const bidPrices = [...new Set([mid, low, ...nativePrices.filter(p => p < mid), ...Array.from({ length: 49 }, (_, i) => mid - (mid - low) * i / 48)])].sort((a, b) => b - a);
+  const askPrices = [...new Set([mid, high, ...nativePrices.filter(p => p > mid), ...Array.from({ length: 49 }, (_, i) => mid + (high - mid) * i / 48)])].sort((a, b) => a - b);
+  for (const priceLow of bidPrices) bids.push({ p: priceLow, amount: Math.max(0, Math.sqrt(k / (priceLow / unit)) - x) + resting.filter(l => l.bid && l.p >= priceLow).reduce((sum, l) => sum + l.size, 0) });
+  for (const priceHigh of askPrices) asks.push({ p: priceHigh, amount: Math.max(0, x - Math.sqrt(k / (priceHigh / unit))) + resting.filter(l => !l.bid && l.p <= priceHigh).reduce((sum, l) => sum + l.size, 0) });
   const max = Math.max(bids.at(-1).amount, asks.at(-1).amount, 1);
   const path = points => points.map((v, i) => `${i ? 'L' : 'M'}${px(v.p).toFixed(2)},${py(v.amount / max).toFixed(2)}`).join(' ');
   const bidPath = path(bids), askPath = path(asks);
-  const maximumUnits = max / 10 ** precision(b);
-  const axisDecimals = Math.min(precision(b), maximumUnits < .001 ? 8 : maximumUnits < 1 ? 6 : 3);
-  const grid = [.25, .5, .75, 1].map(v => `<line x1="${left}" x2="${right}" y1="${py(v)}" y2="${py(v)}" stroke="#223044" stroke-dasharray="2 5"/><text x="${left - 8}" y="${py(v) + 3}" fill="#627994" font-size="9" text-anchor="end">${(max * v / 10 ** precision(b)).toLocaleString(undefined, { maximumFractionDigits: axisDecimals })}</text>`).join('');
-  const labels = [low, (low+mid)/2, mid, (mid+high)/2, high].map((p,i) => `<text x="${px(p)}" y="${H - 7}" fill="#7187a1" font-size="9" text-anchor="${i===0?'start':i===4?'end':'middle'}">${p.toLocaleString(undefined, { maximumFractionDigits: 0 })}</text>`).join('');
-  $('#depth-chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Current buy and sell market depth"><defs><linearGradient id="bidFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#33d4a3" stop-opacity=".21"/><stop offset="1" stop-color="#33d4a3" stop-opacity=".015"/></linearGradient><linearGradient id="askFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f47888" stop-opacity=".19"/><stop offset="1" stop-color="#f47888" stop-opacity=".015"/></linearGradient></defs>${grid}<path d="${bidPath} L${px(low)},${bottom} L${px(mid)},${bottom} Z" fill="url(#bidFill)"/><path d="${askPath} L${px(high)},${bottom} L${px(mid)},${bottom} Z" fill="url(#askFill)"/><path d="${bidPath}" stroke="#33d4a3" fill="none" stroke-width="2"/><path d="${askPath}" stroke="#f47888" fill="none" stroke-width="2"/><line x1="${px(mid)}" x2="${px(mid)}" y1="${top}" y2="${bottom}" stroke="#4e6685" stroke-dasharray="3 5"/><line x1="${left}" x2="${right}" y1="${bottom}" y2="${bottom}" stroke="#2d3d52"/>${labels}<text x="${left}" y="8" fill="#627994" font-size="8">${esc(symbol(b))}</text></svg>`;
-  return true;
+  const maximumUnits = max / 10 ** b.precision;
+  const axisDecimals = Math.min(b.precision, maximumUnits < .001 ? 8 : maximumUnits < 1 ? 6 : 3);
+  const grid = [.25, .5, .75, 1].map(v => `<line x1="${left}" x2="${right}" y1="${py(v)}" y2="${py(v)}" stroke="#223044" stroke-dasharray="2 5"/><text x="${left - 8}" y="${py(v) + 3}" fill="#627994" font-size="9" text-anchor="end">${(max * v / 10 ** b.precision).toLocaleString(undefined, { maximumFractionDigits: axisDecimals })}</text>`).join('');
+  const labels = [low, (low + mid) / 2, mid, (mid + high) / 2, high].map((p, i) => `<text x="${px(p)}" y="${H - 7}" fill="#7187a1" font-size="9" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}">${p.toLocaleString(undefined, { maximumFractionDigits: 0 })}</text>`).join('');
+  $('#depth-chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Current buy and sell market depth"><defs><linearGradient id="bidFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#33d4a3" stop-opacity=".21"/><stop offset="1" stop-color="#33d4a3" stop-opacity=".015"/></linearGradient><linearGradient id="askFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f47888" stop-opacity=".19"/><stop offset="1" stop-color="#f47888" stop-opacity=".015"/></linearGradient></defs>${grid}<path d="${bidPath} L${px(low)},${bottom} L${px(mid)},${bottom} Z" fill="url(#bidFill)"/><path d="${askPath} L${px(high)},${bottom} L${px(mid)},${bottom} Z" fill="url(#askFill)"/><path d="${bidPath}" stroke="#33d4a3" fill="none" stroke-width="2"/><path d="${askPath}" stroke="#f47888" fill="none" stroke-width="2"/><line x1="${px(mid)}" x2="${px(mid)}" y1="${top}" y2="${bottom}" stroke="#4e6685" stroke-dasharray="3 5"/><line x1="${left}" x2="${right}" y1="${bottom}" y2="${bottom}" stroke="#2d3d52"/>${labels}<text x="${left}" y="8" fill="#627994" font-size="8">${esc(b.symbol)}</text></svg>`;
 }
-function renderPriceChart(m, b, q) {
-  const cache=state.candles.get(`${key(m.id)}:${state.interval}`),page=cache?.candles||[];
+function renderPriceChart(m, cache) {
+  const b = m.base, page = cache?.candles || [], places = m.price_precision;
   // A fixed number of candles, the latest of the page, one slot each.
-  const shown=chartWindow(page,state.candleCount,state.interval),candles=shown.map(s=>s.candle);
-  $('#zoom-in-candles').disabled=state.candleCount===CANDLE_ZOOMS[0];$('#zoom-out-candles').disabled=state.candleCount===CANDLE_ZOOMS.at(-1);
-  $('#older-candles').hidden=!cache?.beforeCursor;
-  $('#older-candles').disabled=state.candleRequests.has(`${key(m.id)}:${state.interval}`);
-  $('#latest-candles').hidden=!cache?.before;
-  if(!candles.length){$('#depth-chart').innerHTML=`<div class="chart-empty">${cache?.error?'Price history is temporarily unavailable.':cache?.candles?'No trading candles in this period.':'Loading price history…'}</div>`;return;}
-  const box=$('#depth-chart').getBoundingClientRect();
-  const W=Math.max(280,box.width-17),H=Math.max(210,box.height),left=65,right=W-22,top=15,volumeBottom=H-33,bottom=top+(volumeBottom-top)*.73,volumeTop=bottom+13;
-  const priceToken={...q,precision:cache.pricePrecision};
-  const scale=10**cache.pricePrecision,lo=Math.min(...candles.map(c=>Number(c.low)/scale)),hi=Math.max(...candles.map(c=>Number(c.high)/scale));
-  const pad=Math.max((hi-lo)*.12,hi*.00002),low=lo-pad,high=hi+pad;
-  const slotWidth=(right-left)/state.candleCount,slotOf=new Map(shown.map(s=>[s.candle.time,s.slot]));
-  const px=time=>left+(slotOf.get(time)+.5)*slotWidth,py=p=>bottom-(p-low)/(high-low)*(bottom-top);
-  const width=Math.max(2,Math.min(18,slotWidth*.66));
+  const shown = chartWindow(page, state.candleCount), candles = shown.map(s => s.candle);
+  $('#zoom-in-candles').disabled = state.candleCount === CANDLE_ZOOMS[0]; $('#zoom-out-candles').disabled = state.candleCount === CANDLE_ZOOMS.at(-1);
+  $('#older-candles').hidden = !cache?.older;
+  $('#older-candles').disabled = Boolean(cache?.loading);
+  $('#latest-candles').hidden = !cache?.before;
+  if (!candles.length) { $('#depth-chart').innerHTML = `<div class="chart-empty">${cache?.error ? 'Price history is unavailable: ' + esc(cache.error) : cache?.candles ? 'No trading candles in this period.' : 'Loading price history…'}</div>`; return; }
+  const box = $('#depth-chart').getBoundingClientRect();
+  const W = Math.max(280, box.width - 17), H = Math.max(210, box.height), left = 65, right = W - 22, top = 15, volumeBottom = H - 33, bottom = top + (volumeBottom - top) * .73, volumeTop = bottom + 13;
+  const scale = 10 ** places, lo = Math.min(...candles.map(c => Number(c.low) / scale)), hi = Math.max(...candles.map(c => Number(c.high) / scale));
+  const pad = Math.max((hi - lo) * .12, hi * .00002), low = lo - pad, high = hi + pad;
+  const slotWidth = (right - left) / state.candleCount, slotOf = new Map(shown.map(s => [s.candle.time, s.slot]));
+  const px = time => left + (slotOf.get(time) + .5) * slotWidth, py = p => bottom - (p - low) / (high - low) * (bottom - top);
+  const width = Math.max(2, Math.min(18, slotWidth * .66));
   // Where time is missing between two candles, a mark says so in place of empty space.
-  const gaps=shown.filter(s=>s.gap).map(s=>{const x=left+s.slot*slotWidth;return `<line x1="${x}" x2="${x}" y1="${top}" y2="${volumeBottom}" stroke="#3a4a60" stroke-dasharray="1 4"><title>No trades before ${esc(candleTimeLabel(s.candle.time,state.interval))}</title></line>`;}).join('');
-  const axisPrice=p=>p>0&&p<.000001?p.toExponential(3):p.toLocaleString(undefined,{maximumFractionDigits:Math.min(18,Math.max(2,-Math.floor(Math.log10(hi))+3))});
-  const lines=[0,.25,.5,.75,1].map(f=>{const p=low+(high-low)*f,y=py(p);return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="#223044" stroke-dasharray="2 5"/><text x="${left-8}" y="${y+3}" text-anchor="end" font-size="9" fill="#7187a1">${axisPrice(p)}</text>`;}).join('');
-  const bodies=candles.map(c=>{const x=px(c.time),o=Number(c.open)/scale,h=Number(c.high)/scale,l=Number(c.low)/scale,close=Number(c.close)/scale,color=c.close>=c.open?'#33d4a3':'#f47888',y=Math.min(py(o),py(close)),height=Math.max(1.5,Math.abs(py(o)-py(close)));return `<g><title>${esc(state.interval>=3600?new Date(c.time).toLocaleString([],{timeZone:'UTC'}):new Date(c.time).toLocaleTimeString())} · O ${esc(fmt(c.open,priceToken))} H ${esc(fmt(c.high,priceToken))} L ${esc(fmt(c.low,priceToken))} C ${esc(fmt(c.close,priceToken))}</title><line x1="${x}" x2="${x}" y1="${py(h)}" y2="${py(l)}" stroke="${color}" stroke-width="1.2"/><rect x="${x-width/2}" y="${y}" width="${width}" height="${height}" rx=".6" fill="${color}" opacity="${c.complete?1:.7}"/></g>`;}).join('');
-  const labelTimes=[...new Set([candles[0].time,candles[Math.floor(candles.length/2)].time,candles.at(-1).time])];
-  const labels=labelTimes.map((time,index)=>`<text x="${px(time)}" y="${H-9}" fill="#7187a1" font-size="9" text-anchor="${labelTimes.length===1?'middle':index===0?'start':index===labelTimes.length-1?'end':'middle'}">${esc(candleTimeLabel(time,state.interval))}</text>`).join('');
-  const close=Number(candles.at(-1).close)/scale;
-  const maxVolume=candles.reduce((maximum,c)=>c.volume>maximum?c.volume:maximum,1n);
-  const volumeBars=candles.map(c=>{const height=Number(c.volume)/Number(maxVolume)*(volumeBottom-volumeTop),color=c.close>=c.open?'#33d4a3':'#f47888';return `<rect x="${px(c.time)-width/2}" y="${volumeBottom-height}" width="${width}" height="${Math.max(1,height)}" fill="${color}" opacity=".33"><title>${esc(fmt(c.volume,b))} ${esc(symbol(b))}</title></rect>`;}).join('');
-  const volumeAxis=`<line x1="${left}" x2="${right}" y1="${volumeTop}" y2="${volumeTop}" stroke="#223044"/><text x="${left-8}" y="${volumeTop+8}" text-anchor="end" font-size="8" fill="#7187a1">${esc(fmt(maxVolume,b,6))}</text><text x="${left+5}" y="${volumeTop+10}" font-size="8" fill="#7187a1">Volume ${esc(symbol(b))}</text>`;
-  $('#depth-chart').innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${state.interval===86400?'Daily':state.interval===3600?'Hourly':state.interval+'-second'} trading candlesticks">${lines}<line x1="${left}" x2="${right}" y1="${py(close)}" y2="${py(close)}" stroke="#7187a1" stroke-dasharray="3 5" opacity=".5"/>${gaps}${bodies}${volumeAxis}${volumeBars}${labels}</svg>`;
+  const gaps = shown.filter(s => s.gap).map(s => { const x = left + s.slot * slotWidth; return `<line x1="${x}" x2="${x}" y1="${top}" y2="${volumeBottom}" stroke="#3a4a60" stroke-dasharray="1 4"><title>No trades before ${esc(s.candle.label)}</title></line>`; }).join('');
+  const axisPrice = p => p > 0 && p < .000001 ? p.toExponential(3) : p.toLocaleString(undefined, { maximumFractionDigits: Math.min(18, Math.max(2, -Math.floor(Math.log10(hi)) + 3)) });
+  const lines = [0, .25, .5, .75, 1].map(f => { const p = low + (high - low) * f, y = py(p); return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="#223044" stroke-dasharray="2 5"/><text x="${left - 8}" y="${y + 3}" text-anchor="end" font-size="9" fill="#7187a1">${axisPrice(p)}</text>`; }).join('');
+  const bodies = candles.map(c => { const x = px(c.time), o = Number(c.open) / scale, h = Number(c.high) / scale, l = Number(c.low) / scale, close = Number(c.close) / scale, color = c.close >= c.open ? '#33d4a3' : '#f47888', y = Math.min(py(o), py(close)), height = Math.max(1.5, Math.abs(py(o) - py(close))); return `<g><title>${esc(c.label)} UTC · O ${esc(c.openText)} H ${esc(c.highText)} L ${esc(c.lowText)} C ${esc(c.closeText)}</title><line x1="${x}" x2="${x}" y1="${py(h)}" y2="${py(l)}" stroke="${color}" stroke-width="1.2"/><rect x="${x - width / 2}" y="${y}" width="${width}" height="${height}" rx=".6" fill="${color}" opacity="${c.complete ? 1 : .7}"/></g>`; }).join('');
+  const labelled = [...new Set([candles[0], candles[Math.floor(candles.length / 2)], candles.at(-1)])], labelTimes = labelled.map(c => c.time);
+  const labels = labelTimes.map((time, index) => `<text x="${px(time)}" y="${H - 9}" fill="#7187a1" font-size="9" text-anchor="${labelTimes.length === 1 ? 'middle' : index === 0 ? 'start' : index === labelTimes.length - 1 ? 'end' : 'middle'}">${esc(labelled[index].label)}</text>`).join('');
+  const close = Number(candles.at(-1).close) / scale;
+  const busiest = candles.reduce((most, c) => c.volume > most.volume ? c : most), maxVolume = busiest.volume > 1n ? busiest.volume : 1n;
+  const volumeBars = candles.map(c => { const height = Number(c.volume) / Number(maxVolume) * (volumeBottom - volumeTop), color = c.close >= c.open ? '#33d4a3' : '#f47888'; return `<rect x="${px(c.time) - width / 2}" y="${volumeBottom - height}" width="${width}" height="${Math.max(1, height)}" fill="${color}" opacity=".33"><title>${esc(c.volumeText)} ${esc(b.symbol)}</title></rect>`; }).join('');
+  const volumeAxis = `<line x1="${left}" x2="${right}" y1="${volumeTop}" y2="${volumeTop}" stroke="#223044"/><text x="${left - 8}" y="${volumeTop + 8}" text-anchor="end" font-size="8" fill="#7187a1">${esc(busiest.volumeText)}</text><text x="${left + 5}" y="${volumeTop + 10}" font-size="8" fill="#7187a1">Volume ${esc(b.symbol)}</text>`;
+  $('#depth-chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${state.interval === 86400 ? 'Daily' : state.interval === 3600 ? 'Hourly' : state.interval + '-second'} trading candlesticks">${lines}<line x1="${left}" x2="${right}" y1="${py(close)}" y2="${py(close)}" stroke="#7187a1" stroke-dasharray="3 5" opacity=".5"/>${gaps}${bodies}${volumeAxis}${volumeBars}${labels}</svg>`;
 }
 
-function renderTicket() {
-  $('#ticket-content').dataset.ready='1';
-  if(['deposit','withdraw'].includes(state.ticket)){renderFunds();return;}
-  if (!market()) return;
-  $('#ticket-heading').textContent='Place an order';
-  if(!state.account){$('#ticket-content').innerHTML='<div class="ticket-body"><div class="wallet-empty"><span>◎</span><h3>Trade with your account</h3><p>Connect your Psibase account to place orders. Your tokens stay under your account’s authority.</p><button class="button primary" data-connect>Connect account</button></div></div>';return;}
-  const m = market(); const { b, q } = assets(m);
-  const sell = state.side === 'sell'; const input = state.type==='limit'?b:(sell ? b : q);
-  $('#ticket-content').dataset.ready = '1';
-  const credit = creditStatus(m);
-  $('#ticket-content').dataset.credit = String(credit.enabled);
-  if (state.ticket === 'margin' && !credit.enabled) {
-    $('#ticket-content').innerHTML = `<div class="ticket-body"><div class="credit-unavailable"><span>◇</span><h3>${esc(credit.label)}</h3><p>${esc(credit.reason)}</p><button type="button" class="button subtle" data-view="markets">Browse markets</button></div><p class="help-inline">You can still manage existing orders and repay existing positions below.</p></div>`;
-    return;
-  }
-  if (state.ticket === 'margin') {
-    $('#ticket-content').innerHTML = `<form id="margin-form" class="ticket-body"><div class="buy-sell-toggle"><button type="button" class="${!sell ? 'active' : ''}" data-side="buy">Long ${esc(symbol(b))}</button><button type="button" class="${sell ? 'active' : ''}" data-side="sell">Short ${esc(symbol(b))}</button></div><div class="available-row"><span>Collateral available</span><strong id="ticket-available">—</strong></div><label>Liquidation trigger price<div class="input-wrap"><input name="price" inputmode="decimal" placeholder="0.00" required><span>${esc(symbol(q))}</span></div></label><label>Collateral amount<div class="input-wrap"><input name="collateral" inputmode="decimal" required><span>${esc(symbol(sell?q:b))}</span></div></label><div id="order-estimate" class="estimate-box"></div><button type="submit" class="button ${sell ? 'sell' : 'buy'}">Borrow ${esc(symbol(sell ? b : q))}</button><p class="help-inline">Collateral remains reserved until repayment or liquidation. The financing charge is included in the amount owed.</p><button class="button ghost" type="button" data-action="liquidate" style="margin-top:15px">Process liquidations</button><button class="button ghost" type="button" data-action="renew" title="Start a new 30-day lending term after all debt is closed" style="margin-top:8px">Renew lending term</button></form>`;
-    const spotPrice = value(m.y) * value(m.base_lot) / (value(m.x) * value(m.quote_tick));
-    const suggested = spotPrice * (sell ? 120n : 80n) / 100n;
-    $('#margin-form input[name=price]').value = price(suggested).replace(/,/g, '');
-    $('#margin-form input[name=collateral]').value = decimal(sell?2n*suggested*value(m.quote_tick):2n*value(m.base_lot),precision(sell?q:b),precision(sell?q:b),false);
-  } else {
-    const isLimit=state.type==='limit',isStop=state.type==='stop';
-    const description=isStop?'Your order is funded now and executes at market when the trigger is reached. The execution price may differ from the trigger. Any unfilled amount is returned automatically.':isLimit?'A limit order executes at your price or better. You can cancel its remaining amount at any time.':'Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.';
-    const placeholder=precision(input)?`0.${'0'.repeat(precision(input))}`:'0';
-    $('#ticket-content').innerHTML = `<form id="spot-form" class="ticket-body">
-      <div class="buy-sell-toggle"><button type="button" class="${!sell?'active':''}" data-side="buy">Buy</button><button type="button" class="${sell?'active':''}" data-side="sell">Sell</button></div>
-      <div class="order-type">${[['market','Market'],['limit','Limit'],['stop','Stop market']].map(([type,label])=>`<button type="button" data-type="${type}" class="${state.type===type?'active':''}">${label}</button>`).join('')}</div>
-      <div class="available-row"><span>Available shown</span><strong id="ticket-available">—</strong></div>
-      ${isLimit||isStop?`<label>${isStop?'Trigger price':'Limit price'}<div class="input-wrap"><input name="price" inputmode="decimal" placeholder="0.00" required><span>${esc(symbol(q))}</span></div></label>`:''}
-      <label>${isLimit||(isStop&&sell)?'Size':sell?'Amount to sell':'Amount to spend'}<div class="input-wrap"><input name="amount" inputmode="decimal" placeholder="${placeholder}" required><span>${esc(symbol(input))}</span></div></label>
-      <div class="percentage-row">${[25,50,75,100].map(n=>`<button type="button" data-percent="${n}">${n}%</button>`).join('')}</div>
-      ${state.type==='market'?'<label>Slippage limit<div class="input-wrap"><input name="slippage" inputmode="decimal" value="1.00" required><span>%</span></div></label>':''}
-      <div id="order-estimate" class="estimate-box"></div>
-      <button type="submit" class="button ${sell?'sell':'buy'}">${isStop?`Place ${sell?'sell':'buy'} stop`:`${sell?'Sell':'Buy'} ${esc(symbol(b))}`}</button><p class="help-inline">${description}</p></form>`;
-    if(isLimit||isStop){
-      const current=value(m.y)*value(m.base_lot)/(value(m.x)*value(m.quote_tick));
-      const numerator=isStop?(sell?95n:105n):(sell?105n:95n);
-      $('#spot-form input[name=price]').value=price(current*numerator/100n).replace(/,/g,'');
-    }
-  }
-  updateEstimates();
+// ---- tickets. Each is the plugin's `form` (what it asks, in which words,
+// with which defaults), drawn by draw.js; what is in its fields goes back as
+// typed (`formDraft`) to `estimate` and `place`.
+const forms = new Map(), rounds = new Map();
+const connectPrompt = (heading, text) => `<div class="ticket-body"><div class="wallet-empty"><span>◎</span><h3>${esc(heading)}</h3><p>${esc(text)}</p><button class="button primary" data-connect>Sign in</button></div></div>`;
+async function askForm(asked) {
+  const got = await exchange.attempt('form', { draft: asked });
+  return got.ok ? got.value : { kind: asked.kind, title: '', sides: [], kinds: [], fields: [], parts: [], note: '', problem: got.error.message, draft: asked };
 }
-function estimateLine(label, text) { return `<div class="estimate-line"><span>${esc(label)}</span><strong>${esc(text)}</strong></div>`; }
-function stopMinimum(m,sell,trigger){
-  const positions=[...(state.data.stop_positions||[]),...ownStops(state.olderStops,state.account)];
-  return minimumStopAmount(m,sell,trigger,{owner:state.account,stop_positions:positions},state.account);
+// Two layouts of one shape differ in words and defaults only: the form on
+// the page is then changed where it stands, so that a field somebody is
+// typing in is never taken from under them.
+const shape = form => form.problem ? null : JSON.stringify([form.fields.map(f => f.name), form.sides.length, form.kinds.map(c => c.kind), form.parts]);
+function patchForm(el, form) {
+  el.dataset.kind = form.kind;
+  el.querySelectorAll('[data-side]').forEach((button, i) => { button.textContent = form.sides[i]; button.classList.toggle('active', (i === 0) === form.draft.side); });
+  el.querySelectorAll('[data-type]').forEach(button => button.classList.toggle('active', button.dataset.type === form.kind));
+  for (const f of form.fields) {
+    const field = el.elements.namedItem(f.name), label = field.closest('label');
+    label.firstChild.nodeValue = f.label;
+    // A field the user did not touch takes the new default.
+    if (field.value === field.dataset.default) field.value = f.value;
+    field.dataset.default = f.value;
+    if (field.tagName === 'INPUT') { field.placeholder = f.placeholder; label.querySelector('.input-wrap span').textContent = f.unit; }
+  }
+  const submit = el.querySelector('button[type=submit]');
+  if (submit && form.sides.length === 2 && form.kinds.length) submit.className = `button ${form.draft.side ? 'buy' : 'sell'}`;
+  el.querySelector('.help-inline').textContent = form.note;
+}
+// A form into its place; what the user typed in the one it replaces stays,
+// and so does the field they are in.
+function putForm(place, id, form, options = {}) {
+  const was = place.querySelector('form'), same = was?.id === id && options.keep !== false;
+  if (same && shape(forms.get(id)) && shape(forms.get(id)) === shape(form)) { forms.set(id, form); patchForm(was, form); return refreshForm(was); }
+  const kept = same ? typedValues(was.elements) : {}, focused = same && was.contains(document.activeElement) ? document.activeElement.name : '';
+  forms.set(id, form);
+  place.innerHTML = form.problem && !state.user ? connectPrompt(form.title, form.problem) : formHtml(id, form, { ...options, kept });
+  if (focused) $('#' + id)?.elements?.namedItem(focused)?.focus();
+  setPending(state.pending);
+  return refreshForm($('#' + id));
+}
+// A form's estimate: the plugin's lines, or its words for why not.
+async function refreshForm(el) {
+  const form = forms.get(el?.id); if (!el || !form || form.problem || el.tagName !== 'FORM') return null;
+  const round = (rounds.get(el.id) || 0) + 1; rounds.set(el.id, round);
+  const values = fieldValues(el.elements), d = formDraft(form, values, typedValues(el.elements));
+  const got = await exchange.attempt('estimate', { draft: d });
+  if (rounds.get(el.id) !== round || !el.isConnected) return null;
+  const parts = estimateParts(got, !values.amount);
+  el.querySelector('[data-estimate]').innerHTML = parts.html;
+  el.querySelector('[data-available]').textContent = parts.available;
+  const submit = el.querySelector('button[type=submit]');
+  if (submit) { if (parts.action) submit.textContent = parts.action; submit.dataset.locked = String(Boolean(parts.problem)); submit.disabled = state.pending || !state.user || Boolean(parts.problem); }
+  if (el.id === 'funds-form') updateFundsLink(el, got);
+  return got;
+}
+const formDraftOf = el => formDraft(forms.get(el.id), fieldValues(el.elements), typedValues(el.elements));
+let ticketRound = 0;
+// The ticket panel: an order, a margin loan, a deposit or a withdrawal.
+// `level`: a level of the book that was pointed at.
+async function renderTicket({ level = null, keep = true } = {}) {
+  $('#ticket-content').dataset.ready = '1';
+  const funds = ['deposit', 'withdraw'].includes(state.ticket), m = live(), buy = state.side === 'buy';
+  if (!funds && !m) return;
+  const tokens = knownTokens();
+  if (funds && !tokens.some(t => key(t.id) === key(state.fundsToken))) state.fundsToken = key(m?.quote.id ?? tokens[0]?.id ?? '');
+  const asked = funds ? draft(state.ticket, { token: Number(state.fundsToken) || 0 })
+    : level ? draft('level', { side: level.bid, ticks: u64(level.ticks) })
+    : draft(state.ticket === 'margin' ? 'borrow' : state.type, { side: buy });
+  const round = ++ticketRound, form = await askForm(asked);
+  if (round !== ticketRound) return;
+  // (A level pointed at: the plugin says the kind and the side of its ticket.)
+  if (level) { state.type = form.draft.kind; state.side = form.draft.side ? 'buy' : 'sell'; }
+  $('#ticket-heading').textContent = form.title;
+  $('#ticket-content').dataset.credit = String(!m?.no_credit);
+  const place = $('#ticket-content');
+  if (funds) {
+    const deposit = state.ticket === 'deposit';
+    await putForm(place, 'funds-form', form, { keep, tokens, ids: { estimate: 'funds-estimate', available: deposit ? '' : 'funds-available' },
+      submit: `<a id="funds-link" class="button primary">${deposit ? 'Deposit in your wallet ↗' : 'Withdraw in your wallet ↗'}</a>`,
+      more: `${deposit ? '<div class="available-row"><span>Wallet balance</span><strong id="wallet-balance">—</strong></div>' : ''}<p class="help-inline" id="funds-how">${deposit ? 'Deposits are made in your wallet, not on this page: a browser cannot yet ask you about one transaction of two apps. The link takes you to your wallet’s deposit page with the token and amount filled in, to confirm there, and the wallet leads you back here. Tokens that were sent to you and still wait to be accepted are not in your wallet balance yet: the wallet’s page says so and where to accept them. Where the exchange has not taken this token before, it is first asked to (one transaction of the exchange’s own).' : 'Withdrawals are made in your wallet, not on this page: the link takes you to your wallet’s withdraw page with the token and amount filled in, to confirm there, and the wallet leads you back here.'}</p>` });
+    if (deposit) showWalletBalance(Number(state.fundsToken));
+  } else if (state.ticket === 'margin') {
+    await putForm(place, 'margin-form', form, { keep, ids: { estimate: 'order-estimate', available: 'ticket-available' },
+      more: form.problem ? '<button type="button" class="button subtle" data-view="markets">Browse markets</button><p class="help-inline">You can still manage existing orders and repay existing positions below.</p>'
+        : '<button class="button ghost" type="button" data-action="liquidate" style="margin-top:15px">Process liquidations</button><button class="button ghost" type="button" data-action="process" title="Execute stop orders whose trigger was reached" style="margin-top:8px">Process stop orders</button><button class="button ghost" type="button" data-action="renew" style="margin-top:8px">Renew lending term</button>' });
+    lockRenew();
+  } else await putForm(place, 'spot-form', form, { keep, ids: { estimate: 'order-estimate', available: 'ticket-available' } });
+}
+// Whether a new lending term can start is the plugin's to say (its estimate of `renew`).
+async function lockRenew() {
+  const got = await exchange.attempt('estimate', { draft: draft('renew') }), renew = $('[data-action=renew]');
+  if (!renew) return;
+  const problem = got.ok ? got.value.problem : got.error.message;
+  renew.dataset.locked = String(Boolean(problem)); renew.disabled = state.pending || Boolean(problem);
+  renew.title = problem || 'Start a new 30-day lending term';
 }
 function updateEstimates() {
-  const m = market(); if (!m) return;
-  const { b, q } = assets(m); const sell = state.side === 'sell';
-  const spotSubmit = $('#spot-form button[type=submit]');
-  if (spotSubmit) { spotSubmit.dataset.locked = String(fundingPaused(m)); spotSubmit.disabled = state.pending || fundingPaused(m); }
-  const input = sell ? b : q; const output = sell ? q : b;
-  const renew = $('[data-action=renew]');
-  if (renew) { renew.dataset.locked = String(value(m.debt_base) > 0n || value(m.debt_quote) > 0n); renew.disabled = state.pending || renew.dataset.locked === 'true'; }
-  if ($('#ticket-available')) {
-    const t = state.ticket === 'margin' ? (sell ? q : b) : input;
-    $('#ticket-available').textContent = `${fmt(available(t.id), t)} ${symbol(t)}`;
+  for (const id of ['spot-form', 'margin-form', 'funds-form', 'lend-form', 'liquidity-form']) refreshForm($('#' + id));
+  if ($('#modal').open) refreshForm($('#modal form'));
+  if ($('[data-action=renew]')) lockRenew();
+}
+// Deposit and withdraw: the estimate is the plugin's; the transfer is made
+// in the wallet (see links.js).
+function updateFundsLink(el, got) {
+  const fine = got.ok && !got.value.problem, link = $('#funds-link'); if (!link) return;
+  link.href = moveFunds(el.dataset.kind, Number(state.fundsToken), fine ? got.value.amount : '', comeBack()).url; link.classList.toggle('subtle', !fine);
+}
+async function showWalletBalance(id) {
+  const known = walletBalances.has(key(id)) ? walletBalances.get(key(id)) : await walletBalance(id);
+  if ($('#wallet-balance') && Number(state.fundsToken) === id) $('#wallet-balance').innerHTML = known ? esc(known) : `<a href="${esc(walletPage('/token/' + id))}" target="_blank" rel="noopener">in your wallet ↗</a>`;
+}
+const updateFundsTicket = () => refreshForm($('#funds-form'));
+
+// Where the wallet brings the user back to: this page, at the open market.
+const comeBack = () => { const url = new URL(location.origin + location.pathname); if (state.market) url.searchParams.set('market', state.market); return url.href; };
+// Leaving for the wallet. For a deposit the exchange must have offered the
+// token (the wallet's page refuses otherwise): asked of the plugin, and made
+// first where it has not (the exchange's own action; anybody may ask it).
+async function goMoveFunds() {
+  const form = $('#funds-form'); if (!form || state.pending) return;
+  const kind = form.dataset.kind, id = Number(state.fundsToken), d = formDraftOf(form);
+  const got = d.amount ? await exchange.attempt('estimate', { draft: d }) : null;
+  if (got && (!got.ok || got.value.problem)) { toast(got.ok ? got.value.problem : got.error.message, 'error'); return; }
+  const move = moveFunds(kind, id, got ? got.value.amount : '', comeBack());
+  if (move.needsOffer) {
+    const offered = await exchange.attempt('offered', { token: id });
+    if (!offered.ok) { toast(offered.error.message, 'error'); return; }
+    if (!offered.value && !await run(() => exchange.call('offer', { token: id }))) return;
   }
-  const area = $('#order-estimate'); if (!area) { updateLiquidityPreview(); return; }
-  try {
-    if (state.ticket === 'margin') {
-      const form = $('#margin-form'); const p = priceTick(form.elements.price.value, m, { ...b, precision: precision(b) }, { ...q, precision: precision(q) }); const cUnit=sell?2n*p*value(m.quote_tick):2n*value(m.base_lot); const collateral=atoms(form.elements.collateral.value,precision(sell?q:b),'Collateral'); const units=unitsFromAmount(collateral,cUnit,'Collateral');
-      const face = units * (sell ? value(m.base_lot) : p * value(m.quote_tick));
-      const coll = units * (sell ? 2n * p * value(m.quote_tick) : 2n * value(m.base_lot));
-      const feeUnit = ceilDiv((sell ? value(m.base_lot) : p * value(m.quote_tick)) * value(m.fee_bps ?? state.data.fee_bps ?? 100), 10000n);
-      const advance = face - feeUnit * units;
-      area.innerHTML = estimateLine('Collateral locked', `${fmt(coll, sell ? q : b)} ${symbol(sell ? q : b)}`) + estimateLine('You receive', `${fmt(advance, sell ? b : q)} ${symbol(sell ? b : q)}`) + estimateLine('Amount owed', `${fmt(face, sell ? b : q)} ${symbol(sell ? b : q)}`) + estimateLine('Coverage', 'Collateral checked on chain') + (m.maturity ? estimateLine('Credit maturity', new Date(Number(m.maturity) * 1000).toLocaleDateString()) : '');
-    } else {
-      const form = $('#spot-form'); const amount = atoms(form.elements.amount.value || '0', precision(state.type==='limit'?b:input), 'Amount', true);
-      let expected;
-      if(state.type==='stop'){
-        const trigger=validateStopTrigger(priceTick(form.elements.price.value,m,{...b,precision:precision(b)},{...q,precision:precision(q)}),m,sell);
-        const minimum=stopMinimum(m,sell,trigger);
-        area.innerHTML=estimateLine('Trigger',`At or ${sell?'below':'above'} ${price(trigger)} ${symbol(q)}`)+estimateLine('Minimum amount at this stop price',`${fmt(minimum,input)} ${symbol(input)}`)+estimateLine('Amount reserved',`${fmt(amount,input)} ${symbol(input)}`)+estimateLine('Execution','Market order on trigger')+estimateLine('Unfilled amount','Returned automatically');
-        updateLiquidityPreview();return;
-      }else if (state.type === 'limit') {
-        const p = priceTick(form.elements.price.value, m, { ...b, precision: precision(b) }, { ...q, precision: precision(q) });
-        const total = amount ? quoteForSize(amount,p,m) : 0n;
-        area.innerHTML=estimateLine('Order value',`${fmt(total,q)} ${symbol(q)}`)+estimateLine('Size',`${fmt(amount,b)} ${symbol(b)}`)+estimateLine('Trading fee','0%');
-        updateLiquidityPreview(); return;
-      } else expected = relayOutput(m, sell, amount);
-      const slip = state.type === 'market' ? atoms(form.elements.slippage.value || '0', 2, 'Slippage', true) : 0n;
-      if (slip > 5000n) throw new Error('Slippage must be 50% or less.');
-      const minimum = expected * (10000n - slip) / 10000n;
-      area.innerHTML = estimateLine(state.type === 'market' ? 'Estimated receive' : 'At full execution', `${fmt(expected, output)} ${symbol(output)}`) + (state.type === 'market' ? estimateLine('Minimum receive', `${fmt(minimum, output)} ${symbol(output)}`) : '') + estimateLine('Settlement', 'Psibase · atomic') + estimateLine('Trading fee', '0%');
-    }
-  } catch (error) { area.innerHTML = `<span class="subtext">${esc(error.message)}</span>`; }
-  updateLiquidityPreview();
+  leaveFor(move.url);
 }
 
+// ---- the user's orders and positions of the open market
 function renderOrders() {
-  const m = market(); const { b, q } = assets(m);
-  const positions = (state.data.positions || []).filter(p => own(p) && sameMarket(p) && value(p.remaining_outgoing ?? p.refund)>0n);
-  const stops=ownStops(state.data,state.account).filter(sameMarket);
-  const openStops=stops.filter(p=>stopRemaining(p)>0n);
-  const loans = (state.data.loan_positions || []).filter(p => own(p) && sameMarket(p) && (state.data.loans||[]).some(g=>key(g.generation??g.id)===key(p.generation)));
-  $('#order-count').textContent=String(positions.length+openStops.length)+(state.data.continuations?.orders||state.data.continuations?.stops?'+':'');$('#loan-count').textContent=String(loans.length)+(state.data.continuations?.loans?'+':'');
-  let html;
-  if (state.orderTab === 'loans') {
-    html = loans.length ? `<table class="data-table"><thead><tr><th>Position</th><th>Liquidation price</th><th>Amount owed</th><th>Collateral</th><th></th></tr></thead><tbody>${loans.map(p => {
-      const g = (state.data.loans || []).find(g => key(g.generation ?? g.id) === key(p.generation)); if (!g) return '';
-      const active = g.active !== false; const long = Boolean(g.long); const debtAsset = long ? q : b;
-      const debt = active ? value(p.units) * value(g.face_unit) : value(p.units) * value(g.original_surplus ?? g.surplus) / (value(g.original_units) || 1n);
-      const collateralAsset=long?b:q;
-      return `<tr><td><span class="${long ? 'side-buy' : 'side-sell'}">${long ? 'Long' : 'Short'} ${esc(symbol(b))}</span></td><td>${esc(price(p.price ?? g.price))}</td><td>${esc(fmt(active?debt:0n, debtAsset))} ${esc(symbol(debtAsset))}${active ? '' : `<br><small>${esc(fmt(debt,debtAsset))} ${esc(symbol(debtAsset))} proceeds</small>`}</td><td>${active?`${esc(fmt(value(p.units)*value(g.collateral_unit),collateralAsset))} ${esc(symbol(collateralAsset))}`:'Released'}</td><td><button class="button small ${active ? 'subtle' : 'primary'}" data-position-action="${active ? 'repay' : 'claim'}" data-long="${long}" data-price="${esc(p.price ?? g.price)}" data-units="${esc(p.units)}" data-face="${esc(g.face_unit)}">${active ? 'Repay' : 'Close'}</button></td></tr>`;
-    }).join('')}</tbody></table>` : empty('No margin positions', 'Open a position from the Margin tab.', '◇');
-  } else {
-    html = positions.length||openStops.length ? `<table class="data-table"><thead><tr><th>Order</th><th>Price / trigger</th><th>Remaining</th><th>Status</th><th></th></tr></thead><tbody>${positions.map(p => {
-      const remaining=value(p.remaining_outgoing??p.refund);
-      const baseRemaining=p.remaining_base!==undefined?value(p.remaining_base):(p.bid?remaining*value(m.base_lot)/(value(p.price)*value(m.quote_tick)):remaining);
-      const remainder=p.active===false;
-      const amountText=baseRemaining>0n?`${fmt(baseRemaining,b)} ${symbol(b)}`:`${fmt(remaining,p.bid?q:b)} ${symbol(p.bid?q:b)}`;
-      return `<tr><td><span class="${p.bid ? 'side-buy' : 'side-sell'}">${p.bid ? 'Buy' : 'Sell'} ${esc(symbol(b))}</span><small class="order-kind">Limit</small></td><td>${esc(price(p.price))}</td><td>${esc(amountText)}</td><td><span class="order-status">${remainder?'Remainder':'Open'}</span></td><td><button class="button small subtle" data-position-action="cancel" data-bid="${Boolean(p.bid)}" data-price="${esc(p.price)}">Cancel</button></td></tr>`;
-    }).join('')}${openStops.map(p=>{
-      const input=p.sell_base?b:q,cancelable=canCancelStop(p);
-      return `<tr><td><span class="${p.sell_base?'side-sell':'side-buy'}">${p.sell_base?'Sell':'Buy'} ${esc(symbol(b))}</span><small class="order-kind">Stop market</small></td><td>${esc(price(p.trigger))}<small class="order-kind">${p.sell_base?'At or below':'At or above'}</small></td><td>${esc(fmt(stopRemaining(p),input))} ${esc(symbol(input))}</td><td><span class="order-status">${esc(stopStatus(p))}</span></td><td><button class="button small subtle" data-position-action="cancelstop" data-generation="${esc(p.generation)}" data-locked="${!cancelable}" ${cancelable?'':'disabled'}>Cancel</button></td></tr>`;
-    }).join('')}</tbody></table>` : empty('Your orders will appear here', 'Place a limit or stop order at your chosen price.', '≋');
-  }
-  const more=state.data.continuations?.[state.orderTab==='loans'?'loans':'orders'];
-  $('#orders-content').innerHTML = html+(state.orderTab==='loans'?'':renderOlderStops(m,b,q))+(more?`<div class="stop-pagination"><button class="button small ghost" data-review-positions="${state.orderTab==='loans'?'loans':'orders'}">Review more ${state.orderTab==='loans'?'margin positions':'orders'}</button></div>`:'');
+  const m = live(); if (!m) return;
+  if (!state.user) { $('#orders-content').innerHTML = empty('Your orders will appear here', 'Sign in to see your orders and positions.'); $('#order-count').textContent = '0'; $('#loan-count').textContent = '0'; return; }
+  const { orders, stops, loans, more } = state.own, armed = stops.filter(s => s.status === 'armed');
+  $('#order-count').textContent = String(orders.length + armed.length) + (more.orders || more.stops ? '+' : '');
+  $('#loan-count').textContent = String(loans.length) + (more.loans ? '+' : '');
+  const html = state.orderTab === 'loans' ? loansHtml(loans) : ordersHtml(orders, stops);
+  const kind = state.orderTab === 'loans' ? 'loans' : 'orders', hasMore = kind === 'loans' ? more.loans : more.orders, olderStops = kind === 'orders' && more.stops;
+  $('#orders-content').innerHTML = html + `<div class="stop-pagination">${hasMore ? `<button class="button small ghost" data-review-positions="${kind}">Review more ${kind === 'loans' ? 'margin positions' : 'orders'}</button>` : ''}${olderStops ? '<button class="button small ghost" data-review-positions="stops">Load older stop orders</button>' : ''}<button class="button small ghost" id="collect" title="Claims what your filled orders, liquidated loans and triggered stops pay, a bounded stretch at a time">Collect proceeds</button></div>`;
   setPending(state.pending);
 }
-
-function clearOlderStops(){state.olderStops=null;state.stopPageLoading=false;state.stopPageRequest++;}
-async function loadOlderStops(mode){
-  if(state.pending||state.stopPageLoading)return;
-  if(mode==='recent'){clearOlderStops();renderOrders();return;}
-  const before=mode==='refresh'?state.olderStops?.before:state.olderStops?state.olderStops.next_before:state.data?.stop_positions_next;
-  if(before===null||before===undefined)return;
-  const account=state.account,marketId=key(state.market),request=++state.stopPageRequest;
-  state.stopPageLoading=true;renderOrders();
-  try{
-    const page=await wallet.stops(before,100);
-    if(request!==state.stopPageRequest||account!==state.account||marketId!==key(state.market))return;
-    if(key(page.owner)!==account)throw new Error('Order response did not match the selected wallet.');
-    state.olderStops={...page,before};
-  }catch(error){toast(error.message,'error');}
-  finally{if(request===state.stopPageRequest){state.stopPageLoading=false;if(market())renderOrders();}}
+// "Collect proceeds": nothing is claimed that was not asked for. One call
+// looks at a bounded stretch of the user's rows; "Continue" goes on.
+async function collect(cursor = '') {
+  if (state.pending || !state.user) return;
+  setPending(true); toast('Collecting proceeds…', 'pending');
+  try {
+    const done = await exchange.call('settle_all', { cursor });
+    state.collect = done.next ? { next: done.next, user: state.user } : null;
+    if (done.receipt) renderRecentActions();
+    // What was looked at and claimed so far, in the plugin's words.
+    toast(done.text);
+  } catch (error) { toast(error.message || String(error), 'error'); }
+  finally { setPending(false); renderCollect(); }
 }
-function renderOlderStops(m,b,q){
-  const page=state.olderStops,next=page?page.next_before:state.data.stop_positions_next;
-  if(!page&&(next===null||next===undefined))return '';
-  let html='';
-  if(page){
-    const rows=ownStops(page,state.account).filter(sameMarket);
-    html=`<div class="older-orders-heading">Older stop orders</div>${rows.length?`<table class="data-table"><thead><tr><th>Order</th><th>Trigger</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>${rows.map(p=>{
-      const input=p.sell_base?b:q,output=p.sell_base?q:b,paid=stopPayouts(p),armed=p.status==='armed';
-      const receipt=[paid.output?`${fmt(paid.output,output)} ${symbol(output)} received`:'',paid.input?`${fmt(paid.input,input)} ${symbol(input)} returned`:''].filter(Boolean).map(esc).join('<br>');
-      const amount=armed?`${esc(fmt(stopRemaining(p),input))} ${esc(symbol(input))}`:receipt||'—';
-      const action=armed?`<button class="button small subtle" data-position-action="cancelstop" data-generation="${esc(p.generation)}" data-locked="${!canCancelStop(p)}">Cancel</button>`:(paid.input||paid.output)?`<button class="button small subtle" data-release-stop="${esc(p.generation)}">Return to balance</button>`:'';
-      return `<tr><td><span class="${p.sell_base?'side-sell':'side-buy'}">${p.sell_base?'Sell':'Buy'} ${esc(symbol(b))}</span><small class="order-kind">Stop market</small></td><td>${esc(price(p.trigger,m))}</td><td>${amount}</td><td><span class="order-status">${esc(stopStatus(p))}</span></td><td>${action}</td></tr>`;
-    }).join('')}</tbody></table>`:'<p class="older-orders-empty">No orders in this page for the selected market.</p>'}`;
-  }
-  const locked=String(state.stopPageLoading);
-  return html+`<div class="stop-pagination">${next===null||next===undefined?'':`<button class="button small ghost" data-stop-page="next" data-locked="${locked}">${state.stopPageLoading?'Loading…':page?'Next older orders':'Load older orders'}</button>`}${page?`<button class="button small ghost" data-stop-page="refresh" data-locked="${locked}">Refresh older orders</button><button class="button small ghost" data-stop-page="recent" data-locked="${locked}">Back to recent orders</button>`:''}</div>`;
-}
-
-
-function renderBalances() {
-  if(!state.account){$('#balances').innerHTML='<tr><td colspan="5">Connect your Psibase account to view your assets.</td></tr>';return;}
-  $('#available-balance-label').textContent='Available shown';
-  $('#balances-subtitle').textContent='Wallet and trading cash are exact at their last query. Available and reserved amounts shown include current-market positions and recent stop orders; other positions can add proceeds.';
-  const live=new Map((state.data?.balances||[]).map(row=>[key(row.token??row.token_id),row]));
-  const rows=mergeRows(mergeRows(state.assetsPage.rows,[...state.extraAssets.values()],r=>key(r.token??r.token_id)),[...live.values()],r=>key(r.token??r.token_id));
-  $('#balances').innerHTML=rows.map(row=>{
-    const id=key(row.token??row.token_id),t=token(id),fresh=live.has(id),shown=fresh?available(id):value(row.spendable??value(row.incoming)+value(row.outgoing));
-    return `<tr><td><div class="asset-name">${coin(t)}<div><strong>${esc(symbol(t))}</strong><small>Native token #${esc(id)}</small></div></div></td><td>${esc(fmt(row.wallet,t))}</td><td>${esc(fmt(shown,t))}</td><td class="committed-amount">${fresh?esc(fmt(committed(id),t)):'—'}</td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
-  }).join('')||'<tr><td colspan="5">No assets in this page.</td></tr>';
-  $('#more-assets').hidden=!state.assetsPage.next;$('#more-assets').disabled=state.assetsPage.loading;
-  $('#asset-page-note').textContent=`${rows.length} assets shown${state.assetsPage.next?' · More available':''}. Extra asset pages keep their last-read values until refreshed.`;
-}
-function renderMarketList() {
-  $('#market-list').innerHTML = catalogMarkets().map(m => {
-    const { b, q } = assets(m);
-    const credit = creditStatus(m);
-    return `<tr><td><div class="asset-name">${coin(b)}<div><strong>${esc(symbol(b))} / ${esc(symbol(q))} · #${esc(m.id)} <span class="market-mode ${credit.enabled ? 'enabled' : 'spot-only'}">${esc(credit.label)}</span></strong><small>Min ${esc(fmt(m.base_lot, b))} ${esc(symbol(b))} · price step ${esc(price(1n, m))} ${esc(symbol(q))}</small></div></div></td><td>${esc(relayPrice(m, { ...b, precision: precision(b) }, { ...q, precision: precision(q) }))}</td><td>${esc(fmt(m.x, b))} ${esc(symbol(b))}</td><td>${esc(fmt(m.y, q))} ${esc(symbol(q))}</td><td>${orderSpread(levels(m),m) ? esc(price(orderSpread(levels(m),m).ticks,m)) : "—"}</td><td><button class="button small subtle" data-select-market="${esc(m.id)}">Trade →</button></td></tr>`;
-  }).join('') || '<tr><td colspan="6" style="text-align:center;padding:35px;color:var(--muted)">Supply liquidity to create the first market.</td></tr>';
+function renderCollect() {
+  const more = state.collect && state.collect.user === state.user ? state.collect : null;
+  $('#funding-progress').hidden = !more;
+  if (more) $('#funding-progress-note').textContent = 'More of your positions may pay something. Each step looks at up to 16 of them and claims those that do, in one transaction.';
 }
 function renderEarn() {
-  const m = market(); const { b, q } = assets(m);
-  const credit = creditStatus(m);
-  const lendSubmit = $('#lend-form button[type=submit]');
-  lendSubmit.dataset.locked = String(!credit.enabled);
-  lendSubmit.disabled = state.pending || !state.account || !credit.enabled;
-  $('#lend-eligibility').textContent = credit.reason;
-  $('#lend-eligibility').hidden = credit.enabled;
-  const liquiditySubmit = $('#liquidity-form button[type=submit]');
-  liquiditySubmit.dataset.locked = String(fundingPaused(m));
-  liquiditySubmit.disabled = state.pending || !state.account || fundingPaused(m);
-  const cells = [b, q].map((t, i) => `<div class="stat-cell"><small>${esc(symbol(t))} cash available</small><strong>${esc(fmt(i ? m.vault_quote : m.vault_base, t, i ? 2 : 5))}</strong><small class="unit">${esc(symbol(t))}</small></div>`).join('');
-  $('#vault-stats').innerHTML = `<div class="vault-summary">${cells}</div>`;
-  $('#lend-asset').options[0].textContent = symbol(q); $('#lend-asset').options[1].textContent = symbol(b);
-  $('#lend-token').textContent = $('#lend-asset').value === 'true' ? symbol(b) : symbol(q);
-  $('#liquidity-token').textContent=symbol(b);
-  $('#relay-stats').innerHTML = `<div class="relay-summary"><div class="stat-cell"><small>${esc(symbol(b))} reserve</small><strong>${esc(fmt(m.x, b, 5))}</strong></div><div class="stat-cell"><small>${esc(symbol(q))} reserve</small><strong>${esc(fmt(m.y, q, 2))}</strong></div></div>`;
-  const lenders = (state.data.lenders || []).filter(p => own(p) && sameMarket(p) && value(p.shares));
-  $('#lender-positions').innerHTML = lenders.length ? lenders.map(p => {
-    const base = Boolean(p.base); const t = base ? b : q;
-    const supply = value(base ? m.lending_base : m.lending_quote) || 1n;
-    const nav = value(base ? m.vault_base : m.vault_quote) + value(base ? m.debt_base : m.debt_quote);
-    return `<div class="position-item"><div>${esc(fmt(value(p.shares) * nav / supply, t))} ${esc(symbol(t))}<small>Your lending balance</small></div><button class="button small subtle" data-position-action="unlend" data-base="${base}" data-shares="${esc(p.shares)}">Withdraw</button></div>`;
-  }).join('') : '<span class="subtext">You have no lending balance in this market.</span>';
-  const position = (state.data.relay_shares || []).find(p => own(p) && sameMarket(p));
-  $('#relay-position').innerHTML = position && value(position.shares) ? `<div class="position-item"><div>${esc(fmt(value(position.shares)*value(m.x)/value(m.lp_supply),b))} ${esc(symbol(b))}<small>+ ${esc(fmt(value(position.shares)*value(m.y)/value(m.lp_supply),q))} ${esc(symbol(q))} supplied</small></div><button class="button small subtle" data-position-action="remliq" data-shares="${esc(position.shares)}">Remove</button></div>` : '<span class="subtext">You have no market-making liquidity in this market.</span>';
+  const m = live(); if (!m) return;
+  const b = m.base, q = m.quote;
+  $('#vault-stats').innerHTML = `<div class="vault-summary">${[m.vault_base_text, m.vault_quote_text].map((text, i) => `<div class="stat-cell"><small>${esc(i ? q.symbol : b.symbol)} cash available</small><strong>${esc(text)}</strong>${m.maturity_text ? `<small class="unit">term ends ${esc(m.maturity_text)}</small>` : ''}</div>`).join('')}</div>`;
+  $('#relay-stats').innerHTML = `<div class="relay-summary"><div class="stat-cell"><small>${esc(b.symbol)} reserve</small><strong>${esc(m.base_reserve_text)}</strong></div><div class="stat-cell"><small>${esc(q.symbol)} reserve</small><strong>${esc(m.quote_reserve_text)}</strong></div></div>`;
+  $('#lender-positions').innerHTML = state.own.lending.map((p, at) => shareHtml(p, 'lending', at)).join('') || '<span class="subtext">You have no lending balance in this market.</span>';
+  $('#relay-position').innerHTML = state.own.liquidity.map((p, at) => shareHtml(p, 'liquidity', at)).join('') || '<span class="subtext">You have no market-making liquidity in this market.</span>';
+  setPending(state.pending);
+  // The two tickets of this screen, laid out once for a market and a vault.
+  const laid = `${m.id}:${state.lendBase}:${m.no_credit}:${state.user || ''}`;
+  if ($('#lend-ticket').dataset.laid !== laid) { $('#lend-ticket').dataset.laid = laid; renderEarnForms(); }
 }
-function updateLiquidityPreview() {
-  const m = market(); if (!m) return;
-  const { b, q } = assets(m);
-  try {
-    const baseAmount = atoms($('#liquidity-form input[name=amount]').value || '0', precision(b), 'Amount', true);
-    const shares = ownershipForDeposit(baseAmount, m);
-    const supply = value(m.lp_supply) || 1n;
-    $('#liquidity-preview').innerHTML = estimateLine('Required base', `${fmt(ceilDiv(shares * value(m.x), supply), b)} ${symbol(b)}`) + estimateLine('Required quote', `${fmt(ceilDiv(shares * value(m.y), supply), q)} ${symbol(q)}`);
-  } catch (error) { $('#liquidity-preview').textContent = error.message; }
+async function renderEarnForms() {
+  const [lend, liquidity] = await Promise.all([askForm(draft('lend', { side: state.lendBase })), askForm(draft('add_liquidity'))]);
+  putForm($('#lend-ticket'), 'lend-form', lend, { css: 'padded-form' });
+  putForm($('#liquidity-ticket'), 'liquidity-form', liquidity, { css: 'padded-form', ids: { estimate: 'liquidity-preview' } });
 }
 
-async function showFunds(mode, id) {
-  const seq=++state.fundsSequence,owner=state.account;
-  try{const row=await loadAsset(id);if(!row||seq!==state.fundsSequence||owner!==state.account)return;}catch(error){toast(error.message,'error');return;}
-  state.ticket=mode;state.fundsToken=key(id);
-  document.querySelectorAll('[data-ticket]').forEach(el=>el.classList.toggle('active',el.dataset.ticket===mode));
-  if($('#account-dialog').open)$('#account-dialog').close();
-  setView('trade');renderTicket();
-  $('#ticket-content').scrollIntoView({behavior:'smooth',block:'nearest'});
+// ---- dialogs: each a ticket of its own, estimated by the plugin
+const MODAL_FORMS = { create_market: 'create-form', repay: 'repay-form' };
+// A ticket in the dialog: a new market, or a row's (a repayment, lending
+// taken back, liquidity removed), as the plugin lays it out for the row.
+async function openModal(asked, { keep = false } = {}) {
+  const form = await askForm(asked), id = MODAL_FORMS[form.kind] || 'shares-form';
+  $('#modal-title').textContent = form.title;
+  if (!$('#modal').open) $('#modal').showModal();
+  return putForm($('#modal-content'), id, form, { keep, css: 'modal-form', ids: { estimate: 'modal-estimate' }, known: form.kind === 'create_market' ? knownTokens() : [] });
 }
-function renderFunds() {
-  const deposit=state.ticket==='deposit';
-  const tokens=knownTokens();
-  if(!tokens.some(t=>key(t.id)===key(state.fundsToken)))state.fundsToken=key(market()?.quote??tokens[0]?.id);
-  const t=token(state.fundsToken);
-  $('#ticket-heading').textContent=deposit?'Deposit funds':'Withdraw funds';
-  if(!state.account){$('#ticket-content').innerHTML=`<div class="ticket-body"><div class="wallet-empty"><span>◎</span><h3>Your tokens. Your account.</h3><p>Connect your Psibase account to ${deposit?'deposit into':'withdraw from'} the exchange.</p><button class="button primary" data-connect>Connect account</button></div></div>`;return;}
-  $('#ticket-content').innerHTML=`<form id="funds-form" class="ticket-body" data-mode="${deposit?'deposit':'withdraw'}"><p class="funds-intro">${deposit?'Move tokens from your wallet to your available exchange balance.':'Return available tokens to your wallet.'}</p><label>Token<select name="token" id="funds-token">${tokens.map(t=>`<option value="${esc(t.id)}" ${key(t.id)===key(state.fundsToken)?'selected':''}>${esc(symbol(t))}</option>`).join('')}</select></label><div class="available-row"><span>${deposit?'Wallet balance':'Available shown'}</span><strong id="funds-available">${esc(fmt(deposit?balance(t.id).wallet:available(t.id),t))} ${esc(symbol(t))}</strong></div><label>Amount<div class="input-wrap"><input name="amount" inputmode="decimal" placeholder="0.00" required><span>${esc(symbol(t))}</span></div></label><div class="percentage-row">${[25,50,75,100].map(n=>`<button type="button" data-funds-percent="${n}">${n}%</button>`).join('')}</div><div class="estimate-box">${estimateLine('From',deposit?`@${state.account} wallet`:'Exchange balance')}${estimateLine('To',deposit?'Exchange balance':`@${state.account} wallet`)}${estimateLine('Network','Psibase')}</div><button class="button primary" type="submit">${deposit?'Continue to Tokens':'Withdraw '+esc(symbol(t))}</button><p class="help-inline">${deposit?'Tokens reviews the amount and destination before you authorize. You can choose Trust exchange there to remember permission on this browser.':'Funds committed to open orders or collateral must first be released by cancelling an order or repaying a loan.'}</p><a class="wallet-shortcut" href="${esc(siblingUrl(null,'homepage','/tokens'))}">Open Tokens wallet ↗</a></form>`;
+const showCreate = () => openModal(draft('create_market'));
+// A row's own action: the plugin's ticket for it, sent, or opened where a
+// figure is asked first.
+const rowAction = action => action.form ? openModal(action.draft) : place(action.draft);
+
+// ---- the account dialog
+function renderBalances() {
+  if (!state.user) { $('#balances').innerHTML = '<tr><td colspan="5">Sign in to view your assets.</td></tr>'; return; }
+  const ids = assetTokens();
+  $('#balances').innerHTML = ids.map(id => {
+    const t = token(id), held = state.funds.get(key(id)), reserved = state.reserved.get(key(id)), wallet = walletBalances.get(key(id));
+    return `<tr><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}</strong><small>Token #${esc(id)}</small></div></div></td><td>${wallet ? esc(wallet) : `<a href="${esc(walletPage('/token/' + id))}" target="_blank" rel="noopener">in your wallet ↗</a>`}</td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
+  }).join('') || '<tr><td colspan="5">No assets yet: open a market, or find a token by its number.</td></tr>';
+  $('#asset-page-note').textContent = `${ids.length} assets shown: the tokens of the markets this page has read, and those you looked up. Reserved is of the open market${live() ? ` (${live().pair})` : ''}.`;
+  for (const id of ids) if (!walletBalances.has(key(id))) walletBalance(id).then(text => { if (text && $('#account-dialog').open) renderBalances(); });
+}
+async function findAsset(text) {
+  // What was typed is the plugin's to read, or to refuse in its words.
+  const found = await exchange.call('token_typed', { id: text }), id = found.id;
+  state.tokens.set(key(id), found); state.extraAssets.add(key(id));
+  await readFunds([id]); renderBalances();
+  return found;
+}
+const positionCalls = { orders: 'orders', stops: 'stops', loans: 'loans', lenders: 'lending', liquidity: 'liquidity' };
+const positionScope = () => `${state.user || ''}:${$('#position-kind').value}:${$('#position-market').value.trim()}`;
+async function loadOwnPositions(more = false) {
+  if (!state.user) return;
+  const kind = $('#position-kind').value, filter = $('#position-market').value.trim(), view = state.positions;
+  // (A market's number as typed is the plugin's to read, or to refuse.)
+  const named = filter ? await exchange.attempt('market_typed', { market: filter }) : null;
+  if (named && !named.ok) { toast(named.error.message, 'error'); return; }
+  const scope = positionScope();
+  if (!more || view.scope !== scope) Object.assign(view, { rows: [], more: null, read: false, scope });
+  if (view.loading) return;
+  view.loading = true; renderOwnPositions();
+  const page = first(100, more ? view.more : null);
+  const got = await exchange.attempt(positionCalls[kind], kind === 'stops' ? { page } : { market: u64(named?.value.id ?? 0), page });
+  view.loading = false;
+  if (scope !== positionScope()) return;
+  if (got.ok) { view.rows.push(...got.value.edges.map(e => e.node)); view.more = got.value.pageInfo.hasNextPage ? got.value.pageInfo.endCursor : null; view.read = true; view.block = got.value.block; }
+  else toast(got.error.message, 'error');
+  renderOwnPositions();
+}
+function renderOwnPositions() {
+  const view = state.positions, kind = $('#position-kind').value, filter = $('#position-market').value.trim();
+  $('#position-page-note').textContent = view.loading ? 'Reading your positions…' : view.read ? `${view.rows.length} positions read${view.more ? ' · more available' : ''}${view.block ? ` · as of block ${view.block}` : ''}.` : 'Choose a position type and read your positions.';
+  $('#more-positions').hidden = !view.more; $('#more-positions').disabled = view.loading;
+  const shown = kind === 'stops' && filter ? view.rows.filter(row => key(row.market) === filter) : view.rows;
+  if (kind === 'stops' && filter) $('#position-page-note').textContent += ' Stop orders are listed for all markets; this filter applies to the rows read.';
+  $('#own-position-rows').innerHTML = shown.length ? `<table class="data-table"><thead><tr><th>Market</th><th>Position</th><th>Amount / status</th><th></th></tr></thead><tbody>${shown.map(row => positionHtml(row, view.rows.indexOf(row))).join('')}</tbody></table>` : view.read ? empty('No positions here', 'Choose another market or position type.') : '';
   setPending(state.pending);
 }
-function showCreate() {
-  const options = (state.data?.tokens || []).map(t => `<option value="${esc(t.id)}">${esc(symbol(t))} · native token #${esc(t.id)}</option>`).join('');
-  const current = market();
-  const base = current ? token(current.base) : state.data?.tokens?.[0];
-  const quote = current ? token(current.quote) : state.data?.tokens?.find(t => key(t.id) !== key(base?.id));
-  $('#modal-title').textContent = 'Create a new market';
-  $('#modal-content').innerHTML = `<form id="create-form" class="modal-form"><div class="asset-action-note">Choose two assets and supply the initial buy and sell liquidity. You can create an independent market even when the same pair is already listed.</div><datalist id="native-token-options">${options}</datalist><div class="row"><label>Base token ID<input name="base" inputmode="numeric" list="native-token-options" value="${esc(base?.id || '')}" required><small id="create-base-info">${esc(base ? `${symbol(base)} · ${precision(base)} decimal places` : 'Enter any native token ID')}</small></label><label>Quote token ID<input name="quote" inputmode="numeric" list="native-token-options" value="${esc(quote?.id || '')}" required><small id="create-quote-info">${esc(quote ? `${symbol(quote)} · ${precision(quote)} decimal places` : 'Enter any native token ID')}</small></label></div><div class="row"><label>Base reserve<input name="base_amount" inputmode="decimal" placeholder="1.0" required></label><label>Quote reserve<input name="quote_amount" inputmode="decimal" placeholder="100.0" required></label></div><div class="row"><label>Minimum order size<input name="min_size" inputmode="decimal" value="${esc(base?fmt(current?.base_lot||10000,base).replace(/,/g,''):'0.0001')}" required></label><label>Price increment<input name="price_step" inputmode="decimal" value="${esc(current?price(1n,current).replace(/,/g,''):'1')}" required></label></div><p class="small-note" style="padding:0">Both assets must be available in your trading balance. You set the starting price with the amounts you supply. Margin is available when the selected assets are eligible.</p><button class="button primary" type="submit">Create market</button></form>`;
-  $('#modal').showModal();
+function reviewPositions(kind, filter = key(state.market)) {
+  $('#position-kind').value = kind; $('#position-market').value = kind === 'stops' ? '' : filter;
+  $('#account-dialog').showModal(); selectAccountTab('positions');
 }
-function showShares(action, data) {
-  const m=market(),{b,q}=assets(m),base=data.base==='true',t=base?b:q;
-  const supply=value(base?m.lending_base:m.lending_quote),nav=value(base?m.vault_base:m.vault_quote)+value(base?m.debt_base:m.debt_quote);
-  const maximum=action==='unlend'?value(data.shares)*nav/(supply||1n):0n;
-  $('#modal-title').textContent = action === 'remliq' ? 'Remove liquidity' : `Withdraw ${symbol(t)}`;
-  $('#modal-content').innerHTML = `<form id="shares-form" class="modal-form" data-method="${action}" data-base="${esc(data.base ?? '')}" data-owned="${esc(data.shares)}"><div class="asset-action-note">${action === 'remliq' ? 'Choose the portion of your supplied liquidity to remove. Outstanding loans must remain fully backed.' : 'Withdrawals use available cash. Funds lent to borrowers become available when loans are repaid.'}</div><label>${action==='remliq'?'Portion to remove':'Amount to withdraw'}<div class="input-wrap"><input name="amount" inputmode="decimal" value="${action==='remliq'?'100':decimal(maximum,precision(t),precision(t),false)}" required><span>${action==='remliq'?'%':esc(symbol(t))}</span></div></label><div id="withdraw-estimate" class="estimate-box"></div><button class="button primary" type="submit">${action === 'remliq' ? 'Remove liquidity' : 'Withdraw'}</button></form>`;
-  updateWithdrawalPreview();
-  $('#modal').showModal();
+// ---- "your account at this app" (/account): the trading balances and the history
+function renderAccountView() {
+  const asked = accountRoute(location.pathname, location.search)?.token;
+  if (asked && !state.tokens.has(asked)) state.extraAssets.add(asked);
+  const ids = assetTokens();
+  $('#account-balances').innerHTML = !state.user ? '<tr><td colspan="5">Sign in to see what the exchange holds for you.</td></tr>' : ids.map(id => {
+    const t = token(id), held = state.funds.get(key(id)), reserved = state.reserved.get(key(id));
+    return `<tr data-account-token="${esc(id)}"${asked === key(id) ? ' class="asked-for"' : ''}><td><div class="asset-name">${coin(t)}<div><strong>${esc(t.symbol)}</strong><small>Token #${esc(id)}</small></div></div></td><td>${held ? esc(held.held_text) : '—'}</td><td class="committed-amount">${reserved ? esc(reserved.text) + (reserved.more ? '+' : '') : '—'}</td><td><a data-wallet-account href="${esc(walletAccount(id))}">this account in your wallet ↗</a></td><td><div class="balance-buttons"><button class="button ghost" data-funds="deposit" data-token="${esc(id)}">Deposit</button><button class="button ghost" data-funds="withdraw" data-token="${esc(id)}">Withdraw</button></div></td></tr>`;
+  }).join('') || '<tr><td colspan="5">No trading balance yet: open a market, then deposit.</td></tr>';
+  $('#account-balances-note').innerHTML = `${account(thisApp(), { app: true })} holds these for you in the token ledger ${account('tokens2', { app: true })}, which is your wallet. Reserved is of the open market${live() ? ` (${esc(live().pair)})` : ''}.`;
+  renderHistory();
 }
-function withdrawalOwnership(form) {
-  const m=market(),{b,q}=assets(m);
-  if(form.dataset.method==='remliq') {
-    const percent=atoms(form.elements.amount.value,2,'Percentage');
-    if(percent>10000n)throw new Error('Choose a percentage up to 100%.');
-    const owned=value(form.dataset.owned)*percent/10000n;
-    if(!owned)throw new Error('This amount is too small to withdraw.');
-    return owned;
-  }
-  const base=form.dataset.base==='true',t=base?b:q;
-  return ownershipForWithdrawal(atoms(form.elements.amount.value,precision(t)),form.dataset.owned,base?m.lending_base:m.lending_quote,value(base?m.vault_base:m.vault_quote)+value(base?m.debt_base:m.debt_quote));
+const historyScope = () => `${state.user || ''}:${$('#history-market').value === 'open' ? key(state.market) : ''}`;
+async function readHistory(more = false) {
+  if (!state.user) return;
+  const view = state.history, scope = historyScope();
+  if (!more || view.scope !== scope) Object.assign(view, { rows: [], more: null, read: false, scope });
+  if (view.loading) return;
+  view.loading = true; renderHistory();
+  const got = await exchange.attempt('history', { market: u64(scope.split(':')[1] || 0), page: first(100, more ? view.more : null) });
+  view.loading = false;
+  if (scope !== historyScope()) return;
+  if (got.ok) {
+    // (A row that arrived by its event while this was read is on top already and has no cursor: it is not added twice.)
+    const have = new Set(view.rows.map(r => r.id).filter(Boolean));
+    view.rows.push(...got.value.edges.map(e => e.node).filter(r => !have.has(r.id)));
+    view.more = got.value.pageInfo.hasNextPage ? got.value.pageInfo.endCursor : null; view.read = true;
+  } else toast(got.error.message, 'error');
+  renderHistory();
 }
-function updateWithdrawalPreview() {
-  const form=$('#shares-form');if(!form)return;
-  const m=market(),{b,q}=assets(m);
-  try {
-    const owned=withdrawalOwnership(form);
-    if(form.dataset.method==='remliq')$('#withdraw-estimate').innerHTML=estimateLine('You receive',`${fmt(owned*value(m.x)/value(m.lp_supply),b)} ${symbol(b)}`)+estimateLine('Plus',`${fmt(owned*value(m.y)/value(m.lp_supply),q)} ${symbol(q)}`);
-    else {const base=form.dataset.base==='true',t=base?b:q;const supply=value(base?m.lending_base:m.lending_quote),nav=value(base?m.vault_base:m.vault_quote)+value(base?m.debt_base:m.debt_quote);$('#withdraw-estimate').innerHTML=estimateLine('You receive',`${fmt(owned*nav/supply,t)} ${symbol(t)}`);}
-  }catch(error){$('#withdraw-estimate').textContent=error.message;}
+// A new row of the user's history, whole, as it happens: put on top; nothing is read again.
+function historyAdded(row) {
+  const view = state.history, market = view.scope?.split(':')[1];
+  if (!view.read || view.scope !== historyScope() || (market && key(row.market) !== market)) return;
+  view.rows.unshift({ ...row, fresh: true });
+  renderHistory();
 }
-function showRepay(data) {
-  const m=market(),{b,q}=assets(m),t=data.long==='true'?q:b;
-  $('#modal-title').textContent = 'Repay margin loan';
-  $('#modal-content').innerHTML = `<form id="repay-form" class="modal-form" data-long="${esc(data.long)}" data-price="${esc(data.price)}" data-face="${esc(data.face)}"><div class="asset-action-note">Repay the amount owed and release collateral. The financing charge is included.</div><label>Amount to repay<div class="input-wrap"><input name="amount" inputmode="decimal" value="${decimal(value(data.units)*value(data.face),precision(t),precision(t),false)}" required><span>${esc(symbol(t))}</span></div></label><small>Repayment increment ${esc(fmt(data.face,t))} ${esc(symbol(t))}</small><button class="button primary" type="submit">Repay & release collateral</button></form>`;
-  $('#modal').showModal();
+function renderHistory() {
+  const view = state.history;
+  $('#history-rows').innerHTML = historyHtml(view.rows)
+    || `<tr><td colspan="7">${!state.user ? 'Sign in to see your history.' : view.loading ? 'Reading…' : view.read ? 'Nothing yet: your trades, orders and the rest appear here as you make them.' : ''}</td></tr>`;
+  $('#more-history').hidden = !view.more;
+  $('#history-note').textContent = view.read ? `${view.rows.length} shown${view.more ? ', older ones below' : ''}.` : '';
 }
-function setView(view) {
-  for (const name of ['trade', 'lend', 'markets']) $(`#${name}-view`).hidden = name !== view;
+
+// ---- is news of the chain arriving (the footer's line)
+// The plugin says what it heard; the age counts up by this page's clock.
+async function readLiveness() {
+  const got = await exchange.attempt('liveness', {});
+  if (got.ok) { state.liveness = got.value; state.heardAt = Date.now() - Number(got.value.quiet_ms ?? 0); }
+  drawLiveness();
+}
+function drawLiveness() {
+  const line = livenessLine(state.liveness, state.heardAt ? Date.now() - state.heardAt : 0), el = $('#liveness');
+  if (el.textContent !== line.text) el.textContent = line.text;
+  el.className = `liveness ${line.state}`; el.dataset.state = line.state; el.dataset.head = state.liveness?.head ?? '';
+}
+
+function selectAccountTab(tab) {
+  state.accountTab = tab;
+  for (const name of ['assets', 'positions', 'history', 'security']) $(`#account-${name}`).hidden = name !== tab;
+  document.querySelectorAll('[data-account-tab]').forEach(el => el.classList.toggle('active', el.dataset.accountTab === tab));
+  if (tab === 'assets') { renderBalances(); readFunds(); }
+  if (tab === 'positions') { renderOwnPositions(); if (!state.positions.read || state.positions.scope !== positionScope()) loadOwnPositions(); }
+  if (tab === 'history') renderRecentActions();
+}
+// What this account sent from this device: the plugin's own record (kept by
+// the host, for the device), read when it is shown. The page keeps none.
+async function renderRecentActions() {
+  if (!$('#account-dialog').open || state.accountTab !== 'history') return;
+  const got = state.user ? await exchange.attempt('recent', { page: first(100) }) : null;
+  $('#recent-actions').innerHTML = sentHtml(got?.ok ? got.value.edges.map(e => e.node) : []);
+}
+
+// ---- moving about
+function setView(view, { address = true } = {}) {
+  state.view = view;
+  for (const name of ['trade', 'lend', 'markets', 'account']) $(`#${name}-view`).hidden = name !== view;
+  // The account view has an address of its own (/account), which the wallet links to.
+  if (address && (view === 'account') !== !!accountRoute(location.pathname, location.search)) history.pushState(null, '', viewUrl(location.href, view));
+  if (view === 'account') { renderAccountView(); readFunds(); if (!state.history.read || state.history.scope !== historyScope()) readHistory(); }
   document.querySelectorAll('[data-view]').forEach(button => button.classList.toggle('active', button.dataset.view === view));
-  if(view==='trade'&&market()){renderChart();if(state.bookView==='trades')loadTrades(market().id);if(state.chart==='price')loadCandles(market().id);}
+  if (view === 'trade' && live()) { previousChartSignature = ''; renderChart(); if (state.bookView === 'trades') readTrades(); if (state.chart === 'price') readCandles(); }
 }
 async function selectMarket(id) {
-  if(state.pending)return;
-  try{const numeric=integer(id,'Market ID'),point=await api(`/market?market=${encodeURIComponent(String(numeric))}`);if(!point.market)throw new Error('Market not found.');cacheMetadata(point);
-    state.pointMarkets.set(key(point.market.id),point.market);
-    clearOlderStops();state.bookPages.clear();state.market=String(numeric);history.replaceState(null,'',marketUrl(location.href,state.market));state.privateEpoch++;state.fundsSequence++;state.fundingContinue=null;renderFundingProgress();state.data=null;portfolio=projectPortfolio(null,null);$('#ticket-content').dataset.ready='';clearPrivateView();
-    if($('#account-dialog').open)$('#account-dialog').close();await refresh();setView('trade');
-  }catch(error){toast(error.message,'error');}
+  if (state.pending) return false;
+  // What was typed is the plugin's to read, or to refuse in its words.
+  const named = await exchange.attempt('market_typed', { market: String(id) });
+  if (!named.ok) { toast(named.error.message, 'error'); return false; }
+  if (!await openMarket(key(named.value.id))) return false;
+  history.replaceState(null, '', marketUrl(location.href, state.market));
+  if ($('#account-dialog').open) $('#account-dialog').close();
+  setView('trade');
+  return true;
+}
+async function showFunds(mode, id) {
+  state.ticket = mode; state.fundsToken = key(id);
+  document.querySelectorAll('[data-ticket]').forEach(el => el.classList.toggle('active', el.dataset.ticket === mode));
+  if ($('#account-dialog').open) $('#account-dialog').close();
+  setView('trade'); await renderTicket({ keep: false }); readFunds([Number(id)]);
+  $('#ticket-content').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
-function viewDraft(){
-  const form=$('#ticket-content form');
-  const fields={};if(form)for(const input of form.elements)if(input.name&&input.type!=='file')fields[input.name]=input.value;
-  return {account:state.account,market:key(state.market),ticket:state.ticket,type:state.type,side:state.side,fundsToken:state.fundsToken,fields,accountTab:state.accountTab,positionKind:$('#position-kind').value,positionMarket:$('#position-market').value,accountOpen:$('#account-dialog').open,chart:state.chart,interval:state.interval};
+// ---- a draft kept across a visit to the sign-in page (or the wallet)
+function viewDraft() {
+  const form = $('#ticket-content form');
+  const fields = {}; if (form) for (const input of form.elements) if (input.name && input.type !== 'file') fields[input.name] = input.value;
+  return { account: state.user, market: key(state.market || ''), ticket: state.ticket, type: state.type, side: state.side, fundsToken: state.fundsToken, fields, accountTab: state.accountTab, positionKind: $('#position-kind').value, positionMarket: $('#position-market').value, accountOpen: $('#account-dialog').open, chart: state.chart, interval: state.interval };
 }
-function rememberDraft(intent){
-  try{sessionStorage.setItem('relay-wallet-return',JSON.stringify({...state.pendingDraft||viewDraft(),intent,label:state.pendingLabel}));}catch{}
+function rememberDraft() { try { sessionStorage.setItem('relay-draft', JSON.stringify(viewDraft())); } catch {} }
+function storedDraft() { try { return JSON.parse(sessionStorage.getItem('relay-draft') || 'null'); } catch { return null; } }
+async function restoreDraft() {
+  const kept = storedDraft(); sessionStorage.removeItem('relay-draft');
+  // Somebody else's draft is not shown: a draft made signed out is anybody's.
+  if (!kept || (kept.account && kept.account !== state.user)) return;
+  state.ticket = ['spot', 'margin', 'deposit', 'withdraw'].includes(kept.ticket) ? kept.ticket : 'spot';
+  state.type = ['market', 'limit', 'stop'].includes(kept.type) ? kept.type : 'market';
+  state.side = kept.side === 'sell' ? 'sell' : 'buy'; state.fundsToken = kept.fundsToken;
+  if (CANDLE_INTERVALS.includes(kept.interval)) { state.interval = kept.interval; $('#candle-resolution').value = String(kept.interval); }
+  if (['price', 'depth'].includes(kept.chart)) { state.chart = kept.chart; document.querySelectorAll('[data-chart]').forEach(el => el.classList.toggle('active', el.dataset.chart === kept.chart)); }
+  document.querySelectorAll('[data-ticket]').forEach(el => el.classList.toggle('active', el.dataset.ticket === state.ticket));
+  await renderTicket({ keep: false });
+  const form = $('#ticket-content form');
+  if (form) for (const [name, value] of Object.entries(kept.fields || {})) { const field = form.elements.namedItem(name); if (field && typeof value === 'string') field.value = value; }
+  updateEstimates();
+  if (['orders', 'stops', 'loans', 'lenders', 'liquidity'].includes(kept.positionKind)) $('#position-kind').value = kept.positionKind;
+  if (typeof kept.positionMarket === 'string') $('#position-market').value = kept.positionMarket;
+  if (kept.accountOpen && state.user) { $('#account-dialog').showModal(); selectAccountTab(kept.accountTab || 'assets'); }
+  if (kept.account || Object.values(kept.fields || {}).some(Boolean)) toast('Your draft is as you left it. Review it before sending.');
 }
-function restoreDraft(){
-  const raw=sessionStorage.getItem('relay-wallet-return');sessionStorage.removeItem('relay-wallet-return');
-  if(!raw)return null;
-  try{const draft=JSON.parse(raw);if(draft.account&&draft.account!==state.account)return null;if(state.data?.markets?.some(m=>key(m.id)===draft.market))state.market=draft.market;state.ticket=['spot','margin','deposit','withdraw'].includes(draft.ticket)?draft.ticket:'spot';state.type=['market','limit','stop'].includes(draft.type)?draft.type:'market';state.side=draft.side==='sell'?'sell':'buy';state.fundsToken=draft.fundsToken;if(CANDLE_INTERVALS.includes(draft.interval)){state.interval=draft.interval;$('#candle-resolution').value=String(draft.interval);}render();renderTicket();document.querySelectorAll('[data-ticket]').forEach(el=>el.classList.toggle('active',el.dataset.ticket===state.ticket));const form=$('#ticket-content form');if(form)for(const[name,value]of Object.entries(draft.fields||{})){const field=form.elements.namedItem(name);if(field&&typeof value==='string')field.value=value;}updateEstimates();if(['orders','stops','loans','lenders','liquidity'].includes(draft.positionKind))$('#position-kind').value=draft.positionKind;if(typeof draft.positionMarket==='string')$('#position-market').value=draft.positionMarket;if(draft.accountOpen&&state.account){$('#account-dialog').showModal();selectAccountTab(draft.accountTab||'assets');}return draft;}catch{return null;}
+
+// ---- what the host says about itself
+function drawHostState(s) {
+  state.hostState = s;
+  const liveNow = s.status === 'live', banner = $('#connection-banner');
+  if (!banner.querySelector('[data-connect]')) {
+    banner.textContent = liveNow ? '' : s.status === 'starting' ? 'Starting…' : `What is shown may be behind: ${s.reason || s.status}.`;
+    banner.hidden = liveNow;
+  }
+  $('#chain-status').innerHTML = `<i></i> ${liveNow ? 'Live' : s.status === 'starting' ? 'Starting' : esc(s.status)}${state.m ? ` · read at block ${esc(state.m.block)}` : ''}`;
+  $('#chain-status').className = liveNow ? '' : 'offline';
 }
-async function syncAccount(){
-  const seq=++state.accountSync;
-  const next=await wallet.currentUser()||null;
-  if(seq!==state.accountSync)return;
-  if(next!==state.account){state.account=next;clearOlderStops();resetPrivatePages();state.data=null;state.history=null;state.historyLoading=false;state.historyNeedsLoad=$('#account-dialog').open&&state.accountTab==='history';state.historySequence++;$('#transfer-history').innerHTML='';$('#history-pagination').innerHTML='';$('#trust-status').textContent='Loading permission…';$('#revoke-trust').hidden=true;$('#ticket-content').dataset.ready='';clearPrivateView();}
-  const accounts=await wallet.accounts();
-  if(seq!==state.accountSync)return;
-  $('#account').innerHTML=(accounts||[]).map(account=>`<option value="${esc(account)}">@${esc(account)}</option>`).join('')||'<option value="">No account connected</option>';
-  $('#account').value=next||'';renderAccount();
+async function readEverything() {
+  await readSession();
+  state.funds = new Map(); state.own = ownLists(); state.reserved = new Map(); walletBalances.clear(); state.collect = null; renderCollect();
+  Object.assign(state.positions, { rows: [], more: null, read: false });
+  // The list of markets and the market to show, in ONE read (`enter`): the
+  // one the address or a kept draft names, else the first there is.
+  const named = initialMarket(location.search, storedDraft()), epoch = ++state.epoch;
+  const got = await exchange.attempt('enter', { market: u64(named || 0), page: first(100) });
+  if (epoch !== state.epoch) return;
+  if (!got.ok) refused(got.error);
+  else {
+    takeMarkets(got.value.markets);
+    if (got.value.opened) await showOpened(got.value.opened);
+    // (The named market does not exist: the first of the list instead.)
+    else if (state.catalog[0]) await openMarket(key(state.catalog[0].id));
+  }
+  if (!state.market) render();
+  $('#ticket-content').dataset.ready = ''; await renderTicket({ keep: false });
+  await restoreDraft();
+  Object.assign(state.history, { rows: [], more: null, read: false, scope: null });
+  if (accountRoute(location.pathname, location.search)) setView('account', { address: false });
+  readLiveness();
+  readAccess();
 }
-function clearPrivateView(){
-  portfolio=projectPortfolio(null,null);
-  $('#balance-account').textContent=state.account?`@${state.account}`:'Connect account';
-  $('#balances').innerHTML='<tr><td colspan="5" style="padding:25px;color:var(--muted)">Loading your account balances…</td></tr>';
-  $('#orders-content').innerHTML=empty('Loading your orders','Reading your connected account from Psibase.');
-  $('#order-count').textContent='0';$('#loan-count').textContent='0';
-  $('#ticket-content').innerHTML=empty('Loading your account','Your trading balances will appear shortly.','◎');
-  $('#lender-positions').innerHTML='';$('#relay-position').innerHTML='';$('#liquidity-preview').innerHTML='';
-  for(const selector of ['#lend-form input[name=amount]','#liquidity-form input[name=amount]'])$(selector).value='';
-  if($('#modal').open)$('#modal').close();
-  setPending(state.pending);
+async function initialize() {
+  // Subscribe first, then read: events are not replayed.
+  exchange.on('market_changed', ({ market }) => { if (key(market) === state.market) readMarket(); });
+  exchange.on('book_changed', ({ market }) => { if (key(market) === state.market) readBook(); });
+  exchange.on('executed', ({ market }) => {
+    if (key(market) !== state.market || $('#trade-view').hidden) return;
+    if (state.bookView === 'trades') readTrades();
+    if (state.chart === 'price' && !state.candles.get(`${state.market}:${state.interval}`)?.before) readCandles();
+  });
+  exchange.on('positions_changed', () => { readOwn(); if ($('#account-dialog').open && state.accountTab === 'positions' && state.positions.read) loadOwnPositions(); });
+  exchange.on('funds_changed', () => { readFunds(); });
+  exchange.on('access_changed', () => { readAccess(); });
+  exchange.on('history_added', ({ row }) => historyAdded(row));
+  // News of the chain, as the host delivers it: no request is made for it.
+  exchange.on('head_changed', () => { readLiveness(); });
+  // The age on the footer's line counts up by this clock: a display clock, nothing is asked on it.
+  setInterval(drawLiveness, 1000);
+  window.addEventListener('popstate', () => setView(accountRoute(location.pathname, location.search) ? 'account' : 'trade', { address: false }));
+  exchange.onState(drawHostState);
+  exchange.onSession(() => { readEverything(); });
+  exchange.onSessionChanged(() => { readSession(); });
+  exchange.networkName().then(({ name }) => { if (name) $('#network-name').textContent = name.toUpperCase(); }).catch(() => {});
+  $('#network-link').href = `${location.protocol}//${location.host.split('.').slice(1).join('.')}/`;
+  // Back from the wallet: its `status` proves nothing and is not shown as
+  // a result; the trading balances are read again and say what the chain says.
+  const came = new URL(location.href), status = came.searchParams.get('status');
+  if (status) { came.searchParams.delete('status'); history.replaceState(null, '', came.href); }
+  // The page says where it is, so that the links the plugin answers (a
+  // token's terms on its issuer's site) are whole addresses.
+  await exchange.attempt('at', { origin: location.origin });
+  await readEverything();
+  if (status) toast('Back from your wallet. Your trading balance was read again: it shows what the chain says.');
 }
-function renderAccount(){
-  $('#account-name').textContent=state.account?`@${state.account}`:'Connect account';
-  $('#account-identity').textContent=state.account?`@${state.account}`:'Your Psibase account';
-  $('#logout').hidden=!state.account;
-  $('#connect-account').textContent=state.account?'Connect another':'Connect account';
-  $('#wallet-link').href=siblingUrl(null,'homepage','/tokens');
-  const tokens=knownTokens();
-  const previousHistoryToken=state.historyToken;
-  if(!tokens.some(t=>key(t.id)===key(state.historyToken)))state.historyToken=key(market()?.quote??tokens[0]?.id);
-  if(previousHistoryToken!==state.historyToken){state.history=null;state.historyLoading=false;state.historySequence++;$('#transfer-history').innerHTML='';$('#history-pagination').innerHTML='';state.historyNeedsLoad=$('#account-dialog').open&&state.accountTab==='history';}
-  const signature=tokens.map(t=>`${key(t.id)}:${symbol(t)}`).join(',');
-  if($('#history-token').dataset.signature!==signature){$('#history-token').innerHTML=tokens.map(t=>`<option value="${esc(t.id)}">${esc(symbol(t))}</option>`).join('');$('#history-token').dataset.signature=signature;}
-  $('#history-token').value=state.historyToken;
-  renderRecentActions();
-}
-async function connectAccount(){
-  if(state.pending)return;
-  try{await wallet.connect();await syncAccount();await refresh();}catch(error){toast(error.message||String(error),'error');}
-}
-function selectAccountTab(tab){
-  state.accountTab=tab;
-  for(const name of ['assets','positions','history','security'])$(`#account-${name}`).hidden=name!==tab;
-  document.querySelectorAll('[data-account-tab]').forEach(el=>el.classList.toggle('active',el.dataset.accountTab===tab));
-  if(tab==='assets'&&state.data){renderBalances();if(!state.assetsPage.openedAt)loadAssets();}
-  if(tab==='positions'){renderOwnPositions();if(!state.positionsPage.openedAt)loadOwnPositions();}
-  if(tab==='history'&&!state.history)loadHistory();
-  if(tab==='security')loadTrust();
-}
-function renderRecentActions(){
-  const rows=state.activity.filter(a=>a.account===state.account);
-  $('#recent-actions').innerHTML=rows.map(a=>`<div class="activity-item"><span>✓</span><div>${esc(a.label)}<small>${a.id?esc(a.id):'Confirmed through your native wallet'}</small></div><time>${esc(new Date(a.time).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}))}</time></div>`).join('')||empty('No recent browser actions','Confirmed actions from this browser appear here.');
-}
-async function loadHistory(before){
-  if(!state.account){$('#transfer-history').innerHTML=empty('Connect your account','Your transaction history is private.');return;}
-  if(state.historyLoading)return;
-  const owner=state.account,tokenId=state.historyToken,seq=++state.historySequence;
-  state.historyLoading=true;$('#history-refresh').disabled=true;$('#transfer-history').innerHTML='<p class="account-note">Reading your native Tokens history…</p>';$('#history-pagination').innerHTML='';
-  try{const result=await wallet.history(tokenId,before);if(owner!==state.account||seq!==state.historySequence||tokenId!==state.historyToken)return;state.history=result;renderHistory(result);}
-  catch(error){if(seq===state.historySequence)$('#transfer-history').innerHTML=empty('History unavailable',error.message||String(error));}
-  finally{if(seq===state.historySequence){state.historyLoading=false;$('#history-refresh').disabled=false;}}
-}
-function renderHistory(result){
-  const t=token(state.historyToken),page=transferHistory(result,{owner:state.account,tokenId:state.historyToken,precision:precision(t)});
-  $('#transfer-history').innerHTML=page.rows.length?`<table class="data-table history-table"><thead><tr><th>Transfer</th><th>Amount</th><th>Confirmed</th></tr></thead><tbody>${page.rows.map(row=>`<tr><td><strong>${esc(row.label)}</strong><small>${esc(row.memo||'Wallet ↔ exchange')}</small></td><td>${esc(row.amount)} ${esc(symbol(t))}</td><td class="history-event">${esc(row.block.blockTime?new Date(row.block.blockTime).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):row.block.blockNum?'Block '+row.block.blockNum:'On chain')}</td></tr>`).join('')}</tbody></table>`:empty('No transfers yet',`Your ${symbol(t)} transfers with the exchange will appear here.`,'↗');
-  $('#history-pagination').innerHTML=page.before?`<button class="button ghost" data-history-before="${esc(page.before)}">Older transfers</button>`:'';
-}
-async function loadTrust(){
-  if(!state.account){$('#trust-status').textContent='Connect your account to review transfer permissions.';$('#revoke-trust').hidden=true;return;}
-  const owner=state.account;
-  try{const status=await wallet.trustStatus();if(owner!==state.account)return;const trusted=status===true||status==='trusted'||status?.trusted===true;$('#trust-status').textContent=trusted?'Exchange is trusted for wallet transfers on this browser.':'Each transfer requires your approval in Tokens.';$('#revoke-trust').hidden=!trusted;}
-  catch(error){if(owner===state.account)$('#trust-status').textContent=error.message||String(error);}
-}
-async function initialize(){
-  try{const recent=JSON.parse(localStorage.getItem('relay-recent-actions')||'[]');state.activity=Array.isArray(recent)?recent.filter(a=>typeof a.label==='string'&&typeof a.account==='string'&&Number.isFinite(Date.parse(a.time))).slice(0,100):[];}catch{}
-  await loadMarkets();
-  try{const draft=JSON.parse(sessionStorage.getItem('relay-wallet-return')||'null');const requested=initialMarket(location.search,draft);if(requested)state.market=requested;}catch{}
-  if(!await refresh()&&state.catalog.rows.length){state.market=state.catalog.rows[0].id;await refresh();}
-  try{await syncAccount();await refresh();const draft=restoreDraft();if(draft?.intent&&draft.label&&draft.account===state.account){const status=await wallet.approvalStatus();if(status==='approved')await submit(draft.label,()=>wallet.resume(draft.intent),fundingRequest(draft.intent));else toast(status==='denied'?'Transfer was declined. Your draft is ready to review.':'Your draft is ready. Review the details before submitting.');}}
-  catch(error){toast(error.message||String(error),'error');}
-}
-$('#account-button').addEventListener('click',async()=>{if(!state.account){await connectAccount();return;}renderAccount();$('#account-dialog').showModal();selectAccountTab(state.accountTab);});
-$('#connect-account').addEventListener('click',connectAccount);
-$('#logout').addEventListener('click',async()=>{try{await wallet.logout();$('#account-dialog').close();await syncAccount();await refresh();}catch(error){toast(error.message,'error');}});
-$('#history-token').addEventListener('change',()=>{state.historyToken=$('#history-token').value;state.history=null;state.historyLoading=false;state.historySequence++;loadHistory();});
-$('#history-refresh').addEventListener('click',()=>loadHistory());
-$('#revoke-trust').addEventListener('click',async()=>{try{await wallet.revokeTrust();await loadTrust();toast('Transfer trust revoked. Tokens will review your next transfer.');}catch(error){toast(error.message,'error');}});
-window.addEventListener('focus',()=>{if(!state.pending)syncAccount().then(refresh).catch(()=>{});});
+
+$('#account-button').addEventListener('click', () => { if (!state.user) { signIn(); return; } renderAccount(); $('#account-dialog').showModal(); selectAccountTab(state.accountTab); });
+$('#connect-account').addEventListener('click', () => signIn());
+$('#logout').addEventListener('click', () => { location.href = lib.signInUrls.logOut(); });
+$('#account').addEventListener('change', () => { const chosen = $('#account').value; if (chosen && chosen !== state.user) leaveFor(lib.signInUrls.switchTo(chosen)); });
+// Coming back to the tab (from the wallet, or the sign-in page in another
+// tab) is the user's act, not a timer: who is signed in and the trading
+// balances are asked again, since a transfer made elsewhere is told to nobody.
+window.addEventListener('focus', () => { if (!state.pending) readSession().then(() => readFunds()); });
 
 document.addEventListener('click', async event => {
+  if (event.target.closest?.('[data-grant]')) { event.preventDefault(); await grantAccess(); return; }
+  if (event.target.closest('#funds-link')) { event.preventDefault(); await goMoveFunds(); return; }
   const button = event.target.closest('button,[data-price]'); if (!button) return;
   const d = button.dataset;
-  if(state.pending&&(d.ticket||d.type||d.side||d.price||d.selectMarket||d.funds||d.open==='create'||'connect' in d))return;
-  if(state.pending&&(d.pagedRepay||d.reviewPositions||d.releasePosition))return;
-  if(d.releasePosition){await submit('Receive position proceeds',owner=>wallet.releasePosition(d.releasePosition,d.positionMarket,d.side==='true',d.price,owner));return;}
-  if(d.reviewPositions){reviewPositions(d.reviewPositions);return;}
-  if(d.pagedRepay){const row=state.positionsPage.rows.find(row=>key(row.generation)===d.pagedRepay),loan=state.positionLoans.find(loan=>key(loan.generation??loan.id)===d.pagedRepay);if(row&&loan){await selectMarket(row.market);showRepay({long:String(loan.long),price:row.price??loan.price,units:row.units,face:loan.face_unit});}return;}
-  if(d.stopPage){await loadOlderStops(d.stopPage);return;}
-  if(d.releaseStop){await submit('Return stop funds',owner=>wallet.releaseStop(d.releaseStop,owner));return;}
-  if('connect' in d){await connectAccount();return;}
-  if('accountClose' in d){$('#account-dialog').close();return;}
-  if(d.accountTab){selectAccountTab(d.accountTab);return;}
-  if(d.historyBefore){await loadHistory(d.historyBefore);return;}
-  if(d.view){setView(d.view);if(d.view==='markets'&&!state.catalog.openedAt)loadMarkets();}
-  if (d.zoom) { state.depthRange=Math.max(.05,Math.min(25,state.depthRange*(d.zoom==='in'?.5:2))); $('#depth-range').value=String(state.depthRange); renderChart(); }
-  if (d.chart) { state.chart = d.chart; document.querySelectorAll('[data-chart]').forEach(el=>el.classList.toggle('active',el===button)); renderChart();if(state.chart==='price'&&market())loadCandles(market().id); }
-  if (d.bookView) { state.bookView=d.bookView; document.querySelectorAll('[data-book-view]').forEach(el=>el.classList.toggle('active',el===button)); renderTape();if(state.bookView==='trades'&&market())loadTrades(market().id); }
+  if (state.pending && (d.ticket || d.type || d.side || d.price || d.selectMarket || d.funds || d.open === 'create' || 'connect' in d || d.rowAction || d.reviewPositions)) return;
+  if (d.reviewPositions) { reviewPositions(d.reviewPositions); return; }
+  if (button.id === 'collect') { await collect(); return; }
+  if ('connect' in d) { signIn(); return; }
+  if ('accountClose' in d) { $('#account-dialog').close(); if (!d.view) return; }
+  if (button.id === 'more-history') { await readHistory(true); return; }
+  if (button.id === 'refresh-account') { await readFunds(); await readHistory(); return; }
+  if (d.accountTab) { selectAccountTab(d.accountTab); return; }
+  if (d.view) { setView(d.view); if (d.view === 'markets' && !state.catalogRead) loadMarkets(); }
+  if (d.zoom) { state.depthRange = Math.max(.05, Math.min(25, state.depthRange * (d.zoom === 'in' ? .5 : 2))); $('#depth-range').value = String(state.depthRange); renderChart(); }
+  if (d.chart) { state.chart = d.chart; document.querySelectorAll('[data-chart]').forEach(el => el.classList.toggle('active', el === button)); renderChart(); if (state.chart === 'price' && live()) readCandles(); }
+  if (d.bookView) { state.bookView = d.bookView; document.querySelectorAll('[data-book-view]').forEach(el => el.classList.toggle('active', el === button)); renderTape(); if (state.bookView === 'trades' && live()) readTrades(); }
   if (d.open === 'create') showCreate();
   if ('close' in d) $('#modal').close();
   if (d.funds) await showFunds(d.funds, d.token);
-  if(d.fundsPercent&&$('#funds-form')){const t=token(state.fundsToken),amount=(state.ticket==='deposit'?value(balance(t.id).wallet):available(t.id))*BigInt(d.fundsPercent)/100n;$('#funds-form input[name=amount]').value=decimal(amount,precision(t),precision(t),false);}
   if (d.selectMarket) selectMarket(d.selectMarket);
-  if (d.orderTab) { state.orderTab = d.orderTab; document.querySelectorAll('[data-order-tab]').forEach(el => el.classList.toggle('active', el === button)); if (market()) renderOrders(); }
-  if(d.ticket||d.type||d.side||d.funds){state.fundingContinue=null;renderFundingProgress();}
+  if (d.orderTab) { state.orderTab = d.orderTab; document.querySelectorAll('[data-order-tab]').forEach(el => el.classList.toggle('active', el === button)); if (live()) renderOrders(); }
   if (d.ticket) { state.ticket = d.ticket; document.querySelectorAll('[data-ticket]').forEach(el => el.classList.toggle('active', el === button)); renderTicket(); }
-  if (d.side) { state.side = d.side; renderTicket(); }
+  // A ticket's side or kind: the plugin lays it out again; what was typed stays.
+  const ticket = button.closest('form');
+  if (d.side && ticket?.id === 'lend-form') { state.lendBase = d.side === 'buy'; renderEarn(); }
+  else if (d.side) { state.side = d.side; renderTicket(); }
   if (d.type) { state.type = d.type; renderTicket(); }
-  if(d.percent||d.fundsPercent){state.fundingContinue=null;renderFundingProgress();}
-  if (d.percent && $('#spot-form')) {
-    const m = market(); const t = token(state.side === 'sell' ? m.base : m.quote);
-    let amount=available(t.id)*BigInt(d.percent)/100n;
-    if(state.type==='limit'){const {b,q}=assets(m);const p=priceTick($('#spot-form input[name=price]').value,m,{...b,precision:precision(b)},{...q,precision:precision(q)});amount=state.side==='sell'?amount/value(m.base_lot)*value(m.base_lot):maximumBidSize(amount,p,m);$('#spot-form input[name=amount]').value=decimal(amount,precision(b),precision(b),false);}
-    else $('#spot-form input[name=amount]').value = decimal(amount, precision(t), precision(t), false);
-    updateEstimates();
+  // A part of what is available: the plugin resolves it and says the
+  // amount, which is written in the field.
+  if (d.percent && forms.has(ticket?.id)) {
+    const got = await exchange.attempt('estimate', { draft: { ...formDraftOf(ticket), amount: `${d.percent}%` } });
+    if (got.ok && !got.value.problem) { ticket.elements.amount.value = got.value.amount; refreshForm(ticket); } else toast(got.ok ? got.value.problem : got.error.message, 'error');
   }
-  if (d.price && !d.positionAction && button.classList.contains('book-row')) {
-    state.ticket = 'spot'; state.type = 'limit'; renderTicket();
+  // A level of the book pointed at: the ticket the plugin lays out for it.
+  if (d.ticks && button.classList.contains('book-row')) {
+    state.ticket = 'spot';
     document.querySelectorAll('[data-ticket]').forEach(el => el.classList.toggle('active', el.dataset.ticket === 'spot'));
-    const field=$('#spot-form input[name=price]');if(field){field.value=price(d.price).replace(/,/g,'');updateEstimates();}
+    await renderTicket({ level: { bid: d.bid === 'true', ticks: d.ticks }, keep: false });
   }
-  if (d.action === 'liquidate') await transact('Process liquidations', 'liquidate', { market: key(state.market), max_events: 64 });
-  if (d.action === 'renew') await transact('Renew lending term', 'renew', { market: key(state.market) });
-  if (d.positionAction) {
-    if(d.positionAction==='cancelstop')await transact('Cancel stop order','cancelstop',{generation:d.generation});
-    else if (['remliq', 'unlend'].includes(d.positionAction)) showShares(d.positionAction, d);
-    else if (d.positionAction === 'repay') showRepay(d);
-    else await transact(d.positionAction === 'cancel' ? 'Cancel order' : 'Receive position proceeds', d.positionAction, { market: d.positionMarket||key(state.market), price: d.price, ...(d.positionAction === 'cancel' ? { bid: d.bid === 'true' } : { long: d.long === 'true' }) });
-  }
+  if (['liquidate', 'process', 'renew'].includes(d.action)) await place(draft(d.action));
+  if (d.rowAction) { const row = (d.list === 'positions' ? state.positions.rows : state.own[d.list])?.[Number(d.at)]; const action = row?.shown.actions[Number(d.actionAt)]; if (action) await rowAction(action); }
 });
 document.addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.target; if (state.pending) return;
-  const f = new FormData(form); const m = market(); const { b, q } = m ? assets(m) : {};
+  const f = new FormData(form), m = live();
   try {
-    if (!m && !['funds-form','create-form','market-search-form','asset-search-form'].includes(form.id)) throw new Error('Create or select a funded market first.');
-    if (form.id === 'spot-form') {
-      const sell = state.side === 'sell'; const input = sell ? b : q;
-      if (state.type === 'limit') {const p=priceTick(f.get('price'),m,{...b,precision:precision(b)},{...q,precision:precision(q)});const size=atoms(f.get('amount'),precision(b),'Size');const total=quoteForSize(size,p,m);await transact('Place limit order','limit',{market:key(m.id),bid:!sell,price:String(p),amount:String(commit(sell?size:total))});}
-      else if(state.type==='stop'){
-        const trigger=validateStopTrigger(priceTick(f.get('price'),m,{...b,precision:precision(b)},{...q,precision:precision(q)}),m,sell);
-        const amount=commit(atoms(f.get('amount'),precision(input),'Amount')),minimum=stopMinimum(m,sell,trigger);
-        if(amount<minimum)throw new Error(`Minimum amount at this stop price: ${fmt(minimum,input)} ${symbol(input)}.`);
-        await transact(`Place ${sell?'sell':'buy'} stop`,'stop',{market:key(m.id),sell_base:sell,trigger:String(trigger),amount:String(amount)});
-      }
-      else {
-        const amount=commit(atoms(f.get('amount'),precision(input)));
-        const slip = atoms(f.get('slippage'), 2, 'Slippage', true); if (slip > 5000n) throw new Error('Slippage must be 50% or less.');
-        const expected = relayOutput(m, sell, amount); const minimum = expected * (10000n - slip) / 10000n;
-        if (minimum < 1n) throw new Error('Order is too small for a nonzero minimum output.');
-        await transact(`${sell ? 'Sell' : 'Buy'} ${symbol(b)}`, 'trade', { market: key(m.id), sell_base: sell, amount: String(amount), min_output: String(minimum), max_events: 128 });
-      }
-    } else if (form.id === 'margin-form') {
-      if (!creditStatus(m).enabled) throw new Error(creditStatus(m).reason);
-      const long = state.side !== 'sell';
-      const p = priceTick(f.get('price'), m, { ...b, precision: precision(b) }, { ...q, precision: precision(q) });
-      const collateral=atoms(f.get('collateral'),precision(long?b:q),'Collateral');
-      const units=unitsFromAmount(collateral,long?2n*value(m.base_lot):2n*p*value(m.quote_tick),'Collateral');
-      commit(units * (long ? 2n * value(m.base_lot) : 2n * p * value(m.quote_tick)), 'Loan collateral');
-      commit(units * (long ? p * value(m.quote_tick) : value(m.base_lot)), 'Loan face debt');
-      await transact('Open margin loan', 'borrow', { market: key(m.id), long, price: String(p), units: String(units) });
-    }
-    else if(form.id==='market-search-form'){await selectMarket(f.get('market'));}
-    else if(form.id==='asset-search-form'){await loadAsset(f.get('token'));}
-    else if (form.id === 'lend-form') { if (!creditStatus(m).enabled) throw new Error(creditStatus(m).reason); const base = f.get('base') === 'true'; await transact('Supply lending vault', 'lend', { market: key(m.id), base, amount: String(commit(atoms(f.get('amount'), precision(base ? b : q)))) }); }
-    else if (form.id === 'liquidity-form') await transact('Add relay liquidity', 'addliq', { market: key(m.id), shares: String(commit(ownershipForDeposit(atoms(f.get('amount'),precision(b)),m), 'Liquidity amount')) });
-    else if (form.id === 'funds-form') {const t=token(f.get('token')),amount=atoms(f.get('amount'),precision(t));if(form.dataset.mode==='deposit'){if(amount>value(balance(t.id).wallet))throw new Error('Amount exceeds your wallet balance.');await submit(`Deposit ${symbol(t)}`,owner=>wallet.deposit(t.id,decimal(amount,precision(t),precision(t),false),owner));}else{await submit(`Withdraw ${symbol(t)}`,owner=>wallet.withdraw(t.id,String(amount),owner),{kind:'withdraw',tokenId:t.id,amount:String(amount),owner:state.account});}}
-    else if (form.id === 'shares-form') await transact(form.dataset.method === 'remliq' ? 'Remove liquidity' : 'Withdraw lending balance', form.dataset.method, { market: key(m.id), shares: String(withdrawalOwnership(form)), ...(form.dataset.method === 'unlend' ? { base: form.dataset.base === 'true' } : {}) });
-    else if (form.id === 'repay-form') {const t=form.dataset.long==='true'?q:b;await transact('Repay margin loan', 'repay', { market: key(m.id), long: form.dataset.long === 'true', price: form.dataset.price, units: String(unitsFromAmount(atoms(f.get('amount'),precision(t)),form.dataset.face,'Repayment')) });}
-    else if (form.id === 'create-form') {
-      const base = await resolveToken(f.get('base')), quote = await resolveToken(f.get('quote'));
-      if (key(base.id) === key(quote.id)) throw new Error('Choose two different tokens.');
-      const previous = new Set((state.data.markets || []).map(m => key(m.id)));
-      const lot=commit(atoms(f.get('min_size'),precision(base),'Minimum order size'));
-      const step=atoms(f.get('price_step'),precision(quote),'Price increment');
-      const scale=10n**BigInt(precision(base));
-      if(step*lot%scale)throw new Error('The price increment is too small for this minimum order size.');
-      const quoteStep=commit(step*lot/scale,'Price increment');
-      const result = await transact('Create market', 'create', { base: Number(base.id), quote: Number(quote.id), base_amount: String(commit(atoms(f.get('base_amount'), precision(base)), 'Base reserve')), quote_amount: String(commit(atoms(f.get('quote_amount'), precision(quote)), 'Quote reserve')), base_lot: String(lot), quote_tick: String(quoteStep) });
-      const returnedId = result?.trace?.actionTraces?.at(-1)?.retval;
-      const candidates = result ? (state.data.markets || []).filter(m => !previous.has(key(m.id))) : [];
-      const created = (state.data.markets || []).find(m => returnedId !== undefined && key(m.id) === key(returnedId)) || (candidates.length === 1 ? candidates[0] : null);
-      if(created)await selectMarket(created.id);else if(result?.executed){await loadMarkets();reviewPositions('liquidity','');toast('Market created. Find it in your liquidity positions; load more if needed.');}
+    if (form.id === 'market-search-form') { await selectMarket(String(f.get('market'))); return; }
+    if (form.id === 'asset-search-form') { await findAsset(String(f.get('token'))); return; }
+    if (form.id === 'funds-form') { await goMoveFunds(); return; }
+    if (forms.has(form.id)) {
+      const d = formDraftOf(form), created = form.id === 'create-form', before = new Set(state.catalog.map(row => key(row.id)));
+      const receipt = await place(d);
+      // The new market is found where the chain lists it (its number is the chain's to give).
+      if (receipt && created) { await loadMarkets(); const made = state.catalog.filter(row => !before.has(key(row.id)) && key(row.base.id) === typed(d.token_text) && key(row.quote.id) === typed(d.other_text)); if (made.length === 1) await selectMarket(made[0].id); else { setView('markets'); toast('Market created. Find it in the list of markets, or among your liquidity positions.'); } }
     }
   } catch (error) { toast(error.message, 'error'); }
 });
-document.addEventListener('input', event => {if(event.target.closest('#ticket-content,#modal,#lend-form,#liquidity-form')){state.fundingContinue=null;renderFundingProgress();} if (event.target.closest('#ticket-content')) updateEstimates(); if (event.target.closest('#liquidity-form')) updateLiquidityPreview(); if(event.target.closest('#shares-form'))updateWithdrawalPreview(); });
-$('#lend-asset').addEventListener('change', () => renderEarn());
-$('#candle-resolution').addEventListener('change',()=>{state.interval=Number($('#candle-resolution').value);renderChart();if(market())loadCandles(market().id,{force:true});});
-$('#older-candles').addEventListener('click',()=>{const cache=state.candles.get(`${key(state.market)}:${state.interval}`);if(cache?.beforeCursor)loadCandles(state.market,{before:cache.beforeCursor,force:true});});
-$('#latest-candles').addEventListener('click',()=>{if(market())loadCandles(market().id,{force:true});});
-function zoomCandles(step){const at=CANDLE_ZOOMS.indexOf(state.candleCount)+step;if(at<0||at>=CANDLE_ZOOMS.length)return;state.candleCount=CANDLE_ZOOMS[at];renderChart();if(market())loadCandles(market().id,{force:true});}
-$('#zoom-in-candles').addEventListener('click',()=>zoomCandles(-1));
-$('#zoom-out-candles').addEventListener('click',()=>zoomCandles(1));
-$('#depth-chart').addEventListener('wheel',event=>{if(state.chart!=='price'||!event.deltaY)return;event.preventDefault();zoomCandles(event.deltaY>0?1:-1);},{passive:false});
-$('#depth-range').addEventListener('input',()=>{try{depthBounds(1,$('#depth-range').value);state.depthRange=Number($('#depth-range').value);renderChart();}catch{/* Keep the prior view while a custom number is incomplete. */}});
-$('#depth-range').addEventListener('change',()=>{try{depthBounds(1,$('#depth-range').value);state.depthRange=Number($('#depth-range').value);renderChart();}catch(error){toast(error.message,'error');$('#depth-range').value=String(state.depthRange);}});
-let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(market())renderChart();},100);});
+document.addEventListener('input', event => { const form = event.target.closest('form'); if (forms.has(form?.id)) refreshForm(form); });
+$('#candle-resolution').addEventListener('change', () => { state.interval = Number($('#candle-resolution').value); renderChart(); if (live()) readCandles(); });
+$('#older-candles').addEventListener('click', () => { const cache = state.candles.get(`${state.market}:${state.interval}`); if (cache?.older) readCandles({ before: cache.older }); });
+$('#latest-candles').addEventListener('click', () => { if (live()) readCandles(); });
+function zoomCandles(step) { const at = CANDLE_ZOOMS.indexOf(state.candleCount) + step; if (at < 0 || at >= CANDLE_ZOOMS.length) return; state.candleCount = CANDLE_ZOOMS[at]; renderChart(); if (live()) readCandles(); }
+$('#zoom-in-candles').addEventListener('click', () => zoomCandles(-1));
+$('#zoom-out-candles').addEventListener('click', () => zoomCandles(1));
+$('#depth-chart').addEventListener('wheel', event => { if (state.chart !== 'price' || !event.deltaY) return; event.preventDefault(); zoomCandles(event.deltaY > 0 ? 1 : -1); }, { passive: false });
+$('#depth-range').addEventListener('input', () => { try { depthBounds(1, $('#depth-range').value); state.depthRange = Number($('#depth-range').value); renderChart(); } catch { /* Keep the prior view while a custom number is incomplete. */ } });
+$('#depth-range').addEventListener('change', () => { try { depthBounds(1, $('#depth-range').value); state.depthRange = Number($('#depth-range').value); renderChart(); } catch (error) { toast(error.message, 'error'); $('#depth-range').value = String(state.depthRange); } });
+// A resize is drawn again once it has settled (a drawing matter; nothing is asked).
+let resizeTimer; window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (live()) renderChart(); }, 100); });
 document.addEventListener('change', async event => {
   const el = event.target;
-  if(el.id==='funds-token'){state.fundsToken=el.value;try{await loadAsset(el.value);renderFunds();}catch(error){toast(error.message,'error');}return;}
-  if (el.closest('#create-form') && ['base', 'quote'].includes(el.name)) {
-    const info = $(`#create-${el.name}-info`);
-    const requested = el.value;
-    info.textContent = 'Resolving native token…';
-    try {
-      const t = await resolveToken(requested);
-      if (el.value === requested) info.textContent = `${symbol(t)} · ${precision(t)} decimal places · #${t.id}`;
-    } catch (error) { if (el.value === requested) info.textContent = error.message; }
-  }
+  if (el.id === 'funds-form-token') { state.fundsToken = el.value; await renderTicket(); readFunds([Number(el.value)]); return; }
+  // The tokens of a new market were named: the plugin lays the ticket out
+  // for them (their symbols by the reserves); what was typed stays.
+  if (el.closest('#create-form') && ['token', 'other'].includes(el.name)) await openModal(formDraftOf($('#create-form')), { keep: true });
 });
-$('#account').addEventListener('change',async()=>{try{await wallet.login($('#account').value);await syncAccount();await refresh();}catch(error){toast(error.message,'error');}});
 $('#market-select').addEventListener('change', () => selectMarket($('#market-select').value));
-$('#refresh').addEventListener('click', refresh);
-$('#continue-funding').addEventListener('click',continueFunding);$('#cancel-funding').addEventListener('click',()=>{state.fundingContinue=null;renderFundingProgress();});
-$('#more-markets').addEventListener('click',()=>loadMarkets(true));
-$('#more-positions').addEventListener('click',()=>loadOwnPositions(true));
-$('#refresh-positions').addEventListener('click',()=>loadOwnPositions());
-for(const id of ['position-kind','position-market'])$('#'+id).addEventListener('change',()=>loadOwnPositions());
-$('#more-assets').addEventListener('click',()=>loadAssets(true));$('#refresh-assets').addEventListener('click',()=>loadAssets());
-$('#more-asks').addEventListener('click',()=>loadBookSide(false));$('#more-bids').addEventListener('click',()=>loadBookSide(true));
-$('#refresh-depth').addEventListener('click',()=>{state.bookPages.clear();refresh();});
+// The user asked: the open market, its book and what is theirs are read again.
+async function refreshAll() {
+  if (!state.market) { await loadMarkets(); return; }
+  state.book.true.expanded = state.book.false.expanded = false; state.book.true.shown = state.book.false.shown = 14;
+  const got = await exchange.attempt('refresh');
+  if (!got.ok) { toast(got.error.message, 'error'); return; }
+  state.m = got.value; render();
+  await Promise.all([readBook(), readOwn(), readFunds()]);
+  if (state.bookView === 'trades') readTrades();
+  if (state.chart === 'price') readCandles();
+}
+$('#refresh').addEventListener('click', refreshAll);
+$('#refresh-depth').addEventListener('click', refreshAll);
+$('#continue-collect').addEventListener('click', () => { if (state.collect) collect(state.collect.next); });
+$('#cancel-collect').addEventListener('click', () => { state.collect = null; renderCollect(); });
+$('#more-markets').addEventListener('click', () => loadMarkets(true));
+$('#more-positions').addEventListener('click', () => loadOwnPositions(true));
+$('#refresh-positions').addEventListener('click', () => loadOwnPositions());
+for (const id of ['position-kind', 'position-market']) $('#' + id).addEventListener('change', () => loadOwnPositions());
+$('#refresh-assets').addEventListener('click', () => { walletBalances.clear(); readFunds(); renderBalances(); });
+for (const bid of [false, true]) $(bid ? '#more-bids' : '#more-asks').addEventListener('click', () => { const held = state.book[bid]; held.expanded = true; held.shown += 100; if (held.rows.length < held.shown && held.more) readBook(); else renderBook(); });
 $('#modal').addEventListener('click', event => { if (event.target === $('#modal')) { const r = $('#modal').getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) $('#modal').close(); } });
 document.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.classList.contains('book-row')) event.target.click(); });
-$('#connection-banner').hidden = false;
 initialize();
-setInterval(() => { if (!state.pending && !state.fetches && !document.hidden) refresh(); }, 2000);

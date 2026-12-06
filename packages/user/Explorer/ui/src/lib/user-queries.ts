@@ -160,52 +160,63 @@ export interface ConsumptionEvent {
     cost: string;
 }
 
-const normalizeResource = (value: string): ResourceKind => {
-    const upper = value.toUpperCase();
-    if (upper.startsWith("CPU")) return "CPU";
-    if (upper.startsWith("NET")) return "NET";
-    return "DISK";
-};
-
 interface BlockContext {
     blockNum: number | null;
     blockTime: string | null;
 }
 
+/**
+ * What the account's recent transactions cost, by resource, newest first.
+ *
+ * This is the record the NETWORK keeps, which is off unless the account
+ * turned it on (the billing service's `set_billing_events`,
+ * gofractally/psibase#2408): one record per transaction, with what its
+ * bytes, its time and its storage each cost. An account that has not
+ * turned it on has no record here; what its transactions cost is told to
+ * its own client as it happens and kept there.
+ */
 export const fetchConsumedHistory = async (
     user: string,
     last = 200,
 ): Promise<ConsumptionEvent[]> => {
     const data = await graphqlAuth<{
-        consumedHistory: {
+        billedHistory: {
             edges: {
                 node: {
                     block: BlockContext | null;
-                    resource: string;
-                    amount: string | number;
-                    unit: string;
-                    cost: string;
+                    netBytes: string | number;
+                    cpuMs: string | number;
+                    diskBytes: string | number;
+                    netCost: string;
+                    cpuCost: string;
+                    diskCost: string;
                 };
             }[];
         };
     }>(
         explorer.virtualServer.graphql,
-        `{ consumedHistory(account: ${gqlString(user)}, last: ${last}) {
+        `{ billedHistory(account: ${gqlString(user)}, last: ${last}) {
             edges { node {
                 block { blockNum blockTime }
-                resource amount unit cost
+                netBytes cpuMs diskBytes netCost cpuCost diskCost
             } }
         } }`,
     );
-    return data.consumedHistory.edges
-        .map(({ node }) => ({
-            blockNum: node.block?.blockNum ?? null,
-            blockTime: node.block?.blockTime ?? null,
-            resource: normalizeResource(node.resource),
-            amount: Number(node.amount),
-            unit: node.unit,
-            cost: node.cost,
-        }))
+    return data.billedHistory.edges
+        .flatMap(({ node }) => {
+            const at = {
+                blockNum: node.block?.blockNum ?? null,
+                blockTime: node.block?.blockTime ?? null,
+            };
+            const rows: ConsumptionEvent[] = [
+                { ...at, resource: "NET", amount: Number(node.netBytes), unit: "bytes", cost: node.netCost },
+                { ...at, resource: "CPU", amount: Number(node.cpuMs), unit: "ms", cost: node.cpuCost },
+                { ...at, resource: "DISK", amount: Number(node.diskBytes), unit: "bytes", cost: node.diskCost },
+            ];
+            // (A transaction that wrote and freed nothing has no storage
+            // line.)
+            return rows.filter((row) => row.amount !== 0 || Number(row.cost) !== 0);
+        })
         .reverse(); // newest first
 };
 

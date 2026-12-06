@@ -193,7 +193,7 @@ fn a_token_and_its_symbol_in_one_action(chain: psibase::Chain) -> Result<(), psi
     let token = Wrapper::push(&chain).getTokenOf(cfe).get()?.expect("the symbol is on a token");
     let row = ::tokens2::Wrapper::push(&chain).getToken(token).get()?.unwrap();
     assert_eq!(row.precision, 2);
-    assert_eq!(owner_of(&chain, row.nft), alice);
+    assert_eq!(row.issuer, alice, "the token's issuer is the account it was created as");
     assert_eq!(Wrapper::push(&chain).getAssigned(token).get()?, Some(cfe));
     assert_eq!(row.symbol, cfe);
     assert_eq!(owner_of(&chain, cfe_nft), Wrapper::SERVICE);
@@ -238,7 +238,7 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     // Naming the token it already is changes nothing.
     own.setSaleToken(mine).get()?;
     assert_eq!(read_tokens.getOffer(net, Wrapper::SERVICE, crate::PAYMENT).get()?, None);
-    assert_eq!(read_tokens.getOffer(mine, Wrapper::SERVICE, crate::PAYMENT).get()?, Some(2 | 16));
+    assert_eq!(read_tokens.getOffer(mine, Wrapper::SERVICE, crate::PAYMENT).get()?, Some(1 | 2));
     own.setSaleToken(net).get()?;
     own.setSaleToken(net).get()?;
     assert_eq!(read_tokens.getOffer(mine, Wrapper::SERVICE, crate::PAYMENT).get()?, None);
@@ -253,12 +253,12 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     own.setSaleToken(net).get()?;
     assert_eq!(Wrapper::push(&chain).getSaleToken().get()?, net);
     let paid_in = Address { trustee: Wrapper::SERVICE, beneficiary: alice, kind: crate::PAYMENT, tag: String::new() };
-    assert_eq!(read_tokens.getOffer(net, Wrapper::SERVICE, crate::PAYMENT).get()?, Some(2 | 16));
+    assert_eq!(read_tokens.getOffer(net, Wrapper::SERVICE, crate::PAYMENT).get()?, Some(1 | 2));
 
     // Not without paying in: nothing is pulled from a balance.
     assert!(refusal(a.buyFor(mine, cfe, 5000.into())).contains("insufficient"));
     // Alice pays in 60.00, a transfer of her own, and offers at most 49.99.
-    tokens.transfer(net, Address::own(alice), paid_in.clone(), 6000.into(), "".into(), vec![], false).get()?;
+    tokens.transfer(net, Address::own(alice), paid_in.clone(), 6000.into(), "".into(), vec![], 0, 0).get()?;
     assert!(refusal(a.buyFor(mine, cfe, 4999.into())).contains("more than the 4999 offered"));
     // Not for a token somebody else owns, and bob has paid nothing in.
     assert!(refusal(Wrapper::push_from(&chain, bob).buyFor(mine, cfe, 5000.into())).contains("only the token's owner"));
@@ -296,7 +296,7 @@ fn a_symbol_is_bought_in_the_networks_token_and_put_on_a_token(chain: psibase::C
     let symbol_reads = ::tokens2::Wrapper::push_from(&chain, Wrapper::SERVICE);
     assert_eq!(symbol_reads.getBalance(net, Wrapper::SERVICE).get()?.value, 5000);
     assert_eq!(tokens.getBalance(net, alice).get()?.value, 94_000);
-    tokens.transfer(net, paid_in, Address::own(alice), 1000.into(), "".into(), vec![], false).get()?;
+    tokens.transfer(net, paid_in, Address::own(alice), 1000.into(), "".into(), vec![], 0, 0).get()?;
     assert_eq!(tokens.getBalance(net, alice).get()?.value, 95_000);
 
     // It is taken: not bought again, for this token or another.
@@ -355,12 +355,12 @@ fn a_symbol_is_bought_with_no_token_to_put_it_on(chain: psibase::Chain) -> Resul
 
     // Not without paying in: nothing is pulled from alice's balance.
     let paid_in = |who: AccountNumber| Address { trustee: Wrapper::SERVICE, beneficiary: who, kind: crate::PAYMENT, tag: String::new() };
-    let held = |who: AccountNumber| ::tokens2::Wrapper::push_from(&chain, who).getEscrow(net, paid_in(who)).get().unwrap().value;
+    let held = |who: AccountNumber| ::tokens2::Wrapper::push_from(&chain, who).getEscrow(net, paid_in(who)).get().unwrap().amount.value;
     assert!(refusal(a.create(abc)).contains("insufficient"));
     assert_eq!(tokens.getBalance(net, alice).get()?.value, 100_000);
 
     // Alice pays in 60.00 and buys: 25.00 is taken, 35.00 is still hers.
-    tokens.transfer(net, Address::own(alice), paid_in(alice), 6000.into(), "".into(), vec![], false).get()?;
+    tokens.transfer(net, Address::own(alice), paid_in(alice), 6000.into(), "".into(), vec![], 0, 0).get()?;
     a.create(abc).get()?;
     assert_eq!(held(alice), 3500);
     assert_eq!(::tokens2::Wrapper::push_from(&chain, Wrapper::SERVICE).getBalance(net, Wrapper::SERVICE).get()?.value, 2500);
@@ -380,15 +380,16 @@ fn a_symbol_is_bought_with_no_token_to_put_it_on(chain: psibase::Chain) -> Resul
     assert!(refusal(b.create(def)).contains("insufficient"));
     // (Bob accepts the token, state 1, so that what alice sends him lands
     // and does not wait for him.)
+    ::tokens2::Wrapper::push_from(&chain, bob).accept(net).get()?;
     ::tokens2::Wrapper::push_from(&chain, bob).setState(net, 1).get()?;
-    tokens.transfer(net, Address::own(alice), Address::own(bob), 2500.into(), "".into(), vec![], false).get()?;
-    ::tokens2::Wrapper::push_from(&chain, bob).transfer(net, Address::own(bob), paid_in(bob), 2500.into(), "".into(), vec![], false).get()?;
+    tokens.transfer(net, Address::own(alice), Address::own(bob), 2500.into(), "".into(), vec![], 0, 0).get()?;
+    ::tokens2::Wrapper::push_from(&chain, bob).transfer(net, Address::own(bob), paid_in(bob), 2500.into(), "".into(), vec![], 0, 0).get()?;
     b.create(def).get()?;
     assert_eq!(held(bob), 0);
     assert_eq!(held(alice), 3500);
 
     // What she did not spend is hers to take back.
-    tokens.transfer(net, paid_in(alice), Address::own(alice), 3500.into(), "".into(), vec![], false).get()?;
+    tokens.transfer(net, paid_in(alice), Address::own(alice), 3500.into(), "".into(), vec![], 0, 0).get()?;
     assert_eq!(held(alice), 0);
 
     // The symbol is the NFT's holder's: given to bob, the symbol's record

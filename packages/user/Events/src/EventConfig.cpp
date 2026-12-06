@@ -30,11 +30,22 @@ namespace
    }
 }  // namespace
 
+// EVERY ROW THIS SERVICE MAKES ON A FIRST EMIT IS MADE HERE. A first event
+// can come from any context, one that may not allocate among them: the
+// billing service settles a transaction after its user's billing is over,
+// and a settlement that emits the chain's first merkle event (a payer's
+// standing order on what it prepaid asks for one) would make the row that
+// numbers merkle events there, and fail (gofractally/psibase#2404). So:
+// the merkle tree's row, and the number of the next event of each kind.
 void Events::init()
 {
    auto table = open<EventMerkleTable>();
    if (!table.get({}))
       table.put({});
+   auto numbers = open<EventNumberTable>();
+   for (auto db : {EventDb::historyEvent, EventDb::merkleEvent})
+      if (!numbers.get(db))
+         numbers.put(EventNumberRecord{db, 1});
 }
 
 void Events::addIndex(psibase::EventDb       db,

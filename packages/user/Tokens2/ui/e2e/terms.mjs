@@ -1,0 +1,524 @@
+// A token's terms page end to end (TERMS-PAGE.md; gofractally/psibase#2404,
+// decision 33), in Chromium with a virtual passkey, against a running
+// node: every issuer serves its token's terms at
+//
+//   https://<issuer>.<network>/token/<symbol or number>/terms
+//
+// with the contract in words and Accept and Reject. One person signs up
+// by way of the page itself and goes through it on the network token's
+// issuer (`genesis`), and, where the test package T2Issuers is installed
+// and its tokens made (issuers.mjs, beside this file), on two example
+// issuers with powers. Every step asserts what the page SHOWS and prints
+// PASS or FAIL; console errors, page errors and HTTP >= 400 are listed at
+// the end, and a content-policy violation fails the run.
+//
+//   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
+//   PSIBASE_HOST=<host> PSIBASE=<build>/rust/release/psibase CHAIN_DIR=<chain dir> \
+//   node terms.mjs <port> [name]
+//
+// Environment:
+//   SHOTS   where screenshots go (default /tmp/tokens2-terms-shots)
+//   CHROME  the browser to run (default: Chrome for Testing 1255)
+//
+// The steps:
+//   T1  a visitor who is not signed in is sent through the normal sign-in
+//       and comes back to the same address
+//   T2  the page shows the token's terms in words (the six rights, the
+//       supply, the issuer's own text), the same by symbol and by number
+//   T3  where the account stands: not known until the user lets the page
+//       ask the wallet; then "has NOT accepted" (a sign-up accepts nothing
+//       for the account: its own PSI is 0 and 100 waits from genesis, as
+//       the wallet shows); the user presses Accept here, the page says
+//       "has accepted", and the wallet then gives the welcome payment with
+//       a plain Accept; after that the standing is read as the page loads
+//   T4  Reject (an account that has accepted): nobody can send it the
+//       token; the wallet says the same; Accept takes it again
+//   T5  a return address is shown as a link and never followed; one that
+//       is not an app's https address on this network is not shown
+//   T6  the wallet links to the terms address where it names the issuer
+//   T7  (T2Issuers) an issuer with powers: the page says so; Reject by an
+//       account that has not accepted sends nothing and says so; Accept
+//       accepts the token, and the wallet has it
+//   T8  (T2Issuers) another issuer's token: "not this issuer's token",
+//       with a link that leads to the right issuer's page
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+
+import { findCli } from "./chain-cli.mjs";
+import { act, heldFor, rowFigureIs } from "./groups.mjs";
+import { WAITING_LINE, WELCOME, welcomeWaits } from "./welcome.mjs";
+
+const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
+const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
+
+const rand = () => Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
+// The chain under test is named by whoever runs this: there is no default
+// port, so that a script run without one never reaches a chain it was not
+// meant for.
+const port = process.argv[2];
+if (!/^\d+$/.test(port ?? "")) {
+    console.error("usage: the first argument is the port of the chain under test (there is no default)");
+    process.exit(2);
+}
+const A = process.argv[3] ?? `tta${rand()}`;
+const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
+const cli = findCli(port);
+const site = (app) => `https://${app}.${root}`;
+const GENESIS = "genesis";
+const termsOf = (issuer, name) => `${site(issuer)}/token/${name}/terms`;
+const shots = process.env.SHOTS ?? "/tmp/tokens2-terms-shots";
+fs.mkdirSync(shots, { recursive: true });
+const exe =
+    process.env.CHROME ??
+    path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+const browser = await chromium.launch({ executablePath: exe, headless: true });
+
+// ---------------------------------------------------------------------
+// The person
+
+const problems = [];
+const policy = [];
+const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, colorScheme: "dark" });
+const page = await context.newPage();
+const log = [];
+page.on("console", (m) => {
+    const text = m.text();
+    log.push(`console.${m.type()} ${text.slice(0, 300)}`);
+    if (/Content Security Policy|Content-Security-Policy/i.test(text)) policy.push(text.slice(0, 300));
+    if (m.type() === "error") problems.push(`console.error ${text.slice(0, 300)}`);
+});
+page.on("pageerror", (e) => problems.push(`pageerror ${e.message.slice(0, 300)}`));
+page.on("response", (r) => {
+    if (r.status() >= 400) problems.push(`http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
+});
+const cdp = await context.newCDPSession(page);
+await cdp.send("WebAuthn.enable");
+await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+        protocol: "ctap2",
+        ctap2Version: "ctap2_1",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        hasPrf: true,
+        hasLargeBlob: true,
+        automaticPresenceSimulation: true,
+    },
+});
+
+// ---------------------------------------------------------------------
+// Steps
+
+let shotNo = 0;
+const snap = async (name) => {
+    await page.waitForTimeout(500);
+    const file = `${shots}/${String(++shotNo).padStart(2, "0")}-${name}.png`;
+    await page.screenshot({ path: file, fullPage: true });
+    return file;
+};
+const results = [];
+const step = async (id, label, fn) => {
+    try {
+        const out = await fn();
+        results.push({ id, ok: true });
+        console.log(`PASS ${id} ${label}${out ? " — " + out : ""}`);
+        return true;
+    } catch (e) {
+        const msg = e.message.split("\n")[0];
+        results.push({ id, ok: false });
+        console.log(`FAIL ${id} ${label} — ${msg}`);
+        const file = `${shots}/fail-${id}.png`;
+        await page.screenshot({ path: file, fullPage: true }).catch(() => {});
+        console.log(`     at ${page.url()}  (${file})`);
+        const text = await page.locator("body").innerText().catch(() => "");
+        console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 600));
+        for (const l of [...new Set(log)].slice(-8)) console.log("     " + l);
+        return false;
+    }
+};
+const skip = (id, label, why) => console.log(`SKIP ${id} ${label} — ${why}`);
+
+const T = 30000;
+const part = (name) => page.locator(`[data-testid="terms-${name}"]`);
+const at = (url) => {
+    const u = new URL(page.url());
+    const want = new URL(url);
+    return u.host === want.host && u.pathname === want.pathname;
+};
+/** The page's standing, as its script wrote it on the body: nobody, unknown, none, accepted, rejected. */
+const standing = (value, timeout = T) => page.locator(`body[data-standing="${value}"]`).waitFor({ timeout });
+const shown = async (name) => (await part(name).isVisible()) && !(await part(name).isDisabled().catch(() => false));
+const text = async (name) => (await part(name).innerText()).replace(/\s+/g, " ").trim();
+const must = (ok, why) => {
+    if (!ok) throw new Error(why);
+};
+
+/**
+ * Signs up through whatever the sign-in framework shows, until the
+ * browser is back at `url`. (As wallet.mjs's sign-up, for any app.)
+ */
+const signUpBackTo = async (url, name) => {
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+    await page.waitForSelector("#start-providers button", { timeout: 60000 });
+    await page.click("#start-providers button >> nth=0");
+    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
+    const end = Date.now() + 90000;
+    let approved = false;
+    let created = false;
+    let how = false;
+    let named = false;
+    let kept = false;
+    while (!at(url)) {
+        if (Date.now() > end) throw new Error("sign-up did not come back to " + url + "; at " + page.url());
+        const host = new URL(page.url()).host;
+        if (!approved && (await visible("#login"))) {
+            await page.fill("#login", name);
+            await page.click("#approve");
+            approved = true;
+        } else if (!created && (await visible("#acct-create:not([disabled])"))) {
+            await page.click("#acct-create");
+            created = true;
+        } else if (!how && host.startsWith("x-signup.") && (await visible("#providers button"))) {
+            await page.click("#providers button >> nth=0");
+            how = true;
+        } else if (!named && host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
+            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
+            await page.waitForSelector("#create:not([disabled])", { timeout: T });
+            await page.click("#create");
+            named = true;
+        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
+            await page.click("#fb-kept");
+            kept = true;
+        }
+        await page.waitForTimeout(250);
+    }
+};
+
+/**
+ * Answers what the sign-in framework puts in the way of a call that needs
+ * the user's permission, until the browser is back at `url`. Returns what
+ * it saw.
+ */
+const throughPrompts = async (url) => {
+    const seen = [];
+    const end = Date.now() + 60000;
+    while (!at(url) || !seen.length) {
+        if (Date.now() > end) throw new Error("the permission prompt did not lead back to " + url + "; saw: " + seen.join(", "));
+        if (at(url)) {
+            await page.waitForTimeout(250);
+            continue;
+        }
+        answer: for (const frame of page.frames()) {
+            for (const name of [/^Continue as /, /^Trust .* app$/]) {
+                const button = frame.getByRole("button", { name }).first();
+                if (await button.isVisible().catch(() => false)) {
+                    const said = `"${(await button.innerText()).trim()}" on ${new URL(frame.url()).host.split(".")[0]}`;
+                    if (!seen.includes(said)) await snap("prompt-" + new Set(seen).size);
+                    seen.push(said);
+                    await button.click().catch(() => {});
+                    break answer;
+                }
+            }
+        }
+        await page.waitForTimeout(400);
+    }
+    await page.waitForLoadState("networkidle").catch(() => {});
+    return [...new Set(seen)];
+};
+
+/**
+ * Goes to a page of an app host the person has not been to: the first
+ * visit of every app host passes the sign-in page, which asks which
+ * account that app is to see ("Continue as …"). Answers it, and returns the
+ * response of the page itself (asked for again once the host knows the
+ * account, so that its status is the page's own and not a redirect's).
+ */
+const arrive = async (url) => {
+    let response = await page.goto(url);
+    if (at(url)) return response;
+    const end = Date.now() + 60000;
+    while (!at(url)) {
+        if (Date.now() > end) throw new Error("the sign-in page did not lead to " + url + "; at " + page.url());
+        for (const frame of page.frames()) {
+            const button = frame.getByRole("button", { name: /^Continue as / }).first();
+            if (await button.isVisible().catch(() => false)) {
+                await button.click().catch(() => {});
+                break;
+            }
+        }
+        await page.waitForTimeout(400);
+    }
+    await page.waitForLoadState("networkidle").catch(() => {});
+    return page.goto(url);
+};
+
+/**
+ * Presses a button of the terms page until `done` is on the page. A call
+ * that needs the user's permission first sends the page to be asked; it
+ * comes back to the same address and the button is pressed again.
+ * Returns what was asked.
+ */
+const press = async (url, button, done) => {
+    const asked = [];
+    for (let round = 0; round < 4; round++) {
+        await part(button).waitFor({ state: "visible", timeout: T });
+        await part(button).click();
+        const never = new Promise(() => {});
+        const outcome = await Promise.race([
+            done().then(() => "done", () => never),
+            page.waitForURL((u) => !(u.host === new URL(url).host && u.pathname === new URL(url).pathname), { timeout: 45000 }).then(() => "asked", () => never),
+            new Promise((resolve) => setTimeout(() => resolve("nothing"), 46000)),
+        ]);
+        if (outcome === "done") return asked;
+        if (outcome === "nothing") throw new Error(`"${button}" neither finished nor asked for permission; error: ${await text("error").catch(() => "")}`);
+        asked.push(...(await throughPrompts(url)));
+        // Back at the same address, with what it was given.
+        must(page.url().startsWith(url), `came back to ${page.url()}, not ${url}`);
+    }
+    throw new Error("still being asked after four rounds: " + asked.join(", "));
+};
+const askedText = (asked) => (asked.length ? "asked: " + asked.join(", ") : "not asked for permission");
+
+/** The six rights of the page, each held or given up, as it marks them. */
+const rights = async () => {
+    const out = {};
+    for (const item of await part("rights").locator("li").all()) out[await item.getAttribute("data-right")] = (await item.getAttribute("data-held")) === "true";
+    return out;
+};
+
+// ---------------------------------------------------------------------
+// The network token, on its issuer's host
+
+const PSI = termsOf(GENESIS, "psi");
+let psiId = 0;
+
+await step("T1", `a visitor who is not signed in opens ${PSI}: they are sent through the normal sign-in, sign up as ${A}, and come back to the same address`, async () => {
+    await page.goto(PSI);
+    // Nothing of the page is given to nobody: the node sends the visit to sign in.
+    must(!at(PSI) || !(await part("title").count()), "the page was shown to a visitor who is not signed in");
+    await signUpBackTo(PSI, A);
+    await part("title").waitFor({ timeout: T });
+    must(new URL(page.url()).pathname === "/token/psi/terms", "came back to " + page.url());
+    return snap("psi-terms");
+});
+
+await step("T2", "the page shows PSI's terms in words: issued by genesis, every right of the issuer given up, all of it minted, and the issuer's own text; the same page by the token's number", async () => {
+    must((await text("title")) === "PSI", "the title is " + (await text("title")));
+    must(/Token #\d+, issued by genesis, the account that created it/.test(await text("issuer")), await text("issuer"));
+    const held = await rights();
+    for (const key of ["proxies", "take", "freeze", "cancel", "holders", "sees"]) must(held[key] === false, `the page says the issuer holds "${key}"`);
+    const said = await text("rights");
+    for (const words of ["its issuer's contract is never asked", "can never take this token", "can never freeze", "can never cancel", "anyone may accept this token", "cannot see your balance"])
+        must(said.includes(words), `the rights do not say "${words}"`);
+    const supply = await text("supply");
+    must(supply.includes("Ever minted 1,000,000,000.0000") && supply.includes("Decimal places 4"), supply);
+    await part("all-minted").waitFor({ timeout: T });
+    must((await text("text")).startsWith("PSI is the token of this network."), await text("text"));
+    // The buttons are the page's own; nothing of another site is in it.
+    must((await page.locator("iframe:visible, embed, object").count()) === 0, "the page shows a frame");
+    psiId = Number(await page.locator("body").getAttribute("data-token"));
+    must(psiId > 0, "the page does not say the token's number");
+    const bySymbol = await page.locator("main").innerText();
+    await page.goto(termsOf(GENESIS, psiId));
+    await part("title").waitFor({ timeout: T });
+    await standing("unknown").catch(() => standing("accepted"));
+    await page.goto(PSI);
+    await part("title").waitFor({ timeout: T });
+    return `token #${psiId}; ${bySymbol.length} characters`;
+});
+
+await step("T3", `where ${A} stands is not known until ${A} lets the page ask the wallet; then the page says ${A} has NOT accepted PSI (a sign-up accepts nothing for the account) and offers both choices; the wallet shows 0.0000 of ${A}'s own and 100.0000 waiting from genesis; ${A} presses Accept on the terms page, which then says ${A} has accepted PSI; the wallet gives the welcome payment with a plain Accept: 100.0000; loaded again, the terms page says so by itself`, async () => {
+    await standing("unknown");
+    must((await text("standing")).includes(`Signed in as ${A}`) && (await text("standing")).includes("has not asked your wallet"), await text("standing"));
+    must((await shown("accept")) && (await shown("reject")) && (await shown("check")), "Accept, Reject and Show where I stand are not all offered");
+    // NOBODY ACCEPTED PSI FOR THIS ACCOUNT (gofractally/psibase#2404).
+    let asked = await press(PSI, "check", () => standing("none", 45000));
+    must((await text("standing")) === `${A} has not accepted PSI.`, await text("standing"));
+    must((await shown("accept")) && (await shown("reject")), "an account that has not accepted is not offered both choices");
+    must(!(await part("check").isVisible()), "the page still offers to ask");
+    const before = await snap("psi-not-accepted");
+    // The wallet says the same, and where the welcome payment is: 0.0000
+    // of the account's own, 100.0000 waiting from genesis, the accept step.
+    const said = await welcomeWaits(page, { root, psi: psiId });
+    must(said === WAITING_LINE, said);
+    await snap("psi-wallet-before");
+    // ACCEPT, on the issuer's own page: the account's act.
+    await page.goto(PSI);
+    await standing("none");
+    asked = asked.concat(await press(PSI, "accept", () => standing("accepted", 45000)));
+    must((await text("note")) === "You accepted PSI.", await text("note"));
+    must((await text("standing")) === `${A} has accepted PSI.`, await text("standing"));
+    must(!(await part("accept").isVisible()), "Accept is offered to an account that has accepted");
+    must(await shown("reject"), "the other choice, Reject, is not offered");
+    // Accepting moved nothing: the payment still waits, and the wallet now
+    // gives it with a plain Claim (the token is accepted; its terms were
+    // agreed to on the page above).
+    await page.goto(`${site("tokens2")}/token/${psiId}`);
+    const main = page.locator("main");
+    await main.locator('[data-testid="token-balance"]').getByText("0.0000", { exact: true }).waitFor({ timeout: 60000 });
+    must((await page.locator(`[data-testid="accept-token"][data-token="${psiId}"]`).count()) === 0, "the wallet still asks the user to accept PSI");
+    must((await main.locator('[data-testid="waiting-to-claim"]').count()) === 0, "the wallet still says PSI's terms must be accepted to claim");
+    // (The welcome's row under HELD FOR YOU, held by genesis: groups.mjs.)
+    const waiting = heldFor(main, "genesis", { what: "waiting" });
+    await rowFigureIs(waiting, WELCOME);
+    must((await waiting.getByRole("button", { name: /terms to claim/ }).count()) === 0, "the payment's button still accepts the token's terms");
+    await act(page, waiting, "Claim", { submit: "Claim" });
+    await main.locator('[data-testid="token-balance"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: 60000 });
+    await waiting.waitFor({ state: "detached", timeout: T });
+    const after = await snap("psi-wallet-claimed");
+    await page.goto(PSI);
+    await standing("accepted");
+    await page.reload();
+    await standing("accepted");
+    return `${askedText(asked)}; ${before}; ${after}; ${await snap("psi-accepted")}`;
+});
+
+await step("T4", `${A} presses Reject: the page says ${A} refuses PSI from now on and keeps what it holds, and offers Accept only; the wallet's Settings lists PSI under "Nobody can send you these"; Accept takes it again`, async () => {
+    must((await text("says")).includes("from now on nobody can send you PSI"), await text("says"));
+    const asked = await press(PSI, "reject", () => standing("rejected", 45000));
+    must((await text("note")) === "You refuse PSI from now on.", await text("note"));
+    must((await text("standing")).includes("now refuses it") && (await text("standing")).includes("You keep what you hold"), await text("standing"));
+    must((await shown("accept")) && !(await part("reject").isVisible()), "the other choice is not the only one offered");
+    const file = await snap("psi-rejected");
+    // The wallet reads the same from the chain.
+    await page.goto(`${site("tokens2")}/settings`);
+    await page.locator('[data-testid="rejected-tokens"]').getByText("PSI", { exact: true }).waitFor({ timeout: 60000 });
+    await page.goto(PSI);
+    await standing("rejected");
+    await press(PSI, "accept", () => standing("accepted", 45000));
+    must((await text("note")) === "PSI can be sent to you again.", await text("note"));
+    await page.goto(`${site("tokens2")}/settings`);
+    await page.locator('[data-testid="automatic-tokens"]').waitFor({ timeout: 60000 });
+    await page.locator('[data-testid="rejected-tokens"]').waitFor({ state: "detached", timeout: 60000 });
+    return `${askedText(asked)}; ${file}`;
+});
+
+await step("T5", "an app's return address is shown as a link the visitor may press and is never followed by the page; an address that is not an app's https address on this network is not shown", async () => {
+    const back = `${site("tokens2")}/settings?from=terms`;
+    const withBack = `${PSI}?return=${encodeURIComponent(back)}`;
+    await page.goto(withBack);
+    await part("back").waitFor({ state: "visible", timeout: T });
+    const link = part("back-link");
+    must((await link.getAttribute("href")) === back, "the link is " + (await link.getAttribute("href")));
+    must((await link.innerText()).trim() === back, "the link does not show where it leads: " + (await link.innerText()));
+    must((await text("back")).includes(`tokens2.${root}`), await text("back"));
+    await standing("accepted");
+    // Not followed by itself, and nothing is added to it.
+    await page.waitForTimeout(3000);
+    must(page.url() === withBack, "the page left by itself, to " + page.url());
+    const file = await snap("psi-return");
+    for (const bad of ["https://example.org/", `http://tokens2.${root}/`, `https://tokens2.${root.replace(/:\d+$/, "")}.example.org/`, "javascript:alert(1)", `https://x-admin.${root}/`, "/settings"]) {
+        await page.goto(`${PSI}?return=${encodeURIComponent(bad)}`);
+        await standing("accepted");
+        must(!(await part("back").isVisible()), `a return address that is not an app's on this network is shown: ${bad}`);
+    }
+    // The way back, pressed: the app's own page, with nothing of the choice in the address.
+    await page.goto(withBack);
+    await part("back-link").click();
+    await page.waitForURL((u) => u.href === back, { timeout: T });
+    return file;
+});
+
+await step("T6", "the wallet names PSI's issuer with a link to the token's terms address", async () => {
+    await page.goto(`${site("tokens2")}/token/${psiId}`);
+    const details = page.getByRole("button", { name: "Details and settings" });
+    await details.waitFor({ timeout: 60000 });
+    if (!(await page.locator('[data-testid="token-details"]').count())) await details.click();
+    const link = page.locator('[data-testid="token-terms-link"], [data-testid="issuer-terms-link"]').first();
+    await link.waitFor({ timeout: T });
+    const href = await link.getAttribute("href");
+    must(href === PSI, "the wallet's link to PSI's terms is " + href);
+    must((await link.getAttribute("target")) === "_blank", "the terms page would replace the wallet");
+    return href;
+});
+
+// ---------------------------------------------------------------------
+// Issuers with powers (the test package T2Issuers)
+
+const tokenOf = (service) => {
+    try {
+        return Number(cli.pushed([{ sender: "prod", service, method: "getToken", data: {} }], service, "getToken")) || 0;
+    } catch {
+        return 0;
+    }
+};
+const FEE = "fee-issuer";
+const BOOKS = "bk-issuer";
+const fee = cli ? tokenOf(FEE) : 0;
+const books = cli ? tokenOf(BOOKS) : 0;
+const T7 = "an issuer with powers: the page says each right the issuer holds; Reject by an account that has not accepted sends nothing and says so; Accept accepts the token, and the wallet has it";
+const T8 = "another issuer's token is answered \"not this issuer's token\", with a link that leads to its terms on the right issuer's host";
+if (!fee || !books) {
+    const why = cli ? "T2Issuers is not installed, or its tokens are not made (issuers.mjs)" : "no command-line client (PSIBASE, CHAIN_DIR)";
+    skip("T7", T7, why);
+    skip("T8", T8, why);
+} else {
+    const FEE_TERMS = termsOf(FEE, fee);
+    await step("T7", T7, async () => {
+        await arrive(FEE_TERMS);
+        await part("title").waitFor({ timeout: T });
+        must((await text("title")) === `Token #${fee}`, await text("title"));
+        const held = await rights();
+        for (const key of ["proxies", "take", "freeze", "cancel", "sees"]) must(held[key] === true, `the page says the issuer gave up "${key}"`);
+        const said = await text("rights");
+        must(said.includes("this token is run by its issuer's contract; the network guarantees only its interface") && said.includes("Asked now about: transfers."), said);
+        must(said.includes("The issuer can take funds from any address of this token, yours included.") && said.includes("The issuer can see your balance and transfers of this token."), said);
+        must((await text("text")).includes("pays a fee of 1%"), await text("text"));
+        const file = await snap("fee-terms");
+        // This is another app's origin: it has not been let ask yet.
+        await standing("unknown");
+        // REJECT, by an account that has not accepted: nothing is sent.
+        let asked = await press(FEE_TERMS, "reject", () => part("note").waitFor({ state: "visible", timeout: 45000 }));
+        await standing("none");
+        must((await text("note")).startsWith("Nothing was sent, and nothing needs to be"), await text("note"));
+        must((await text("note")).includes("keeps no record of a refusal"), await text("note"));
+        must((await text("standing")) === `${A} has not accepted Token #${fee}.`, await text("standing"));
+        must((await shown("accept")) && (await shown("reject")), "an account that has not accepted is not offered both");
+        // ACCEPT.
+        asked = asked.concat(await press(FEE_TERMS, "accept", () => standing("accepted", 45000)));
+        must((await text("note")) === `You accepted Token #${fee}.`, await text("note"));
+        must(!(await part("accept").isVisible()) && (await shown("reject")), "after accepting, the other choice is not the only one offered");
+        // The wallet has it: the token's own screen shows a balance of nothing, and no step to accept.
+        await page.goto(`${site("tokens2")}/token/${fee}`);
+        await page.locator('[data-testid="token-balance"]').waitFor({ timeout: 60000 });
+        must((await page.locator(`[data-testid="accept-token"][data-token="${fee}"]`).count()) === 0, "the wallet still asks the user to accept the token");
+        return `${askedText(asked)}; ${file}`;
+    });
+
+    await step("T8", T8, async () => {
+        const wrong = termsOf(FEE, "psi");
+        const response = await arrive(wrong);
+        must(response.status() === 404, "the answer's status is " + response.status());
+        must((await text("title")) === "Not this issuer's token", await text("title"));
+        must((await text("not-ours")).includes(`PSI (token #${psiId}) is issued by genesis, not by fee-issuer.`), await text("not-ours"));
+        must((await page.locator("button").count()) === 0, "a page that is not the token's offers a button");
+        const file = await snap("not-this-issuer");
+        await part("right-issuer").click();
+        await page.waitForURL((u) => u.href === PSI, { timeout: T });
+        must((await text("title")) === "PSI", await text("title"));
+        // And an issuer's token that keeps its own books, on its own host: all four groups asked.
+        await arrive(termsOf(BOOKS, books));
+        must((await text("rights")).includes("Asked now about: transfers, who may hold it, setting up escrows and offers, balances."), await text("rights"));
+        return file;
+    });
+}
+
+// ---------------------------------------------------------------------
+
+await browser.close();
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length} of ${results.length} steps passed`);
+// (The 404 of T8 is the answer under test; a 404 of the page that is not this issuer's is expected.)
+const unexpected = problems.filter((p) => !/http 404 GET .*\/token\/psi\/terms/.test(p));
+if (unexpected.length) {
+    console.log(`\n${unexpected.length} problem(s) seen on the pages:`);
+    for (const p of [...new Set(unexpected)]) console.log("  " + p);
+}
+if (policy.length) {
+    console.log(`\nFAIL the content policy refused something:`);
+    for (const p of [...new Set(policy)]) console.log("  " + p);
+}
+process.exit(failed.length || policy.length ? 1 : 0);

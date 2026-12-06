@@ -117,8 +117,8 @@ def fuel(account):
     """Billing is on: an account that sends transactions needs fuel."""
     own = {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''}
     w.push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
-             'data': {'token_id': 1, 'from': own, 'to': {'trustee': 'vserver', 'beneficiary': account, 'kind': 2, 'tag': ''},
-                      'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'requireAck': False}}])
+             'data': {'token_id': 1, 'from': own, 'to': {'trustee': 'vserver', 'beneficiary': account, 'kind': 31, 'tag': ''},
+                      'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}])
 
 
 def account(name):

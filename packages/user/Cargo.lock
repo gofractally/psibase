@@ -524,6 +524,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "843867be96c8daad0d758b57df9392b6d8d271134fce549de6ce169ff98a92af"
 
 [[package]]
+name = "bk-issuer"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "tokens2-terms",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1418,6 +1430,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "escrow"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "escrow-core",
+ "escrow-pkg",
+ "event-wire",
+ "fee-issuer",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+ "t2-issuers-pkg",
+ "tokens2",
+ "tokens2-pkg",
+]
+
+[[package]]
+name = "escrow-core"
+version = "0.29.0"
+dependencies = [
+ "psio",
+ "tokens2-core",
+]
+
+[[package]]
+name = "escrow-pkg"
+version = "0.29.0"
+dependencies = [
+ "escrow",
+ "escrow-plugin",
+ "psibase-user-workspace-hack",
+ "r-escrow",
+]
+
+[[package]]
+name = "escrow-plugin"
+version = "0.29.0"
+dependencies = [
+ "escrow",
+ "escrow-core",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokens2-core",
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "ethbridge"
 version = "0.29.0"
 dependencies = [
@@ -1548,14 +1616,24 @@ name = "exchange"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "event-wire",
+ "exchange-core",
  "exchange-pkg",
  "psibase",
  "psibase_service",
  "psio",
  "serde",
  "serde_json",
- "symbol",
- "tokens",
+ "t2-hostile",
+ "tokens2",
+]
+
+[[package]]
+name = "exchange-core"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "psio",
 ]
 
 [[package]]
@@ -1563,20 +1641,7 @@ name = "exchange-pkg"
 version = "0.29.0"
 dependencies = [
  "exchange",
- "exchange-plugin",
  "r-exchange",
-]
-
-[[package]]
-name = "exchange-plugin"
-version = "0.29.0"
-dependencies = [
- "exchange",
- "psibase",
- "psibase_plugin",
- "serde",
- "serde_json",
- "wit-bindgen-rt",
 ]
 
 [[package]]
@@ -1669,6 +1734,18 @@ dependencies = [
  "psibase",
  "psio",
  "wit-bindgen-rt",
+]
+
+[[package]]
+name = "fee-issuer"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "tokens2-terms",
 ]
 
 [[package]]
@@ -1931,6 +2008,7 @@ dependencies = [
  "psio",
  "serde",
  "serde_json",
+ "tokens2-terms",
 ]
 
 [[package]]
@@ -3712,6 +3790,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 
 [[package]]
+name = "r-escrow"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "escrow",
+ "escrow-core",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "r-tokens2",
+ "serde",
+ "serde_json",
+ "tokens2",
+]
+
+[[package]]
 name = "r-ethbridge"
 version = "0.29.0"
 dependencies = [
@@ -3749,6 +3844,7 @@ version = "0.29.0"
 dependencies = [
  "async-graphql",
  "exchange",
+ "exchange-core",
  "psibase",
  "psibase_service",
  "psio",
@@ -3896,6 +3992,20 @@ dependencies = [
  "serde-aux",
  "serde_json",
  "symbol",
+ "tokens2",
+]
+
+[[package]]
+name = "r-t2-hold"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "r-tokens2",
+ "serde",
+ "serde_json",
  "tokens2",
 ]
 
@@ -4935,6 +5045,89 @@ dependencies = [
 ]
 
 [[package]]
+name = "t2-allow"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "t2-approve"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "tokens2-terms",
+]
+
+[[package]]
+name = "t2-fuzz"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "t2-hold"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "t2-hostile"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "t2-issuers-pkg"
+version = "0.29.0"
+dependencies = [
+ "bk-issuer",
+ "fee-issuer",
+ "psibase-user-workspace-hack",
+ "r-t2-hold",
+ "t2-allow",
+ "t2-approve",
+ "t2-fuzz",
+ "t2-hold",
+ "t2-hostile",
+]
+
+[[package]]
+name = "t2-terms"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "tokens2-terms",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5141,15 +5334,23 @@ name = "tokens2"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "bk-issuer",
+ "fee-issuer",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_macros",
  "psibase_service",
  "psio",
+ "r-tokens2",
  "serde",
  "serde_json",
+ "t2-allow",
+ "t2-approve",
+ "t2-hostile",
+ "t2-issuers-pkg",
  "tokens2-core",
  "tokens2-pkg",
+ "tokens2-terms",
  "wasmparser",
 ]
 
@@ -5176,7 +5377,6 @@ dependencies = [
 name = "tokens2-client-plugin"
 version = "0.29.0"
 dependencies = [
- "nft-client-api",
  "profiles-client-api",
  "psibase",
  "psibase_client_plugin",
@@ -5209,6 +5409,7 @@ version = "0.29.0"
 dependencies = [
  "psibase-user-workspace-hack",
  "r-tokens2",
+ "t2-terms",
  "tokens2",
  "tokens2-plugin",
 ]
@@ -5227,6 +5428,14 @@ dependencies = [
  "tokens2",
  "tokens2-core",
  "wit-bindgen-rt",
+]
+
+[[package]]
+name = "tokens2-terms"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
 ]
 
 [[package]]

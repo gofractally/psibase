@@ -10,7 +10,12 @@ import { useWallet } from "@/hooks/use-wallet";
 import { commands } from "@/lib/commands";
 import { formatAmount, normalizeAmount, toUnits } from "@/lib/decimal";
 import { invoiceReturn, parseInvoice } from "@/lib/request-link";
-import { balanceOf, tokenName, tokenOf } from "@/lib/wallet";
+import {
+    balanceOf,
+    tokenName,
+    tokenOf,
+    waitingToClaim,
+} from "@/lib/wallet";
 
 import { Button } from "@shared/shadcn/ui/button";
 
@@ -92,11 +97,15 @@ export const InvoicePage = () => {
     else if (
         (toUnits(amount, token.precision) ?? 0n) >
         (toUnits(balance ?? "0", token.precision) ?? 0n)
-    )
+    ) {
         problem =
             balance === undefined
                 ? `You have no ${name}.`
                 : `You have ${formatAmount(balance)} ${name}, which is less than it asks.`;
+        // What waits of a token not accepted yet is not in the balance.
+        const toClaim = waitingToClaim(wallet, user, token.id);
+        if (toClaim) problem += ` ${toClaim}, on its screen in this wallet.`;
+    }
 
     const leave = (status: "declined") => {
         if (invoice.returnTo)

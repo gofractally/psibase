@@ -111,7 +111,7 @@ fn path_text(path: &Path) -> String {
 /// * `PnYnMnDTnHnMnS` or `PnW`: every such duration (ISO 8601)
 /// * `R/YYYY-MM-DDThh:mm:ssZ/<duration>`: every such duration from a start
 ///
-/// Only the check is here; nothing rotates files yet (`NOTES.md`).
+/// Only the check is here; [`super::rotation::Schedule`] is what it means.
 pub fn validate_rotation_time(s: &str) -> Result<(), LogError> {
     let s = s.as_bytes();
     fn from_chars(text: &[u8]) -> Option<(u32, usize)> {
@@ -172,14 +172,19 @@ pub fn validate_rotation_time(s: &str) -> Result<(), LogError> {
         }
         let mut d = &d[1..];
         let mut state = 0;
+        // A duration of nothing is refused here. (The C++ takes it: `P0D`
+        // rotates on every record, and a repeating interval of nothing
+        // divides by zero, `log.cpp:970`.)
+        let mut nothing = true;
         loop {
             if state < 4 && d.first() == Some(&b'T') {
                 state = 4;
                 d = &d[1..];
             }
-            let Some((_, len)) = from_chars(d) else {
+            let Some((value, len)) = from_chars(d) else {
                 return invalid();
             };
+            nothing &= value == 0;
             if len == d.len() {
                 return invalid();
             }
@@ -196,7 +201,7 @@ pub fn validate_rotation_time(s: &str) -> Result<(), LogError> {
                 _ => return invalid(),
             };
             if d.is_empty() {
-                return Ok(());
+                return if nothing { invalid() } else { Ok(()) };
             }
         }
     }

@@ -151,12 +151,20 @@ export default defineConfig((config) => ({
         // be translated) nor the page for trying password managers.
         warmList({ leaveOut: /js-component-bindgen|\/browser-|__vite-browser-external|password-field-test/ }),
         {
-            // The host-only frame draws nothing: it does not load the one
-            // stylesheet the build attaches to every entry.
+            // The host-only frame and the arriving frame draw nothing: they
+            // do not load the one stylesheet the build attaches to every
+            // entry.
             name: "host-frame-without-stylesheet",
             transformIndexHtml: {
                 order: "post",
                 handler: (html: string, ctx: { path: string; bundle?: Record<string, object> }) => {
+                    // The arriving frame (arrive.html) draws nothing either,
+                    // and its policy (postinstall.json: `default-src 'none'`,
+                    // no `style-src`) forbids a stylesheet: with the link
+                    // left in, every arrival of a new account asked for the
+                    // stylesheet, was refused it, and logged a violation
+                    // (gofractally/psibase#2404, the wallet e2e's step 4a).
+                    if (ctx.path.endsWith("arrive.html")) return html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "");
                     if (!ctx.path.endsWith("host.html")) return html;
                     // The shared worker's script is asked for WITH the frame's
                     // script, not after the frame has run: the file is named

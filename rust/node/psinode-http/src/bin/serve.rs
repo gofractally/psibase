@@ -165,6 +165,7 @@ fn run() -> Result<(), String> {
             artifacts: artifacts.clone(),
             cache_size: 128,
             logger: std::sync::Arc::new(log),
+            validate_host_config: None,
         }),
     );
     let http = HttpConfig::new(options.http_timeout.0, system.shared_database.is_slow())

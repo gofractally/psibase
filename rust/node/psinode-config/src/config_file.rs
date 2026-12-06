@@ -435,6 +435,11 @@ impl ConfigFile {
         let normalize =
             |v: &[u8]| -> Vec<u8> { normalize(&String::from_utf8_lossy(v)).into_bytes() };
         let Some(info) = self.keys.get(&full_key(section, key)) else {
+            // No value and no line: nothing to write. (It wrote the comment
+            // alone, once more at every rewrite: x-admin sends `peer: []`.)
+            if values.is_empty() {
+                return Ok(());
+            }
             // figure out where to insert the new key
             let point = self.find_section(section);
             let mut text = Vec::new();
@@ -500,6 +505,34 @@ impl ConfigFile {
                 *ins = line;
                 self.section_insert_points
                     .insert(section.to_vec(), location + 1);
+            }
+        }
+    }
+
+    /// Whether the file has an enabled line for the key (C++
+    /// `ConfigFile::has`).
+    pub fn has(&self, section: &str, key: &str) -> bool {
+        self.keys
+            .get(&full_key(section.as_bytes(), key.as_bytes()))
+            .is_some_and(|info| !info.enabled.is_empty())
+    }
+
+    /// Preserves the existing values of every key of the file for which
+    /// `pred` (given `section.key`, or `key` at the top level) is true (C++
+    /// `ConfigFile::keepIf`). Call it after every `set` and `keep`: what
+    /// [`write`](Self::write) comments out is then only what the caller
+    /// owns and did not set.
+    pub fn keep_if(&mut self, pred: impl Fn(&[u8]) -> bool) {
+        for (key, info) in &self.keys {
+            if !pred(key) {
+                continue;
+            }
+            for &location in &info.enabled {
+                // (a line that was set or kept already is empty)
+                let mut line = std::mem::take(&mut self.lines[location]);
+                let ins = self.insertions.entry(location + 1).or_default();
+                line.extend_from_slice(ins);
+                *ins = line;
             }
         }
     }
@@ -831,5 +864,127 @@ mod tests {
             text(file.write(false)),
             "x = 1\n[logger.p]\ncommand = cat > \\\"\\$F\\\" \\# x\n\n[logger.q]\ncommand = cat > \"$F\" # x\n"
         );
+    }
+
+    // ---- gofractally/psibase#2389: what a rewrite keeps. The same cases,
+    // with the same text, as libraries/psibase/native/tests/
+    // ConfigFileTests.cpp.
+
+    const REWRITE_ORIGINAL: &[u8] = b"# my node\n\
+        producer = prod\n\
+        listen   = 8080\n\
+        # usage: an hour is too long here\n\
+        usage-window = 1800\n\
+        ui-events = off\n\
+        no-such-option = kept # with its comment\n\
+        mount = /a\n\
+        mount = /b\n\
+        service-threads = 4\n\
+        \n\
+        [logger.stderr]\n\
+        type   = console\n\
+        filter = Severity >= info\n\
+        \n\
+        [other]\n\
+        x = 1\n";
+
+    fn is_document_key(key: &[u8]) -> bool {
+        matches!(key, b"producer" | b"listen" | b"service-threads" | b"http-timeout") || key.starts_with(b"logger.")
+    }
+
+    fn rewrite(keep_others: bool, producer: bool) -> String {
+        let mut file = ConfigFile::new(psinode_options());
+        file.parse(REWRITE_ORIGINAL);
+        if producer {
+            file.set("", "producer", "prod", "").unwrap();
+        }
+        file.set_multi("", "listen", &["8080".into()], |s| s.to_string(), "").unwrap();
+        file.set("", "service-threads", "6", "").unwrap();
+        file.set("logger.stderr", "type", "console", "").unwrap();
+        file.set("logger.stderr", "filter", "Severity >= debug", "").unwrap();
+        file.keep("", "mount");
+        if keep_others {
+            file.keep_if(|key| !is_document_key(key));
+        }
+        text(file.write(false))
+    }
+
+    /// The fault: without `keep_if` every line that was neither set nor
+    /// kept by name is commented out, and a section nobody set is removed.
+    #[test]
+    fn a_rewrite_without_keep_if_comments_out_what_it_was_not_told_about() {
+        assert_eq!(
+            rewrite(false, true),
+            "# my node\n\
+             producer = prod\n\
+             listen   = 8080\n\
+             # usage: an hour is too long here\n\
+             # usage-window = 1800\n\
+             # ui-events = off\n\
+             # no-such-option = kept # with its comment\n\
+             mount = /a\n\
+             mount = /b\n\
+             service-threads = 6\n\
+             \n\
+             [logger.stderr]\n\
+             type   = console\n\
+             filter = Severity >= debug\n"
+        );
+    }
+
+    /// The fix: every line the caller does not own stays as it is, in its
+    /// place, with its comment; a key nobody knows too.
+    #[test]
+    fn keep_if_keeps_every_line_the_document_does_not_own() {
+        assert_eq!(
+            rewrite(true, true),
+            "# my node\n\
+             producer = prod\n\
+             listen   = 8080\n\
+             # usage: an hour is too long here\n\
+             usage-window = 1800\n\
+             ui-events = off\n\
+             no-such-option = kept # with its comment\n\
+             mount = /a\n\
+             mount = /b\n\
+             service-threads = 6\n\
+             \n\
+             [logger.stderr]\n\
+             type   = console\n\
+             filter = Severity >= debug\n\
+             \n\
+             [other]\n\
+             x = 1\n"
+        );
+        // What the document owns and no longer has is still commented out.
+        let dropped = rewrite(true, false);
+        assert!(dropped.contains("\n# producer = prod\n"), "{dropped}");
+        assert!(dropped.contains("\nusage-window = 1800\n"), "{dropped}");
+    }
+
+    /// Twice is once: a line that was set or kept already is not written
+    /// twice. And a repeated key keeps every value, in order.
+    #[test]
+    fn keep_if_after_keep_does_not_repeat_a_line() {
+        let mut file = ConfigFile::new(psinode_options());
+        file.parse(b"a = 1\nb = 2\nc = 3\nd = x\nd = y\n");
+        file.set("", "a", "5", "").unwrap();
+        file.keep("", "b");
+        file.keep_if(|_| true);
+        file.keep_if(|_| true);
+        assert_eq!(text(file.write(false)), "a = 5\nb = 2\nc = 3\nd = x\nd = y\n");
+    }
+
+    /// `has` is about enabled lines; a list with no value and no line
+    /// writes nothing (it wrote its comment alone, at every rewrite).
+    #[test]
+    fn has_and_an_empty_new_list() {
+        let mut file = ConfigFile::new(psinode_options());
+        file.parse(b"a = 1\n# b = 2\n[service]\nc = 3\n");
+        assert!(file.has("", "a") && !file.has("", "b") && file.has("service", "c") && !file.has("", "c"));
+        file.set_multi("", "peer", &[], |s| s.to_string(), "Service defined option").unwrap();
+        file.set_multi("logger.x", "y", &[], |s| s.to_string(), "c").unwrap();
+        file.keep_if(|_| true);
+        assert_eq!(text(file.write(false)), "a = 1\n# b = 2\n[service]\nc = 3\n");
     }
 }
