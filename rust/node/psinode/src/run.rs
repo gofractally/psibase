@@ -814,6 +814,14 @@ fn run_with(
         let hub = psinode_native::ui_events::UiEventHub::new(limits);
         hub.serve_sockets
             .store(settings.packages.is_some(), std::sync::atomic::Ordering::Relaxed);
+        // A transaction's events go to its subscribers when it is applied
+        // (`psinode_native::ui_event_stream`, UI-EVENTS.md). The node as it
+        // was, a block's events when the block is the head, is kept for
+        // comparison: PSINODE_UI_EVENTS_DELIVERY=block.
+        if std::env::var("PSINODE_UI_EVENTS_DELIVERY").as_deref() == Ok("block") {
+            hub.set_delivery(psinode_native::ui_event_stream::Delivery::PerBlock);
+            log::info!(target: "psinode", "UI events are delivered a block at a time (PSINODE_UI_EVENTS_DELIVERY=block)");
+        }
         hub.start();
         hub
     });

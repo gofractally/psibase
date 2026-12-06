@@ -54,6 +54,7 @@ pub mod run_queue;
 pub mod socket;
 pub mod system_context;
 pub mod transaction_context;
+pub mod ui_event_stream;
 pub mod ui_events;
 pub mod usage;
 pub mod usage_meter;

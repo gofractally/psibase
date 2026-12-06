@@ -1155,7 +1155,7 @@ same whether or not the events are.
 | the ring (`EventStream`), written event by event, published per transaction | the block's own buffer, `BlockContext::events`: one copy out of wasm memory per event, truncated when a transaction fails |
 | `BlockContext::keepUiEvents`, set by the fork database | `BlockContext::keep_ui_events`, set by `ForkDb::start_block` and `execute_block_state` |
 | `EventIndexer` on a thread of its own, reading the ring; the chain thread waits for it at the end of the block | `event_indexer.rs`: `x-index::run` on the chain thread at that point, reading the buffer through `eventsRegion` / `eventsWait`. A block without history events does not call it |
-| `UiEventHub`: the chain thread's end and a dispatch thread | `ui_events.rs`, `UiEventHub`: `publish` (one move of the buffer into a channel when the block is the head) and a dispatch thread (`Dispatcher`) |
+| `UiEventHub`: the chain thread's end and a dispatch thread | `ui_events.rs`, `UiEventHub`, over `ui_event_stream.rs` (the channel, the chain thread's calls, the dispatch thread's loop): `publish_transaction` when a transaction is applied, `publish` when the block is the head, `abandon`; a dispatch thread (`Dispatcher`) |
 | `UiEventDispatcher`: topics, subscribers, `deliver`, `replay`, `shed`, `reset` | `Dispatcher`, the same rules |
 | `UiEventSink` (a WebSocket): runs in the ring, copied out by the connection | `UiEventSink`: finished messages; `psinode-http/src/websocket.rs`, `WsSink` |
 | `EventLimits` (`max-websockets`, `socket-lag-budget`), answer-only sockets | `EventLimits`, the same numbers and close codes |
@@ -1165,17 +1165,19 @@ same whether or not the events are.
 thread never waits for delivery; a subscriber that cannot keep up is
 closed, not waited for):
 
-1. **A block's events are delivered when the block is the head, whole**:
-   one `EventsOfBlock` per subscription of a socket, the block event last.
-   The C++ sends them a transaction at a time while the block is built
-   and takes a block back (`EventsReset`) if it is given up. A client is
-   written for either ("a block's events come in one message or in
-   several"). A subscriber of this node therefore sees an event up to one
-   block interval later than on a C++ node, and is never sent part of a
-   block that does not become the head.
+1. **A transaction's events are delivered when the transaction is
+   applied** (since gap 11 of gofractally/psibase#2389; before, when the
+   block was the head, whole), as on the C++ node: one `EventsOfBlock` per
+   subscription per transaction, the block event when the block is the
+   head, and a block that is given up is taken back (`EventsReset`). How it
+   is built, where it differs from the C++ (a channel and not a ring; the
+   chain thread only pushes; a block of a catch-up run is still delivered
+   whole) and what it measures: `../psinode/UI-EVENTS.md`.
+   `PSINODE_UI_EVENTS_DELIVERY=block` is the node as it was.
 2. **The chain thread does not wait** for the dispatch thread, at all (the
    C++ waits up to `socket-lag-budget`, once per episode). When
-   `MAX_BLOCKS_WAITING` (64) blocks are waiting, the next is dropped and
+   `MAX_BLOCKS_WAITING` (64) blocks, 4,096 transactions' events or 4 MiB of
+   them are waiting, the next is dropped and
    every subscriber is told `EventsReset` at the next block that is taken.
    That is also the bound on what the hub holds for a dispatch thread that
    is stuck (the C++ bound is the ring's size).
@@ -1196,7 +1198,7 @@ closed, not waited for):
    off` makes no hub (`socketSubscribe`: `-ENOSYS`). History is indexed
    either way.
 
-Not ported: per-transaction streaming and with it `blockAbandoned`; the
+Not ported: the
 ring (`EventStream`, `copyRun`, `release`, `ringShortOf`); the counters of
 `/native/admin/perf` for events (the hub has its own `Counters`, read by
 nothing yet); the idle grace (`idleGraceMs`: nothing to switch off). Tests:

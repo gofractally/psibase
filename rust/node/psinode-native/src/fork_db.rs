@@ -697,7 +697,7 @@ pub fn execute_block(
         BlockHeaderState::next(system_context, writer, prev, info, None)
     })();
     match state {
-        Ok(state) => execute_block_state(system_context, writer, prev, state, block, true, true),
+        Ok(state) => execute_block_state(system_context, writer, prev, state, block, true, true, false),
         Err(error) => Err(BlockFailure {
             error,
             traces: Vec::new(),
@@ -738,8 +738,14 @@ pub fn execute_block_state(
     // of this very block already, or has what stands for it
     // ([`ForkDb::verify_path`]).
     verify_signature: bool,
+    // Rust only: each transaction's events go to the node's hub as the
+    // transaction is applied (the block is published as the head as soon
+    // as it is executed). If the block fails, the hub is told.
+    stream_ui_events: bool,
 ) -> std::result::Result<ExecutedBlock, BlockFailure> {
     let mut traces = Vec::new();
+    // The context of the block, for what is said if it fails
+    let mut streamed: Option<Rc<BlockContext>> = None;
     let result = (|| -> Result<ExecutedBlock> {
         let Some(prev_revision) = &prev.revision else {
             return Err(Error::msg("the block before has not been executed"));
@@ -748,6 +754,8 @@ pub fn execute_block_state(
         ctx.store_revision.set(store_revision);
         // C++ `ctx.keepUiEvents = true`
         ctx.keep_ui_events.set(true);
+        ctx.stream_ui_events.set(stream_ui_events);
+        streamed = Some(ctx.clone());
         let claim = if verify_signature {
             validate_block_signature(system_context, prev, &state.info, &block.signature)?
         } else {
@@ -777,6 +785,15 @@ pub fn execute_block_state(
             events,
         })
     })();
+    if result.is_err() {
+        // Part of the block may have been sent to subscribers: it is taken
+        // back (`EventsReset` to exactly those).
+        if let Some(ctx) = streamed.filter(|ctx| ctx.streamed_ui_events()) {
+            if let Some(hub) = system_context.ui_events.borrow().as_ref() {
+                hub.abandon(block.block.header.blockNum);
+            }
+        }
+    }
     result.map_err(|error| BlockFailure { error, traces })
 }
 
@@ -927,6 +944,10 @@ pub struct ForkDb {
     /// C++ `executedUiEvents`: the events of the block `execute_block` ran
     /// last, for `execute_fork`, which makes the block the head.
     executed_ui_events: Option<(Checksum256, Vec<crate::block_context::EmittedEvent>)>,
+    /// Rust only: whether the block `execute_block` runs next hands each
+    /// transaction's events to the hub as it is applied: it is published
+    /// as the head as soon as it is executed, and so is the block before.
+    stream_executed: bool,
     test_executor: Option<TestExecutor>,
     /// Ids of irreversible blocks read from the block log
     /// ([`ForkDb::get_block_id`]). Not in the C++, which reads and unpacks
@@ -1034,6 +1055,7 @@ impl ForkDb {
             state_signatures_made: Vec::new(),
             blocks_produced: 0,
             executed_ui_events: None,
+            stream_executed: false,
             test_executor: None,
             block_id_cache: RefCell::new(BTreeMap::new()),
             last_rejected: None,
@@ -1732,6 +1754,7 @@ impl ForkDb {
                 // (Not in catch-up mode: as the C++, which verifies when
                 // it inserts and again here.)
                 !(self.catch_up && self.signature_settled.contains(id)),
+                self.stream_executed,
             )
             .map(|executed| {
                 // For execute_fork, which makes the block the head
@@ -2020,6 +2043,9 @@ impl ForkDb {
             let slice_ends = run && self.may_slice && i + 1 < blocks && started.elapsed() >= self.slice_time;
             // Below the last irreversible block of the path: not stored.
             let store = num >= last_moving || slice_ends;
+            // (A block of a catch-up run is published later, with the
+            // blocks before it: its events go then, whole, in order.)
+            self.stream_executed = store && prev_published;
             if !self.execute_block(&prev, &id, on_accept_block, store)? {
                 // The head is the block before: published now if it was
                 // not (whether or not its state was stored: a block with a
@@ -2704,6 +2730,10 @@ impl ForkDb {
         )?;
         // C++ `blockContext->keepUiEvents = true`
         bc.keep_ui_events.set(true);
+        // The block this node builds: each transaction's events go out
+        // when it is applied. If the block is given up, the hub is told
+        // (`abort_block`, `finish_block`).
+        bc.stream_ui_events.set(true);
         bc.start(Some(time), producer, term, irreversible)?;
         bc.call_start_block()?;
         self.block_context = Some(bc);
@@ -2712,7 +2742,22 @@ impl ForkDb {
 
     /// C++ `abort_block`.
     pub fn abort_block(&mut self) {
-        self.block_context = None;
+        if let Some(bc) = self.block_context.take() {
+            self.abandon_ui_events(&bc);
+        }
+    }
+
+    /// The block this node was building will not be a block: whoever was
+    /// sent part of it is told to read again (Rust only; gap 11). Every
+    /// way a block context of a producer ends without becoming the head
+    /// comes here: `abort_block`, and `finish_block` when it fails.
+    fn abandon_ui_events(&self, bc: &Rc<BlockContext>) {
+        if !bc.streamed_ui_events() {
+            return;
+        }
+        if let Some(hub) = self.system_context.ui_events.borrow().as_ref() {
+            hub.abandon(bc.current.borrow().header.blockNum);
+        }
     }
 
     /// C++ `getBlockContext`.
@@ -2733,6 +2778,7 @@ impl ForkDb {
     pub fn finish_block(&mut self) -> Option<BlockHeaderState> {
         let bc = self.block_context.take()?;
         if bc.need_genesis_action.get() {
+            self.abandon_ui_events(&bc);
             return None;
         }
         let finish_started = std::time::Instant::now();
@@ -2810,6 +2856,7 @@ impl ForkDb {
             Ok(state) => Some(state),
             Err(e) => {
                 log::error!(target: "chain", "{e}");
+                self.abandon_ui_events(&bc);
                 None
             }
         }

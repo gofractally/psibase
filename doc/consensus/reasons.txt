@@ -3,3 +3,4 @@
 # (tools/check-consensus-twins.py). `<full hash> <why>`. The message is the
 # place for it; this file is for the ones that got past.
 8396160f80c01ff9b0b2f95fa6062fea6fcb7550 none, the level of a log line only: the Rust node writes no per-transaction line to lower
+5355441ec4fc5e0acdb91ffd2f1b1e7ce8a19f4c none, node-local delivery of UI events: BlockContext::exec hands an applied transaction's events to the node's hub (a push onto a channel) and the fork database says when a block is given up; nothing a block or its validity depends on. The C++ node publishes per transaction already (BlockContext::publishEvents)
