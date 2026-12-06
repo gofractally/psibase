@@ -56,8 +56,9 @@
 
 use crate::block_context::EmittedEvent;
 use psibase::{AccountNumber, BlockNum, Checksum256};
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use crate::ui_event_stream::{self, Delivery, TransactionEvents};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -80,7 +81,7 @@ pub const LIFETIME: Duration = Duration::from_millis(5000);
 /// How many blocks may wait for the dispatch thread. One more is dropped
 /// (and everyone is told to read again): that is the bound on what the
 /// chain thread can make the hub hold, in place of the C++ ring's size.
-pub const MAX_BLOCKS_WAITING: usize = 64;
+pub const MAX_BLOCKS_WAITING: usize = ui_event_stream::MAX_BLOCKS_WAITING as usize;
 /// `EventLimits::answerOnlyIdleMs`, `answerOnlyMaxMs`
 pub const ANSWER_ONLY_IDLE: Duration = Duration::from_millis(2000);
 pub const ANSWER_ONLY_MAX: Duration = Duration::from_millis(10000);
@@ -386,14 +387,23 @@ impl Default for EventLimits {
     }
 }
 
-/// What happened, for whoever measures (any thread). C++
-/// `UiEventHub::Counters`, the ones that exist here.
+/// What the dispatch thread did, for whoever measures (any thread reads;
+/// the dispatch thread alone writes, on a line of its own). C++
+/// `UiEventHub::Counters`, the ones that exist here. What the executing
+/// thread counts (what it handed over, what it dropped) is
+/// [`ui_event_stream::PublisherCounters`].
 #[derive(Debug, Default)]
+#[repr(align(128))]
 pub struct Counters {
-    /// Blocks handed to the hub
+    /// Blocks taken by the dispatch thread
     pub published: AtomicU64,
-    /// Blocks dropped because the dispatch thread was too far behind
-    pub dropped: AtomicU64,
+    /// Transactions whose events were taken by the dispatch thread
+    pub transactions: AtomicU64,
+    /// Blocks taken back after part of them was sent (each is one
+    /// rollback, whoever was told)
+    pub abandoned: AtomicU64,
+    /// `EventsReset` messages sent
+    pub resets: AtomicU64,
     /// Events checked and kept for delivery
     pub events: AtomicU64,
     /// Messages given to sinks
@@ -451,6 +461,21 @@ struct RecentBlock {
     events: Vec<CheckedEvent>,
 }
 
+/// The block whose transactions are being delivered as they are applied:
+/// built by this node, or being executed, and not the head yet.
+struct OpenBlock {
+    block_num: BlockNum,
+    last_tx: u32,
+    /// How many events the executing thread handed over for it (whether or
+    /// not they were well formed)
+    raw: usize,
+    /// The ones that are delivered, checked once
+    events: Vec<CheckedEvent>,
+    /// The sockets that were sent part of it: the ones told to read again
+    /// if it is taken back
+    sent_to: HashSet<u64>,
+}
+
 struct AnswerOnly {
     sink: Arc<dyn UiEventSink>,
     since: Instant,
@@ -475,6 +500,14 @@ pub struct Dispatcher {
     last_id: Checksum256,
     answer_only: HashMap<u64, AnswerOnly>,
     touched: Vec<u32>,
+    open: Option<OpenBlock>,
+    /// Something the executing thread handed over was dropped before it got
+    /// here: nothing more of the block in progress is delivered, and at
+    /// the next block that becomes the head everyone is told to read again.
+    lossy: bool,
+    /// The sockets the last `deliver` gave something
+    served: Vec<u64>,
+    frames: u64,
     /// For how long a block is kept
     pub lifetime: Duration,
 }
@@ -494,6 +527,10 @@ impl Dispatcher {
             last_id: Checksum256::default(),
             answer_only: HashMap::new(),
             touched: Vec::new(),
+            open: None,
+            lossy: false,
+            served: Vec::new(),
+            frames: 0,
             lifetime: LIFETIME,
         }
     }
@@ -512,6 +549,14 @@ impl Dispatcher {
     /// The blocks kept for replay
     pub fn recent_blocks(&self) -> usize {
         self.recent.len()
+    }
+    /// Frames given to sockets so far
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+    /// The block whose transactions are being delivered, if any
+    pub fn open_block(&self) -> Option<BlockNum> {
+        self.open.as_ref().map(|open| open.block_num)
     }
 
     fn count(&self) {
@@ -611,6 +656,15 @@ impl Dispatcher {
                     .collect()
             })
             .unwrap_or_default();
+        // What each of them was sent so far of a block in progress
+        let before: Vec<(u32, Vec<UiEventFilter>)> = match (&self.open, self.sinks.get(&key)) {
+            (Some(_), Some(entry)) => entry
+                .subs
+                .iter()
+                .filter_map(|i| self.subs[*i as usize].as_ref().map(|s| (s.sub, s.filters.clone())))
+                .collect(),
+            _ => Vec::new(),
+        };
         self.remove_subscriptions(key);
         if subscription.filters.is_empty() {
             self.count();
@@ -662,6 +716,7 @@ impl Dispatcher {
                 added.push(index);
             }
         }
+        let all = indexes.clone();
         self.sinks.insert(
             key,
             SinkEntry {
@@ -707,14 +762,64 @@ impl Dispatcher {
             }
         }
         // A subscription with no starting block is told where it starts
-        if from_next {
-            self.send(
+        if from_next
+            && !self.send(
                 key,
                 message(EventSocketMessage::EventsSubscribed(EventsSubscribed {
                     block: self.last_num,
                 })),
-            );
+            )
+        {
+            return;
         }
+        // The block whose transactions are being delivered is a block after
+        // the one named: what was sent of it so far is this subscription's
+        // too, and the rest follows as it comes.
+        // (A subscription the socket had is sent only what its filters did
+        // not cover before: a service added under the same number.)
+        if self.open.is_some() {
+            for index in all {
+                let number = self.subs.get(index as usize).and_then(|s| s.as_ref()).map(|s| s.sub);
+                let had = before
+                    .iter()
+                    .find(|(sub, _)| Some(*sub) == number)
+                    .map_or(&[][..], |(_, filters)| filters.as_slice());
+                if !self.replay_open(index, had) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Gives one subscription what it is to be sent of the block in
+    /// progress so far, but for what the filters `had` were sent already.
+    /// `false`: its sink was ended.
+    fn replay_open(&mut self, index: u32, had: &[UiEventFilter]) -> bool {
+        let (Some(sub), Some(open)) = (self.subs.get(index as usize).and_then(|s| s.as_ref()), &self.open) else {
+            return true;
+        };
+        if sub.from > open.block_num {
+            return true;
+        }
+        let picked: Vec<&[u8]> = open
+            .events
+            .iter()
+            .filter(|event| sub.filters.iter().any(|filter| wants(filter, event)))
+            .filter(|event| !had.iter().any(|filter| wants(filter, event)))
+            .map(|event| event.body.as_slice())
+            .collect();
+        if picked.is_empty() {
+            return true;
+        }
+        let data = events_of_block_message(open.block_num, sub.sub, picked.iter().copied());
+        let key = sub.key;
+        if !self.send(key, data) {
+            return false;
+        }
+        if let Some(open) = &mut self.open {
+            open.sent_to.insert(key);
+        }
+        true
     }
 
     /// One subscriber too many (C++ `WebSocket::uiRefused`). A page's first
@@ -781,8 +886,9 @@ impl Dispatcher {
         let Some(entry) = self.sinks.get(&key) else {
             return false;
         };
-        if entry.sink.ui_message(data) {
+        if ui_event_stream::send_to_subscriber(&*entry.sink, key, data) {
             self.counters.messages.fetch_add(1, Ordering::Relaxed);
+            self.frames += 1;
             true
         } else {
             self.end(key, "queue full");
@@ -856,9 +962,12 @@ impl Dispatcher {
         }
     }
 
-    /// C++ `UiEventDispatcher::deliver`, for a whole block.
+    /// C++ `UiEventDispatcher::deliver`: one run of a block's events (a
+    /// transaction's, or a whole block's). The sockets that were given a
+    /// frame are in `served` afterwards.
     fn deliver(&mut self, block_num: BlockNum, events: &[CheckedEvent]) {
         self.touched.clear();
+        self.served.clear();
         if !self.topics.is_empty() {
             for (i, event) in events.iter().enumerate() {
                 match &event.audience {
@@ -896,7 +1005,9 @@ impl Dispatcher {
                 number,
                 picked.iter().map(|i| events[*i as usize].body.as_slice()),
             );
-            self.send(key, data);
+            if self.send(key, data) {
+                self.served.push(key);
+            }
         }
         self.touched = served;
     }
@@ -905,12 +1016,122 @@ impl Dispatcher {
     /// were lost; its subscriptions continue with the blocks after `after`.
     fn reset(&mut self, after: BlockNum) {
         let keys: Vec<u64> = self.sinks.keys().copied().collect();
+        self.reset_these(keys, after);
+    }
+
+    fn reset_these(&mut self, keys: impl IntoIterator<Item = u64>, after: BlockNum) {
         for key in keys {
-            self.send(
+            if self.send(
                 key,
                 message(EventSocketMessage::EventsReset(EventsReset { block: after })),
-            );
+            ) {
+                self.counters.resets.fetch_add(1, Ordering::Relaxed);
+            }
         }
+    }
+
+    /// The block in progress will not be the head as it was sent (C++
+    /// `blockAbandoned`): exactly the sockets that were sent part of it are
+    /// told to read again, once, and their subscriptions continue with the
+    /// blocks after the one before it.
+    fn take_back_open(&mut self) {
+        let Some(open) = self.open.take() else {
+            return;
+        };
+        self.counters.abandoned.fetch_add(1, Ordering::Relaxed);
+        let mut keys: Vec<u64> = open.sent_to.into_iter().collect();
+        keys.sort_unstable();
+        self.reset_these(keys, open.block_num.wrapping_sub(1));
+    }
+
+    /// Over the budget, the connections that have the most waiting from
+    /// before go, before more is handed out.
+    fn check_lag(&mut self, handed_off: Instant, now: Instant) {
+        let budget = Duration::from_millis(u64::from(self.limits.lag_budget_ms.load(Ordering::Relaxed)));
+        if now.saturating_duration_since(handed_off) >= budget {
+            self.counters.overloaded.store(true, Ordering::Relaxed);
+            self.shed();
+        } else {
+            self.counters.overloaded.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// A transaction was applied in the block being built or executed
+    /// (C++: `published` stored after a transaction): its events go out
+    /// now, one `EventsOfBlock` per subscription that is sent any, with the
+    /// block's number. Nothing says that the block is not the head yet;
+    /// what corrects a block that never becomes the head is `EventsReset`.
+    ///
+    /// `lost`: something before it was dropped by the executing thread.
+    pub fn transaction(&mut self, transaction: TransactionEvents, lost: bool, now: Instant) {
+        self.counters.transactions.fetch_add(1, Ordering::Relaxed);
+        if lost {
+            self.lose();
+        }
+        if self.lossy {
+            return;
+        }
+        let block_num = transaction.block_num;
+        // Not the next transaction of the block in progress: that block was
+        // given up without a word (another block of the same number is
+        // built, or the node went on to another block).
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.block_num != block_num || transaction.tx_index <= open.last_tx)
+        {
+            self.take_back_open();
+        }
+        if self.open.is_none() {
+            if self.have_last && block_num <= self.last_num {
+                // A block at or below the last one delivered is executed:
+                // the chain goes another way from below it. Everyone reads
+                // again, before the first frame of what replaces it.
+                self.recent.clear();
+                self.reset(block_num.wrapping_sub(1));
+                self.have_last = false;
+                self.last_num = block_num.wrapping_sub(1);
+            }
+            self.open = Some(OpenBlock {
+                block_num,
+                last_tx: transaction.tx_index,
+                raw: 0,
+                events: Vec::new(),
+                sent_to: HashSet::new(),
+            });
+        }
+        self.check_lag(transaction.handed_off, now);
+        let events: Vec<CheckedEvent> = transaction
+            .events
+            .iter()
+            .filter_map(|e| check_event(e.service, e.kind, &e.event))
+            .collect();
+        self.counters
+            .events
+            .fetch_add(events.len() as u64, Ordering::Relaxed);
+        self.deliver(block_num, &events);
+        if let Some(open) = &mut self.open {
+            open.last_tx = transaction.tx_index;
+            open.raw += transaction.events.len();
+            open.events.extend(events);
+            open.sent_to.extend(self.served.iter().copied());
+        }
+    }
+
+    /// The executing thread says that block `block_num`, some of whose
+    /// transactions it published, will not be the head.
+    pub fn abandoned(&mut self, block_num: BlockNum) {
+        if self.open.as_ref().is_some_and(|open| open.block_num == block_num) {
+            self.take_back_open();
+        }
+    }
+
+    /// Something was dropped on the way here. What was sent of the block in
+    /// progress cannot be completed: nothing more of it is sent, and
+    /// everyone is told to read again at the next block that is the head.
+    fn lose(&mut self) {
+        self.open = None;
+        self.lossy = true;
     }
 
     /// C++ `UiEventDispatcher::prune`: forgets the sinks that are gone (one
@@ -964,37 +1185,61 @@ impl Dispatcher {
     pub fn block(&mut self, block: PublishedBlock, handed_off: Instant, lost: bool, now: Instant) {
         self.counters.published.fetch_add(1, Ordering::Relaxed);
         if lost {
+            self.lose();
+        }
+        if self.lossy {
             // Part of what went before reached nobody: everyone reads
             // again, now that this block is in what they read
+            self.lossy = false;
+            self.open = None;
             self.recent.clear();
             self.reset(block.block_num);
         } else {
-            if self.have_last && block.previous != self.last_id {
+            let forked = self.have_last && block.previous != self.last_id;
+            // The block whose transactions were delivered as they were
+            // applied: this is it if it is that number and has exactly the
+            // events that were handed over (every event of a block is a
+            // transaction's). Then only the block's own event is left to
+            // send. Anything else that was in progress is taken back.
+            let mut streamed: Option<OpenBlock> = None;
+            if let Some(open) = self.open.take() {
+                if !forked && open.block_num == block.block_num && open.raw == block.events.len() {
+                    streamed = Some(open);
+                } else if forked {
+                    // (everyone is told below)
+                    self.counters.abandoned.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    self.open = Some(open);
+                    self.take_back_open();
+                }
+            }
+            if forked {
                 // What is kept is of another fork. Its subscribers read
                 // again, and are then given this block whole.
                 self.recent.clear();
                 self.reset(block.block_num.wrapping_sub(1));
             }
-            // How far behind the chain thread this thread is. Over the
-            // budget, the connections that have the most waiting from
-            // before go, before this block is handed out.
-            let budget = Duration::from_millis(u64::from(self.limits.lag_budget_ms.load(Ordering::Relaxed)));
-            if now.saturating_duration_since(handed_off) >= budget {
-                self.counters.overloaded.store(true, Ordering::Relaxed);
-                self.shed();
-            } else {
-                self.counters.overloaded.store(false, Ordering::Relaxed);
-            }
-            let mut events: Vec<CheckedEvent> = block
-                .events
-                .iter()
-                .filter_map(|e| check_event(e.service, e.kind, &e.event))
-                .collect();
+            // How far behind the chain thread this thread is.
+            self.check_lag(handed_off, now);
+            let (mut events, sent) = match streamed {
+                Some(open) => {
+                    let sent = open.events.len();
+                    (open.events, sent)
+                }
+                None => {
+                    let events: Vec<CheckedEvent> = block
+                        .events
+                        .iter()
+                        .filter_map(|e| check_event(e.service, e.kind, &e.event))
+                        .collect();
+                    (events, 0)
+                }
+            };
             events.push(block_event(&block));
             self.counters
                 .events
-                .fetch_add(events.len() as u64, Ordering::Relaxed);
-            self.deliver(block.block_num, &events);
+                .fetch_add((events.len() - sent) as u64, Ordering::Relaxed);
+            self.deliver(block.block_num, &events[sent..]);
             self.recent.push_back(RecentBlock {
                 block_num: block.block_num,
                 expires: now + self.lifetime,
@@ -1021,6 +1266,10 @@ impl Dispatcher {
         self.last_num = block_num;
         self.last_id = block_id;
         self.recent.clear();
+        // (whoever was sent part of a block in progress is among everyone)
+        if self.open.take().is_some() {
+            self.counters.abandoned.fetch_add(1, Ordering::Relaxed);
+        }
         self.reset(block_num);
     }
 }
@@ -1045,28 +1294,16 @@ fn message(message: EventSocketMessage) -> Vec<u8> {
 // The hub
 // ---------------------------------------------------------------------------
 
-enum Request {
-    Block(Box<PublishedBlock>, Instant, bool),
-    HeadIs(BlockNum, Checksum256),
-    Subscribe(Arc<dyn UiEventSink>, UiSubscription),
-    Unsubscribe(u64),
-    Drain(mpsc::Sender<()>),
-    Stop,
-}
-
 /// The node's UI events (C++ `UiEventHub`): the chain thread's end, and
-/// the dispatch thread.
+/// the dispatch thread. The channel between them, what the chain thread
+/// may do with it and the thread's loop are `ui_event_stream.rs`.
 ///
 /// A hub that was not started keeps nothing.
 pub struct UiEventHub {
-    tx: mpsc::Sender<Request>,
-    rx: Mutex<Option<mpsc::Receiver<Request>>>,
+    stream: ui_event_stream::Publisher,
+    rx: Mutex<Option<mpsc::Receiver<ui_event_stream::Item>>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     enabled: AtomicBool,
-    /// Blocks handed over that the dispatch thread has not taken yet
-    waiting: Arc<AtomicUsize>,
-    /// Whether a block was dropped since the last one handed over
-    lost: AtomicBool,
     /// Whether sockets may subscribe (the HTTP server says).
     pub serve_sockets: AtomicBool,
     pub limits: Arc<EventLimits>,
@@ -1075,14 +1312,12 @@ pub struct UiEventHub {
 
 impl UiEventHub {
     pub fn new(limits: EventLimits) -> Arc<UiEventHub> {
-        let (tx, rx) = mpsc::channel();
+        let (stream, rx) = ui_event_stream::channel();
         Arc::new(UiEventHub {
-            tx,
+            stream,
             rx: Mutex::new(Some(rx)),
             thread: Mutex::new(None),
             enabled: AtomicBool::new(false),
-            waiting: Arc::new(AtomicUsize::new(0)),
-            lost: AtomicBool::new(false),
             serve_sockets: AtomicBool::new(false),
             limits: Arc::new(limits),
             counters: Arc::new(Counters::default()),
@@ -1095,40 +1330,11 @@ impl UiEventHub {
         let Some(rx) = self.rx.lock().unwrap_or_else(|e| e.into_inner()).take() else {
             return;
         };
-        let mut dispatcher = Dispatcher::new(self.limits.clone(), self.counters.clone());
-        let waiting = self.waiting.clone();
+        let dispatcher = Dispatcher::new(self.limits.clone(), self.counters.clone());
+        let progress = self.stream.taken.clone();
         let thread = std::thread::Builder::new()
             .name("ui-events".into())
-            .spawn(move || loop {
-                let request = if dispatcher.needs_tick() {
-                    match rx.recv_timeout(Duration::from_millis(250)) {
-                        Ok(request) => Some(request),
-                        Err(mpsc::RecvTimeoutError::Timeout) => None,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    }
-                } else {
-                    match rx.recv() {
-                        Ok(request) => Some(request),
-                        Err(_) => return,
-                    }
-                };
-                let now = Instant::now();
-                match request {
-                    Some(Request::Block(block, handed_off, lost)) => {
-                        waiting.fetch_sub(1, Ordering::SeqCst);
-                        dispatcher.block(*block, handed_off, lost, now);
-                    }
-                    Some(Request::HeadIs(num, id)) => dispatcher.head_is(num, id),
-                    Some(Request::Subscribe(sink, subscription)) => dispatcher.subscribe(sink, subscription, now),
-                    Some(Request::Unsubscribe(key)) => dispatcher.unsubscribe(key),
-                    Some(Request::Drain(done)) => {
-                        let _ = done.send(());
-                    }
-                    Some(Request::Stop) => return,
-                    None => {}
-                }
-                dispatcher.tick(now);
-            })
+            .spawn(move || ui_event_stream::run(rx, dispatcher, progress))
             .expect("the ui-events thread");
         *self.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(thread);
         self.enabled.store(true, Ordering::SeqCst);
@@ -1139,7 +1345,7 @@ impl UiEventHub {
         self.enabled.store(false, Ordering::SeqCst);
         let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(thread) = thread {
-            let _ = self.tx.send(Request::Stop);
+            self.stream.stop();
             let _ = thread.join();
         }
     }
@@ -1148,28 +1354,54 @@ impl UiEventHub {
         self.enabled.load(Ordering::Relaxed)
     }
 
+    /// When subscribers are sent a transaction's events (set before the
+    /// node executes anything).
+    pub fn set_delivery(&self, delivery: Delivery) {
+        self.stream.set_delivery(delivery);
+    }
+    pub fn delivery(&self) -> Delivery {
+        self.stream.delivery()
+    }
+    /// Whether the executing thread is to publish each transaction.
+    pub fn per_transaction(&self) -> bool {
+        self.enabled() && self.stream.delivery() == Delivery::PerTransaction
+    }
+    /// What the executing thread's end counted, and how far the dispatch
+    /// thread is.
+    pub fn stream(&self) -> &ui_event_stream::Publisher {
+        &self.stream
+    }
+
     // ---- chain thread ----
+
+    /// A transaction was applied in the block being built or executed, and
+    /// these are its events. One push onto the channel; never waits.
+    pub fn publish_transaction(
+        &self,
+        block_num: BlockNum,
+        tx_index: u32,
+        tx_id: Checksum256,
+        events: Vec<EmittedEvent>,
+    ) {
+        if self.per_transaction() {
+            self.stream.publish(block_num, tx_index, tx_id, events);
+        }
+    }
+
+    /// A block some of whose transactions were published will not be the
+    /// head as it was.
+    pub fn abandon(&self, block_num: BlockNum) {
+        if self.per_transaction() {
+            self.stream.abandon(block_num);
+        }
+    }
 
     /// The block is finished and is the head. Never waits: a block that
     /// the dispatch thread has no room for is dropped, and the subscribers
     /// are told to read again when the next one is taken.
     pub fn publish(&self, block: PublishedBlock) {
-        if !self.enabled() {
-            return;
-        }
-        if self.waiting.load(Ordering::SeqCst) >= MAX_BLOCKS_WAITING {
-            self.lost.store(true, Ordering::SeqCst);
-            self.counters.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        self.waiting.fetch_add(1, Ordering::SeqCst);
-        let lost = self.lost.swap(false, Ordering::SeqCst);
-        if self
-            .tx
-            .send(Request::Block(Box::new(block), Instant::now(), lost))
-            .is_err()
-        {
-            self.waiting.fetch_sub(1, Ordering::SeqCst);
+        if self.enabled() {
+            self.stream.block(block);
         }
     }
 
@@ -1177,7 +1409,7 @@ impl UiEventHub {
     /// not seen.
     pub fn head_changed(&self, block_num: BlockNum, block_id: Checksum256) {
         if self.enabled() {
-            let _ = self.tx.send(Request::HeadIs(block_num, block_id));
+            self.stream.head_is(block_num, block_id);
         }
     }
 
@@ -1185,14 +1417,14 @@ impl UiEventHub {
 
     pub fn subscribe(&self, sink: Arc<dyn UiEventSink>, subscription: UiSubscription) {
         if self.enabled() {
-            let _ = self.tx.send(Request::Subscribe(sink, subscription));
+            self.stream.subscribe(sink, subscription);
         }
     }
 
     /// The sink is going away.
     pub fn unsubscribe(&self, key: u64) {
         if self.enabled() {
-            let _ = self.tx.send(Request::Unsubscribe(key));
+            self.stream.unsubscribe(key);
         }
     }
 
@@ -1204,12 +1436,8 @@ impl UiEventHub {
     /// Returns when the dispatch thread has done everything asked of it so
     /// far (a test, before it looks at what its sinks were given).
     pub fn drain(&self) {
-        if !self.enabled() {
-            return;
-        }
-        let (done, wait) = mpsc::channel();
-        if self.tx.send(Request::Drain(done)).is_ok() {
-            let _ = wait.recv();
+        if self.enabled() {
+            self.stream.drain();
         }
     }
 }
@@ -1226,6 +1454,7 @@ mod tests {
     //! are about what a subscriber is sent (the ring's own cases have
     //! nothing to test here: there is no ring).
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     fn account(name: &str) -> AccountNumber {
         name.parse().unwrap()
@@ -1985,13 +2214,13 @@ mod tests {
         // millisecond each (a wait of the C++ budget, 50 ms, even once per
         // block, would be 1,000 seconds)
         assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
-        let dropped = hub.counters.dropped.load(Ordering::Relaxed);
+        let dropped = hub.stream().sent.dropped_blocks.load(Ordering::Relaxed);
         assert_eq!(dropped, u64::from(blocks) - MAX_BLOCKS_WAITING as u64);
         // What the hub holds is bounded: so many blocks and no more
-        assert_eq!(hub.waiting.load(Ordering::SeqCst), MAX_BLOCKS_WAITING);
+        assert_eq!(hub.stream().blocks_waiting(), MAX_BLOCKS_WAITING as u64);
         drop(held);
         hub.drain();
-        assert_eq!(hub.waiting.load(Ordering::SeqCst), 0);
+        assert_eq!(hub.stream().blocks_waiting(), 0);
         // One more block, after the gap
         hub.publish(block(2 + blocks, vec![emitted("tokens", 0, public(1, "after"))]));
         hub.drain();

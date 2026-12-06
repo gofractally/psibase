@@ -1093,7 +1093,7 @@ class Live(cc.Capture):
                     entry['answered'] = time.time()
         node.push_transaction = push
 
-    def rs_producer(self, cluster, name, peers=(), extra=(), start=True, listen=(), producer=True):
+    def rs_producer(self, cluster, name, peers=(), extra=(), start=True, listen=(), producer=True, env=None):
         """A psinode-rs process that produces as `name`, driven through the
         C++ test harness's Node (programs/psinode/tests/psinode.py): the
         same command line as a C++ node (`-p name`, `--p2p`), its HTTP on
@@ -1108,7 +1108,8 @@ class Live(cc.Capture):
         node = psinode.Node(executable=self.psinode_rs, dir=os.path.join(cluster.dir, name), hostname=name,
                             producer=name if producer else None, listen=list(listen),
                             log_filter=cc.LOG_FILTER, log_format=LOG_FORMAT,
-                            env=cc.admin_env(listen, {'PSINODE_RS_PREFIX': self.build}), extra_args=argv, start=start,
+                            env=cc.admin_env(listen, dict({'PSINODE_RS_PREFIX': self.build}, **(env or {}))),
+                            extra_args=argv, start=start,
                             started_producers=cluster.started_producers)
         cluster.nodes[name] = node
         node.psibase = self.psibase
@@ -2417,6 +2418,146 @@ class Live(cc.Capture):
         self.report['service_count'] = {'cpp': seen_cpp, 'rs': seen_rs}
         with open(os.path.join(out, 'report.json'), 'w') as f:
             json.dump({'checks': self.checks, 'report': self.report}, f, indent=1, sort_keys=True, default=str)
+
+    # ---- phase: ui-events (gofractally/psibase#2389, gap 11) -----------------
+
+    def ui_events_phase(self):
+        """UI events a transaction at a time (UI-EVENTS.md).
+
+        A Rust node produces (one producer, 1 s blocks) and a second Rust
+        node follows it. A socket on each subscribes to a test service's
+        events and to the block event. Transactions that each emit one
+        public event are pushed to the producer at moments spread over the
+        block interval, and every frame is kept with the time it was read.
+
+        Checked on the producer: every event arrives, once, in the order
+        of the transactions, in a frame of its own that names the block the
+        transaction is in, before that block's own event and (the median)
+        well before it; no reset. On the follower: the same stream, a frame
+        per transaction as the received block is applied.
+
+        Then, for comparison and for the numbers in UI-EVENTS.md, the same
+        measurement on a Rust producer that delivers a block at a time
+        (PSINODE_UI_EVENTS_DELIVERY=block: the node before gap 11) and on a
+        C++ producer. (An abandoned block is not forced here: the cases are
+        the unit tests of psinode-native/src/ui_event_stream.rs.)"""
+        import ui_events_client as ev
+        scenario = 'ui-events'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        count = self.args.events_count
+        packages = ['Minimal', 'Explorer', 'TokenUsers']
+        subscription = [{'service': ev.EMITTER}, {'service': 'transact'}]
+        results = {}
+
+        def boot(node):
+            self.step('boot %s' % packages, lambda: node.boot(packages=packages), required=True)
+            self.step('install UiEmitter',
+                      lambda: node.install(sources=[os.path.join(self.build, 'test-packages')], packages=['UiEmitter']),
+                      required=True)
+            self.step('install XEvents (local)', lambda: node.install_local(['XEvents']), required=True)
+            self.wait_blocks(node, 2)
+
+        def measure(name, node, others=()):
+            """Pushes to `node` with a socket on it and on each of `others`;
+            returns the timings of each socket."""
+            listeners = [ev.Listener(n.socketpath) for n in (node,) + tuple(others)]
+            try:
+                for listener in listeners:
+                    listener.subscribe(subscription)
+                # (the service's code is compiled by the first transaction)
+                ev.push_and_time(node, listeners, 3, name + '-warm')
+                pushed = ev.push_and_time(node, listeners, count, name)
+                found = []
+                for which, listener in zip((name,) + tuple('%s-follower' % name for _ in others), listeners):
+                    t = ev.timings(pushed, listener.snapshot())
+                    t['summary'] = ev.summary(t['rows'])
+                    t['closed'] = listener.closed
+                    results[which] = {'summary': t['summary'], 'wrong': t['wrong'], 'transactions': len(pushed),
+                                      'frames_of_one_event': sum(1 for r in t['rows'] if r['events_in_frame'] == 1)}
+                    with open(os.path.join(out, 'timings-%s.json' % which), 'w') as f:
+                        json.dump(t, f, indent=1)
+                    self.say('  %s: %s' % (which, json.dumps(t['summary'], sort_keys=True)))
+                    found.append(t)
+                return found
+            finally:
+                for listener in listeners:
+                    listener.close()
+
+        def median(t, name):
+            return t['summary'][name].get('median')
+
+        self.say('ui-events: a Rust producer and a Rust follower, a transaction at a time')
+        cluster = self.cluster(scenario)
+        # (The budget after which a node closes the sockets that have
+        # something waiting, 50 ms by default, is not what is tested here,
+        # and a busy machine goes over it.)
+        patient = ['--socket-lag-budget', '2000']
+        a = self.rs_producer(cluster, 'a', extra=patient)
+        boot(a)
+        f = self.rs_producer(cluster, 'f', peers=[a.socketpath], producer=False, extra=patient)
+        self.step('the follower has the chain', lambda: self.wait_head(f, self.head(a)['blockNum'], timeout=300), required=True)
+        measured = self.step('push %d transactions' % count, lambda: measure('rs', a, (f,)), required=True)
+        on_producer, on_follower = measured
+        rows = on_producer['rows']
+        self.check(len(rows) == count and not on_producer['wrong'],
+                   'the producer\'s socket was sent every event once, in the order of the transactions, each before its '
+                   'block\'s own event, with no reset (%d of %d; %s)' % (len(rows), count, on_producer['wrong'][:5] or 'nothing wrong'))
+        self.check(rows and all(r['events_in_frame'] == 1 for r in rows),
+                   'every event came in a frame of its own: a frame per transaction (%d of %d; %d blocks held the %d transactions)'
+                   % (sum(1 for r in rows if r['events_in_frame'] == 1), len(rows), len({r['block'] for r in rows}), len(rows)))
+        gap = median(on_producer, 'event_to_block')
+        self.check(gap is not None and gap > 100,
+                   'an event is there before its block is the head: the median from the event\'s frame to the block\'s own '
+                   'event is %s ms (a block at a time: about 0)' % gap)
+        late = median(on_producer, 'answer_to_event')
+        self.check(late is not None and late < 250,
+                   'the event of a transaction arrives with the answer to its push: the median from the answer to the event '
+                   'is %s ms' % late)
+        rows = on_follower['rows']
+        self.check(len(rows) == count and not on_follower['wrong'],
+                   'the follower\'s socket was sent every event once, in order, each before its block\'s own event, with no '
+                   'reset (%d of %d; %s)' % (len(rows), count, on_follower['wrong'][:5] or 'nothing wrong'))
+        self.check(rows and all(r['events_in_frame'] == 1 for r in rows),
+                   'on the follower every event came in a frame of its own, as the received block was applied (%d of %d)'
+                   % (sum(1 for r in rows if r['events_in_frame'] == 1), len(rows)))
+        blocks = {}
+        for r in on_producer['rows']:
+            blocks[r['text']] = r['block']
+        differ = [r['text'] for r in on_follower['rows'] if blocks.get(r['text']) != r['block']]
+        self.check(not differ, 'the two nodes name the same block for every event (%d differ)' % len(differ))
+        for node, name in ((a, 'rs-producer.log'), (f, 'rs-follower.log')):
+            shutil.copyfile(node.logpath, os.path.join(out, 'logs', name))
+        self.sigterm(f)
+        self.sigterm(a)
+
+        if not self.args.events_no_compare:
+            self.say('ui-events: for comparison, a Rust producer that delivers a block at a time (the node as it was)')
+            cluster = self.cluster(scenario + '-block')
+            b = self.rs_producer(cluster, 'b', extra=patient, env={'PSINODE_UI_EVENTS_DELIVERY': 'block'})
+            boot(b)
+            (per_block,) = self.step('push %d transactions' % count, lambda: measure('rs-per-block', b), required=True)
+            gap = median(per_block, 'event_to_block')
+            self.check(len(per_block['rows']) == count and not per_block['wrong'] and gap is not None and gap < 100,
+                       'a block at a time: every event, in order, with its block (%s; the median from the event to the '
+                       'block\'s own event is %s ms)' % (per_block['wrong'][:5] or 'nothing wrong', gap))
+            shutil.copyfile(b.logpath, os.path.join(out, 'logs', 'rs-per-block.log'))
+            self.sigterm(b)
+
+            self.say('ui-events: for comparison, a C++ producer')
+            cluster = self.cluster(scenario + '-cpp')
+            c = self.cpp_node(cluster, 'c', extra_args=patient)
+            boot(c)
+            (cpp,) = self.step('push %d transactions' % count, lambda: measure('cpp', c), required=True)
+            self.check(len(cpp['rows']) == count,
+                       'the C++ node was measured the same way (%d of %d events; what its stream did that the checks above '
+                       'would not allow: %s)' % (len(cpp['rows']), count, cpp['wrong'][:5] or 'nothing'))
+            shutil.copyfile(c.logpath, os.path.join(out, 'logs', 'cpp-producer.log'))
+            self.sigterm(c)
+
+        self.report['ui_events'] = results
+        with open(os.path.join(out, 'report.json'), 'w') as f_:
+            json.dump({'checks': self.checks, 'report': self.report}, f_, indent=1, sort_keys=True, default=str)
 
     # ---- phase: produce-dev (plan T23) ---------------------------------------
 
@@ -6318,7 +6459,8 @@ def main():
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, psitest, rust/release/psibase, share/)')
     parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill', 'http', 'snapshot', 'snapshot-cluster',
                                                            'peers', 'produce', 'produce-dev', 'produce-cft', 'produce-bft',
-                                                           'produce-peers', 'produce-cft-mesh', 'produce-bft-mesh', 'run-pool', 'call-limits', 'service-count'])
+                                                           'produce-peers', 'produce-cft-mesh', 'produce-bft-mesh', 'run-pool', 'call-limits', 'service-count',
+                                                           'ui-events'])
     parser.add_argument('--psinode-rs', default=os.path.join(NODE, 'target', 'debug', 'psinode-rs'))
     parser.add_argument('--tools', default=os.path.join(NODE, 'target', 'debug'),
                         help='where ws-relay is (cargo build -p psinode-difftest --bins)')
@@ -6333,6 +6475,9 @@ def main():
     parser.add_argument('--packages', nargs='*', default=['Minimal', 'Explorer', 'AuthSig', 'TokenUsers'])
     parser.add_argument('--install', nargs='*', default=['Nop', 'Kvtests', 'Chainmail', 'Docs'])
     parser.add_argument('--transfers', type=int, default=10)
+    parser.add_argument('--events-count', type=int, default=60, help='ui-events: transactions pushed per measurement')
+    parser.add_argument('--events-no-compare', action='store_true',
+                        help='ui-events: without the two measurements for comparison (a block at a time; the C++ node)')
     parser.add_argument('--no-conformance', action='store_true')
     parser.add_argument('--rs-extra', default='', help='through: extra options for psinode-rs')
     parser.add_argument('--rs-trace', action='store_true', help='through: PSINODE_RS_TRACE=1 (the link logs every write)')
@@ -6385,7 +6530,8 @@ def main():
          'produce-bft-mesh': live.produce_bft_mesh_phase,
          'run-pool': live.run_pool_phase,
          'call-limits': live.call_limits_phase,
-         'service-count': live.service_count_phase}[args.phase]()
+         'service-count': live.service_count_phase,
+         'ui-events': live.ui_events_phase}[args.phase]()
     except BaseException as e:
         status = 1
         print('FAILED: %r' % (e,), flush=True)
