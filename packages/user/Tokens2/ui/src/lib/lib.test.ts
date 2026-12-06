@@ -858,7 +858,7 @@ describe("a new account's welcome payment: it waits until the token is accepted"
             expect(acceptedIn(w, 1)).toBe(false);
             expect(spendable(w)).toEqual([]);
             expect(waitingToClaim(w, "alice", 1)).toBe(
-                "100.0000 waiting from genesis: accept PSI's terms to claim it",
+                "100.0000 waiting from @genesis: accept PSI's terms to claim it",
             );
         }
         // From two senders: the total, and no one name.

@@ -985,6 +985,41 @@ pub mod draft {
     pub const REVOKE: &str = "revoke";
     /// account (the app), token, `to` (from the row). No transaction.
     pub const REVOKE_PAYMENT: &str = "revoke-payment";
+    /// Between an address the user is a party of and the user's own
+    /// balance, from a row of a token's groups ([`Groups`]): `from`, `to`
+    /// and `token` are the row's; amount and memo are asked. `option` says
+    /// which it is (`between::*`); `second` is what the row held when it
+    /// was read (the most a withdrawal may be). The service's one
+    /// transfer: what the user may take from `from` is its to say.
+    pub const BETWEEN: &str = "between";
+    /// The user's own standing order on an address of a row (`from`):
+    /// `option` is `on` or `off`. Nothing is asked; it moves nothing.
+    pub const ORDER: &str = "order";
+}
+
+/// What a [`draft::BETWEEN`] is, as its row said (`Draft::option`).
+pub mod between {
+    /// Out of what somebody holds for the user, into the user's balance.
+    pub const WITHDRAW: &str = "withdraw";
+    /// Out of what the user holds for somebody, back into the user's balance.
+    pub const TAKE_BACK: &str = "take-back";
+    /// From the user's balance into the row's address.
+    pub const DEPOSIT: &str = "deposit";
+    /// From the user's balance into the fuel the billing service holds
+    /// for the account: a deposit whose words are fuel's.
+    pub const FUEL: &str = "fuel";
+}
+
+/// What a row's [`draft::ACCEPT`] / [`draft::DECLINE`] says of itself
+/// (`Draft::option`), where it comes from a row of a token's groups.
+pub mod claim {
+    /// The token is accepted: the payment is claimed.
+    pub const CLAIM: &str = "claim";
+    /// The token is NOT accepted: accepting its issuer's terms and the
+    /// claim are one transaction.
+    pub const TERMS: &str = "terms";
+    /// Sent back to its sender.
+    pub const SEND_BACK: &str = "send-back";
 }
 
 /// A value a field offers to choose among (the tokens the user can spend).
@@ -1118,6 +1153,199 @@ pub struct AccountRow {
     /// The user can send from it now (their balance, and not zero).
     pub spendable: bool,
     pub shown: Shown,
+}
+
+// ---------------------------------------------------------------------
+// ONE TOKEN'S BALANCES IN THREE GROUPS (gofractally/psibase#2404): what
+// is the user's own, what others hold for the user, what the user holds
+// for others. Every amount of a token is at one address `{trustee,
+// beneficiary, kind, tag}`; a row here is one address the user is a party
+// of, under the group that says what it is to them. Both views (the page,
+// the terminal) draw these records and compute nothing of them.
+
+/// The three groups, by `Group::id`.
+pub mod group {
+    /// `{you, you, ..}`: the balance to spend and the user's own sub-accounts.
+    pub const YOURS: &str = "yours";
+    /// The user is the beneficiary and somebody else the trustee.
+    pub const HELD_FOR_YOU: &str = "held-for-you";
+    /// The user is the trustee and somebody else the beneficiary.
+    pub const HELD_BY_YOU: &str = "held-by-you";
+}
+
+/// What a row is (`GroupRow::what`).
+pub mod row {
+    /// The user's own balance, to spend.
+    pub const BALANCE: &str = "balance";
+    /// A sub-account of the user's own.
+    pub const SUB: &str = "sub";
+    /// A payment that waits to be claimed.
+    pub const WAITING: &str = "waiting";
+    /// What the billing service holds for the account to pay with.
+    pub const FUEL: &str = "fuel";
+    /// Any other escrow: an app's holding, something held in trust.
+    pub const HOLDING: &str = "holding";
+}
+
+/// What the network's billing service said of the user's fuel, AS A VIEW
+/// WAS TOLD IT by that service's own plugin: the credit it keeps in its
+/// own table (which the token service knows nothing of) and what waits in
+/// the fuel escrow. A view that was told passes it on; the wallet's
+/// plugin words it and asks nobody. (gofractally/psibase#2408.)
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct FuelSaid {
+    /// The token fuel is bought with.
+    pub token: u32,
+    /// Decimal text, as the token writes amounts.
+    pub credit: String,
+    pub waiting: String,
+}
+
+/// A row's terms or state as a small mark in plain words: "Kept when
+/// empty", "Frozen", "Your standing order".
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Mark {
+    pub text: String,
+    /// `plain`, `frozen` (a warning) or `order` (a standing order).
+    pub tone: String,
+}
+
+/// One address of a token the user is a party of, as a view shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct GroupRow {
+    pub address: Address,
+    /// `trustee/beneficiary/kind/tag`: the row's key among a token's rows.
+    pub key: String,
+    /// `row::*`
+    pub what: String,
+    /// The OTHER account of the address: its trustee under "held for
+    /// you", its beneficiary under "held by you"; empty under "yours".
+    pub party: String,
+    /// What the address is for: "Fuel", "Welcome · waiting", "Payment ·
+    /// waiting", "Holding · type 16", a sub-account's name, "Balance".
+    /// For a payment that waits it begins with what its sender wrote (cut
+    /// to a few words): text a person wrote, never searched for names.
+    pub name: String,
+    /// A waiting payment's memo, whole and as written; empty otherwise.
+    pub memo: String,
+    /// The amount as the token writes it ("122.4500"), and grouped.
+    pub amount: String,
+    pub figure: String,
+    /// What stands where an action would, when the user may not move it,
+    /// or beside the actions when something must be said: "only @vserver
+    /// moves it", "Frozen by the token's issuer". May be empty.
+    pub note: String,
+    /// More that is said of the row, a sentence each (fuel: what is
+    /// credit and what waits in the escrow). A view shows them under the
+    /// row.
+    pub detail: Vec<String>,
+    /// Its terms and state as marks.
+    pub marks: Vec<Mark>,
+    /// What its terms let THIS user do, the one a view puts forward first.
+    pub actions: Vec<RowAction>,
+    /// What else can be done to it, which a view keeps a step away: the
+    /// user's own standing order, the issuer's freeze and take.
+    pub more: Vec<RowAction>,
+    /// The accounts written `@name` in `note` and `detail`.
+    pub names: Vec<String>,
+}
+
+/// One of the three groups of a token's balances.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Group {
+    /// `group::*`
+    pub id: String,
+    /// "YOURS", "HELD FOR YOU", "HELD BY YOU FOR OTHERS".
+    pub heading: String,
+    /// "(you are the beneficiary)"; empty for the user's own.
+    pub role: String,
+    /// The headings of a row's three columns: "Trustee" or "Beneficiary"
+    /// (empty for the user's own), "Name", "Amount".
+    pub party_heading: String,
+    pub name_heading: String,
+    pub amount_heading: String,
+    /// What the group's rows add up to, grouped: "222.4500". Of the rows
+    /// that were read: `total_note` says "and more" where the list goes on.
+    pub total: String,
+    pub total_note: String,
+    /// What a view says in place of an empty table: "Nothing is held for
+    /// you". Empty where there are rows, and for the user's own (whose
+    /// total always shows).
+    pub empty: String,
+    pub rows: Vec<GroupRow>,
+}
+
+/// One token's balances as every view lays them out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Groups {
+    pub token: TokenInfo,
+    /// "PSI", "Token #3"; and the screen's title: "PSI · Token #1".
+    pub token_name: String,
+    pub title: String,
+    /// The user has accepted the token (it has a balance of it, which may
+    /// be empty); and, where it has not, that its issuer rejected the
+    /// account, so that nothing of it can be claimed.
+    pub accepted: bool,
+    pub refused: bool,
+    /// The user's own balance, to spend: always there, with its marks.
+    /// Its figure is the token screen's "to spend"; for a token whose
+    /// balances its issuer keeps it is what the issuer's contract
+    /// answered ("not answered" where it did not), and `note` says so.
+    pub balance: GroupRow,
+    /// The user's own: `total` is the balance and the sub-accounts
+    /// together; `rows` are the balance and each sub-account, and are
+    /// empty where there is no sub-account (the total is the balance).
+    pub yours: Group,
+    pub held_for_you: Group,
+    pub held_by_you: Group,
+    /// Of a token not accepted with something waiting: "100.0000 waiting
+    /// from @genesis: accept PSI's terms to claim it". Empty otherwise.
+    pub to_claim: String,
+    /// What is said of the token as a whole before its balances: that it
+    /// is cancelled, that it is run by its issuer's contract. A sentence
+    /// each; may be empty.
+    pub notes: Vec<String>,
+    /// Where a list was not read to its end: "There are more than were
+    /// read: the totals are of these rows." Empty: all of it is here.
+    pub more: String,
+    /// The block it was read at (0: the node did not say).
+    pub block: u32,
+    /// The accounts written `@name` in `to_claim` and `notes`.
+    pub names: Vec<String>,
+}
+
+/// One of a token's three figures in the list of tokens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Figure {
+    /// `group::*`
+    pub id: String,
+    /// "Yours", "Held for you", "Held by you".
+    pub label: String,
+    /// Grouped, the token's places: "222.4500".
+    pub figure: String,
+    /// It is zero.
+    pub zero: bool,
+}
+
+/// A token in the list of the user's tokens: the same three figures as
+/// its screen's three groups.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct TokenFigures {
+    pub token: TokenInfo,
+    pub token_name: String,
+    /// `/token/<id>`.
+    pub route: String,
+    /// Yours, held for you, held by you: always the three, in this order.
+    pub figures: Vec<Figure>,
+    /// Something waits for the user to claim.
+    pub waiting: bool,
+    /// Of a token not accepted with something waiting: what waits, from
+    /// whom, and what claims it ([`Groups::to_claim`]). Empty otherwise.
+    pub to_claim: String,
+    /// "cancelled, to be removed" for a cancelled token; empty otherwise.
+    pub status: String,
+    /// The accounts written `@name` in `to_claim`.
+    pub names: Vec<String>,
 }
 
 /// The head of the wallet's first screen.
@@ -1386,6 +1614,24 @@ interface! {
         /// (`has_next_page` with nothing after it is read with `balances`
         /// and `held_for_me`).
         fn accounts(token: u32, page: Page) -> Connection<AccountRow>;
+        /// ONE TOKEN'S BALANCES IN THREE GROUPS: the user's own, what
+        /// others hold for the user, what the user holds for others; each
+        /// row with its name, its figure and what its terms let this user
+        /// do. Read from the node at a block (both of the service's lists
+        /// within the token, the user's standing with it, what the
+        /// senders of its waiting payments wrote), up to `rows` rows of
+        /// each list (0: a hundred; at most a thousand); where a list
+        /// goes on, `Groups::more` says so and a view asks again with
+        /// more. `fuel`: what the billing service's plugin told the view,
+        /// if it did. It is not kept current by events: a view asks again
+        /// when `balance_changed` or `escrow_changed` names the token,
+        /// and after its own commands.
+        fn groups(token: u32, fuel: Option<FuelSaid>, rows: u32) -> Groups;
+        /// The user's tokens, each with the three figures of its groups:
+        /// from what the plugin holds (the first page of each of the
+        /// user's lists, kept current by events). Listed are the tokens
+        /// `accounts` lists.
+        fn figures(fuel: Option<FuelSaid>, page: Page) -> Connection<TokenFigures>;
         /// The transfers that wait, either way, each with its words and
         /// what can be done (`waiting` with `shown`). `from_now_on`: the
         /// rows may offer "Always accept <token>".

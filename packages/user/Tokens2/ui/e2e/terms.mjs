@@ -47,6 +47,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { findCli } from "./chain-cli.mjs";
+import { act, heldFor, rowFigureIs } from "./groups.mjs";
 import { WAITING_LINE, WELCOME, welcomeWaits } from "./welcome.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
@@ -353,17 +354,18 @@ await step("T3", `where ${A} stands is not known until ${A} lets the page ask th
     must(!(await part("accept").isVisible()), "Accept is offered to an account that has accepted");
     must(await shown("reject"), "the other choice, Reject, is not offered");
     // Accepting moved nothing: the payment still waits, and the wallet now
-    // gives it with a plain Accept (the token is accepted; its terms were
+    // gives it with a plain Claim (the token is accepted; its terms were
     // agreed to on the page above).
     await page.goto(`${site("tokens2")}/token/${psiId}`);
     const main = page.locator("main");
     await main.locator('[data-testid="token-balance"]').getByText("0.0000", { exact: true }).waitFor({ timeout: 60000 });
     must((await page.locator(`[data-testid="accept-token"][data-token="${psiId}"]`).count()) === 0, "the wallet still asks the user to accept PSI");
     must((await main.locator('[data-testid="waiting-to-claim"]').count()) === 0, "the wallet still says PSI's terms must be accepted to claim");
-    const waiting = main.locator('[data-testid="waiting-for-you"]');
-    await waiting.getByText(`genesis sent you ${WELCOME}`).waitFor({ timeout: T });
-    must((await waiting.getByRole("button", { name: "Accept token and claim" }).count()) === 0, "the payment's button still accepts the token");
-    await waiting.getByRole("button", { name: "Accept", exact: true }).click();
+    // (The welcome's row under HELD FOR YOU, held by genesis: groups.mjs.)
+    const waiting = heldFor(main, "genesis", { what: "waiting" });
+    await rowFigureIs(waiting, WELCOME);
+    must((await waiting.getByRole("button", { name: /terms to claim/ }).count()) === 0, "the payment's button still accepts the token's terms");
+    await act(page, waiting, "Claim", { submit: "Claim" });
     await main.locator('[data-testid="token-balance"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: 60000 });
     await waiting.waitFor({ state: "detached", timeout: T });
     const after = await snap("psi-wallet-claimed");

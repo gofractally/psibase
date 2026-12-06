@@ -7,10 +7,11 @@ import { siblingUrl } from "@psibase/common-lib";
 import { LiveIndicator } from "@/components/live-indicator";
 import { SignInCard } from "@/components/sign-in-card";
 import { TokenIcon } from "@/components/token-icon";
-import { Banner, Summary, TokenList, tokenRows } from "@/components/token-list";
+import { Banner, Summary, TokenList } from "@/components/token-list";
 
 import { useAfterPaint } from "@/hooks/use-after-paint";
 import { useFuel } from "@/hooks/use-fuel";
+import { useFigures, useWalletStamp } from "@/hooks/use-groups";
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useLiveWallet } from "@/hooks/use-live-wallet";
 import { useIssuedTokens } from "@/hooks/use-tokens";
@@ -23,6 +24,15 @@ import { NetworkLogo } from "@shared/components/network-logo";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { cn } from "@shared/lib/utils";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
+
+/** Before the live wallet has arrived: nothing to stamp. */
+const NO_WALLET = {
+    since: 0,
+    moves: 0,
+    balances: [],
+    pending: [],
+    heldForMe: [],
+} as unknown as Parameters<typeof useWalletStamp>[0];
 
 const PLACES = [
     { to: "/", label: "Wallet", Icon: Wallet },
@@ -179,13 +189,15 @@ const Issued = ({ user }: { user: string }) => {
  * (the account, what waits, the tokens), always there, with the token
  * whose screen is open beside it marked.
  */
-const Sidebar = ({ user, wallet }: WalletContextValue) => {
-    const rows = tokenRows(wallet, user);
+const Sidebar = ({ user, wallet, fuel, stamp }: WalletContextValue) => {
+    // The tokens and their three figures are the client plugin's answer.
+    const figures = useFigures(user, fuel, stamp);
+    const rows = figures.data?.rows;
     const open = useMatch("/token/:id")?.params.id;
     const home = useMatch("/") !== null;
     // On the Wallet place with nothing chosen, the first token is shown.
     const selected =
-        open !== undefined ? Number(open) : home ? rows[0]?.tokenId : undefined;
+        open !== undefined ? Number(open) : home ? rows?.[0]?.token.id : undefined;
     return (
         <aside
             className="bg-card/40 w-80 shrink-0 border-r"
@@ -200,9 +212,9 @@ const Sidebar = ({ user, wallet }: WalletContextValue) => {
                 </h3>
                 <div className="px-1.5 pb-2">
                     <TokenList
-                        wallet={wallet}
                         user={user}
                         rows={rows}
+                        failed={figures.isError}
                         selected={selected}
                         brief
                     />
@@ -240,9 +252,13 @@ export const Layout = () => {
         [live, fuel.data],
     );
 
+    const stamp = useWalletStamp(live ?? NO_WALLET);
     const value = useMemo(
-        () => (user && wallet ? { user, wallet, status } : null),
-        [user, wallet, status],
+        () =>
+            user && wallet
+                ? { user, wallet, status, fuel: fuel.data, stamp }
+                : null,
+        [user, wallet, status, fuel.data, stamp],
     );
     const waiting = value
         ? value.wallet.pending.filter((p) => p.debitor === value.user).length

@@ -1,5 +1,5 @@
 import type { LiveStatus } from "./use-live-wallet";
-import type { Wallet } from "@/lib/schemas";
+import type { Fuel, Wallet } from "@/lib/schemas";
 
 import { createContext, useContext } from "react";
 
@@ -7,6 +7,14 @@ export type WalletContextValue = {
     user: string;
     wallet: Wallet;
     status: LiveStatus;
+    /**
+     * What the billing service's plugin said of the user's fuel (its
+     * credit there and what waits in the escrow), if it said anything:
+     * handed to the wallet's client plugin, which words the fuel row.
+     */
+    fuel?: Fuel;
+    /** Changes when something of the user's did (`useWalletStamp`). */
+    stamp: string;
 };
 
 export const WalletContext = createContext<WalletContextValue | null>(null);

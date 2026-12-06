@@ -1308,3 +1308,666 @@ pub fn asked_as(mut linked: api::Linked, me: &str) -> api::Linked {
     }
     linked
 }
+
+// ---------------------------------------------------------------------
+// One token's balances in three groups (gofractally/psibase#2404): the
+// user's own, what others hold for the user, what the user holds for
+// others. A function of the rows as they were read: every view draws
+// what it answers and computes none of it.
+
+/// One address of a token the user is a party of, as it was read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupLine {
+    /// (`name` is written here from the tag; what is given is ignored.)
+    pub address: api::Address,
+    /// As the token writes amounts.
+    pub amount: String,
+    pub terms: api::EscrowTerms,
+    /// The token's issuer has frozen it.
+    pub frozen: bool,
+    /// The standing orders on it.
+    pub trustee_proves: bool,
+    pub beneficiary_proves: bool,
+    /// For a payment that waits: what its sender wrote; empty otherwise.
+    pub memo: String,
+    /// For a sub-account whose tag is not a name: the name this device
+    /// was told for it; empty: none.
+    pub told_name: String,
+}
+
+/// What a token's groups are said from.
+pub struct GroupFacts<'a> {
+    pub me: &'a str,
+    pub token: &'a api::TokenInfo,
+    /// Every row of the token the user is a party of, as far as read.
+    pub lines: &'a [GroupLine],
+    /// The user has accepted the token; and, where not, its issuer has
+    /// rejected the account.
+    pub accepted: bool,
+    pub refused: bool,
+    /// What the billing service said of the user's fuel, if a view was told.
+    pub fuel: Option<&'a api::FuelSaid>,
+    /// For a token whose balances its issuer keeps: what the issuer's
+    /// contract answered for the user's balance (`Err`: it did not).
+    /// `None`: the network's ledger keeps this token's balances.
+    pub kept: Option<Result<String, String>>,
+    /// The list of what the user is the beneficiary of, and of what it is
+    /// the trustee of, goes on past what was read.
+    pub more_mine: bool,
+    pub more_held: bool,
+}
+
+pub const YOURS: &str = "YOURS";
+pub const HELD_FOR_YOU: &str = "HELD FOR YOU";
+pub const HELD_BY_YOU: &str = "HELD BY YOU FOR OTHERS";
+pub const NOTHING_FOR_YOU: &str = "Nothing is held for you";
+pub const NOTHING_BY_YOU: &str = "You hold nothing for others";
+pub const AND_MORE: &str = "and more";
+pub const MORE_THAN_READ: &str = "There are more than were read: the totals are of these rows.";
+pub const NOT_ANSWERED: &str = "not answered";
+pub const FROZEN_ROW: &str = "Frozen by the token's issuer: nothing goes in or out until it is unfrozen.";
+pub const FROZEN_WAITING: &str = "Frozen by the token's issuer: it can be neither claimed nor sent back nor taken back until it is unfrozen.";
+pub const CANCELLED_ROW: &str = "The token is cancelled: nothing of it moves again.";
+
+/// The most characters of a memo a waiting payment's name begins with.
+const NAME_OF_MEMO: usize = 18;
+
+/// What a payment that waits is called: what its sender wrote (cut to a
+/// few words), or "Payment"; then that it waits.
+pub fn waiting_name(memo: &str) -> String {
+    let memo = memo.trim();
+    let what = if memo.is_empty() {
+        "Payment".to_string()
+    } else if memo.chars().count() > NAME_OF_MEMO {
+        format!("{}…", memo.chars().take(NAME_OF_MEMO).collect::<String>().trim_end())
+    } else {
+        memo.to_string()
+    };
+    format!("{what} · waiting")
+}
+
+/// What an escrow that is neither fuel nor a waiting payment is called:
+/// its tag where that is a name, and the type its trustee gave it. (The
+/// wallet knows no app's types: what an exchange calls its trading
+/// balance is "Holding · type 16" here.)
+pub fn holding_name(address: &api::Address) -> String {
+    let kind = if address.kind == 0 { String::new() } else { format!("type {}", address.kind) };
+    let tagged = match (address.tag.is_empty(), api::name_of_tag(&address.tag)) {
+        (true, _) => "Holding".to_string(),
+        (false, Some(name)) => name,
+        (false, None) => format!("Holding {}…", &address.tag[..8.min(address.tag.len())]),
+    };
+    if kind.is_empty() {
+        tagged
+    } else {
+        format!("{tagged} · {kind}")
+    }
+}
+
+fn row_key(address: &api::Address) -> String {
+    format!("{}/{}/{}/{}", address.trustee, address.beneficiary, address.kind, address.tag)
+}
+
+fn mark(text: impl Into<String>, tone: &str) -> api::Mark {
+    api::Mark { text: text.into(), tone: tone.to_string() }
+}
+
+/// "100.0000 waiting from @genesis: accept PSI's terms to claim it": what
+/// waits of a token the user has not accepted, and what claims it.
+/// `senders`: who sent what waits; `total`: as the token writes it.
+pub fn to_claim(total: &str, senders: &[&str], token_name: &str, refused: bool, names: &Names) -> String {
+    let mut distinct: Vec<&str> = senders.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    let from = match distinct.as_slice() {
+        [one] => format!(" from {}", names.at(one)),
+        _ => String::new(),
+    };
+    if refused {
+        format!("{} waiting{from}: the issuer has rejected this account for {token_name}, so it can only be sent back", grouped(total))
+    } else {
+        format!("{} waiting{from}: accept {token_name}'s terms to claim it", grouped(total))
+    }
+}
+
+/// The three sums of a token's rows, in the token's smallest unit: the
+/// user's own (the balance and the sub-accounts), what others hold for
+/// the user, what the user holds for others. Fuel counts as the billing
+/// service said it (credit and what waits), where it said.
+struct Sums {
+    yours: u64,
+    for_you: u64,
+    by_you: u64,
+    /// What waits for the user, and who sent it.
+    waits: u64,
+    senders: Vec<String>,
+}
+
+fn is_fuel_row(address: &api::Address, me: &str) -> bool {
+    address.beneficiary == me && address.tag.is_empty() && crate::logic::is_fuel(&address.trustee, address.kind)
+}
+
+/// What the fuel is in all, where the billing service said: its credit
+/// and what waits (the escrow's own amount where its row was read, which
+/// is newer than what the billing service said of it).
+fn fuel_total(said: &api::FuelSaid, escrow: Option<&str>, precision: u8) -> (String, String) {
+    let waiting = escrow.unwrap_or(&said.waiting).to_string();
+    (sum([said.credit.as_str(), waiting.as_str()], precision), waiting)
+}
+
+fn sums<'a>(me: &str, token: &api::TokenInfo, rows: impl Iterator<Item = (&'a api::Address, &'a str)>, fuel: Option<&api::FuelSaid>) -> Sums {
+    let precision = token.precision;
+    let units = |amount: &str| to_units(amount, precision).unwrap_or(0);
+    let fuel = fuel.filter(|said| said.token == token.id);
+    let mut s = Sums { yours: 0, for_you: 0, by_you: 0, waits: 0, senders: Vec::new() };
+    let mut fuel_seen = false;
+    for (address, amount) in rows {
+        let amount = if is_fuel_row(address, me) {
+            fuel_seen = true;
+            match fuel {
+                Some(said) => units(&fuel_total(said, Some(amount), precision).0),
+                None => units(amount),
+            }
+        } else {
+            units(amount)
+        };
+        if address.trustee == me && address.beneficiary == me {
+            s.yours = s.yours.saturating_add(amount);
+        } else if address.beneficiary == me {
+            s.for_you = s.for_you.saturating_add(amount);
+            if address.kind == tokens2_core::kind::PENDING {
+                s.waits = s.waits.saturating_add(amount);
+                s.senders.push(address.trustee.clone());
+            }
+        } else if address.trustee == me {
+            s.by_you = s.by_you.saturating_add(amount);
+        }
+    }
+    if let (false, Some(said)) = (fuel_seen, fuel) {
+        s.for_you = s.for_you.saturating_add(units(&fuel_total(said, None, precision).0));
+    }
+    s
+}
+
+/// A token in the list of the user's tokens: its three figures. `rows`:
+/// every row of the token the plugin holds that the user is a party of.
+pub fn token_figures<'a>(
+    me: &str,
+    token: &api::TokenInfo,
+    rows: impl Iterator<Item = (&'a api::Address, &'a str)>,
+    accepted: bool,
+    fuel: Option<&api::FuelSaid>,
+) -> api::TokenFigures {
+    let names = Names::default();
+    let token_name = name_of(token);
+    let s = sums(me, token, rows, fuel);
+    let figure = |id: &str, label: &str, units: u64| api::Figure {
+        id: id.to_string(),
+        label: label.to_string(),
+        figure: grouped(&from_units(units, token.precision)),
+        zero: units == 0,
+    };
+    let senders: Vec<&str> = s.senders.iter().map(String::as_str).collect();
+    let to_claim = if !accepted && s.waits > 0 && token.cancelled == 0 {
+        to_claim(&from_units(s.waits, token.precision), &senders, &token_name, false, &names)
+    } else {
+        String::new()
+    };
+    api::TokenFigures {
+        route: format!("/token/{}", token.id),
+        figures: vec![
+            figure(api::group::YOURS, "Yours", s.yours),
+            figure(api::group::HELD_FOR_YOU, "Held for you", s.for_you),
+            figure(api::group::HELD_BY_YOU, "Held by you", s.by_you),
+        ],
+        waiting: s.waits > 0,
+        to_claim,
+        status: if token.cancelled != 0 { "cancelled, to be removed".to_string() } else { String::new() },
+        token: token.clone(),
+        token_name,
+        names: names.list(),
+    }
+}
+
+/// One token's balances in three groups.
+pub fn groups(f: GroupFacts) -> api::Groups {
+    let (me, token) = (f.me, f.token);
+    let precision = token.precision;
+    let token_name = name_of(token);
+    let token_text = token.id.to_string();
+    let zero = from_units(0, precision);
+    let cancelled = token.cancelled != 0;
+    let issuer = token.issuer == me && !me.is_empty();
+    let own = api::Address::own(me);
+    let fuel = f.fuel.filter(|said| said.token == token.id);
+
+    let of = |kind: &str| api::Draft { token: token.id, token_text: token_text.clone(), ..api::Draft::of(kind) };
+    let action = |label: &str, primary: bool, form: bool, draft: api::Draft| api::RowAction { label: label.to_string(), primary, form, draft };
+
+    // The lines, each with its tag's name written.
+    let lines: Vec<GroupLine> = f
+        .lines
+        .iter()
+        .map(|line| GroupLine { address: api::Address { name: api::name_of_tag(&line.address.tag).unwrap_or_default(), ..line.address.clone() }, ..line.clone() })
+        .collect();
+    let own_line = lines.iter().find(|l| l.address.is_own() && l.address.trustee == me);
+    // What the user can spend: the issuer's answer for a token whose
+    // balances it keeps, else the own row's amount.
+    let spend = match &f.kept {
+        Some(Ok(amount)) => amount.clone(),
+        Some(Err(_)) => zero.clone(),
+        None => own_line.map_or_else(|| zero.clone(), |l| l.amount.clone()),
+    };
+    let spendable = !is_zero(&spend) && !cancelled && !own_line.is_some_and(|l| l.frozen);
+
+    // What a row's standing orders and its issuer's rights add: a step away.
+    let more_of = |line: &GroupLine, waiting: bool, own_balance: bool| -> Vec<api::RowAction> {
+        let mut more = Vec::new();
+        if cancelled {
+            return more;
+        }
+        let at = &line.address;
+        if !waiting && !own_balance {
+            let placed = (at.trustee == me && line.trustee_proves) || (at.beneficiary == me && line.beneficiary_proves);
+            let draft = api::Draft { from: at.clone(), option: if placed { "off" } else { "on" }.to_string(), ..of(api::draft::ORDER) };
+            more.push(action(if placed { "Withdraw my standing order" } else { "Place a standing order" }, false, false, draft));
+        }
+        if issuer {
+            if !token.unfreezable || line.frozen {
+                let draft = api::Draft { from: at.clone(), option: if line.frozen { "off" } else { "on" }.to_string(), ..of(api::draft::FREEZE) };
+                more.push(action(if line.frozen { "Unfreeze" } else { "Freeze" }, false, false, draft));
+            }
+            if !token.unrecallable && !is_zero(&line.amount) && !own_balance {
+                let draft = api::Draft { from: at.clone(), option: "keep".to_string(), ..of(api::draft::TAKE) };
+                more.push(action("Take as issuer", false, true, draft));
+            }
+        }
+        more
+    };
+
+    // A row's terms and state as marks. `said`: the row's note already
+    // says who alone may move it.
+    let marks_of = |line: &GroupLine, names: &Names, said: bool| -> Vec<api::Mark> {
+        let (at, t) = (&line.address, &line.terms);
+        let mut marks = Vec::new();
+        if line.frozen {
+            marks.push(mark("Frozen", "frozen"));
+        }
+        let waiting = at.kind == tokens2_core::kind::PENDING;
+        if at.is_own() {
+            marks.push(mark(if t.strangers_deposit { "What others send lands" } else { "What others send waits for you" }, "plain"));
+        } else {
+            let who = |account: &str| if account == me { "you".to_string() } else { names.at(account) };
+            let capital = |text: String| {
+                let mut chars = text.chars();
+                chars.next().map_or_else(String::new, |first| first.to_uppercase().collect::<String>() + chars.as_str())
+            };
+            if t.trustee_withdraws && t.beneficiary_withdraws {
+                if at.trustee == at.beneficiary {
+                    marks.push(mark("You may withdraw", "plain"));
+                } else if at.trustee == me {
+                    marks.push(mark(format!("You and {} may withdraw", who(&at.beneficiary)), "plain"));
+                } else {
+                    marks.push(mark(format!("You and {} may withdraw", who(&at.trustee)), "plain"));
+                }
+            } else if t.trustee_withdraws || t.beneficiary_withdraws {
+                let only = if t.trustee_withdraws { &at.trustee } else { &at.beneficiary };
+                if only == me || !said {
+                    marks.push(mark(capital(format!("only {} may withdraw", who(only))), "plain"));
+                }
+            }
+            if !waiting {
+                if t.strangers_deposit {
+                    marks.push(mark("Anyone may deposit", "plain"));
+                }
+                if t.kept_at_zero {
+                    marks.push(mark("Kept when empty", "plain"));
+                }
+            }
+            if t.all_or_nothing {
+                marks.push(mark("All or nothing", "plain"));
+            }
+        }
+        let mut order = |account: &str| {
+            marks.push(mark(if account == me { "Your standing order".to_string() } else { format!("{}'s standing order", names.at(account)) }, "order"))
+        };
+        if line.trustee_proves {
+            order(&at.trustee);
+        }
+        if line.beneficiary_proves && at.beneficiary != at.trustee {
+            order(&at.beneficiary);
+        }
+        marks
+    };
+
+    let row_of = |line: &GroupLine| -> api::GroupRow {
+        let names = Names::default();
+        let at = &line.address;
+        let waiting = at.kind == tokens2_core::kind::PENDING;
+        let mine = at.trustee == me && at.beneficiary == me;
+        let for_me = at.beneficiary == me && !mine;
+        let party = if mine {
+            String::new()
+        } else if for_me {
+            at.trustee.clone()
+        } else {
+            at.beneficiary.clone()
+        };
+        let other = names.at(&party);
+        let has = !is_zero(&line.amount);
+        let mut row = api::GroupRow {
+            address: at.clone(),
+            key: row_key(at),
+            party: party.clone(),
+            amount: line.amount.clone(),
+            figure: grouped(&line.amount),
+            ..api::GroupRow::default()
+        };
+        let mut only_other = false;
+        if waiting {
+            row.what = api::row::WAITING.to_string();
+            row.name = waiting_name(&line.memo);
+            row.memo = line.memo.clone();
+            let settle = |kind: &str, option: &str| api::Draft {
+                account: party.clone(),
+                tag: at.tag.clone(),
+                amount: line.amount.clone(),
+                option: option.to_string(),
+                ..of(kind)
+            };
+            if cancelled {
+                row.note = CANCELLED_ROW.to_string();
+            } else if line.frozen {
+                row.note = FROZEN_WAITING.to_string();
+            } else if has && for_me {
+                if f.accepted {
+                    row.actions.push(action("Claim", true, true, settle(api::draft::ACCEPT, api::claim::CLAIM)));
+                } else if f.refused {
+                    row.note = format!("The issuer has rejected this account for {token_name}: you cannot take this payment.");
+                } else {
+                    row.actions.push(action(&format!("Accept {token_name}'s terms to claim"), true, true, settle(api::draft::ACCEPT, api::claim::TERMS)));
+                }
+                row.actions.push(action("Send back", false, true, settle(api::draft::DECLINE, api::claim::SEND_BACK)));
+            } else if has {
+                row.actions.push(action("Take back", true, true, settle(api::draft::CANCEL, api::between::TAKE_BACK)));
+            }
+        } else if mine {
+            // A sub-account of the user's own: the words and actions of
+            // the list of accounts (`account_row`).
+            let (name, named) = match (api::name_of_tag(&at.tag), line.told_name.is_empty()) {
+                (Some(name), _) => (name, true),
+                (None, false) => (line.told_name.clone(), true),
+                (None, true) => (format!("{}…", &at.tag[..8.min(at.tag.len())]), false),
+            };
+            let shown = account_row(AccountFacts {
+                me,
+                token,
+                address: at.clone(),
+                amount: &line.amount,
+                state: "",
+                waiting: "",
+                held_for_others: "",
+                name: &name,
+                named,
+                withdrawable: true,
+                whole_only: line.terms.all_or_nothing,
+                frozen: line.frozen,
+            })
+            .shown;
+            row.what = api::row::SUB.to_string();
+            row.name = shown.what;
+            if cancelled {
+                row.note = CANCELLED_ROW.to_string();
+            } else if line.frozen {
+                row.note = FROZEN_ROW.to_string();
+            } else {
+                row.actions = shown.actions;
+            }
+        } else if is_fuel_row(at, me) {
+            let k = other.clone();
+            row.what = api::row::FUEL.to_string();
+            row.name = "Fuel".to_string();
+            match fuel {
+                Some(said) => {
+                    let (total, waits) = fuel_total(said, Some(&line.amount), precision);
+                    row.amount = total.clone();
+                    row.figure = grouped(&total);
+                    row.detail.push(if is_zero(&waits) {
+                        format!("All of it is your credit with {k}, which your transactions are charged to.")
+                    } else {
+                        format!(
+                            "{} is your credit with {k}, which your transactions are charged to; {} waits in its escrow to be taken into the credit.",
+                            grouped(&said.credit),
+                            grouped(&waits)
+                        )
+                    });
+                }
+                None => row.detail.push(format!(
+                    "This is what waits in the escrow {k} holds for you. Your credit with {k}, which your transactions are charged to, is kept by {k} itself and is not in this figure."
+                )),
+            }
+            row.detail.push(format!(
+                "It pays for this account's transactions and is not part of the balance you spend. Fuel you add waits in the escrow until {k} takes it, all at once, into the credit."
+            ));
+            only_other = true;
+            if cancelled {
+                row.note = CANCELLED_ROW.to_string();
+            } else if line.frozen {
+                row.note = FROZEN_ROW.to_string();
+            } else {
+                row.note = format!("only {k} moves it");
+                if spendable {
+                    let draft = api::Draft { from: own.clone(), to: at.clone(), option: api::between::FUEL.to_string(), ..of(api::draft::BETWEEN) };
+                    row.actions.push(action("Add fuel", false, true, draft));
+                }
+            }
+        } else {
+            // Any other escrow: an app's holding for the user, or what
+            // the user holds for somebody.
+            row.what = api::row::HOLDING.to_string();
+            row.name = holding_name(at);
+            let may = if for_me { line.terms.beneficiary_withdraws } else { line.terms.trustee_withdraws };
+            only_other = !may;
+            if cancelled {
+                row.note = CANCELLED_ROW.to_string();
+            } else if line.frozen {
+                row.note = FROZEN_ROW.to_string();
+            } else if for_me {
+                // What somebody holds for the user. All of it comes back
+                // at once by its row's own button; adding to it and taking
+                // a part are asked first. Under a keeper's own type and no
+                // tag these are the keeper's deposit and withdrawal (the
+                // drafts of `account_row`: their forms say the keeper's
+                // terms as read, and what to check before depositing);
+                // any other escrow is moved by the one transfer.
+                let whole = line.terms.all_or_nothing;
+                let keeper = at.kind >= api::link::FIRST_KEEPER_KIND;
+                let custody = |kind: &str| api::Draft { account: at.trustee.clone(), type_text: at.kind.to_string(), tag: at.tag.clone(), ..of(kind) };
+                let between = |option: &str, from: &api::Address, to: &api::Address| api::Draft {
+                    from: from.clone(),
+                    to: to.clone(),
+                    option: option.to_string(),
+                    ..of(api::draft::BETWEEN)
+                };
+                let out = |amount: &str| api::Draft { second: line.amount.clone(), amount: amount.to_string(), ..between(api::between::WITHDRAW, at, &own) };
+                if may && has {
+                    let all = if keeper { api::Draft { amount: line.amount.clone(), ..custody(api::draft::WITHDRAW) } } else { out(&line.amount) };
+                    row.actions.push(action("Withdraw", true, false, all));
+                }
+                if !may {
+                    row.note = format!("only {other} moves it");
+                }
+                if spendable {
+                    let draft = if keeper && at.tag.is_empty() { custody(api::draft::DEPOSIT) } else { between(api::between::DEPOSIT, &own, at) };
+                    row.actions.push(action("Deposit more", false, true, draft));
+                }
+                if may && has && !whole {
+                    let draft = if keeper && at.tag.is_empty() { custody(api::draft::WITHDRAW) } else { out("") };
+                    row.actions.push(action("Withdraw part", false, true, draft));
+                }
+            } else {
+                // What the user holds for somebody: taken back into the
+                // user's balance where the trustee may (how much is asked;
+                // what leaves only whole is not the user's to choose).
+                if may && has {
+                    let whole = line.terms.all_or_nothing;
+                    let draft = api::Draft {
+                        from: at.clone(),
+                        to: own.clone(),
+                        option: api::between::TAKE_BACK.to_string(),
+                        second: line.amount.clone(),
+                        amount: if whole { line.amount.clone() } else { String::new() },
+                        fixed: whole.then(|| vec!["amount".to_string()]),
+                        ..of(api::draft::BETWEEN)
+                    };
+                    row.actions.push(action(if whole { "Take back all" } else { "Take back" }, true, true, draft));
+                }
+                if !may {
+                    row.note = format!("only {other} moves it");
+                }
+                if spendable {
+                    let draft = api::Draft { from: own.clone(), to: at.clone(), option: api::between::DEPOSIT.to_string(), ..of(api::draft::BETWEEN) };
+                    row.actions.push(action("Deposit more", false, true, draft));
+                }
+            }
+        }
+        row.marks = marks_of(line, &names, only_other && !row.note.is_empty() && !line.frozen && !cancelled);
+        row.more = more_of(line, waiting, false);
+        row.names = names.list();
+        row
+    };
+
+    // The user's own balance: always there.
+    let balance = {
+        let names = Names::default();
+        let mut row = api::GroupRow {
+            address: own.clone(),
+            key: row_key(&own),
+            what: api::row::BALANCE.to_string(),
+            name: "Balance".to_string(),
+            amount: spend.clone(),
+            figure: grouped(&spend),
+            ..api::GroupRow::default()
+        };
+        if let Some(line) = own_line {
+            row.marks = marks_of(line, &names, false);
+            row.more = more_of(line, false, true);
+            if line.frozen && !cancelled {
+                row.note = FROZEN_ROW.to_string();
+            }
+        }
+        match &f.kept {
+            Some(answer) => {
+                if answer.is_err() {
+                    row.figure = NOT_ANSWERED.to_string();
+                }
+                row.note = format!("Balances kept by its issuer: this figure is what {}'s contract answers.", names.at(&token.issuer));
+            }
+            None => {}
+        }
+        row.names = names.list();
+        row
+    };
+
+    let mut subs: Vec<api::GroupRow> = Vec::new();
+    let mut for_you: Vec<api::GroupRow> = Vec::new();
+    let mut by_you: Vec<api::GroupRow> = Vec::new();
+    let mut fuel_seen = false;
+    for line in &lines {
+        let at = &line.address;
+        if at.is_own() {
+            continue;
+        }
+        if at.trustee == me && at.beneficiary == me {
+            subs.push(row_of(line));
+        } else if at.beneficiary == me {
+            fuel_seen |= is_fuel_row(at, me);
+            for_you.push(row_of(line));
+        } else if at.trustee == me {
+            by_you.push(row_of(line));
+        }
+    }
+    // Fuel whose escrow holds nothing (it was taken whole into the
+    // credit) has no row at the token service: it is the account's all
+    // the same, as the billing service said.
+    if let (false, Some(said), false) = (fuel_seen, fuel, me.is_empty()) {
+        let escrow = GroupLine {
+            address: api::Address::held(crate::logic::BILLING_SERVICE, me, crate::logic::FUEL_KIND),
+            amount: said.waiting.clone(),
+            terms: api::EscrowTerms { trustee_withdraws: true, ..Default::default() },
+            ..GroupLine::default()
+        };
+        // (No row: nothing to mark, to freeze or to place an order on.)
+        for_you.push(api::GroupRow { marks: Vec::new(), more: Vec::new(), ..row_of(&escrow) });
+    }
+    // Within a group: by the other account, then what waits first, then
+    // by kind and tag.
+    let order = |row: &api::GroupRow| (row.party.clone(), row.what != api::row::WAITING, row.address.kind, row.address.tag.clone());
+    subs.sort_by_key(|row| (row.address.kind, row.address.tag.clone()));
+    for_you.sort_by_key(order);
+    by_you.sort_by_key(order);
+
+    let total = |rows: &[api::GroupRow]| sum(rows.iter().map(|row| row.amount.as_str()), precision);
+    let note = |more: bool| if more { AND_MORE.to_string() } else { String::new() };
+    let yours_total = sum([spend.as_str()].into_iter().chain(subs.iter().map(|row| row.amount.as_str())), precision);
+    let yours = api::Group {
+        id: api::group::YOURS.to_string(),
+        heading: YOURS.to_string(),
+        name_heading: "Name".to_string(),
+        amount_heading: "Amount".to_string(),
+        total: if matches!(f.kept, Some(Err(_))) { NOT_ANSWERED.to_string() } else { grouped(&yours_total) },
+        total_note: note(f.more_mine),
+        rows: if subs.is_empty() { Vec::new() } else { std::iter::once(balance.clone()).chain(subs).collect() },
+        ..api::Group::default()
+    };
+    let group = |id: &str, heading: &str, role: &str, party: &str, nothing: &str, more: bool, rows: Vec<api::GroupRow>| api::Group {
+        id: id.to_string(),
+        heading: heading.to_string(),
+        role: role.to_string(),
+        party_heading: party.to_string(),
+        name_heading: "Name".to_string(),
+        amount_heading: "Amount".to_string(),
+        total: grouped(&total(&rows)),
+        total_note: note(more),
+        empty: match (rows.is_empty(), more) {
+            (false, _) => String::new(),
+            (true, false) => nothing.to_string(),
+            (true, true) => format!("{nothing} among what was read"),
+        },
+        rows,
+    };
+
+    let names = Names::default();
+    let waits: Vec<&api::GroupRow> = for_you.iter().filter(|row| row.what == api::row::WAITING).collect();
+    let to_claim = if !f.accepted && !waits.is_empty() && !cancelled {
+        let senders: Vec<&str> = waits.iter().map(|row| row.party.as_str()).collect();
+        to_claim(&sum(waits.iter().map(|row| row.amount.as_str()), precision), &senders, &token_name, f.refused, &names)
+    } else {
+        String::new()
+    };
+    let mut notes = Vec::new();
+    if cancelled {
+        notes.push(format!(
+            "{token_name} is cancelled, to be removed: its issuer, {}, cancelled it. Nothing of it can be sent, accepted or claimed again, and what anyone held of it is gone.",
+            names.at(&token.issuer)
+        ));
+    } else if token.may_proxy != 0 {
+        notes.push(format!("Note: {}.", api::RUN_BY_ISSUER));
+    }
+    api::Groups {
+        title: if token.symbol.is_empty() { token_name.clone() } else { format!("{token_name} · Token #{}", token.id) },
+        token: token.clone(),
+        token_name,
+        accepted: f.accepted,
+        refused: f.refused,
+        balance,
+        yours,
+        held_for_you: group(api::group::HELD_FOR_YOU, HELD_FOR_YOU, "(you are the beneficiary)", "Trustee", NOTHING_FOR_YOU, f.more_mine, for_you),
+        held_by_you: group(api::group::HELD_BY_YOU, HELD_BY_YOU, "(you are the trustee)", "Beneficiary", NOTHING_BY_YOU, f.more_held, by_you),
+        to_claim,
+        notes,
+        more: if f.more_mine || f.more_held { MORE_THAN_READ.to_string() } else { String::new() },
+        block: 0,
+        names: names.list(),
+    }
+}

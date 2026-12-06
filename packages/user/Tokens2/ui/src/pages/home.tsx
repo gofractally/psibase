@@ -2,13 +2,16 @@ import { Link } from "react-router-dom";
 
 import { Actions } from "@/components/actions";
 import { Panel, PanelHeading } from "@/components/screen";
-import { Banner, Summary, TokenList, tokenRows } from "@/components/token-list";
+import { Banner, Summary, TokenList } from "@/components/token-list";
 
+import { useFigures } from "@/hooks/use-groups";
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { type KeptBalance, useIssuerKept } from "@/hooks/use-issuer-kept";
 import { useWallet } from "@/hooks/use-wallet";
 import { formatAmount } from "@/lib/decimal";
 import { tokenName } from "@/lib/wallet";
+
+import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 import { TokenScreen } from "./token";
 
@@ -61,14 +64,29 @@ const IssuerKept = ({ kept }: { kept: KeptBalance[] }) =>
  * until another is chosen.
  */
 export const Home = () => {
-    const { user, wallet } = useWallet();
+    const { user, wallet, fuel, stamp } = useWallet();
     const desktop = useIsDesktop();
-    const rows = tokenRows(wallet, user);
+    // The user's tokens, each with its three figures: the client
+    // plugin's answer (the same list the terminal view shows).
+    const figures = useFigures(user, fuel, stamp);
+    const rows = figures.data?.rows;
     const kept = useIssuerKept(user);
 
     if (desktop) {
+        if (rows === undefined) {
+            return figures.isError ? (
+                <p className="text-muted-foreground p-7 text-sm">
+                    Your tokens could not be listed.
+                </p>
+            ) : (
+                <div className="space-y-4 p-5">
+                    <Skeleton className="h-40 w-full" />
+                    <Skeleton className="h-48 w-full" />
+                </div>
+            );
+        }
         return rows.length > 0 ? (
-            <TokenScreen key={rows[0].tokenId} tokenId={rows[0].tokenId} />
+            <TokenScreen key={rows[0].token.id} tokenId={rows[0].token.id} />
         ) : (
             <div
                 className="flex flex-1 flex-col px-2 pt-6"
@@ -98,7 +116,11 @@ export const Home = () => {
             <Banner wallet={wallet} user={user} />
             <Panel data-testid="your-tokens">
                 <PanelHeading>Your tokens</PanelHeading>
-                <TokenList wallet={wallet} user={user} rows={rows} />
+                <TokenList
+                    user={user}
+                    rows={rows}
+                    failed={figures.isError}
+                />
             </Panel>
             <IssuerKept kept={kept} />
         </div>

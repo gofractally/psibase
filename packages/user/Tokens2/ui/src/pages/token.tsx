@@ -1,46 +1,39 @@
+import type { Draft, GroupRow } from "@/lib/groups";
+
 import { Info } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
 
 import { AcceptToken, IssuerTerms } from "@/components/accept-token";
 import { Actions } from "@/components/actions";
 import { ActivityList } from "@/components/activity-list";
+import { AddressHistory } from "@/components/address-history";
 import { AmountDialog } from "@/components/amount-dialog";
-import { HeldForYou } from "@/components/held";
 import {
-    AwaitingAcceptance,
-    WaitingForYou,
-} from "@/components/pending-transfers";
+    BalanceGroups,
+    GroupNotes,
+    GroupTitle,
+} from "@/components/balance-groups";
+import { AlwaysAcceptOffer } from "@/components/pending-transfers";
+import { RowActionDialog } from "@/components/row-action-dialog";
 import { Back, Panel } from "@/components/screen";
+import { SetUpEscrow } from "@/components/set-up-escrow";
 import { TokenFacts } from "@/components/token-facts";
-import { TokenFigures } from "@/components/token-figures";
 import { TokenIcon } from "@/components/token-icon";
 
 import { useAcceptance } from "@/hooks/use-acceptance";
-import { useAddressState } from "@/hooks/use-address-state";
 import { useCommand } from "@/hooks/use-command";
+import { useGroups } from "@/hooks/use-groups";
 import { rememberKept } from "@/hooks/use-issuer-kept";
-import { useIsDesktop } from "@/hooks/use-is-desktop";
+import { useRowActions } from "@/hooks/use-row-actions";
 import { useFoundToken, useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
-import { type AddressArg, commands, ownAddress } from "@/lib/commands";
-import { formatAmount, isZero } from "@/lib/decimal";
-import {
-    CANCELLED,
-    RUN_BY_ISSUER,
-    balancesKeptByIssuer,
-    cancellation,
-} from "@/lib/issuer";
+import { type AddressArg, commands } from "@/lib/commands";
+import { isZero } from "@/lib/decimal";
+import { rowsOf } from "@/lib/groups";
+import { CANCELLED, balancesKeptByIssuer, cancellation } from "@/lib/issuer";
 import { type TokenInfo } from "@/lib/schemas";
-import {
-    acceptedIn,
-    balanceOf,
-    stateOf,
-    tokenName,
-    tokenOf,
-    waitingToClaim,
-    zeroOf,
-} from "@/lib/wallet";
+import { acceptedIn, stateOf, tokenName, tokenOf } from "@/lib/wallet";
 
 import { Button } from "@shared/shadcn/ui/button";
 import { Label } from "@shared/shadcn/ui/label";
@@ -81,10 +74,13 @@ const CancelledToken = ({
     token,
     user,
     rows,
+    children,
 }: {
     token: TokenInfo;
     user: string;
     rows: AddressArg[];
+    /** What the wallet's plugin says of the cancelled token. */
+    children?: React.ReactNode;
 }) => {
     const state = cancellation(token, user);
     const sweep = useCommand(commands.sweep, {
@@ -104,10 +100,10 @@ const CancelledToken = ({
             <div className="text-sm font-semibold">
                 {tokenName(token.id)} is {CANCELLED}
             </div>
+            {/* That it is cancelled, by whom, and what that means: the
+                plugin's sentence, the same in the terminal view. */}
+            <div className="text-muted-foreground text-sm">{children}</div>
             <p className="text-muted-foreground text-sm">
-                Its issuer, {token.issuer}, cancelled this token. Nothing
-                of it can be sent, accepted or claimed again, and what
-                anyone held of it is gone.{" "}
                 {state.canRemove
                     ? "You can remove what is stored of it here; the storage freed is refunded to you."
                     : `Until ${new Date(state.deadline * 1000).toLocaleString()} only the issuer removes what is stored of it; after that anyone may.`}
@@ -175,9 +171,6 @@ const Details = ({
     // Said for this token alone: there is no setting for all tokens.
     const state = stateOf(wallet, tokenId);
     const hasBalance = balance !== undefined && !isZero(balance);
-    const forOthers = wallet.balances.find(
-        (b) => b.tokenId === tokenId,
-    )?.heldForOthers;
 
     const setTokenState = useCommand(commands.setTokenState, {
         toast: {
@@ -276,20 +269,6 @@ const Details = ({
                 </div>
             )}
 
-            {forOthers && !isZero(forOthers) && (
-                <p
-                    className="text-muted-foreground text-sm"
-                    data-testid="holding-for-others"
-                >
-                    Beside your balance, this account holds{" "}
-                    <span className="tabular-nums">
-                        {formatAmount(forOthers)}
-                    </span>{" "}
-                    for others: what you sent that is not yet accepted, and
-                    anything it holds in trust.
-                </p>
-            )}
-
             <Button
                 variant="ghost"
                 size="sm"
@@ -319,144 +298,156 @@ const Details = ({
 };
 
 /**
- * A token: its balance, the same three actions for this token, what is
- * waiting, what is held, then this token's history by day. Its details
+ * A token: its name, the three things a person does with it, and ITS
+ * BALANCES IN THREE GROUPS (gofractally/psibase#2404): what is the user's
+ * own, what others hold for the user (with who the trustee is), what the
+ * user holds for others (with who the beneficiary is). Each row is one
+ * address of the token; its name, its figure and what its terms let this
+ * user do are the wallet's client plugin's answer (`groups`), the same
+ * the terminal view draws. Then this token's history by day. Its details
  * and what happens when it is sent to the user sit behind the ⓘ.
  *
  * On a phone it is a screen of its own; on a wide window it is the pane
  * beside the token list, with its head laid out across.
  */
 export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
-    const { user, wallet } = useWallet();
+    const { user, wallet, fuel, stamp } = useWallet();
     const [open, setOpen] = useState(false);
-    const desktop = useIsDesktop();
+    // The rows whose details are open, and how many rows are read.
+    const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+    const [history, setHistory] = useState<ReadonlySet<string>>(new Set());
+    const [rows, setRows] = useState(100);
+    // The token was just accepted with its first payment: whether to take
+    // it in automatically from now on is asked once, here.
+    const [offer, setOffer] = useState(false);
 
     // A token the wallet mentions is kept current with the wallet. Any
     // other is read once: its details are public.
     const held = tokenId === undefined ? undefined : tokenOf(wallet, tokenId);
     const lookup = useToken(tokenId, held === undefined);
     const token = held ?? lookup.data ?? undefined;
-    // Whether the user has accepted the token: the live wallet says so
-    // for the balances it holds; where it has no balance of the token the
-    // chain is asked (which also says whether the issuer rejected the
-    // account, and covers a wallet of more balances than it holds).
+    // The token's balances in their three groups, as the plugin says them.
+    const groups = useGroups(
+        user,
+        token === undefined ? undefined : tokenId,
+        fuel,
+        stamp,
+        rows,
+    );
+    // Whether the user has accepted the token: the plugin's answer says;
+    // until it is here the live wallet does for the balances it holds,
+    // and where it has no balance of the token the chain is asked (which
+    // also says whether the issuer rejected the account).
     const live = tokenId !== undefined && acceptedIn(wallet, tokenId);
     const standing = useAcceptance(
         user,
         tokenId ?? 0,
         tokenId !== undefined && !live && user !== "",
     );
-    const accepted = live || standing.data?.accepted === true;
+    const accepted =
+        live || standing.data?.accepted === true || groups.data?.accepted === true;
     // BALANCES KEPT BY ITS ISSUER: the token routes reads to its issuer's
-    // contract, so the token service has no rows of it. The user's own
-    // balance is asked by its address, which the issuer answers.
+    // contract, so the token service has no rows of it and it is in none
+    // of the wallet's lists: the ones the user opened are remembered on
+    // this device. (Its balance is asked by its address, which the issuer
+    // answers: the plugin does, and says so on the figure.)
     const kept = token !== undefined && balancesKeptByIssuer(token);
-    const keptBalance = useAddressState(
-        tokenId ?? 0,
-        ownAddress(user),
-        kept && tokenId !== undefined && user !== "",
-    );
     useEffect(() => {
         if (kept && tokenId !== undefined) rememberKept(user, tokenId);
     }, [kept, tokenId, user]);
+
+    const done = useCallback((draft: Draft) => {
+        if (draft.kind === "accept" && draft.option === "terms") setOffer(true);
+    }, []);
+    const actions = useRowActions(user, tokenId ?? 0, done);
 
     if (tokenId === undefined || (!token && !lookup.isPending)) {
         return <NoSuchToken failed={lookup.isError} />;
     }
     if (!token) return <Loading />;
 
-    const balance = kept
-        ? keptBalance.data?.amount
-        : balanceOf(wallet, tokenId);
     const name = tokenName(tokenId);
     const cancelled = token.cancelled !== 0;
-    // The rows of this token the wallet holds for the user: what a
-    // removal of a cancelled token names.
+    const every = groups.data ? rowsOf(groups.data) : [];
+    // The rows of this token that are the user's to remove once it is
+    // cancelled: every address the plugin listed that has a row.
     const mine: AddressArg[] = cancelled
-        ? [
-              ...(acceptedIn(wallet, tokenId) ? [ownAddress(user)] : []),
-              ...wallet.pending
-                  .filter((p) => p.tokenId === tokenId)
-                  .map((p) => ({
-                      trustee: p.creditor,
-                      beneficiary: p.debitor,
-                      kind: 1,
-                      tag: p.tag,
-                  })),
-              ...wallet.heldForMe
-                  .filter((h) => h.tokenId === tokenId)
-                  .map((h) => ({
-                      trustee: h.custodian,
-                      beneficiary: user,
-                      kind: h.kind,
-                      tag: h.tag,
-                  })),
-          ]
+        ? every
+              .filter((row) => row.what !== "balance" || accepted)
+              .map((row) => ({
+                  trustee: row.address.trustee,
+                  beneficiary: row.address.beneficiary,
+                  kind: row.address.kind,
+                  tag: row.address.tag,
+              }))
         : [];
     const waitsForMe = wallet.pending.some(
         (p) => p.tokenId === tokenId && p.debitor === user,
     );
     const heldForMe = wallet.heldForMe.some((h) => h.tokenId === tokenId);
-    const toClaim = waitingToClaim(wallet, user, tokenId);
+    const balance = groups.data?.balance.amount;
+    const toggle = (set: ReadonlySet<string>, key: string) => {
+        const next = new Set(set);
+        if (!next.delete(key)) next.add(key);
+        return next;
+    };
+    /** Under an open row: its own history, a step away. */
+    const under = (row: GroupRow) =>
+        row.what === "balance" ? null : (
+            <div>
+                <button
+                    type="button"
+                    className="text-muted-foreground hover:text-foreground text-xs underline underline-offset-2"
+                    aria-expanded={history.has(row.key)}
+                    data-testid="row-history"
+                    onClick={() => setHistory((was) => toggle(was, row.key))}
+                >
+                    {history.has(row.key) ? "Hide history" : "History"}
+                </button>
+                {history.has(row.key) && (
+                    <AddressHistory
+                        user={user}
+                        tokenId={tokenId}
+                        address={{
+                            trustee: row.address.trustee,
+                            beneficiary: row.address.beneficiary,
+                            kind: row.address.kind,
+                            tag: row.address.tag,
+                        }}
+                    />
+                )}
+            </div>
+        );
 
     return (
         <div className="flex flex-1 flex-col">
             <Back />
             <div className="lg:flex lg:items-center lg:gap-4 lg:px-2 lg:pt-5">
-                <div className="px-5 pb-4 pt-2 text-center lg:flex lg:min-w-0 lg:flex-1 lg:items-center lg:gap-4 lg:pb-3.5 lg:text-left">
+                <div className="px-5 pb-3 pt-2 text-center lg:flex lg:min-w-0 lg:flex-1 lg:items-center lg:gap-4 lg:pb-3.5 lg:text-left">
                     <TokenIcon
                         tokenId={tokenId}
                         iconHash={token.iconHash}
-                        className="mx-auto mb-2.5 size-16 text-2xl lg:mx-0 lg:mb-0 lg:shrink-0"
+                        className="mx-auto mb-2 size-14 text-xl lg:mx-0 lg:mb-0 lg:shrink-0"
                     />
                     <div className="min-w-0">
-                        <div className="text-muted-foreground flex flex-wrap items-center justify-center gap-x-1.5 text-[13px] lg:justify-start">
-                            <span data-testid="token-title">{name}</span>
-                            {token.symbol && (
-                                <span className="whitespace-nowrap">
-                                    · Token #{tokenId}
-                                </span>
+                        <div className="flex flex-wrap items-center justify-center gap-x-1.5 text-lg font-semibold lg:justify-start">
+                            {groups.data ? (
+                                <GroupTitle groups={groups.data} />
+                            ) : (
+                                // (Until the plugin has answered: the
+                                // name as the page knows it.)
+                                <span data-testid="token-title">{name}</span>
                             )}
                             <button
                                 type="button"
                                 aria-label="Details and settings"
                                 aria-expanded={open}
                                 onClick={() => setOpen((was) => !was)}
-                                className="hover:text-foreground rounded-full"
+                                className="text-muted-foreground hover:text-foreground rounded-full"
                             >
                                 <Info className="size-4" />
                             </button>
                         </div>
-                        <div
-                            className="my-1 truncate text-3xl font-bold tabular-nums tracking-tight"
-                            data-testid="token-balance"
-                        >
-                            {kept && balance === undefined
-                                ? keptBalance.isError
-                                    ? "not answered"
-                                    : "…"
-                                : formatAmount(balance ?? zeroOf(token))}
-                        </div>
-                        {/* Not accepted, and something waits: the balance
-                            above is 0 of the user's own, and this says
-                            where the rest is. The accept step is below. */}
-                        {!accepted && toClaim && (
-                            <div
-                                className="text-muted-foreground text-xs"
-                                data-testid="waiting-to-claim"
-                            >
-                                {toClaim}
-                            </div>
-                        )}
-                        {kept && (
-                            <div
-                                className="text-muted-foreground text-xs"
-                                data-testid="issuer-kept-balance"
-                            >
-                                Balances kept by its issuer: this figure
-                                is what {token.issuer}'s contract answers.
-                            </div>
-                        )}
                     </div>
                 </div>
                 {!cancelled && (
@@ -466,23 +457,17 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                 )}
             </div>
             {cancelled && (
-                <CancelledToken token={token} user={user} rows={mine} />
+                <CancelledToken token={token} user={user} rows={mine}>
+                    {groups.data && <GroupNotes groups={groups.data} />}
+                </CancelledToken>
             )}
-            {!cancelled && token.mayProxy !== 0 && (
-                <p
+            {!cancelled && groups.data && groups.data.notes.length > 0 && (
+                <div
                     className="text-muted-foreground px-5 pb-3 text-[13px]"
                     data-testid="run-by-issuer"
                 >
-                    Note: {RUN_BY_ISSUER}.
-                </p>
-            )}
-            {desktop && (
-                <TokenFigures
-                    wallet={wallet}
-                    user={user}
-                    token={token}
-                    onChange={() => setOpen(true)}
-                />
+                    <GroupNotes groups={groups.data} />
+                </div>
             )}
             {open && (
                 <Details token={token} balance={balance} accepted={accepted} />
@@ -502,26 +487,62 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                         waiting={waitsForMe}
                     />
                 )}
-            <WaitingForYou
-                wallet={wallet}
+            {offer && accepted && stateOf(wallet, tokenId) === "ask" && (
+                <div className="px-3.5 pb-3">
+                    <AlwaysAcceptOffer
+                        tokenId={tokenId}
+                        onDone={() => setOffer(false)}
+                    />
+                </div>
+            )}
+            {groups.data ? (
+                <BalanceGroups
+                    groups={groups.data}
+                    busy={actions.busy}
+                    open={opened}
+                    onToggle={(row) => setOpened((was) => toggle(was, row.key))}
+                    onAct={(row, action) => void actions.act(row, action)}
+                    under={under}
+                    onChange={() => setOpen(true)}
+                    onMore={() => setRows((was) => was + 100)}
+                    loadingMore={groups.isFetching}
+                />
+            ) : groups.isError ? (
+                <div className="px-5 pb-5 text-center" data-testid="groups-failed">
+                    <p className="text-sm">
+                        This token's balances could not be read.
+                    </p>
+                    <p className="text-muted-foreground text-xs">
+                        {(groups.error as Error).message}
+                    </p>
+                    <Button
+                        variant="outline"
+                        className="mt-3 rounded-xl"
+                        onClick={() => void groups.refetch()}
+                    >
+                        Try again
+                    </Button>
+                </div>
+            ) : (
+                <div className="space-y-3 px-5 pb-5">
+                    <Skeleton className="h-10 w-full" />
+                    <Skeleton className="h-16 w-full" />
+                    <Skeleton className="h-16 w-full" />
+                </div>
+            )}
+            {/* A trustee opens an escrow in its own name before anybody
+                funds it: it then stands under what the user holds for
+                others. */}
+            {!cancelled && accepted && (
+                <SetUpEscrow tokenId={tokenId} me={user} onDone={actions.again} />
+            )}
+            <RowActionDialog
                 user={user}
-                tokenId={tokenId}
-                refused={!accepted && (standing.data?.refused ?? false)}
+                asking={actions.asking}
+                pending={actions.busy}
+                onClose={actions.close}
+                onPlace={(draft, form) => void actions.place(draft, form)}
             />
-            <AwaitingAcceptance wallet={wallet} user={user} tokenId={tokenId} />
-            <HeldForYou wallet={wallet} tokenId={tokenId} />
-            {/* Every address of this token the account is a party of:
-                what is held for it and by whom, what it holds for
-                others, its fuel, with what each one's terms allow. */}
-            <div className="px-5 pb-3 text-[13px]">
-                <Link
-                    to={`/token/${tokenId}/addresses`}
-                    className="underline underline-offset-2"
-                    data-testid="addresses-link"
-                >
-                    Addresses: what is held for you and by you
-                </Link>
-            </div>
             <Panel>
                 <ActivityList user={user} wallet={wallet} tokenId={tokenId} />
             </Panel>

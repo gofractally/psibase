@@ -258,7 +258,20 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
   9.1 to 9.3 the own-books token, 10.1 to 10.3 cancel and sweep); `wallet.mjs` 62
   passed, 0 failed. `wallet.mjs` has no fee or own-books steps: they are in
   `addresses.mjs`.
+- NOT RUN SINCE THE BALANCES WERE LAID OUT IN THREE GROUPS (branch
+  `claude/wallet-groups-2404`, gofractally/psibase#2404): the token's screen is its
+  three groups (yours, held for you, held by you for others) and the addresses page
+  leads to it, so the steps of `wallet.mjs`, `addresses.mjs`, `terms.mjs` and
+  `welcome.mjs` that read what waits, what is held, fuel or the addresses page read
+  the groups now, through `ui/e2e/groups.mjs` (so do one step each of
+  `Exchange/e2e/page.mjs` and `Www/ui/e2e/home.mjs`, and the balance steps of
+  `rust/clpsi/tests/wallet_test.py`). The figures above are of the layout before.
+  What was run for the layout: the client plugin's tests (`tests/groups.rs`, the
+  shared `groups` and `figures` cases), the terminal view's screen tests and the
+  page's `src/components/balance-groups.test.tsx`, each drawing every shared case.
 - `packages/user/Tokens2/ui/e2e/chain-cli.mjs`: a helper for the two above, not a test.
+- `packages/user/Tokens2/ui/e2e/groups.mjs`: the selectors of a token's three groups
+  for every browser suite; not a test.
 - `tools/tokens2-demo/*.sh`, `tools/page-load/*.mjs`: demos and timing, not tests.
 
 ## Rule table coverage

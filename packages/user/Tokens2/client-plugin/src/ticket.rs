@@ -85,6 +85,8 @@ fn words(kind_: &str) -> [&'static str; 5] {
         kind::OFFER => ["What you offer as a keeper", "Save", "Saving", "Saved", "Could not save"],
         kind::ALLOW => ["Let an app take payments", "Allow", "Saving", "Allowed", "Could not allow"],
         kind::REVOKE | kind::REVOKE_PAYMENT => ["Take a permission back", "Take back", "Saving", "Taken back", "Could not take it back"],
+        kind::BETWEEN => ["Withdraw", "Withdraw", "Withdrawing", "It is in your balance", "Could not withdraw"],
+        kind::ORDER => ["A standing order", "Save", "Saving", "Saved", "Could not save"],
         _ => ["", "", "", "", ""],
     }
 }
@@ -100,7 +102,7 @@ pub fn issuers_address(draft: &api::Draft) -> api::Address {
 }
 
 /// The kinds a form exists for.
-pub const KINDS: [&str; 31] = [
+pub const KINDS: [&str; 33] = [
     kind::SEND,
     kind::BURN,
     kind::DEPOSIT,
@@ -132,6 +134,8 @@ pub const KINDS: [&str; 31] = [
     kind::ALLOW,
     kind::REVOKE,
     kind::REVOKE_PAYMENT,
+    kind::BETWEEN,
+    kind::ORDER,
 ];
 
 /// The token a draft names, as text to look up: its number where a row
@@ -575,6 +579,45 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             if draft.account.is_empty() || draft.tag.is_empty() {
                 form.problem = "This is done from the row of a transfer that waits.".to_string();
             }
+            // From a row of a token's groups (`option` says which): the
+            // row's own words, what it does in a sentence, and what the
+            // user says with it (kept in both accounts' history).
+            let other = if draft.account.is_empty() { String::new() } else { b.names.at(draft.account.trim()) };
+            let amount = if draft.amount.is_empty() || token_name.is_empty() { String::new() } else { format!(" {}", show::amount_text(&draft.amount, &token_name)) };
+            let said: Option<([&str; 4], String, String)> = match (draft.kind.as_str(), draft.option.as_str()) {
+                (kind::ACCEPT, api::claim::CLAIM) => Some((
+                    ["Claim", "Claiming", "It is in your balance", "Could not claim"],
+                    format!("Claim{amount}"),
+                    format!("{other} holds it for you until you claim it. What you say here is kept with the claim, beside what {other} said."),
+                )),
+                (kind::ACCEPT, api::claim::TERMS) => {
+                    let issuer = ctx.token.as_ref().map(|t| b.names.at(&t.issuer)).unwrap_or_default();
+                    Some((
+                        ["Accept token and claim", "Accepting the token and claiming", "It is in your balance", "Could not claim"],
+                        format!("Accept {token_name} and claim{}", amount.trim_end_matches(&format!(" {token_name}"))),
+                        format!(
+                            "You have not accepted {token_name}. This accepts the token, which is agreeing to the terms of its issuer, {issuer}, and claims what {other} holds for you, in one transaction: both happen or neither. What you say here is kept with the claim."
+                        ),
+                    ))
+                }
+                (kind::DECLINE, api::claim::SEND_BACK) => Some((
+                    ["Send back", "Sending it back", "Sent back", "Could not send it back"],
+                    format!("Send{amount} back"),
+                    format!("It goes back into {other}'s balance, with what you say here."),
+                )),
+                (kind::CANCEL, api::between::TAKE_BACK) => Some((
+                    ["Take back", "Taking it back", "It is back in your balance", "Could not take it back"],
+                    format!("Take back{amount}"),
+                    format!("{other} has not claimed it: until they do you hold it, and can take it back into your balance."),
+                )),
+                _ => None,
+            };
+            if let Some(([action, doing, done, failed], title, note)) = said {
+                (form.action, form.doing, form.done, form.failed) = (action.to_string(), doing.to_string(), done.to_string(), failed.to_string());
+                form.title = title;
+                form.note = note;
+                b.memo();
+            }
             if draft.kind == kind::ACCEPT && draft.from_now_on && ctx.state == api::state::ASK && !token_name.is_empty() {
                 form.offers.push(api::RowAction {
                     label: format!("Always accept {token_name}"),
@@ -806,6 +849,88 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
         kind::REVOKE | kind::REVOKE_PAYMENT => {
             b.account("account", "App", None);
             b.token();
+        }
+        kind::BETWEEN => {
+            // A row's own: both ends are the row's, and one of them is the
+            // user's balance. What is asked is how much, and a memo.
+            let me = ctx.user.as_str();
+            let (from, to, which) = (&draft.from, &draft.to, draft.option.as_str());
+            let party = |a: &api::Address| !a.is_own() && (a.trustee == me || a.beneficiary == me);
+            let mine = |a: &api::Address| a.is_own() && a.trustee == me;
+            let deposit = matches!(which, api::between::DEPOSIT | api::between::FUEL);
+            let known = deposit || matches!(which, api::between::WITHDRAW | api::between::TAKE_BACK);
+            let ends = if deposit { mine(from) && party(to) } else { party(from) && mine(to) };
+            if !known || !ends {
+                form.problem = "This is done from a row of a token's balances.".to_string();
+            }
+            let place = |a: &api::Address, b: &Build| {
+                if a.trustee == me {
+                    format!("what you hold for {}", if a.beneficiary == me { "yourself".to_string() } else { b.names.at(&a.beneficiary) })
+                } else {
+                    format!("what {} holds for you", b.names.at(&a.trustee))
+                }
+            };
+            let [action, doing, done, failed, note] = match which {
+                api::between::FUEL => [
+                    "Add fuel".to_string(),
+                    "Adding fuel".to_string(),
+                    "Fuel added".to_string(),
+                    "Could not add fuel".to_string(),
+                    format!(
+                        "From your balance into what {} holds for this account. It is spent on this account's transactions and does not come back into the balance.",
+                        b.names.at(&to.trustee)
+                    ),
+                ],
+                api::between::DEPOSIT => [
+                    "Deposit".to_string(),
+                    "Depositing".to_string(),
+                    "Deposited".to_string(),
+                    "Could not deposit".to_string(),
+                    format!("From your balance into {}.", place(to, &b)),
+                ],
+                api::between::TAKE_BACK => [
+                    "Take back".to_string(),
+                    "Taking it back".to_string(),
+                    "It is in your balance".to_string(),
+                    "Could not take it back".to_string(),
+                    format!("Into your balance, out of {}.", place(from, &b)),
+                ],
+                _ => [
+                    "Withdraw".to_string(),
+                    "Withdrawing".to_string(),
+                    "It is in your balance".to_string(),
+                    "Could not withdraw".to_string(),
+                    format!("Into your balance, out of {}.", place(from, &b)),
+                ],
+            };
+            form.title = match which {
+                api::between::DEPOSIT => "Deposit more".to_string(),
+                _ => action.clone(),
+            };
+            (form.action, form.doing, form.done, form.failed) = (action, doing, done, failed);
+            form.note = note;
+            let whole = draft.is_fixed("amount");
+            let amount = if deposit {
+                b.spend()
+            } else {
+                // What the row held when it was read: the most there is to take.
+                let most = (!draft.second.trim().is_empty()).then(|| (draft.second.trim().to_string(), format!("There is {} there.", show::grouped(draft.second.trim()))));
+                let most = most.as_ref().map(|(have, over)| (have.as_str(), over.clone()));
+                b.amount_of("amount", "Amount", most)
+            };
+            if let Some(amount) = amount {
+                form.draft.amount = amount;
+            }
+            if whole {
+                form.note = format!("{} It leaves only all at once.", form.note);
+            }
+            b.memo();
+        }
+        kind::ORDER => {
+            if draft.from.trustee.is_empty() || !matches!(draft.option.trim(), "on" | "off") {
+                form.problem = "This is done from a row of a token's balances.".to_string();
+            }
+            form.note = "While your standing order is placed, every transfer out of this address emits an event that can be proven to another chain. It moves nothing.".to_string();
         }
         _ => {}
     }

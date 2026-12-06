@@ -241,6 +241,8 @@ SAYS is answered here, so that no view computes a word. Pure functions in
 | Method | Answers |
 |---|---|
 | `home()` | the head of the first screen: "3 tokens", what waits, the newest transfer to decide, the liveness line |
+| `groups(token, fuel, rows)` | ONE TOKEN'S BALANCES IN THREE GROUPS (gofractally/psibase#2404): YOURS (the balance; the user's own sub-accounts as rows, the total on its line), HELD FOR YOU (the user is the beneficiary: each row's trustee), HELD BY YOU FOR OTHERS (the user is the trustee: each row's beneficiary). A row: the other account, its name, its figure, what its terms let THIS user do (`actions`, as drafts) or the words for who may move it (`note`), its sentences (`detail`), its terms as marks, and a step away (`more`) the user's standing order and the issuer's freeze and take. See "A token's three groups" below |
+| `figures(fuel, page)` | the list of the user's tokens, each with the same three figures (yours, held for you, held by you) under their labels, and what waits to be claimed of a token not accepted |
 | `accounts(token, page)` | the user's accounts in groups (their own: each balance, then its sub-accounts; then keeper by keeper), each with `shown` (texts, actions) and its fixed route `/token/<id>/<trustee>/<type>[/<tag>]` |
 | `waiting_rows(page, from_now_on)` | the transfers that wait, with their words and actions |
 | `activity(token, address, fuel_use, page)` | movements as sentences, of every token or one, of everything or one account, with or without the user's own fuel use |
@@ -277,6 +279,30 @@ SAYS is answered here, so that no view computes a word. Pure functions in
   the link's author wrote); the address itself is in no record.
 - A `send` that names no token is of NONE, unless the user holds exactly
   one (`ticket::token_chosen`). No other form has a token of its own.
+- **A token's three groups** (`show::groups`, a function of the rows
+  read; `plugin.rs` reads both of the service's lists within the token at
+  a block, the user's standing with the token where its own balance has
+  no row, what the senders of its waiting payments wrote, and for a token
+  whose issuer keeps its balances the issuer's answer). A row's NAME is
+  what the address is for: `Fuel`; a payment that waits is
+  `<what its sender wrote, cut to 18 characters> · waiting`, or
+  `Payment · waiting`; any other escrow is `Holding · type <n>`, or its
+  tag where that is a name (`deal-7 · type 20`); a sub-account is its
+  name. (The wallet knows no app's types: what an exchange calls its
+  trading balance is "Holding · type 16" until an app can say.) A row's
+  ACTIONS are drafts, done as any (`form`, `place`): `Claim`, `Accept
+  <token>'s terms to claim` (the acceptance and the claim, one
+  transaction: its form says whose terms), `Send back`, `Take back`,
+  `Withdraw` (all of it, at once), `Withdraw part`, `Deposit more`, `Add
+  fuel`, a sub-account's `Put in` / `Take out`. Where the user may not
+  move it the row says who may (`only @vserver moves it`); a frozen row
+  and a cancelled token offer nothing and say so. FUEL: where a view
+  passes on what the billing service's plugin told it (`FuelSaid`: the
+  credit, which the token service knows nothing of, and what waits in the
+  escrow) the row's figure is both and its sentence says each; where no
+  view was told, the figure is the escrow's and the sentence says that
+  the credit is not in it. The wallet's plugin asks the billing service
+  nothing itself (that plugin answers its own view only).
 - `tests/view-cases.json` is MADE by `tests/view_cases.rs` from these
   functions (`TOKENS2_WRITE_VIEW_CASES=1` writes it; every run holds it
   byte for byte). Every view's tests draw every case and must show every
@@ -287,7 +313,11 @@ SAYS is answered here, so that no view computes a word. Pure functions in
   plugin answers whose words are still to be chosen: a balance's second
   line, what stands under "Kept by @x"; no view's test requires them).
   The liveness is held by its LABEL ("Live"); the long line (`text`) is a
-  view's choice.
+  view's choice. `groups` and `figures` are the cases of a token's three
+  groups and of its row in the list, from the same states as the unit
+  tests (`tests/group_cases`, `tests/groups.rs`); a case of `groups` also
+  has `says_when_open`, by a row's key: what a view shows of that row once
+  it is opened (the page) or selected (the terminal).
 
 ## Not built yet
 
@@ -328,8 +358,8 @@ them; most are `transfer` between two addresses.
 | `mint` | `mint` | Issuer `m` | C4 |
 | `transfer` out of any address of one's own token, by the issuer's right (what was `recall`): destroyed, or into the issuer's balance | `take` | Issuer `r`, `t`; `:take`, `:takeback` | (not yet in `wallet_test.py`) |
 | `freeze` | `freeze` | Issuer `z`, `v`; `:freeze`, `:unfreeze` | (not yet in `wallet_test.py`) |
-| `setOrder` | `set_order` (place or withdraw one's standing order); `set_up_escrow` (a trustee opens an escrow before it is funded) | (the page's Addresses screen; none in the terminal view) | (not yet in `wallet_test.py`) |
-| `transfer` between any two addresses, as the rule allows | `transfer` | (the page's Addresses screen) | (not yet in `wallet_test.py`) |
+| `setOrder` | `set_order` (place or withdraw one's standing order: a row's draft `order`); `set_up_escrow` (a trustee opens an escrow before it is funded) | a token's screen, on a row, by the key the screen says (the order); setting an escrow up: the page only | (not yet in `wallet_test.py`) |
+| `transfer` between any two addresses, as the rule allows | `transfer` (a row's draft `between`: withdraw, take back, deposit, add fuel) | a token's screen, on a row, by the key the screen says | (not yet in `wallet_test.py`) |
 | `setTokenConf` | `set_flag` (`unrecallable`, `unfreezable`, `uncancellable`) | Issuer `f`; `:flag` | C4 |
 | `setIcon`, `removeIcon` | `set_icon`, `remove_icon` (with sites' plugin) | Issuer `i`, `x` | C4, C5 |
 | `setSymbol` | `name_token`, `unname_token`; `buy_symbol` (with symbol's plugin) | Issuer `e`, `u`, `y` | C4, C5 |
@@ -339,7 +369,7 @@ them; most are `transfer` between two addresses.
 | `cancel`, `sweep` | `cancel_token`, `sweep` | (the page's Issue and token screens) | (not yet in `wallet_test.py`) |
 | `setHolder` | `set_holder` | (the page's Issue screen) | (not yet in `wallet_test.py`) |
 
-Reads: `summary`, `balances`, `waiting`, `held_for_me`, `sub_accounts`, `token`,
+Reads: `summary`, `groups`, `figures`, `balances`, `waiting`, `held_for_me`, `sub_accounts`, `token`,
 `find_token`, `issued_tokens`, `acceptance`, `history`, `permissions`, `symbols`,
 `symbol_price`, `requests`, `decisions`, `readers`; events `synced`, `stale`,
 `answered`, `balance_changed`, `escrow_changed`, `token_changed`,

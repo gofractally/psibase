@@ -23,7 +23,7 @@ export const acceptedIn = (wallet: Wallet, tokenId: number) =>
 
 /**
  * WHAT WAITS OF A TOKEN THE USER HAS NOT ACCEPTED, in one line: "100.0000
- * waiting from genesis: accept PSI's terms to claim it". Nothing of a
+ * waiting from @genesis: accept PSI's terms to claim it". Nothing of a
  * token is the user's own before they accept it (a new account's welcome
  * payment of the network's token is the first such case anybody meets:
  * gofractally/psibase#2404), so wherever a balance of 0 is shown or is in
@@ -46,7 +46,9 @@ export const waitingToClaim = (
         tokenOf(wallet, tokenId)?.precision ?? 0,
     );
     const senders = new Set(waits.map((p) => p.creditor));
-    const from = senders.size === 1 ? ` from ${waits[0].creditor}` : "";
+    // (The same words as the wallet's client plugin says on the token's
+    // row and screen, `to_claim`: an account in a sentence is `@name`.)
+    const from = senders.size === 1 ? ` from @${waits[0].creditor}` : "";
     return `${formatAmount(total)} waiting${from}: accept ${tokenName(tokenId)}'s terms to claim it`;
 };
 

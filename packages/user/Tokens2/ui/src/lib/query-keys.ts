@@ -84,6 +84,11 @@ const QueryKey = {
             address.kind,
             address.tag,
         ] as const,
+    /** One token's balances in three groups, as the client plugin answers them. */
+    groups: (user: OptionalUser, tokenId: number) =>
+        ["groups", user, tokenId] as const,
+    /** The user's tokens with their three figures, as the client plugin answers them. */
+    figures: (user: OptionalUser) => ["figures", user] as const,
     /** What the user lets apps take without being asked each time. */
     standing: (user: OptionalUser) => ["standing", user] as const,
 } as const satisfies Record<string, QueryKeyGenerator>;
