@@ -413,6 +413,10 @@ export class ClientHost {
                 // Which verify services an app's plugin may name in evidence is this host's to say, from
                 // the chain (`verifiers` below). Nobody signed in: no transaction, so nothing is listed.
                 if (this.deps.user) broker.listsVerifiers();
+                // A plugin is started for an app when a page of it is open, AND when another plugin
+                // addresses it (`load_plugin` below): one app's plugin calls another's whether or
+                // not the user has that app's page open.
+                broker.loadsPlugins();
             }));
     }
 
@@ -701,6 +705,33 @@ export class ClientHost {
                 return void add.then((added) => {
                     if (!added) this.deps.log("fuel is not kept up: the resource app's client plugin could not be loaded");
                     if (!this.ended) this.process(this.broker!.fuelLoaded(added, this.deps.now()));
+                });
+            }
+            case "load_plugin": {
+                // A plugin ADDRESSED an app whose plugin is not started (no page of that app is
+                // open): the broker keeps the call and asks for the plugin; it is started here as
+                // for a page of the app (`plugin`: the same file of the app's own site, the same
+                // check of the name, once), and the broker is told. What waited is then ROUTED BY
+                // THE BROKER, which alone says to the callee who calls (`from`, `origin`): nothing
+                // here reads or carries the call.
+                // WHOSE PLUGIN: the app the BROKER stamped (`call.app`), in its own notification
+                // (`from` "host"), never a name in the arguments. A PLUGIN can send a host call of
+                // this name too (the broker hands on what it does not keep): it is stamped with
+                // that plugin's own module and app, and is refused here, so no plugin has the host
+                // fetch for a name by asking the host.
+                // NO PAGE IS GIVEN ANYTHING BY THIS: a plugin started so has no channel (a page
+                // still reaches its own app's plugin and no other), and it is not listened to
+                // (`listen` is `serve`'s, for an attached page), so its events go nowhere.
+                if (!call.notification || call.from !== "host") return call.notification || this.fail(id, failure("host", "load_plugin: only the broker asks for a plugin"));
+                const app = call.app;
+                return void this.plugin(app).then(
+                    (there) => there,
+                    (e) => {
+                        this.deps.log(`${app}: its client plugin could not be loaded for a plugin that called it: ${String((e as Error)?.message ?? e)}`);
+                        return false;
+                    },
+                ).then((added) => {
+                    if (!this.ended) this.process(this.broker!.pluginLoaded(app, added, this.deps.now()));
                 });
             }
             case "sleep":

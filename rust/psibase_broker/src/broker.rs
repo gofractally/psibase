@@ -140,6 +140,16 @@ pub const DISMISS: &str = "dismiss";
 /// transaction that waits for it goes on: its body is the packed name of
 /// the fuel app. The host answers with [`Broker::fuel_loaded`].
 pub const LOAD_FUEL: &str = "load_fuel";
+/// The host call, a notification from the broker itself, that asks a host
+/// which adds plugins in its own time ([`Broker::set_host_loads_plugins`])
+/// to add the client plugin of the app a module ADDRESSED and that is not
+/// started: its body is that app's name. The host answers with
+/// [`Broker::plugin_loaded`]; the calls to that app wait until then.
+pub const LOAD_PLUGIN: &str = "load_plugin";
+/// How many calls may wait, in all, for plugins the host was asked to add.
+/// One more is refused: a module cannot have the broker keep without end
+/// what it sends to names that are being looked for.
+pub const MAX_LOAD_WAITS: usize = 64;
 
 /// The host services by which a plugin that keeps standing permissions
 /// says so to the host: `vouch(app: String)`, "the user, in my own app's
@@ -220,6 +230,17 @@ struct FuelWait {
     confirm: bool,
     handle: u64,
     evidence: Vec<Evidence>,
+}
+
+/// A call to an app whose plugin the host was asked to add
+/// ([`LOAD_PLUGIN`]): who sent it and what, as it came, and the request
+/// the sender was serving when it sent it, if any.
+struct LoadWait {
+    app: String,
+    sender: String,
+    envelope: Envelope,
+    serving: Option<u64>,
+    deadline: u64,
 }
 
 /// A loaded module: one envelope in, the envelopes it sent out.
@@ -369,6 +390,10 @@ pub struct Broker {
     /// the transactions that wait for it to have added the fuel app's.
     host_loads: bool,
     fuel_parked: Vec<FuelWait>,
+    /// The host adds the plugin of an app a module addresses, when asked
+    /// ([`Broker::set_host_loads_plugins`]), and the calls that wait for it.
+    host_loads_plugins: bool,
+    load_parked: Vec<LoadWait>,
     /// The host keeps a record of who vouched for which app ([`Broker::set_vouching`]).
     vouching: bool,
     /// The host shows an app's view only for a chain that app's own view
@@ -410,6 +435,8 @@ impl Broker {
             fuel_waits: HashMap::new(),
             host_loads: false,
             fuel_parked: Vec::new(),
+            host_loads_plugins: false,
+            load_parked: Vec::new(),
             vouching: false,
             presents_own_only: false,
             allowed_verifiers: HashMap::new(),
@@ -458,6 +485,85 @@ impl Broker {
     /// ([`Broker::fuel_loaded`]).
     pub fn set_host_loads(&mut self, loads: bool) {
         self.host_loads = loads;
+    }
+
+    /// The host adds the client plugin of an app when a module first
+    /// ADDRESSES it, in its own time (a browser: nothing is loaded
+    /// synchronously there, and a plugin is otherwise started only for an
+    /// app a page of which is open). Where there is no loader, a call to an
+    /// app whose plugin is not started then WAITS: the host is asked once
+    /// for that app ([`LOAD_PLUGIN`]) and says when it has added it, or
+    /// that it cannot ([`Broker::plugin_loaded`]). A host says this only
+    /// if it answers: one that does not is never asked, and such a call is
+    /// refused at once ("no client plugin <app>"), as it always was.
+    ///
+    /// WHAT DOES NOT CHANGE: the call that waited is ROUTED AGAIN, by the
+    /// same rules as a call to a plugin that was there (a view reaches only
+    /// its own app's plugin; the name must be an account's), and it is the
+    /// broker that stamps it for the callee, as always: `from` is the
+    /// module that sent it, `origin` the app whose view started the chain
+    /// it is served for. A waiting call says nothing about itself that the
+    /// callee is told. A call made while serving a request that has ENDED
+    /// by the time the plugin is there is refused, not delivered with
+    /// another origin.
+    pub fn set_host_loads_plugins(&mut self, loads: bool) {
+        self.host_loads_plugins = loads;
+    }
+
+    /// The host's answer to [`LOAD_PLUGIN`] for `app`: its plugin was added
+    /// ([`Broker::add_plugin`], before this), or the app has none here
+    /// (`false`). The calls that waited for it go on, in the order they
+    /// were made, or are refused. Carried by the next [`Broker::pump`].
+    pub fn plugin_loaded(&mut self, app: &str, added: bool) {
+        let there = added && self.has(app);
+        let (waited, rest): (Vec<LoadWait>, Vec<LoadWait>) = std::mem::take(&mut self.load_parked).into_iter().partition(|w| w.app == app);
+        self.load_parked = rest;
+        for wait in waited {
+            // Only what the current start of the sender said counts (as in `pump`).
+            let instance = wait.envelope.instance;
+            if !self.members.get(&wait.sender).map_or(false, |m| !m.dead && m.instance == instance) {
+                self.counters.refused += 1;
+                continue;
+            }
+            if !there {
+                self.refuse(&wait.sender, instance, &wait.envelope, &format!("no client plugin {app}"));
+                continue;
+            }
+            // The request it was made for must still be the sender's to
+            // serve: its origin is read from that request when it is routed.
+            if let Some(served) = wait.serving {
+                if !self.pending.get(&served).map_or(false, |p| p.callee == wait.sender) {
+                    self.refuse(&wait.sender, instance, &wait.envelope, &format!("the request this call was made for ended while {app}'s client plugin was loaded"));
+                    continue;
+                }
+            }
+            self.queue.push_back((wait.sender, wait.envelope));
+        }
+    }
+
+    /// A call to an app whose plugin the host adds: kept until the host
+    /// says ([`Broker::plugin_loaded`]); the host is asked once for an app.
+    fn await_plugin(&mut self, sender: &str, instance: u64, to: String, serving: Option<u64>, envelope: Envelope) {
+        if self.load_parked.len() >= MAX_LOAD_WAITS {
+            return self.refuse(sender, instance, &envelope, "too many calls wait for a client plugin to be loaded");
+        }
+        if !self.load_parked.iter().any(|w| w.app == to) {
+            self.host_calls.push(HostCall {
+                id: 0,
+                from: HOST.to_string(),
+                app: to.clone(),
+                kind: Kind::Plugin,
+                origin: to.clone(),
+                root: 0,
+                method: LOAD_PLUGIN.to_string(),
+                body: psio::to_pssz(&to),
+                notification: true,
+                confirm: false,
+                under: None,
+                fuel: 0,
+            });
+        }
+        self.load_parked.push(LoadWait { app: to, sender: sender.to_string(), envelope, serving, deadline: self.now + REQUEST_TIMEOUT_MS });
     }
 
     /// The host's answer to [`LOAD_FUEL`]: the fuel app's plugin (and what
@@ -1003,6 +1109,12 @@ impl Broker {
             // Before anything is fetched for a name a module gave: it must be an account's.
             if !valid_app(&to) {
                 return self.refuse(sender, instance, &envelope, &format!("{to:?} is not an account's name"));
+            }
+            // A host that adds plugins in its own time is asked, and the call waits
+            // (`set_host_loads_plugins`). Only for an app nothing was ever started
+            // for: a plugin that stopped is not started again by being addressed.
+            if self.loader.is_none() && self.host_loads_plugins && !self.members.contains_key(&to) {
+                return self.await_plugin(sender, instance, to, serving, envelope);
             }
             // Loaded when first addressed.
             let loaded = match self.loader.as_mut() {
@@ -1710,11 +1822,20 @@ impl Broker {
         for id in late {
             self.fail(id, "timed out");
         }
+        // A call that waits for a plugin the host never said anything of has a request's time.
+        for wait in &mut self.load_parked {
+            wait.deadline += paused_ms;
+        }
+        let (late, rest): (Vec<LoadWait>, Vec<LoadWait>) = std::mem::take(&mut self.load_parked).into_iter().partition(|w| now_ms >= w.deadline);
+        self.load_parked = rest;
+        for wait in late {
+            self.refuse(&wait.sender, wait.envelope.instance, &wait.envelope, "timed out");
+        }
     }
 
     /// When the next request times out, if any is timed.
     pub fn next_deadline(&self) -> Option<u64> {
-        self.pending.values().filter(|p| p.deadline != 0).map(|p| p.deadline).min()
+        self.pending.values().filter(|p| p.deadline != 0).map(|p| p.deadline).chain(self.load_parked.iter().map(|w| w.deadline)).min()
     }
 
     pub fn take_outside(&mut self) -> Vec<Outside> {
@@ -3478,5 +3599,154 @@ mod tests {
         broker.fuel_loaded(true);
         assert_eq!(broker.pump()[0].method, SUBMIT);
         assert_eq!(broker.fuel_app(), None);
+    }
+
+    /// The exchange's view asks its plugin, which asks the wallet's while serving that: the two fakes and what the plugin is serving.
+    fn an_app_whose_plugin_calls_the_wallets(broker: &mut Broker) -> (Fake, u64) {
+        let (view, exchange) = (Fake::default(), Fake::default());
+        broker.add_plugin("exchange", Box::new(exchange.clone()));
+        view.send_next(request("exchange", "grant", 1));
+        broker.add_view("exchange", Box::new(view));
+        assert!(broker.pump().is_empty());
+        let serving = exchange.last().request;
+        (exchange, serving)
+    }
+
+    #[test]
+    fn a_host_that_loads_plugins_itself_is_asked_once_for_the_plugin_a_module_addressed_and_the_calls_wait() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_loads_plugins(true);
+        let (exchange, serving) = an_app_whose_plugin_calls_the_wallets(&mut broker);
+        // The wallet's plugin is not started (no page of the wallet is open): the host is asked for it.
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens2", "request_read", 9) });
+        let calls = poke(&mut broker, "exchange");
+        assert_eq!(calls.len(), 1);
+        assert_eq!((calls[0].method.as_str(), calls[0].notification, calls[0].from.as_str(), calls[0].app.as_str()), (LOAD_PLUGIN, true, "host", "tokens2"));
+        assert_eq!(psio::from_pssz::<String>(&calls[0].body).unwrap(), "tokens2");
+        // Nothing is answered meanwhile, a second call waits too, and the host is not asked again.
+        assert!(exchange.seen().iter().all(|e| e.in_reply_to.is_none()));
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens2", "acceptances", 10) });
+        assert!(poke(&mut broker, "exchange").is_empty());
+        assert!(broker.next_deadline().is_some(), "a call that waits has a request's time");
+        // The host added it: both are delivered, in order, and answered.
+        let tokens = Fake::echo();
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.plugin_loaded("tokens2", true);
+        assert!(broker.pump().is_empty());
+        let got: Vec<Envelope> = tokens.seen().into_iter().filter(|e| e.request != 0).collect();
+        assert_eq!(got.iter().map(|e| e.method.as_str()).collect::<Vec<_>>(), ["request_read", "acceptances"]);
+        // WHO IS CALLING is the broker's word, as for a plugin that was there: the module that sent it, and the app whose view started it.
+        assert!(got.iter().all(|e| e.from == "exchange" && e.origin.as_deref() == Some("exchange")));
+        assert_eq!(answer_to(&exchange, 9).method, "ok");
+        assert_eq!(answer_to(&exchange, 10).method, "ok");
+        // And it is there from now on: nobody is asked.
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens2", "acceptance", 11) });
+        assert!(poke(&mut broker, "exchange").is_empty());
+        assert_eq!(answer_to(&exchange, 11).method, "ok");
+    }
+
+    #[test]
+    fn a_call_that_waited_for_a_plugin_is_stamped_with_the_view_that_started_its_chain_or_is_refused() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_loads_plugins(true);
+        // The user is in the SHOP: its view asks its plugin, which asks the exchange's, which asks the wallet's.
+        let (shop_view, shop, exchange) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("exchange", Box::new(exchange.clone()));
+        shop_view.send_next(request("shop", "checkout", 1));
+        broker.add_view("shop", Box::new(shop_view));
+        broker.pump();
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("exchange", "quote", 2) });
+        poke(&mut broker, "shop");
+        let serving = exchange.last().request;
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens2", "request_read", 3) });
+        assert_eq!(poke(&mut broker, "exchange")[0].method, LOAD_PLUGIN);
+        let tokens = Fake::echo();
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.plugin_loaded("tokens2", true);
+        broker.pump();
+        // The wallet is told the truth of both: the exchange's plugin sent it, for a chain the shop's view started.
+        let got = tokens.last();
+        assert_eq!((got.method.as_str(), got.from.as_str(), got.origin.as_deref()), ("request_read", "exchange", Some("shop")));
+
+        // The request it was made for ENDED while the plugin was loaded: refused, not delivered as the sender's own.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_loads_plugins(true);
+        let (shop_view, shop, exchange) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("exchange", Box::new(exchange.clone()));
+        shop_view.send_next(request("shop", "checkout", 1));
+        broker.add_view("shop", Box::new(shop_view));
+        broker.pump();
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("exchange", "quote", 2) });
+        poke(&mut broker, "shop");
+        let serving = exchange.last().request;
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens2", "request_read", 3) });
+        poke(&mut broker, "exchange");
+        // The exchange answers the shop: what it served is over.
+        exchange.send_next(Envelope { in_reply_to: Some(serving), method: "ok".into(), ..Envelope::default() });
+        poke(&mut broker, "exchange");
+        let tokens = Fake::echo();
+        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.plugin_loaded("tokens2", true);
+        broker.pump();
+        assert!(tokens.seen().iter().all(|e| e.method != "request_read"), "not delivered under another origin");
+        let refused = answer_to(&exchange, 3);
+        assert_eq!(refused.method, "error");
+        assert!(psio::from_pssz::<String>(&refused.body).unwrap().contains("ended while tokens2's client plugin was loaded"));
+    }
+
+    #[test]
+    fn an_app_with_no_plugin_a_late_host_and_a_flood_are_each_answered() {
+        // The host says the app has none (or says it added one and did not): what waited is refused, in the words it always was.
+        for said in [false, true] {
+            let mut broker = Broker::new("alice", "c");
+            broker.set_host_loads_plugins(true);
+            let (exchange, serving) = an_app_whose_plugin_calls_the_wallets(&mut broker);
+            exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens2", "request_read", 9) });
+            assert_eq!(poke(&mut broker, "exchange")[0].method, LOAD_PLUGIN);
+            broker.plugin_loaded("tokens2", said);
+            broker.pump();
+            let refused = answer_to(&exchange, 9);
+            assert_eq!((refused.method.as_str(), psio::from_pssz::<String>(&refused.body).unwrap().as_str()), ("error", "no client plugin tokens2"));
+        }
+        // A host that never answers: the call has a request's time, and no more.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_loads_plugins(true);
+        let (exchange, serving) = an_app_whose_plugin_calls_the_wallets(&mut broker);
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens2", "request_read", 9) });
+        poke(&mut broker, "exchange");
+        broker.expire(REQUEST_TIMEOUT_MS - 1, 0);
+        broker.pump();
+        assert!(exchange.seen().iter().all(|e| e.in_reply_to != Some(9)));
+        broker.expire(REQUEST_TIMEOUT_MS + 1, 0);
+        broker.pump();
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&exchange, 9).body).unwrap(), "timed out");
+        // Late, the host's answer finds nothing waiting.
+        broker.add_plugin("tokens2", Box::new(Fake::echo()));
+        broker.plugin_loaded("tokens2", true);
+        assert!(broker.pump().is_empty());
+        // A name that is not an account's is refused before the host is asked anything; so is a view's call of another app.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_loads_plugins(true);
+        let (exchange, serving) = an_app_whose_plugin_calls_the_wallets(&mut broker);
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("Tokens2/../x", "request_read", 9) });
+        assert!(poke(&mut broker, "exchange").is_empty());
+        assert_eq!(answer_to(&exchange, 9).method, "error");
+        // Only so many calls wait: one more is refused at once.
+        for n in 0..MAX_LOAD_WAITS as u64 + 1 {
+            exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens2", "acceptance", 100 + n) });
+        }
+        let calls = poke(&mut broker, "exchange");
+        assert_eq!(calls.iter().filter(|c| c.method == LOAD_PLUGIN).count(), 1);
+        let over = answer_to(&exchange, 100 + MAX_LOAD_WAITS as u64);
+        assert!(psio::from_pssz::<String>(&over.body).unwrap().contains("too many calls wait"));
+        assert!(exchange.seen().iter().all(|e| e.in_reply_to != Some(100)));
+        // A host that did not say it loads plugins is never asked: refused at once, as before.
+        let mut broker = Broker::new("alice", "c");
+        let (exchange, serving) = an_app_whose_plugin_calls_the_wallets(&mut broker);
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens2", "request_read", 9) });
+        assert!(poke(&mut broker, "exchange").is_empty());
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&exchange, 9).body).unwrap(), "no client plugin tokens2");
     }
 }

@@ -21,9 +21,11 @@ export function marketUrl(current,id){
 // ---- the wallet's pages
 // Moving funds between the user's wallet and what the exchange holds for
 // them (the trading balance) is the WALLET's transfer. In a browser a
-// transaction that crosses apps cannot be approved yet, and a plugin no
-// page has opened is not loaded for another app's page, so today this is a
-// LINK to the wallet's own page, carrying what was asked:
+// transaction that crosses apps cannot be approved yet, so today this is a
+// LINK to the wallet's own page, carrying what was asked. (The wallet's
+// plugin itself IS reached from here: the browser host starts a plugin that
+// another plugin addresses, whether or not a page of its app is open;
+// e2e/grant.mjs holds that.)
 //
 //   https://tokens2.<root>/deposit?custodian=exchange&kind=16&token=<id>&amount=<decimal>&return=<address>
 //   https://tokens2.<root>/withdraw?...      (the same parts; amount and return optional)

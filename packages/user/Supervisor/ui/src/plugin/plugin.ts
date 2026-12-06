@@ -45,8 +45,22 @@ export class Plugin {
     private resources: Map<number, any> = new Map();
     private nextResourceHandle: number = 1;
 
+    /**
+     * Why this plugin could not be loaded (its file could not be fetched, or
+     * was not a plugin); undefined while it is on its way and once it is
+     * ready. Such a plugin is not started with the others
+     * (`ServiceContext.instantiateAll`), and a call of it is answered with
+     * this.
+     */
+    private failure: unknown;
+    get failed(): boolean {
+        return this.failure !== undefined;
+    }
+
     private methodExists(intf: string | undefined, method: string) {
         if (!this.componentAPI) {
+            // The file was never had: said as that, with the address tried.
+            if (this.failure instanceof PluginDownloadFailed) throw this.failure;
             throw new PluginInvalid(this.id);
         }
 
@@ -69,7 +83,7 @@ export class Plugin {
             return this.bytes;
         } catch (e) {
             if (e instanceof DownloadFailed) {
-                throw new PluginDownloadFailed(this.id);
+                throw new PluginDownloadFailed(this.id, url);
             }
             throw e;
         }
@@ -155,6 +169,9 @@ export class Plugin {
         this.fetched = this.doFetchPlugin();
         this.parsed = this.doParse();
         this.ready = this.doReady();
+        // (Whoever awaits `ready` or `parsed` is still told; this only keeps the reason.)
+        this.ready.catch((e) => (this.failure = e ?? new PluginInvalid(this.id)));
+        this.parsed.catch(() => undefined);
     }
 
     async instantiate(): Promise<void> {

@@ -396,9 +396,17 @@ const labelled = async (record: Requested): Promise<Asking> => {
 };
 
 let reading = 0;
+// The page shows what the user just decided about a READ GRANT. The plugin
+// keeps that answer and not the request, and says `decisions_changed`: read
+// again then, the request is gone, and "This request is not known here"
+// took the place of "You allowed this" a moment after the press (seen in a
+// browser: Exchange e2e/grant.mjs, G4). What the user decided stays on the
+// page until the wallet is another account's.
+let decidedHere = false;
 const read = async () => {
     if (!id) return draw({ kind: "unknown" });
     if (state.status === "starting") return;
+    if (decidedHere) return;
     const mine = ++reading;
     // The wallet has to be open as the account the request was made as
     // before anything of it is read.
@@ -486,6 +494,9 @@ const decide = (allow: boolean, standing = false) => {
             // as a link.
             if (deciding && isReadAsk(deciding)) {
                 asked = null;
+                // (A read that is under way is not drawn over this either.)
+                decidedHere = true;
+                ++reading;
                 return other(
                     [allow ? "You allowed this" : "You said no"],
                     readDecidedWords(deciding, allow),
@@ -547,6 +558,7 @@ plugin.on("balance_changed", () => {
 // Another account, or the plugin was started again: everything read is void.
 plugin.onSession(() => {
     asked = null;
+    decidedHere = false;
     have = {};
     quietly();
 });
