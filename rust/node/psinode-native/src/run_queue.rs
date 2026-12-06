@@ -331,16 +331,7 @@ impl RunQueue {
                 None => run_action(&bc, row, self.proof_timeout, usage.as_ref()),
             };
             self.report(action_report(row, &done), done.trace.clone());
-            let continuation = run_continuation(&bc, row, done, usage.as_ref());
-            self.report(
-                format!(
-                    "async continuation {}::{}{}",
-                    row.continuation.service,
-                    row.continuation.method,
-                    if continuation.error.is_some() { " failed" } else { " succeeded" }
-                ),
-                continuation,
-            );
+            deliver(&bc, row, done, usage.as_ref(), &|what, trace| self.report(what, trace));
             Ok(())
         })();
         self.running.borrow_mut().retain(|id| *id != row.id);
@@ -551,7 +542,9 @@ pub fn run_continuation(
             sender: AccountNumber::default(),
             service: row.continuation.service,
             method: row.continuation.method,
-            rawData: psio::to_pssz(&(row.id, trace, Some(token.to_vec()))),
+            // The continuation is told the outcome whatever the trace is:
+            // one it could not be given whole is cut.
+            rawData: psibase::pack_with_trace(&trace, |t| (row.id, t, Some(token.to_vec()))),
         };
         tc.exec_non_trx_action(0, action)
     })();
@@ -598,16 +591,72 @@ pub fn call_run(
     count_run(usage.as_ref(), row);
     let done = run_action(bc, row, proof_timeout, usage.as_ref());
     report(action_report(row, &done), done.trace.clone());
-    let continuation = run_continuation(bc, row, done, usage.as_ref());
-    report(
-        format!(
-            "async continuation {}::{}{}",
-            row.continuation.service,
-            row.continuation.method,
-            if continuation.error.is_some() { " failed" } else { " succeeded" }
-        ),
-        continuation,
-    );
+    deliver(bc, row, done, usage.as_ref(), report);
+}
+
+/// The continuation, and what follows if it fails (C++ `callRun`). The
+/// continuation is what tells the service that posted the run how it ended,
+/// and what takes the row out of the queue. If it fails the row would be
+/// met again when the queue comes round and the action run again, for as
+/// long as the row is there: for a transaction's trial run, until the
+/// transaction expires, with nobody told why (gofractally/psibase#2409). So
+/// a continuation is given a second chance with the outcome alone (the
+/// token is of the outcome; a trace it could not take is cut). False if it
+/// fails again: the node then removes the row itself. Nothing is remembered,
+/// and whoever posted the run finds no row (x-run's cancel takes that as
+/// cancelled).
+pub fn deliver(
+    bc: &Rc<BlockContext>,
+    row: &RunRow,
+    done: ActionResult,
+    usage: Option<&crate::usage_meter::UsageHandle>,
+    report: &dyn Fn(String, TransactionTrace),
+) -> bool {
+    let attempt = |done: ActionResult| {
+        let continuation = run_continuation(bc, row, done, usage);
+        let failed = continuation.error.as_ref().map(|e| e.to_string());
+        report(
+            format!(
+                "async continuation {}::{}{}",
+                row.continuation.service,
+                row.continuation.method,
+                if failed.is_some() { " failed" } else { " succeeded" }
+            ),
+            continuation,
+        );
+        failed
+    };
+    // (A token that could not be made is the node's failure, not the
+    // continuation's: there is no outcome to give. As before, the row
+    // stays.)
+    let Ok(token) = &done.token else {
+        attempt(done);
+        return true;
+    };
+    let token = *token;
+    let outcome = done.trace.clone();
+    let Some(failed) = attempt(done) else {
+        return true;
+    };
+    let cut = outcome.cut(&format!("was refused by the continuation of its run ({failed})"));
+    if attempt(ActionResult { trace: cut, token: Ok(token) }).is_none() {
+        return true;
+    }
+    // "... failed with the outcome alone: the run is removed"
+    if let Some(writer) = &bc.writer {
+        let removed = bc.system_context.shared_database.kv_remove_subjective(
+            writer,
+            RunRow::DB,
+            &psio::to_key(&nt::run_key(row.id)),
+        );
+        if let Err(e) = removed {
+            report(
+                format!("run {} could not be removed: {e}", row.id),
+                TransactionTrace { action_traces: vec![empty_action_trace()], error: Some(e.to_string().into()) },
+            );
+        }
+    }
+    false
 }
 
 /// C++ `BlockContext::callTimer`.

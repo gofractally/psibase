@@ -23,7 +23,8 @@ namespace TestService
    {
       using Tables                            = psibase::SubjectiveTables<SubjectiveTable>;
       static constexpr auto      service      = psibase::AccountNumber{"subjective"};
-      static constexpr auto      serviceFlags = psibase::CodeRow::isPrivileged;
+      static constexpr auto      serviceFlags =
+          psibase::CodeRow::isPrivileged | psibase::CodeRow::allowSubjectiveMode;
       void                       write(std::string key, std::string value);
       std::optional<std::string> read(std::string key);
 

@@ -35,7 +35,12 @@ namespace psibase
       /// On the block producer, save the result. On replay, skip execution
       /// and return the same result as the block producer.
       ///
-      /// Can only be used in a transaction.
+      /// Can only be used in a transaction, and only to call a service whose
+      /// code row has the flag `CodeRow::allowSubjectiveMode` ("service may
+      /// not be called in subjective mode" otherwise; RPC mode is what
+      /// users are told is subjective mode). Only this call is checked: a
+      /// service reached by a plain call from inside it runs in the mode
+      /// whatever its flags.
       ///
       /// All services called during subjective execution will be instantiated
       /// in a separate namespace. Thus, if a service is called normally and
@@ -43,6 +48,9 @@ namespace psibase
       ///
       /// It is unspecified whether services that have been used in earlier
       /// subjective calls in the same transaction will be instantiated again.
+      /// A database handle such a service keeps from one call to the next
+      /// is held, each time it is used, to what the run mode of that call
+      /// allows.
       runModeRpc = 1,
 
       /// Switch to callback mode.
@@ -51,7 +59,9 @@ namespace psibase
       /// ignore the return value, and return the same result as the block
       /// producer.
       ///
-      /// Can only be used in a transaction.
+      /// Can only be used in a transaction, and only to call a service whose
+      /// code row has the flag `CodeRow::allowCallbackMode` ("service may
+      /// not be called in callback mode" otherwise).
       ///
       /// All services called during subjective execution will be instantiated
       /// in a separate namespace. Thus, if a service is called normally and

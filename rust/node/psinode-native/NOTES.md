@@ -22,7 +22,7 @@ that have one; `service`, `native`, `blockLog`, `blockProof` and
 (8,200 rows); 326 block signatures and 6 transaction proofs were verified by
 running the chain's verify services; and the trace of every transaction the
 traced capture pushed and the node ran (83 applied, 90 that failed) equals
-the C++ node's, the 114 cases of the native-function conformance service
+the C++ node's, the 117 cases of the native-function conformance service
 among them. One answer of the C++ node differs in text, and comes from a
 service the replay does not run ("Results", 2). No divergence in state is
 open. `writeOnly` differs, and has to: see "What differs".
@@ -45,7 +45,7 @@ open. `writeOnly` differs, and has to: see "What differs".
 | `src/fork_db_snapshot.rs` | added by T26: `LightHeaderState`, `SnapshotLoader`, `SnapshotSender`, `apply_snapshot` and the rest of the snapshot side of `ForkDb` (see "Snapshots in the fork database" below) | `ForkDb.hpp:539-812`, `:1306-1493`, `ForkDb.cpp:6-21` |
 | `src/error.rs` | `Error { Timeout, Deferred, Other }` | the exception types the C++ tells apart |
 | `src/db.rs` | added: `OwnedSession`, `Database::start_read_owned` / `start_write_owned` | (see "Changes to earlier work") |
-| `tests/native_functions.rs`, `tests/data/conformance-cases.json` | 114 native-function cases against recorded C++ answers, 23 cases for the modes a chain service cannot reach | |
+| `tests/native_functions.rs`, `tests/data/conformance-cases.json` | 117 native-function cases against recorded C++ answers, 23 cases for the modes a chain service cannot reach | |
 | `../psinode-replay/` | the replay library and the `psinode-replay` binary; `tests/replay.rs` | plan T13 |
 | `../psinode-replay/conformance/` | the conformance service (Rust, `no_std`, 5.7 KB of wasm), its build script, the fixture extractor | plan W2 |
 | `../psinode-difftest/capture/capture_chain.py` | extended: records the node's answer to every pushed transaction; failing transactions; the conformance cases | |
@@ -361,7 +361,9 @@ metering").
 | `maxKeySize`, `maxValueSize` | `TransactionContext::config`, read when the context starts an entry; `kvPut`, `kvOpen`, `kvOpenAt` |
 | `maxBlockSize` | `BlockContext::start`, `check_block_size` |
 | `maxUiEvents`, `maxHistoryEvents` | `BlockContext::start`, `emit_event`; counted whether or not events are kept; rolled back when a transaction context ends failed |
-| `numExecutionMemories` | `SystemContext::execution_memories`, a counter; `get_execution_context` |
+| `numExecutionMemories` (1..64, checked when the row is written) | the limit of an execution other than a transaction and of the other run modes (`start_service_count`); `SystemContext::execution_memories` is a constant, 128 |
+| `maxCallDepth` (`ConfigRow`, optional; absent 14; 8..14) | `TransactionContext::enter_call`, from `call` and `kvNotify` before the call has a trace; "call depth exceeded: at most N nested calls" (gofractally/psibase#2409) |
+| `maxServicesPerTransaction` (`ConfigRow`, optional; absent 32; 16..64) | `TransactionContext::count_call`, at every call, before `get_execution_context`: the names called, as doc/consensus/service-count.md defines; "service limit exceeded: at most N services in one transaction" |
 | `VMOptions` | admission of stored code, instance limits, `max_stack_bytes`; `max_stack_bytes × 16 ≤ 256 MiB` when a context is made |
 | 64 handles, 4,096 bytes for a call | constants |
 | CPU time | none: only a producer applies one |

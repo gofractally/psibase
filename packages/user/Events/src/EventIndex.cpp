@@ -15,6 +15,10 @@ using namespace UserService;
 
 void EventIndex::update(EventDb db, psibase::AccountNumber service, psibase::MethodNumber event)
 {
+   // Only the events service marks a table: this runs in callback mode,
+   // where the row written is charged to nobody
+   // (gofractally/psibase#2416).
+   check(getSender() == Events::service, "wrong sender");
    // mark the table as dirty
    auto dirtyTable = EventIndex{}.open<IndexDirtyTable>();
    dirtyTable.put(IndexDirtyRecord{db, service, event});

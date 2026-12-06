@@ -327,7 +327,7 @@ struct test_chain;
 
 struct WasmMemoryCache
 {
-   std::vector<std::vector<psibase::ExecutionMemory>> memories;
+   std::vector<psibase::ExecutionMemories> memories;
    void                                               init(psibase::SystemContext& ctx)
    {
       if (!memories.empty())
@@ -1648,7 +1648,9 @@ struct callbacks
 
       if (trace.error && std::getenv("PSIBASE_TESTER_TRACE_ERRORS"))
          std::fprintf(stderr, "psitest native trace error: %s\n", trace.error->c_str());
-      state.result_value = psio::to_pssz(trace);
+      // Whatever a service did, the test is given a trace: one that has
+      // no encoding is cut (psibase/trace.hpp), the process goes on.
+      state.result_value = psibase::packTrace(trace);
       state.result_key.clear();
       psibase::check(state.result_value.size() <= 0xffff'ffffu, "Transaction trace too large");
       return state.result_value.size();
@@ -1708,7 +1710,9 @@ struct callbacks
       // std::cout << eosio::format_json(trace) << "\n";
       if (trace.error && std::getenv("PSIBASE_TESTER_TRACE_ERRORS"))
          std::fprintf(stderr, "psitest native trace error: %s\n", trace.error->c_str());
-      state.result_value = psio::to_pssz(trace);
+      // Whatever a service did, the test is given a trace: one that has
+      // no encoding is cut (psibase/trace.hpp), the process goes on.
+      state.result_value = psibase::packTrace(trace);
       state.result_key.clear();
       psibase::check(state.result_value.size() <= 0xffff'ffffu, "Transaction trace too large");
       return state.result_value.size();

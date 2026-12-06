@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 mod billed_balance;
+mod call_limits;
 mod chain;
 mod curve_math;
 mod differential;

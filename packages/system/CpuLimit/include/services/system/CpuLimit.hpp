@@ -12,7 +12,10 @@ namespace SystemService
    {
      public:
       static constexpr auto service      = psibase::AccountNumber("cpu-limit");
-      static constexpr auto serviceFlags = psibase::CodeRow::isPrivileged;
+      // Called in subjective mode (CallFlags::runModeRpc) by transact and
+      // virtual-server: the clock is not objective.
+      static constexpr auto serviceFlags =
+          psibase::CodeRow::isPrivileged | psibase::CodeRow::allowSubjectiveMode;
 
       std::chrono::nanoseconds getCpuTime();
       void                     setCpuLimit(std::optional<uint64_t> limit_ns);

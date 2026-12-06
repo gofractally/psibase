@@ -487,6 +487,8 @@ fn translate_flags(flags: &[String]) -> Result<u64, Error> {
         result |= match flag.as_str() {
             "isPrivileged" => CodeRow::IS_PRIVILEGED,
             "isVerify" => CodeRow::IS_VERIFY,
+            "allowSubjectiveMode" => CodeRow::ALLOW_SUBJECTIVE_MODE,
+            "allowCallbackMode" => CodeRow::ALLOW_CALLBACK_MODE,
             "isReplacement" => CodeRow::IS_REPLACEMENT,
             _ => Err(Error::InvalidFlags)?,
         };

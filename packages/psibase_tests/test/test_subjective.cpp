@@ -94,7 +94,8 @@ TEST_CASE("local service sudo")
 {
    DefaultTestChain t;
    auto             callee = AccountNumber{"callee"};
-   t.addService(callee, "Nop.wasm");
+   // as-rpc calls it in subjective mode, which its code row must allow
+   t.addService(callee, "Nop.wasm", CodeRow::allowSubjectiveMode);
    t.addService(AsRpc::service, "AsRpc.wasm", AsRpc::flags);
    t.startBlock();
    // sanity check
@@ -203,29 +204,29 @@ TEST_CASE("x-db: privilege taken away in the middle of a transaction")
    // The flag goes between two opens of one transaction: the db service
    // answered "privileged" for the first and must not answer it from
    // memory for the second
-   run({asProbe.openWrite(), setCode.setFlags(probe, 0), asProbe.openWrite()}, refused);
-   run({asProbe.openWrite(), setCode.setFlags(probe, 0), asOther.openWrite(), asProbe.openWrite()},
+   run({asProbe.openWrite(), setCode.setFlags(probe, XDbProbe::unprivileged), asProbe.openWrite()}, refused);
+   run({asProbe.openWrite(), setCode.setFlags(probe, XDbProbe::unprivileged), asOther.openWrite(), asProbe.openWrite()},
        refused);
    // The flag is taken away and the table opened in one transaction: refused
-   run({setCode.setFlags(probe, 0), asProbe.openWrite()}, refused);
+   run({setCode.setFlags(probe, XDbProbe::unprivileged), asProbe.openWrite()}, refused);
    // ... also when the db service is running already and has answered
    // for another service, and for this one where it needed no privilege
-   run({asOther.openWrite(), setCode.setFlags(probe, 0), asProbe.openWrite()}, refused);
-   run({asOther.openWrite(), asOther.openWrite(), setCode.setFlags(probe, 0), asOther.openWrite(),
+   run({asOther.openWrite(), setCode.setFlags(probe, XDbProbe::unprivileged), asProbe.openWrite()}, refused);
+   run({asOther.openWrite(), asOther.openWrite(), setCode.setFlags(probe, XDbProbe::unprivileged), asOther.openWrite(),
         asProbe.openWrite()},
        refused);
    // Those transactions failed and changed nothing
    run({asProbe.openWrite()});
 
    // Given in the transaction that opens: allowed
-   run({setCode.setFlags(probe, 0)});
+   run({setCode.setFlags(probe, XDbProbe::unprivileged)});
    run({asProbe.openWrite()}, refused);
    run({asOther.openWrite(), setCode.setFlags(probe, XDbProbe::flags), asProbe.openWrite()});
 
    // Taken away in one transaction, refused in the next of the same block
    t.startBlock();
    expect(t.pushTransaction(t.makeTransaction({asProbe.openWrite()})));
-   expect(t.pushTransaction(t.makeTransaction({setCode.setFlags(probe, 0)})));
+   expect(t.pushTransaction(t.makeTransaction({setCode.setFlags(probe, XDbProbe::unprivileged)})));
    expect(t.pushTransaction(t.makeTransaction({asProbe.openNative(), asProbe.openWrite()})),
           "Service cannot access this db");
    expect(t.pushTransaction(t.makeTransaction({asOther.openWrite(), asProbe.openWrite()})),

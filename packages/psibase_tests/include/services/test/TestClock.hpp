@@ -6,7 +6,7 @@
 struct TestClock : psibase::Service
 {
    static constexpr auto     service      = psibase::AccountNumber{"clock-svc"};
-   static constexpr uint64_t serviceFlags = 0;
+   static constexpr uint64_t serviceFlags = psibase::CodeRow::allowSubjectiveMode;
 
    void testReal(bool indirect);
    void testMono(bool indirect);

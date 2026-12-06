@@ -521,7 +521,9 @@ impl BlockContext {
                 service: a.service,
                 method: a.method,
                 rawData: raw_data
-                    .get_or_init(|| psio::to_pssz(&(*id, trace.clone())))
+                    // A trace without an encoding goes to the callbacks
+                    // cut: they are told the outcome whatever the trace is.
+                    .get_or_init(|| psibase::pack_with_trace(trace, |t| (*id, t)))
                     .clone(),
             })
         });

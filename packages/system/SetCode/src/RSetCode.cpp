@@ -49,6 +49,10 @@ namespace SystemService
             result.push_back("isPrivileged");
          if (flags & CodeRow::isVerify)
             result.push_back("isVerify");
+         if (flags & CodeRow::allowSubjectiveMode)
+            result.push_back("allowSubjectiveMode");
+         if (flags & CodeRow::allowCallbackMode)
+            result.push_back("allowCallbackMode");
          return result;
       }
 

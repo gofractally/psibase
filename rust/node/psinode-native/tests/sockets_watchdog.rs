@@ -396,6 +396,85 @@ fn a_posted_run_is_limited_and_its_continuation_runs() {
     );
 }
 
+/// A continuation that fails is final for its row (gofractally/psibase#2409):
+/// the action is run once, the continuation is tried once more with the
+/// outcome alone (a cut trace), and then the node removes the row, which
+/// only its continuation would have. Nothing is remembered: the same id
+/// posted again (as x-run's cancel puts a row back) runs. Before, the row
+/// stayed and was run again every time the queue came round.
+#[test]
+fn a_run_whose_continuation_fails_is_run_once_and_removed() {
+    let node = Node::new("run-final");
+    node.install("x-cont", true, NOTHING);
+    let shared = &node.system.shared_database;
+    let put = |row: &RunRow| {
+        shared
+            .kv_put_subjective(&node.writer, RunRow::DB, &psio::to_key(&row.key()), &psio::to_pssz(row))
+            .unwrap()
+    };
+    let there = |id: u64| {
+        shared
+            .kv_get_subjective(&node.writer, RunRow::DB, &psio::to_key(&psibase::run_key(id)))
+            .unwrap()
+            .is_some()
+    };
+    let row = |id: u64, continuation: &str| RunRow {
+        id,
+        mode: RunMode::RPC,
+        maxTime: psibase::MicroSeconds::from_ticks(5_000_000),
+        action: action("x-cont"),
+        continuation: ServiceMethod::new(account(continuation), MethodNumber::from("done")),
+    };
+    // Its continuation is a service that does not exist.
+    put(&row(5, "x-absent"));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let mut queue = RunQueue::new(None);
+    queue.report = Some(Box::new({
+        let reports = reports.clone();
+        move |report| reports.borrow_mut().push((report.what, report.trace.error.is_some()))
+    }));
+    assert_eq!(queue.run_one(&node.system, &node.writer).unwrap(), Polled::Ran);
+    assert_eq!(
+        *reports.borrow(),
+        vec![
+            ("async x-cont:: succeeded".to_string(), false),
+            ("async continuation x-absent::done failed".to_string(), true),
+            ("async continuation x-absent::done failed".to_string(), true),
+        ]
+    );
+    // The row is gone and the queue is idle.
+    assert!(!there(5));
+    reports.borrow_mut().clear();
+    for _ in 0..3 {
+        assert_eq!(
+            queue.run_one(&node.system, &node.writer).unwrap(),
+            Polled::Idle { timer_at_micros: None }
+        );
+    }
+    assert!(reports.borrow().is_empty());
+    assert_eq!(queue.running(), 0);
+
+    // The same id again, as a cancel writes it: it runs, and with a
+    // continuation that works the row is its continuation's to remove.
+    put(&row(5, "x-cont"));
+    assert_eq!(queue.run_one(&node.system, &node.writer).unwrap(), Polled::Ran);
+    assert_eq!(
+        *reports.borrow(),
+        vec![
+            ("async x-cont:: succeeded".to_string(), false),
+            ("async continuation x-cont::done succeeded".to_string(), false),
+        ]
+    );
+    assert!(there(5));
+    // And again with the failing one: removed again, nothing was kept
+    // about the id.
+    put(&row(5, "x-absent"));
+    reports.borrow_mut().clear();
+    assert_eq!(queue.run_one(&node.system, &node.writer).unwrap(), Polled::Ran);
+    assert_eq!(reports.borrow().len(), 3);
+    assert!(!there(5));
+}
+
 /// The two halves of a posted run (`run_queue.rs`, "Threads"): the node
 /// thread takes the rows, another thread with a system context of its own
 /// runs the actions of `verify` rows under its time budget, and the node

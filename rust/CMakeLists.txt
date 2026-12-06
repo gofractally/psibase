@@ -306,13 +306,45 @@ if(NPROC)
     set_tests_properties(rust-node-psitest-compare PROPERTIES PROCESSORS ${NPROC})
 endif()
 
+# The service count of a transaction (doc/consensus/service-count.md): the
+# shared vectors, doc/consensus/vectors/service-count.json, run by the Rust
+# node's tester. (The C++ node's tester runs the same test in
+# t-psibase-tests.)
+add_test(
+    NAME rust-node-service-count
+    COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/run_module.py --build ${CMAKE_BINARY_DIR}
+            --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-service-count
+            psibase-tests.wasm "[service-count]"
+)
+set_tests_properties(rust-node-service-count PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    LABELS rust-node
+    PASS_REGULAR_EXPRESSION "All tests passed"
+)
+
+# Run modes and database handles (gofractally/psibase#2416): a handle is
+# held to the run mode at each use, and a service is called in a run mode
+# only if its code row allows it. The same cases, by the Rust node's tester.
+# (The C++ node's tester runs them in t-psibase-tests.)
+add_test(
+    NAME rust-node-handle-mode
+    COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/run_module.py --build ${CMAKE_BINARY_DIR}
+            --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-handle-mode
+            psibase-tests.wasm "[handle-mode]"
+)
+set_tests_properties(rust-node-handle-mode PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    LABELS rust-node
+    PASS_REGULAR_EXPRESSION "All tests passed"
+)
+
 # psinode-rs against live C++ nodes of this build: one phase of
 # psinode/live/sync_live.py each. The node databases are in a scratch
 # directory in /tmp that is removed when the phase ends. The reports and logs
 # of a phase are in ${CMAKE_BINARY_DIR}/rust-node-live/<phase>: removed when
 # the phase passes (they hold a state dump of every node, hundreds of MB),
 # kept when it fails.
-foreach(phase single produce produce-cft produce-bft snapshot run-pool)
+foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limits service-count)
     add_test(
         NAME rust-node-live-${phase}
         COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs

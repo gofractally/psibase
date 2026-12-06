@@ -65,6 +65,69 @@ namespace psibase
          return self.dbMode.isSubjective;
       }
 
+      // What the run mode lets the running code do with a database: the
+      // one rule, applied when a handle is opened (kvOpen) and again each
+      // time a row is read or written through a handle (checkHandleUse).
+      //
+      // It is applied at use because a handle outlives the call that opened
+      // it: the instance a service runs in for calls in another run mode is
+      // the same for both of those modes, so a handle opened for writing in
+      // callback mode, where writeOnly may be written, was still there in
+      // subjective (rpc) mode in the same transaction, where it may not
+      // (gofractally/psibase#2416). The mode is looked at as it is now, so
+      // a handle is good again whenever the mode permits what is asked of
+      // it. Nothing is read and nothing is locked: the mode and the
+      // handle's database are at hand.
+      //
+      // The stronger form, in which a context that cannot write is given a
+      // read-only session before it starts, so that there is nothing for a
+      // kept handle to write to, comes with the storage rework.
+      inline void checkDbAccess(const DbMode& dbMode, DbId db, bool isRead, bool isWrite)
+      {
+         switch (db)
+         {
+            // Objective databases
+            case DbId::native:
+            case DbId::service:
+               check(dbMode.isSubjective || dbMode.isSync,
+                     "database access disabled during proof verification");
+               check(!isWrite || !dbMode.isSubjective,
+                     "database cannot be written in subjective context");
+               check(!isWrite || dbMode.isSync, "database cannot be written in async context");
+               break;
+            // Subjective databases that follow forks
+            case DbId::blockLog:
+            case DbId::writeOnly:
+               check(!isRead || dbMode.isSubjective,
+                     "subjective databases cannot be read in a deterministic context");
+               check(!isWrite || dbMode.isSync, "database cannot be written in async context");
+               break;
+            // Chain independent databases
+            case DbId::nativeSubjective:
+            case DbId::nativeSession:
+            case DbId::subjective:
+            case DbId::session:
+            case DbId::temporary:
+               check(dbMode.isSubjective,
+                     "subjective databases cannot be accessed in a deterministic context");
+               break;
+            default:
+               throw std::runtime_error(
+                   "service may not read this db, or must use another intrinsic");
+         }
+      }
+
+      // A read or a write through an open handle
+      // (gofractally/psibase#2416, see checkDbAccess).
+      inline void checkHandleRead(const NativeFunctions& self, const Bucket& bucket)
+      {
+         checkDbAccess(self.dbMode, bucket.db, true, false);
+      }
+      inline void checkHandleWrite(const NativeFunctions& self, const Bucket& bucket)
+      {
+         checkDbAccess(self.dbMode, bucket.db, false, true);
+      }
+
       bool keyHasServicePrefix(DbId db)
       {
          return db == DbId::service || db == DbId::writeOnly || db == DbId::subjective ||
@@ -236,6 +299,11 @@ namespace psibase
          // block of more than 65536 events is indexed with 32 bits.)
          check(std::uint64_t{row.maxUiEvents} + row.maxHistoryEvents <= (1u << 20),
                "maxUiEvents and maxHistoryEvents too big");
+         // The limits on calls (gofractally/psibase#2409): no deeper than
+         // a trace can be encoded, and no lower than the transaction that
+         // sets them again needs, whoever writes the row.
+         if (auto error = row.callLimitsError())
+            abortMessage(error);
       }
 
       void verifyWasmConfigRow(NativeTableNum     table,
@@ -250,6 +318,12 @@ namespace psibase
          check(key.size() == expected_key.size() &&
                    !memcmp(key.data(), expected_key.data(), key.size()),
                "WasmConfigRow has incorrect key");
+         // How many services an execution other than a transaction may
+         // call, and calls in another run mode inside a transaction: at
+         // least one, and no more than every node can give memory to
+         // (WasmConfigRow::executionMemorySlots), whoever writes the row.
+         if (auto error = row.executionMemoriesError())
+            abortMessage(error);
          // Reject an unusable execution policy while the privileged write can
          // still fail, rather than accepting a row that prevents its repair.
          // No member above the lowest absolute limit of any supported
@@ -638,6 +712,7 @@ namespace psibase
          check(remainingStack >= VMOptions::stack_usage_for_call, "stack overflow");
          remainingStack -= VMOptions::stack_usage_for_call;
          self.currentActContext->transactionContext.remainingStack = remainingStack;
+         auto callOpen = self.currentActContext->transactionContext.enterCall();
 
          Action act{
              .service = transactionServiceNum,
@@ -779,6 +854,7 @@ namespace psibase
       check(remainingStack >= VMOptions::stack_usage_for_call, "stack overflow");
       remainingStack -= VMOptions::stack_usage_for_call;
       currentActContext->transactionContext.remainingStack = remainingStack;
+      auto callOpen = currentActContext->transactionContext.enterCall();
 
       // TODO: don't unpack rawData
       check(psio::validate_strict<Action>(psio::pssz{}, data).ok(), "call: invalid data format");
@@ -906,36 +982,13 @@ namespace psibase
          abortMessage("service may not open databases");
       }
 
-      switch (db)
+      // The run mode's rule, the same one every use of the handle is held
+      // to (gofractally/psibase#2416)
+      checkDbAccess(dbMode, db, isRead, isWrite);
+      if (db == DbId::nativeSubjective || db == DbId::nativeSession || db == DbId::subjective ||
+          db == DbId::session || db == DbId::temporary)
       {
-         // Objective databases
-         case DbId::native:
-         case DbId::service:
-            check(dbMode.isSubjective || dbMode.isSync,
-                  "database access disabled during proof verification");
-            check(!isWrite || !isSubjectiveContext(*this),
-                  "database cannot be written in subjective context");
-            check(!isWrite || dbMode.isSync, "database cannot be written in async context");
-            break;
-         // Subjective databases that follow forks
-         case DbId::blockLog:
-         case DbId::writeOnly:
-            check(!isRead || isSubjectiveContext(*this),
-                  "subjective databases cannot be read in a deterministic context");
-            check(!isWrite || dbMode.isSync, "database cannot be written in async context");
-            break;
-         // Chain independent databases
-         case DbId::nativeSubjective:
-         case DbId::nativeSession:
-         case DbId::subjective:
-         case DbId::session:
-         case DbId::temporary:
-            check(isSubjectiveContext(*this),
-                  "subjective databases cannot be accessed in a deterministic context");
-            check(code.flags & ExecutionContext::isLocal, "service may not open this db");
-            break;
-         default:
-            throw std::runtime_error("service may not read this db, or must use another intrinsic");
+         check(code.flags & ExecutionContext::isLocal, "service may not open this db");
       }
 
       return static_cast<std::uint32_t>(
@@ -997,6 +1050,7 @@ namespace psibase
              const auto& bucket = buckets[static_cast<KvHandle>(handle)];
              if (!bucket.isWrite())
                 abortMessage("Cannot write to this db handle " + bucket.to_string());
+             checkHandleWrite(*this, bucket);
              auto fullKey  = bucket.key(key);
              auto bucketDb = bucket.db;
              check(fullKey.size() <= transactionContext.config.maxKeySize, "key is too big");
@@ -1061,6 +1115,7 @@ namespace psibase
                     const auto& bucket = buckets[static_cast<KvHandle>(handle)];
                     if (!bucket.isWrite())
                        abortMessage("Cannot write to this db handle " + bucket.to_string());
+                    checkHandleWrite(*this, bucket);
                     auto fullKey  = bucket.key(key);
                     auto bucketDb = bucket.db;
                     auto w        = getDbWrite(*this, bucketDb, fullKey);
@@ -1096,6 +1151,7 @@ namespace psibase
              const auto& bucket = buckets[static_cast<KvHandle>(handle)];
              if (!bucket.isRead())
                 abortMessage("Cannot read from this db handle " + bucket.to_string());
+             checkHandleRead(*this, bucket);
              auto fullKey = bucket.key(key);
              return setResult(*this, database.kvGetRaw(bucket.db, fullKey));
           });
@@ -1113,6 +1169,7 @@ namespace psibase
              const auto& bucket = buckets[static_cast<KvHandle>(handle)];
              if (!bucket.isRead())
                 abortMessage("Cannot read from this db handle " + bucket.to_string());
+             checkHandleRead(*this, bucket);
              auto fullKey       = bucket.key(key);
              auto fullMatchSize = bucket.prefix.size() + matchKeySize;
              return setResult(*this, bucket.trimResult(database.kvGreaterEqualRaw(
@@ -1132,6 +1189,7 @@ namespace psibase
              const auto& bucket = buckets[static_cast<KvHandle>(handle)];
              if (!bucket.isRead())
                 abortMessage("Cannot read from this db handle " + bucket.to_string());
+             checkHandleRead(*this, bucket);
              auto fullKey       = bucket.key(key);
              auto fullMatchSize = bucket.prefix.size() + matchKeySize;
              return setResult(*this, bucket.trimResult(database.kvLessThanRaw(bucket.db, fullKey,
@@ -1148,6 +1206,7 @@ namespace psibase
              const auto& bucket = buckets[static_cast<KvHandle>(handle)];
              if (!bucket.isRead())
                 abortMessage("Cannot read from this db handle " + bucket.to_string());
+             checkHandleRead(*this, bucket);
              auto fullKey = bucket.key(key);
              return setResult(*this, bucket.trimResult(database.kvMaxRaw(bucket.db, fullKey)));
           });

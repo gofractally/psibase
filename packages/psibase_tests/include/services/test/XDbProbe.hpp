@@ -23,7 +23,12 @@ namespace TestService
    struct XDbProbe : psibase::Service
    {
       using Tables                = psibase::SubjectiveTables<XDbProbeTable>;
-      static constexpr auto flags = psibase::CodeRow::isPrivileged;
+      static constexpr auto flags =
+          psibase::CodeRow::isPrivileged | psibase::CodeRow::allowSubjectiveMode;
+
+      // What is left when the privilege is taken away: the probe still
+      // calls itself in subjective mode (gofractally/psibase#2416).
+      static constexpr auto unprivileged = psibase::CodeRow::allowSubjectiveMode;
 
       // Opens this service's node-local table to write. Writes nothing.
       void openWrite();

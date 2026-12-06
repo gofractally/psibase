@@ -88,8 +88,12 @@ void XRun::cancel(std::uint64_t id, MethodNumber callback)
    auto table = Native::subjective().open<RunTable>();
    {
       auto row = table.get(id);
-      check(row && row->continuation.service == getSender(),
-            "A service can only cancel its own runs");
+      // A run whose continuation failed for good was removed by the node
+      // (BlockContext::callRun): there is nothing left to cancel, and
+      // putting a row back would run its continuation after all.
+      if (!row)
+         return;
+      check(row->continuation.service == getSender(), "A service can only cancel its own runs");
    }
 
    RunRow row{

@@ -51,6 +51,16 @@ target_link_libraries(UiEventsTests PRIVATE psibase Catch2::Catch2WithMain Threa
 add_test(NAME UiEventsTests COMMAND UiEventsTests)
 set_tests_properties(UiEventsTests PROPERTIES TIMEOUT 60)
 
+# The pool of execution memories against the threads that read it
+# (gofractally/psibase#2409): executions of every kind in several contexts
+# while the memory statistics are read. `ExecutionMemoriesTests "[.before]"`
+# runs how the pool was kept before, which faults.
+add_executable(ExecutionMemoriesTests ExecutionMemoriesTests.cpp)
+target_link_directories(ExecutionMemoriesTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(ExecutionMemoriesTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME ExecutionMemoriesTests COMMAND ExecutionMemoriesTests)
+set_tests_properties(ExecutionMemoriesTests PROPERTIES TIMEOUT 120 PROCESSORS 6)
+
 add_executable(PsitriDatabaseTests PsitriDatabaseTests.cpp)
 target_compile_definitions(PsitriDatabaseTests PRIVATE PSIBASE_STORAGE_TEST_ROOT="${ROOT_BINARY_DIR}/storage-contract-databases")
 target_link_directories(PsitriDatabaseTests PRIVATE ${ICU_LIBRARY_DIR})

@@ -127,7 +127,12 @@ impl Chain {
             memo: String::new(),
             services: vec![
                 service(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, &transact),
-                service(conf(), 0, CONFORMANCE_WASM),
+                // It calls itself in both run modes (gofractally/psibase#2416)
+                service(
+                    conf(),
+                    CodeRow::ALLOW_SUBJECTIVE_MODE | CodeRow::ALLOW_CALLBACK_MODE,
+                    CONFORMANCE_WASM,
+                ),
             ],
         };
         let transaction = Transaction {
@@ -159,10 +164,14 @@ impl Chain {
             .unwrap()
             .unwrap();
         // (isVerify as well, so that the service can run in verify mode.)
+        // It calls itself in both run modes, which its row allows with and
+        // without the privilege, as on the chain of the capture
+        // (gofractally/psibase#2416).
+        let run_modes = CodeRow::ALLOW_SUBJECTIVE_MODE | CodeRow::ALLOW_CALLBACK_MODE;
         row.flags = if privileged {
-            CodeRow::IS_PRIVILEGED | CodeRow::IS_VERIFY
+            CodeRow::IS_PRIVILEGED | CodeRow::IS_VERIFY | run_modes
         } else {
-            0
+            run_modes
         };
         bc.db.kv_put(CodeRow::DB, &row.key(), &row).unwrap();
         self.finish(bc);

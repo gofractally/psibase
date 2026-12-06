@@ -149,6 +149,15 @@ def conformance_cases(conf, privileged):
         case('call: run mode callback', S().op(9, action(S().op(5, 1).op(6, 4).bytes()), ('q', 2)).op(1, 16, 0))
         case('call: run mode callback, the callee aborts',
              S().op(9, action(S().op(4, b'subjective abort').bytes()), ('q', 2)), True)
+        # gofractally/psibase#2416: a service is called in a run mode only if
+        # its code row allows that mode. transact's does not, and an account
+        # without code has no row.
+        case('call: run mode rpc, the callee does not allow it',
+             S().op(9, action(b'', service='transact'), ('q', 1)), True)
+        case('call: run mode callback, the callee does not allow it',
+             S().op(9, action(b'', service='transact'), ('q', 2)), True)
+        case('call: run mode rpc, missing service',
+             S().op(9, action(b'', service='missingsvc'), ('q', 1)), True)
         case('subjective sections', S().op(22).op(23).op(22).op(22).op(24).op(23))
         case('commitSubjective without a section', S().op(23), True)
         case('abortSubjective without a section', S().op(24), True)
@@ -737,10 +746,17 @@ class Capture:
                   lambda: a.push_action(conf, 'setcode', 'setCode',
                                         {'service': conf, 'vmType': 0, 'vmVersion': 0, 'code': code}), required=True)
         self.wait_blocks(a, 2)
+        # The service calls itself in both run modes, which its code row must
+        # allow (gofractally/psibase#2416): allowSubjectiveMode (4) and
+        # allowCallbackMode (8), with and without isPrivileged (1).
+        self.step('conformance service may be called in a run mode',
+                  lambda: a.push_action('setcode', 'setcode', 'setFlags', {'service': conf, 'flags': 12}),
+                  required=True)
+        self.wait_blocks(a, 2)
         for privileged, cases in ((False, conformance_cases(conf, False)), (True, conformance_cases(conf, True))):
             if privileged:
                 self.step('conformance service is privileged',
-                          lambda: a.push_action('setcode', 'setcode', 'setFlags', {'service': conf, 'flags': 1}),
+                          lambda: a.push_action('setcode', 'setcode', 'setFlags', {'service': conf, 'flags': 13}),
                           required=True)
                 self.wait_blocks(a, 2)
             for index, (case_name, script, fails) in enumerate(cases):

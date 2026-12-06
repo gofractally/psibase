@@ -4,6 +4,7 @@ from predicates import *
 import testutil
 import unittest
 import os
+import socket
 import time
 from psibase import *
 from threading import Thread, Semaphore
@@ -160,6 +161,71 @@ class TestExceptionExit(TestShutdown):
 
         code = node.child.wait(timeout=10)
         self.assertEqual(code, 1)
+
+STATUS_REQUEST = b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.psibase.localhost\r\n\r\n'
+
+class TestIdleConnection(unittest.TestCase):
+    '''
+    A connection that is open and has no request to answer does not hold up
+    the exit (gofractally/psibase#2280). The node's HTTP server used to run
+    until the idle timer of every such connection had fired: http-timeout,
+    which is 4 s in these tests.
+    '''
+    # Half of http-timeout: an exit that waited for the idle timer is over it
+    LIMIT = 2
+
+    def connect(self, node):
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(10)
+        s.connect(node.socketpath)
+        return s
+
+    def stop(self, node):
+        start = time.monotonic()
+        with node.post('/shutdown', service='x-admin', json={"force":False}):
+            pass
+        code = node.child.wait(timeout=20)
+        elapsed = time.monotonic() - start
+        self.assertEqual(code, 0)
+        return elapsed
+
+    @testutil.psinode_test
+    def test_keep_alive(self, cluster):
+        '''a connection that has had a request answered and is kept open'''
+        a = cluster.make_node()
+        with self.connect(a) as s:
+            s.sendall(STATUS_REQUEST)
+            self.assertTrue(s.recv(65536).startswith(b'HTTP/1.1 200'))
+            self.assertLess(self.stop(a), self.LIMIT)
+            # and the node closed it
+            self.assertEqual(s.recv(65536), b'')
+
+    @testutil.psinode_test
+    def test_unused(self, cluster):
+        '''a connection that has never sent anything'''
+        a = cluster.make_node()
+        with self.connect(a) as s:
+            self.assertLess(self.stop(a), self.LIMIT)
+            self.assertEqual(s.recv(65536), b'')
+
+    @testutil.psinode_test
+    def test_request_arriving(self, cluster):
+        '''a request that has started to arrive when the node is told to stop is still answered'''
+        a = cluster.make_node()
+        with self.connect(a) as s:
+            s.sendall(STATUS_REQUEST[:20])
+            # The node has this part before it is told to stop
+            time.sleep(0.5)
+            with a.post('/shutdown', service='x-admin', json={"force":False}):
+                pass
+            time.sleep(0.5)
+            self.assertIsNone(a.child.poll())
+            start = time.monotonic()
+            s.sendall(STATUS_REQUEST[20:])
+            self.assertTrue(s.recv(65536).startswith(b'HTTP/1.1 200'))
+            # Its reply was the last thing the connection owed
+            self.assertEqual(a.child.wait(timeout=20), 0)
+            self.assertLess(time.monotonic() - start, self.LIMIT)
 
 if __name__ == '__main__':
     testutil.main()

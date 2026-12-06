@@ -25,6 +25,22 @@ function(add suffix)
     # line, where the last one counts.)
     target_link_libraries(Transact${suffix} PUBLIC -Wl,-z,stack-size=16384)
     add_system_service_full_malloc("${suffix}" RTransact src/RTransact.cpp)
+    # Stack: 16 KiB for this one too (gofractally/psibase#2409).
+    #
+    # It takes a trace apart and packs it again for a reply, one function
+    # inside another for every call the transaction nested, and deepest from
+    # its block callback, which reads the trace from the row it kept. With
+    # the default 8 KiB that path ran out at a trace 14 action traces deep
+    # (13 fit): a trap in onBlock, the same at every block after, for the
+    # row was still there. The chain allows a trace 15 deep
+    # (ConfigRow::callDepthCeiling + 1), which the encoding sets, not this
+    # service's frames; so the stack is what gives. Measured from the 8 KiB
+    # figures a level costs at most 600 bytes, which leaves about 7 KiB of
+    # the 16 unused at the deepest. packages/psibase_tests'
+    # test_trace_depth.cpp runs the deepest trace through every reply path
+    # of this service, and the service itself refuses to take apart a trace
+    # that nests deeper than the chain allows (NestsWithin, RTransact.cpp).
+    target_link_libraries(RTransact${suffix} PUBLIC -Wl,-z,stack-size=16384)
 endfunction(add)
 
 conditional_add()

@@ -2,13 +2,15 @@
 
 #include <cstdint>
 #include <psibase/Service.hpp>
+#include <psibase/nativeTables.hpp>
 
 namespace TestService
 {
    struct TestImport : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"testimport"};
-      static constexpr auto flags   = std::uint64_t(0);
+      static constexpr auto flags =
+          psibase::CodeRow::allowSubjectiveMode | psibase::CodeRow::allowCallbackMode;
 
       void testPlain();
       void testRpc();
