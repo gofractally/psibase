@@ -668,7 +668,9 @@ impl ApiHandler for Exchange {
     }
     async fn grant(&self) -> Result<api::Access> {
         own_view()?;
-        let access = grant::ask().await;
+        // (`needs-user`: the user has not decided yet, in the wallet. It
+        // is the view's answer as the wallet said it; nothing changed.)
+        let access = grant::ask().await?;
         emit().access_changed();
         Ok(access)
     }

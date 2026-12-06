@@ -91,3 +91,15 @@ test('/account is the account view, of one token where the address says; the wal
   assert.equal(walletAccount(2,'',at),'https://tokens2.psibase.localhost:8753/token/2/exchange/16');
   assert.equal(walletAccount(3,'sub',at),'https://tokens2.psibase.localhost:8753/token/3/exchange/16/sub');
 });
+
+import {approvalPage} from '../src/links.js';
+test('a request the wallet has on record is decided on the wallet\'s approval page: its address, from the failure',()=>{
+  const said='needs-user: tokens2 tokens2-17: exchange asks to read, on this device: your balances; which tokens you have accepted or rejected: that is yours to decide, in tokens2';
+  assert.equal(approvalPage(said,'alice',at),'https://tokens2.psibase.localhost:8753/approve.html?request=tokens2-17&user=alice');
+  // Not a request of the wallet's, not such a failure, nobody signed in: no address.
+  assert.equal(approvalPage('needs-user: profiles r7: decide in Profiles','alice',at),null);
+  assert.equal(approvalPage('not-granted: you have not let exchange read your balances','alice',at),null);
+  assert.equal(approvalPage('needs-user: tokens2 a/../b?x=1: decide','alice',at),null);
+  assert.equal(approvalPage(said,'',at),null);
+  assert.equal(approvalPage(undefined,'alice',at),null);
+});

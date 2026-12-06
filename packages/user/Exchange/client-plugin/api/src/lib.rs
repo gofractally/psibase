@@ -663,7 +663,11 @@ interface! {
         /// Whether the exchange reads the user's balances on this device,
         /// and the line that asks where it does not; `grant`: the user
         /// pressed its button (asked in the wallet's own view). Both for
-        /// this app's own view only.
+        /// this app's own view only. `grant` fails `needs-user` (the
+        /// wallet's own failure, with the wallet and the request's id)
+        /// where the user has not decided and the wallet's view could not
+        /// be shown from here: the view sends the user to the wallet's
+        /// approval page and calls `grant` again afterwards.
         fn access() -> Access;
         fn grant() -> Access;
         /// What the app says of itself on the landing page: for this
@@ -723,9 +727,9 @@ interface! {
         /// exchange moves. A deposit or withdrawal made elsewhere is seen
         /// when this is asked again.
         fn funds(tokens: Vec<u32>) -> Vec<Funds>;
-        /// The user's WALLET balance of a token, from the wallet's plugin:
-        /// the user decides once, in the wallet's own view, whether the
-        /// exchange may read it (until then the failure `needs-user`).
+        /// The user's WALLET balance of a token, from the wallet's plugin,
+        /// under the read grant (`grant`). Nobody is asked here: without
+        /// the grant it fails, the text beginning `not-granted: `.
         fn wallet_balance(token: u32) -> WalletBalance;
 
         // ---- commands: one transaction each, for the signed-in user ----

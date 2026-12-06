@@ -21,49 +21,71 @@
 //! carries a balance, a token known only through the grant, or an
 //! acceptance.
 //!
-//! The wallet's side (its plugin's `request_read`, `balances`,
-//! `acceptances`, `acceptance`) is being added on
-//! claude/token-terms-page-2404; this module is the one place its names
-//! and shapes are written, to be reconciled there. A wallet that does not
-//! know the questions is "off": nothing is asked of the user, nothing is
-//! held back, nothing is marked.
+//! The wallet's side is the tokens2 client plugin's read grant
+//! (`packages/user/Tokens2/APP-READ-GRANT.md`): `request_read`,
+//! `balances_of_user(page)`, `acceptances(page)`, `acceptance(token)`.
+//! This module is the one place its names and shapes are written:
+//! - the two lists are connections, read here page by page to their end
+//!   (the wallet keeps the user's first hundred lines by token number);
+//! - a balance comes as decimal text with the token's precision and is
+//!   turned into units here;
+//! - a read without the grant FAILS, with a text that begins
+//!   `not-granted: `, whether the user was never asked or said no;
+//! - `request_read` fails `needs-user` until the user has decided in the
+//!   wallet's own view. Where the client shows that view at once (the
+//!   terminal) the call is delivered again and its answer is the
+//!   decision; where it cannot (a browser, with the user on this app's
+//!   page) the failure comes back with the request's id, and `ask` hands
+//!   it to the view unchanged: the view leads the user to the wallet and
+//!   asks again when they are back.
+//! A wallet that does not know the questions is "off": nothing is asked
+//! of the user, nothing is held back, nothing is marked.
 
 use crate::api::{Access, Market, Token};
-use psibase_client_plugin::{host, interface, Remote};
+use psibase_client_plugin::{host, interface, kind, Connection, Error, Page, Remote, Result};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-/// One of the user's own balances, as the wallet's plugin answers it.
+/// One of the user's own balances, as the wallet's plugin answers it
+/// (its `UserBalance`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct OwnBalance {
-    pub token: u32,
+    pub token_id: u32,
     pub symbol: String,
     pub precision: u8,
-    /// In the token's smallest unit.
-    pub amount: u64,
+    /// Decimal text with the token's precision ("55.5444").
+    pub balance: String,
 }
 
-/// Where the user stands with one token: `none`, `accepted`, `rejected`.
+/// A token the user has accepted, `accepted` or `rejected` (the wallet's
+/// `AcceptanceOf`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct TokenState {
-    pub token: u32,
+    pub token_id: u32,
     pub state: String,
 }
 
 interface! {
     pub trait Reader = "tokens2" {
         /// Asks the user, in the wallet's own view, to let the calling
-        /// app read their balances and acceptances: `granted` or `refused`.
+        /// app read their balances and acceptances: `granted` or `refused`
+        /// once they decided; until then the failure `needs-user`.
         fn request_read() -> String;
-        fn balances() -> Vec<OwnBalance>;
-        fn acceptances() -> Vec<TokenState>;
+        fn balances_of_user(page: Page) -> Connection<OwnBalance>;
+        fn acceptances(page: Page) -> Connection<TokenState>;
+        /// `none`, `accepted` or `rejected`.
         fn acceptance(token: u32) -> String;
     }
 }
 
-/// What the wallet says where there is no grant.
-const NOT_GRANTED: &str = "not granted";
+/// How the failure of a read made without the grant begins.
+const NOT_GRANTED: &str = "not-granted: ";
+const GRANTED: &str = "granted";
+/// Rows asked for at a time (the most the wallet gives), and the most
+/// pages followed: a wallet that never ends its list is not read for ever.
+const PAGE: u32 = 100;
+const MOST_PAGES: usize = 16;
 pub const ACCEPTED: &str = "accepted";
 pub const REJECTED: &str = "rejected";
 
@@ -100,6 +122,46 @@ fn wallet() -> reader::Proxy<Remote> {
     reader::Proxy(Remote::new("tokens2"))
 }
 
+fn not_granted(error: &Error) -> bool {
+    error.to_string().starts_with(NOT_GRANTED)
+}
+
+/// A list of the wallet's, read to its end.
+macro_rules! every {
+    ($method:ident) => {{
+        let mut rows = Vec::new();
+        let mut page = Page::first(PAGE);
+        let mut failed = None;
+        for _ in 0..MOST_PAGES {
+            match wallet().$method(page).await {
+                Ok(found) => {
+                    let more = found.page_info.has_next_page && !found.edges.is_empty();
+                    let end = found.page_info.end_cursor.clone();
+                    rows.extend(found.edges.into_iter().map(|edge| edge.node));
+                    if !more {
+                        break;
+                    }
+                    page = Page::after(PAGE, end);
+                }
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
+            }
+        }
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(rows),
+        }
+    }};
+}
+
+/// A balance's text in the token's smallest unit; `None` for a text that
+/// is not an amount of that precision (the line is then not counted).
+fn units(balance: &OwnBalance) -> Option<u64> {
+    crate::ticket::atoms(&balance.balance, balance.precision, "Balance", true).ok().and_then(|units| u64::try_from(units).ok())
+}
+
 fn state() -> State {
     let user = host::user();
     KNOWN.with(|k| {
@@ -121,17 +183,18 @@ async fn load() -> State {
     if found != State::Unknown || host::user().is_empty() {
         return found;
     }
-    let next = match wallet().acceptances().await {
+    let tokens: Result<Vec<TokenState>> = every!(acceptances);
+    let next = match tokens {
         Ok(tokens) => {
-            let balances = wallet().balances().await.unwrap_or_default();
+            let balances: Vec<OwnBalance> = every!(balances_of_user).unwrap_or_default();
             KNOWN.with(|k| {
                 let mut k = k.borrow_mut();
-                k.tokens = tokens.into_iter().filter(|t| t.state == ACCEPTED || t.state == REJECTED).map(|t| (t.token, t.state)).collect();
-                k.balances = balances.into_iter().map(|b| (b.token, b.amount)).collect();
+                k.tokens = tokens.into_iter().filter(|t| t.state == ACCEPTED || t.state == REJECTED).map(|t| (t.token_id, t.state)).collect();
+                k.balances = balances.iter().filter_map(|b| Some((b.token_id, units(b)?))).collect();
             });
             State::Granted
         }
-        Err(refused) if refused.text().contains(NOT_GRANTED) => State::None,
+        Err(refused) if not_granted(&refused) => State::None,
         Err(_) => State::Off,
     };
     set(next);
@@ -164,19 +227,26 @@ pub async fn access() -> Access {
     described(load().await)
 }
 
-/// The user pressed the button: asked in the wallet's own view.
-pub async fn ask() -> Access {
+/// The user pressed the button: asked in the wallet's own view. `Err` is
+/// the wallet's `needs-user`, unchanged (it names the wallet and the
+/// request's id): the user has not decided yet and the client could not
+/// show them the wallet's view from here. Nothing is concluded from it:
+/// the line and its button stay, and the view asks again after the user
+/// decided in the wallet.
+pub async fn ask() -> Result<Access> {
     if host::user().is_empty() {
-        return described(State::Off);
+        return Ok(described(State::Off));
     }
     state();
-    let next = match wallet().request_read().await {
-        Ok(answer) if answer == "granted" => State::Unknown,
+    // (The user's decision may be awaited: no limit of this plugin's.)
+    let next = match reader::Proxy(Remote::new("tokens2").timeout(0)).request_read().await {
+        Ok(answer) if answer == GRANTED => State::Unknown,
         Ok(_) => State::Refused,
+        Err(undecided) if undecided.kind() == kind::NEEDS_USER => return Err(undecided),
         Err(_) => State::Off,
     };
     set(next);
-    described(load().await)
+    Ok(described(load().await))
 }
 
 /// What is known of the user's acceptance of a token's terms.
@@ -219,7 +289,7 @@ pub async fn acceptance(token: u32) -> Seen {
                 _ => Seen::NotAccepted,
             }
         }
-        Err(refused) if refused.text().contains(NOT_GRANTED) => {
+        Err(refused) if not_granted(&refused) => {
             set(State::None);
             Seen::CannotSee
         }

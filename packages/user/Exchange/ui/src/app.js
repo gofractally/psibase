@@ -20,7 +20,7 @@
 import * as lib from '/common/common-lib.js';
 import { accessHtml, issuersHtml, empty, estimateParts, fieldValues, formDraft, formHtml, historyHtml, livenessLine, loansHtml, marketRowHtml, ordersHtml, positionHtml, sentHtml, shareHtml, typed, typedValues, u64, safeText as esc } from './draw.js';
 import { bars, chartWindow, depthBounds, CANDLE_INTERVALS, CANDLE_ZOOMS } from './charts.js';
-import { account, accountRoute, accountText, initialMarket, marketUrl, moveFunds, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
+import { account, accountRoute, accountText, approvalPage, initialMarket, marketUrl, moveFunds, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
 
 const exchange = lib.clientPlugin();
 const $ = selector => document.querySelector(selector);
@@ -278,9 +278,19 @@ const listedMarkets = () => state.catalog.map(m => state.m && key(state.m.id) ==
 function renderAccess() { const el = $('#access-line'); el.innerHTML = accessHtml(state.access); el.hidden = !state.access?.text; }
 async function readAccess() { const got = await exchange.attempt('access', {}); state.access = got.ok ? got.value : null; renderAccess(); }
 // The user pressed the button: the wallet asks them; then the list and
-// the ticket are the plugin's to answer again.
+// the ticket are the plugin's to answer again. In a browser the wallet
+// asks on its own approval page (the plugin's answer is `needs-user` with
+// the request's id): it is opened beside this page, and the button asks
+// again when the user is back.
 async function grantAccess() {
-  const got = await exchange.attempt('grant', {}); if (!got.ok) { toast(got.error.message, 'error'); return; }
+  const got = await exchange.attempt('grant', {});
+  if (!got.ok) {
+    const decide = approvalPage(got.error.message, state.user);
+    if (!decide) { toast(got.error.message, 'error'); return; }
+    window.open(decide, '_blank', 'noopener');
+    toast('Decide in your wallet (opened in another tab), then press the button again.');
+    return;
+  }
   state.access = got.value; renderAccess();
   const list = await exchange.attempt('markets', { page: first(100) }); if (list.ok) takeMarkets(list.value);
   await renderTicket({ keep: true });

@@ -644,15 +644,25 @@ def x7_funds(alice, bob, base, quote):
     refused(alice, 'withdraw', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a withdrawal of more than is held (the token service\'s words)', yes=True)
     refused(alice, 'deposit', {'token': base, 'amount': 10 ** 15, 'memo': ''}, 'insufficient balance', 'a deposit of more than her wallet has', yes=True)
     refused(alice, 'deposit', {'token': 9999, 'amount': 5, 'memo': ''}, 'there is no token 9999', 'a deposit of a token that does not exist', yes=True)
-    # The wallet balance is the wallet's to tell, with the user's word.
+    # The wallet balance is the wallet's to tell, under the read grant the
+    # user gives the exchange in the wallet (Tokens2/APP-READ-GRANT.md). A
+    # read asks nobody: without the grant it fails `not-granted`. The
+    # exchange asks with its `grant` (the wallet's `request_read`), which
+    # fails `needs-user` until the user has decided in the wallet.
     for user, allow in ((alice, True), (bob, False)):
         first = user.clpsi('call', 'exchange', 'wallet_balance', json.dumps({'token': base}), ok=False)
-        check(first.returncode != 0, '%s: the exchange asking for the wallet balance needs the user\'s decision first (%s)'
+        check(first.returncode != 0 and 'not-granted' in first.stderr,
+              '%s: without the grant the exchange is told nothing of the wallet, and nobody is asked (%s)'
               % (user.name, first.stderr.strip()[-60:]))
+        asked = user.clpsi('call', 'exchange', 'grant', '{}', ok=False)
+        check(asked.returncode != 0 and 'needs-user' in asked.stderr,
+              '%s: the exchange asking to read needs the user\'s decision first (%s)' % (user.name, asked.stderr.strip()[-60:]))
         waiting = user.call('tokens2', 'decisions', {'page': {'first': 10}})
         ids = [e['node']['id'] for e in waiting['edges']]
         check(len(ids) >= 1, '%s: the request is on record in the wallet, to be decided there' % user.name)
         user.call('tokens2', 'decide', {'id': ids[-1], 'allow': allow})
+        access = user.call('exchange', 'grant', {})
+        check(access['state'] == ('granted' if allow else 'refused'), '%s: asked again after the decision, the exchange is told "%s"' % (user.name, access['state']))
         again = user.clpsi('call', 'exchange', 'wallet_balance', json.dumps({'token': base}), ok=False)
         if allow:
             answer = json.loads(again.stdout)

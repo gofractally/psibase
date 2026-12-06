@@ -69,6 +69,20 @@ export function moveFunds(kind, token, amount, back = '', location = globalThis.
 }
 /** The wallet's own pages: a token's, its history, its settings (standing permissions). */
 export const walletPage = (path = '/', location = globalThis.location) => walletOrigin(location) + path;
+/**
+ * Where the user decides a request the wallet has on record, from the
+ * failure a plugin's call ended with: `needs-user: tokens2 <id>: ...` (the
+ * wallet's words, passed on by this app's plugin: asking to read the
+ * user's balances is such a request). In a browser the wallet's view is
+ * not shown over another app's page: this page sends the user to
+ *   https://tokens2.<root>/approve.html?request=<id>&user=<account>
+ * Null for any other failure, and for a request that is not the wallet's.
+ */
+export function approvalPage(message, user, location = globalThis.location) {
+  const found = /^needs-user: tokens2 ([A-Za-z0-9_-]{1,64}): /.exec(String(message ?? ''));
+  if (!found || !user) return null;
+  return `${walletOrigin(location)}/approve.html?${new URLSearchParams({ request: found[1], user })}`;
+}
 
 // ---- "your account at this app": the route every trustee app answers
 //   https://<trustee>.<root>/account[?token=<id>]

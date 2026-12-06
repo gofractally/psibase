@@ -255,9 +255,14 @@ memory for the session and in no table. A native test records every request the 
 makes in a session with the grant and finds no balance, no token known only through the
 grant and no acceptance in any of them.
 
-The wallet's side of it (`request_read`, `balances`, `acceptances`, `acceptance`) is
-being built on another branch; `grant.rs` is the one place its names are written, and a
-wallet that does not know them changes nothing (nothing asked, nothing held back).
+The wallet's side of it is the tokens2 client plugin's read grant
+(Tokens2/APP-READ-GRANT.md: `request_read`, `balances_of_user(page)`,
+`acceptances(page)`, `acceptance(token)`; a read without the grant fails `not-granted`;
+`request_read` fails `needs-user` until the user decided). `grant.rs` is the one place
+its names are written, and a wallet that does not know them changes nothing (nothing
+asked, nothing held back). Where the wallet's view cannot be shown over the exchange's
+page (a browser) the plugin's `grant` passes the `needs-user` on, and the page opens the
+wallet's approval page for the request.
 
 ## 9. Findings: tokens2 as the ledger of an exchange
 

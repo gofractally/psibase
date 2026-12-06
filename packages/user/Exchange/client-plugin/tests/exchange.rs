@@ -22,18 +22,23 @@ fn side(levels: &[(u64, u64)], more: bool) -> String {
     format!(r#"{{"edges":[{}],"pageInfo":{{"hasNextPage":{more},"hasPreviousPage":false}}}}"#, edges.join(","))
 }
 
-/// THE STAND-IN FOR THE WALLET'S PLUGIN: what it answers this plugin
-/// about the signed-in user. `grant`: `off` (it does not know the
-/// questions: every test that says nothing), `none` (no grant: "not
-/// granted"), `granted`. `on_request`: what `request_read` answers.
+/// THE STAND-IN FOR THE WALLET'S PLUGIN, answering as the tokens2 client
+/// plugin's read grant does (Tokens2/APP-READ-GRANT.md): what it answers
+/// this plugin about the signed-in user. `grant`: `off` (it does not know
+/// the questions: every test that says nothing), `none` (no grant: every
+/// read fails `not-granted: …`), `granted`. `on_request`: what
+/// `request_read` answers once the user decided (`granted`, `refused`);
+/// empty: not decided, the failure `needs-user`.
 #[derive(Clone, Default)]
 struct Wallet {
     grant: &'static str,
     on_request: &'static str,
-    /// Token -> the user's balance in units.
+    /// Token -> the user's balance in units (of a token of 4 decimals).
     balances: Vec<(u32, u64)>,
     /// Token -> `accepted` or `rejected`.
     tokens: Vec<(u32, &'static str)>,
+    /// The most rows of one page of its lists (0: a hundred).
+    page_rows: usize,
     /// The questions it was asked, in order.
     asked: Vec<String>,
 }
@@ -46,6 +51,28 @@ fn wallet(set: impl FnOnce(&mut Wallet)) {
     WALLET.with(|w| set(&mut w.borrow_mut()));
 }
 
+/// What the wallet answers a read made without the grant, and
+/// `request_read` before the user decided: its own words.
+const NOT_GRANTED: &str = "not-granted: you have not let exchange read your balances and accepted tokens: it asks with request_read";
+const NEEDS_USER: &str = "needs-user: tokens2 tokens2-17: exchange asks to read, on this device: your balances; which tokens you have accepted or rejected: that is yours to decide, in tokens2";
+
+/// One page of a list of the wallet's, as a connection: the cursor of a
+/// row is its place in the list.
+fn page_of<T: Clone>(rows: &[T], e: &Envelope, most: usize) -> Connection<T> {
+    use psibase_client_plugin::{Edge, PageInfo};
+    let page = psio::from_pssz::<(Page,)>(&e.body).unwrap().0;
+    let size = (page.first.expect("the lists are read from the front") as usize).min(if most == 0 { 100 } else { most });
+    let from = page.after.map_or(0, |cursor| cursor.parse::<usize>().unwrap() + 1);
+    let edges: Vec<Edge<T>> = rows.iter().enumerate().skip(from).take(size).map(|(at, row)| Edge { node: row.clone(), cursor: at.to_string() }).collect();
+    let page_info = PageInfo {
+        has_next_page: from + edges.len() < rows.len(),
+        has_previous_page: from > 0,
+        start_cursor: edges.first().map_or(String::new(), |e| e.cursor.clone()),
+        end_cursor: edges.last().map_or(String::new(), |e| e.cursor.clone()),
+    };
+    Connection { edges, page_info, block: 40 }
+}
+
 fn wallet_answers(e: &Envelope) {
     use exchange_client_plugin::grant::{OwnBalance, TokenState};
     use psibase_client_plugin::envelope::ERROR;
@@ -56,20 +83,26 @@ fn wallet_answers(e: &Envelope) {
     let fail = |words: &str| broker::reply(plugin, e.request, ERROR, psio::to_pssz(&words.to_string()));
     match (w.grant, e.method.as_str()) {
         ("" | "off", _) => fail("no such method"),
+        (_, "request_read") if w.on_request.is_empty() => fail(NEEDS_USER),
         (_, "request_read") => {
             if w.on_request == "granted" {
                 wallet(|w| w.grant = "granted");
             }
             broker::reply(plugin, e.request, OK, psio::to_pssz(&w.on_request.to_string()))
         }
-        ("none", _) => fail("not granted"),
-        (_, "balances") => broker::reply(
-            plugin,
-            e.request,
-            OK,
-            psio::to_pssz(&w.balances.iter().map(|(token, amount)| OwnBalance { token: *token, symbol: format!("t{token}"), precision: 4, amount: *amount }).collect::<Vec<_>>()),
-        ),
-        (_, "acceptances") => broker::reply(plugin, e.request, OK, psio::to_pssz(&w.tokens.iter().map(|(token, state)| TokenState { token: *token, state: state.to_string() }).collect::<Vec<_>>())),
+        ("none", _) => fail(NOT_GRANTED),
+        (_, "balances_of_user") => {
+            let rows: Vec<OwnBalance> = w
+                .balances
+                .iter()
+                .map(|(token, units)| OwnBalance { token_id: *token, symbol: format!("t{token}"), precision: 4, balance: format!("{}.{:04}", units / 10_000, units % 10_000) })
+                .collect();
+            broker::reply(plugin, e.request, OK, psio::to_pssz(&page_of(&rows, e, w.page_rows)))
+        }
+        (_, "acceptances") => {
+            let rows: Vec<TokenState> = w.tokens.iter().map(|(token, state)| TokenState { token_id: *token, state: state.to_string() }).collect();
+            broker::reply(plugin, e.request, OK, psio::to_pssz(&page_of(&rows, e, w.page_rows)))
+        }
         (_, "acceptance") => {
             let token = psio::from_pssz::<(u32,)>(&e.body).unwrap().0;
             let state = w.tokens.iter().find(|(t, _)| *t == token).map_or("none", |(_, s)| s);
@@ -914,9 +947,13 @@ fn what_the_grant_gives_is_used_on_the_device_and_never_sent_anywhere() {
     for e in &left {
         let text = String::from_utf8_lossy(&e.body).to_string();
         let said = |needle: &[u8]| e.body.windows(needle.len()).any(|w| w == needle);
-        // No balance: not as text, not as a packed number.
+        // No balance: not as text (its units, or the decimal text the
+        // wallet gave), not as a packed number.
         for balance in [777_123u64, 555_444] {
             assert!(!text.contains(&digits(balance)) && !said(&balance.to_le_bytes()), "{} to {} carries a balance: {text}", e.method, e.to);
+        }
+        for balance in ["77.7123", "55.5444"] {
+            assert!(!text.contains(balance), "{} to {} carries a balance: {text}", e.method, e.to);
         }
         // No token known only through the grant (4242: no market on the
         // screen was opened, deposited or traded in it).
@@ -930,6 +967,73 @@ fn what_the_grant_gives_is_used_on_the_device_and_never_sent_anywhere() {
     }
     // Nothing went anywhere but the host and the wallet's plugin.
     assert!(left.iter().all(|e| e.to == HOST), "{:?}", left.iter().map(|e| e.to.clone()).collect::<Vec<_>>());
+}
+
+/// THE WALLET AS IT IS: its lists are connections of at most a page each,
+/// read here to their end; and until the user has decided, `request_read`
+/// fails `needs-user`, which is the view's answer unchanged (it names the
+/// wallet and the request, so the view can lead the user there) and from
+/// which nothing is concluded.
+#[test]
+fn the_wallets_lists_are_read_to_their_end_and_an_undecided_request_is_the_views_answer() {
+    start("alice");
+    // Not asked yet: the line and its button. She presses it; the wallet
+    // has put the question to her and she has not answered.
+    wallet(|w| *w = Wallet { grant: "none", ..Wallet::default() });
+    assert_eq!(reply_to::<api::Access>(&ask(1, "access", psio::to_pssz(&())), 1).unwrap().state, "none");
+    let out = ask(2, "grant", psio::to_pssz(&()));
+    let undecided = reply_to::<api::Access>(&out, 2).unwrap_err();
+    assert!(undecided.starts_with("needs-user: tokens2 tokens2-17: "), "{undecided}");
+    assert!(!events_of(&out).contains(&"access_changed"), "nothing changed: {out:?}");
+    // Still not granted, and still to be asked for: not "refused", not "off".
+    let access: api::Access = reply_to(&ask(3, "access", psio::to_pssz(&())), 3).unwrap();
+    assert_eq!((access.state.as_str(), access.button.as_str()), ("none", "Let the exchange read your balances to show your markets"));
+    // She allows it in the wallet and comes back: asked again, granted.
+    // Her lists are longer than a page of the wallet's (two rows here):
+    // every page is read. The rejection and the balance that mark the
+    // markets below are on the last pages.
+    wallet(|w| {
+        *w = Wallet {
+            grant: "none",
+            on_request: "granted",
+            balances: vec![(2, 1), (3, 555_444), (4242, 777_123)],
+            tokens: vec![(2, "accepted"), (3, "accepted"), (6, "accepted"), (4242, "accepted"), (5, "rejected")],
+            page_rows: 2,
+            ..Wallet::default()
+        }
+    });
+    let out = ask(4, "grant", psio::to_pssz(&()));
+    assert!(events_of(&out).contains(&"access_changed"));
+    assert_eq!(reply_to::<api::Access>(&out, 4).unwrap().state, "granted");
+    let asked = WALLET.with(|w| w.borrow().asked.clone());
+    assert_eq!(asked.iter().filter(|m| *m == "acceptances").count(), 3, "five rows, two a page: {asked:?}");
+    assert_eq!(asked.iter().filter(|m| *m == "balances_of_user").count(), 2, "three rows, two a page: {asked:?}");
+    let out = ask(5, "markets", psio::to_pssz(&(Page::first(100),)));
+    let (request, _) = the_read(&out);
+    let listed: Connection<api::Market> = reply_to(&answer(request, three_markets(), 40), 5).unwrap();
+    let rows: Vec<(u64, bool, &str)> = listed.nodes().map(|m| (m.id, m.yours, m.mark.as_str())).collect();
+    assert_eq!(rows, [(7, true, "Your market"), (9, true, "Your market"), (8, false, "You rejected Q5's terms")]);
+    // A balance is the wallet's decimal text, turned into units here: a
+    // deposit of half of 55.5444 USD.
+    open(&[(64_990, 194_970)], &[(65_010, 20_000)], false, 41);
+    let deposit = api::Draft { kind: "deposit".to_string(), market: 7, token: 3, amount: "50%".to_string(), ..api::Draft::default() };
+    let mut out = ask(6, "form", psio::to_pssz(&(deposit.clone(),)));
+    while let Some(read) = out.iter().find(|e| e.to == HOST && e.method == "read").cloned() {
+        out = answer(read.request, format!(r#"{{"token":{}}}"#, token_json(3, "usd", "usd-issuer", 7, 0, 0)), 41);
+    }
+    reply_to::<api::Form>(&out, 6).unwrap();
+    let estimate: api::Estimate = reply_to(&ask(7, "estimate", psio::to_pssz(&(deposit,))), 7).unwrap();
+    assert_eq!((estimate.problem.as_str(), estimate.amount.as_str()), ("", "27.7722"));
+    // Revoked in the wallet: the next single read fails `not-granted`,
+    // and the exchange is back to "cannot see", holding nothing back.
+    let buy = api::Draft { kind: "market".to_string(), market: 7, side: true, amount: "100".to_string(), ..api::Draft::default() };
+    start("bob");
+    wallet(|w| *w = Wallet { grant: "granted", tokens: vec![(3, "accepted")], ..Wallet::default() });
+    open(&[(64_990, 194_970)], &[(65_010, 20_000)], false, 40);
+    assert_eq!(reply_to::<api::Form>(&ask(2, "form", psio::to_pssz(&(buy.clone(),))), 2).unwrap().problem, "Accept BTC's terms to trade it.");
+    wallet(|w| w.grant = "none");
+    let unseen: api::Form = reply_to(&ask(3, "form", psio::to_pssz(&(buy,))), 3).unwrap();
+    assert_eq!((unseen.problem.as_str(), unseen.notice.as_str()), ("", "The exchange cannot see whether you accepted BTC's terms."));
 }
 
 /// A token whose issuer's contract answers for its transfers is paid by

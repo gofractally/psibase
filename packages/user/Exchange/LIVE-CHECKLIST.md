@@ -4,10 +4,14 @@ Nothing here was run on a node: the port was tested in the tester and natively o
 `rust/clpsi/tests/exchange_test.py`, `e2e/page.mjs`, `e2e/upload.sh` and `demo/seed.py`
 were PORTED to the new actions (accept, `transfer` with `flags` and `terms`, the three
 rights given up by `setTokenConf` 0, 1, 2; no NFT) and NOT RUN; expect small faults in
-them first. The wallet's side of the grant (`request_read`, `balances`, `acceptances`,
-`acceptance` of the tokens2 client plugin) and the issuers' terms pages are other
-branches': until they are there, the exchange asks, is not answered, and holds nothing
-back (steps 7 to 12 then show nothing).
+them first. The wallet's side of the grant (`request_read`, `balances_of_user`,
+`acceptances`, `acceptance` of the tokens2 client plugin, Tokens2/APP-READ-GRANT.md) and
+the issuers' terms pages came with claude/token-terms-page-2404 and are in the same tree
+on claude/demo-integration-1205; `client-plugin/src/grant.rs` is written against them,
+tested against a stand-in that answers as the wallet does, and NOT RUN against the
+wallet's plugin itself. If in a browser the wallet's plugin is not loaded for the
+exchange's page, the exchange asks, is not answered, and holds nothing back (steps 7 to
+12 then show nothing): say so.
 
 ## Before anything
 1. The package installs: `psibase install Exchange` on a chain with Tokens2 at
@@ -29,13 +33,18 @@ back (steps 7 to 12 then show nothing).
    terminal says "<TOKEN> goes to your wallet once you have accepted its terms:
    <address>"; in the browser SEE WHAT THE WALLET'S `/withdraw` PAGE SAYS (not known).
 
-## The grant and the acceptance gate (needs the wallet's branch)
+## The grant and the acceptance gate
 7. Signed in, no grant: ONE line under the open market's name, "Let the exchange read
    your balances to show your markets", with its button; nothing else is in the way; every
    ticket works; a ticket of a token says "The exchange cannot see whether you accepted
    <TOKEN>'s terms." with the terms' link and a button.
-8. Press it: the wallet's view asks; refuse: the line goes for the visit (reload: it is
-   back); everything still works.
+8. Press it. In the terminal the wallet's own view asks. In a browser the wallet's
+   approval page (`https://tokens2.<network>/approve.html?request=<id>&user=<account>`)
+   opens in another tab, names the exchange and what it would read, and the exchange's
+   page says to decide there and press the button again. Decline, come back, press the
+   button: the line goes for the visit and everything still works. (Reload: the line is
+   back; pressed, the wallet answers "refused" without asking again, until the wallet's
+   Settings, "Apps that can read your balances", forgets the answer.)
 9. Grant: the market list leads with "Your market" rows (tokens the user holds or
    accepted, or has a trading balance of); a market of a token the user rejected is
    marked. The Deposit ticket has percent buttons, says "Your wallet has ...", and
