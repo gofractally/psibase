@@ -225,6 +225,32 @@ const throughPrompts = async (url) => {
 };
 
 /**
+ * Goes to a page of an app host the person has not been to: the first
+ * visit of every app host passes the sign-in page, which asks which
+ * account that app is to see ("Continue as …"). Answers it, and returns the
+ * response of the page itself (asked for again once the host knows the
+ * account, so that its status is the page's own and not a redirect's).
+ */
+const arrive = async (url) => {
+    let response = await page.goto(url);
+    if (at(url)) return response;
+    const end = Date.now() + 60000;
+    while (!at(url)) {
+        if (Date.now() > end) throw new Error("the sign-in page did not lead to " + url + "; at " + page.url());
+        for (const frame of page.frames()) {
+            const button = frame.getByRole("button", { name: /^Continue as / }).first();
+            if (await button.isVisible().catch(() => false)) {
+                await button.click().catch(() => {});
+                break;
+            }
+        }
+        await page.waitForTimeout(400);
+    }
+    await page.waitForLoadState("networkidle").catch(() => {});
+    return page.goto(url);
+};
+
+/**
  * Presses a button of the terms page until `done` is on the page. A call
  * that needs the user's permission first sends the page to be asked; it
  * comes back to the same address and the button is pressed again.
@@ -395,7 +421,7 @@ if (!fee || !books) {
 } else {
     const FEE_TERMS = termsOf(FEE, fee);
     await step("T7", T7, async () => {
-        await page.goto(FEE_TERMS);
+        await arrive(FEE_TERMS);
         await part("title").waitFor({ timeout: T });
         must((await text("title")) === `Token #${fee}`, await text("title"));
         const held = await rights();
@@ -427,7 +453,7 @@ if (!fee || !books) {
 
     await step("T8", T8, async () => {
         const wrong = termsOf(FEE, "psi");
-        const response = await page.goto(wrong);
+        const response = await arrive(wrong);
         must(response.status() === 404, "the answer's status is " + response.status());
         must((await text("title")) === "Not this issuer's token", await text("title"));
         must((await text("not-ours")).includes(`PSI (token #${psiId}) is issued by genesis, not by fee-issuer.`), await text("not-ours"));
@@ -437,7 +463,7 @@ if (!fee || !books) {
         await page.waitForURL((u) => u.href === PSI, { timeout: T });
         must((await text("title")) === "PSI", await text("title"));
         // And an issuer's token that keeps its own books, on its own host: all four groups asked.
-        await page.goto(termsOf(BOOKS, books));
+        await arrive(termsOf(BOOKS, books));
         must((await text("rights")).includes("Asked now about: transfers, who may hold it, setting up escrows and offers, balances."), await text("rights"));
         return file;
     });
