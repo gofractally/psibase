@@ -178,6 +178,48 @@ namespace psibase::http
       }
    }
 
+   void http_session_base::close(std::shared_ptr<http_session_base>&& self, bool)
+   {
+      if (!self)
+         return;
+      auto* p = self.get();
+      // The session's state belongs to its strand
+      p->post(
+          [self = std::move(self)]
+          {
+             self->_stopping = true;
+             self->close_if_idle();
+          });
+   }
+
+   // Idle: no reply is queued or being written (items), no request is being
+   // handled (pause_read is set from the time a request is handed to a
+   // service or a native handler until its reply is queued, and for good
+   // when the connection is becoming a WebSocket), and no part of a next
+   // request has arrived. A request that has started to arrive is read,
+   // answered, and the connection closed after its reply (on_write); the
+   // idle timer still bounds how long its sender may take.
+   void http_session_base::close_if_idle()
+   {
+      if (_closed || !_timer || !items.empty() || pause_read)
+         return;
+      if (parser && parser->got_some())
+         return;
+      // What the idle timer does when it fires
+      _timer->cancel();
+      beast::error_code ec;
+      close_impl(ec);
+      if (ec)
+      {
+         PSIBASE_LOG(logger, warning) << "close: " << ec.message();
+      }
+      else
+      {
+         PSIBASE_LOG(logger, debug) << "Idle connection closed: the server is stopping";
+      }
+      _closed = true;
+   }
+
    // Called when a message finishes sending
    // Returns `true` if the caller should initiate a read
    bool http_session_base::pop_queue()
@@ -225,6 +267,11 @@ namespace psibase::http
          // Read another request
          do_read();
       }
+
+      // The server is stopping and that was the last reply this connection
+      // owed
+      if (_stopping)
+         close_if_idle();
    }
 
    // Node-local statistics (gofractally/psibase#2396): a request answered

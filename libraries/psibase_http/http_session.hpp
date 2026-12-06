@@ -83,6 +83,9 @@ namespace psibase::http
          _timer.reset(new boost::asio::steady_timer(derived_session().stream.get_executor()));
          start_socket_timer();
          do_read();
+         // Closed when the server stops, unless it has a request to answer
+         server.register_connection(
+             std::static_pointer_cast<http_session_base>(derived_session().shared_from_this()));
       }
 
       SessionType& derived_session() { return static_cast<SessionType&>(*this); }
