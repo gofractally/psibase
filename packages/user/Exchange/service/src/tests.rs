@@ -1,9 +1,19 @@
-//! Actual-chain tests: native token integration, actor isolation and independent
+//! Actual-chain tests: token-ledger integration, actor isolation and independent
 //! custody/share/credit accounting. These are not just arithmetic-model tests.
-use crate::{math::Q, tables::tables::*, Wrapper};
+//!
+//! Funds are `tokens2` funds. A user's trading balance is the escrow
+//! `exchange.<user>.16` (`held`); what a book has committed is
+//! `exchange.exchange.17.<market>` (`native_market_balance`), both read with
+//! the ledger's own `getEscrow`.
+use crate::{
+    custody::{book_of, funds_of},
+    math::Q,
+    tables::tables::*,
+    Wrapper,
+};
 use psibase::services::{
     nft::Wrapper as Nft,
-    tokens::{BalanceFlags, Wrapper as Tokens},
+    tokens2::{Address, Wrapper as Tokens},
 };
 use psibase::*;
 use serde_json::{json, Value};
@@ -14,56 +24,105 @@ struct Fixture {
     base: u32,
     quote: u32,
 }
+/// A new token of the issuer's, all of it minted to the issuer.
+/// `unrecallable` sets the flag; `immutable` then burns the NFT that
+/// carries the token's control, so nobody can ever change it again.
+fn issue_token(
+    chain: &Chain,
+    supply: u64,
+    unrecallable: bool,
+    immutable: bool,
+) -> Result<u32, Error> {
+    let issuer = account!("issuer");
+    let t = Tokens::push_from(chain, issuer);
+    let id = t.create(4.try_into().unwrap(), supply.into()).get()?;
+    let nft = t.getToken(id).get()?.unwrap().nft;
+    // The NFT arrives directly unless the account takes NFTs by hand.
+    if Nft::push(chain).getNft(nft).get()?.unwrap().owner != issuer {
+        Nft::push_from(chain, issuer).debit(nft, "".into()).get()?;
+    }
+    t.mint(id, supply.into(), "".into()).get()?;
+    if unrecallable {
+        t.setTokenConf(id, 0, true).get()?;
+    }
+    if immutable {
+        Nft::push_from(chain, issuer).burn(nft).get()?;
+    }
+    Ok(id)
+}
+/// Gives `user` `n` of a token in its trading balance: the issuer pays the
+/// user's wallet (which accepts the token), and the user deposits it with
+/// the one transfer a deposit is. The exchange must have offered the token.
+fn fund(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<(), Error> {
+    let issuer = account!("issuer");
+    Wrapper::push_from(chain, user).offer(token).get()?;
+    Tokens::push_from(chain, user).setState(token, 1).get()?;
+    Tokens::push_from(chain, issuer)
+        .transfer(
+            token,
+            Address::own(issuer),
+            Address::own(user),
+            n.into(),
+            "".into(),
+            vec![],
+            false,
+        )
+        .get()?;
+    Tokens::push_from(chain, user)
+        .transfer(
+            token,
+            Address::own(user),
+            funds_of(user),
+            n.into(),
+            "deposit".into(),
+            vec![],
+            false,
+        )
+        .get()?;
+    Ok(())
+}
+/// Takes `n` out of the user's trading balance, back to its wallet.
+fn withdraw(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<(), Error> {
+    Tokens::push_from(chain, user)
+        .transfer(
+            token,
+            funds_of(user),
+            Address::own(user),
+            n.into(),
+            "withdraw".into(),
+            vec![],
+            false,
+        )
+        .get()
+}
+/// The user's trading balance, as the ledger tells the user.
+fn held(chain: &Chain, user: AccountNumber, token: u32) -> u64 {
+    Tokens::push_from(chain, user)
+        .getEscrow(token, funds_of(user))
+        .get()
+        .unwrap()
+        .value
+}
 fn setup(chain: &Chain, immutable: bool) -> Result<Fixture, Error> {
     setup_tokens(chain, immutable, true)
 }
 fn setup_tokens(chain: &Chain, immutable: bool, unrecallable: bool) -> Result<Fixture, Error> {
-    let issuer = account!("issuer");
-    for user in [
-        issuer,
+    let users = [
         account!("lp"),
         account!("alice"),
         account!("bob"),
         account!("lender"),
         account!("trader"),
-    ] {
+    ];
+    chain.new_account(account!("issuer"))?;
+    for user in users {
         chain.new_account(user)?;
-        Tokens::push_from(chain, user)
-            .setUserConf(BalanceFlags::AUTO_DEBIT.index(), true)
-            .get()?;
     }
-    let issue = || -> Result<u32, Error> {
-        let t = Tokens::push_from(chain, issuer);
-        let id = t
-            .create(4.try_into().unwrap(), 10_000_000_000_u64.into())
-            .get()?;
-        let nft = t.getToken(id).get()?.nft_id;
-        Nft::push_from(chain, issuer).debit(nft, "".into()).get()?;
-        t.mint(id, 10_000_000_000_u64.into(), "".into()).get()?;
-        if unrecallable {
-            t.setTokenConf(id, 1, true).get()?;
-        }
-        if immutable {
-            Nft::push_from(chain, issuer).burn(nft).get()?;
-        }
-        Ok(id)
-    };
-    let base = issue()?;
-    let quote = issue()?;
-    for user in [
-        account!("lp"),
-        account!("alice"),
-        account!("bob"),
-        account!("lender"),
-        account!("trader"),
-    ] {
+    let base = issue_token(chain, 10_000_000_000, unrecallable, immutable)?;
+    let quote = issue_token(chain, 10_000_000_000, unrecallable, immutable)?;
+    for user in users {
         for (id, n) in [(base, 10_000_000_u64), (quote, 1_000_000_000_u64)] {
-            Tokens::push_from(chain, issuer)
-                .credit(id, user, n.into(), "".into())
-                .get()?;
-            Tokens::push_from(chain, user)
-                .credit(id, crate::SERVICE, n.into(), "".into())
-                .get()?;
+            fund(chain, user, id, n)?;
         }
     }
     let market = Wrapper::push_from(chain, account!("lp"))
@@ -88,15 +147,18 @@ fn state(chain: &Chain) -> Value {
         "borrower":chain.open::<_,BorrowerTable>().get_index_pk().iter().collect::<Vec<_>>(),
         "lender":chain.open::<_,LenderTable>().get_index_pk().iter().collect::<Vec<_>>(),
         "lp":chain.open::<_,LiquidityTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "native":chain.open::<_,tokens::tables::tables::BalanceTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "shared":chain.open::<_,tokens::tables::tables::SharedBalanceTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "token_init":chain.open::<_,tokens::tables::tables::InitTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "native_tokens":chain.open::<_,tokens::tables::tables::TokenTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "native_user_config":chain.open::<_,tokens::tables::tables::UserConfigTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "native_balance_config":chain.open::<_,tokens::tables::tables::BalanceConfigTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "escrow":chain.open::<_,EscrowTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "native_subaccounts":chain.open::<_,tokens::tables::tables::SubAccountTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "native_sub_balances":chain.open::<_,tokens::tables::tables::SubAccountBalanceTable>().get_index_pk().iter().collect::<Vec<_>>()
+        // The token ledger's own rows, compared whole, before against after:
+        // a refused action must leave all of them as they were. Nothing here
+        // may ever DECODE them or depend on what a row means: their layout
+        // is the token service's alone, and what an escrow holds is asked
+        // with its declared `getEscrow`.
+        "ledger_settings":chain.open::<_,tokens2::tables::tables::SettingsTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_tokens":chain.open::<_,tokens2::tables::tables::TokenTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_records":chain.open::<_,tokens2::tables::tables::RecordTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_escrows":chain.open::<_,tokens2::tables::tables::EscrowTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_pending":chain.open::<_,tokens2::tables::tables::PendingTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "escrow":chain.open::<_,EscrowTable>().get_index_pk().iter().collect::<Vec<_>>()
+        ,"offered":chain.open::<_,OfferedTable>().get_index_pk().iter().collect::<Vec<_>>()
         ,"stop_pool":chain.open::<_,StopPoolTable>().get_index_pk().iter().collect::<Vec<_>>()
         ,"stop_book":chain.open::<_,StopBookTable>().get_index_pk().iter().collect::<Vec<_>>()
         ,"stop_position":chain.open::<_,StopPositionTable>().get_index_pk().iter().collect::<Vec<_>>()
@@ -116,19 +178,14 @@ macro_rules! rejects {
         audit(&$chain);
     }};
 }
+/// What the ledger holds as a book's committed funds in a token, as the
+/// ledger tells the escrow's trustee (the exchange).
 fn native_market_balance(chain: &Chain, market: u64, token: u32) -> u64 {
-    let sub = chain
-        .open::<_, tokens::tables::tables::SubAccountTable>()
-        .get_index_pk()
-        .get(&(crate::SERVICE, format!("market-{market}")));
-    sub.and_then(|s| {
-        chain
-            .open::<_, tokens::tables::tables::SubAccountBalanceTable>()
-            .get_index_pk()
-            .get(&(s.id, token))
-    })
-    .map(|b| b.balance.value)
-    .unwrap_or(0)
+    Tokens::push_from(chain, crate::SERVICE)
+        .getEscrow(token, book_of(market))
+        .get()
+        .unwrap()
+        .value
 }
 fn audit(chain: &Chain) {
     audit_with_deficits(chain, &[]);
@@ -400,6 +457,7 @@ fn audit_with_deficits(chain: &Chain, deficits: &[(u64, u32, u64)]) {
                 .or_default() += p.incoming as u128;
         }
     }
+    let mut own: BTreeMap<u32, u64> = BTreeMap::new();
     for ((market, token), expected) in cash {
         let actual = native_market_balance(chain, market, token);
         let cached = chain
@@ -422,15 +480,17 @@ fn audit_with_deficits(chain: &Chain, deficits: &[(u64, u32, u64)]) {
             expected,
             "isolated native escrow mismatch market {market} token {token}"
         );
-        let primary = chain
-            .open::<_, tokens::tables::tables::BalanceTable>()
-            .get_index_pk()
-            .get(&(crate::SERVICE, token))
-            .map(|b| b.balance.value)
-            .unwrap_or(0);
+        // What the exchange could spend as its own: nothing ever is.
+        let primary = *own.entry(token).or_insert_with(|| {
+            Tokens::push_from(chain, crate::SERVICE)
+                .getBalance(token, crate::SERVICE)
+                .get()
+                .unwrap()
+                .value
+        });
         assert_eq!(
             primary, 0,
-            "committed assets must never remain in unscoped service primary cash"
+            "committed assets must never be in the exchange's own balance"
         );
     }
 }
@@ -441,9 +501,9 @@ fn native_custody_revoke_and_actor_isolation(chain: Chain) -> Result<(), Error> 
     let alice = account!("alice");
     let bob = account!("bob");
     let before = native_market_balance(&chain, f.market, f.quote);
-    Tokens::push_from(&chain, alice)
-        .uncredit(f.quote, crate::SERVICE, 1_000_000_000_u64.into(), "".into())
-        .get()?;
+    // Alice takes her quote out of her trading balance: the exchange can
+    // no longer commit it, and nobody else's funds stand in for hers.
+    withdraw(&chain, alice, f.quote, 1_000_000_000)?;
     rejects!(
         chain,
         Wrapper::push_from(&chain, alice).limit(f.market, true, 90, 90_000)
@@ -457,7 +517,6 @@ fn native_custody_revoke_and_actor_isolation(chain: Chain) -> Result<(), Error> 
         Wrapper::push_from(&chain, alice).cancel(f.market, true, 90)
     );
     rejects!(chain, Wrapper::push_from(&chain, alice).remliq(f.market, 1));
-    rejects!(chain, Wrapper::push_from(&chain, alice).snapshot(bob));
     Wrapper::push_from(&chain, bob)
         .cancel(f.market, true, 90)
         .get()?;
@@ -637,35 +696,56 @@ fn mutable_token_admin_blocks_margin(chain: Chain) -> Result<(), Error> {
 }
 
 #[psibase::test_case(packages("Exchange"))]
-fn recipient_auto_debit_independent_and_read_only_snapshot(chain: Chain) -> Result<(), Error> {
+fn proceeds_land_in_the_trading_balance(
+    chain: Chain,
+) -> Result<(), Error> {
     let f = setup(&chain, true)?;
     let user = account!("alice");
-    Tokens::push_from(&chain, user)
-        .setUserConf(BalanceFlags::AUTO_DEBIT.index(), false)
-        .get()?;
+    // Whatever the account says about deposits to its own balance, what
+    // the exchange pays lands in what the exchange holds for it.
+    Tokens::push_from(&chain, user).setState(f.quote, 2).get()?;
+    let (base_before, quote_before) = (held(&chain, user, f.base), held(&chain, user, f.quote));
     let result = Wrapper::push_from(&chain, user)
         .trade(f.market, true, 1000, 0, 16)
         .get()?;
     assert!(result.1 > 0);
     audit(&chain);
-    let incoming = chain
-        .open::<_, tokens::tables::tables::SharedBalanceTable>()
-        .get_index_by_creditor_debitor_token()
-        .get(&(crate::SERVICE, user, f.quote))
-        .unwrap()
-        .balance
-        .value;
-    assert!(incoming > 0);
-    let before = state(&chain);
-    let snapshot = Wrapper::push_from(&chain, user).snapshot(user).get()?;
-    let value: Value = serde_json::from_str(&snapshot).unwrap();
-    assert_eq!(value["owner"], "alice");
-    assert!(value["balances"].as_array().unwrap().is_empty());
-    assert!(value["tokens"].as_array().unwrap().is_empty());
-    assert_eq!(state(&chain), before);
-    Tokens::push_from(&chain, user)
-        .debit(f.quote, crate::SERVICE, incoming.into(), "".into())
-        .get()?;
+    assert_eq!(held(&chain, user, f.base), base_before - result.0);
+    assert_eq!(held(&chain, user, f.quote), quote_before + result.1);
+    assert_eq!(
+        Tokens::push_from(&chain, user)
+            .getBalance(f.quote, user)
+            .get()?
+            .value,
+        0,
+        "nothing was paid to the account's own balance"
+    );
+    // What an escrow holds is told by the exchange to its own query service
+    // and to nobody else, the account itself included (the account asks
+    // the ledger, or the query service on the exchange's own host).
+    rejects!(chain, Wrapper::push_from(&chain, user).heldFor(user, f.quote));
+    rejects!(chain, Wrapper::push_from(&chain, user).bookFunds(f.market, f.quote));
+    // The proceeds are the user's to withdraw with their own transfer (an
+    // account's own act lands in its balance whatever it says of deposits).
+    withdraw(&chain, user, f.quote, result.1)?;
+    assert_eq!(held(&chain, user, f.quote), quote_before);
+    assert_eq!(
+        Tokens::push_from(&chain, user)
+            .getBalance(f.quote, user)
+            .get()?
+            .value,
+        result.1
+    );
+    // The ledger's read and the exchange's cached total agree for a book.
+    assert_eq!(
+        native_market_balance(&chain, f.market, f.quote),
+        chain
+            .open::<_, EscrowTable>()
+            .get_index_pk()
+            .get(&(f.market, f.quote))
+            .unwrap()
+            .balance
+    );
     audit(&chain);
     Ok(())
 }
@@ -675,30 +755,10 @@ fn exactly_funded_marketable_limits_rest_without_second_debit(chain: Chain) -> R
     let f = setup(&chain, true)?;
     let bob = account!("bob");
     let budget = 10_000_000_u64;
-    Tokens::push_from(&chain, bob)
-        .uncredit(
-            f.quote,
-            crate::SERVICE,
-            (1_000_000_000 - budget).into(),
-            "".into(),
-        )
-        .get()?;
-    let primary_quote = |user| {
-        chain
-            .open::<_, tokens::tables::tables::BalanceTable>()
-            .get_index_pk()
-            .get(&(user, f.quote))
-            .map(|b| b.balance.value)
-            .unwrap_or(0)
-    };
-    let primary_base = |user| {
-        chain
-            .open::<_, tokens::tables::tables::BalanceTable>()
-            .get_index_pk()
-            .get(&(user, f.base))
-            .map(|b| b.balance.value)
-            .unwrap_or(0)
-    };
+    withdraw(&chain, bob, f.quote, 1_000_000_000 - budget)?;
+    let primary_quote = |user| held(&chain, user, f.quote);
+    let primary_base = |user| held(&chain, user, f.base);
+    let base_before = primary_base(bob);
     let before = primary_quote(bob);
     let b = Wrapper::push_from(&chain, bob);
     b.limit(f.market, true, 110, budget).get()?;
@@ -714,17 +774,13 @@ fn exactly_funded_marketable_limits_rest_without_second_debit(chain: Chain) -> R
         .get(&pos.generation)
         .unwrap();
     assert!(pool.outgoing > 0 && pool.outgoing < budget);
+    assert_eq!(before, budget);
     assert_eq!(
         primary_quote(bob),
-        before,
-        "unspent committed input must directly fund the passive remainder"
+        0,
+        "the budget is committed once: its unspent part funds the passive remainder directly"
     );
-    let native_shared = chain
-        .open::<_, tokens::tables::tables::SharedBalanceTable>()
-        .get_index_by_creditor_debitor_token()
-        .get(&(bob, crate::SERVICE, f.quote));
-    assert_eq!(native_shared.map(|r| r.balance.value).unwrap_or(0), 0);
-    let received = primary_base(bob);
+    let received = primary_base(bob) - base_before;
     assert!(received > 0);
     let consumed = budget - pool.outgoing;
     assert!(
@@ -746,188 +802,146 @@ fn exactly_funded_marketable_limits_rest_without_second_debit(chain: Chain) -> R
     Ok(())
 }
 
+/// A GraphQL query of the exchange's query service, as `who` (their token).
+fn asked(chain: &Chain, who: Option<AccountNumber>, query: &str) -> Value {
+    let token = who.map(|who| chain.login(who, crate::SERVICE).expect("a token"));
+    chain
+        .graphql_auth(crate::SERVICE, query, token.as_deref().unwrap_or(""))
+        .expect("a GraphQL reply")
+}
+fn was_refused(reply: &Value) -> bool {
+    reply["errors"].as_array().is_some_and(|e| !e.is_empty())
+}
+/// A number the query service wrote as a number or as digits.
+fn digits(value: &Value) -> String {
+    value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string())
+}
+
 #[psibase::test_case(packages("Exchange"))]
-fn private_http_snapshot_rejects_unauthenticated_queries(chain: Chain) -> Result<(), Error> {
-    setup(&chain, true)?;
-    let request = HttpRequest {
-        method: "GET".into(),
-        target: "/snapshot?owner=bob".into(),
-        ..Default::default()
-    };
+fn the_only_read_surface_is_graphql_and_an_accounts_lists_are_its_own(chain: Chain) -> Result<(), Error> {
+    let f = setup(&chain, true)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    // The REST paths the page used before it became a view of the client
+    // plugin are gone: none of them answers.
+    for path in [
+        "/snapshot?owner=alice",
+        "/api/state?account=alice",
+        "/markets",
+        "/api/markets",
+        &format!("/market?market={}", f.market),
+        &format!("/book?market={}&bid=true", f.market),
+        "/positions?kind=orders",
+        "/stops",
+        "/funding",
+        "/asset?token=1",
+        &format!("/trades?market={}&limit=1", f.market),
+        &format!("/candles?market={}&interval=5&limit=1", f.market),
+        "/tokens?after=0&limit=1",
+    ] {
+        let status = chain.get(crate::SERVICE, path)?.status;
+        assert_ne!(status, 200, "{path} still answers");
+    }
+    // Nobody may call the query service's handler but the node.
     rejects!(
         chain,
-        exchange_pkg::r_exchange::Wrapper::push_from(&chain, account!("alice")).serveSys(
-            request,
+        exchange_pkg::r_exchange::Wrapper::push_from(&chain, alice).serveSys(
+            HttpRequest { method: "GET".into(), target: "/graphql".into(), ..Default::default() },
             None,
-            Some(account!("bob"))
+            Some(bob)
         )
     );
-    assert_eq!(
-        chain.get(crate::SERVICE, "/snapshot?owner=alice")?.status,
-        403
-    );
-    let public = chain.get(crate::SERVICE, "/markets")?;
-    assert_eq!(public.status, 200);
-    let body: Value = serde_json::from_slice(&public.body).unwrap();
-    assert!(body.get("balances").is_none() && body.get("positions").is_none());
-    let catalog = chain.get(crate::SERVICE, "/tokens?after=0&limit=1")?;
-    assert_eq!(catalog.status, 200);
-    let body: Value = serde_json::from_slice(&catalog.body).unwrap();
-    assert_eq!(body["tokens"].as_array().unwrap().len(), 1);
+    Wrapper::push_from(&chain, bob).limit(f.market, true, 90, 90_000).get()?;
+    Wrapper::push_from(&chain, bob).stop(f.market, true, 80, 1_000).get()?;
+    // What is public answers a signed-in account; what is an account's own
+    // answers that account, and neither another account nor nobody.
+    let public = asked(&chain, Some(alice), "{markets(first:10){edges{node{id}}}}");
+    assert!(!was_refused(&public), "{public}");
+    for list in ["orders", "stops", "loans", "lenders", "liquidity", "claims"] {
+        let query = format!("{{{list}(user:\"bob\", first:10){{edges{{cursor}}}}}}");
+        let own = asked(&chain, Some(bob), &query);
+        assert!(!was_refused(&own), "{list}: {own}");
+        assert!(was_refused(&asked(&chain, Some(alice), &query)), "{list} answered another account");
+        assert!(was_refused(&asked(&chain, None, &query)), "{list} answered nobody");
+    }
+    let own = asked(&chain, Some(bob), "{orders(user:\"bob\", first:10){edges{node{market bid price}}} stops(user:\"bob\", first:10){edges{node{market sellBase trigger status}}}}");
+    assert_eq!(own["data"]["orders"]["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(digits(&own["data"]["orders"]["edges"][0]["node"]["price"]), "90");
+    assert_eq!(own["data"]["stops"]["edges"][0]["node"]["status"], "armed");
+    audit(&chain);
     Ok(())
 }
 
 #[psibase::test_case(packages("Exchange"))]
-fn recent_trade_feed_is_native_paginated_and_excludes_rejected_actions(
+fn the_trade_feed_is_a_connection_of_what_executed_and_excludes_rejected_actions(
     chain: Chain,
 ) -> Result<(), Error> {
     let f = setup(&chain, true)?;
-    let trader = Wrapper::push_from(&chain, account!("trader"));
+    let trader_account = account!("trader");
+    let trader = Wrapper::push_from(&chain, trader_account);
     let first = trader.trade(f.market, true, 1000, 0, 16).get()?;
     let second = trader.trade(f.market, false, 20000, 0, 16).get()?;
     for _ in 0..4 {
         chain.start_block();
     }
-    let read = |path: &str| -> Result<Value, Error> {
-        let response = chain.get(crate::SERVICE, path)?;
-        assert_eq!(
-            response.status,
-            200,
-            "{}",
-            String::from_utf8_lossy(&response.body)
+    let read = |arguments: &str| -> Value {
+        let reply = asked(
+            &chain,
+            Some(trader_account),
+            &format!("{{trades({arguments}){{edges{{cursor node{{eventId sellBase baseAmount quoteAmount time kind}}}} pageInfo{{hasNextPage endCursor}}}}}}"),
         );
-        Ok(serde_json::from_slice(&response.body)?)
+        assert!(!was_refused(&reply), "{reply}");
+        reply["data"]["trades"].clone()
     };
-    let newest = read(&format!("/trades?market={}&limit=1", f.market))?;
-    assert_eq!(newest["source"], "native-history");
-    assert_eq!(newest["trades"].as_array().unwrap().len(), 1);
-    let trade = &newest["trades"][0];
-    assert_eq!(trade["side"], "buy");
-    assert_eq!(trade["base_amount"], second.1.to_string());
-    assert_eq!(trade["quote_amount"], second.0.to_string());
-    assert!(trade["time"].as_str().unwrap().ends_with('Z'));
-    let cursor = newest["next_before"]
-        .as_str()
-        .expect("older real trade exists");
-    let older = read(&format!(
-        "/api/trades?market={}&limit=1&before={}",
-        f.market, cursor
-    ))?;
-    assert_eq!(older["trades"][0]["side"], "sell");
-    assert_eq!(older["trades"][0]["base_amount"], first.0.to_string());
-    assert_eq!(older["trades"][0]["quote_amount"], first.1.to_string());
-    assert_ne!(older["trades"][0]["event_id"], trade["event_id"]);
-    let oldest_id = older["trades"][0]["event_id"].as_str().unwrap();
-    let newest_id = trade["event_id"].as_str().unwrap();
-    let delta = read(&format!(
-        "/api/trades?market={}&limit=10&after={oldest_id}",
-        f.market
-    ))?;
-    assert_eq!(delta["trades"].as_array().unwrap().len(), 1);
-    assert_eq!(delta["trades"][0]["event_id"], newest_id);
-    assert!(delta["next_before"].is_null());
-    for range in [
-        format!("after={newest_id}"),
-        format!("after={oldest_id}&before={newest_id}"),
-        format!("after={newest_id}&before={oldest_id}"),
-        "after=18446744073709551615".into(),
-    ] {
-        let empty = read(&format!("/trades?market={}&limit=10&{range}", f.market))?;
-        assert!(empty["trades"].as_array().unwrap().is_empty());
-    }
+    // The newest first: the purchase, then the sale before it.
+    let newest = read(&format!("market:{}, first:1", f.market));
+    assert_eq!(newest["edges"].as_array().unwrap().len(), 1);
+    let trade = &newest["edges"][0]["node"];
+    assert_eq!(trade["sellBase"], false);
+    assert_eq!(digits(&trade["baseAmount"]), second.1.to_string());
+    assert_eq!(digits(&trade["quoteAmount"]), second.0.to_string());
+    assert!(!trade["time"].as_str().unwrap_or("").is_empty());
+    assert_eq!(newest["pageInfo"]["hasNextPage"], true, "an older trade exists");
+    let cursor = newest["pageInfo"]["endCursor"].as_str().unwrap();
+    let older = read(&format!("market:{}, first:1, after:\"{cursor}\"", f.market));
+    let before = &older["edges"][0]["node"];
+    assert_eq!(before["sellBase"], true);
+    assert_eq!(digits(&before["baseAmount"]), first.0.to_string());
+    assert_eq!(digits(&before["quoteAmount"]), first.1.to_string());
+    assert_ne!(before["eventId"], trade["eventId"]);
+    assert_eq!(older["pageInfo"]["hasNextPage"], false);
+    // A refused trade is not in the feed.
     rejects!(chain, trader.trade(f.market, true, 1000, 1_000_000_000, 16));
-    let after = read(&format!("/trades?market={}&limit=1", f.market))?;
-    assert_eq!(after["trades"][0]["event_id"], trade["event_id"]);
-    let delta = read(&format!("/trades?market={}&after={newest_id}", f.market))?;
-    assert!(delta["trades"].as_array().unwrap().is_empty());
-    let empty = read("/trades?market=18446744073709551615&limit=10")?;
-    assert!(empty["trades"].as_array().unwrap().is_empty());
-    assert_eq!(
-        chain
-            .get(crate::SERVICE, "/trades?market=1&limit=101")?
-            .status,
-        400
-    );
-    assert_eq!(
-        chain
-            .get(crate::SERVICE, "/api/state?account=alice")?
-            .status,
-        403
-    );
-    for invalid in ["-1", "18446744073709551616", "1%20OR%201", ""] {
-        assert_eq!(
-            chain
-                .get(crate::SERVICE, &format!("/trades?market=1&after={invalid}"))?
-                .status,
-            400
-        );
-    }
-    // Public price levels carry depth only. A private snapshot can reference
-    // a lending cohort only when this authenticated owner has a position in it.
-    Wrapper::push_from(&chain, account!("alice"))
-        .limit(f.market, true, 90, 90_000)
-        .get()?;
-    Wrapper::push_from(&chain, account!("bob"))
-        .limit(f.market, false, 110, 1000)
-        .get()?;
-    Wrapper::push_from(&chain, account!("lender"))
-        .lend(f.market, false, 100_000_000)
-        .get()?;
-    Wrapper::push_from(&chain, account!("alice"))
-        .borrow(f.market, true, 80, 100)
-        .get()?;
-    Wrapper::push_from(&chain, account!("bob"))
-        .borrow(f.market, true, 80, 200)
-        .get()?;
-    let public = read("/api/markets")?;
-    assert!(public["levels"].as_array().unwrap().is_empty());
-    let depth = read(&format!("/book?market={}&bid=true", f.market))?;
-    let fields = ["market", "bid", "price", "outgoing", "active"];
-    assert!(!depth["levels"].as_array().unwrap().is_empty());
-    for level in depth["levels"].as_array().unwrap() {
-        let level = level.as_object().unwrap();
-        assert_eq!(level.len(), fields.len());
-        assert!(fields.iter().all(|field| level.contains_key(*field)));
-    }
-    for field in [
-        "positions",
-        "loans",
-        "loan_positions",
-        "balances",
-        "lenders",
-        "relay_shares",
-    ] {
-        assert!(public.get(field).is_none());
-    }
-    for owner in [account!("alice"), account!("bob"), account!("trader")] {
-        let own: Value =
-            serde_json::from_str(&Wrapper::push_from(&chain, owner).snapshot(owner).get()?)?;
-        let loan_positions = own["loan_positions"].as_array().unwrap();
-        assert!(loan_positions
-            .iter()
-            .all(|p| p["owner"] == owner.to_string()));
-        assert!(own["loans"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|loan| loan_positions
-                .iter()
-                .any(|p| p["generation"] == loan["generation"])));
-        assert!(own["positions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|p| p["owner"] == owner.to_string()));
-        if owner == account!("trader") {
-            assert!(own["loans"].as_array().unwrap().is_empty());
-        } else {
-            assert_eq!(loan_positions.len(), 1);
-            assert_eq!(own["loans"].as_array().unwrap().len(), 1);
-            let expected_units = if owner == account!("alice") { 100 } else { 200 };
-            assert_eq!(own["loans"][0]["scope"], "own-position");
-            assert_eq!(own["loans"][0]["units"], expected_units);
-            assert_eq!(own["loans"][0]["original_units"], expected_units);
-            assert_eq!(own["loans"][0]["claimable_surplus"], 0);
+    let after = read(&format!("market:{}, first:1", f.market));
+    assert_eq!(after["edges"][0]["node"]["eventId"], trade["eventId"]);
+    assert!(read("market:4000000000, first:10")["edges"].as_array().unwrap().is_empty());
+    // A page is at most a hundred rows.
+    let greedy = asked(&chain, Some(trader_account), &format!("{{trades(market:{}, first:101){{edges{{cursor}}}}}}", f.market));
+    assert!(was_refused(&greedy) || greedy["data"]["trades"]["edges"].as_array().unwrap().len() <= 100, "{greedy}");
+    // Public price levels carry depth only; a loan is answered to the
+    // account whose it is, with that account's units.
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    Wrapper::push_from(&chain, alice).limit(f.market, true, 90, 90_000).get()?;
+    Wrapper::push_from(&chain, bob).limit(f.market, false, 110, 1000).get()?;
+    Wrapper::push_from(&chain, account!("lender")).lend(f.market, false, 100_000_000).get()?;
+    Wrapper::push_from(&chain, alice).borrow(f.market, true, 80, 100).get()?;
+    Wrapper::push_from(&chain, bob).borrow(f.market, true, 80, 200).get()?;
+    let depth = asked(&chain, Some(trader_account), &format!("{{book(market:{}, bid:true, first:10){{edges{{node{{price outgoing active}}}}}}}}", f.market));
+    assert!(!was_refused(&depth), "{depth}");
+    assert!(!depth["data"]["book"]["edges"].as_array().unwrap().is_empty());
+    // A level has no owner to ask for.
+    assert!(was_refused(&asked(&chain, Some(trader_account), &format!("{{book(market:{}, bid:true, first:10){{edges{{node{{owner}}}}}}}}", f.market))));
+    for (owner, units) in [(alice, Some(100)), (bob, Some(200)), (trader_account, None)] {
+        let own = asked(&chain, Some(owner), &format!("{{loans(user:\"{owner}\", first:10){{edges{{node{{market long units active claimableSurplus}}}}}}}}"));
+        assert!(!was_refused(&own), "{own}");
+        let rows = own["data"]["loans"]["edges"].as_array().unwrap();
+        match units {
+            None => assert!(rows.is_empty()),
+            Some(units) => {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(digits(&rows[0]["node"]["units"]), units.to_string());
+                assert_eq!(rows[0]["node"]["active"], true);
+                assert_eq!(digits(&rows[0]["node"]["claimableSurplus"]), "0");
+            }
         }
     }
     audit(&chain);
@@ -1002,18 +1016,17 @@ fn recalled_old_spot_book_cannot_drain_new_guaranteed_market(chain: Chain) -> Re
     );
     t.recall(
         f.quote,
-        crate::SERVICE,
+        book_of(f.market),
         100_000_000_u64.into(),
         "issuer recall".into(),
-        Some(format!("market-{}", f.market)),
     )
     .get()?;
     let deficits = [(f.market, f.quote, 100_000_000)];
     audit_with_deficits(&chain, &deficits);
     // Sealing these token contracts cannot retrospectively certify old books.
     for token in [f.base, f.quote] {
-        t.setTokenConf(token, 1, true).get()?;
-        let admin = t.getToken(token).get()?.nft_id;
+        t.setTokenConf(token, 0, true).get()?;
+        let admin = t.getToken(token).get()?.unwrap().nft;
         Nft::push_from(&chain, issuer).burn(admin).get()?;
     }
     let lender = Wrapper::push_from(&chain, account!("lender"));
@@ -1061,17 +1074,29 @@ fn recalled_old_spot_book_cannot_drain_new_guaranteed_market(chain: Chain) -> Re
         .get(&(account!("lp"), f.market))
         .unwrap()
         .shares;
-    let before = state(&chain);
-    assert!(Wrapper::push_from(&chain, account!("lp"))
+    // The spot exit (origin/exchange-solvent-routing): the old book never
+    // had margin and exactly one of its tokens is short, so its liquidity
+    // provider burns shares and takes its part of the intact token only.
+    let old_base = native_market_balance(&chain, f.market, f.base);
+    let old_quote = native_market_balance(&chain, f.market, f.quote);
+    let (base_out, quote_out) = Wrapper::push_from(&chain, account!("lp"))
         .remliq(f.market, owned)
-        .trace
-        .error
-        .is_some());
+        .get()?;
+    assert!(base_out > 0 && quote_out == 0);
     assert_eq!(
-        state(&chain),
-        before,
-        "failed old phantom withdrawal must roll back all markets/native rows"
+        native_market_balance(&chain, f.market, f.base),
+        old_base - base_out
     );
+    assert_eq!(native_market_balance(&chain, f.market, f.quote), old_quote);
+    let old = chain
+        .open::<_, MarketTable>()
+        .get_index_pk()
+        .get(&f.market)
+        .unwrap();
+    assert_eq!(old.y, 100_000_000);
+    assert!(old.x < 1_000_000 && old.x > 0);
+    assert_eq!(old.x as u128 * old.y as u128, old.k.get());
+    audit_with_deficits(&chain, &deficits);
     assert_eq!(native_market_balance(&chain, fresh, f.base), safe_base);
     assert_eq!(native_market_balance(&chain, fresh, f.quote), safe_quote);
     assert_eq!(
@@ -1121,25 +1146,149 @@ fn recalled_old_spot_book_cannot_drain_new_guaranteed_market(chain: Chain) -> Re
     Ok(())
 }
 
+#[psibase::test_case(packages("Exchange"))]
+fn offer_opens_a_token_to_deposits_once_and_writes_nothing_else(chain: Chain) -> Result<(), Error> {
+    let issuer = account!("issuer");
+    let alice = account!("alice");
+    chain.new_account(issuer)?;
+    chain.new_account(alice)?;
+    let token = issue_token(&chain, 1_000_000, true, true)?;
+    let tokens = Tokens::push_from(&chain, alice);
+    tokens.setState(token, 1).get()?;
+    Tokens::push_from(&chain, issuer)
+        .transfer(
+            token,
+            Address::own(issuer),
+            Address::own(alice),
+            1_000_u64.into(),
+            "".into(),
+            vec![],
+            false,
+        )
+        .get()?;
+    let deposit = |n: u64| {
+        tokens.transfer(
+            token,
+            Address::own(alice),
+            funds_of(alice),
+            n.into(),
+            "deposit".into(),
+            vec![],
+            false,
+        )
+    };
+    let offers = || {
+        (
+            Tokens::push(&chain)
+                .getOffer(token, crate::SERVICE, crate::custody::KIND_FUNDS)
+                .get()
+                .unwrap(),
+            Tokens::push(&chain)
+                .getOffer(token, crate::SERVICE, crate::custody::KIND_BOOK)
+                .get()
+                .unwrap(),
+        )
+    };
+    assert_eq!(offers(), (None, None));
+    // Before the exchange offers the token nobody can deposit it: the
+    // token service refuses, in its own words.
+    let refused = deposit(400);
+    assert!(
+        refused
+            .trace
+            .error_text()
+            .is_some_and(|e| e.contains("no such escrow, and the trustee does not offer one")),
+        "{:?}",
+        refused.trace.error_text()
+    );
+    // Anybody may make the exchange offer an existing token.
+    Wrapper::push_from(&chain, alice).offer(token).get()?;
+    assert_eq!(offers(), (Some(26), Some(25)));
+    let once = state(&chain);
+    // It wrote the two offers, the exchange's own note that it made them
+    // (so that the next call asks the ledger nothing), and nothing else.
+    assert_eq!(once["offered"].as_array().unwrap().len(), 1);
+    for table in [
+        "market", "pool", "book", "maker", "loan", "loanbook", "borrower", "lender", "lp",
+        "escrow", "stop_pool", "stop_book", "stop_position", "stop_batch",
+    ] {
+        assert!(once[table].as_array().unwrap().is_empty(), "{table}");
+    }
+    // Again, by anybody: nothing changes, and the ledger is not asked.
+    let again = Wrapper::push_from(&chain, issuer).offer(token);
+    assert_eq!(cost_benchmark_tests::ledger_calls(&again.trace).3, 0);
+    again.get()?;
+    Wrapper::push_from(&chain, alice).offer(token).get()?;
+    assert_eq!(state(&chain), once);
+    // A token that does not exist is refused.
+    assert!(Wrapper::push_from(&chain, alice)
+        .offer(token + 1)
+        .trace
+        .error
+        .is_some());
+    assert_eq!(state(&chain), once);
+    // Now a deposit lands, and stays the depositor's to take back.
+    deposit(400).get()?;
+    assert_eq!(held(&chain, alice, token), 400);
+    withdraw(&chain, alice, token, 400)?;
+    assert_eq!(held(&chain, alice, token), 0);
+    assert_eq!(tokens.getBalance(token, alice).get()?.value, 1_000);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Exchange"))]
+fn an_action_needs_in_the_trading_balance_what_it_commits_net(chain: Chain) -> Result<(), Error> {
+    let f = setup(&chain, true)?;
+    let alice = account!("alice");
+    Wrapper::push_from(&chain, account!("bob"))
+        .limit(f.market, true, 90, 900_000)
+        .get()?;
+    // With an event budget of one, a sale runs the relay to the resting
+    // bid's price and stops: about 54,000 of whatever amount was named.
+    let probe = chain.fork();
+    let (used, _, events) = Wrapper::push_from(&probe, alice)
+        .trade(f.market, true, 5_000_000, 0, 1)
+        .get()?;
+    assert!(events == 1 && used > 50_000 && used < 60_000, "{used}");
+    // Alice keeps only a little more than that in her trading balance and
+    // names an amount far above it: what is moved is what executed.
+    withdraw(&chain, alice, f.base, 10_000_000 - used - 7)?;
+    // One unit short of what executes: refused whole, by the ledger.
+    let short = chain.fork();
+    withdraw(&short, alice, f.base, 8)?;
+    rejects!(
+        short,
+        Wrapper::push_from(&short, alice).trade(f.market, true, 5_000_000, 0, 1)
+    );
+    let result = Wrapper::push_from(&chain, alice).trade(f.market, true, 5_000_000, 0, 1);
+    let transfers = cost_benchmark_tests::ledger_calls(&result.trace).1;
+    assert_eq!(result.get()?.0, used);
+    assert_eq!(transfers, 2, "one transfer in, one out");
+    assert_eq!(held(&chain, alice, f.base), 7);
+    audit(&chain);
+    Ok(())
+}
+
 #[path = "test_metrics.rs"]
 mod metrics;
 #[path = "stop_benchmark_tests.rs"]
 mod stop_benchmark_tests;
+#[path = "cost_benchmark_tests.rs"]
+mod cost_benchmark_tests;
+#[path = "event_tests.rs"]
+mod event_tests;
+#[path = "graphql_tests.rs"]
+mod graphql_tests;
+#[path = "history_tests.rs"]
+mod history_tests;
 #[path = "stop_security_tests.rs"]
 mod stop_security_tests;
-
-#[path = "stop_api_tests.rs"]
-mod stop_api_tests;
 
 #[path = "review_reproduction_tests.rs"]
 mod review_reproduction_tests;
 
-#[path = "native_wallet_cors_tests.rs"]
-mod native_wallet_cors_tests;
+#[path = "review1_tests.rs"]
+mod review1_tests;
 
 #[path = "candle_native_tests.rs"]
 mod candle_native_tests;
-
-#[cfg(test)]
-#[path = "pagination_native_tests.rs"]
-mod pagination_native_tests;

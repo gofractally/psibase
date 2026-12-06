@@ -596,7 +596,7 @@ pub fn snapshot(m: &Market, time: u64) -> Model {
     }
 }
 
-/// Actual physical cash remains in the isolated market subaccount. These writes
+/// Actual physical cash remains in the book's own escrow. These writes
 /// only reclassify funded cash between relay, orders, credit and stop claims.
 pub fn execute(
     m: &mut Market,
@@ -605,10 +605,12 @@ pub fn execute(
     refund_seed: bool,
 ) -> (u64, u64, u32) {
     use crate::service as native;
+    // No auction on a book either of whose tokens is short.
+    native::require_book(m);
     let original = snapshot(m, native::now());
     let p = plan(&original, seed.as_ref());
     if let Some(seed) = &seed {
-        native::take(
+        crate::ledger::take(
             owner,
             m.id,
             if seed.sell { m.base } else { m.quote },
@@ -620,6 +622,7 @@ pub fn execute(
             continue;
         }
         PoolTable::read_write().put(book).unwrap();
+        crate::outbox::level(book);
         if !book.active {
             BookTable::read_write().erase(&(
                 book.market,
@@ -633,14 +636,7 @@ pub fn execute(
             native::put_loan(g);
             let c = mul(g.units, g.collateral_unit);
             let d = mul(g.units, g.face_unit);
-            crate::Wrapper::emit().history().liquidated(
-                m.id,
-                g.long,
-                g.price,
-                c,
-                d,
-                g.original_surplus,
-            );
+            crate::outbox::liquidated(m.id, g.long, g.price, c, d, g.original_surplus, g.original_units);
             crate::candles::record(m.id, g.long, c, d + g.original_surplus, native::now());
         }
     }
@@ -677,30 +673,23 @@ pub fn execute(
                     native::priority(pool.sell_base, pool.trigger),
                 ));
                 StopPoolTable::read_write().put(&pool).unwrap();
+                crate::outbox::stop_batch(m.id, pool.id, id, p.totals[side], p.output[side], refund);
             }
         }
         if p.used[side] > 0 {
-            crate::Wrapper::emit().history().stoptraded(
-                m.id,
-                side == 0,
-                p.used[side],
-                p.output[side],
-                id,
-                p.margin_first,
-                p.work,
-            );
+            crate::outbox::stop_traded(m.id, side == 0, p.used[side], p.output[side], id, p.margin_first, p.work);
             crate::candles::record(m.id, side == 0, p.used[side], p.output[side], native::now());
         }
     }
     if let Some(seed) = &seed {
-        native::give(
+        crate::ledger::give(
             owner,
             m.id,
             if seed.sell { m.quote } else { m.base },
             p.seed_output,
         );
         if refund_seed {
-            native::give(
+            crate::ledger::give(
                 owner,
                 m.id,
                 if seed.sell { m.base } else { m.quote },
@@ -708,13 +697,7 @@ pub fn execute(
             );
         }
         if p.seed_used > 0 {
-            crate::Wrapper::emit().history().traded(
-                m.id,
-                owner,
-                seed.sell,
-                p.seed_used,
-                p.seed_output,
-            );
+            crate::outbox::traded(m.id, seed.sell, p.seed_used, p.seed_output);
             crate::candles::record(m.id, seed.sell, p.seed_used, p.seed_output, native::now());
         }
     }

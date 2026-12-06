@@ -59,10 +59,36 @@ add_test(
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p web-crypto
 )
 
+# The exchange's tests that need no chain, run natively: the service's
+# arithmetic, planner and fuzz tests, its query service's, and the crate the
+# service and the client plugin share (Exchange-host-tests); the client
+# plugin with a scripted host, and the terminal view (Exchange-client-tests).
+# Its chain tests are rs-test-Exchange (packages/CMakeLists.txt).
+execute_process(COMMAND rustc -vV OUTPUT_VARIABLE RUSTC_VERSION_VERBOSE ERROR_QUIET)
+string(REGEX MATCH "host: ([^\n]+)" _rust_host "${RUSTC_VERSION_VERBOSE}")
+set(RUST_HOST_TRIPLE "${CMAKE_MATCH_1}")
+set(exchange_tests)
+if(RUST_HOST_TRIPLE)
+    set(EXCHANGE_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Exchange)
+    add_test(
+        NAME Exchange-host-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/exchange-tests --target ${RUST_HOST_TRIPLE} -p exchange -p r-exchange -p exchange-core
+    )
+    add_test(
+        NAME Exchange-client-plugin-tests
+        COMMAND cargo test -r --manifest-path ${EXCHANGE_SOURCE}/client-plugin/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/exchange-tests/client --target ${RUST_HOST_TRIPLE} --workspace
+    )
+    add_test(
+        NAME Exchange-cli-view-tests
+        COMMAND cargo test -r --manifest-path ${EXCHANGE_SOURCE}/cli-view/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/exchange-tests/client --target ${RUST_HOST_TRIPLE}
+    )
+    set(exchange_tests Exchange-host-tests Exchange-client-plugin-tests Exchange-cli-view-tests)
+endif()
+
 include(ProcessorCount)
 ProcessorCount(NPROC)
 if(NPROC)
-    set_tests_properties(rs-tests plugin-web-crypto-tests PROPERTIES PROCESSORS ${NPROC})
+    set_tests_properties(rs-tests plugin-web-crypto-tests ${exchange_tests} PROPERTIES PROCESSORS ${NPROC})
 endif()
 
 # ---------------------------------------------------------------------------

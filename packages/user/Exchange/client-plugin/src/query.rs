@@ -50,6 +50,46 @@ pub fn open(market: u64, rows: u32) -> String {
     )
 }
 
+/// The user's history at the exchange, the newest first; `market` 0: of
+/// every market.
+pub fn history(user: &str, market: u64, reach: &Reach) -> Result<String, String> {
+    if user.is_empty() || !user.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        return Err("not an account".to_string());
+    }
+    let of = if market == 0 { String::new() } else { format!(", market:{market}") };
+    Ok(format!(
+        r#"query{{history(user:"{user}"{of}, first:{}{}){{edges{{cursor node{{eventId market kind side price amount other item time blockNum}}}} {PAGE_INFO}}}}}"#,
+        reach.first,
+        after(reach.after)?
+    ))
+}
+
+/// A history row of an answer.
+pub fn activity_of(v: &Value) -> logic::RawActivity {
+    logic::RawActivity {
+        id: v["eventId"].as_str().map(str::to_string).unwrap_or_else(|| n64(&v["eventId"]).to_string()),
+        kind: n64(&v["kind"]) as u8,
+        side: v["side"] == true,
+        price: n64(&v["price"]),
+        amount: n64(&v["amount"]),
+        other: n64(&v["other"]),
+        item: n64(&v["item"]),
+        time: n64(&v["time"]),
+        block: n64(&v["blockNum"]) as u32,
+    }
+}
+
+/// The first rows of the list of markets, and `open`'s fields for one
+/// market: one query, one block.
+pub fn enter(market: u64, rows: u32, first: u32) -> String {
+    let reach = Reach { first: rows, after: None };
+    format!(
+        r#"query{{markets(first:{first}){{edges{{cursor node{{{MARKET}}}}} {PAGE_INFO}}} market(id:{market}){{{MARKET}}} {} {}}}"#,
+        book_field("bids", market, true, &reach).unwrap_or_default(),
+        book_field("asks", market, false, &reach).unwrap_or_default()
+    )
+}
+
 pub fn book(market: u64, bid: bool, reach: &Reach) -> Result<String, String> {
     Ok(format!("query{{{}}}", book_field("book", market, bid, reach)?))
 }
@@ -80,6 +120,39 @@ pub fn candles(market: u64, interval: u32, reach: &Reach) -> Result<String, Stri
     ))
 }
 
+/// The user's trading balances in some tokens, with each token's details.
+pub fn funds(user: &str, tokens: &[u32]) -> Result<String, String> {
+    if user.is_empty() || !user.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        return Err("not an account".to_string());
+    }
+    let ids: Vec<String> = tokens.iter().map(u32::to_string).collect();
+    let details: Vec<String> = tokens.iter().map(|id| format!("t{id}: token(id:{id}){{id precision symbol}}")).collect();
+    Ok(format!(r#"query{{funds(user:"{user}", tokenIds:[{}]){{token held}} {}}}"#, ids.join(","), details.join(" ")))
+}
+
+/// Whether the exchange takes deposits of a token yet.
+pub fn token_offered(id: u32) -> String {
+    format!("query{{tokenOffered(id:{id}) token(id:{id}){{id precision symbol}}}}")
+}
+
+/// A stretch of what the user's positions would pay.
+pub fn claims(user: &str, first: u32, cursor: &str) -> Result<String, String> {
+    if user.is_empty() || !user.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        return Err("not an account".to_string());
+    }
+    // A claim's cursor has a colon in it: `o:7/1/90`.
+    let after = if cursor.is_empty() {
+        String::new()
+    } else if cursor.len() <= 64 && cursor.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/' || b == b':') {
+        format!(r#", after:"{cursor}""#)
+    } else {
+        return Err("not a cursor".to_string());
+    };
+    Ok(format!(
+        r#"query{{claims(user:"{user}", first:{first}{after}){{edges{{cursor node{{action market side price generation baseAmount quoteAmount}}}} {PAGE_INFO}}}}}"#
+    ))
+}
+
 pub fn token(id: u32) -> String {
     format!("query{{token(id:{id}){{id precision symbol}}}}")
 }
@@ -106,6 +179,23 @@ pub fn own(list: &str, user: &str, market: u64, reach: &Reach) -> Result<String,
     ))
 }
 
+/// The first rows of all five of the user's lists, in one query (so that
+/// they are of one block), with the figures the events are folded into.
+pub fn own_all(user: &str, first: u32) -> Result<String, String> {
+    if user.is_empty() || !user.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        return Err("not an account".to_string());
+    }
+    let list = |name: &str, fields: &str| format!(r#"{name}(user:"{user}", first:{first}){{edges{{node{{{fields}}}}} pageInfo{{hasNextPage}}}}"#);
+    Ok(format!(
+        "query{{{} {} {} {} {}}}",
+        list("orders", "market bid price generation shares debt levelOutgoing levelShares levelIndex active"),
+        list("stops", "generation market sellBase trigger status claimableInput claimableOutput originalInput"),
+        list("loans", "market long price generation units collateralUnit faceUnit active claimableSurplus"),
+        list("lenders", "market base shares"),
+        list("liquidity", "market shares"),
+    ))
+}
+
 // ---- answers ----
 
 /// An answer's `data`, or the service's word for why there is none.
@@ -126,7 +216,7 @@ pub fn num(v: &Value) -> u128 {
     }
 }
 
-fn n64(v: &Value) -> u64 {
+pub fn n64(v: &Value) -> u64 {
     num(v).min(u64::MAX as u128) as u64
 }
 

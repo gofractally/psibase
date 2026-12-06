@@ -67,20 +67,75 @@ fn pagination_native_funded_101st_market_is_accessible(chain: Chain) -> Result<(
     let native_count = chain.open::<_, MarketTable>().get_index_pk().iter().count();
     assert_eq!(native_count, 101);
     assert_eq!(native_market_balance(&chain, last, f.base), 2);
-    let private: Value = serde_json::from_str(&Wrapper::push_from(&chain, lp).snapshot(lp).get()?)?;
-    let public: Value =
-        serde_json::from_str(&chain.get(crate::SERVICE, "/markets?limit=200")?.text()?)?;
-    for snapshot in [&private, &public] {
-        let rows = snapshot["markets"].as_array().unwrap();
-        assert_eq!(rows.len(), 101);
-        assert!(rows.iter().any(|row| row["id"].as_u64() == Some(last)));
-    }
-    let point: Value = serde_json::from_str(
-        &chain
-            .get(crate::SERVICE, &format!("/market?market={last}"))?
-            .text()?,
-    )?;
-    assert_eq!(point["market"]["id"], last);
+    // The list of markets is a connection: a hundred rows a page, and the
+    // 101st on the next.
+    let first = asked(&chain, Some(lp), "{markets(first:100){edges{node{id}} pageInfo{hasNextPage endCursor}}}");
+    assert!(!was_refused(&first), "{first}");
+    let page = &first["data"]["markets"];
+    assert_eq!(page["edges"].as_array().unwrap().len(), 100);
+    assert_eq!(page["pageInfo"]["hasNextPage"], true);
+    let cursor = page["pageInfo"]["endCursor"].as_str().unwrap();
+    let rest = asked(&chain, Some(lp), &format!("{{markets(first:100, after:\"{cursor}\"){{edges{{node{{id}}}} pageInfo{{hasNextPage}}}}}}"));
+    let rows = rest["data"]["markets"]["edges"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(digits(&rows[0]["node"]["id"]), last.to_string());
+    assert_eq!(rest["data"]["markets"]["pageInfo"]["hasNextPage"], false);
+    // Asking for more than a page gives no more than a page.
+    let greedy = asked(&chain, Some(lp), "{markets(first:101){edges{node{id}}}}");
+    assert!(was_refused(&greedy) || greedy["data"]["markets"]["edges"].as_array().unwrap().len() <= 100, "{greedy}");
+    let point = asked(&chain, Some(lp), &format!("{{market(id:{last}){{id baseFunded}}}}"));
+    assert_eq!(digits(&point["data"]["market"]["id"]), last.to_string());
     audit(&chain);
+    Ok(())
+}
+
+/// From origin/exchange-solvent-routing (John Williamson): an issuer's
+/// recall of one token of a book pauses what would be paid in that token
+/// and nothing else. An order whose funds are the other token still cancels.
+#[psibase::test_case(packages("Exchange"))]
+fn review_reproduction_recalled_quote_still_cancels_base_order(chain: Chain) -> Result<(), Error> {
+    let f = setup_tokens(&chain, false, false)?;
+    Wrapper::push_from(&chain, account!("alice"))
+        .limit(f.market, false, 110, 1_000)
+        .get()?;
+    Wrapper::push_from(&chain, account!("bob"))
+        .limit(f.market, true, 90, 9_000)
+        .get()?;
+    let quote_cash = native_market_balance(&chain, f.market, f.quote);
+    let base_cash = native_market_balance(&chain, f.market, f.base);
+    Tokens::push_from(&chain, account!("issuer"))
+        .recall(
+            f.quote,
+            book_of(f.market),
+            quote_cash.into(),
+            "issuer recall".into(),
+        )
+        .get()?;
+    let deficits = [(f.market, f.quote, quote_cash)];
+    audit_with_deficits(&chain, &deficits);
+    let (refund, paid) = Wrapper::push_from(&chain, account!("alice"))
+        .cancel(f.market, false, 110)
+        .get()?;
+    assert_eq!((refund, paid), (1_000, 0));
+    assert_eq!(
+        native_market_balance(&chain, f.market, f.base),
+        base_cash - 1_000
+    );
+    assert_eq!(native_market_balance(&chain, f.market, f.quote), 0);
+    let before = state(&chain);
+    assert!(Wrapper::push_from(&chain, account!("bob"))
+        .cancel(f.market, true, 90)
+        .trace
+        .error
+        .is_some());
+    assert_eq!(state(&chain), before, "insolvent quote order stays open");
+    // Nothing new is committed to a book either of whose tokens is short.
+    assert!(Wrapper::push_from(&chain, account!("alice"))
+        .limit(f.market, false, 110, 1_000)
+        .trace
+        .error
+        .is_some());
+    assert_eq!(state(&chain), before);
+    audit_with_deficits(&chain, &deficits);
     Ok(())
 }
