@@ -18,6 +18,8 @@
 # node yourself (`kill $(cat <chain-dir>/psinode.pid)`) before running it
 # again for the same directory.
 #   BUILD  the build directory (default ~/psibase-tokens2-build)
+#   PSINODE_BIN  the node to start (default the build's C++ psinode; the Rust
+#                node is PSINODE_BIN=<path>/psinode-rs: see boot-chain.sh)
 #   PSIBASE_HOST  the network's host name (default psibase.localhost); give each
 #                 test network its own, e.g. mynet.localhost, so a browser's
 #                 passkeys and cookies for one are not offered to another
@@ -44,19 +46,19 @@ refuse() { echo "demo-chain.sh: $1" >&2; exit 3; }
 # (Compared with the directory as it is named and as it resolves: /tmp is /private/tmp on a Mac.)
 REAL=$( (cd "$CHAIN" 2>/dev/null && pwd -P) || echo "$CHAIN")
 RUNNING=$(ps -axo pid=,command= | awk -v dir="${CHAIN%/}" -v real="$REAL" -v host="$HOST" '
-    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode") next
+    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode" && exe != "psinode-rs") next
       for (i = 3; i <= NF; i++) {
           d = $i; sub(/\/+$/, "", d)
           if (d == dir || d == real) { print "pid " $1 " runs with the directory " $i; next }
           if (($i == "--host" && $(i + 1) == host) || $i == "--host=" host) { print "pid " $1 " runs with --host " host; next }
       } }')
-[ -z "$RUNNING" ] || refuse "a psinode is running for this chain ($(echo "$RUNNING" | head -1)): stop it yourself, or choose another directory and host; nothing was removed"
+[ -z "$RUNNING" ] || refuse "a node is running for this chain ($(echo "$RUNNING" | head -1)): stop it yourself, or choose another directory and host; nothing was removed"
 # (lsof exits 1 when nothing listens, which is the usual case.)
 LISTENING=$( (lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true) | awk 'NR > 1 { print $1 " (pid " $2 ")"; exit }')
 [ -z "$LISTENING" ] || refuse "port $PORT is in use by $LISTENING: stop it yourself, or choose another port; nothing was removed"
 # The directory of a chain that is not running: wiped, as this script says it does.
 rm -rf "$CHAIN"
-bash "$HERE/../page-load/boot-chain.sh" "$BUILD" "$PORT" "$CHAIN" 2>&1 | tail -6
+bash "$HERE/../page-load/boot-chain.sh" "$BUILD" "$PORT" "$CHAIN" 2>&1 | tail -7
 cd "$BUILD"
 P() { ./rust/release/psibase "$@" -a "http://$HOST/" --proxy "unix:$CHAIN/socket"; }
 P install --package-source share/psibase/packages --local -y XIndex XEvents 2>&1 | tail -1

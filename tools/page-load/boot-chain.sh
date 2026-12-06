@@ -3,7 +3,8 @@
 #
 #   boot-chain.sh <build-dir> [port] [chain-dir]
 #
-# Starts psinode from <build-dir> on https://$PSIBASE_HOST:<port> (default host
+# Starts the node (psinode from <build-dir>, or the one PSINODE_BIN names,
+# e.g. the Rust node psinode-rs) on https://$PSIBASE_HOST:<port> (default host
 # psibase.localhost; port
 # 8553) in <chain-dir> (default: a new directory under /tmp), boots DevDefault,
 # installs the sign-up service with its development provider (no identity
@@ -51,13 +52,13 @@ fi
 # (Compared with the directory as it is named and as it resolves: /tmp is /private/tmp on a Mac.)
 REAL=$( (cd "$DIR" 2>/dev/null && pwd -P) || echo "$DIR")
 RUNNING=$(ps -axo pid=,command= | awk -v dir="$DIR" -v real="$REAL" -v host="$HOST" '
-    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode") next
+    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode" && exe != "psinode-rs") next
       for (i = 3; i <= NF; i++) {
           d = $i; sub(/\/+$/, "", d)
           if (d == dir || d == real) { print "pid " $1 " runs with the directory " $i; next }
           if (($i == "--host" && $(i + 1) == host) || $i == "--host=" host) { print "pid " $1 " runs with --host " host; next }
       } }')
-[ -z "$RUNNING" ] || refuse "a psinode is running for this chain ($(echo "$RUNNING" | head -1)): choose a new name and host, or stop it yourself"
+[ -z "$RUNNING" ] || refuse "a node is running for this chain ($(echo "$RUNNING" | head -1)): choose a new name and host, or stop it yourself"
 # (lsof exits 1 when nothing listens, which is the usual case: that must not end the script.)
 LISTENING=$( (lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true) | awk 'NR > 1 { print $1 " (pid " $2 ")"; exit }')
 [ -z "$LISTENING" ] || refuse "port $PORT is in use by $LISTENING: choose another port, or stop it yourself"
@@ -78,9 +79,18 @@ if [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; then
     [ -s "$CERT" ] || { echo "could not make a certificate for $HOST" >&2; exit 1; }
     echo "made a certificate for $HOST and *.$HOST"
 fi
-mkdir -p "$DIR"
 cd "$BUILD"
-[ -x ./psinode ] && [ -x ./rust/release/psibase ] || { echo "no psinode / psibase in $BUILD" >&2; exit 1; }
+BUILD=$(pwd -P)
+# PSINODE_BIN: the node to start (default ./psinode of the build directory,
+# the C++ node). The Rust node is PSINODE_BIN=<path>/psinode-rs: it takes the
+# same options as they are given here; a binary that is not in an
+# installation finds the node-local services (share/psibase) through
+# PSINODE_RS_PREFIX, which is set to the build directory unless the caller
+# set it. Node and packages must be of one commit.
+NODE=${PSINODE_BIN:-./psinode}
+[ -x "$NODE" ] && [ -x ./rust/release/psibase ] || { echo "no node at $NODE / no psibase in $BUILD" >&2; exit 1; }
+case "$(basename "$NODE")" in psinode-rs*) export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$BUILD};; esac
+mkdir -p "$DIR"
 
 # A node with a listener starts only if it has an admin passkey or is given a
 # one-time password to enrol one with (gofractally/psibase#2395). A fresh
@@ -88,13 +98,14 @@ cd "$BUILD"
 # It is printed at the end with the admin page's address; it is good once.
 : "${PSIBASE_ADMIN_ENROLL_PASSWORD:=$(python3 -c "import secrets;print('-'.join(secrets.token_hex(3) for _ in range(4)))")}"
 export PSIBASE_ADMIN_ENROLL_PASSWORD
-nohup ./psinode "$DIR" --producer prod --host $HOST \
+nohup "$NODE" "$DIR" --producer prod --host $HOST \
     --listen "https://127.0.0.1:$PORT" --listen "$DIR/socket" \
     --tls-cert "$CERT" --tls-key "$KEY" ${PSINODE_ARGS:-} > "$DIR/node.log" 2>&1 &
 PID=$!
 echo $PID > "$DIR/psinode.pid"
 for _ in $(seq 1 60); do [ -S "$DIR/socket" ] && break; sleep 0.5; done
-kill -0 $PID 2>/dev/null || { echo "psinode did not start; see $DIR/node.log" >&2; exit 1; }
+kill -0 $PID 2>/dev/null || { echo "$NODE did not start; see $DIR/node.log" >&2; exit 1; }
+[ -S "$DIR/socket" ] || { echo "$NODE (pid $PID) made no socket at $DIR/socket in 30 s; see $DIR/node.log" >&2; exit 1; }
 
 P() { ./rust/release/psibase "$@" --proxy "unix:$DIR/socket"; }
 API="-a http://$HOST/"
@@ -125,6 +136,7 @@ A -X PUT "http://x-http.$HOST/identity_gate" -H "Content-Type: application/json"
 echo "signup status: $(curl -sS $R "https://x-signup.$HOST:$PORT/status")"
 echo "chain: $DIR"
 echo "pid:   $PID"
+echo "node:  $NODE"
 echo "url:   https://$HOST:$PORT"
 echo "admin: https://x-admin.$HOST:$PORT   one-time password: $PSIBASE_ADMIN_ENROLL_PASSWORD"
 echo "$PSIBASE_ADMIN_ENROLL_PASSWORD" > "$DIR/admin-enroll-password.txt"
