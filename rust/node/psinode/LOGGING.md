@@ -117,8 +117,10 @@ thread scopes, which any crate that depends on `psinode-config` can use;
 
 Things a filter or a JSON reader might not expect, all C++ behaviour and
 kept: a logger's filter never sees `Message`; the `{Json}` format has no
-`Channel`, no `Service`, and never prints `PeerId` (it reads it as
-`unsigned`; it is an `int`).
+`Channel`, no `Service`, never prints `PeerId` (it reads it as
+`unsigned`; it is an `int`), and puts a newline after the `Bytes` and `Time`
+members of `Response` (`std::endl`, `log.cpp:338`, `:342`), so a file of
+`{Json}` records is not one record a line.
 
 ## 3. Filters
 
