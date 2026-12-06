@@ -159,6 +159,10 @@ impl Settings {
                 // and its limits. Sockets subscribe through the HTTP
                 // server.
                 "ui-events" | "max-websockets" | "socket-lag-budget" if http => {}
+                // The host files node-local services read (`mounts.rs`,
+                // `MOUNTS.md`). Without those services nothing can call
+                // `readFile`, and the mounts are not made.
+                "mount" if http => {}
                 // The health record (`http.rs`, `psinode_http::health`):
                 // its length and whether it is kept.
                 "health-span" | "health-recorder" if http => {}

@@ -10,8 +10,9 @@
 //! of them; a file is at
 //! `<root>/<service>/files|pending/<first two characters>/<name>`.
 //!
-//! No node sets `SystemContext::files` (mounts and the node's own serving
-//! of files are the rest of T29); `psitest` does.
+//! No node sets `SystemContext::files` (the node's own serving of files is
+//! the rest of T29; the host files a node lets services read are
+//! `mount.rs`); `psitest` does.
 
 use psibase::AccountNumber;
 use std::io::Write;

@@ -325,7 +325,7 @@ is tested (see "Results", 4).
 | `kvGet`, `kvGreaterEqual`, `kvLessThan`, `kvMax` | 1078-1142 | `matchKeySize` is checked before the handle. The found key is returned without the handle's prefix. |
 | `checkoutSubjective`, `commitSubjective`, `abortSubjective` | 1152-1164 | The database layer's sections. Not gated by mode: a chain service in a transaction can open one (and cannot open a node-local database in it). |
 | `socketOpen`, `socketSend`, `socketSetFlags`, `socketSubscribe` | 1166-1216, 1258-1278 | The three precondition checks each, with the C++ texts. Then: `socketOpen` validates its arguments and gives them to the `socket_open` callback of the database (the HTTP side's connector), which makes a socket that is added to the socket set under the calling context's close lock; without a callback or a socket set it returns `-52`. `socketSubscribe` returns `-52` without validating the subscription; `socketSend` and `socketSetFlags` fail with "this node has no sockets" in a node that has none. A chain service never gets past the `isLocal` check. |
-| `readFile` | 1280-1313 | Checks, then clears the result (no mounts). |
+| `readFile` | 1280-1313 | Checks, then the file under the node's mounts (`mount.rs`), or -1. Stricter than the C++ in what it reads: `../psinode/MOUNTS.md`. |
 | `emitEvent` | 1218-1229 | Order: aborting, kind, mode, size (2,591 bytes), then the block's counter. |
 | `fileAppend` ... `fileRead` | 1334-1372 | `filesOf`'s checks, then "This node has no file store". |
 | `eventsRegion`, `eventsWait` | 1244-1256 | `indexerOf`'s checks, then "Events are indexed on the indexer's thread only" outside the indexer's context. In it: the region and the wait of `event_indexer.rs` ("Events" below). |

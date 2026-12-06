@@ -433,7 +433,8 @@ them by those headers alone.
 
 ## Not ported (each answers as a node without it)
 
-* `sendFile` bodies and the file store, mounts and `readFile` (T29): a
+* `sendFile` bodies and the file store (T29; mounts and `readFile` are
+  there: `../psinode/MOUNTS.md`): a
   file reply is "The file is not on this node" (404), as the C++ answers
   for a file it does not have.
 * TLS for outgoing requests (`socketOpen` with `tls`): the socket fails

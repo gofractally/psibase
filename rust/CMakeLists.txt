@@ -342,6 +342,23 @@ foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limi
     )
 endforeach()
 
+# Mounts and readFile (rust/node/psinode/MOUNTS.md): psinode-rs with the
+# harness's default config and with mounts of the script's own, files read
+# through x-admin over HTTP and refused outside the mounts, x-basic's
+# password file. psinode/live/mounts_live.py; its scratch directory is in
+# /tmp and removed when it ends.
+add_test(
+    NAME rust-node-live-mounts
+    COMMAND ${rust_node_ci} mounts --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+            --psinode-rs ${rust_node_tools}/psinode-rs --out ${CMAKE_BINARY_DIR}/rust-node-live/mounts --time-limit 1400
+)
+set_tests_properties(rust-node-live-mounts PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 1800
+)
+
 # The ignored tests of psinode-net/tests/live.rs, run by
 # psinode-net/live/p2p_live.py against a C++ node it boots. The script
 # builds the test with cargo; the arguments name the target directory.

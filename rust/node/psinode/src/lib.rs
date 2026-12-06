@@ -25,6 +25,7 @@
 //! | [`http`] | the HTTP server (`psinode-http`) as a part of the run loop: `main.cpp:1716-1749`, `:2356-2393` |
 //! | [`settings`] | what the node does with its options, and which it does not act on yet |
 //! | [`logging`] | the node's log through the configured loggers (`log.cpp`, in `psinode-config`) |
+//! | [`mounts`] | `--mount`: the host files services may read (`MOUNTS.md`) |
 //! | [`status`] | the status report, the status endpoint, the state dump |
 //! | [`options`], [`program_options`], [`listen`], [`ip`], [`config`], [`startup`] | the command line, the config file, the host configuration: the crate `psinode-options`, under the names they had when they were modules here |
 //!
@@ -37,6 +38,7 @@ pub mod consensus_record;
 pub mod http;
 pub mod logging;
 pub mod load_snapshot;
+pub mod mounts;
 pub mod node;
 pub mod peer_manager;
 pub mod producer;

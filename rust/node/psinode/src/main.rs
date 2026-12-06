@@ -103,7 +103,7 @@ fn main() -> ExitCode {
         Some(path) => {
             psinode::run::run_dump(&settings, &startup.current_dir_join(path), &options.rust.dump_dbs).map(|()| 0)
         }
-        None => {
+        None => psinode::mounts::install(&options, &startup, &settings).and_then(|()| {
             // With the node-local services the HTTP server has the unix
             // sockets; without them the status endpoint does.
             let mut subsystems: Vec<Box<dyn psinode::run::Subsystem>> = Vec::new();
@@ -113,7 +113,7 @@ fn main() -> ExitCode {
                 }));
             }
             psinode::run::run(&options, &startup, &settings, &env.config_template_path(), subsystems)
-        }
+        }),
     });
     let code = match result {
         Ok(code) => code,
