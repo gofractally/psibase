@@ -227,6 +227,18 @@ pub fn needs_recovery(path: &Path) -> bool {
     path.join(FORMAT_FILE).exists() && !engine::Database::closed_cleanly(path)
 }
 
+/// Waits until no writer holds the store at `path` (the engine's directory)
+/// or `timeout` has passed; true when none does. For a node that is started
+/// right after its last process was killed: the operating system can give a
+/// dead process's file locks up an instant after the process is reaped
+/// (Linux closes an exiting task's files from a work queue), and an open
+/// made in that instant is refused as locked although nobody holds the
+/// store. A store that does not exist is not held. The engine's
+/// `Database::wait_unlocked`.
+pub fn wait_unlocked(path: &Path, timeout: std::time::Duration) -> bool {
+    engine::Database::wait_unlocked(path, timeout)
+}
+
 /// C++ `open_mode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenMode {
@@ -1781,7 +1793,7 @@ impl Database {
     }
     /// The segment size and the compactor's thresholds in force, from the
     /// store's health figures (what the compactor's next pass goes by; psitri
-    /// 5fa82ca0). `None`: the store is closed.
+    /// 4d2d8ae3). `None`: the store is closed.
     pub fn store_sizes(&self) -> Option<StoreSizes> {
         let h = self.view.state.engine.as_ref()?.health().ok()?;
         Some(StoreSizes {

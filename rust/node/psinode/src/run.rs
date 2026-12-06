@@ -140,6 +140,10 @@ pub trait Running {
     fn stop(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }
 
+/// How long a starting node waits for a store that is locked before it tries
+/// to open it all the same.
+const STORE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Opens (or creates) the database of the node as the C++ does
 /// (`SharedDatabase database{db_path, {...}, open_mode::resize}`), and says
 /// what the C++ says about it. A store whose last writer did not close it
@@ -147,7 +151,18 @@ pub trait Running {
 pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDatabase), String> {
     let dir = &settings.database;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let recovering = psinode_storage::needs_recovery(&dir.join("state"));
+    // A node restarted right after its last process was killed can find the
+    // store locked for an instant by nobody that exists (see
+    // `psinode_storage::wait_unlocked`). Wait for that, for a bounded time; a
+    // store another process really holds is still refused by the open below,
+    // which says so.
+    let state = dir.join("state");
+    if !psinode_storage::wait_unlocked(&state, STORE_LOCK_WAIT) {
+        log::warn!(target: "psinode",
+            "The database is still locked after {} s; another process may be using it",
+            STORE_LOCK_WAIT.as_secs());
+    }
+    let recovering = psinode_storage::needs_recovery(&state);
     if recovering {
         // The C++ node recovers without a word; this line is the Rust node's.
         log::info!(target: "psinode", "The database was not shut down cleanly; recovering it");

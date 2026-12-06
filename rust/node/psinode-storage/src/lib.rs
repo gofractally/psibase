@@ -45,6 +45,7 @@
 //! not ported. See `NOTES.md`.
 
 pub mod accounting;
+pub mod layout;
 pub mod memory;
 mod psitri_storage;
 
@@ -52,6 +53,7 @@ pub use psitri_storage::{
     capped_store_warning, local_root_of, needs_recovery, prefix_end, AddressSpaceInfo, CacheRoot, Database, DatabaseConfig, Delta, Durability, Error, FullInfo,
     HealthLimitKind, HealthReader, LocalTransaction, Mark, PriorShutdown, SegmentHealth, StoreHealth,
     OpenMode, OwnedWriter, ReadSession, Result, SharedRoot, StoreSizes, UsageInfo, WriteSession,
+    wait_unlocked,
     CACHE_ROOT_INDEX, COUNT_KEY, FORMAT_FILE, IDENTITY, IDENTITY_KEY, INIT_FILE, LOCAL_ROOT_INDEX,
     MAX_ROOT_LIST, OWNED_ROOT_INDEX, TOP_ROOT_INDEX,
 };
