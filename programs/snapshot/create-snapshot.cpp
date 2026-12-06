@@ -7,6 +7,7 @@
 
 #include <psibase/KvMerkle.hpp>
 #include <psibase/SnapshotHeader.hpp>
+#include <psibase/SnapshotThreshold.hpp>
 #include <psibase/db.hpp>
 #include <psibase/tester.hpp>
 #include <psibase/testerApi.hpp>
@@ -299,20 +300,9 @@ int main(int argc, const char* const* argv)
          {
             std::cerr << "No chain" << std::endl;
          }
-         std::size_t threshold;
-         if (const auto* bft = std::get_if<psibase::BftConsensus>(&status->consensus.current.data))
-         {
-            threshold = (bft->producers.size() + 2) / 3;
-         }
-         else if (const auto* cft =
-                      std::get_if<psibase::CftConsensus>(&status->consensus.current.data))
-         {
-            threshold = 1;
-         }
-         else
-         {
-            psibase::abortMessage("Invalid consensus");
-         }
+         // (n + 2) / 3 for BFT, 1 for CFT: what load-snapshot and the node
+         // ask for (psibase/SnapshotThreshold.hpp)
+         std::size_t threshold = psibase::snapshot::signatureThreshold(status->consensus.current);
          if (snapshot.state && snapshot.state->signatures.size() >= threshold)
          {
             footer.signatures = std::move(snapshot.state->signatures);
