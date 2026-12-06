@@ -22,6 +22,7 @@
 //   private to packages/local/XPeers/src/XPeers.cpp. They are declared again
 //   below, member for member.
 #include <psibase/ConsensusRecord.hpp>
+#include <psibase/ForkDb.hpp>
 #include <psibase/SnapshotHeader.hpp>
 #include <psibase/SnapshotThreshold.hpp>
 #include <psibase/bft.hpp>
@@ -1009,7 +1010,8 @@ namespace
 // doc/consensus/vectors/snapshot-signature-threshold.json: how many distinct
 // current producers must have signed a state checksum, for each algorithm and
 // each number of producers from 1 to 10 (gofractally/psibase#2424). The
-// function is the one load-snapshot uses; the Rust node's test
+// function is the one load-snapshot and create-snapshot use, and the node's
+// ProducerSet::weak_threshold is held to the same file; the Rust node's test
 // (psinode/tests/snapshot_threshold_vector.rs) reads the same file.
 TEST_CASE("snapshot vectors: how many producers must have signed a state checksum", "[vectors]")
 {
@@ -1044,6 +1046,17 @@ TEST_CASE("snapshot vectors: how many producers must have signed a state checksu
       }
       CHECK(snapshot::signatureThreshold(consensus) ==
             static_cast<std::size_t>(number(v, "threshold")));
+      // the node, for a snapshot it is sent or sends (distinct names: its
+      // set is by name)
+      auto named = std::visit([](const auto& c) { return c.producers; }, consensus.data);
+      for (std::size_t i = 0; i < named.size(); ++i)
+         named[i].name = AccountNumber{i + 1};
+      if (std::holds_alternative<BftConsensus>(consensus.data))
+         CHECK(ProducerSet{ConsensusData{BftConsensus{named}}}.weak_threshold() ==
+               static_cast<std::size_t>(number(v, "threshold")));
+      else
+         CHECK(ProducerSet{ConsensusData{CftConsensus{named}}}.weak_threshold() ==
+               static_cast<std::size_t>(number(v, "threshold")));
    }
    CHECK(bft == 10);
    CHECK(cft == 10);
