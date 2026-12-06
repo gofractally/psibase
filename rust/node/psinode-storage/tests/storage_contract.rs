@@ -258,7 +258,7 @@ fn large_opaque_value_foreign_roots_and_read_only_reopen() {
         "database is read-only"
     );
     assert_eq!(
-        message(reader.set_local_root(root.clone())),
+        message(reader.begin_local().map(|_| ())),
         "database is read-only"
     );
     assert_eq!(message(reader.require_writable()), "database is read-only");
@@ -290,7 +290,8 @@ fn clone_does_not_publish_or_observe_parent_changes() {
         cw.set_top_root(copy).unwrap();
         let mut local = cw.get_local_root();
         put(&cw, &mut local, b"local", b"clone");
-        cw.set_local_root(local).unwrap();
+        let held = cw.begin_local().unwrap().expect("the clone's local root has no writer");
+        cw.commit_local(held, local).unwrap();
         assert_eq!(
             get(&w, &w.get_top_root(), b"head"),
             b"one",
@@ -324,7 +325,8 @@ fn the_local_root_is_published_beside_the_top_root() {
         let w = db.start_write_session();
         let mut local = w.get_local_root();
         put(&w, &mut local, b"node", b"local");
-        w.set_local_root(local).unwrap();
+        let held = w.begin_local().unwrap().expect("the local root has no writer");
+        w.commit_local(held, local).unwrap();
         assert_eq!(get(&w, &w.get_top_root(), b"node"), b"<missing>");
         assert_eq!(get(&w, &w.get_top_root(), IDENTITY_KEY), IDENTITY);
     }

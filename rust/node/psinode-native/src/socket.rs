@@ -269,6 +269,10 @@ pub trait Socket {
     /// Called on shutdown. Drops whatever the socket holds of its
     /// connection.
     fn abandon(&self) {}
+    /// Flags of this socket were changed (after the change was applied to
+    /// [`SocketBase`]). Only a stand-in for a socket of another thread
+    /// ([`Sockets::set_foreign`]) does anything with it.
+    fn flags_applied(&self, _mask: u32, _value: u32) {}
 
     /// \pre `closed` is true, `close_locks == 0`, and either `force_close`
     /// or `auto_closing` is true.
@@ -398,6 +402,7 @@ impl SocketAutoCloseSet {
     /// Releases every lock of the set. `message`: why the context ended, if
     /// it failed; a socket that closes because of this passes it on.
     pub fn close(&self, _writer: &Writer, parent: &Sockets, message: Option<&str>) {
+        parent.release_foreign(message);
         let mut to_close = Vec::new();
         {
             let inner = parent.inner.borrow();
@@ -477,6 +482,68 @@ fn check_socket_flags(sock: &SocketBase) -> i32 {
     }
 }
 
+/// What a socket set that does not hold a socket does with an operation
+/// on it when the socket lives in another thread's set
+/// ([`Sockets::set_foreign`]): plain data for that thread.
+pub enum Foreign {
+    /// `socketSend`. `head`: the head block of the sending run, taken when
+    /// it sent.
+    Send {
+        fd: i32,
+        data: Vec<u8>,
+        flags: u32,
+        head: Option<BlockStamp>,
+    },
+    /// `socketSetFlags`, when it takes effect for the socket's thread: at
+    /// once (or when the section that made it is published), unless the
+    /// context that made it holds the socket with `lockClose`; then when
+    /// it lets go (the flag is cleared, or the context ends: `message` is
+    /// why, if it failed). `lockClose` itself is never in `mask`: the lock
+    /// is kept where the context runs, and the owning thread sees the
+    /// changes when it is released, which is when they can first take
+    /// effect there (a socket whose `autoClose` is set under the lock
+    /// closes when the lock goes).
+    Flags {
+        fd: i32,
+        mask: u32,
+        value: u32,
+        message: Option<String>,
+    },
+}
+
+/// Gives an operation to the thread that owns the socket.
+pub type ForeignSink = Rc<dyn Fn(Foreign)>;
+
+/// Stands for a socket of another thread in a change of flags.
+struct ForeignSocket {
+    base: SocketBase,
+    fd: i32,
+    /// What the change does to the context's lock (`lockClose`), if
+    /// anything.
+    lock: Option<bool>,
+    sockets: Weak<Sockets>,
+}
+
+impl Socket for ForeignSocket {
+    fn base(&self) -> &SocketBase {
+        &self.base
+    }
+    fn can_auto_close(&self) -> bool {
+        true
+    }
+    fn send(self: Rc<Self>, _writer: &Writer, _data: &[u8], _flags: u32) -> Result<()> {
+        Err(Error::msg("a stand-in for a socket of another thread is not sent to"))
+    }
+    fn info(&self) -> SocketInfo {
+        unreachable!("a stand-in has no row")
+    }
+    fn flags_applied(&self, mask: u32, value: u32) {
+        if let Some(sockets) = self.sockets.upgrade() {
+            sockets.foreign_flags_applied(self.fd, self.lock, mask & 0xff & !socket_flags::LOCK_CLOSE, value);
+        }
+    }
+}
+
 struct Inner {
     sockets: Vec<Option<Rc<dyn Socket>>>,
     available: Vec<bool>,
@@ -525,6 +592,15 @@ pub fn thread_socket_base(n: u32) -> i32 {
 pub struct Sockets {
     pub shared_db: SharedDatabase,
     inner: RefCell<Inner>,
+    /// Set in the set of a thread whose services may name sockets that
+    /// live in another thread's set (the thread that executes blocks: the
+    /// sockets of requests live with the thread that serves HTTP). A number
+    /// that is not in this set is then that thread's: `send` and
+    /// `set_flags` become messages to it and answer 0.
+    foreign: RefCell<Option<ForeignSink>>,
+    /// Changes of flags of sockets of another thread that wait for the
+    /// context's lock on the socket to be released: `(fd, mask, value)`.
+    foreign_held: RefCell<Vec<(i32, u32, u32)>>,
     this: Weak<Sockets>,
 }
 
@@ -550,8 +626,92 @@ impl Sockets {
                 stopped: false,
                 base: 0,
             }),
+            foreign: RefCell::new(None),
+            foreign_held: RefCell::new(Vec::new()),
             this: this.clone(),
         }))
+    }
+
+    /// See the field `foreign`. `None` takes it away (the other thread has
+    /// ended).
+    pub fn set_foreign(&self, sink: Option<ForeignSink>) {
+        *self.foreign.borrow_mut() = sink;
+    }
+
+    fn foreign_socket(&self, fd: i32, lock: Option<bool>) -> Option<Rc<ForeignSocket>> {
+        if fd < SocketRow::UNRESERVED_START || self.foreign.borrow().is_none() {
+            return None;
+        }
+        let base = SocketBase::new();
+        base.id.set(fd);
+        Some(Rc::new(ForeignSocket {
+            base,
+            fd,
+            lock,
+            sockets: self.this.clone(),
+        }))
+    }
+
+    /// A change of flags of a socket of another thread has taken effect
+    /// here. See [`Foreign::Flags`].
+    fn foreign_flags_applied(&self, fd: i32, lock: Option<bool>, mask: u32, value: u32) {
+        let Some(sink) = self.foreign.borrow().clone() else {
+            return;
+        };
+        let value = value & mask;
+        let send = {
+            let mut held = self.foreign_held.borrow_mut();
+            let pos = held.iter().position(|h| h.0 == fd);
+            match (lock, pos) {
+                (Some(true), None) => {
+                    held.push((fd, mask, value));
+                    None
+                }
+                (Some(true) | None, Some(pos)) => {
+                    let h = &mut held[pos];
+                    h.1 |= mask;
+                    h.2 = (h.2 & !mask) | value;
+                    None
+                }
+                (Some(false), Some(pos)) => {
+                    let h = held.remove(pos);
+                    Some((h.1 | mask, (h.2 & !mask) | value))
+                }
+                (Some(false) | None, None) => Some((mask, value)),
+            }
+        };
+        if let Some((mask, value)) = send {
+            if mask != 0 {
+                sink(Foreign::Flags {
+                    fd,
+                    mask,
+                    value,
+                    message: None,
+                });
+            }
+        }
+    }
+
+    /// A context of this thread has ended: the locks it held on sockets of
+    /// another thread are released.
+    fn release_foreign(&self, message: Option<&str>) {
+        if self.foreign_held.borrow().is_empty() {
+            return;
+        }
+        let held = std::mem::take(&mut *self.foreign_held.borrow_mut());
+        let Some(sink) = self.foreign.borrow().clone() else {
+            return;
+        };
+        for (fd, mask, value) in held {
+            if mask != 0 || message.is_some() {
+                sink(Foreign::Flags {
+                    fd,
+                    mask,
+                    value,
+                    message: message.map(str::to_string),
+                });
+            }
+        }
     }
 
     /// Not in the C++ (plan T32): the socket set of a thread that serves
@@ -572,6 +732,8 @@ impl Sockets {
                 stopped: false,
                 base,
             }),
+            foreign: RefCell::new(None),
+            foreign_held: RefCell::new(Vec::new()),
             this: this.clone(),
         })
     }
@@ -639,6 +801,17 @@ impl Sockets {
         let Some(socket) = self.get(fd) else {
             if self.is_thread_set() {
                 return Err(self.shared_db.set_needs_node_for("socketSend to a socket that is not this thread's").into());
+            }
+            if fd >= SocketRow::UNRESERVED_START {
+                if let Some(sink) = self.foreign.borrow().clone() {
+                    sink(Foreign::Send {
+                        fd,
+                        data: buf.to_vec(),
+                        flags,
+                        head: head.and_then(|head| head()),
+                    });
+                    return Ok(0);
+                }
             }
             return Ok(WASI_ERRNO_BADF);
         };
@@ -904,15 +1077,26 @@ impl Sockets {
         owner: &SocketAutoCloseSet,
         diff: Option<&mut Vec<SocketChange>>,
     ) -> i32 {
-        let Some(socket) = self.get(fd) else {
-            if self.is_thread_set() {
-                // The caller fails at its next step that could publish; the
-                // request is the node thread's from here.
-                let _ = self
-                    .shared_db
-                    .set_needs_node_for("socketSetFlags of a socket that is not this thread's");
+        let mut mask = mask;
+        let socket = match self.get(fd) {
+            Some(socket) => socket,
+            None => {
+                if self.is_thread_set() {
+                    // The caller fails at its next step that could publish; the
+                    // request is the node thread's from here.
+                    let _ = self
+                        .shared_db
+                        .set_needs_node_for("socketSetFlags of a socket that is not this thread's");
+                }
+                // The lock of a context on a socket of another thread is
+                // kept here (`foreign_flags_applied`), not in the stand-in.
+                let lock = (mask & socket_flags::LOCK_CLOSE != 0).then_some(value & socket_flags::LOCK_CLOSE != 0);
+                mask &= !socket_flags::LOCK_CLOSE;
+                match self.foreign_socket(fd, lock) {
+                    Some(stand_in) => stand_in as Rc<dyn Socket>,
+                    None => return WASI_ERRNO_BADF,
+                }
             }
-            return WASI_ERRNO_BADF;
         };
         if !socket.can_auto_close() {
             return WASI_ERRNO_NOTSUP;
@@ -929,6 +1113,7 @@ impl Sockets {
             }),
             None => {
                 update_socket_flags(socket.base(), mask, value, owner);
+                socket.flags_applied(mask, value);
                 let acquire_lock = try_consume_recv(socket.base());
                 let close = try_close(socket.base());
                 if acquire_lock {
@@ -1043,6 +1228,9 @@ impl Sockets {
         }
         for change in &diff {
             update_socket_flags(change.socket.base(), change.mask, change.value, owner);
+            if change.mask & SocketChange::SET_P2P_FLAG == 0 {
+                change.socket.flags_applied(change.mask, change.value);
+            }
         }
         // Processing pending locks has to come after updating all sockets,
         // because autoClose might be disabled and then re-enabled again in

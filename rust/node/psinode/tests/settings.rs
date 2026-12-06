@@ -262,18 +262,19 @@ fn with_local_services_the_http_options_are_acted_on() {
     assert_eq!(threads("1", "2"), Ok(1));
     assert_eq!(threads("28", "2"), Ok(28));
     assert_eq!(threads("31", "2"), Ok(31));
-    // The boundary with two query threads: 1 + 55 + 2 + 2 = 60.
-    assert_eq!(threads("55", "2"), Ok(55));
+    // The boundary with two query threads: 2 + 54 + 2 + 2 = 60 (the block
+    // thread and the thread of the sockets and the run queue first).
+    assert_eq!(threads("54", "2"), Ok(54));
     assert_eq!(
-        threads("56", "2").err().as_deref(),
-        Some("service-threads = 56 with query-threads = 2 needs 61 database sessions (the node thread, 56 HTTP threads, 2 run threads, 2 query threads) and the store has 60 for them: service-threads may be at most 55 with query-threads = 2")
+        threads("55", "2").err().as_deref(),
+        Some("service-threads = 55 with query-threads = 2 needs 61 database sessions (the block thread, the thread of the sockets and the run queue, 55 HTTP threads, 2 run threads, 2 query threads) and the store has 60 for them: service-threads may be at most 54 with query-threads = 2")
     );
-    assert_eq!(threads("57", "0"), Ok(57));
-    assert!(threads("58", "0").unwrap_err().ends_with("service-threads may be at most 57 with query-threads = 0"));
-    assert!(threads("60", "2").unwrap_err().starts_with("service-threads = 60 with query-threads = 2 needs 65 database sessions"));
-    // One service thread has one run thread: 1 + 1 + 1 + 57 = 60.
-    assert_eq!(threads("1", "57"), Ok(1));
-    assert!(threads("1", "58").unwrap_err().ends_with("service-threads may be at most 0 with query-threads = 58"));
+    assert_eq!(threads("56", "0"), Ok(56));
+    assert!(threads("57", "0").unwrap_err().ends_with("service-threads may be at most 56 with query-threads = 0"));
+    assert!(threads("60", "2").unwrap_err().starts_with("service-threads = 60 with query-threads = 2 needs 66 database sessions"));
+    // One service thread has one run thread: 2 + 1 + 1 + 56 = 60.
+    assert_eq!(threads("1", "56"), Ok(1));
+    assert!(threads("1", "57").unwrap_err().ends_with("service-threads may be at most 0 with query-threads = 57"));
     // Without local services no thread but the node thread executes.
     let (options, startup) = read(&scratch, &["db", "--service-threads", "60"]);
     assert_eq!(Settings::new(&options, &startup, None).map(|s| s.service_threads), Ok(60));
@@ -359,14 +360,13 @@ fn a_node_that_may_sign_does_not_open_a_database_that_was_followed_without_proof
 /// An embedded follower gets no endpoint that adds a key or boots a chain.
 #[test]
 fn an_embedded_follower_has_no_endpoint_that_makes_a_producer_of_it() {
-    use psinode::producer::{install_native_endpoints, HttpHooks, EMBEDDED_FOLLOWER};
-    let hooks = |follower_only| HttpHooks {
-        loan: Default::default(),
+    use psinode::producer::{install_native_endpoints, HubHooks, EMBEDDED_FOLLOWER};
+    let (events, _loop_side) = tokio::sync::mpsc::unbounded_channel();
+    let hooks = |follower_only| HubHooks {
         prover: Default::default(),
-        key_update: Default::default(),
-        transactions_available: Default::default(),
         config_path: PathBuf::from("/nonexistent/config"),
         follower_only,
+        events: events.clone(),
     };
     // A node: both are installed.
     let mut http = psinode_http::handle_request::HttpConfig::new(0, None);

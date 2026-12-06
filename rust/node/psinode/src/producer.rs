@@ -896,51 +896,13 @@ pub(crate) fn production_error(e: impl std::fmt::Display) -> ForkError {
 // The native endpoints of a producer (`main.cpp:2101-2123`, `:2145-2254`)
 // ---------------------------------------------------------------------------
 
-/// Lends the chain's [`Node`] to the HTTP server's native endpoints for the
-/// duration of one job. The HTTP server's callbacks are plain closures made
-/// before the node exists (`HttpConfig`), and `push_boot` has to answer the
-/// request it is called for; the C++ captures `&node` in the callback. The
-/// loop lends the node around each HTTP job and does not touch it meanwhile.
-#[derive(Clone, Default)]
-pub struct NodeLoan(Rc<Cell<Option<std::ptr::NonNull<Node>>>>);
-
-impl NodeLoan {
-    /// Runs `f` while the node can be reached through this loan.
-    pub fn lend<R>(&self, node: &mut Node, f: impl FnOnce() -> R) -> R {
-        struct Reset<'a>(&'a NodeLoan);
-        impl Drop for Reset<'_> {
-            fn drop(&mut self) {
-                self.0 .0.set(None);
-            }
-        }
-        self.0.set(Some(std::ptr::NonNull::from(node)));
-        let _reset = Reset(self);
-        f()
-    }
-
-    /// Runs `f` with the node if it is lent. Not reentrant: the loan is
-    /// taken for the call.
-    pub fn with<R>(&self, f: impl FnOnce(&mut Node) -> R) -> Option<R> {
-        let ptr = self.0.take()?;
-        // SAFETY: the pointer is set only inside `lend`, which holds the
-        // only reference to the node (`&mut Node`) and does not use it
-        // until its closure has returned; taking the pointer out of the cell
-        // makes this call its only user; everything is on one thread
-        // (`Rc`, `Cell`).
-        let result = f(unsafe { &mut *ptr.as_ptr() });
-        self.0.set(Some(ptr));
-        Some(result)
-    }
-}
-
-/// What the HTTP server's callbacks need from the node that produces: the
-/// native endpoints (`push_boot`, the keys) and the database's
-/// `nextTransaction` callback. `run.rs` makes it before the HTTP server is
-/// prepared and gives it to `Http::prepare`, which puts all of it into the
-/// one `HttpConfig`; the node is given the same flags.
+/// What the loop's side of the HTTP server needs from the node that
+/// produces: the database's `nextTransaction` callback of the thread that
+/// executes blocks, and what the native endpoints of the HTTP thread are
+/// made of. `run.rs` makes it before the HTTP server is prepared; the node
+/// is given the same flags.
 #[derive(Clone)]
 pub struct HttpHooks {
-    pub loan: NodeLoan,
     pub prover: Arc<psinode_prover::CompoundProver>,
     /// Set when the keys changed (C++ `node.on_key_update()`).
     pub key_update: Rc<Cell<bool>>,
@@ -954,6 +916,17 @@ pub struct HttpHooks {
     /// and boots no chain, so neither endpoint is installed. False in
     /// `psinode`.
     pub follower_only: bool,
+}
+
+/// [`HttpHooks`] as the HTTP thread has it: what its native endpoints
+/// (`push_boot`, the keys) need. The chain itself is the loop's:
+/// `push_boot` is an event for it ([`crate::http::HubEvent::PushBoot`]) and
+/// the endpoint waits for the answer.
+pub struct HubHooks {
+    pub prover: Arc<psinode_prover::CompoundProver>,
+    pub config_path: std::path::PathBuf,
+    pub follower_only: bool,
+    pub events: tokio::sync::mpsc::UnboundedSender<crate::http::HubEvent>,
 }
 
 /// What an embedded follower says to whatever would make a producer of it.
@@ -990,7 +963,7 @@ struct NewKeyRequest {
 /// Gives the HTTP server the endpoints of a node that holds keys and
 /// produces: `push_boot`, `GET` and `POST /native/admin/keys`. (The PKCS #11
 /// endpoints stay those of a node without a module.)
-pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpConfig, hooks: &HttpHooks) {
+pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpConfig, hooks: &HubHooks) {
     if hooks.follower_only {
         // An embedded follower: reading the (empty) key list is all there is.
         let prover = hooks.prover.clone();
@@ -1007,14 +980,22 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
         return;
     }
     // main.cpp:2101-2123
-    let loan = hooks.loan.clone();
+    let events = hooks.events.clone();
     http.push_boot = Some(Box::new(move |_, packed| {
         let transactions = psio::from_pssz::<Vec<SignedTransaction>>(&packed)
             .map_err(|e| format!("exception: {e}"))?;
-        match loan.with(|node| node.push_boot(transactions)) {
-            Some(result) => result,
-            None => Err("the node is not available".to_string()),
+        // The chain boots on the thread that executes blocks; this thread
+        // waits for it (nothing else boots a chain, and the request has to
+        // be answered with the trace).
+        let (reply, answer) = std::sync::mpsc::channel();
+        let unavailable = || Err("the node is not available".to_string());
+        if events
+            .send(crate::http::HubEvent::PushBoot { transactions, reply })
+            .is_err()
+        {
+            return unavailable();
         }
+        answer.recv().unwrap_or_else(|_| unavailable())
     }));
     // main.cpp:2145-2155
     let prover = hooks.prover.clone();
@@ -1025,7 +1006,12 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
         psio::to_ijson(&claims).into_bytes()
     }));
     // main.cpp:2157-2254
-    let hooks2 = hooks.clone();
+    let hooks2 = HubHooks {
+        prover: hooks.prover.clone(),
+        config_path: hooks.config_path.clone(),
+        follower_only: hooks.follower_only,
+        events: hooks.events.clone(),
+    };
     http.new_key = Some(Box::new(move |_, json| {
         use psinode_prover::Prover;
         let text = std::str::from_utf8(&json).map_err(|e| e.to_string())?;
@@ -1053,7 +1039,7 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
             let existing_file = std::fs::read(&hooks2.config_path).unwrap_or_default();
             let text = psinode_options::config::rewrite_keys(&existing_file, &*hooks2.prover)?;
             std::fs::write(&hooks2.config_path, text).map_err(|e| e.to_string())?;
-            hooks2.key_update.set(true);
+            let _ = hooks2.events.send(crate::http::HubEvent::KeyUpdate);
         }
         Ok(psio::to_ijson(&claim).into_bytes())
     }));

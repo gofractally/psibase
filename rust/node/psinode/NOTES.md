@@ -1154,6 +1154,107 @@ while blocks are produced and fails if a query or a writing request ran on
 the node thread; what is still there (pushes, continuations) is counted
 and compared with what was sent.
 
+### HTTP off the node thread, stage 2b: the HTTP thread (2026-12-06; gofractally/psibase#2277)
+
+**The thread that applies and produces blocks executes nothing for an HTTP
+request or its reply.** It has no `psinode_http::node::Node` any more. That
+state (the socket set of the requests, the run queue, WebSockets, outgoing
+requests, deferred replies, the native endpoints) lives on a thread of its
+own, `psinode-rs-http` (`psinode/src/http.rs`, `hub_main`), with a database
+handle, an engine write session and a module cache of its own; it runs
+`Node::run`, and what used to be a job of the loop is a job of its queue.
+
+| Path | Ran on (d5ceb992f) | Runs now |
+|---|---|---|
+| `POST /push_transaction` | node thread | HTTP thread |
+| taking run rows and giving them to the run workers | node thread | HTTP thread |
+| continuations of speculative and verify runs | node thread | HTTP thread |
+| `rpc` rows and the timer of the run queue | node thread | HTTP thread |
+| a request whose socket outlives its `serve` (deferred replies), `socketOpen`, replies of outgoing requests | node thread | HTTP thread |
+| WebSocket upgrade, messages (`x-http::recv`), close | node thread | HTTP thread |
+| `/native/admin/*`, health routes, the status targets | node thread | HTTP thread |
+| a request an HTTP thread or query worker began and could not finish (its socket outlives its run, it names a socket that is not its own, it opens a connection) | abandoned, run again whole on the node thread | abandoned, run again whole on the HTTP thread |
+| making the HTTP reply of `wait_for=applied` / `final` | node thread, inside block execution | HTTP thread: `socketSend` and `socketSetFlags` of a service in block execution on a socket that is not the block thread's are messages (`psinode_native::socket::Foreign`) |
+
+What crosses between the two threads is plain data (`HubEvent` one way,
+jobs the other): the table at the head of `psinode/src/http.rs`.
+
+**What the block thread still does because of HTTP, and why.**
+
+* *r-transact's callbacks in block execution* (`onTrx`, `onBlock`) run
+  there: they are called by `transact` inside the block, read the block's
+  own state (`currentBlock`, `IncludedTrxTable`) and write its write-only
+  tables, so they cannot run anywhere else without a change to the service,
+  which both nodes run (step 1 of #2277, the admission session's). What
+  they do for a waiting client is look the client up, build the trace and
+  call `x-http::sendReply`; the `socketSend` in it leaves the thread as a
+  message with the head block of the sending run (so `Psibase-Block`,
+  `Psibase-Block-Id` and `Psibase-In-Block` are what they were: the waiter
+  is still answered while its block is open; when is not changed), and the
+  reply is parsed, stamped, built and written on the HTTP thread and the
+  connection's own. Counted: `nodeThread.forwardedSends`, `forwardedFlags`.
+* *The close lock of a context on such a socket* (`x-http::autoClose`
+  sets `autoClose | lockClose`, `sendReply` sends and clears `lockClose`)
+  is kept on the block thread (`Sockets::foreign_flags_applied`): the
+  owning thread is told the flags when the lock goes (the flag is cleared
+  or the context ends, with the failure's text if it failed), which is when
+  they could first take effect there. Sent first and released after, as in
+  one thread. What differs: `socketSend` and `socketSetFlags` on a socket
+  of the other thread answer 0 whether or not the socket still exists
+  (`EBADF` and `EACCES` cannot be known without waiting for the other
+  thread; r-transact ignores both), and a section whose socket change
+  cannot be applied any more is not run again.
+* *Flag bits*: a run row, the host configuration or a shutdown request
+  written in block execution is told to the HTTP thread as a job that
+  carries the bits (`flagPosts`); `nextTransaction` written on the HTTP
+  thread is told to the loop as an event. No service code either way.
+* *`push_boot`*: the chain's own operation. The request is checked and
+  answered on the HTTP thread, which waits for the loop to boot the chain
+  (`chainCalls`).
+* *Peer connections*: the peer manager is the loop's; a connection is a
+  WebSocket on the HTTP thread, and the loop holds a `RemoteConnection`
+  whose reads, writes and close are jobs for that thread. A peer's message
+  therefore passes through the HTTP thread's queue before the loop sees it
+  (it passed through the loop's HTTP jobs before). This is why that thread
+  runs no posted run's action: the run workers do, as before.
+
+**One thread more.** The socket set is one thread's (`Rc`, `Cell`), peer
+connections are sockets of it, and its thread must execute neither blocks
+nor a run's action. `threads::executing_threads` counts it (`2 + service +
+run + query`), so the most `service-threads` is 54 with two query threads
+(it was 55). It goes when a socket can be used from any thread.
+
+**Not done (the rest of step A of the task).** The socket set is still one
+thread's. So: a request on an HTTP thread or query worker that writes
+node-local rows still keeps the node-local root from its first write to the
+end of its run (`begin_deferred`), because the run may still be abandoned
+and run again on the HTTP thread; `NEEDS_NODE_THREAD` still exists and now
+means that thread; every push and every continuation goes through one
+thread. (`WriteSession::set_local_root`, the one bare `set_root` of the
+node-local root, is gone: the root is published in its transaction only.)
+
+**Locks, all of them** (none is new on a request's path):
+
+| Lock | Who takes it | Held for |
+|---|---|---|
+| the engine's writer of the node-local root | every thread, for a section or a direct write of a native row (the HTTP thread: twice per request it serves itself, for the socket's row) | a section's length; one row; on an HTTP thread from a run's first write to its end (interim) |
+| `Http::status` (`Mutex<String>`) | the loop, to replace the status text when it changed; the HTTP thread, to copy it for `GET /native/admin/rs/status` | one assignment or one copy of a few hundred bytes |
+| `Http::thread_status` (`Mutex<Option<Arc<..>>>`) | set once at the start; the HTTP thread and the activity log clone the `Arc` | one pointer copy |
+| the queues: `std::sync::mpsc` (jobs for the HTTP thread), `tokio::sync::mpsc` (events for the loop) | every sender | one push |
+
+**Counters.** `NodeWork` is the HTTP thread's own (plain cells).
+`BlockThreadWork` is one 128-byte block that only the block thread writes
+(load and store) and anybody reads: every kind of `Node` work that ran on a
+thread marked `mark_block_thread` (all must be 0), and the four counts
+above. `/native/admin/rs/threads` gives both (`nodeThread`, `httpThread`)
+and the system thread ids of the block thread, the HTTP thread and the
+thread that answers (`threadIds`).
+
+**A panic** on the HTTP thread is reported at `critical` and given to the
+loop, which panics with it: the node stops (exit status 101), as when a run
+worker panics (whose panic is a job of the HTTP thread, and takes the same
+way).
+
 ### Adding a subsystem to the loop
 
 `run.rs` has the loop once; what runs beside it is a list.

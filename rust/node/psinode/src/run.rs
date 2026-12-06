@@ -363,7 +363,6 @@ async fn event_loop(
     // node did, once a minute, in place of a line for every block and
     // request. Stopped when this function returns.
     let _activity_log = start_activity_log(http.as_ref().and_then(|http| http.thread_status()));
-    let mut http_wake: Option<std::time::Instant> = Some(std::time::Instant::now());
     let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .map_err(|e| e.to_string())?;
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -430,11 +429,12 @@ async fn event_loop(
             _ = async { match node.next_deadline() { Some(at) => tokio::time::sleep_until(at.into()).await, None => std::future::pending().await } } => {
                 node.on_deadline().map(|()| None)
             }
-            Some(job) = async { match &mut http { Some(h) => h.next_job().await, None => None } } => {
-                if let Some(http) = &http {
-                    // T23: the node is lent to the job, so that push_boot
-                    // reaches it.
-                    http.run(node, job);
+            // What the HTTP thread tells the loop: a peer connection of
+            // the services and its messages, flags, push_boot. Nothing of
+            // a request or its reply runs here (gofractally/psibase#2277).
+            Some(event) = async { match &mut http { Some(h) => h.next_event().await, None => None } } => {
+                if let Some(http) = &mut http {
+                    http.handle(node, event);
                 }
                 Ok(None)
             }
@@ -483,14 +483,10 @@ async fn event_loop(
                 };
                 Ok(None)
             }
-            // Last: a posted run of the run queue goes after everything
-            // else that is ready (C++: other work goes between two runs).
-            _ = async { match http_wake { Some(at) => tokio::time::sleep_until(at.into()).await, None => std::future::pending().await } } => Ok(None),
         };
         publish_health(node);
         if let Some(http) = &http {
             http.set_status(Status::of(node).json());
-            http_wake = http.turn();
             if http.shutdown_requested() {
                 log::info!(target: "psinode", "Shutdown requested by a service");
                 break Exit::Signal;
@@ -505,8 +501,7 @@ async fn event_loop(
                 drain_actions(node, &peers, &mut service_peers, &sent_tx);
                 match service_peers.as_mut().expect("checked").turn(node) {
                     Ok(false) => break,
-                    // The services get a turn for what a block left them.
-                    Ok(true) => http_wake = Some(std::time::Instant::now()),
+                    Ok(true) => {}
                     Err(e) => {
                         if matches!(step, Ok(None)) {
                             step = Err(e);
@@ -524,12 +519,8 @@ async fn event_loop(
         // link.
         // "consensus-record-wait" in /native/admin/status
         // (consensus_record.rs, "The wait is visible")
-        if let Some(http) = &http {
-            let waiting = node.record_waiting();
-            let mut status = http.node.config.status.borrow_mut();
-            if status.record_wait != waiting {
-                status.record_wait = waiting;
-            }
+        if let Some(http) = &mut http {
+            http.set_record_wait(node.record_waiting());
         }
         let step = match step {
             Ok(exit) => match node.flush_production() {
@@ -579,7 +570,7 @@ async fn event_loop(
         log::info!(target: "p2p", "Peer connections: {} made, {} ended", service_peers.stats.connected, service_peers.stats.disconnected);
     }
     if let Some(http) = &mut http {
-        http.stop(node, SHUTDOWN_LIMIT / 2).await;
+        http.stop(node).await;
     }
     drop(service_peers);
     // C++ `~UsageFlusher`: what was prepared and not written, then what
@@ -842,7 +833,6 @@ fn run_with(
     // Without services there is nothing for the other five to do, and the
     // set is installed here.
     let hooks = crate::producer::HttpHooks {
-        loan: Default::default(),
         prover: options.keys.clone(),
         key_update: Rc::new(std::cell::Cell::new(false)),
         transactions_available: Rc::new(std::cell::Cell::new(false)),
@@ -852,7 +842,6 @@ fn run_with(
     let http = match &settings.packages {
         Some(_) => Some(crate::http::Http::prepare(
             chain.system_context().clone(),
-            chain.writer().clone(),
             options,
             startup,
             settings,

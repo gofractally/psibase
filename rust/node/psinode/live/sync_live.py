@@ -278,6 +278,39 @@ def http_request(where, method, target, host='x-peers.psibase.localhost', body=N
     return status, headers, rest
 
 
+def ws_binary_frames(s, pending=b'', timeout=10.0):
+    """The payloads of the frames a server sends on an open WebSocket, one
+    at a time (a generator): (opcode, payload). Ends when the connection
+    closes or nothing arrives for `timeout` seconds. Server frames are not
+    masked."""
+    data = pending
+    s.settimeout(timeout)
+    while True:
+        while True:
+            if len(data) >= 2:
+                n = data[1] & 0x7f
+                head = 2
+                if n == 126 and len(data) >= 4:
+                    n, head = int.from_bytes(data[2:4], 'big'), 4
+                elif n == 127 and len(data) >= 10:
+                    n, head = int.from_bytes(data[2:10], 'big'), 10
+                elif n >= 126:
+                    n = None
+                if n is not None and len(data) >= head + n:
+                    opcode, payload = data[0] & 0x0f, data[head:head + n]
+                    data = data[head + n:]
+                    yield opcode, payload
+                    continue
+            break
+        try:
+            chunk = s.recv(65536)
+        except socket.timeout:
+            return
+        if not chunk:
+            return
+        data += chunk
+
+
 def ws_upgrade(where, host='x-peers.psibase.localhost', target='/p2p', timeout=10):
     """Opens a WebSocket by hand. Returns (socket, status, what was read
     after the reply's head)."""
@@ -1976,6 +2009,8 @@ class Live(cc.Capture):
         t1 = threads(a)
         n0, n1 = t0['nodeThread'], t1['nodeThread']
         delta = {k: n1[k] - n0[k] for k in n1}
+        h0, h1 = t0['httpThread'], t1['httpThread']
+        http = {k: h1[k] - h0[k] for k in h1}
         sent = {k: len(v) for k, v in answers.items()}
         self.check(all(answers['query']) and sent['query'] > 0,
                    '%d queries by 4 clients were answered, each at a block no older than the query before of the same client%s'
@@ -1984,32 +2019,220 @@ class Live(cc.Capture):
                    '%d requests that write the node-local databases (PUT /config) were answered, and each was read back at once on another connection' % sent['write'])
         self.check(all(answers['push']) and sent['push'] > 0,
                    '%d transfers pushed meanwhile were applied' % sent['push'])
-        # The node thread: no query and no writing request. Its "other"
-        # requests are exactly none; the native ones are the status
-        # requests of this test (one here, and the one that reads the
-        # first count: the second count is read before it is counted).
-        self.check(delta['other'] == 0,
-                   'the node thread executed none of the %d queries and %d writing requests (requests it ran that were neither a push, a native endpoint nor an upgrade: %d)'
-                   % (sent['query'] + sent['push'], sent['write'] + sent['read-back'], delta['other']))
-        self.check(delta['native'] == 2 and delta['upgrades'] == 0,
-                   'the node thread ran the native endpoints this test asked for and nothing else of that kind (%d native, expected 2; %d upgrades)'
-                   % (delta['native'], delta['upgrades']))
+        # The thread that executes blocks (gofractally/psibase#2277: "all
+        # http needs to be off the main thread"): it counts every piece of
+        # work of the HTTP side that runs on it, by kind, since the node
+        # started. All of it must be none: a request (a query, a writing
+        # request, a push, a native endpoint, an upgrade), the continuation
+        # of a run, a run or timer of the run queue, a message or the close
+        # of a socket, a reply of an outgoing request, a reply made for a
+        # request.
+        work = ('pushes', 'native', 'upgrades', 'other', 'continuations', 'runs',
+                'socketMessages', 'socketCloses', 'clientReplies', 'replies')
+        self.check(all(n1[k] == 0 for k in work),
+                   'the thread that executes blocks ran nothing for HTTP since the node started: %s (%d queries, %d writing requests and %d pushes were sent in this step alone)'
+                   % (', '.join('%s %d' % (k, n1[k]) for k in work), sent['query'], sent['write'] + sent['read-back'], sent['push']))
+        ids = t1['threadIds']
+        self.check(ids['block'] != ids['http'] and ids['answering'] == ids['http'] and ids['block'] != 0,
+                   'the thread that owns the sockets and answered this status request (system thread %d) is not the thread that executes blocks (%d)'
+                   % (ids['answering'], ids['block']))
+        # Where that work ran instead. The HTTP thread (the one that owns
+        # the sockets that outlive a run): every push request, the
+        # continuations of their runs, the replies it made, and the two
+        # native requests of this test (one here, and the one that reads
+        # the first count: the second count is read before it is counted).
+        # No query and no writing request: those are the HTTP threads' and
+        # the query workers'.
+        self.check(http['pushes'] == sent['push'] and http['continuations'] >= sent['push'] and http['replies'] >= sent['push'],
+                   'the HTTP thread ran the %d push requests (%d), the continuations of their runs (%d) and made their replies (%d replies in all)'
+                   % (sent['push'], http['pushes'], http['continuations'], http['replies']))
+        self.check(http['other'] == 0 and http['native'] == 2 and http['upgrades'] == 0,
+                   'the HTTP thread ran none of the queries and writing requests (%d), and the native endpoints this test asked for (%d, expected 2; %d upgrades)'
+                   % (http['other'], http['native'], http['upgrades']))
         self.check(others(t1, 'publishedSections') - others(t0, 'publishedSections') >= sent['write']
                    and others(t1, 'lockedSections') - others(t0, 'lockedSections') >= sent['write'],
                    'the HTTP threads wrote the node-local databases themselves: %d sections of theirs became the writer of the node-local root and %d published'
                    % (others(t1, 'lockedSections') - others(t0, 'lockedSections'),
                       others(t1, 'publishedSections') - others(t0, 'publishedSections')))
-        # Not moved yet (stage 2 of #2277 goes on): a pushed transaction's
-        # request and the continuations of its runs are still the node
-        # thread's. Counted, and equal to what was sent: when they leave
-        # the node thread these two checks are to become "none".
-        self.check(delta['pushes'] == sent['push'],
-                   'STILL ON THE NODE THREAD: the %d push requests ran there (%d counted)' % (sent['push'], delta['pushes']))
-        self.check(delta['continuations'] >= sent['push'],
-                   'STILL ON THE NODE THREAD: the continuations of their runs (%d)' % delta['continuations'])
+        # What the thread that executes blocks still does because of HTTP,
+        # none of it a request's or a reply's work: r-transact's callbacks
+        # in block execution answer `wait_for=applied` with socketSend,
+        # which that thread gives to the HTTP thread as a message (the
+        # reply is made and written there); and it tells the HTTP thread
+        # that a run row was written (flag bits).
+        self.check(delta['forwardedSends'] >= sent['push'],
+                   'the answers to wait_for=applied left block execution as messages to the HTTP thread: %d sends and %d changes of flags forwarded for %d pushes (%d notifications of flag bits, %d operations of the chain itself)'
+                   % (delta['forwardedSends'], delta['forwardedFlags'], sent['push'], delta['flagPosts'], delta['chainCalls']))
         behind = [(p, q) for p, q in answers['stamp'] if p >= 0 and q < p]
         self.say('run-pool: a query sent at once after a push answered "applied" read a block older than the transaction\'s in %d of %d cases (gofractally/psibase#2357; the waiter is answered while its block is executed: not changed here)'
                  % (len(behind), len(answers['stamp'])))
+
+        # ---- a one-use row presented by two connections at once ----
+        # x-http's `/unregister_server` looks a row up and erases it in one
+        # section, and answers 404 when it is not there: a row that can be
+        # taken once. Two connections ask for the same row at the same
+        # moment (both are connected before either sends), round after
+        # round; each is served by whichever HTTP thread or query worker
+        # has it, each section is the engine's transaction on the
+        # node-local root from that thread's own session. Exactly one of
+        # the two takes the row, every round.
+        self.say('run-pool: a one-use row presented by two connections at once')
+        gate_host = 'x-http.psibase.localhost'
+
+        def raw(method, target, body):
+            return ('%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n'
+                    % (method, target, gate_host, len(body))).encode() + body
+
+        def status_of(s):
+            data = b''
+            try:
+                while True:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+            finally:
+                s.close()
+            parts = data.split(b' ', 2)
+            return int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+
+        one_use_rounds = 80
+        outcomes = []
+        registered = 0
+        for r in range(one_use_rounds):
+            name = 'oneuse%d' % r
+            status, _, _ = http_request(a.socketpath, 'POST', '/register_server', host=gate_host,
+                                        body=json.dumps({'service': name, 'server': 'x-admin'}).encode(),
+                                        content_type='application/json')
+            registered += status == 200
+            conns = [open_stream(a.socketpath, 15) for _ in range(2)]
+            barrier = threading.Barrier(2)
+            got = [None, None]
+
+            def take(k, name=name, conns=conns, barrier=barrier, got=got):
+                request = raw('POST', '/unregister_server', json.dumps(name).encode())
+                barrier.wait(10)
+                conns[k].sendall(request)
+                got[k] = status_of(conns[k])
+            takers = [threading.Thread(target=take, args=(k,)) for k in range(2)]
+            for t in takers:
+                t.start()
+            for t in takers:
+                t.join(30)
+            outcomes.append(tuple(sorted(x or 0 for x in got)))
+        once = sum(1 for o in outcomes if o == (200, 404))
+        self.check(registered == one_use_rounds and once == one_use_rounds,
+                   'a row that can be taken once (x-http /unregister_server), asked for by two connections at the same moment, %d rounds: exactly one of the two took it in %d (%d rows registered; the other outcomes: %s)'
+                   % (one_use_rounds, once, registered, sorted(set(o for o in outcomes if o != (200, 404)))[:6]))
+
+        # ---- the admin health stream ----
+        # A WebSocket of the node's own: the upgrade is served by the HTTP
+        # thread, the frames come from the sampler's thread. One record a
+        # second, their times never going back; the recorder turned off is
+        # said on the stream, which then goes on from memory.
+        self.say('run-pool: the admin health stream')
+        import struct
+        hs, status, rest = ws_upgrade(a.socketpath, host='x-admin.psibase.localhost', target='/native/admin/health/stream', timeout=15)
+        frames = ws_binary_frames(hs, rest, timeout=12)
+        kinds, times, record_size = [], [], None
+        began = time.time()
+        if status == 101:
+            for opcode, payload in frames:
+                if opcode != 2 or not payload:
+                    continue
+                kinds.append(payload[0])
+                if payload[0] == 1:
+                    record_size = len(payload) - 1
+                    times.append(struct.unpack_from('<Q', payload, 1)[0])
+                if len(times) >= 5 or time.time() - began > 30:
+                    break
+        took = time.time() - began
+        steps = [b - a_ for a_, b in zip(times, times[1:])]
+        self.check(status == 101 and kinds[:2] == [2, 3] and len(times) >= 5 and all(d == 1 for d in steps)
+                   and abs(times[-1] - time.time()) <= 3,
+                   'the health stream (status %s) sent the backfill, the segments and then one record a second: %d records of %s bytes in %.1f s, their times %s apart, the last %d s from now (frame kinds %s)'
+                   % (status, len(times), record_size, took, steps, int(abs((times[-1] if times else 0) - time.time())), kinds[:8]))
+        off_status, _, off_body = http_request(a.socketpath, 'PUT', '/native/admin/health/recorder', host='x-admin.psibase.localhost',
+                                               body=b'{"enabled":false}', content_type='application/json')
+        notice, after = None, []
+        began = time.time()
+        if status == 101:
+            for opcode, payload in frames:
+                if opcode != 2 or not payload:
+                    continue
+                if payload[0] == 4 and notice is None:
+                    notice = payload[1:]
+                elif payload[0] == 1 and notice is not None:
+                    after.append(struct.unpack_from('<Q', payload, 1)[0])
+                if len(after) >= 3 or time.time() - began > 30:
+                    break
+        self.check(off_status == 200 and notice == b'recorder off' and len(after) >= 3
+                   and all(b - a_ == 1 for a_, b in zip(after, after[1:])) and (not times or after[0] >= times[-1]),
+                   'the recorder turned off (status %s, %s) is said on the stream (%r), which goes on: %d more records, a second apart, none before the last one seen'
+                   % (off_status, off_body[:60], notice, len(after)))
+        hs.close()
+        on_status, _, _ = http_request(a.socketpath, 'PUT', '/native/admin/health/recorder', host='x-admin.psibase.localhost',
+                                       body=b'{"enabled":true}', content_type='application/json')
+        self.check(on_status == 200, 'the recorder is turned on again (status %s)' % on_status)
+
+        # ---- the sections of the node-local databases (measurements) ----
+        # Diagnostic: who opened sections and what they wrote, how deep
+        # they nested, how long a thread was the writer of the node-local
+        # root and how long it waited to become it, since the node started
+        # (gofractally/psibase#2276, #2277).
+        sections = unix_get(a.socketpath, '/native/admin/rs/sections')
+        t2 = threads(a)
+        self.report['sections'] = sections
+        kinds_of = lambda name: ('block thread' if name == 'main' else 'HTTP thread' if name == 'psinode-rs-http'
+                                 else 'run workers' if name.startswith('run-') else 'query workers' if name.startswith('query')
+                                 else 'service threads' if name.startswith('http') or name.startswith('service') else name)
+        groups = {}
+        for t in sections['threads']:
+            g = groups.setdefault(kinds_of(t['thread']), {'hold': [0] * len(t['hold']['buckets']), 'wait': [0] * len(t['wait']['buckets']),
+                                                           'holdMax': 0, 'waitMax': 0, 'depth': [0] * len(t['depth']), 'maxDepth': 0,
+                                                           'services': {}, 'names': set()})
+            g['names'].add(t['thread'])
+            for which, key in (('hold', 'holdMax'), ('wait', 'waitMax')):
+                g[which] = [x + y for x, y in zip(g[which], t[which]['buckets'])]
+                g[key] = max(g[key], t[which]['maxNs'])
+            g['depth'] = [x + y for x, y in zip(g['depth'], t['depth'])]
+            g['maxDepth'] = max(g['maxDepth'], t['maxDepth'])
+            for row in t['services']:
+                into = g['services'].setdefault(row['service'], [0] * 5)
+                for k, field in enumerate(('opened', 'noWrite', 'persistent', 'memory', 'aborted')):
+                    into[k] += row[field]
+
+        def quantile(buckets, q):
+            total = sum(buckets)
+            if not total:
+                return 0
+            rank, seen = max(1, int(total * q + 0.999999)), 0
+            for i, n in enumerate(buckets):
+                seen += n
+                if seen >= rank:
+                    return 1 << i
+            return 1 << len(buckets)
+        all_services, all_depth, max_depth = {}, None, 0
+        for name, g in sorted(groups.items()):
+            self.say('sections, %s (%s): writer of the node-local root %d times, held < %d us median, < %d us p99, %.3f ms max; waited for it < %d us median, < %d us p99, %.3f ms max'
+                     % (name, ', '.join(sorted(g['names']))[:60], sum(g['hold']), quantile(g['hold'], 0.5), quantile(g['hold'], 0.99), g['holdMax'] / 1e6,
+                        quantile(g['wait'], 0.5), quantile(g['wait'], 0.99), g['waitMax'] / 1e6))
+            all_depth = g['depth'] if all_depth is None else [x + y for x, y in zip(all_depth, g['depth'])]
+            max_depth = max(max_depth, g['maxDepth'])
+            for service, n in g['services'].items():
+                into = all_services.setdefault(service, [0] * 5)
+                for k in range(5):
+                    into[k] += n[k]
+        self.say('sections, nesting: deepest %d; sections opened at depth 1, 2, ...: %s' % (max_depth, (all_depth or [])[1:max_depth + 1]))
+        for service, n in sorted(all_services.items(), key=lambda kv: -kv[1][0])[:8]:
+            self.say('sections of %s: %d opened; committed with no write %d, wrote the persistent root %d, wrote session rows %d (of which with the persistent root: counted in both), left without a commit %d'
+                     % (service, n[0], n[1], n[2], n[3], n[4]))
+        self.check(max_depth >= 1 and sum(all_depth or []) > 0 and 'main' in [t['thread'] for t in sections['threads']],
+                   'the node counts its sections by thread and service (deepest nesting %d; %d threads reported)' % (max_depth, len(sections['threads'])))
+        # Nothing of the steps above ran on the thread that executes blocks.
+        self.check(all(t2['nodeThread'][k] == 0 for k in work),
+                   'after the one-use rounds and the health stream the thread that executes blocks has still run nothing for HTTP (%s)'
+                   % ', '.join('%s %d' % (k, t2['nodeThread'][k]) for k in work))
 
         # ---- the time limit on a worker ----
         self.say('run-pool: an endless loop on a worker')

@@ -1071,27 +1071,11 @@ impl WriteSession {
         Ok(())
     }
     /// A second published root for node-local state. Publishing it never
-    /// flushes and never touches the top root. After a power loss it is the
-    /// newest version that reached the disk whole, which may be older than
-    /// the top root.
+    /// touches the top root. It is published in the engine's transaction
+    /// on that root and in no other way ([`WriteSession::begin_local`],
+    /// [`WriteSession::commit_local`]).
     pub fn get_local_root(&self) -> SharedRoot {
         locked(&self.read.view.local).clone()
-    }
-    pub fn set_local_root(&self, source: SharedRoot) -> Result<()> {
-        let state = self.state();
-        self.writable()?;
-        if self.read.view.publish {
-            let writer = self.engine()?;
-            state.invoke(|| {
-                // Published, never flushed: it becomes durable with the next
-                // flushed publication of the top root.
-                Ok(writer.set_root(LOCAL_ROOT_INDEX, &native_of(state, writer, &source)?)?)
-            })?;
-        } else {
-            self.read.own(&source)?;
-        }
-        *locked(&self.read.view.local) = source;
-        Ok(())
     }
 
     /// Becomes the one writer of the node-local root

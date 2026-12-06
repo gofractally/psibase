@@ -383,6 +383,19 @@ struct Local {
     /// serving). Read merged over what is published, on this thread only.
     thread_rows: RefCell<Delta>,
     thread_row_count: Cell<usize>,
+    /// [`SharedDatabase::set_socket_owner`]: this thread's socket set is
+    /// the one whose sockets outlive a run and are named by other threads,
+    /// so their rows are written to `nativeSession` and it takes peer
+    /// connections.
+    socket_owner: Cell<bool>,
+    /// Measurements of this thread's sections (`section_stats.rs`).
+    sections: Arc<crate::section_stats::ThreadSections>,
+    /// When this thread became the writer of the node-local root, while
+    /// it is.
+    hold_started: Cell<Option<std::time::Instant>>,
+    /// The service whose `checkoutSubjective` is being served (0: native
+    /// code): the owner of the section if it is an outermost one.
+    section_service: Cell<u64>,
 }
 
 /// The text of the failure of something only the node thread can do.
@@ -406,7 +419,17 @@ impl Local {
             needs_node_what: Cell::new(""),
             thread_rows: RefCell::new(Delta::new()),
             thread_row_count: Cell::new(0),
+            socket_owner: Cell::new(false),
+            sections: crate::section_stats::ThreadSections::register(),
+            hold_started: Cell::new(None),
+            section_service: Cell::new(0),
         })
+    }
+    /// This thread is no longer the writer of the node-local root.
+    fn hold_ended(&self) {
+        if let Some(started) = self.hold_started.take() {
+            self.sections.held(started.elapsed());
+        }
     }
     fn count(&self, f: impl FnOnce(&mut SubjectiveStats)) {
         let mut stats = self.stats.get();
@@ -655,6 +678,25 @@ impl SharedDatabase {
         Error::Message(NEEDS_NODE_THREAD.to_string())
     }
     /// Drops this thread's own rows (after a request that was abandoned).
+    /// This thread's socket set holds the node's long-lived sockets (the
+    /// requests whose reply is deferred, WebSockets, outgoing requests,
+    /// peer connections): the rows of its sockets are written to
+    /// `nativeSession` like any row, and a WebSocket of it may become a
+    /// peer connection. The thread that owns the store is that thread
+    /// unless another says so here (the node binary: the thread that
+    /// serves HTTP, so that the thread that executes blocks runs nothing
+    /// for a request; gofractally/psibase#2277).
+    pub fn set_socket_owner(&self) {
+        self.local.socket_owner.set(true);
+    }
+    fn keeps_socket_rows(&self) -> bool {
+        !self.local.writer && !self.local.socket_owner.get()
+    }
+    /// The service whose `checkoutSubjective` follows (for the count of
+    /// sections by service, `section_stats.rs`). Native code says nothing.
+    pub fn note_section_service(&self, service: u64) {
+        self.local.section_service.set(service);
+    }
     pub fn clear_thread_rows(&self) {
         self.local.thread_rows.borrow_mut().clear();
         self.local.thread_row_count.set(0);
@@ -939,7 +981,7 @@ impl SharedDatabase {
     ) -> Result<Option<Vec<u8>>> {
         self.imp.owns(reader)?;
         let root = self.get_native_subjective(db);
-        if !self.local.writer && db == DbId::NativeSession {
+        if self.keeps_socket_rows() && db == DbId::NativeSession {
             let rows = self.local.thread_rows.borrow();
             if !rows.empty() {
                 let mut value = Vec::new();
@@ -966,7 +1008,7 @@ impl SharedDatabase {
             return Ok(());
         }
         let socket_prefix = psio::to_key(&psibase::socket_prefix());
-        if !self.local.writer
+        if self.keeps_socket_rows()
             && db == DbId::NativeSession
             && writes.iter().all(|w| w.key.starts_with(&socket_prefix))
         {
@@ -1072,15 +1114,16 @@ impl SharedDatabase {
         self.local.local_tx_in_use.set(false);
         let value = self.local.deferred_value.borrow_mut().take();
         let held = self.local.local_tx.borrow_mut().take();
-        match (publish, value, held) {
+        let ended = match (publish, value, held) {
             (true, Some(value), Some(held)) => {
                 self.imp.owns(writer)?;
                 let previous = self.get_subjective();
-                self.imp.publish_subjective(writer, held, &previous, value)?;
-                Ok(true)
+                self.imp.publish_subjective(writer, held, &previous, value).map(|()| true)
             }
             _ => Ok(false),
-        }
+        };
+        self.local.hold_ended();
+        ended
     }
     /// The number of the newest publication of the node-local databases.
     pub fn subjective_version(&self) -> u64 {
@@ -1101,8 +1144,12 @@ impl SharedDatabase {
             }
             return Ok(());
         }
+        let asked = std::time::Instant::now();
         match writer.begin_local()? {
             Some(held) => {
+                let now = std::time::Instant::now();
+                self.local.sections.waited(now - asked);
+                self.local.hold_started.set(Some(now));
                 *self.local.local_tx.borrow_mut() = Some(held);
                 self.local.local_tx_in_use.set(true);
                 Ok(())
@@ -1120,6 +1167,7 @@ impl SharedDatabase {
         }
         let held = self.local.local_tx.borrow_mut().take();
         drop(held);
+        self.local.hold_ended();
     }
     /// While this thread is the writer: publication of `updated`, built on
     /// what was published last. The root is given up.
@@ -1137,7 +1185,9 @@ impl SharedDatabase {
             return fail("the node-local databases are published by their writer");
         };
         let previous = self.get_subjective();
-        self.imp.publish_subjective(writer, held, &previous, updated)
+        let published = self.imp.publish_subjective(writer, held, &previous, updated);
+        self.local.hold_ended();
+        published
     }
     /// While this thread is the writer: publication of what a section
     /// built on what was published last. The root is given up.
@@ -1253,6 +1303,10 @@ struct DatabaseImpl {
     subjective_counted: bool,
     // Something was written, so there is something to publish.
     subjective_dirty: bool,
+    // The service that opened the outermost section (0: native code), and
+    // whether the section is counted (`section_stats.rs`).
+    section_owner: u64,
+    section_counted: bool,
     // checkoutEmptySubjective: a section on empty databases that is never
     // published (a speculative run). It takes no lock.
     subjective_isolated: bool,
@@ -1609,6 +1663,9 @@ impl DatabaseImpl {
             // start.) Without a write session nothing can be published
             // and nothing is taken.
             self.shared.local.count(|s| s.sections += 1);
+            self.section_owner = self.shared.local.section_service.get();
+            self.section_counted = true;
+            self.shared.local.sections.opened(self.section_owner);
             if let Some(session) = self.write_session.clone() {
                 self.shared.lock_subjective(&session)?;
                 self.subjective_locked = true;
@@ -1635,7 +1692,19 @@ impl DatabaseImpl {
             top.temp_mark = self.temp_pending.save();
         }
         self.subjective_revisions.push(top);
+        self.shared.local.section_service.set(0);
+        self.shared
+            .local
+            .sections
+            .opened_at_depth(self.subjective_revisions.len() - 1);
         Ok(())
+    }
+
+    /// The outermost section has ended (`section_stats.rs`).
+    fn section_ended(&mut self, how: crate::section_stats::Ended) {
+        if std::mem::take(&mut self.section_counted) {
+            self.shared.local.sections.ended(self.section_owner, how);
+        }
     }
 
     fn commit_subjective(
@@ -1747,6 +1816,26 @@ impl DatabaseImpl {
                 .clone();
             flags = self.callback_flags;
         }
+        {
+            use crate::section_stats::Ended;
+            let changed = |range: std::ops::Range<usize>| {
+                let (base, top) = (&self.subjective_revisions[0].db, &self.subjective_revisions[1].db);
+                range.into_iter().any(|i| !top[i].ptr_eq(&base[i]))
+            };
+            let how = if self.subjective_isolated || !self.subjective_dirty {
+                Ended::NoWrite
+            } else {
+                let memory = changed(NUM_PERSISTENT_DATABASES..self.subjective_revisions[0].db.len());
+                if changed(0..NUM_PERSISTENT_DATABASES) {
+                    Ended::Persistent { memory }
+                } else if memory {
+                    Ended::Memory
+                } else {
+                    Ended::NoWrite
+                }
+            };
+            self.section_ended(how);
+        }
         self.subjective_revisions.clear();
         self.socket_changes.clear();
         self.release_subjective();
@@ -1781,6 +1870,7 @@ impl DatabaseImpl {
             self.subjective_revisions.clear();
             self.socket_changes.clear();
             self.release_subjective();
+            self.section_ended(crate::section_stats::Ended::Aborted);
         }
         Ok(())
     }
@@ -1800,7 +1890,7 @@ impl DatabaseImpl {
         sockets.set_flags(socket, mask, value, closing, diff)
     }
     fn socket_enable_p2p(&mut self, socket: i32, sockets: &Sockets) -> Result<i32> {
-        if self.detached {
+        if self.detached && !self.shared.local.socket_owner.get() {
             // A peer connection is the node thread's.
             return Err(self.shared.set_needs_node_for("socketEnableP2P"));
         }
@@ -1828,6 +1918,7 @@ impl DatabaseImpl {
             self.subjective_revisions.clear();
             self.socket_changes.clear();
             self.release_subjective();
+            self.section_ended(crate::section_stats::Ended::Aborted);
         } else if self.subjective_limit < self.subjective_revisions.len() {
             if self.detached {
                 let mark = self.subjective_revisions[self.subjective_limit].temp_mark.clone();
@@ -1976,6 +2067,8 @@ impl Database {
                 subjective_stale: false,
                 subjective_counted: false,
                 subjective_dirty: false,
+                section_owner: 0,
+                section_counted: false,
                 subjective_isolated: false,
                 subjective_revisions: Vec::new(),
                 subjective_limit: 0,

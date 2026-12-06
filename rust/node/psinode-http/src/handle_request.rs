@@ -203,7 +203,16 @@ impl HttpConfig {
     /// * `perf`: the C++ `Perf` object with the memory and task statistics
     ///   of the platform (`perf.rs`: macOS and Linux; null elsewhere) and no event
     ///   statistics; `metrics`: an empty OpenMetrics exposition.
-    pub fn with_native_defaults(mut self) -> HttpConfig {
+    pub fn with_native_defaults(self) -> HttpConfig {
+        // The thread that sets the node up is the one that runs the chain:
+        // the `chain` group of the answer (`perf.rs`).
+        self.with_native_defaults_for(crate::perf::current_thread_id())
+    }
+
+    /// [`HttpConfig::with_native_defaults`] on a thread that is not the one
+    /// that runs the chain. `chain_thread`: that thread
+    /// (`perf::current_thread_id` there).
+    pub fn with_native_defaults_for(mut self, chain_thread: u64) -> HttpConfig {
         const NO_KEYS: &str = "this node holds no keys";
         self.get_keys = Some(Box::new(|_| b"[]".to_vec()));
         self.get_pkcs11_tokens = Some(Box::new(|_| Ok(b"[]".to_vec())));
@@ -215,9 +224,6 @@ impl HttpConfig {
                 .map_err(|e| format!("exception: {e}"))?;
             Err("this node does not produce blocks".to_string())
         }));
-        // The thread that sets the node up is the one that runs the chain:
-        // the `chain` group of the answer (`perf.rs`).
-        let chain_thread = crate::perf::current_thread_id();
         self.get_perf = Some(Box::new(move |node| {
             let timestamp = psinode_native::transaction_context::monotonic_nanos() / 1000;
             let memory = crate::perf::memory(&node.system.shared_database.directory());
@@ -726,6 +732,9 @@ impl HttpSocket {
 
     fn send_outcome(&self, mut outcome: Outcome) {
         if let Some(reply) = self.reply.borrow_mut().take() {
+            if let Some(node) = self.node.upgrade() {
+                node.work.count(crate::node::Work::Replies);
+            }
             // Usage metering: the reply belongs to this request's
             // identity, whatever the connection is doing by now.
             match &mut outcome {
@@ -1297,15 +1306,15 @@ fn is_private_header(name: &str) -> bool {
 pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) {
     node.requests.set(node.requests.get() + 1);
     if !node.thread {
-        use crate::node::NodeWork;
-        NodeWork::count(if req.method == "POST" && req.target.starts_with(b"/push_transaction") {
-            &node.work.pushes
+        use crate::node::Work;
+        node.work.count(if req.method == "POST" && req.target.starts_with(b"/push_transaction") {
+            Work::Pushes
         } else if req.target.starts_with(b"/native/") {
-            &node.work.native
+            Work::Native
         } else if req.headers.contains("upgrade") {
-            &node.work.upgrades
+            Work::Upgrades
         } else {
-            &node.work.other
+            Work::Other
         });
     }
     node.serve_timed_out.set(false);

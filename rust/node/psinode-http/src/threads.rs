@@ -168,11 +168,13 @@ impl ThreadsConfig {
 pub const RESERVED_SLOTS: usize = 4;
 
 /// How many threads of a node hold a database handle of their own with
-/// `service_threads` and `query_workers`: the node thread, the service
-/// threads, the query workers, and the run queue's workers
-/// (`run_pool::run_workers`: as many as service threads, at most 2).
+/// `service_threads` and `query_workers`: the thread that executes blocks,
+/// the thread that runs the HTTP side's `Node` (the sockets that outlive a
+/// run, the run queue: gofractally/psibase#2277), the service threads, the
+/// query workers, and the run queue's workers (`run_pool::run_workers`: as
+/// many as service threads, at most 2).
 pub fn executing_threads(service_threads: usize, query_workers: usize) -> usize {
-    1 + service_threads + crate::run_pool::run_workers(service_threads) + query_workers
+    2 + service_threads + crate::run_pool::run_workers(service_threads) + query_workers
 }
 
 /// Whether the store has a session and each published value a reader slot
@@ -194,7 +196,7 @@ pub fn check_slots(service_threads: usize, query_workers: usize) -> Result<(), S
         .find(|n| executing_threads(*n, query_workers) <= limit)
         .unwrap_or(0);
     Err(format!(
-        "service-threads = {service_threads} with query-threads = {query_workers} needs {needed} database sessions (the node thread, {service_threads} HTTP threads, {run} run threads, {query_workers} query threads) and the store has {limit} for them: service-threads may be at most {most} with query-threads = {query_workers}"
+        "service-threads = {service_threads} with query-threads = {query_workers} needs {needed} database sessions (the block thread, the thread of the sockets and the run queue, {service_threads} HTTP threads, {run} run threads, {query_workers} query threads) and the store has {limit} for them: service-threads may be at most {most} with query-threads = {query_workers}"
     ))
 }
 
@@ -861,12 +863,12 @@ mod slot_tests {
     fn the_run_queue_has_at_most_two_workers_and_the_slots_follow() {
         assert_eq!(MAX_RUN_WORKERS, 2);
         assert_eq!([0, 1, 2, 3, 4, 60].map(run_workers), [1, 1, 2, 2, 2, 2]);
-        assert_eq!(executing_threads(1, 2), 1 + 1 + 1 + 2);
-        assert_eq!(executing_threads(4, 2), 1 + 4 + 2 + 2);
-        assert_eq!(executing_threads(55, 2), 60);
-        assert!(check_slots(55, 2).is_ok());
-        assert!(check_slots(56, 2).is_err());
-        assert!(check_slots(57, 0).is_ok());
-        assert!(check_slots(58, 0).is_err());
+        assert_eq!(executing_threads(1, 2), 2 + 1 + 1 + 2);
+        assert_eq!(executing_threads(4, 2), 2 + 4 + 2 + 2);
+        assert_eq!(executing_threads(54, 2), 60);
+        assert!(check_slots(54, 2).is_ok());
+        assert!(check_slots(55, 2).is_err());
+        assert!(check_slots(56, 0).is_ok());
+        assert!(check_slots(57, 0).is_err());
     }
 }

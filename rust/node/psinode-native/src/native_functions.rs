@@ -1230,7 +1230,13 @@ impl Host for NativeFunctions {
     }
 
     fn checkout_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<()> {
-        Ok(tc_of(cx).block_context.db.checkout_subjective()?)
+        let tc = tc_of(cx);
+        // Who opens it, for the count of sections by service.
+        tc.block_context
+            .system_context
+            .shared_database
+            .note_section_service(cx.host().code.codeNum.value);
+        Ok(tc.block_context.db.checkout_subjective()?)
     }
 
     fn commit_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<bool> {
