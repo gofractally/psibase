@@ -63,7 +63,8 @@ target_compile_definitions(test_vectors PRIVATE
     PSIBASE_PEER_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/peer-messages.json"
     PSIBASE_RECORD_VECTOR="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/consensus-record.bin"
     PSIBASE_RECORD_VECTOR_LIST="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/consensus-record.json"
-    PSIBASE_CONSENSUS_FINALITY_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/consensus-finality.json")
+    PSIBASE_CONSENSUS_FINALITY_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/consensus-finality.json"
+    PSIBASE_SNAPSHOT_THRESHOLD_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/snapshot-signature-threshold.json")
 
 add_test(NAME test_vectors COMMAND test_vectors)
 

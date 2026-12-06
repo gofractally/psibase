@@ -8,8 +8,7 @@
 //! key from a file).
 //!
 //! The C++ program prints nothing on success. This one prints one line on
-//! standard error, and a warning when the snapshot it wrote has fewer
-//! signatures than `load-snapshot` asks for.
+//! standard error.
 
 use psinode::create_snapshot::{create_snapshot_file, Options, SIGN_REFUSED};
 use std::path::PathBuf;
@@ -97,12 +96,6 @@ fn main() {
                 if options.gzip { " before compression" } else { "" },
                 made.signatures
             );
-            if made.signatures < made.load_threshold {
-                eprintln!(
-                    "Warning: the snapshot has {} signatures and load-snapshot asks for {} of this producer set; it may be refused",
-                    made.signatures, made.load_threshold
-                );
-            }
         }
         Err(failed) => {
             eprintln!("{failed}");

@@ -90,32 +90,22 @@ pub struct Made {
     pub state: StateChecksum,
     /// The signatures of the footer.
     pub signatures: usize,
-    /// What the C++ `create-snapshot` asks for before it uses a snapshot.
+    /// What `create-snapshot` asks for before it uses a snapshot, and
+    /// `load-snapshot` of the producers' signatures.
     pub threshold: usize,
-    /// What `load-snapshot` asks of the producers' signatures. More than
-    /// `threshold` for a BFT producer set whose size is a multiple of 3.
-    pub load_threshold: usize,
     /// Rows written per database number (`0xffffffff`: the footer).
     pub rows: BTreeMap<u32, u64>,
     /// Bytes before compression.
     pub bytes: u64,
 }
 
-/// The number of signatures `create-snapshot.cpp` asks for (`:302-315`).
-/// Not `load-snapshot.cpp`'s `weakThreshold` ([`load_threshold`]): for BFT
-/// this is `ceil(n / 3)`, that is `floor(n / 3) + 1`, and they differ when
-/// `n` is a multiple of 3.
+/// The number of signatures `create-snapshot.cpp` asks for (`:302-315`):
+/// for BFT `(n + 2) / 3`, one honest signer. The loaders and the node ask
+/// for the same (`load_snapshot::weak_threshold`;
+/// `doc/consensus/vectors/snapshot-signature-threshold.json`).
 pub fn create_threshold(consensus: &ConsensusData) -> usize {
     match consensus {
         ConsensusData::BftConsensus(c) => (c.producers.len() + 2) / 3,
-        ConsensusData::CftConsensus(_) => 1,
-    }
-}
-
-/// `load-snapshot.cpp` `weakThreshold` (`:96-109`).
-pub fn load_threshold(consensus: &ConsensusData) -> usize {
-    match consensus {
-        ConsensusData::BftConsensus(c) => c.producers.len() / 3 + 1,
         ConsensusData::CftConsensus(_) => 1,
     }
 }
@@ -427,7 +417,6 @@ pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn 
         state,
         signatures: footer.signatures.len(),
         threshold,
-        load_threshold: load_threshold(&status.consensus.current.data),
         rows: out.rows,
         bytes: out.bytes,
     })
@@ -472,11 +461,16 @@ pub fn create_snapshot_file(database: &Path, file: &str, options: Options) -> Re
     let path = Path::new(file);
     let in_place = file == "-" || std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file());
     let target = if in_place { path.to_path_buf() } else { partial_name(path) };
+    // (the file again, to flush it to the disk when it is whole)
+    let mut on_disk: Option<std::fs::File> = None;
     let raw: Box<dyn Write> = if file == "-" {
         Box::new(std::io::stdout().lock())
     } else {
         match std::fs::File::create(&target) {
-            Ok(f) => Box::new(std::io::BufWriter::with_capacity(1 << 20, f)),
+            Ok(f) => {
+                on_disk = f.try_clone().ok();
+                Box::new(std::io::BufWriter::with_capacity(1 << 20, f))
+            }
             Err(_) => return fail(format!("Failed to open {file}")),
         }
     };
@@ -496,7 +490,27 @@ pub fn create_snapshot_file(database: &Path, file: &str, options: Options) -> Re
     })();
     if !in_place {
         match &result {
-            Ok(_) => std::fs::rename(&target, path).map_err(|e| Failed(format!("{file}: {e}")))?,
+            Ok(_) => {
+                // On the disk before it has its name, and the name on the
+                // disk before the program says it is done: a machine that
+                // stops right after does not leave a file that is named as
+                // a snapshot and is not all there. (C++: neither.)
+                let durable = (|| -> std::io::Result<()> {
+                    if let Some(written) = &on_disk {
+                        written.sync_all()?;
+                    }
+                    std::fs::rename(&target, path)?;
+                    let parent = match path.parent() {
+                        Some(parent) if !parent.as_os_str().is_empty() => parent,
+                        _ => Path::new("."),
+                    };
+                    std::fs::File::open(parent)?.sync_all()
+                })();
+                if let Err(e) = durable {
+                    let _ = std::fs::remove_file(&target);
+                    return fail(format!("{file}: {e}"));
+                }
+            }
             Err(_) => {
                 let _ = std::fs::remove_file(&target);
             }
@@ -516,29 +530,33 @@ mod tests {
         })
     }
 
-    /// The two C++ programs do not ask for the same number of signatures:
-    /// `create-snapshot` writes a file that `load-snapshot` refuses when a
-    /// BFT producer set of 3, 6, 9, ... has exactly `n / 3` signatures on
-    /// its newest checkpoint. Kept as it is (the choice of the snapshot
-    /// decides the bytes of the file); the tool says so when it happens.
+    /// The writer and the loader ask for the same number of signatures
+    /// (they did not: gofractally/psibase#2424; the shared vector is read
+    /// by `tests/snapshot_threshold_vector.rs`).
     #[test]
-    fn create_and_load_thresholds_differ_for_bft_sets_of_a_multiple_of_three() {
-        let cft = ConsensusData::CftConsensus(CftConsensus {
-            producers: vec![Producer::default(); 5],
-        });
-        assert_eq!((create_threshold(&cft), load_threshold(&cft)), (1, 1));
-        let mut differ = Vec::new();
+    fn the_writer_and_the_loader_ask_for_the_same_number_of_signatures() {
         for n in 1..=12 {
-            let (create, load) = (create_threshold(&bft(n)), load_threshold(&bft(n)));
-            assert!(create <= load, "{n} producers");
-            if create != load {
-                assert_eq!(load, create + 1);
-                differ.push(n);
+            for data in [
+                bft(n),
+                ConsensusData::CftConsensus(CftConsensus {
+                    producers: vec![Producer::default(); n],
+                }),
+            ] {
+                let consensus = psibase::Consensus {
+                    data: data.clone(),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    create_threshold(&data),
+                    crate::load_snapshot::weak_threshold(&consensus),
+                    "{n} producers"
+                );
             }
         }
-        assert_eq!(differ, [3, 6, 9, 12]);
-        assert_eq!((create_threshold(&bft(4)), load_threshold(&bft(4))), (2, 2));
-        assert_eq!((create_threshold(&bft(3)), load_threshold(&bft(3))), (1, 2));
+        assert_eq!(create_threshold(&bft(3)), 1);
+        assert_eq!(create_threshold(&bft(4)), 2);
+        assert_eq!(create_threshold(&bft(6)), 2);
+        assert_eq!(create_threshold(&bft(7)), 3);
     }
 
     fn status(next: Option<BlockNum>) -> StatusRow {

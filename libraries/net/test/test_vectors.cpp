@@ -23,6 +23,7 @@
 //   below, member for member.
 #include <psibase/ConsensusRecord.hpp>
 #include <psibase/SnapshotHeader.hpp>
+#include <psibase/SnapshotThreshold.hpp>
 #include <psibase/bft.hpp>
 #include <psibase/block.hpp>
 #include <psibase/blocknet.hpp>
@@ -1004,6 +1005,49 @@ namespace
       return result;
    }
 }  // namespace
+
+// doc/consensus/vectors/snapshot-signature-threshold.json: how many distinct
+// current producers must have signed a state checksum, for each algorithm and
+// each number of producers from 1 to 10 (gofractally/psibase#2424). The
+// function is the one load-snapshot uses; the Rust node's test
+// (psinode/tests/snapshot_threshold_vector.rs) reads the same file.
+TEST_CASE("snapshot vectors: how many producers must have signed a state checksum", "[vectors]")
+{
+   const std::string path = PSIBASE_SNAPSHOT_THRESHOLD_VECTORS;
+   std::ifstream     in(path);
+   REQUIRE(in);
+   std::stringstream contents;
+   contents << in.rdbuf();
+   auto        all   = psio::from_ijson<json>(contents.str());
+   const auto* cases = all.as_array();
+   REQUIRE(cases);
+   std::size_t bft = 0, cft = 0;
+   for (const auto& v : *cases)
+   {
+      auto n = static_cast<std::size_t>(number(v, "producers"));
+      INFO(text(v, "algorithm") << " with " << n << " producers");
+      std::vector<Producer> producers(n);
+      Consensus             consensus;
+      if (text(v, "algorithm") == "bft")
+      {
+         consensus.data = BftConsensus{std::move(producers)};
+         ++bft;
+         // one honest signer: one more than the faulty a quorum of
+         // n * 2 / 3 + 1 tolerates
+         CHECK(snapshot::signatureThreshold(consensus) == n - (n * 2 / 3 + 1) + 1);
+      }
+      else
+      {
+         REQUIRE(text(v, "algorithm") == "cft");
+         consensus.data = CftConsensus{std::move(producers)};
+         ++cft;
+      }
+      CHECK(snapshot::signatureThreshold(consensus) ==
+            static_cast<std::size_t>(number(v, "threshold")));
+   }
+   CHECK(bft == 10);
+   CHECK(cft == 10);
+}
 
 // doc/consensus/vectors/consensus-finality.json: each consensus is built here
 // from the members the file lists, and must have the bytes, the consensus

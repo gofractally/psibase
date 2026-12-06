@@ -7,6 +7,7 @@
 
 #include <psibase/KvMerkle.hpp>
 #include <psibase/SnapshotHeader.hpp>
+#include <psibase/SnapshotThreshold.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/tester.hpp>
 #include <psibase/testerApi.hpp>
@@ -93,19 +94,9 @@ std::string keyId(const psibase::Claim& claim)
       return psio::to_ijson(claim);
 }
 
-std::size_t weakThreshold(const psibase::BftConsensus& c)
-{
-   return c.producers.size() / 3 + 1;
-}
-
-std::size_t weakThreshold(const psibase::CftConsensus& c)
-{
-   return 1;
-}
-
 std::size_t weakThreshold(const psibase::Consensus& consensus)
 {
-   return std::visit([](const auto& c) { return weakThreshold(c); }, consensus.data);
+   return psibase::snapshot::signatureThreshold(consensus);
 }
 
 bool compareProducers(const psibase::Producer& lhs, const psibase::Producer& rhs)
