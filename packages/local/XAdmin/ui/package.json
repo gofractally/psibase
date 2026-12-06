@@ -32,7 +32,7 @@
         "vite-plugin-top-level-await": "^1.4.1",
         "vite-plugin-wasm": "^3.3.0",
         "waait": "^1.0.5",
-        "zod": "^3.24.2"
+        "zod": "^4.6.6"
     },
     "devDependencies": {
         "@types/jszip": "^3.4.1",
