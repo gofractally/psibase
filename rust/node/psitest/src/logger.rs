@@ -12,7 +12,7 @@
 
 use psibase::Checksum256;
 use psinode_config::log::config::Config;
-use psinode_config::log::core::Core;
+use psinode_config::log::core::Logger;
 use psinode_config::log::{Level, Record, TimeStamp, Value};
 use std::cell::RefCell;
 
@@ -27,7 +27,7 @@ pub const FORMAT: &str =
      {ResponseStatus}{?: {ResponseBytes}}}}{?: {ResponseTime} µs}{Indent:4:{TraceConsole}}";
 
 thread_local! {
-    static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
+    static CORE: RefCell<Option<Logger>> = const { RefCell::new(None) };
     static SCOPE: RefCell<Vec<(TimeStamp, String)>> = const { RefCell::new(Vec::new()) };
     static TRANSACTION: RefCell<Vec<Checksum256>> = const { RefCell::new(Vec::new()) };
 }
@@ -70,7 +70,8 @@ pub fn configure(filter: &str) -> Result<(), String> {
         std::path::Path::new("."),
     )
     .map_err(|e| e.to_string())?;
-    let core = Core::new(&config, std::path::Path::new(".")).map_err(|e| e.to_string())?;
+    let core = Logger::new();
+    core.reload(&config, std::path::Path::new(".")).map_err(|e| e.to_string())?;
     CORE.with(|c| *c.borrow_mut() = Some(core));
     if log::set_logger(&BRIDGE).is_ok() {
         log::set_max_level(log::LevelFilter::Debug);

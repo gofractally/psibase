@@ -163,6 +163,69 @@ impl Filter {
     }
 }
 
+/// What is known of a record's `Channel` before the record is made
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelIs<'a> {
+    /// The record has no channel
+    Absent,
+    Named(&'a [u8]),
+    /// It has one, not known here
+    Unknown,
+}
+
+impl Filter {
+    /// Whether a record of this severity and channel could pass, whatever
+    /// its other attributes are: false only when the filter refuses every
+    /// such record. This is what lets a logging call be skipped before its
+    /// text is made ([`super::core::Logger::wants`]).
+    pub fn could_pass(&self, severity: Level, channel: ChannelIs<'_>) -> bool {
+        self.known(severity, channel) != Some(false)
+    }
+
+    /// `None`: depends on attributes that are not known.
+    fn known(&self, severity: Level, channel: ChannelIs<'_>) -> Option<bool> {
+        match self {
+            Filter::Exists { name, negate } => {
+                let has = match name.as_str() {
+                    // (a logger's filter does not see the message)
+                    "Message" => Some(false),
+                    "Severity" | "TimeStamp" | "Host" | "Process" | "ProcessId" => Some(true),
+                    "Channel" => match channel {
+                        ChannelIs::Absent => Some(false),
+                        ChannelIs::Named(_) => Some(true),
+                        ChannelIs::Unknown => None,
+                    },
+                    _ => None,
+                };
+                has.map(|has| has != *negate)
+            }
+            Filter::Compare { name, op, operand, negate } => {
+                let found = match (name.as_str(), operand) {
+                    ("Message", _) => Some(false),
+                    ("Severity", Operand::Level(b)) => Some(op.test(severity.cmp(b))),
+                    ("Channel", Operand::Str(b)) => match channel {
+                        ChannelIs::Absent => Some(false),
+                        ChannelIs::Named(a) => Some(op.test(a.cmp(b.as_slice()))),
+                        ChannelIs::Unknown => None,
+                    },
+                    _ => None,
+                };
+                found.map(|found| found != *negate)
+            }
+            Filter::And(a, b) => match (a.known(severity, channel), b.known(severity, channel)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            },
+            Filter::Or(a, b) => match (a.known(severity, channel), b.known(severity, channel)) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            },
+        }
+    }
+}
+
 const BAD_CAST: &str = "bad lexical cast: source type value could not be interpreted as target";
 
 /// `boost::lexical_cast` to a signed integer: an optional sign and digits

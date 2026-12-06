@@ -342,6 +342,22 @@ foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limi
     )
 endforeach()
 
+# psinode-rs with file loggers: made to log, its files rotated by size, by
+# time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
+# The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging
+# when it fails.
+add_test(
+    NAME rust-node-live-logging
+    COMMAND ${rust_node_ci} logging --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+            --psinode-rs ${rust_node_tools}/psinode-rs --out ${CMAKE_BINARY_DIR}/rust-node-live/logging --time-limit 300
+)
+set_tests_properties(rust-node-live-logging PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 1800
+)
+
 # The ignored tests of psinode-net/tests/live.rs, run by
 # psinode-net/live/p2p_live.py against a C++ node it boots. The script
 # builds the test with cargo; the arguments name the target directory.

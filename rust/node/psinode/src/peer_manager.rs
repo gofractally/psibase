@@ -139,6 +139,7 @@ impl PeerManager {
             Some(connection) => {
                 self.stats.disconnected += 1;
                 log::info!(target: "p2p", "[peer {id}] Disconnected: closed by this node ({code:?})");
+                crate::logging::forget_peer(id);
                 connection.close(code);
                 true
             }
@@ -152,6 +153,7 @@ impl PeerManager {
             Some(connection) => {
                 self.stats.disconnected += 1;
                 log::info!(target: "p2p", "[peer {id}] Disconnected: {why}");
+                crate::logging::forget_peer(id);
                 node.disconnect(id);
                 connection.close(code);
                 true
@@ -214,6 +216,9 @@ impl PeerManager {
                     let id = self.next_peer_id;
                     self.next_peer_id += 1;
                     self.stats.connected += 1;
+                    // The peer's records carry `RemoteEndpoint` (the C++
+                    // connection's logger has the attribute).
+                    crate::logging::set_peer_endpoint(id, &connection.endpoint());
                     log::info!(target: "p2p", "[peer {id}] Connected: socket {} {}", connection.socket(), connection.endpoint());
                     self.connections.insert(id, connection.clone());
                     // C++ `routing_base::connect(id)`: the first message on
