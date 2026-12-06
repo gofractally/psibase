@@ -141,11 +141,11 @@ impl DatabaseConfig {
 /// changed nothing and the caller gets the engine's error; this is what the
 /// node is told so that it can stop.
 ///
-/// The Rust engine's error carries a text, not the C++ numbers:
-/// `limit_bytes` and `min_free_bytes` are the configured bounds, `size_bytes`
-/// is the store's size as `usage()` reports it afterwards, and `disk_bound`
-/// and `disk_free_bytes` are not known (false and 0). `what` is the engine's
-/// text.
+/// The numbers are the engine's (`psitri::big::StorageFull`, the fields of
+/// the C++ `psitri::storage_full`). A refusal of which the engine knows
+/// only the text (a file of control blocks that cannot grow: its numbers
+/// are 0, "not known") is filled from the configuration and `usage()`.
+/// `what` is the engine's text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FullInfo {
     /// false: max_bytes was reached
@@ -156,6 +156,69 @@ pub struct FullInfo {
     pub min_free_bytes: u64,
     /// Not in the C++: the engine's description of the refusal.
     pub what: String,
+}
+
+/// C++ `SerializedNativeAccess::invoke`'s `catch (const psitri::storage_full& e)`
+/// (`psitriStorage.cpp:139-150`): what the node is told about a refused
+/// write. `size_now`: the store's size as `usage()` reports it, for a
+/// refusal that does not carry one.
+fn full_info(error: &psitri::Error, config: &DatabaseConfig, size_now: u64) -> FullInfo {
+    let what = error.to_string();
+    match error.storage_full() {
+        Some(full) if full.limit_bytes != 0 || full.size_bytes != 0 => FullInfo {
+            disk_bound: full.which == psitri::big::StorageBound::DiskSpace,
+            limit_bytes: full.limit_bytes,
+            size_bytes: full.size_bytes,
+            disk_free_bytes: full.disk_free_bytes,
+            min_free_bytes: full.disk_margin_bytes,
+            what,
+        },
+        full => FullInfo {
+            disk_bound: full.is_some_and(|full| full.which == psitri::big::StorageBound::DiskSpace),
+            limit_bytes: config.max_bytes,
+            size_bytes: size_now,
+            disk_free_bytes: full.map_or(0, |full| full.disk_free_bytes),
+            min_free_bytes: config.min_free_bytes,
+            what,
+        },
+    }
+}
+
+/// The engine's maintenance check on the store of a stopped node
+/// (`psitri::big::RecoveryMode::FullVerify`, C++ `psitri-tool --verify`'s
+/// `full_verify`): the control blocks are rebuilt from the segments, every
+/// object a root reaches must be there, and every reachable object that
+/// carries a checksum is checked against it. An error is the engine's
+/// (`sal::recovery_error`); nothing was freed then. `state`: the store's
+/// own directory (`<database>/state`). Not on any path of a running node.
+pub fn verify_store(state: &Path) -> Result<()> {
+    if !state.join(FORMAT_FILE).exists() {
+        return Err(Error::runtime(format!("{}: no psibase store", state.display())));
+    }
+    if needs_recovery(state) {
+        return Err(Error::runtime(format!(
+            "{}: the store was not shut down cleanly; it is recovered when a node opens it",
+            state.display()
+        )));
+    }
+    let mut cfg = engine::Config::default();
+    cfg.set_sync_mode(psitri::SyncMode::None);
+    cfg.enable_read_cache = 0;
+    cfg.max_pinned_cache_size_mb = 0;
+    let db = engine::Database::open_with(
+        state,
+        psitri::OpenMode::OpenExisting,
+        &cfg,
+        engine::OpenOptions {
+            recovery: engine::RecoveryMode::FullVerify,
+            compactor: false,
+        },
+    )?;
+    if db.recovery_performed() != engine::RecoveryMode::FullVerify {
+        return Err(Error::runtime("the engine did not run its full verification"));
+    }
+    db.close()?;
+    Ok(())
 }
 
 /// C++ `usage_info`.
@@ -301,6 +364,8 @@ struct State {
     config: DatabaseConfig,
     /// Taken only when a write was refused for lack of room.
     on_full: Mutex<Option<OnFull>>,
+    /// A write of this open was refused for lack of room.
+    refused: AtomicBool,
 }
 
 impl Drop for State {
@@ -354,24 +419,18 @@ impl State {
             Err(e) => {
                 if let Error::Engine(inner) = &e {
                     if psitri::is_storage_full(inner) {
+                        self.refused.store(true, Ordering::Relaxed);
                         // Whoever called gets the error; the node is told
                         // too, because most callers treat it as one failed
                         // request.
                         let on_full = locked(&self.on_full).clone();
                         if let Some(on_full) = on_full {
-                            let size_bytes = self
-                                .engine
-                                .as_ref()
-                                .and_then(|db| db.usage().ok())
-                                .map_or(0, |u| u.size_bytes);
-                            on_full(&FullInfo {
-                                disk_bound: false,
-                                limit_bytes: self.config.max_bytes,
-                                size_bytes,
-                                disk_free_bytes: 0,
-                                min_free_bytes: self.config.min_free_bytes,
-                                what: inner.to_string(),
-                            });
+                            let usage = self.engine.as_ref().and_then(|db| db.usage().ok());
+                            on_full(&full_info(
+                                inner,
+                                &self.config,
+                                usage.map_or(0, |u| u.size_bytes),
+                            ));
                         }
                     }
                 }
@@ -1472,6 +1531,7 @@ impl Database {
                 temporary: AtomicBool::new(false),
                 config: *config,
                 on_full: Mutex::new(None),
+                refused: AtomicBool::new(false),
             });
             let (top, local);
             if readonly {
@@ -1655,6 +1715,11 @@ impl Database {
             granted: h.address_space_granted_bytes,
             configured: h.max_database_size_bytes,
         })
+    }
+    /// Whether a write of this open was refused for lack of room: what
+    /// failed since may have failed for that and not for what it was.
+    pub fn storage_refused(&self) -> bool {
+        self.view.state.refused.load(Ordering::Relaxed)
     }
     /// Called each time a write is refused for lack of room. Set once, before
     /// the database is shared.

@@ -126,8 +126,8 @@ def xadmin_view(service):
             hosts = list(items) if items is not None else []
         elif key == 'peer':
             peers = list(items) if items is not None else []
-        else:
-            return {'error': 'Unknown option: %s' % key}
+        # (a key of the config file that nobody knows is a warning in the
+        # log, not a stop: gofractally/psibase#2389)
     cli_hosts, cli_peers = [], []
     argv = service.get('argv') or []
     i = 0

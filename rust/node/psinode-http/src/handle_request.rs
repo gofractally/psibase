@@ -114,6 +114,11 @@ pub type NativeCommand = Box<dyn Fn(&Node, Vec<u8>) -> Option<String>>;
 /// C++ `get_pkcs11_tokens_t`: a JSON body, or the reason.
 pub type NativeList = Box<dyn Fn(&Node) -> NativeResult>;
 pub type OnHostConfig = Box<dyn Fn(&Node, &HostConfigRow)>;
+/// How the reason of `HttpConfig::validate_host_config` starts when the
+/// write is refused by a rule of the node (not because the document cannot
+/// be read): the request that made the write is answered 403 with the
+/// reason, where any other failure of a service is a 500.
+pub const HOST_CONFIG_REFUSED: &str = "host config refused: ";
 pub type OnShutdown = Box<dyn Fn(&Node, &ShutdownArgs)>;
 
 /// C++ `http_config`: the limits, the status, and the callbacks into the
@@ -152,6 +157,11 @@ pub struct HttpConfig {
     /// gofractally/psibase#2396). `None`: the node has none, and the
     /// targets are not found.
     pub health: Option<crate::health::Health>,
+    /// C++ `ForkDb::onValidateHostConfig`: checks the bytes of a
+    /// `HostConfigRow` before a service's write of it is stored; the error
+    /// is the reason the write fails with. `None`: any row of the right
+    /// format is stored.
+    pub validate_host_config: Option<Rc<dyn Fn(&[u8]) -> std::result::Result<(), String>>>,
     /// A service changed the host configuration.
     pub on_host_config: Option<OnHostConfig>,
     /// A service asked the node to stop.
@@ -187,6 +197,7 @@ impl HttpConfig {
             socket_p2p: None,
             next_transaction: None,
             health: None,
+            validate_host_config: None,
             on_host_config: None,
             on_shutdown: None,
         }
@@ -738,7 +749,11 @@ impl HttpSocket {
     }
 
     fn auto_close_impl(&self, message: &str) {
-        self.send_outcome(Outcome::Response(self.builder.error(500, message)));
+        // A write of the host configuration that the node refuses by rule
+        // (`HttpConfig::validate_host_config`) is the caller's doing, not a
+        // failure of the node: 403.
+        let status = if message.starts_with(HOST_CONFIG_REFUSED) { 403 } else { 500 };
+        self.send_outcome(Outcome::Response(self.builder.error(status, message)));
     }
 
     /// The node's own answer to a request no service answered.

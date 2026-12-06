@@ -1443,6 +1443,27 @@ struct PsinodeConfig
    std::uint64_t            service_threads;
    psibase::loggers::Config loggers;
 
+   // Whether a line of the config file (`section.key`) is the document's
+   // to write: an option of the host configuration, a logger, or a service
+   // option that the document has (under either spelling: `key` or
+   // `[service] key`). Every other line is kept as it is when the file is
+   // rewritten.
+   template <typename ServiceOptions>
+   static bool isDocumentKey(std::string_view key, const ServiceOptions& service)
+   {
+      constexpr std::string_view opts[] = {"producer",     "pkcs11-module",
+                                           "listen",
+#ifdef PSIBASE_ENABLE_SSL
+                                           "tls-key",      "tls-cert", "tls-trustfile",
+#endif
+                                           "http-timeout", "service-threads"};
+      if (std::ranges::find(opts, key) != std::end(opts) || key.starts_with("logger."))
+         return true;
+      if (key.starts_with("service."))
+         key.remove_prefix(8);
+      return service.find(std::string(key)) != service.end();
+   }
+
    static bool isNative(std::string_view name)
    {
       constexpr std::string_view opts[] = {
@@ -1614,7 +1635,13 @@ void to_config(const PsinodeCombinedConfig& config, ConfigFile& file)
    to_config(config.host, file);
    for (const auto& [key, value] : config.service.config)
    {
-      std::string_view section = PsinodeConfig::isNative(key) ? "service" : "";
+      // In `[service]` if its name is one of the node's own, or if that
+      // is where the file has it (and only there): a line is edited where
+      // it stands, not written a second time at the top level.
+      std::string_view section =
+          PsinodeConfig::isNative(key) || (file.has("service", key) && !file.has("", key))
+              ? "service"
+              : "";
       if (auto* s = std::get_if<std::string>(&value))
          file.set(section, key, *s, "Service defined option");
       else if (auto* v = std::get_if<std::vector<std::string>>(&value))
@@ -1622,6 +1649,14 @@ void to_config(const PsinodeCombinedConfig& config, ConfigFile& file)
              section, key, *v, [](std::string_view text) { return std::string(text); },
              "Service defined option");
    }
+   // A rewrite keeps every line it read and does not own
+   // (gofractally/psibase#2389): only a key of the document that the
+   // document no longer has is commented out. Before this every option
+   // that was not listed above (usage-*, ui-events, transaction-traces,
+   // proof-timeout-ms, max-websockets, ..., and any key the node does not
+   // know) was commented out by the first change made through x-admin.
+   file.keepIf([&config](std::string_view key)
+               { return !PsinodeConfig::isDocumentKey(key, config.service.config); });
 }
 
 HostConfigRow toHostConfig(const PsinodeConfig& config, const PsinodeServiceConfig& extra)

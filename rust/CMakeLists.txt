@@ -142,7 +142,9 @@ endif()
 
 # ---- fixtures: the tools --------------------------------------------------
 
-# psinode-rs, psinode-rs-load-snapshot, psinode-replay and psitest-rs.
+# psinode-rs, psinode-rs-load-snapshot, psinode-rs-create-snapshot,
+# psinode-rs-truncate-block-log, psinode-rs-verify-store, psinode-replay and
+# psitest-rs.
 add_test(
     NAME rust-node-build-node
     COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode -p psinode-replay -p psitest --features psinode/crash-points
@@ -354,7 +356,9 @@ set_tests_properties(rust-node-service-count PROPERTIES
 # of a phase are in ${CMAKE_BINARY_DIR}/rust-node-live/<phase>: removed when
 # the phase passes (they hold a state dump of every node, hundreds of MB),
 # kept when it fails.
-foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limits service-count)
+# (snapshot-make and storage-full: the snapshot program, block-log truncation
+# and the storage-full stop: psinode/SNAPSHOT-AND-BLOCKLOG.md.)
+foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limits service-count ui-events snapshot-make storage-full)
     add_test(
         NAME rust-node-live-${phase}
         COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs
@@ -367,6 +371,54 @@ foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limi
         TIMEOUT 1800
     )
 endforeach()
+
+# psinode-rs with file loggers: made to log, its files rotated by size, by
+# time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
+# The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging
+# when it fails.
+add_test(
+    NAME rust-node-live-logging
+    COMMAND ${rust_node_ci} logging --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+            --psinode-rs ${rust_node_tools}/psinode-rs --out ${CMAKE_BINARY_DIR}/rust-node-live/logging --time-limit 300
+)
+set_tests_properties(rust-node-live-logging PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 1800
+)
+
+# Mounts and readFile (rust/node/psinode/MOUNTS.md): psinode-rs with the
+# harness's default config and with mounts of the script's own, files read
+# through x-admin over HTTP and refused outside the mounts, x-basic's
+# password file. psinode/live/mounts_live.py; its scratch directory is in
+# /tmp and removed when it ends.
+add_test(
+    NAME rust-node-live-mounts
+    COMMAND ${rust_node_ci} mounts --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
+            --psinode-rs ${rust_node_tools}/psinode-rs --out ${CMAKE_BINARY_DIR}/rust-node-live/mounts --time-limit 1400
+)
+set_tests_properties(rust-node-live-mounts PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 1800
+)
+
+# Configuration changes, restart and shutdown through x-admin
+# (gofractally/psibase#2389; rust/node/psinode/ADMIN-CONFIG.md): one Rust
+# node, no C++ node, psinode/live/admin_config_live.py. It needs the
+# node-local services of this build and psinode-rs, nothing else.
+add_test(
+    NAME rust-node-live-admin-config
+    COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs
+            --phase admin-config --out ${CMAKE_BINARY_DIR}/rust-node-live/admin-config --time-limit 600
+)
+set_tests_properties(rust-node-live-admin-config PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    LABELS rust-node
+    TIMEOUT 900
+)
 
 # The ignored tests of psinode-net/tests/live.rs, run by
 # psinode-net/live/p2p_live.py against a C++ node it boots. The script

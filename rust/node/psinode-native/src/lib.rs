@@ -20,6 +20,7 @@
 //! | [`error`] | the exception types the C++ tells apart |
 //! | [`socket`] | `Socket.{hpp,cpp}`: sockets as native objects |
 //! | [`log_socket`] | `LogSocket.{hpp,cpp}`: socket 1, the node's log |
+//! | [`mount`] | `Mount.{hpp,cpp}`: the host files `readFile` reads (`psinode/MOUNTS.md`) |
 //! | [`watchdog`] | `Watchdog.{hpp,cpp}`: time limits |
 //! | [`published`] | not in the C++: a value one thread publishes and many read without a lock (the head) |
 //! | [`usage`] | usage metering: identities, counters, retention (`usage.hpp`, `usage.cpp`) |
@@ -45,6 +46,7 @@ pub mod fork_db;
 pub mod header_validation;
 pub mod health;
 pub mod log_socket;
+pub mod mount;
 pub mod native_functions;
 pub mod prover;
 pub mod published;
@@ -52,6 +54,7 @@ pub mod run_queue;
 pub mod socket;
 pub mod system_context;
 pub mod transaction_context;
+pub mod ui_event_stream;
 pub mod ui_events;
 pub mod usage;
 pub mod usage_meter;
