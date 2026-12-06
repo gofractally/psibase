@@ -116,7 +116,15 @@ namespace psibase
       // which executions other than a transaction have a count of their
       // own, is defined in doc/consensus/service-count.md, not by anything
       // a node keeps (instances, memories).
-      static constexpr uint32_t servicesPerTransactionCeiling = 1024;
+      // The most it may be. A node must be able to honour every value
+      // it accepts into chain state: each service that runs reserves
+      // address space for its linear memory, and what every execution
+      // context of a node can reserve at once has to fit the address
+      // space of the process (WasmConfigRow::executionMemorySlots has
+      // the arithmetic; doc/consensus/service-count.md, "The ceilings").
+      // It is also the limit of the node's own transaction at the start
+      // of a block, which no setting may be able to stop.
+      static constexpr uint32_t servicesPerTransactionCeiling = 64;
       static constexpr uint32_t defaultServicesPerTransaction = 32;
       // The same transaction opens 11 services; plus 5 to spare.
       static constexpr uint32_t servicesPerTransactionFloor = 16;
@@ -164,11 +172,53 @@ namespace psibase
       // transaction configuration, the node's bound for what is not
       // consensus (queries, node-local callbacks and runs, and the calls
       // in another run mode inside a transaction). A transaction's own
-      // limit is ConfigRow::maxServicesPerTransaction, and the pool of
-      // memories is sized from both, so this is never what a transaction
+      // limit is ConfigRow::maxServicesPerTransaction. A node's pool of
+      // memories has room for both at their largest
+      // (executionMemorySlots), so this is never what a transaction
       // within its limit reaches.
       uint32_t  numExecutionMemories = 32;
       VMOptions vmOptions;
+      // The range numExecutionMemories may have, checked by the node
+      // whenever the row is written, whoever writes it (the twin is
+      // WasmConfigRow::execution_memories_error). At least one service
+      // must be able to run; and no more than every node can honour.
+      static constexpr uint32_t minExecutionMemories = 1;
+      static constexpr uint32_t maxExecutionMemories = 64;
+      constexpr const char*     executionMemoriesError() const
+      {
+         if (numExecutionMemories < minExecutionMemories)
+            return "numExecutionMemories too small for a service to run";
+         if (numExecutionMemories > maxExecutionMemories)
+            return "numExecutionMemories too big";
+         return nullptr;
+      }
+      // The services one execution context can have running at once: an
+      // execution's own (at most ConfigRow::servicesPerTransactionCeiling,
+      // or maxExecutionMemories where the limit is this row's) and those
+      // of calls in another run mode inside it (at most
+      // maxExecutionMemories). A node's pool has this many slots, made
+      // once for each context and never resized.
+      static constexpr uint32_t executionMemorySlots =
+          ConfigRow::servicesPerTransactionCeiling + maxExecutionMemories;
+      // What a node must be able to reserve, at the worst, for all of
+      // them: a slot in use reserves at most 8 GiB of address space and
+      // two guard pages (the psizam engines: twice the 4 GiB a wasm32
+      // memory can address, so that no access can pass the guard; the
+      // wasmtime engine reserves 4 GiB and 64 MiB of guards), in each of
+      // at most 64 contexts (the sessions of the store: every thread
+      // that executes holds one). That is 64 TiB of the 128 TiB a
+      // process can address with 47 bits, beside the 32 TiB the store
+      // reserves and the 4 TiB of the wasmtime engine's instance pools:
+      // 28 TiB to spare.
+      static constexpr uint64_t slotReservationBytes = (uint64_t{8} << 30) + (uint64_t{1} << 20);
+      static constexpr uint64_t executionContexts    = 64;
+      static constexpr uint64_t addressSpaceBytes    = uint64_t{1} << 47;
+      static constexpr uint64_t storeReservationBytes = uint64_t{32} << 40;
+      static constexpr uint64_t enginePoolBytes       = uint64_t{5} << 40;
+      static_assert(executionMemorySlots * slotReservationBytes * executionContexts +
+                            storeReservationBytes + enginePoolBytes <=
+                        addressSpaceBytes - (uint64_t{24} << 40),
+                    "the execution memories a node accepts must fit its address space");
       // A node-side constant, intentionally not serialized: the row is
       // written from the block header's wasm config (BlockHeaderWasmConfig),
       // which does not carry it. Making it configurable means adding it to

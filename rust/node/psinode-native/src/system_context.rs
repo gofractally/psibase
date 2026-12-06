@@ -25,10 +25,13 @@ use std::sync::Arc;
 pub struct SystemContext {
     pub shared_database: SharedDatabase,
     pub wasm_cache: WasmCache,
-    /// C++ `executionMemories.size()`. With wasmtime a memory belongs to
-    /// its instance; the number still bounds how many services run at once
-    /// in a transaction, which is an objective limit.
-    pub execution_memories: Cell<usize>,
+    /// C++ `executionMemories.size()`: a constant
+    /// (`WasmConfigRow::EXECUTION_MEMORY_SLOTS`), room for the largest
+    /// limits a chain can have. With wasmtime a memory belongs to its
+    /// instance; the number still bounds how many instances a context has
+    /// at once. It is never changed, and nothing outside the context's
+    /// thread reads it.
+    pub execution_memories: usize,
     /// Whether what runs here keeps a trace: for every action and nested
     /// call, the action with its arguments, what it returned, its console
     /// output and how long it took.
@@ -89,7 +92,7 @@ impl SystemContext {
         SystemContext {
             shared_database,
             wasm_cache,
-            execution_memories: Cell::new(0),
+            execution_memories: psibase::WasmConfigRow::EXECUTION_MEMORY_SLOTS as usize,
             trace: true,
             return_aborts: false,
             keep_events: false,
@@ -127,10 +130,5 @@ impl SystemContext {
     /// The socket set, if the node has one.
     pub fn sockets(&self) -> Option<Rc<Sockets>> {
         self.sockets.borrow().clone()
-    }
-
-    /// C++ `setNumMemories`: at least `n` slots (the pool only grows).
-    pub fn set_num_memories(&self, n: usize) {
-        self.execution_memories.set(self.execution_memories.get().max(n));
     }
 }

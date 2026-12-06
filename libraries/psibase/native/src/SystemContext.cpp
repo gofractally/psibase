@@ -64,10 +64,13 @@ namespace psibase
       std::vector<std::span<const char>> result;
       for (auto* ctx : impl->allSystemContexts)
       {
-         for (const auto& memory : ctx->executionMemories)
-         {
-            result.push_back(memory.span());
-         }
+         // The pool of a context is as long as the context and is never
+         // resized; a slot shows a copy of what it has reserved, under
+         // its own lock (ExecutionMemory::appendSpans). Nothing here
+         // reads what the context's thread is changing.
+         const auto& memories = ctx->executionMemories;
+         for (std::size_t i = 0; i < memories.size(); ++i)
+            memories[i].appendSpans(result);
       }
       return result;
    }

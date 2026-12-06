@@ -46,10 +46,6 @@ namespace psibase
       bool              isReadOnly        = false;
       bool              isGenesisBlock    = false;
       bool              needGenesisAction = false;
-      // The transaction being pushed is the node's own (callStartBlock):
-      // its service count is not held to the producers' limit
-      // (doc/consensus/service-count.md).
-      bool              nodeTransaction   = false;
       bool              started           = false;
       bool              active            = false;
       // The chain's limit on the transaction bytes in one block (ConfigRow),

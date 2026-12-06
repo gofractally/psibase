@@ -208,7 +208,7 @@ class TestCallLimits(unittest.TestCase):
         wide = self.nest(a, PEERS, PEERS)
         self.assertGreater(services(wide), 16)
 
-        for count in [0, 15, 1025]:
+        for count in [0, 15, 65, 1025]:
             with self.assertRaises(TransactionError):
                 a.push_action('transact', 'transact', 'setMaxServicesPerTransaction', {'count': count})
         with self.assertRaises(TransactionError):

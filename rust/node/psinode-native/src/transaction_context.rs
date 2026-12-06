@@ -293,6 +293,23 @@ impl TransactionContext {
         Ok(())
     }
 
+    /// C++ `isStartOfBlock`: the node's own transaction at the start of a
+    /// block (`BlockContext::call_start_block`), known by its form, so that
+    /// the node that produces a block and every node that applies it know
+    /// the same transaction: exactly one action, from no account, to the
+    /// transaction service's `startBlock`.
+    fn is_start_of_block(&self) -> bool {
+        let Ok(trx) = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(
+            self.signed_transaction.transaction.bytes(),
+        ) else {
+            return false;
+        };
+        trx.actions.len() == 1
+            && trx.actions[0].sender == AccountNumber::default()
+            && trx.actions[0].service == psibase::TRANSACTION_SERVICE
+            && trx.actions[0].method == MethodNumber::from("startBlock")
+    }
+
     /// C++ `startServiceCount`.
     fn start_service_count(&self, kind: ServiceCount) {
         self.imp.called_services.borrow_mut().clear();
@@ -301,35 +318,39 @@ impl TransactionContext {
         // Calls in another run mode inside a transaction, and executions
         // that are the node's own (queries, callbacks to node-local
         // services, its run queue): the node's bound.
-        let node_bound = self.imp.wasm_config.borrow().numExecutionMemories;
+        //
+        // No limit is above what the row checks accept (`verify_config_row`,
+        // `verify_wasm_config_row`): the pool has
+        // `WasmConfigRow::EXECUTION_MEMORY_SLOTS` slots, which is room for
+        // the execution's own services and those of the other run modes
+        // whatever the rows say.
+        let node_bound = self
+            .imp
+            .wasm_config
+            .borrow()
+            .numExecutionMemories
+            .min(WasmConfigRow::MAX_EXECUTION_MEMORIES);
         self.imp.alt_service_limit.set(node_bound);
         match kind {
             ServiceCount::Transaction => {
-                // The node's own transaction at the start of a block is not
-                // held to a number the producers set: no setting may stop
-                // it.
-                let nodes = self.block_context.node_transaction.get();
-                self.imp.service_limit.set(if nodes {
-                    ConfigRow::SERVICES_PER_TRANSACTION_CEILING
-                } else {
-                    self.config.borrow().services_limit()
-                });
-                self.imp.service_limit_is_chains.set(!nodes);
+                self.imp.service_limit.set(
+                    self.config
+                        .borrow()
+                        .services_limit()
+                        .min(ConfigRow::SERVICES_PER_TRANSACTION_CEILING),
+                );
+                self.imp.service_limit_is_chains.set(true);
             }
+            // The node's own transaction at the start of a block is not held
+            // to a number the producers set: no setting may stop it.
+            ServiceCount::StartOfBlock => self
+                .imp
+                .service_limit
+                .set(ConfigRow::SERVICES_PER_TRANSACTION_CEILING),
             // The chain's limit for proofs (the proof wasm configuration),
             // and the node's bound
             ServiceCount::Verify | ServiceCount::Node => self.imp.service_limit.set(node_bound),
         }
-        self.size_execution_memories();
-    }
-
-    /// C++ `sizeExecutionMemories`: room for every service the execution
-    /// may call and every one that calls in another run mode may, so that
-    /// the pool is never what an execution within its limits reaches.
-    fn size_execution_memories(&self) {
-        self.block_context.system_context.set_num_memories(
-            self.imp.service_limit.get() as usize + self.imp.alt_service_limit.get() as usize,
-        );
     }
 
     /// The preparation every entry but `exec_called_action` starts with.
@@ -356,7 +377,12 @@ impl TransactionContext {
     /// in a fresh TransactionContext instance.
     pub fn exec_transaction(&self) -> Result<()> {
         // Prepare for execution
-        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Transaction)?;
+        let kind = if !self.block_context.need_genesis_action.get() && self.is_start_of_block() {
+            ServiceCount::StartOfBlock
+        } else {
+            ServiceCount::Transaction
+        };
+        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, kind)?;
 
         if self.block_context.need_genesis_action.get() {
             // The C++ reads the transaction through an unchecked view.
@@ -375,10 +401,11 @@ impl TransactionContext {
             self.exec_process_transaction()?;
         }
 
-        // If the transaction adjusted numExecutionMemories too big for this
-        // node, then attempt to reject the transaction.
-        self.load_wasm_config(nt::TRANSACTION_WASM_CONFIG_TABLE)?;
-        self.size_execution_memories();
+        // (Nothing is done here for a transaction that changed the limits:
+        // they were read when it started and it was held to those; the rows
+        // it wrote were checked when it wrote them, so the next execution
+        // reads values this node can honour, and the pool has room for the
+        // largest of them from the start.)
         Ok(())
     }
 
@@ -794,10 +821,13 @@ impl TransactionContext {
             return Ok(ec.clone());
         }
         // How many services an execution calls is counted at the call
-        // (`count_call`), not here: the pool is sized from those limits
-        // where the execution starts (`size_execution_memories`), so
-        // neither check below is one an execution within them can fail.
-        let memories = self.block_context.system_context.execution_memories.get();
+        // (`count_call`), not here. The pool has room for the largest
+        // limits a chain can have (`WasmConfigRow::EXECUTION_MEMORY_SLOTS`),
+        // so neither check below is one an execution can fail. They stay
+        // because the count starts again with each execution and a context
+        // is not forbidden to run more than one: instances would then
+        // outnumber the names counted.
+        let memories = self.block_context.system_context.execution_memories;
         check(
             self.imp.execution_contexts.borrow().len() < memories,
             "exceeded maximum number of running services",
@@ -915,6 +945,8 @@ impl Drop for CallOpen<'_> {
 enum ServiceCount {
     /// `ConfigRow::maxServicesPerTransaction`
     Transaction,
+    /// The node's own transaction at the start of a block: the constant
+    StartOfBlock,
     /// The proof wasm configuration's `numExecutionMemories`
     Verify,
     /// Not consensus: the node's bound

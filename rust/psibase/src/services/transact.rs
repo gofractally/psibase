@@ -266,8 +266,10 @@ mod service {
     /// counted, at the limit, fails and with it the transaction: "service
     /// limit exceeded: at most N services in one transaction". From
     /// `ConfigRow::SERVICES_PER_TRANSACTION_FLOOR` (16) to
-    /// `ConfigRow::SERVICES_PER_TRANSACTION_CEILING` (1024). This is a
-    /// consensus rule and applies from the next transaction.
+    /// `ConfigRow::SERVICES_PER_TRANSACTION_CEILING` (64), and no lower than
+    /// the floor plus the number of distinct services the objective
+    /// callbacks name. This is a consensus rule and applies from the next
+    /// transaction.
     #[action]
     fn setMaxServicesPerTransaction(count: u32) {
         unimplemented!()

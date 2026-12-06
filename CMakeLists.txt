@@ -2183,7 +2183,29 @@ psibase_package(
     DEPENDS wasm
 )
 
-write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter VerifyMirror Nest)
+# One service under 37 names, which makes the calls a tree describes: the
+# service count of a transaction on live nodes (doc/consensus/service-count.md,
+# the phase service-count of rust/node/psinode/live/sync_live.py).
+set(CALLS_SERVICES)
+foreach(name calls callsa callsb callsc callsd callse callsf callsg callsh callsi callsj callsk
+             callsl callsm callsn callso callsp callsq callsr callss callst callsu callsv callsw
+             callsx callsy callsz callsaa callsab callsac callsad callsae callsaf callsag callsah
+             callsai callsaj)
+    list(APPEND CALLS_SERVICES
+        SERVICE ${name}
+            WASM ${CMAKE_CURRENT_BINARY_DIR}/Calls.wasm
+            SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Calls-schema.json)
+endforeach()
+psibase_package(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/Calls.psi
+    NAME Calls
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Makes the calls a tree describes, in any run mode, for tests"
+    ${CALLS_SERVICES}
+    DEPENDS wasm
+)
+
+write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter VerifyMirror Nest Calls)
 
 ExternalProject_Add(
     reserved-names

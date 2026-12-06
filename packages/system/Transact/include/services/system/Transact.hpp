@@ -339,8 +339,11 @@ namespace SystemService
       /// "service limit exceeded: at most N services in one transaction".
       /// Calls in RPC or callback mode are not counted.
       ///
-      /// From `ConfigRow::servicesPerTransactionFloor` to
-      /// `ConfigRow::servicesPerTransactionCeiling` (1024). This is a
+      /// From `ConfigRow::servicesPerTransactionFloor` (16) to
+      /// `ConfigRow::servicesPerTransactionCeiling` (64), and no lower
+      /// than the floor plus the number of distinct services the
+      /// objective callbacks name: those are counted in every
+      /// transaction, also in the one that calls this again. This is a
       /// consensus rule; the new limit applies from the next transaction.
       void setMaxServicesPerTransaction(uint32_t count);
 
@@ -358,6 +361,13 @@ namespace SystemService
       /// identical callback is already registered.
       ///
       /// The order in which callbacks are executed is unspecified.
+      ///
+      /// An objective callback runs in every transaction and the service
+      /// it names counts towards every transaction's service limit. It is
+      /// refused if the limit would then be below
+      /// `ConfigRow::servicesPerTransactionFloor` plus the number of
+      /// distinct services the objective callbacks name: raise
+      /// `maxServicesPerTransaction` first.
       void addCallback(CallbackType type, bool objective, psibase::Action action);
       /// Removes an existing callback
       void removeCallback(CallbackType type, bool objective, psibase::Action action);

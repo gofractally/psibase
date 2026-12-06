@@ -18,7 +18,9 @@ namespace TestService
       psibase::AccountNumber service;
       // "" for an ordinary call; "rpc" for a call in RPC mode
       // (CallFlags::runModeRpc), which the producer makes and a node
-      // applying the block does not.
+      // applying the block does not; "callback" for one in callback mode
+      // (CallFlags::runModeCallback), which a node applying the block
+      // makes and whose outcome it ignores.
       std::string mode;
       // The service writes a row of its own: the node then calls
       // transact::kvNotify for it, and that the resource service.
@@ -44,13 +46,18 @@ namespace TestService
    {
       using Tables = psibase::ServiceTables<CallsTable>;
       static constexpr auto service = psibase::AccountNumber{"calls"};
-      // rpc: this call is in RPC mode, or inside one that is
+      // rpc: this call is in another run mode (RPC or callback), or
+      // inside one that is
       void                          run(CallNode node, bool rpc);
+      // Fails unless this service has written `expected` times; the
+      // message says how many ("writes=N"). A node answers a refusal
+      // itself, so this reads its own state.
+      void requireWrites(std::uint32_t expected);
       static psibase::AccountNumber peer(std::uint32_t index)
       {
          return psibase::AccountNumber{std::string("calls") + char('a' + index)};
       }
    };
-   PSIO_REFLECT(Calls, method(run, node, rpc))
+   PSIO_REFLECT(Calls, method(run, node, rpc), method(requireWrites, expected))
    PSIBASE_REFLECT_TABLES(Calls, Calls::Tables)
 }  // namespace TestService

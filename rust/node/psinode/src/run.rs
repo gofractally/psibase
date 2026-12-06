@@ -200,7 +200,6 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
                 if let Some(node) = node_context.upgrade() {
                     *context.watchdog_manager.borrow_mut() = node.watchdog_manager.borrow().clone();
                     *context.sockets.borrow_mut() = node.sockets.borrow().clone();
-                    context.set_num_memories(node.execution_memories.get());
                 }
                 Ok(context)
             })),

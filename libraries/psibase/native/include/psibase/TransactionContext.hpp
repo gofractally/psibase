@@ -99,11 +99,11 @@ namespace psibase
       enum class ServiceCount
       {
          transaction,  // ConfigRow::maxServicesPerTransaction
+         startOfBlock, // the node's own transaction: the constant
          verify,       // the proof wasm configuration's numExecutionMemories
          node,         // not consensus: the node's bound
       };
       void startServiceCount(ServiceCount kind);
-      void sizeExecutionMemories();
 
       TransactionContext(BlockContext&            blockContext,
                          const SignedTransaction& signedTransaction,

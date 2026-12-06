@@ -239,7 +239,7 @@ TEST_CASE("a transaction opens no more services than the producers allow")
        "maxServicesPerTransaction must be at least 16"));
    CHECK(c.asTransact()
              .setMaxServicesPerTransaction(ConfigRow::servicesPerTransactionCeiling + 1)
-             .failed("maxServicesPerTransaction must be at most 1024"));
+             .failed("maxServicesPerTransaction must be at most 64"));
    CHECK(c.t.from(Nest::service).to<Transact>().setMaxServicesPerTransaction(20).failed(
        "Wrong sender"));
 

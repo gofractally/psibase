@@ -223,8 +223,6 @@ namespace psibase
       // the chain, just like fixing bugs which block transactions within
       // Transact's processTransaction may require forking the chain.
       //
-      nodeTransaction = true;
-      auto restore    = psibase::finally{[&] { nodeTransaction = false; }};
       pushTransaction(std::move(trx), trace, std::nullopt, false, true);
       startBytes = transactionBytes;
    }

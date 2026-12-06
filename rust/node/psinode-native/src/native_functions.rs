@@ -235,6 +235,13 @@ fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> R
         key == psio::to_key(&WasmConfigRow::key(table)).as_slice(),
         "WasmConfigRow has incorrect key",
     )?;
+    // How many services an execution other than a transaction may call,
+    // and calls in another run mode inside a transaction: at least one,
+    // and no more than every node can give memory to, whoever writes the
+    // row.
+    if let Some(error) = row.execution_memories_error() {
+        return Err(Error::msg(error));
+    }
     // checkVMOptionCeilings, then the constructor of NativeVMOptions.
     vm_options(&row.vmOptions)
         .check_ceilings()

@@ -259,6 +259,44 @@ namespace SystemService
       table.put(config);
    }
 
+   // The least maxServicesPerTransaction may be while the objective
+   // callbacks name `callbackServices` distinct services.
+   //
+   // An objective callback runs in every transaction, so the service it
+   // names is counted in every transaction: also in the one that sets the
+   // limit again and in the one that removes the callback. The floor
+   // (ConfigRow::servicesPerTransactionFloor) is what that transaction
+   // needs with no callbacks; each service a callback names is one more.
+   // Both ways of getting below it are refused, lowering the limit and
+   // adding a callback, so no state this service can be brought to leaves
+   // the producers unable to change it. (What a callback's service calls
+   // in turn is not known here and is theirs to answer for.)
+   static std::uint32_t servicesNeeded(std::size_t callbackServices)
+   {
+      return ConfigRow::servicesPerTransactionFloor +
+             static_cast<std::uint32_t>(callbackServices);
+   }
+
+   // The distinct services the objective callbacks name, with `added` if
+   // it were one of them
+   static std::size_t objectiveCallbackServices(const psibase::Action* added = nullptr)
+   {
+      std::vector<AccountNumber> names;
+      auto                       add = [&](AccountNumber service)
+      {
+         if (!std::ranges::contains(names, service))
+            names.push_back(service);
+      };
+      Transact::Tables tables(Transact::service);
+      if (auto callbacks =
+              tables.open<CallbacksTable>().getIndex<0>().get(CallbackType::onTransaction))
+         for (const auto& action : callbacks->actions)
+            add(action.service);
+      if (added)
+         add(added->service);
+      return names.size();
+   }
+
    void Transact::setMaxServicesPerTransaction(uint32_t count)
    {
       check(getSender() == getReceiver(), "Wrong sender");
@@ -271,6 +309,11 @@ namespace SystemService
       check(count <= ConfigRow::servicesPerTransactionCeiling,
             "maxServicesPerTransaction must be at most " +
                 std::to_string(ConfigRow::servicesPerTransactionCeiling));
+      auto callbackServices = objectiveCallbackServices();
+      check(count >= servicesNeeded(callbackServices),
+            "maxServicesPerTransaction must be at least " +
+                std::to_string(servicesNeeded(callbackServices)) + " while objective callbacks name " +
+                std::to_string(callbackServices) + " services");
       config.maxServicesPerTransaction = count;
       table.put(config);
    }
@@ -332,6 +375,15 @@ namespace SystemService
       {
          check(action.sender == me, "Objective callbacks must have 'transact' as sender");
          checkObjectiveCallback(type);
+         // The service it names is counted in every transaction from now
+         // on (servicesNeeded)
+         auto callbackServices = objectiveCallbackServices(&action);
+         auto limit = Native::tables(KvMode::read).open<ConfigTable>().get({}).value_or(ConfigRow{})
+                          .servicesLimit();
+         check(servicesNeeded(callbackServices) <= limit,
+               "objective callbacks naming " + std::to_string(callbackServices) +
+                   " services need maxServicesPerTransaction of at least " +
+                   std::to_string(servicesNeeded(callbackServices)));
          Tables tables(me);
          auto   table = tables.open<CallbacksTable>();
          auto   index = table.getIndex<0>();

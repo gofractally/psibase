@@ -115,10 +115,6 @@ pub struct BlockContext {
     pub is_read_only: bool,
     pub is_genesis_block: Cell<bool>,
     pub need_genesis_action: Cell<bool>,
-    /// The transaction being pushed is the node's own (`call_start_block`):
-    /// its service count is not held to the producers' limit
-    /// (doc/consensus/service-count.md).
-    pub node_transaction: Cell<bool>,
     pub started: Cell<bool>,
     pub active: Cell<bool>,
     /// The chain's limit on the transaction bytes in one block (ConfigRow),
@@ -232,7 +228,6 @@ impl BlockContext {
             is_read_only,
             is_genesis_block: Cell::new(false),
             need_genesis_action: Cell::new(false),
-            node_transaction: Cell::new(false),
             started: Cell::new(false),
             active: Cell::new(false),
             max_block_size: Cell::new(0),
@@ -438,9 +433,7 @@ impl BlockContext {
         };
         // Failure here aborts the block since Transact relies on startBlock
         // functioning correctly.
-        self.node_transaction.set(true);
         let (trace, result) = self.push_transaction(trx, false, true);
-        self.node_transaction.set(false);
         result?;
         self.start_bytes.set(self.transaction_bytes.get());
         Ok(trace)

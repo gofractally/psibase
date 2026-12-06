@@ -255,6 +255,12 @@ namespace psibase
          check(key.size() == expected_key.size() &&
                    !memcmp(key.data(), expected_key.data(), key.size()),
                "WasmConfigRow has incorrect key");
+         // How many services an execution other than a transaction may
+         // call, and calls in another run mode inside a transaction: at
+         // least one, and no more than every node can give memory to
+         // (WasmConfigRow::executionMemorySlots), whoever writes the row.
+         if (auto error = row.executionMemoriesError())
+            abortMessage(error);
          // Reject an unusable execution policy while the privileged write can
          // still fail, rather than accepting a row that prevents its repair.
          // No member above the lowest absolute limit of any supported

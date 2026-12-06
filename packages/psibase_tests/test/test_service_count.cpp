@@ -6,8 +6,15 @@
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
 
+#include <psibase/testerApi.hpp>
+
+#include <services/system/Accounts.hpp>
+#include <services/system/AuthAny.hpp>
+#include <services/system/SetCode.hpp>
 #include <services/system/Transact.hpp>
 #include <services/test/Calls.hpp>
+#include <services/test/SetWasmConfig.hpp>
+#include <services/test/VerifyWithCall.hpp>
 
 #include <algorithm>
 #include <set>
@@ -45,12 +52,68 @@ namespace
       std::vector<VectorTransaction> transactions;
    };
    PSIO_REFLECT(Case, name, room, limit, transactions)
+   // What the default test chain itself calls in every transaction, pinned:
+   // both testers must find these names and these numbers.
+   struct Pinned
+   {
+      // The chain's services the trace of a transaction shows up to the
+      // end of its first action, in the order of their first call, and
+      // those first called after its actions
+      std::vector<std::string> before;
+      std::vector<std::string> after;
+      // Of `before` and of `after`, those the trace shows only because a
+      // chain service calls them in another run mode: not counted
+      std::vector<std::string> otherModeOnly;
+      // How many names are counted before and during the actions, and
+      // how many more after them
+      std::uint32_t pre;
+      std::uint32_t post;
+      // How many names the chain's own services call in another run mode
+      // in every transaction: they share the other modes' bound
+      std::uint32_t otherModes;
+   };
+   PSIO_REFLECT(Pinned, before, after, otherModeOnly, pre, post, otherModes)
+   // The messages, pinned
+   struct Texts
+   {
+      std::string limit;         // %N is the limit
+      std::string otherModes;
+      std::string noCode;
+      std::string runMode;
+      std::string memoriesTooSmall;
+      std::string memoriesTooBig;
+      std::string setterNeeds;   // %N the least value, %C the callbacks' services
+      std::string callbackNeeds; // %C, %N
+   };
+   PSIO_REFLECT(Texts,
+                limit,
+                otherModes,
+                noCode,
+                runMode,
+                memoriesTooSmall,
+                memoriesTooBig,
+                setterNeeds,
+                callbackNeeds)
    struct Vectors
    {
       std::string       description;
+      Pinned            chain;
+      Texts             texts;
       std::vector<Case> cases;
    };
-   PSIO_REFLECT(Vectors, description, cases)
+   PSIO_REFLECT(Vectors, description, chain, texts, cases)
+
+   std::string fill(std::string text, std::string_view mark, std::uint64_t value)
+   {
+      auto at = text.find(mark);
+      REQUIRE(at != std::string::npos);
+      return text.replace(at, mark.size(), std::to_string(value));
+   }
+
+   Vectors readVectors()
+   {
+      return psio::from_ijson<Vectors>(readWholeFile("service-count.json"));
+   }
 
    // The services the vectors name: callsa .. callsz and callsnone. (The
    // account `calls` is the test's own: see `first` below.)
@@ -127,48 +190,78 @@ namespace
    }
 
    // The test's services in the order a transaction first calls them
-   // outside RPC mode
+   // outside another run mode
    void order(const CallNode& node, std::vector<AccountNumber>& out)
    {
-      if (node.mode == "rpc")
+      if (!node.mode.empty())
          return;
       if (std::ranges::find(out, node.service) == out.end())
          out.push_back(node.service);
       for (const auto& child : node.calls)
          order(child, out);
    }
+   // The default test chain with the test's services: calls, callsa ..
+   // callsz (one program) and alice, who sends.
+   struct CountChain
+   {
+      DefaultTestChain t;
+      AccountNumber    alice;
+      CallNode         first{.service = Calls::service, .write = true};
+      CountChain()
+      {
+         t.addService(Calls::service, "Calls.wasm");
+         for (std::uint32_t i = 0; i < 26; ++i)
+            t.addService(Calls::peer(i), "Calls.wasm");
+         alice = t.addAccount("alice"_a);
+      }
+      // The actions of a transaction: before the vector's, one that
+      // writes, so that every service the chain calls for a write is
+      // counted whatever the vector does.
+      std::vector<Action> actions(const std::vector<CallNode>& nodes)
+      {
+         std::vector<Action> packed{transactor<Calls>{alice, Calls::service}.run(first, false)};
+         for (const auto& node : nodes)
+            packed.push_back(transactor<Calls>{alice, node.service}.run(node, false));
+         return packed;
+      }
+      auto push(const std::vector<CallNode>& nodes)
+      {
+         return t.pushTransaction(t.makeTransaction(actions(nodes)));
+      }
+      auto asTransact() { return t.from(Transact::service).to<Transact>(); }
+      void setLimit(std::uint32_t limit)
+      {
+         REQUIRE(asTransact().setMaxServicesPerTransaction(limit).succeeded());
+         t.finishBlock();
+      }
+      // n of the test's services, each called by an action of its own
+      static std::vector<CallNode> peers(std::uint32_t n, std::uint32_t from = 0)
+      {
+         std::vector<CallNode> result;
+         for (std::uint32_t i = 0; i < n; ++i)
+            result.push_back(CallNode{.service = Calls::peer(from + i)});
+         return result;
+      }
+   };
+
+   std::vector<std::string> names(const auto& services)
+   {
+      std::vector<std::string> result;
+      for (auto s : services)
+         result.push_back(s.str());
+      return result;
+   }
 }  // namespace
 
 TEST_CASE("the service count of a transaction, from the shared vectors", "[service-count]")
 {
-   auto vectors = psio::from_ijson<Vectors>(readWholeFile("service-count.json"));
-   REQUIRE(vectors.cases.size() >= 20);
+   auto vectors = readVectors();
+   REQUIRE(vectors.cases.size() >= 23);
 
-   DefaultTestChain t;
-   t.addService(Calls::service, "Calls.wasm");
-   for (std::uint32_t i = 0; i < 26; ++i)
-      t.addService(Calls::peer(i), "Calls.wasm");
-   auto alice = t.addAccount("alice"_a);
-
-   CallNode first{.service = Calls::service, .write = true};
-   auto     push = [&](const std::vector<CallNode>& actions)
-   {
-      // Before the vector's actions, one that writes: every service the
-      // chain calls for a write is then counted whatever the vector does.
-      std::vector<Action> packed{
-          transactor<Calls>{alice, Calls::service}.run(first, false)};
-      for (const auto& node : actions)
-         packed.push_back(transactor<Calls>{alice, node.service}.run(node, false));
-      return t.pushTransaction(t.makeTransaction(std::move(packed)));
-   };
-   auto setLimit = [&](std::uint32_t limit)
-   {
-      REQUIRE(t.from(Transact::service)
-                  .to<Transact>()
-                  .setMaxServicesPerTransaction(limit)
-                  .succeeded());
-      t.finishBlock();
-   };
+   CountChain c;
+   auto&      t        = c.t;
+   auto       push     = [&](const std::vector<CallNode>& actions) { return c.push(actions); };
+   auto       setLimit = [&](std::uint32_t limit) { c.setLimit(limit); };
 
    // The services every transaction calls on this chain, whatever its
    // actions: the transaction service, and those that authorize, meter and
@@ -182,7 +275,8 @@ TEST_CASE("the service count of a transaction, from the shared vectors", "[servi
    REQUIRE(baseSeen.kvNotify >= 1);
    // before: those called up to the end of the test's own action, with it;
    // after: those first called after it.
-   std::set<AccountNumber> before, after;
+   std::set<AccountNumber>    before, after;
+   std::vector<AccountNumber> beforeInOrder, afterInOrder;
    {
       auto action = std::ranges::find_if(
           baseSeen.calls, [](const auto& c) { return c.first == Calls::service; });
@@ -191,10 +285,11 @@ TEST_CASE("the service count of a transaction, from the shared vectors", "[servi
       while (end != baseSeen.calls.end() && end->second > action->second)
          ++end;
       for (auto i = baseSeen.calls.begin(); i != end; ++i)
-         before.insert(i->first);
+         if (before.insert(i->first).second)
+            beforeInOrder.push_back(i->first);
       for (auto i = end; i != baseSeen.calls.end(); ++i)
-         if (!before.contains(i->first))
-            after.insert(i->first);
+         if (!before.contains(i->first) && after.insert(i->first).second)
+            afterInOrder.push_back(i->first);
    }
    // How many of those are counted cannot be read from a trace: a trace
    // does not say which calls the chain's own services make in another run
@@ -233,6 +328,28 @@ TEST_CASE("the service count of a transaction, from the shared vectors", "[servi
    REQUIRE(post <= after.size());
    INFO("every transaction counts " << pre << " services of the chain's before and during "
                                     << "its actions and " << post << " more after them");
+   // Pinned: the node under test has measured these itself, so two nodes
+   // that counted differently would each pass everything below. The file
+   // says what the default test chain calls, by name, and how many are
+   // counted; both testers are held to it.
+   CAPTURE(psio::to_ijson(names(beforeInOrder)), psio::to_ijson(names(afterInOrder)));
+   CHECK(names(beforeInOrder) == vectors.chain.before);
+   CHECK(names(afterInOrder) == vectors.chain.after);
+   CHECK(pre == vectors.chain.pre);
+   CHECK(post == vectors.chain.post);
+   {
+      // Every name the trace shows is counted, but for those a chain
+      // service only calls in another run mode
+      std::size_t uncountedBefore = 0, uncountedAfter = 0;
+      for (const auto& name : vectors.chain.otherModeOnly)
+      {
+         uncountedBefore += before.contains(AccountNumber{name});
+         uncountedAfter += after.contains(AccountNumber{name});
+      }
+      CHECK(uncountedBefore + uncountedAfter == vectors.chain.otherModeOnly.size());
+      CHECK(pre == before.size() - uncountedBefore);
+      CHECK(post == after.size() - uncountedAfter);
+   }
 
    for (const auto& c : vectors.cases)
    {
@@ -289,8 +406,9 @@ TEST_CASE("the service count of a transaction, from the shared vectors", "[servi
                   expected = AccountNumber{tx.expect.fails->call};
                CHECK(seen.failed->str() == expected.str());
             }
-            auto limitMessage = "service limit exceeded: at most " + std::to_string(limit) +
-                                " services in one transaction";
+            auto limitMessage = fill(vectors.texts.limit, "%N", limit);
+            CHECK(limitMessage == "service limit exceeded: at most " + std::to_string(limit) +
+                                      " services in one transaction");
             if (tx.expect.fails->why == "limit")
             {
                CHECK(seen.error == limitMessage);
@@ -299,13 +417,450 @@ TEST_CASE("the service count of a transaction, from the shared vectors", "[servi
             else
             {
                CHECK(seen.error.find("service limit exceeded") == std::string::npos);
-               CHECK(seen.error.find("running services") == std::string::npos);
+               if (tx.expect.fails->why != "other modes")
+                  CHECK(seen.error.find("running services") == std::string::npos);
                if (tx.expect.fails->why == "abort")
                   CHECK(seen.error.find("stop") != std::string::npos);
+               else if (tx.expect.fails->why == "no code")
+                  CHECK(seen.error == vectors.texts.noCode);
+               else if (tx.expect.fails->why == "run mode")
+                  CHECK(seen.error == vectors.texts.runMode);
+               else if (tx.expect.fails->why == "other modes")
+                  CHECK(seen.error == vectors.texts.otherModes);
+               else
+                  FAIL("unknown reason " << tx.expect.fails->why);
             }
          }
       }
    }
    // The limit as it was, by a transaction that runs within the last one
    setLimit(ConfigRow::defaultServicesPerTransaction);
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// What the vectors cannot say with a tree of calls: the limits being set,
+// the other executions with a count of their own, and the transaction
+// service's rule for objective callbacks. The numbers the chain itself
+// uses (pre, post) and every message are the file's.
+// ─────────────────────────────────────────────────────────────────────────
+
+TEST_CASE("the setter is held to the limit before it, and the next transaction to the new one",
+          "[service-count]")
+{
+   auto       vectors = readVectors();
+   auto       pre = vectors.chain.pre, post = vectors.chain.post;
+   CountChain c;
+   auto&      t      = c.t;
+   auto       setter = [&](std::uint32_t limit)
+   { return transactor<Transact>{Transact::service, Transact::service}.setMaxServicesPerTransaction(limit); };
+   auto with = [&](std::uint32_t limit, std::uint32_t services)
+   {
+      auto actions = c.actions(CountChain::peers(services));
+      actions.push_back(setter(limit));
+      return t.pushTransaction(t.makeTransaction(std::move(actions)));
+   };
+   auto message = [&](std::uint32_t limit) { return fill(vectors.texts.limit, "%N", limit); };
+   const std::uint32_t low = pre + post + 10, high = pre + post + 14;
+   REQUIRE(low >= ConfigRow::servicesPerTransactionFloor);
+   c.setLimit(low);
+
+   t.startBlock();
+   // The transaction that raises the limit is itself held to the limit
+   // before it: with more services than that it fails, and names the old
+   // number.
+   // (Its second sender, the transaction service's own account, is
+   // authorized by a service no other transaction here calls: `extra`
+   // names more than a transaction of the same actions without the setter.)
+   std::set<AccountNumber> own;
+   {
+      auto probe = with(low, 1);
+      REQUIRE(!probe.error);
+      auto seen = read(probe);
+      for (auto s : seen.all)
+         if (!isTestService(s))
+            own.insert(s);
+      t.finishBlock();
+      t.startBlock();
+   }
+   CAPTURE(psio::to_ijson(names(own)));
+   const std::uint32_t extra = 1;
+   auto over = with(high, 11 - extra);
+   REQUIRE(over.error);
+   CHECK(over.error->find(message(low)) != std::string::npos);
+   // Exactly at the old limit it is applied
+   auto raise = with(high, 10 - extra);
+   INFO(raise.error.value_or("applied"));
+   REQUIRE(!raise.error);
+   // and the next transaction, in the same block, is held to the new one
+   CHECK(!c.push(CountChain::peers(14, 8)).error);
+   auto nine = c.push(CountChain::peers(15, 8));
+   REQUIRE(nine.error);
+   CHECK(nine.error->find(message(high)) != std::string::npos);
+   // The transaction that lowers it may still use the old limit
+   auto lower = with(low, 14 - extra);
+   REQUIRE(!lower.error);
+   // and the next, in the same block, may not
+   auto five = c.push(CountChain::peers(11, 12));
+   REQUIRE(five.error);
+   CHECK(five.error->find(message(low)) != std::string::npos);
+   CHECK(!c.push(CountChain::peers(10, 12)).error);
+   t.finishBlock();
+}
+
+TEST_CASE("a transaction's trial run and its run in a block have the same outcome",
+          "[service-count]")
+{
+   auto       vectors = readVectors();
+   auto       pre = vectors.chain.pre, post = vectors.chain.post;
+   CountChain c;
+   auto&      t = c.t;
+   // The trial run is the transaction service's own entry (execTrx),
+   // which the node runs before it puts a transaction in a block; it is
+   // one name more than the run in a block has. A limit with room for it.
+   const std::uint32_t limit = pre + post + 10;
+   c.setLimit(limit);
+   // Over HTTP: the node-local transaction service runs the trial, then
+   // the transaction is applied in a block. The answer is the trace.
+   auto overHttp = [&](std::uint32_t services, std::uint32_t from)
+   {
+      t.startBlock();
+      auto reply = t.asyncHttp(HttpRequestBuilder{}.post(
+          Transact::service, "/push_transaction?wait_for=applied",
+          PsszBody{t.signTransaction(
+              t.makeTransaction(c.actions(CountChain::peers(services, from))))}));
+      auto got = reply.get();
+      REQUIRE(got.status == HttpStatus::ok);
+      return unpackReply<TransactionTrace>(std::move(got));
+   };
+   auto inBlock = [&](std::uint32_t services, std::uint32_t from)
+   {
+      t.startBlock();
+      return c.push(CountChain::peers(services, from));
+   };
+   // The most of the test's services a transaction may call when it comes
+   // each way
+   auto most = [&](auto&& run)
+   {
+      std::uint32_t n = 0;
+      while (n < 20 && !run(n + 1, 0).error)
+         ++n;
+      return n;
+   };
+   auto block = most(inBlock);
+   auto trial = most(overHttp);
+   INFO("in a block " << block << " of the test's services fit, over HTTP " << trial);
+   CHECK(block == 10);
+   // The same transaction has the same outcome either way: what is
+   // refused in a block is refused by the trial with the same message,
+   // and what the trial lets through is applied.
+   CHECK(trial == block);
+   auto refusedInBlock = inBlock(block + 1, 13);
+   auto refusedByTrial = overHttp(block + 1, 13);
+   REQUIRE(refusedInBlock.error);
+   REQUIRE(refusedByTrial.error);
+   auto message = fill(vectors.texts.limit, "%N", limit);
+   CHECK(refusedInBlock.error->find(message) != std::string::npos);
+   CHECK(refusedByTrial.error->find(message) != std::string::npos);
+}
+
+namespace
+{
+   // The privileged test service that writes a wasm configuration row
+   void addSetWasmConfig(CountChain& c)
+   {
+      c.t.addService(SetWasmConfig::service, "SetWasmConfig.wasm", SetWasmConfig::flags);
+   }
+   WasmConfigRow wasmConfig(CountChain& c, NativeTableNum table)
+   {
+      return c.t.kvGet<WasmConfigRow>(WasmConfigRow::db, WasmConfigRow::key(table))
+          .value_or(WasmConfigRow{});
+   }
+   auto setMemories(CountChain& c, NativeTableNum table, std::uint32_t n)
+   {
+      auto row                 = wasmConfig(c, table);
+      row.numExecutionMemories = n;
+      return c.t.from(SetWasmConfig::service).to<SetWasmConfig>().setWasmCfg(table, row);
+   }
+}  // namespace
+
+TEST_CASE("numExecutionMemories has a range the node keeps", "[service-count]")
+{
+   auto       vectors = readVectors();
+   CountChain c;
+   addSetWasmConfig(c);
+   // The default chain is inside it
+   for (auto table : {transactionWasmConfigTable, proofWasmConfigTable})
+   {
+      auto n = wasmConfig(c, table).numExecutionMemories;
+      CHECK(n >= WasmConfigRow::minExecutionMemories);
+      CHECK(n <= WasmConfigRow::maxExecutionMemories);
+   }
+   CHECK(WasmConfigRow::minExecutionMemories == 1);
+   CHECK(WasmConfigRow::maxExecutionMemories == 64);
+   for (auto table : {proofWasmConfigTable, transactionWasmConfigTable})
+   {
+      CHECK(setMemories(c, table, 0).failed(vectors.texts.memoriesTooSmall));
+      CHECK(setMemories(c, table, 65).failed(vectors.texts.memoriesTooBig));
+      CHECK(setMemories(c, table, 0xffffffffu).failed(vectors.texts.memoriesTooBig));
+      CHECK(setMemories(c, table, 64).succeeded());
+      c.t.finishBlock();
+      CHECK(wasmConfig(c, table).numExecutionMemories == 64);
+      // With either at its largest a transaction is still applied
+      c.t.startBlock();
+      CHECK(!c.push(CountChain::peers(4)).error);
+   }
+   // The least: one service in another run mode inside a transaction,
+   // and not two
+   CHECK(setMemories(c, transactionWasmConfigTable, 1).succeeded());
+   c.t.finishBlock();
+   c.t.startBlock();
+   // (the chain's own services call one name in another run mode in every
+   // transaction, which is all there is room for)
+   REQUIRE(vectors.chain.otherModes == 1);
+   CHECK(!c.push({}).error);
+   c.t.startBlock();
+   CallNode one{.service = Calls::peer(0), .calls = {CallNode{.service = Calls::peer(1), .mode = "rpc"}}};
+   auto     two = c.push({one});
+   REQUIRE(two.error);
+   CHECK(two.error->find(vectors.texts.otherModes) != std::string::npos);
+}
+
+TEST_CASE("calls in another run mode are bounded by numExecutionMemories, not by the limit",
+          "[service-count]")
+{
+   auto       vectors = readVectors();
+   auto       pre = vectors.chain.pre, post = vectors.chain.post;
+   CountChain c;
+   addSetWasmConfig(c);
+   constexpr std::uint32_t bound = 8;
+   REQUIRE(setMemories(c, transactionWasmConfigTable, bound).succeeded());
+   c.t.finishBlock();
+   // The transaction itself is exactly at its limit
+   const std::uint32_t limit = pre + post + 10;
+   c.setLimit(limit);
+   // callsa, in the given mode, calls n - 1 others: n names in that mode
+   auto inMode = [&](std::string mode, std::uint32_t n)
+   {
+      CallNode root{.service = Calls::peer(10), .mode = mode};
+      for (std::uint32_t i = 1; i < n; ++i)
+         root.calls.push_back(CallNode{.service = Calls::peer(10 + i)});
+      auto nodes = CountChain::peers(9);
+      nodes[0].calls.push_back(root);
+      nodes.push_back(CallNode{.service = Calls::peer(9)});
+      c.t.startBlock();
+      return c.push(nodes);
+   };
+   for (std::string mode : {"rpc", "callback"})
+   {
+      INFO(mode);
+      // The chain's own services call names in another run mode too
+      // (opening a table is a call), which share the bound
+      const auto room = bound - vectors.chain.otherModes;
+      // At the bound, with the transaction at its limit: applied
+      auto at = inMode(mode, room);
+      CHECK(!at.error);
+      // One over the bound: refused, with the node's message, not the
+      // chain's
+      auto over = inMode(mode, room + 1);
+      REQUIRE(over.error);
+      CHECK(over.error->find(vectors.texts.otherModes) != std::string::npos);
+      CHECK(over.error->find("service limit exceeded") == std::string::npos);
+   }
+   // Both modes in one transaction share the bound
+   {
+      CallNode rpc{.service = Calls::peer(10), .mode = "rpc"};
+      CallNode callback{.service = Calls::peer(14), .mode = "callback"};
+      for (std::uint32_t i = 1; i < 4; ++i)
+         rpc.calls.push_back(CallNode{.service = Calls::peer(10 + i)});
+      for (std::uint32_t i = 1; i < 4 - vectors.chain.otherModes; ++i)
+         callback.calls.push_back(CallNode{.service = Calls::peer(14 + i)});
+      CallNode root{.service = Calls::peer(0), .calls = {rpc, callback}};
+      c.t.startBlock();
+      CHECK(!c.push({root}).error);
+      root.calls[1].calls.push_back(CallNode{.service = Calls::peer(20)});
+      c.t.startBlock();
+      auto over = c.push({root});
+      REQUIRE(over.error);
+      CHECK(over.error->find(vectors.texts.otherModes) != std::string::npos);
+   }
+}
+
+TEST_CASE("the verification of a proof is held to the proof configuration's numExecutionMemories",
+          "[service-count]")
+{
+   auto       vectors = readVectors();
+   CountChain c;
+   auto&      t = c.t;
+   addSetWasmConfig(c);
+   t.addService(VerifyWithCall::service, "VerifyWithCall.wasm", VerifyWithCall::flags);
+   // Services a proof's verification may call: verify services too
+   constexpr std::uint32_t bound = 4;
+   std::vector<Action>     calls;
+   for (std::uint32_t i = 0; i < bound; ++i)
+   {
+      AccountNumber name{"nop" + std::to_string(i)};
+      t.addService(name, "Nop.wasm", VerifyWithCall::flags);
+      calls.push_back({.sender = VerifyWithCall::service, .service = name});
+   }
+   REQUIRE(setMemories(c, proofWasmConfigTable, bound).succeeded());
+   t.finishBlock();
+   // A transaction with one claim, which VerifyWithCall verifies by
+   // making the calls its proof lists
+   auto withProof = [&](std::uint32_t n)
+   {
+      t.startBlock();
+      auto trx = t.makeTransaction(c.actions({}));
+      trx.claims.push_back({.service = VerifyWithCall::service});
+      SignedTransaction signedTrx{
+          psio::shared_pssz<Transaction>{trx},
+          {psio::to_pssz(std::vector<Action>(calls.begin(), calls.begin() + n))}};
+      return t.pushTransaction(signedTrx);
+   };
+   // The verify service and bound - 1 others: at the bound
+   CHECK(!withProof(bound - 1).error);
+   // One over
+   auto over = withProof(bound);
+   REQUIRE(over.error);
+   CHECK(over.error->find(vectors.texts.otherModes) != std::string::npos);
+   // The transaction's own limit has nothing to do with it: with room
+   // for none of its own it is the same
+   c.setLimit(ConfigRow::servicesPerTransactionFloor);
+   CHECK(!withProof(bound - 1).error);
+   CHECK(withProof(bound).error.has_value());
+}
+
+TEST_CASE("an objective callback is counted in every transaction, and the start of a block is not held to the producers' limit",
+          "[service-count]")
+{
+   auto       vectors = readVectors();
+   CountChain c;
+   auto&      t = c.t;
+   // An objective callback: the transaction service calls it in every
+   // transaction, after the actions. Only the transaction service may
+   // register one (the sender of addCallback and of the callback's action
+   // is `transact`).
+   CallNode tree{.service = Calls::peer(0)};
+   for (std::uint32_t i = 1; i < 26; ++i)
+      tree.calls.push_back(CallNode{.service = Calls::peer(i)});
+   Action callback{.sender  = Transact::service,
+                   .service = Calls::peer(0),
+                   .method  = MethodNumber{"run"},
+                   .rawData = psio::to_pssz(std::tuple(tree, false))};
+   CHECK(t.from(c.alice)
+             .to<Transact>()
+             .addCallback(CallbackType::onTransaction, true, callback)
+             .failed("Wrong sender"));
+   // The transaction that adds it runs it already: where the limit has
+   // no room for the 26 services it calls, adding it fails.
+   const auto limit = ConfigRow::servicesPerTransactionFloor + 1;
+   c.setLimit(limit);
+   CHECK(c.asTransact()
+             .addCallback(CallbackType::onTransaction, true, callback)
+             .failed(fill(vectors.texts.limit, "%N", limit)));
+   c.setLimit(ConfigRow::servicesPerTransactionCeiling);
+   REQUIRE(c.asTransact().addCallback(CallbackType::onTransaction, true, callback).succeeded());
+   t.finishBlock();
+   // With room for it every transaction is applied, and counts them
+   t.startBlock();
+   CHECK(!c.push({}).error);
+   REQUIRE(26 + vectors.chain.pre + vectors.chain.post <=
+           ConfigRow::servicesPerTransactionCeiling);
+   // The limit as low as the transaction service lets it be with one
+   // callback: the floor and one. (The setter is held to the limit
+   // before it.) The callback calls more services than that.
+   c.setLimit(limit);
+   REQUIRE(26 > limit);
+   // Blocks still start: the transaction at the start of a block (one
+   // action, from no account, to transact::startBlock) runs the callback
+   // and is held to the constant, not to the producers' limit.
+   auto head = [&] { return t.kvGet<StatusRow>(StatusRow::db, statusKey()).value().current.blockNum; };
+   auto from = head();
+   for (int i = 0; i < 3; ++i)
+   {
+      t.startBlock();
+      t.finishBlock();
+   }
+   CHECK(head() >= from + 3);
+   // An ordinary transaction runs the same callback and is held to the
+   // limit
+   t.startBlock();
+   auto ordinary = c.push({});
+   REQUIRE(ordinary.error);
+   CHECK(ordinary.error->find(fill(vectors.texts.limit, "%N", limit)) != std::string::npos);
+   // No account can send a transaction of that form to use the constant:
+   // the transaction service runs one in a block
+   auto second = t.pushTransaction(t.makeTransaction(
+       {Action{.sender = {}, .service = Transact::service, .method = MethodNumber{"startBlock"}}}));
+   REQUIRE(second.error);
+   // (A node that applies a block executes the same transaction and must
+   // know it the same way: the phase service-count of
+   // rust/node/psinode/live/sync_live.py has a node of each kind execute
+   // the other's blocks with this callback.)
+}
+
+TEST_CASE("objective callbacks cannot lock the producers out of the limit", "[service-count]")
+{
+   auto       vectors = readVectors();
+   CountChain c;
+   auto&      t     = c.t;
+   const auto floor = ConfigRow::servicesPerTransactionFloor;
+   auto callback = [&](std::uint32_t i)
+   {
+      return Action{.sender  = Transact::service,
+                    .service = Calls::peer(i),
+                    .method  = MethodNumber{"run"},
+                    .rawData = psio::to_pssz(std::tuple(CallNode{.service = Calls::peer(i)}, false))};
+   };
+   auto add = [&](std::uint32_t i)
+   { return c.asTransact().addCallback(CallbackType::onTransaction, true, callback(i)); };
+   auto remove = [&](std::uint32_t i)
+   { return c.asTransact().removeCallback(CallbackType::onTransaction, true, callback(i)); };
+   auto setterNeeds = [&](std::uint32_t services)
+   { return fill(fill(vectors.texts.setterNeeds, "%N", floor + services), "%C", services); };
+   auto callbackNeeds = [&](std::uint32_t services)
+   { return fill(fill(vectors.texts.callbackNeeds, "%C", services), "%N", floor + services); };
+
+   // At the floor there is room for no callback
+   c.setLimit(floor);
+   CHECK(add(0).failed(callbackNeeds(1)));
+   // Each service a callback names needs one more
+   c.setLimit(floor + 3);
+   for (std::uint32_t i = 0; i < 3; ++i)
+      REQUIRE(add(i).succeeded());
+   // (a second callback to a service already named needs nothing)
+   {
+      auto again    = callback(0);
+      again.rawData = psio::to_pssz(std::tuple(CallNode{.service = Calls::peer(0), .write = true}, false));
+      CHECK(c.asTransact().addCallback(CallbackType::onTransaction, true, again).succeeded());
+      CHECK(c.asTransact().removeCallback(CallbackType::onTransaction, true, again).succeeded());
+   }
+   CHECK(add(3).failed(callbackNeeds(4)));
+   // and the limit cannot be lowered under them
+   CHECK(c.asTransact().setMaxServicesPerTransaction(floor + 2).failed(setterNeeds(3)));
+   CHECK(c.asTransact().setMaxServicesPerTransaction(floor).failed(setterNeeds(3)));
+   t.finishBlock();
+   // At that least value, with every callback running in every
+   // transaction, the transactions that change it again are applied:
+   // raising the limit, removing a callback, lowering the limit.
+   t.startBlock();
+   CHECK(!c.push({}).error);
+   REQUIRE(c.asTransact().setMaxServicesPerTransaction(floor + 4).succeeded());
+   REQUIRE(c.asTransact().setMaxServicesPerTransaction(floor + 3).succeeded());
+   REQUIRE(remove(2).succeeded());
+   REQUIRE(c.asTransact().setMaxServicesPerTransaction(floor + 2).succeeded());
+   REQUIRE(remove(1).succeeded());
+   REQUIRE(remove(0).succeeded());
+   REQUIRE(c.asTransact().setMaxServicesPerTransaction(floor).succeeded());
+   t.finishBlock();
+   // The most a chain can have: the ceiling less the floor
+   c.setLimit(ConfigRow::servicesPerTransactionCeiling);
+   CHECK(ConfigRow::servicesPerTransactionCeiling - floor >= 26);
+   for (std::uint32_t i = 0; i < 26; ++i)
+      REQUIRE(add(i).succeeded());
+   t.finishBlock();
+   t.startBlock();
+   CHECK(!c.push({}).error);
+   CHECK(c.asTransact()
+             .setMaxServicesPerTransaction(floor + 25)
+             .failed(setterNeeds(26)));
 }

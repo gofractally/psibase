@@ -243,6 +243,15 @@ namespace psibase
       void setCompileHook(std::function<void(const Checksum256&)> hook);
    };
 
+   // One slot of a context's pool: what a running service needs for its
+   // linear memory, where the engine keeps that outside the instance. A
+   // slot is a few words until a service runs in it; the engine's
+   // reservation is made then and kept.
+   //
+   // One thread executes in a slot. Any thread may ask what it has
+   // reserved (appendSpans): the slot shows a copy it keeps for that,
+   // changed under the slot's own lock, which the executing thread takes
+   // only when a reservation is made or replaced, never for a call.
    struct ExecutionMemoryImpl;
    struct ExecutionMemory
    {
@@ -252,7 +261,30 @@ namespace psibase
       ExecutionMemory(ExecutionMemory&&);
       ~ExecutionMemory();
 
-      std::span<const char> span() const;
+      // Any thread: the address ranges reserved in this slot.
+      void appendSpans(std::vector<std::span<const char>>& out) const;
+   };
+
+   // The slots service instances are given: a fixed number
+   // (WasmConfigRow::executionMemorySlots), made with the context and
+   // never resized, so that nothing an execution does changes what
+   // another thread reads (SharedState::linearMemorySpan).
+   class ExecutionMemories
+   {
+     public:
+      ExecutionMemories();
+      ExecutionMemories(ExecutionMemories&&) noexcept;
+      ExecutionMemories& operator=(ExecutionMemories&&) noexcept;
+      ~ExecutionMemories();
+
+      // No slots: moved from (a tester keeps the pools of its chains).
+      bool             empty() const { return !slots; }
+      std::size_t      size() const;
+      ExecutionMemory& operator[](std::size_t i) { return slots[i]; }
+      const ExecutionMemory& operator[](std::size_t i) const { return slots[i]; }
+
+     private:
+      std::unique_ptr<ExecutionMemory[]> slots;
    };
 
    struct TransactionContext;
