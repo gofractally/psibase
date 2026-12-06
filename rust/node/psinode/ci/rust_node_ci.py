@@ -14,6 +14,7 @@ section "CI", has the commands.
                           [options of sync_live.py]
   rust_node_ci.py p2p     --build B --fixtures F --tools T --out DIR
                           [options of p2p_live.py]
+  rust_node_ci.py logging --build B --fixtures F --psinode-rs P --out DIR
   rust_node_ci.py clean   --fixtures F
 
 B is the C++ build directory (the CMake build directory of this commit:
@@ -48,6 +49,11 @@ of every node, hundreds of MB) and kept when it fails.
 psinode-net/tests/live.rs against a C++ node it boots; its report is
 --out/report.txt.
 
+`logging` runs psinode/live/logging_live.py: one psinode-rs with file
+loggers, made to log, its files rotated by size, by time and at its end
+(LOGGING.md). Its scratch directory is in /tmp; on a failure the node's
+directory (the log files) is copied to --out.
+
 `clean` removes what the steps wrote: each directory by its name, then F
 itself. A directory it does not know is left, and reported.
 
@@ -74,6 +80,7 @@ CAPTURE = os.path.join(NODE, 'psinode-difftest', 'capture', 'capture_chain.py')
 LOG_CAPTURE = os.path.join(NODE, 'psinode-config', 'capture', 'log_capture.py')
 SYNC_LIVE = os.path.join(NODE, 'psinode', 'live', 'sync_live.py')
 P2P_LIVE = os.path.join(NODE, 'psinode-net', 'live', 'p2p_live.py')
+LOGGING_LIVE = os.path.join(NODE, 'psinode', 'live', 'logging_live.py')
 
 # Everything a step or a ctest entry puts below the fixtures directory.
 # `clean` removes these and nothing else.
@@ -274,6 +281,26 @@ def step_p2p(args):
     passed(args.out)
 
 
+def step_logging(args):
+    need(args.psinode_rs, 'psinode-rs')
+    need(os.path.join(args.build, 'share', 'psibase', 'packages', 'index.json'), 'the package index')
+    fresh(args.out)
+    work = scratch('psinode-rs-ci-')
+    try:
+        try:
+            run([sys.executable, LOGGING_LIVE, '--build', args.build, '--psinode-rs', args.psinode_rs,
+                 '--work', work, '--time-limit', str(args.time_limit)], args.time_limit + 1300)
+        except SystemExit:
+            if os.path.isdir(os.path.join(work, 'node')):
+                shutil.copytree(os.path.join(work, 'node'), os.path.join(args.out, 'node'),
+                                ignore=shutil.ignore_patterns('socket', 'db', 'data'), symlinks=True,
+                                ignore_dangling_symlinks=True)
+            raise
+    finally:
+        remove_scratch(work)
+    passed(args.out)
+
+
 def step_clean(args):
     if not os.path.isdir(args.fixtures):
         print('nothing to remove: %s' % args.fixtures, flush=True)
@@ -292,7 +319,7 @@ def step_clean(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'clean'])
+    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'logging', 'clean'])
     parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
                         help='the C++ build directory (default: $PSINODE_CPP_BUILD; there is no other default)')
     parser.add_argument('--fixtures', required=True, help='where the generated inputs go (CMake: <build>/rust-node-fixtures)')
@@ -327,13 +354,17 @@ def main():
     if args.step == 'p2p':
         required('tools', 'out')
         args.out = os.path.abspath(args.out)
+    if args.step == 'logging':
+        required('psinode_rs', 'out')
+        args.out = os.path.abspath(args.out)
+        args.psinode_rs = os.path.abspath(args.psinode_rs)
     if args.tools:
         args.tools = os.path.abspath(args.tools)
     if args.state_dump:
         args.state_dump = os.path.abspath(args.state_dump)
     os.makedirs(os.path.join(args.fixtures, 'aot-cache'), exist_ok=True)
     {'corpus': step_corpus, 'kept': step_kept, 'logs': step_logs, 'modules': step_modules,
-     'live': step_live, 'p2p': step_p2p}[args.step](args)
+     'live': step_live, 'p2p': step_p2p, 'logging': step_logging}[args.step](args)
 
 
 if __name__ == '__main__':
