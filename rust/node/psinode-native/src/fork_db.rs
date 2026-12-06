@@ -956,6 +956,9 @@ pub struct ForkDb {
     block_id_cache: RefCell<BTreeMap<BlockNum, Checksum256>>,
     /// The last block that failed execution and why (the C++ only logs it).
     pub last_rejected: Option<(Checksum256, String)>,
+    /// The block whose execution the store refused for lack of room
+    /// (`Error::StorageFull`), from `execute_block` to `execute_fork`.
+    refused_for_space: Option<Checksum256>,
     /// Counters for whoever reports on the node.
     pub blocks_executed: u64,
     /// Rust only: catch-up (see [`ForkDb::execute_fork`]). On unless a
@@ -1058,6 +1061,7 @@ impl ForkDb {
             test_executor: None,
             block_id_cache: RefCell::new(BTreeMap::new()),
             last_rejected: None,
+            refused_for_space: None,
             blocks_executed: 0,
             catch_up: true,
             unstored: BTreeSet::new(),
@@ -1488,6 +1492,26 @@ impl ForkDb {
         root_state.invalid = true;
         let from = root_state.order();
         if !self.by_order_index.contains_key(&from) {
+            // The block is not a candidate itself: fork choice is confined
+            // to the descendants of a later block (`set_subtree`: a block
+            // that later headers made irreversible before this one was
+            // executed). Everything on it is invalid all the same, that
+            // block too; nothing is left to choose, and the caller ends
+            // with a consensus failure. (Before: nothing was removed, and
+            // `async_switch_fork` chose the same block and executed this
+            // one again, without end. C++ `ForkDb.hpp:1037` has the same
+            // early end.)
+            let ids: Vec<Checksum256> = self.states.range(*root..).map(|(id, _)| *id).collect();
+            // (ids are in order of height: a block comes after the block
+            // it is on)
+            for id in ids {
+                let previous = self.states[&id].info.header.previous;
+                if self.states.get(&previous).is_some_and(|p| p.invalid) {
+                    self.states.get_mut(&id).expect("state").invalid = true;
+                }
+            }
+            let states = &self.states;
+            self.by_order_index.retain(|_, id| states.get(id).is_none_or(|s| !s.invalid));
             return;
         }
         let candidates: Vec<(BlockOrder, Checksum256)> = self
@@ -1813,12 +1837,8 @@ impl ForkDb {
             }
             Err(e) => {
                 log::warn!(target: "block", "{text}: {e}");
-                // A block that failed after the store refused a write is
-                // not known to be a bad block: it is not marked invalid
-                // and no other fork is tried (C++: it is, and a node with
-                // one way forward ends with "no viable head block").
-                if self.system_context.shared_database.storage_refused() {
-                    return Err(Error::msg(format!("{text}: not executed, the store is full")).into());
+                if e.is_storage_full() {
+                    self.refused_for_space = Some(*id);
                 }
                 self.last_rejected = Some((*id, e.to_string()));
                 Ok(false)
@@ -2060,6 +2080,27 @@ impl ForkDb {
                 // The head is the block before: published now if it was
                 // not (whether or not its state was stored: a block with a
                 // scheduled snapshot is, without being published).
+                // A block whose own execution the store refused for lack
+                // of room (the typed error, `Error::StorageFull`: not a
+                // text, and nothing a peer can make) is not known to be a
+                // bad block: it is not marked invalid and no other fork
+                // is tried; the error goes back to the node, which is
+                // stopping (psinode `storage_full.rs`). A block that fails
+                // for any other reason is invalid as always, whether or
+                // not the store is full.
+                // (C++: it is marked, and a node with one way forward
+                // ends with "no viable head block".)
+                if self.refused_for_space.take() == Some(id) {
+                    self.by_blocknum_index.split_off(&num);
+                    self.head = prev;
+                    if !prev_published {
+                        // (may be refused too: the node starts again from
+                        // the head it had stored)
+                        let _ = self.publish_unstored(&prev, &mut events);
+                    }
+                    let text = block_text(&self.states[&id].info.header, &id);
+                    return Err(Error::msg(format!("{text}: not executed, the store is full")).into());
+                }
                 if !prev_published {
                     self.publish_unstored(&prev, &mut events)?;
                 }

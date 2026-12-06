@@ -376,8 +376,6 @@ struct State {
     config: DatabaseConfig,
     /// Taken only when a write was refused for lack of room.
     on_full: Mutex<Option<OnFull>>,
-    /// A write of this open was refused for lack of room.
-    refused: AtomicBool,
 }
 
 impl Drop for State {
@@ -431,7 +429,6 @@ impl State {
             Err(e) => {
                 if let Error::Engine(inner) = &e {
                     if psitri::is_storage_full(inner) {
-                        self.refused.store(true, Ordering::Relaxed);
                         // Whoever called gets the error; the node is told
                         // too, because most callers treat it as one failed
                         // request.
@@ -1777,7 +1774,6 @@ impl Database {
                 temporary: AtomicBool::new(false),
                 config: *config,
                 on_full: Mutex::new(None),
-                refused: AtomicBool::new(false),
             });
             let (top, local);
             if readonly {
@@ -1984,11 +1980,6 @@ impl Database {
             granted: h.address_space_granted_bytes,
             configured: h.max_database_size_bytes,
         })
-    }
-    /// Whether a write of this open was refused for lack of room: what
-    /// failed since may have failed for that and not for what it was.
-    pub fn storage_refused(&self) -> bool {
-        self.view.state.refused.load(Ordering::Relaxed)
     }
     /// Called each time a write is refused for lack of room. Set once, before
     /// the database is shared.

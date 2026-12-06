@@ -96,13 +96,15 @@ impl Cpp {
     /// Runs a tool under `psitest` with a time limit; its status and what
     /// it wrote to standard error.
     fn run(&self, tool: &Path, args: &[&std::ffi::OsStr]) -> (Option<i32>, String) {
-        let mut command = Command::new("perl");
-        command.args(["-e", "alarm 900; exec @ARGV"]).arg(&self.psitest).arg(tool).args(args);
-        // The compiled modules of the tools, beside the capture's.
-        if let Some(cache) = std::env::var_os("PSINODE_RS_TEST_ARTIFACTS") {
-            command.env("PSIBASE_NATIVE_AOT_CACHE", Path::new(&cache).with_file_name("aot-cache"));
-        }
-        let output = command.output().expect("psitest");
+        let output = run_when_unlocked(|| {
+            let mut command = Command::new("perl");
+            command.args(["-e", "alarm 900; exec @ARGV"]).arg(&self.psitest).arg(tool).args(args);
+            // The compiled modules of the tools, beside the capture's.
+            if let Some(cache) = std::env::var_os("PSINODE_RS_TEST_ARTIFACTS") {
+                command.env("PSIBASE_NATIVE_AOT_CACHE", Path::new(&cache).with_file_name("aot-cache"));
+            }
+            command
+        });
         (output.status.code(), String::from_utf8_lossy(&output.stderr).into_owned())
     }
 
@@ -146,38 +148,82 @@ fn node_copy(kept: &Path, node: &str, scratch: &Path) -> PathBuf {
     to
 }
 
-/// A store this test has just closed, opened to be read.
+/// Runs `open`, which opens a store that is closed, again for a bounded
+/// time while the store is found locked.
 ///
-/// The tests of this file run on threads of one process, and some start
-/// child processes (`Cpp::run`). A child that is started while a store is
-/// open here inherits copies of its descriptors, and with them its lock,
-/// until its exec closes them: a read-only open at that moment finds the
-/// store "held by a writer" that no longer exists. The node's own writable
-/// open waits for exactly this (`psinode_storage`, "a locked store is waited
-/// for"); the read-only one, which the tools use from a process of their
-/// own, does not. So a locked store is waited for here, for at most 3 s.
-fn open_read_only(dir: &Path) -> SharedDatabase {
-    let mut tries = 0;
+/// A store that was closed a moment ago can look held by a writer:
+///
+/// * the lock is the engine's `flock`, and a child process that another
+///   thread of this test is starting at that moment (the C++ programs, the
+///   node's own tools) has a copy of the writer's descriptor from its fork
+///   to its exec; with no child being started the open never fails
+///   (measured: 400 of 400, against refusals when two threads start
+///   children; before this helper the binary failed 4 of 30 runs, each
+///   time on a directory only this process had ever opened);
+/// * the kernel gives up an exited writer process's lock an instant after
+///   the process is reaped.
+///
+/// Both pass in milliseconds. psitri has a wait for it from 7d4fe3b3
+/// (`big::Database::wait_unlocked`), which the pinned version does not
+/// have. A store that stays locked is a fault: this fails then.
+fn when_unlocked<T, E: std::fmt::Display>(what: &str, mut open: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    let started = std::time::Instant::now();
     loop {
-        match SharedDatabase::open(dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadOnly) {
-            Ok(shared) => {
-                if tries != 0 {
-                    eprintln!("{}: the store was locked for {} ms after it was closed here", dir.display(), tries * 10);
+        match open() {
+            Err(e) if e.to_string().contains("is held by a writer") => {
+                if started.elapsed() > std::time::Duration::from_secs(2) {
+                    panic!("{what}: the store stayed locked for 2 s: {e}");
                 }
-                return shared;
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            Err(e) if tries < 300 && e.to_string().contains("is held by a writer") => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            Err(e) => panic!("{}: {e}", dir.display()),
+            other => return other,
         }
     }
 }
 
+/// [`when_unlocked`] for a program run on a store that this process closed
+/// a moment ago (the Rust tools say "is held by a writer", the C++ engine
+/// fails its `flock` with `EWOULDBLOCK`).
+fn run_when_unlocked(mut command: impl FnMut() -> Command) -> std::process::Output {
+    let started = std::time::Instant::now();
+    loop {
+        let output = command().output().expect("the program runs");
+        let text = String::from_utf8_lossy(&output.stderr);
+        let locked = !output.status.success()
+            && (text.contains("is held by a writer") || text.contains("Resource temporarily unavailable"));
+        if !locked {
+            return output;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(2) {
+            panic!("the store stayed locked for 2 s: {text}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// `common::open` for a store that exists.
+fn open_existing(dir: &Path, mode: OpenMode) -> (std::rc::Rc<psinode_native::system_context::SystemContext>, SharedDatabase) {
+    let shared = when_unlocked("open", || SharedDatabase::open(dir, &DatabaseConfig::with_sizes(1 << 30), mode))
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let cache = common::artifacts().as_ref().map(psizam::engine::ArtifactCache::in_directory);
+    let wasm_cache = psinode_native::vm_engine::WasmCache::new(128, cache).expect("wasm cache");
+    (
+        std::rc::Rc::new(psinode_native::system_context::SystemContext::new(shared.clone(), wasm_cache)),
+        shared,
+    )
+}
+
+/// The programs' library entries, each of which opens the store first.
+fn truncate(dir: &Path, options: truncate_block_log::Options) -> Result<truncate_block_log::Truncated, truncate_block_log::Refused> {
+    when_unlocked("truncate", || truncate_block_log_dir(dir, options))
+}
+
 /// The Rust program's file of a directory.
 fn rs_create(dir: &Path, options: Options) -> Vec<u8> {
-    let shared = open_read_only(dir);
+    let shared = when_unlocked("create", || {
+        SharedDatabase::open(dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadOnly)
+    })
+    .unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let mut bytes = Vec::new();
     let made = create_snapshot(&shared, options, &mut bytes).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     assert_eq!(made.bytes, bytes.len() as u64);
@@ -362,7 +408,10 @@ fn a_snapshot_file_loaded_and_made_again_is_the_same_file() {
 }
 
 fn log_start(dir: &Path) -> Option<u32> {
-    let shared = open_read_only(dir);
+    let shared = when_unlocked("log start", || {
+        SharedDatabase::open(dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadOnly)
+    })
+    .unwrap();
     let writer = shared.create_writer();
     shared
         .kv_get_subjective(&writer, LogTruncateRow::DB, &psio::to_key(&psibase::log_truncate_key()))
@@ -391,11 +440,11 @@ fn truncating_the_block_log() {
     assert!(snapshot > first + 20, "the capture is long enough to truncate");
 
     // refused: above the newest signed snapshot; nothing changes
-    let refused = truncate_block_log_dir(
+    let refused = truncate(
         &dir,
         truncate_block_log::Options {
             start: Some(snapshot + 1),
-            dry_run: false,
+            ..Default::default()
         },
     )
     .unwrap_err();
@@ -409,16 +458,16 @@ fn truncating_the_block_log() {
     let start = snapshot - 10;
     let options = truncate_block_log::Options {
         start: Some(start),
-        dry_run: false,
+        ..Default::default()
     };
-    let planned = truncate_block_log_dir(&dir, truncate_block_log::Options { dry_run: true, ..options }).unwrap();
+    let planned = truncate(&dir, truncate_block_log::Options { dry_run: true, ..options }).unwrap();
     assert!(planned.changed() && planned.dry_run);
     assert_eq!(log_start(&dir), None);
     assert_same_file("after a dry run", &rs_create(&dir, light), &light_before);
     assert_eq!(blocks_of(&SnapshotFile::parse(&rs_create(&dir, whole)).unwrap(), BLOCK_LOG), blocks_before);
 
     // truncated
-    let done = truncate_block_log_dir(&dir, options).unwrap();
+    let done = truncate(&dir, options).unwrap();
     eprintln!("{}", done.summary());
     assert_eq!((done.old_start, done.new_start, done.snapshot), (first, start, snapshot));
     assert_eq!(
@@ -480,7 +529,7 @@ fn truncating_the_block_log() {
 
     // the node opens the store and knows where its log starts
     {
-        let (system_context, _shared) = open(&dir, OpenMode::ReadWrite);
+        let (system_context, _shared) = open_existing(&dir, OpenMode::ReadWrite);
         let chain = ForkDb::new(system_context).unwrap();
         assert_eq!(chain.get_log_start(), start);
         // (the head is past the snapshot: the capture ran on)
@@ -491,23 +540,27 @@ fn truncating_the_block_log() {
 
     // again: nothing to do; lower: nothing to do; the log never grows back
     for again in [Some(start), Some(first), None] {
-        let again = truncate_block_log_dir(
+        let again = truncate(
             &dir,
             truncate_block_log::Options {
                 start: again.filter(|n| *n <= start),
-                dry_run: false,
+                ..Default::default()
             },
         );
         match again {
             Ok(result) if result.new_start == start => assert!(!result.changed()),
-            // (no `--start`: up to the snapshot block)
-            Ok(result) => assert_eq!((result.old_start, result.new_start), (start, snapshot)),
+            // (no `--start`: up to the snapshot block, which is
+            // irreversible in this capture)
+            Ok(result) => {
+                assert!(result.irreversible >= snapshot, "{result:?}");
+                assert_eq!((result.old_start, result.new_start), (start, snapshot))
+            }
             Err(refused) => panic!("{refused}"),
         }
     }
     assert_eq!(log_start(&dir), Some(snapshot));
     assert_same_file("the snapshot after the second truncation", &rs_create(&dir, light), &light_before);
-    let verified = psinode::verify_store::verify_store(&dir).unwrap();
+    let verified = when_unlocked("verify", || psinode::verify_store::verify_store(&dir)).unwrap();
     eprintln!("{}", verified.summary());
     assert_eq!(verified.head, done.head);
 
@@ -548,7 +601,7 @@ fn without_a_signed_snapshot_no_file_is_made_and_nothing_is_truncated() {
     let dir = node_copy(&kept, "a", scratch.path());
     // Take the node's snapshot rows away.
     {
-        let shared = SharedDatabase::open(&dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadWrite).unwrap();
+        let shared = when_unlocked("open", || SharedDatabase::open(&dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadWrite)).unwrap();
         let writer = shared.create_writer();
         let mut keys = Vec::new();
         shared
@@ -564,13 +617,13 @@ fn without_a_signed_snapshot_no_file_is_made_and_nothing_is_truncated() {
             shared.kv_remove_subjective(&writer, DbId::NativeSubjective, &key).unwrap();
         }
     }
-    let shared = open_read_only(&dir);
+    let shared = when_unlocked("open", || SharedDatabase::open(&dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadOnly)).unwrap();
     let mut bytes = Vec::new();
     let failed = create_snapshot(&shared, Options::default(), &mut bytes).unwrap_err();
     assert_eq!(failed.0, "No verified snapshot available");
     assert!(bytes.is_empty(), "nothing was written");
     drop(shared);
-    let refused = truncate_block_log_dir(&dir, truncate_block_log::Options::default()).unwrap_err();
+    let refused = truncate(&dir, truncate_block_log::Options::default()).unwrap_err();
     assert!(refused.0.starts_with("No verified snapshot available"), "{refused}");
     assert_eq!(log_start(&dir), None);
 
@@ -578,11 +631,11 @@ fn without_a_signed_snapshot_no_file_is_made_and_nothing_is_truncated() {
     // there is as it was.
     let target = scratch.path().join("old.snapshot");
     std::fs::write(&target, b"what was there").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_psinode-rs-create-snapshot"))
-        .arg(&dir)
-        .arg(&target)
-        .output()
-        .unwrap();
+    let output = run_when_unlocked(|| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_psinode-rs-create-snapshot"));
+        command.arg(&dir).arg(&target);
+        command
+    });
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "No verified snapshot available");
     assert_eq!(std::fs::read(&target).unwrap(), b"what was there");
@@ -592,10 +645,11 @@ fn without_a_signed_snapshot_no_file_is_made_and_nothing_is_truncated() {
         assert_eq!(status, Some(1), "{text}");
         assert!(text.contains("No verified snapshot available"), "{text}");
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_psinode-rs-truncate-block-log"))
-        .arg(&dir)
-        .output()
-        .unwrap();
+    let output = run_when_unlocked(|| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_psinode-rs-truncate-block-log"));
+        command.arg(&dir);
+        command
+    });
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).starts_with("No verified snapshot available"));
 }
@@ -663,7 +717,11 @@ fn the_program_writes_the_file_and_gzip_inflates_to_it() {
     let expected = rs_create(&dir, Options::default());
     let create = env!("CARGO_BIN_EXE_psinode-rs-create-snapshot");
     let plain = scratch.path().join("plain.snapshot");
-    let output = Command::new(create).arg(&dir).arg(&plain).output().unwrap();
+    let output = run_when_unlocked(|| {
+        let mut command = Command::new(create);
+        command.arg(&dir).arg(&plain);
+        command
+    });
     let text = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(0), "{text}");
     assert!(text.starts_with("Snapshot of block "), "{text}");
@@ -671,7 +729,11 @@ fn the_program_writes_the_file_and_gzip_inflates_to_it() {
     assert_same_file("the program's file", &std::fs::read(&plain).unwrap(), &expected);
 
     let zipped = scratch.path().join("zipped.snapshot");
-    let output = Command::new(create).args(["-z"]).arg(&dir).arg(&zipped).output().unwrap();
+    let output = run_when_unlocked(|| {
+        let mut command = Command::new(create);
+        command.args(["-z"]).arg(&dir).arg(&zipped);
+        command
+    });
     assert_eq!(output.status.code(), Some(0));
     let compressed = std::fs::read(&zipped).unwrap();
     assert_eq!(&compressed[..4], &[0x1f, 0x8b, 8, 0]);
@@ -680,13 +742,21 @@ fn the_program_writes_the_file_and_gzip_inflates_to_it() {
     assert_same_file("the gzip file, inflated", &inflated, &expected);
 
     // to standard output
-    let output = Command::new(create).arg(&dir).arg("-").output().unwrap();
+    let output = run_when_unlocked(|| {
+        let mut command = Command::new(create);
+        command.arg(&dir).arg("-");
+        command
+    });
     assert_eq!(output.status.code(), Some(0));
     assert_same_file("standard output", &output.stdout, &expected);
 
     // `-bz` together
     let both = scratch.path().join("both.snapshot");
-    let output = Command::new(create).arg("-bz").arg(&dir).arg(&both).output().unwrap();
+    let output = run_when_unlocked(|| {
+        let mut command = Command::new(create);
+        command.arg("-bz").arg(&dir).arg(&both);
+        command
+    });
     assert_eq!(output.status.code(), Some(0));
     let inflated = read_input("both", &std::fs::read(&both).unwrap()[..]).unwrap();
     assert_same_file(
@@ -711,5 +781,89 @@ fn the_program_writes_the_file_and_gzip_inflates_to_it() {
         let theirs = std::fs::read(&path).unwrap();
         assert_eq!(&theirs[..10], &compressed[..10], "the gzip header");
         assert_same_file("the C++ gzip, inflated", &read_input("cpp", &theirs[..]).unwrap(), &expected);
+    }
+}
+
+/// The program killed in the middle (it aborts itself at a named point, as
+/// a `kill -9` there would end it): after the row is written, and after
+/// the first stored state is rewritten. The store was not closed, so the
+/// program refuses it until a node has opened (and so recovered) it; the
+/// node then knows where its log starts, the snapshot file is the same
+/// file, and the program run again finishes the truncation.
+#[test]
+fn a_truncation_killed_in_the_middle_is_finished_by_the_next_run() {
+    let Some(kept) = kept() else { return };
+    let program = env!("CARGO_BIN_EXE_psinode-rs-truncate-block-log");
+    for point in ["row", "state:1"] {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = node_copy(&kept, "a", scratch.path());
+        let light = Options { blocks: false, gzip: false };
+        let whole = Options { blocks: true, gzip: false };
+        let light_before = rs_create(&dir, light);
+        let before = SnapshotFile::parse(&rs_create(&dir, whole)).unwrap();
+        let snapshot = file_head(&before).header.blockNum;
+        let blocks_before = blocks_of(&before, BLOCK_LOG);
+        let start = snapshot - 10;
+
+        let killed = run_when_unlocked(|| {
+            let mut command = Command::new(program);
+            command
+                .args(["--start", &start.to_string()])
+                .arg(&dir)
+                .env("PSINODE_RS_TRUNCATE_ABORT_AFTER", point);
+            command
+        });
+        assert!(killed.status.code().is_none(), "{point}: the program was ended by a signal: {:?}", killed.status);
+        // Not closed: refused, with what to do.
+        let refused = Command::new(program).arg(&dir).output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{point}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("was not shut down cleanly"),
+            "{point}: {}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+        // A node opens it: recovered, and it knows where its log starts.
+        let head = {
+            let (system_context, _shared) = open_existing(&dir, OpenMode::Resize);
+            let chain = ForkDb::new(system_context).unwrap();
+            assert_eq!(chain.get_log_start(), start, "{point}: the row was written first");
+            assert_eq!(psibase::get_block_num(&chain.get_last_snapshot_id().unwrap()), snapshot);
+            chain.get_head_state().block_num()
+        };
+        // What a snapshot needs is all there, whichever states were
+        // rewritten: the same file.
+        assert_same_file(&format!("{point}: the snapshot after the kill"), &rs_create(&dir, light), &light_before);
+        let between = blocks_of(&SnapshotFile::parse(&rs_create(&dir, whole)).unwrap(), BLOCK_LOG);
+        assert!(
+            between == blocks_before || between.iter().filter(|n| **n >= start).count() == (snapshot - start + 1) as usize,
+            "{point}: every block from the start is in the log"
+        );
+        // The next run finishes.
+        let finished = run_when_unlocked(|| {
+            let mut command = Command::new(program);
+            command.args(["--start", &start.to_string()]).arg(&dir);
+            command
+        });
+        let text = String::from_utf8_lossy(&finished.stderr).into_owned();
+        assert_eq!(finished.status.code(), Some(0), "{point}: {text}");
+        assert!(text.starts_with("Truncated the block log: it starts at block"), "{point}: {text}");
+        let after = SnapshotFile::parse(&rs_create(&dir, whole)).unwrap();
+        let log = blocks_of(&after, BLOCK_LOG);
+        assert_eq!(
+            log.iter().copied().filter(|n| *n >= start).collect::<Vec<_>>(),
+            (start..=snapshot).collect::<Vec<_>>(),
+            "{point}"
+        );
+        assert!(log.iter().filter(|n| **n < start).count() < 20, "{point}: {log:?}");
+        assert_same_file(&format!("{point}: the snapshot after the second run"), &rs_create(&dir, light), &light_before);
+        let again = run_when_unlocked(|| {
+            let mut command = Command::new(program);
+            command.args(["--start", &start.to_string()]).arg(&dir);
+            command
+        });
+        assert!(String::from_utf8_lossy(&again.stderr).starts_with("Nothing to truncate"), "{point}");
+        let verified = when_unlocked("verify", || psinode::verify_store::verify_store(&dir)).unwrap();
+        assert_eq!(verified.head, head, "{point}");
+        eprintln!("{point}: killed, recovered by an open, finished by the next run; {}", verified.summary());
     }
 }

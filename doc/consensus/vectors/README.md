@@ -10,6 +10,7 @@ suites read, so neither implementation can change a format alone.
 | `consensus-record.bin`, `consensus-record.json` | the same file, test case `consensus record: the file the Rust node wrote` | `rust/node/psinode/tests/consensus_record_vector.rs` |
 | `consensus-finality.json` | the same file, test case `consensus vectors: the members that say how finality is proved` | `rust/node/psinode-difftest/tests/consensus_vectors.rs` |
 | `bls.json`, `bls-published.json` | `packages/system/VerifyBls/test/VerifyBls-test.cpp` (the service's wasm, under psitest; `Producers-test.cpp` takes its keys from it) | `rust/node/psinode-difftest/tests/bls_vectors.rs` |
+| `snapshot-signature-threshold.json` | the same file, test case `snapshot vectors: how many producers must have signed a state checksum` (`psibase/SnapshotThreshold.hpp`, which `load-snapshot` uses) | `rust/node/psinode/tests/snapshot_threshold_vector.rs` (the loader, the snapshot writer and the node's `ProducerSet`). One object for each algorithm and each number of producers from 1 to 10: `algorithm`, `producers`, `threshold` (gofractally/psibase#2424) |
 | `service-count.json` | `packages/psibase_tests/test/test_service_count.cpp` (in `psibase-tests.wasm`, under psitest: `t-psibase-tests`) | the same wasm under `psitest-rs` (`rust-node-service-count`); the rule is `../service-count.md`. It also pins, by name, what the default test chain calls in every transaction, and the messages |
 
 ## The rule

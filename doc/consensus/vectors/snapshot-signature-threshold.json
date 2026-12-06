@@ -1,0 +1,102 @@
+[
+ {
+  "algorithm": "cft",
+  "producers": 1,
+  "threshold": 1
+ },
+ {
+  "algorithm": "cft",
+  "producers": 2,
+  "threshold": 1
+ },
+ {
+  "algorithm": "cft",
+  "producers": 3,
+  "threshold": 1
+ },
+ {
+  "algorithm": "cft",
+  "producers": 4,
+  "threshold": 1
+ },
+ {
+  "algorithm": "cft",
+  "producers": 5,
+  "threshold": 1
+ },
+ {
+  "algorithm": "cft",
+  "producers": 6,
+  "threshold": 1
+ },
+ {
+  "algorithm": "cft",
+  "producers": 7,
+  "threshold": 1
+ },
+ {
+  "algorithm": "cft",
+  "producers": 8,
+  "threshold": 1
+ },
+ {
+  "algorithm": "cft",
+  "producers": 9,
+  "threshold": 1
+ },
+ {
+  "algorithm": "cft",
+  "producers": 10,
+  "threshold": 1
+ },
+ {
+  "algorithm": "bft",
+  "producers": 1,
+  "threshold": 1
+ },
+ {
+  "algorithm": "bft",
+  "producers": 2,
+  "threshold": 1
+ },
+ {
+  "algorithm": "bft",
+  "producers": 3,
+  "threshold": 1
+ },
+ {
+  "algorithm": "bft",
+  "producers": 4,
+  "threshold": 2
+ },
+ {
+  "algorithm": "bft",
+  "producers": 5,
+  "threshold": 2
+ },
+ {
+  "algorithm": "bft",
+  "producers": 6,
+  "threshold": 2
+ },
+ {
+  "algorithm": "bft",
+  "producers": 7,
+  "threshold": 3
+ },
+ {
+  "algorithm": "bft",
+  "producers": 8,
+  "threshold": 3
+ },
+ {
+  "algorithm": "bft",
+  "producers": 9,
+  "threshold": 3
+ },
+ {
+  "algorithm": "bft",
+  "producers": 10,
+  "threshold": 4
+ }
+]

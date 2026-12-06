@@ -40,6 +40,7 @@ cpp  libraries/psibase/common/src/block.cpp
 cpp  libraries/psibase/common/include/psibase/crypto.hpp
 cpp  libraries/psibase/common/include/psibase/nativeTables.hpp
 cpp  libraries/psibase/common/include/psibase/SnapshotHeader.hpp
+cpp  libraries/psibase/common/include/psibase/SnapshotThreshold.hpp
 cpp  libraries/psibase/common/include/psibase/KvMerkle.hpp
 cpp  programs/snapshot/
 rust rust/psibase/src/block.rs

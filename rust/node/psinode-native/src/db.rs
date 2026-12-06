@@ -1666,10 +1666,6 @@ impl SharedDatabase {
     pub fn storage_usage(&self) -> storage::UsageInfo {
         self.imp.trie.usage()
     }
-    /// Whether a write found the store full since it was opened.
-    pub fn storage_refused(&self) -> bool {
-        self.imp.trie.storage_refused()
-    }
     /// Called each time a write finds the store full.
     pub fn on_storage_full(&self, f: impl Fn(&storage::FullInfo) + Send + Sync + 'static) {
         self.imp.trie.on_full(f)

@@ -25,6 +25,13 @@ pub enum Error {
     /// `std::runtime_error`, `psibase::check`, a wasm trap, an engine
     /// failure: `what()` is the text.
     Other(String),
+    /// The store refused a write for lack of room (C++
+    /// `psitri::storage_full`, which is a `std::runtime_error` there and
+    /// caught as one): the text is the engine's. Kept apart so that what
+    /// failed for it is not taken for something that is wrong in itself: a
+    /// block that had no room is not an invalid block (`fork_db.rs`
+    /// `execute_fork`). Everywhere else it is an `Other`.
+    StorageFull(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -37,13 +44,17 @@ impl Error {
     pub fn what(&self) -> String {
         self.to_string()
     }
+    /// Whether this is the store's refusal of a write for lack of room.
+    pub fn is_storage_full(&self) -> bool {
+        matches!(self, Error::StorageFull(_))
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Timeout => f.write_str("transaction timed out"),
-            Error::Deferred(text) | Error::Other(text) => f.write_str(text),
+            Error::Deferred(text) | Error::Other(text) | Error::StorageFull(text) => f.write_str(text),
         }
     }
 }
@@ -61,7 +72,10 @@ pub fn check(condition: bool, message: &str) -> Result<()> {
 
 impl From<crate::db::Error> for Error {
     fn from(e: crate::db::Error) -> Error {
-        Error::Other(e.to_string())
+        match &e {
+            crate::db::Error::Storage(storage) if storage.is_storage_full() => Error::StorageFull(e.to_string()),
+            _ => Error::Other(e.to_string()),
+        }
     }
 }
 

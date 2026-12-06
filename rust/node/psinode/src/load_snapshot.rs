@@ -125,10 +125,17 @@ fn strong_threshold(consensus: &Consensus) -> usize {
     }
 }
 
-fn weak_threshold(consensus: &Consensus) -> usize {
+/// C++ `snapshot::signatureThreshold` (`psibase/SnapshotThreshold.hpp`):
+/// how many distinct current producers must have signed the state
+/// checksum, enough that one of them is honest. For BFT `(n + 2) / 3`, the
+/// number the node asks for (`ProducerSet::weak_threshold`) and
+/// `create-snapshot` writes for. (Both loaders asked for `n / 3 + 1`, one
+/// more when `n` is a multiple of 3: gofractally/psibase#2424.)
+/// `doc/consensus/vectors/snapshot-signature-threshold.json` pins it.
+pub fn weak_threshold(consensus: &Consensus) -> usize {
     match &consensus.data {
         ConsensusData::CftConsensus(_) => 1,
-        ConsensusData::BftConsensus(c) => c.producers.len() / 3 + 1,
+        ConsensusData::BftConsensus(c) => (c.producers.len() + 2) / 3,
     }
 }
 
