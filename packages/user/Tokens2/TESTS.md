@@ -417,6 +417,10 @@ Not done, or limited:
   nesting (about four per call), and psitest then dies with "pssz: max depth exceeded".
   `t2-hostile` therefore stops itself after four questions (and shows two levels deep
   succeeding). What a node does with such a trace is not tested here.
+  (On head's node, merged into the demo line 2026-12-06, the bound is the call depth of
+  gofractally/psibase#2409: "call depth exceeded: at most 14 nested calls", held by
+  VirtualServer's `call_limits` tests. The 26 tests here pass under it unchanged; none
+  expected the old endings "transaction has expired" or "Too many database handles".)
 
 ## How to run every suite
 

@@ -707,7 +707,8 @@ await liveStep("3b.2", "B, with the wallet open and no reload, is told on the ho
     await banner(page).getByText("lunch on friday").waitFor({ timeout: T });
     await banner(page).getByText("Tap to accept or decline").waitFor({ timeout: T });
     // B holds none of it yet: the token is on the list all the same.
-    await tokenRow(page, token).getByText("+25.5000 waiting").waitFor({ timeout: T });
+    // (Of a token B has not accepted the row says what claims it, not "+… waiting".)
+    await tokenRow(page, token).getByText(`25.5000 waiting from ${A}: accept Token #${token}'s terms to claim it`).waitFor({ timeout: T });
     await see(page, "1 transfer waiting for you");
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
     console.log(`     B's socket: ${describeFrames(eventsSocket(b)).slice(-300)}`);
@@ -961,7 +962,7 @@ await step("3c.3a", "A creates and mints a second token and sends B 3 of it", a,
 });
 await liveStep("3c.3", "the transfer of the DIFFERENT token waits for B, live: it is on B's list with nothing in its balance; B has not accepted that token, so B has no setting for it yet; B accepts the token by itself (no payment), then refuses it, which leaves what waits alone, and declines it; then it is off the list", b, async (page, { reloaded } = {}) => {
     const row = tokenRow(page, other);
-    await row.getByText("+3 waiting").waitFor({ timeout: T });
+    await row.getByText(`3 waiting from ${A}: accept Token #${other}'s terms to claim it`).waitFor({ timeout: T });
     if ((await row.locator('[data-testid="token-amount"]').innerText()).trim() !== "0") throw new Error("the other token went straight into B's balance");
     await see(page, tokensText(2));
     if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
@@ -1305,7 +1306,7 @@ if (!cli) {
     await liveStep("3s.2", "what waits for B is named by the symbol, on the banner and on the list, with its letter on the mark; B accepts and it is listed by its symbol", b, async (page, { reloaded } = {}) => {
         await banner(page).getByText(`${issuer} sent you 4.00 ${NAME}`).waitFor({ timeout: T });
         const row = tokenRow(page, sym);
-        await row.getByText("+4.00 waiting").waitFor({ timeout: T });
+        await row.getByText(`4.00 waiting from ${issuer}: accept ${NAME}'s terms to claim it`).waitFor({ timeout: T });
         if ((await row.locator('[data-testid="token-name"]').innerText()).trim() !== NAME) throw new Error("the token is not called by its symbol on the list");
         if ((await row.locator("span[aria-hidden]").first().innerText()).trim() !== NAME[0]) throw new Error("the mark does not carry the symbol's letter");
         if (!reloaded && b.loads) throw new Error(`the page was loaded again ${b.loads} time(s)`);
