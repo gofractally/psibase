@@ -252,7 +252,7 @@ fn with_local_services_the_http_options_are_acted_on() {
     assert_eq!(settings.service_threads, 2);
     // `service-threads`: every HTTP thread, every run thread (as many, at
     // most 2) and every query thread holds a session of the store, which
-    // has 64 with 4 kept for the node. A number that fits starts; one that does not is
+    // has 64 with 4 kept for the node and 3 for the engine itself. A number that fits starts; one that does not is
     // refused with the arithmetic, not cut down. 0 is taken as 1.
     let threads = |n: &str, queries: &str| {
         let (options, startup) = read(&scratch, &["db", "-l", "db/sock", "--service-threads", n, "--query-threads", queries]);
@@ -262,19 +262,20 @@ fn with_local_services_the_http_options_are_acted_on() {
     assert_eq!(threads("1", "2"), Ok(1));
     assert_eq!(threads("28", "2"), Ok(28));
     assert_eq!(threads("31", "2"), Ok(31));
-    // The boundary with two query threads: 2 + 54 + 2 + 2 = 60 (the block
-    // thread and the thread of the sockets and the run queue first).
-    assert_eq!(threads("54", "2"), Ok(54));
+    // The boundary with two query threads: 2 + 51 + 2 + 2 = 57 (the block
+    // thread and the thread of the run queue and the WebSockets first), of
+    // the store's 64 less 3 of the engine's own and 4 of the node's.
+    assert_eq!(threads("51", "2"), Ok(51));
     assert_eq!(
-        threads("55", "2").err().as_deref(),
-        Some("service-threads = 55 with query-threads = 2 needs 61 database sessions (the block thread, the thread of the sockets and the run queue, 55 HTTP threads, 2 run threads, 2 query threads) and the store has 60 for them: service-threads may be at most 54 with query-threads = 2")
+        threads("52", "2").err().as_deref(),
+        Some("service-threads = 52 with query-threads = 2 needs 58 database sessions (the block thread, the thread of the run queue and the WebSockets, 52 HTTP threads, 2 run threads, 2 query threads) and the store has 57 for them (64 less 3 of the engine's own and 4 of the node's): service-threads may be at most 51 with query-threads = 2")
     );
-    assert_eq!(threads("56", "0"), Ok(56));
-    assert!(threads("57", "0").unwrap_err().ends_with("service-threads may be at most 56 with query-threads = 0"));
+    assert_eq!(threads("53", "0"), Ok(53));
+    assert!(threads("54", "0").unwrap_err().ends_with("service-threads may be at most 53 with query-threads = 0"));
     assert!(threads("60", "2").unwrap_err().starts_with("service-threads = 60 with query-threads = 2 needs 66 database sessions"));
-    // One service thread has one run thread: 2 + 1 + 1 + 56 = 60.
-    assert_eq!(threads("1", "56"), Ok(1));
-    assert!(threads("1", "57").unwrap_err().ends_with("service-threads may be at most 0 with query-threads = 57"));
+    // One service thread has one run thread: 2 + 1 + 1 + 53 = 57.
+    assert_eq!(threads("1", "53"), Ok(1));
+    assert!(threads("1", "54").unwrap_err().ends_with("service-threads may be at most 0 with query-threads = 54"));
     // Without local services no thread but the node thread executes.
     let (options, startup) = read(&scratch, &["db", "--service-threads", "60"]);
     assert_eq!(Settings::new(&options, &startup, None).map(|s| s.service_threads), Ok(60));

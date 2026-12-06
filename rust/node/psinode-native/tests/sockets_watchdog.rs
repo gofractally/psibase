@@ -477,11 +477,13 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
     let database = shared.share();
     let work = rows.clone();
     let limited = row(11, RunMode::RPC, "x-loop", 60_000);
-    // What only the node thread can do, tried on the worker: a node-local
-    // service sends on a socket that is not the worker's. Only an `rpc`
-    // run can get that far (and `rpc` rows are never given to a worker):
-    // a speculative run does not find a node-local service at all.
+    // A node-local service sends on a socket that is not the worker's (and
+    // is nobody's: this store's threads have no sockets): the service gets
+    // the errno it gets on the node thread. Only an `rpc` run can get that
+    // far (and `rpc` rows are never given to a worker): a speculative run
+    // does not find a node-local service at all.
     let forbidden = row(12, RunMode::RPC, "x-send", 5_000_000);
+    let forbidden_here = psinode_native::run_queue::run_action(&node.block(), &forbidden, None, None);
     let speculative = row(13, RunMode::SPECULATIVE, "x-send", 5_000_000);
     assert_eq!(
         psinode_native::run_queue::run_action(&node.block(), &speculative, None, None)
@@ -519,25 +521,17 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
         assert_eq!(budget.cut(), 1);
         // And the thread runs on.
         assert_eq!(run(&work[0]).trace.error, results[0].trace.error);
-        assert!(!system.shared_database.needs_node());
-        // The speculative run fails here as on the node thread, and not
-        // for anything a worker cannot do.
+        // The speculative run fails here as on the node thread.
         let same = run(&speculative);
         assert_eq!(
             same.trace.error.clone().map(|e| e.to_string()),
             Some("unknown service account: x-send".to_string())
         );
-        assert!(!system.shared_database.needs_node());
-        // The forbidden call fails the run, by name; nothing asks for the
-        // run to be made again anywhere.
+        // The send to a socket that does not exist ends as it does on the
+        // node thread; nothing asks for the run to be made again anywhere.
         let refused = run(&forbidden);
-        assert_eq!(
-            system.shared_database.needs_node_what(),
-            Some("socketSend to a socket that is not this thread's")
-        );
         // And the next run starts clean.
         assert_eq!(run(&work[0]).trace.error, results[0].trace.error);
-        assert!(!system.shared_database.needs_node());
         (results, cut_off, refused, system.shared_database.subjective_stats())
     })
     .join()
@@ -548,19 +542,20 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
         cut_off.trace.error.clone().map(|e| e.to_string()),
         Some("transaction timed out".to_string())
     );
-    let refusal = format!(
-        "socketSend to a socket that is not this thread's: {}",
-        psinode_native::run_queue::NOT_ON_A_WORKER
-    );
-    assert_eq!(refused.trace.error.clone().map(|e| e.to_string()), Some(refusal.clone()));
-    // Its continuation gets the failure, like any failed run's.
+    let refusal = forbidden_here.trace.error.clone().map(|e| e.to_string());
+    assert_eq!(refused.trace.error.clone().map(|e| e.to_string()), refusal);
+    assert_eq!(refused.token, forbidden_here.token);
+    // Its continuation gets the result, like any run's.
     let forbidden = row(12, RunMode::RPC, "x-send", 5_000_000);
     reports.borrow_mut().clear();
     queue.finish(&node.system, &node.writer, &forbidden, Some(refused)).unwrap();
     assert_eq!(
         *reports.borrow(),
         vec![
-            ("async x-send:: failed".to_string(), Some(refusal)),
+            (
+                format!("async x-send::{}", if refusal.is_some() { " failed" } else { " succeeded" }),
+                refusal
+            ),
             ("async continuation x-cont::done succeeded".to_string(), None),
         ]
     );
@@ -854,4 +849,116 @@ fn reserved_numbers_and_shutdown() {
     assert!(node.sockets.add(&node.writer, &dyn_third, None, None).is_err());
     // A new process starts with an empty socket table.
     assert!(Sockets::new(node.system.shared_database.clone()).is_err());
+}
+
+/// A socket belongs to one thread's set; a service of another thread that
+/// names it has the operation posted to the owner (`SocketRouter`), and
+/// gets the errno it got when every socket was one thread's: `EBADF` for a
+/// number that is no socket, `EACCES` for a change of flags of one that is
+/// closing. An operation that was made on a socket whose number has since
+/// been given to another is not done to the other (the serial).
+#[test]
+fn a_socket_of_another_thread_is_reached_by_message() {
+    use psinode_native::socket::{thread_socket_base, Foreign, SocketAutoCloseSet, SocketRouter, WASI_ERRNO_ACCES, WASI_ERRNO_BADF};
+    use std::sync::mpsc;
+    let node = Node::new("socket-router");
+    let router = SocketRouter::new();
+    node.sockets.attach_router(router.clone());
+    let (post, inbox) = mpsc::channel::<Foreign>();
+    router.register(1, Box::new(move |op| post.send(op).is_ok())).unwrap();
+    assert!(router.register(1, Box::new(|_| true)).is_err());
+    let share = node.system.shared_database.share();
+    let (go, steps) = mpsc::channel::<()>();
+    let (said, heard) = mpsc::channel::<i32>();
+    let owner = std::thread::spawn({
+        let router = router.clone();
+        move || {
+            let shared = share.attach().unwrap();
+            let writer = shared.create_writer();
+            let sockets = Sockets::new_thread(shared.clone(), thread_socket_base(1));
+            sockets.attach_router(router);
+            // What the owner does with an operation that is posted to it.
+            let apply = |op: Foreign| -> bool {
+                if sockets.serial_of(op.fd()) != Some(op.serial()) {
+                    return false;
+                }
+                match op {
+                    Foreign::Send { fd, data, flags, .. } => {
+                        assert_eq!(sockets.send(&writer, fd, &data, flags, None).unwrap(), 0);
+                    }
+                    Foreign::Flags { fd, mask, value, message, .. } => {
+                        let held = SocketAutoCloseSet::new();
+                        let lock = socket_flags::LOCK_CLOSE;
+                        assert_eq!(sockets.set_flags(fd, mask | lock, value | lock, &held, None), 0);
+                        held.close(&writer, &sockets, message.as_deref());
+                    }
+                }
+                true
+            };
+            let first = Recorder::new();
+            let dyn_first: Rc<dyn Socket> = first.clone();
+            sockets.add(&writer, &dyn_first, None, None).unwrap();
+            let fd = first.base().id.get();
+            said.send(fd).unwrap();
+            // The first send arrives and is done here.
+            steps.recv().unwrap();
+            assert!(apply(inbox.recv().unwrap()));
+            assert_eq!(first.events(), vec![Event::Send(b"hello".to_vec(), 0)]);
+            // The socket goes and another gets its number before the
+            // second send, which was made on the first, is looked at.
+            sockets.remove_socket(&writer, &*first).unwrap();
+            let second = Recorder::new();
+            let dyn_second: Rc<dyn Socket> = second.clone();
+            sockets.add(&writer, &dyn_second, None, None).unwrap();
+            assert_eq!(second.base().id.get(), fd);
+            assert!(!apply(inbox.recv().unwrap()));
+            assert_eq!(second.events(), vec![]);
+            said.send(fd).unwrap();
+            // autoClose under the sender's lock: the socket closes when the
+            // sender's context lets go, which is when the flags arrive.
+            steps.recv().unwrap();
+            assert!(apply(inbox.recv().unwrap()));
+            assert_eq!(second.events(), vec![Event::Close(None)]);
+            said.send(fd).unwrap();
+            // Its close has run: the socket leaves the set.
+            steps.recv().unwrap();
+            sockets.remove_socket(&writer, &*second).unwrap();
+            said.send(fd).unwrap();
+            steps.recv().unwrap();
+            assert!(inbox.try_recv().is_err());
+            sockets.shutdown();
+        }
+    });
+    let closing = SocketAutoCloseSet::new();
+    let auto = socket_flags::AUTO_CLOSE;
+    let fd = heard.recv().unwrap();
+    assert_eq!(fd, thread_socket_base(1) + SocketRow::UNRESERVED_START);
+    assert!(node.sockets.is_foreign(fd));
+    // Sent: the owner does it.
+    assert_eq!(node.sockets.send(&node.writer, fd, b"hello", 0, None).unwrap(), 0);
+    assert_eq!(node.sockets.send(&node.writer, fd, b"late", 0, None).unwrap(), 0);
+    // A number of that thread that is no socket, and a thread that has no
+    // sockets: no such socket.
+    assert_eq!(node.sockets.send(&node.writer, fd + 1, b"x", 0, None).unwrap(), WASI_ERRNO_BADF);
+    assert_eq!(node.sockets.set_flags(fd + 1, auto, auto, &closing, None), WASI_ERRNO_BADF);
+    assert_eq!(node.sockets.send(&node.writer, thread_socket_base(9) + 7, b"x", 0, None).unwrap(), WASI_ERRNO_BADF);
+    go.send(()).unwrap();
+    assert_eq!(heard.recv().unwrap(), fd);
+    // The flags of a context that holds the socket with lockClose go to
+    // the owner when the context lets go.
+    let both = auto | socket_flags::LOCK_CLOSE;
+    assert_eq!(node.sockets.set_flags(fd, both, both, &closing, None), 0);
+    closing.close(&node.writer, &node.sockets, None);
+    go.send(()).unwrap();
+    assert_eq!(heard.recv().unwrap(), fd);
+    // Closing: its flags cannot be changed any more; a send is still taken
+    // (the owner's socket decides what a send after its close is).
+    assert_eq!(node.sockets.set_flags(fd, auto, 0, &closing, None), WASI_ERRNO_ACCES);
+    go.send(()).unwrap();
+    assert_eq!(heard.recv().unwrap(), fd);
+    // Gone: no such socket.
+    assert_eq!(node.sockets.send(&node.writer, fd, b"x", 0, None).unwrap(), WASI_ERRNO_BADF);
+    assert_eq!(node.sockets.set_flags(fd, auto, auto, &closing, None), WASI_ERRNO_BADF);
+    go.send(()).unwrap();
+    owner.join().unwrap();
 }

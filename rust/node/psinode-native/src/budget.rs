@@ -274,6 +274,29 @@ impl ThreadBudget {
         }
     }
 
+    /// By the owner, during a run: the run is now cut off `limit` after
+    /// `begin` was called with `first` (`None`: never), instead of `first`
+    /// after it. `false`: the run was cut off already, and stays so.
+    pub fn extend(&self, first: Duration, limit: Option<Duration>) -> bool {
+        let deadline = self.line.deadline.load(Ordering::SeqCst);
+        if deadline == IDLE || deadline == FIRED {
+            // (IDLE: the run had no limit, or is off the clock; nothing to
+            // extend.)
+            return deadline == IDLE;
+        }
+        let next = match limit {
+            Some(limit) => deadline
+                .saturating_sub(first.as_nanos().min(u64::MAX as u128 / 2) as u64)
+                .saturating_add(limit.as_nanos().min(u64::MAX as u128 / 2) as u64)
+                .min(FIRED - 1),
+            None => IDLE,
+        };
+        self.line
+            .deadline
+            .compare_exchange(deadline, next, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
     /// The time left of the run in progress, taken off the clock (loading
     /// or compiling a module is not the query's time, as the watchdog's
     /// `BillingPause`). `None`: no deadline was set, or the run was cut off

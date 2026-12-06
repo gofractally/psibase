@@ -12,10 +12,11 @@
 //!   hint if that is smaller;
 //! * **on a query worker** ([`crate::threads::worker`]) if the client's
 //!   hint is larger than the inline budget, or if the query was cut off at
-//!   the inline budget and gave no hint (a restart);
-//! * **on the node thread** (the [`Executor`]) if it is a native endpoint,
-//!   an upgrade or a pushed transaction, or if a run elsewhere ended
-//!   "needs the node thread".
+//!   the inline budget, gave no hint, and nothing of it had left the thread
+//!   (a restart; `threads.rs` says when a run can no longer be given up);
+//! * **on the node thread** (the [`Executor`]) if it is a native endpoint
+//!   or an upgrade to a WebSocket: decided by the request, before it runs.
+//!   No run that began on one thread is finished on another.
 //!
 //! Every hand-over is bounded: a ring per pair of threads to the workers
 //! and back ([`crate::ring`]), a ring from the node thread back, and a
@@ -509,6 +510,7 @@ impl Server {
                     number: (n + worker_shared.index + 1) as u32,
                     stop: worker_stop.clone(),
                     to_node: executor.clone(),
+                    router: threads_config.router.clone(),
                 };
                 workers.push(
                     std::thread::Builder::new()
@@ -1021,6 +1023,13 @@ impl Svc {
                 self.deliver(done.token, Delivered::Worker(done));
             }
         }
+        // What services of other threads asked of this thread's sockets:
+        // the answer to a request that waits here goes to its connection.
+        if let Some(exec) = &self.exec {
+            if exec.drain_foreign() != 0 {
+                exec.mirror(self.stats());
+            }
+        }
         if state == RUNNING {
             while let Some(accepted) = self.accept.pop() {
                 self.adopt(accepted);
@@ -1173,8 +1182,9 @@ impl Svc {
         Err(item)
     }
 
-    /// The request goes to the node thread, as every request did before
-    /// phase 2. `None`: the connection is to be dropped.
+    /// The request goes to the node thread (a native endpoint, an upgrade
+    /// to a WebSocket; every request of a server whose threads execute
+    /// nothing). `None`: the connection is to be dropped.
     async fn to_node(&self, id: u32, request: Request, peer: &Peer) -> Option<Outcome> {
         if self.node_in_flight.get() >= self.shared.config.node_queue.max(1) {
             bump(&self.stats().busy, 1);
@@ -1197,7 +1207,8 @@ impl Svc {
         }
     }
 
-    /// Serves one request: here, on a worker, or on the node thread.
+    /// Serves one request: here or on a worker (or on the node thread, if
+    /// it is one of the node thread's: `is_node_request`).
     async fn serve(&self, id: u32, request: Request, peer: &Peer) -> Option<Outcome> {
         let limits = &self.shared.limits;
         let Some(exec) = &self.exec else {
@@ -1210,15 +1221,23 @@ impl Svc {
         let inline_budget = self.shared.config.inline_budget;
         let hint = budget_hint(&request);
         let mut request = request;
-        if hint.is_none_or(|hint| hint <= inline_budget) {
+        // Without workers every query runs here, to its own limit.
+        let alone = self.to_workers.is_empty();
+        if alone || hint.is_none_or(|hint| hint <= inline_budget) {
             let shared_request = Rc::new(request);
             let started = std::time::Instant::now();
-            let ran = exec.run(
-                shared_request.clone(),
-                peer.clone(),
-                Some(hint.unwrap_or(inline_budget)),
-                hint.is_some(),
-            );
+            let full = worker_limit(limits, hint);
+            let ran = if alone {
+                exec.run(shared_request.clone(), peer.clone(), full, full, true)
+            } else {
+                exec.run(
+                    shared_request.clone(),
+                    peer.clone(),
+                    Some(hint.unwrap_or(inline_budget)),
+                    full,
+                    hint.is_some(),
+                )
+            };
             let ns = started.elapsed().as_nanos() as u64;
             let stats = self.stats();
             stats.ran(ns);
@@ -1226,6 +1245,16 @@ impl Svc {
                 bump(&stats.overruns, 1);
             }
             exec.mirror(stats);
+            // The service kept the request: its answer comes to this
+            // thread as a message, from whichever run has it.
+            if let Ran::Pending(slot) = &ran {
+                let (token, this) = (self.token(id), self.this.clone());
+                slot.on_reply(Box::new(move |outcome| {
+                    if let Some(svc) = this.upgrade() {
+                        svc.deliver(token, Delivered::Node(outcome));
+                    }
+                }));
+            }
             // Back at the loop: what arrived while the query ran.
             self.dispatch();
             // The run's contexts are gone: the request is this task's
@@ -1233,29 +1262,29 @@ impl Svc {
             let unshare = |rc: Rc<Request>| Rc::try_unwrap(rc).unwrap_or_else(|rc| (*rc).clone());
             match ran {
                 Ran::Reply(response) => return Some(Outcome::Response(response)),
-                Ran::NeedsNode => {
-                    bump(&stats.needs_node, 1);
-                    return self.to_node(id, unshare(shared_request), peer).await;
+                Ran::Pending(_) => {
+                    drop(shared_request);
+                    return match self.delivery(id).await {
+                        Delivered::Node(outcome) => outcome,
+                        Delivered::Worker(_) => None,
+                    };
                 }
                 Ran::Elsewhere => {
                     bump(&stats.module_misses, 1);
                     request = unshare(shared_request);
                 }
-                Ran::TimedOut(produced) => {
-                    if hint.is_some() {
-                        bump(&stats.timeouts, 1);
-                        return Some(Outcome::Response(timeout_reply(limits, &shared_request, peer, produced)));
-                    }
-                    // No hint: the query may simply be a long one. It runs
-                    // again, from the start, where long queries run.
+                Ran::TimedOut { produced, restart: false } => {
+                    bump(&stats.timeouts, 1);
+                    return Some(Outcome::Response(timeout_reply(limits, &shared_request, peer, produced)));
+                }
+                Ran::TimedOut { restart: true, .. } => {
+                    // The inline budget passed and nothing of the run left
+                    // this thread: the query may simply be a long one. It
+                    // runs again, from the start, where long queries run.
                     bump(&stats.restarts, 1);
                     request = unshare(shared_request);
                 }
             }
-        }
-        if self.to_workers.is_empty() {
-            // No workers: long queries run on the node thread.
-            return self.to_node(id, request, peer).await;
         }
         let item = WorkItem {
             token: self.token(id),
@@ -1275,11 +1304,19 @@ impl Svc {
             RanSend::Reply(response) => Some(Outcome::Response(response)),
             RanSend::TimedOut(produced) => {
                 bump(&self.stats().timeouts, 1);
-                Some(Outcome::Response(timeout_reply(limits, &done.req, peer, produced)))
+                let produced = produced.or_else(|| {
+                    done.req.as_ref().map(|req| timeout_reply(limits, req, peer, None))
+                })?;
+                Some(Outcome::Response(produced))
             }
-            RanSend::NeedsNode | RanSend::Failed => {
-                bump(&self.stats().needs_node, 1);
-                self.to_node(id, done.req, peer).await
+            RanSend::Closed => None,
+            RanSend::Failed => {
+                // (Said in the log when the worker failed to start.)
+                let req = done.req?;
+                Some(Outcome::Response(
+                    crate::handle_request::HttpReplyBuilder::detached(limits.clone(), &req, peer.secure)
+                        .error(500, "the query worker that had this request could not start"),
+                ))
             }
         }
     }
@@ -1303,7 +1340,21 @@ fn service_thread(start: ThreadStart) {
             // With workers, a module is loaded there and not here: this
             // thread is not away from its loop for a load.
             let loads_modules = to_workers.is_empty();
-            match LocalExec::new(local, shared.config.usage.clone(), shared.limits.clone(), clock, me.index as u32 + 1, loads_modules, shared.executor.clone()) {
+            let wake: Arc<dyn Fn() + Send + Sync> = {
+                let me = me.clone();
+                Arc::new(move || me.waker.wake())
+            };
+            match LocalExec::new(
+                local,
+                shared.config.usage.clone(),
+                shared.limits.clone(),
+                clock,
+                me.index as u32 + 1,
+                loads_modules,
+                shared.executor.clone(),
+                &shared.config.router,
+                Some(wake),
+            ) {
                 Ok(exec) => {
                     let _ = me.budget.set(exec.budget().clone());
                     Some(exec)

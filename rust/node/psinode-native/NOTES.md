@@ -1032,6 +1032,19 @@ sections, and a second `lock` is the C++ error text.
 
 ### Built in phase 2 (2026-12-03): 3 and 4, and the time budget
 
+*(Superseded on 2026-12-06 where it says "needs the node thread": a thread
+that is not the writer writes the node-local databases in its own sections,
+which publish at their commit; a socket of another thread is reached by
+message (`socket.rs`, `SocketRouter`); `NEEDS_NODE_THREAD`, `needs_node`
+and `clear_thread` are gone. What a thread may still give up, and until
+when, is `SharedDatabase::commit_run`. `../psinode/NOTES.md`, "HTTP off the
+node thread, stage 2d", has it. Native code's read of a node-local row
+(`kv_get_subjective`, `kv_scan_subjective`) is of what is published, also
+while a section of the thread is open, as the C++
+`SharedDatabase::kvGetSubjective` reads the published roots
+(`libraries/psibase/native/src/usePsitri.cpp`); `tests/threads.rs`,
+`native_code_reads_what_is_published_while_a_section_of_its_thread_is_open`.)*
+
 In a `Database` whose handle is not the writer's (`DatabaseImpl::detached`):
 
 * **`temporary`** is `temp_pending`, a `storage::Delta` read over an empty
@@ -1092,7 +1105,11 @@ thread that loads.
 
 ## Threads
 
-Unchanged: one thread, `Rc` and cells. The watchdog's thread shares with a
+(2026-12-06: a socket set is still one thread's, `Rc` and cells, but every
+thread that executes services has one, and a service on one thread reaches
+a socket of another by message: the head of `socket.rs`, "Threads".)
+
+As first built: one thread, `Rc` and cells. The watchdog's thread shares with a
 context only an atomic flag and a locked list of interrupters (both
 `Send`). `Sockets` is single-threaded like the database under it; the
 socket implementations of `psinode-http` reach their connections on the

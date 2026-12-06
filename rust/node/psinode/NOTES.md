@@ -1379,6 +1379,136 @@ later flushing commit does not make an earlier `none` commit durable).
 requests, admin challenges and x-peers' connections are session rows: in
 memory, gone with the process by design.)
 
+### HTTP off the node thread, stage 2d: sections publish for themselves, sockets on the threads that serve them (2026-12-06; gofractally/psibase#2277)
+
+**No request is given up on one thread and run again on another because of
+what it did.** `begin_deferred` / `end_deferred` and `NEEDS_NODE_THREAD` are
+gone. A section holds what it took (the writer of the memory databases, the
+store's node-local root) from its first access to its commit or abort and
+no longer: a writing request on an HTTP thread or query worker publishes
+each section at that section's commit, like a section on any other thread.
+
+*What can still start again, and until when.* A service thread runs a
+request under the inline budget (4 ms) and leaves loading a module no
+thread has loaded to the query workers; a run that meets either is started
+again on a worker (`restarts`, `moduleMisses`). That is only so while
+**nothing of the run has left its thread**. The first thing that does
+(`SharedDatabase::commit_run`: the commit of a section that wrote a
+node-local row or changed a socket of another thread, a direct write of a
+native row, `socketSend` / `socketSetFlags` on a socket of another thread,
+`socketOpen`, keeping the request's own socket past the run) makes the run
+one that is finished where it is: its limit becomes the request's own
+(`http-timeout`, or the client's hint; `ThreadBudget::extend`), the thread
+loads what modules it needs, and a timeout from then on is the request's
+answer. If the budget had already passed when the run gets there, the thing
+is not done (`RUN_STOPPED`), and the run, of which nothing is visible, is
+started again. Counted per thread: `effects`. A query that writes nothing
+(the usual one) is as it was.
+
+**A socket belongs to the thread that serves its connection.** Every
+thread that executes services has a socket set with a block of numbers of
+its own (`thread_socket_base`: `fd >> 20` is the thread; the low block is
+the `psinode-rs-http` thread's). The socket of a request lives in the set of
+the service thread or query worker that ran the request, also when the
+service keeps it to answer later (a pushed transaction that waits for its
+block, x-signup's `/finalise`, a request x-peers or x-proxy holds while an
+outgoing one is answered): the run ends `Pending`, the socket's row, which
+was the thread's own, is published in `nativeSession`, and the connection
+waits. A service on another thread that names the socket (r-transact's
+callbacks in block execution, a continuation on a run worker, the reply of
+an outgoing request on the `psinode-rs-http` thread) does not touch it:
+`socketSend` and `socketSetFlags` are plain data (`Foreign`) posted to the
+owner (`SocketRouter`), which does them as if they had been made there
+(`Node::foreign`) and gives the reply to the connection.
+
+*What the caller is told.* Whether a socket of another thread exists, can
+close itself and is closing is read from a table the owner writes: one
+atomic word a socket (serial, two bits), no lock. So `socketSend` to a
+number that is no socket answers `EBADF`, `socketSetFlags` `EBADF`,
+`ENOTSUP` or `EACCES`, as when every socket was one thread's (on
+96a267353 both answered 0 from block execution). A message names the socket
+by number and serial: one that arrives after the socket has gone, or after
+its number was given to another, is dropped (`foreignStale`): the service
+saw the socket, and it closed afterwards. The close lock of a context on a
+socket of another thread is kept where the context runs, and the owner sees
+the flags when it is released (as stage 2b did for the block thread; now
+for every thread).
+
+*`socketOpen`* on a thread that is not `psinode-rs-http` is a message to
+that thread, which has the outgoing connections; the caller waits for the
+socket's number (`Node::open_for`). The owner keeps the close lock the
+caller's context has on the new socket until the context lets go. The
+caller holds nothing while it waits (inside a section it is refused, as on
+the node thread, where the socket's row could not be written); the run is
+one that is finished where it is from that moment.
+
+*Socket 0* (the producers) is in every thread's set as a socket that gives
+the message to `psinode-rs-http`, which has the one that reaches the loop's
+outbox: a pushed transaction on a node that is not the leader is forwarded
+from the thread that served the push or ran its continuation. (Found by the
+phases `produce-cft` and `produce-bft`: without it the push was never
+forwarded and its request timed out.)
+
+**Continuations run on the run queue's workers**, on the thread that ran
+the action, as in the C++ pool (`run_queue::run_row`); the worker tells the
+queue's thread that the row has ended, with the flag bits of the rows the
+continuation wrote.
+
+**What still runs on one thread (`psinode-rs-http`), and why.**
+
+| What | Why one owner |
+|---|---|
+| the run queue's cursor and its set of running rows; giving rows to the workers; `rpc` rows; the timer | one reader of the queue decides which row is next and which are running: the C++ has a mutex and a condition variable there, and the dispatch takes microseconds. (Their *work* is on the workers; `rpc` rows and timers are x-peers', x-timer's and x-run's housekeeping.) |
+| WebSockets: the upgrade request, messages (`x-http::recv`), close; the peers among them | a peer's frames must not wait behind a request or a run, so the thread that has them executes neither; the peer manager on the block thread reaches them by job |
+| the outgoing requests of services (`socketOpen`) and their replies | they belong to no connection of a service thread, and an outgoing WebSocket (x-peers dialling) is a peer connection |
+| `/native/*` | the node's own state is behind them (status, keys, health recorder, `push_boot`) |
+
+It is one thread more than the configured ones; it cannot be folded into a
+service thread without putting peer traffic behind requests.
+
+**The slot arithmetic** (`threads.rs`, `check_slots`): a thread that
+executes holds one session of the store and one reader slot of each
+published value.
+
+    threads = 1 (blocks) + 1 (psinode-rs-http) + service-threads
+              + min(max(service-threads, 1), 2) (run workers) + query-threads
+    threads <= 64 - 3 (the engine's own at the next pin: compactor, release
+               thread, auxiliary session) - 4 (the node's own) = 57
+
+so the most `service-threads` is 51 with two query threads (it was 54), 53
+with none.
+
+**Locks, and how long they were held** (`run-pool`, one run on this
+commit, 52 checks; `/native/admin/rs/sections`). No lock is new: the socket
+router is atomic words and one-time cells, a thread's inbox is a
+`std::sync::mpsc` queue.
+
+| Lock | Taken by | Held | Waited for |
+|---|---|---|---|
+| the engine's writer of the node-local root | service threads 55,265 times; block thread 6,203; run workers 1,716; query workers 126; `psinode-rs-http` 44 | service threads: median < 1 us, p99 < 128 us, longest 7.9 ms (7.7 ms of it the store's commit); block thread < 32 us / < 128 us / 0.74 ms; run workers < 128 us / < 256 us / 0.32 ms; query workers < 2 us, longest 15.4 ms (a section of r-transact); `psinode-rs-http` < 8 us, longest 83 ms (the installation of the node-local services, once, before the node serves) | p99 < 16 us on every thread, longest 0.07 ms |
+| the writer of the memory databases (`memory.rs`, `WriterLock`) | service threads 102,633 times; block thread 6,119; run workers 1,716; query workers 243; `psinode-rs-http` 124 | as the root's where a section holds both; otherwise median < 4 us, p99 < 256 us | p99 < 256 us (service threads), < 4.1 ms (run workers), longest 20 ms (a query worker, behind the 15.4 ms section above) |
+| a root's published map (`RwLock`), for writing | once per commit that changed a memory database: 12,157 times | p99 < 8 us, longest 0.034 ms | (readers: one operation each) |
+| `Http::status`, `Http::thread_status` (mutexes) | as in stage 2b | one assignment or copy | |
+
+No run holds either writer past a section any more (on 24ffa3b6c a query
+worker's kept run held the memory databases for 12.8 ms; the 15.4 ms above
+is one section).
+
+**The live phase `run-pool`** now also checks: a TLS listener and the unix
+socket in one start both serve (a query on each, and a transfer pushed over
+TLS with `wait_for=applied`); push requests are served by more than one
+thread (562 in 6 s: 148, 123, 156, 133 on the four service threads, 1 and 1
+on the query workers) and none by `psinode-rs-http` or the block thread;
+continuations run on both run workers; every push that waits keeps its
+socket on its thread and is answered there by message (1,124 operations of
+other threads, none stale); with the identity gate on, a public app's page
+(`http::setPublic`) is served to a visitor with no session and the same
+page of an app that is not public is not; x-signup's `/finalise` (a request
+held until its account exists, answered `application/x-ndjson`) arrives
+whole with its lines in order, alone and six at once for one ticket;
+`/common/enter` as the first request a started node gets is the entering
+page, and the same on eight more connections.
+
 ### Adding a subsystem to the loop
 
 `run.rs` has the loop once; what runs beside it is a list.

@@ -29,14 +29,22 @@
 //! the context whose end released the lock. An implementation posts its
 //! work to the node's executor.
 //!
-//! # One thread
+//! # Threads
 //!
-//! Like the database layer under it, the socket set stays on the node's
-//! execution thread: `Rc` and cells where the C++ has `shared_ptr` and one
-//! mutex. Socket implementations talk to their connection (which lives on
-//! an I/O thread) through channels. With storage handles that can cross
-//! threads, `Sockets` becomes `Arc` with its mutex back and `Socket`
-//! becomes `Send + Sync`; no caller changes shape.
+//! A socket belongs to one thread: the thread that serves its connection
+//! (a request's socket lives in the set of the thread that ran the
+//! request), `Rc` and cells where the C++ has `shared_ptr` and one mutex.
+//! Every thread that executes services has a set of its own, with a block
+//! of socket numbers of its own ([`thread_socket_base`]), so a number says
+//! which thread's the socket is. A service that names a socket of another
+//! thread ([`SocketRouter`]) does not touch it: `socketSend` and
+//! `socketSetFlags` become plain data ([`Foreign`]) for the owning thread,
+//! which does them as if they had been made there. Whether the socket
+//! exists, can close itself and is closing is read from a table the owner
+//! writes (one atomic word a socket, no lock), so the caller gets `EBADF`,
+//! `ENOTSUP` and `EACCES` as it did when every socket was one thread's; and
+//! a message names the socket by number and serial, so one that arrives
+//! after the number was given to another socket is dropped.
 //!
 //! # Peer connections
 //!
@@ -269,9 +277,14 @@ pub trait Socket {
     /// Called on shutdown. Drops whatever the socket holds of its
     /// connection.
     fn abandon(&self) {}
+    /// Whether this stands for a socket of another thread in a change of
+    /// flags ([`SocketRouter`]).
+    fn is_stand_in(&self) -> bool {
+        false
+    }
     /// Flags of this socket were changed (after the change was applied to
     /// [`SocketBase`]). Only a stand-in for a socket of another thread
-    /// ([`Sockets::set_foreign`]) does anything with it.
+    /// ([`SocketRouter`]) does anything with it.
     fn flags_applied(&self, _mask: u32, _value: u32) {}
 
     /// \pre `closed` is true, `close_locks == 0`, and either `force_close`
@@ -321,6 +334,10 @@ fn try_consume_recv(socket: &SocketBase) -> bool {
 fn try_close(socket: &SocketBase) -> bool {
     if is_closing(socket) && !socket.closed.get() {
         socket.closed.set(true);
+        // What the other threads read of it.
+        if let Some(sockets) = socket.sockets() {
+            sockets.live_closing(socket.id.get());
+        }
         true
     } else {
         false
@@ -483,13 +500,15 @@ fn check_socket_flags(sock: &SocketBase) -> i32 {
 }
 
 /// What a socket set that does not hold a socket does with an operation
-/// on it when the socket lives in another thread's set
-/// ([`Sockets::set_foreign`]): plain data for that thread.
+/// on it when the socket lives in another thread's set ([`SocketRouter`]):
+/// plain data for that thread. `serial`: which socket had the number when
+/// the operation was made ([`ForeignState::serial`]).
 pub enum Foreign {
     /// `socketSend`. `head`: the head block of the sending run, taken when
     /// it sent.
     Send {
         fd: i32,
+        serial: u32,
         data: Vec<u8>,
         flags: u32,
         head: Option<BlockStamp>,
@@ -505,19 +524,167 @@ pub enum Foreign {
     /// closes when the lock goes).
     Flags {
         fd: i32,
+        serial: u32,
         mask: u32,
         value: u32,
         message: Option<String>,
     },
 }
 
-/// Gives an operation to the thread that owns the socket.
-pub type ForeignSink = Rc<dyn Fn(Foreign)>;
+impl Foreign {
+    pub fn fd(&self) -> i32 {
+        match self {
+            Foreign::Send { fd, .. } | Foreign::Flags { fd, .. } => *fd,
+        }
+    }
+    pub fn serial(&self) -> u32 {
+        match self {
+            Foreign::Send { serial, .. } | Foreign::Flags { serial, .. } => *serial,
+        }
+    }
+}
+
+/// What any thread can know of a socket of another thread without asking
+/// that thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForeignState {
+    /// Which socket has the number: every socket a thread adds gets the
+    /// thread's next serial.
+    pub serial: u32,
+    pub can_auto_close: bool,
+    /// `closed` is set: its close has begun.
+    pub closing: bool,
+}
+
+const LIVE_CLOSING: u32 = 1;
+const LIVE_AUTO_CLOSE: u32 = 2;
+const LIVE_SERIAL_SHIFT: u32 = 2;
+const LIVE_CHUNK: usize = 4096;
+/// A thread's block of numbers is `1 << 20` positions.
+const LIVE_CHUNKS: usize = (1 << 20) / LIVE_CHUNK;
+
+/// One thread's sockets as other threads see them: a word a position, 0
+/// where there is no socket. Written by the owning thread only (plain
+/// stores), read by any.
+struct LiveTable {
+    chunks: [std::sync::OnceLock<Box<[std::sync::atomic::AtomicU32]>>; LIVE_CHUNKS],
+}
+
+impl LiveTable {
+    fn new() -> LiveTable {
+        LiveTable {
+            chunks: [const { std::sync::OnceLock::new() }; LIVE_CHUNKS],
+        }
+    }
+    fn word(&self, pos: usize, make: bool) -> Option<&std::sync::atomic::AtomicU32> {
+        let chunk = self.chunks.get(pos / LIVE_CHUNK)?;
+        let chunk = if make {
+            chunk.get_or_init(|| (0..LIVE_CHUNK).map(|_| std::sync::atomic::AtomicU32::new(0)).collect())
+        } else {
+            chunk.get()?
+        };
+        Some(&chunk[pos % LIVE_CHUNK])
+    }
+    fn get(&self, pos: usize) -> u32 {
+        self.word(pos, false)
+            .map_or(0, |w| w.load(std::sync::atomic::Ordering::SeqCst))
+    }
+    fn set(&self, pos: usize, value: u32) {
+        if let Some(word) = self.word(pos, value != 0) {
+            word.store(value, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// Gives an operation to the thread that owns the socket. `false`: that
+/// thread has ended.
+pub type ForeignPost = Box<dyn Fn(Foreign) -> bool + Send + Sync>;
+
+struct RouterSlot {
+    post: std::sync::OnceLock<ForeignPost>,
+    live: std::sync::OnceLock<Box<LiveTable>>,
+}
+
+/// The threads of a node that have a socket set, by the number of their
+/// block of socket numbers (`fd >> 20`; 0: the thread whose set gives the
+/// low numbers): the way to each, and what each lets the others know of
+/// its sockets. Shared by every thread; nothing in it is locked.
+pub struct SocketRouter {
+    slots: Vec<RouterSlot>,
+}
+
+/// The most threads with a socket set (far more than the store has
+/// sessions for).
+pub const MAX_SOCKET_THREADS: u32 = 128;
+
+impl SocketRouter {
+    pub fn new() -> std::sync::Arc<SocketRouter> {
+        std::sync::Arc::new(SocketRouter {
+            slots: (0..MAX_SOCKET_THREADS)
+                .map(|_| RouterSlot {
+                    post: std::sync::OnceLock::new(),
+                    live: std::sync::OnceLock::new(),
+                })
+                .collect(),
+        })
+    }
+    /// The thread of block `thread` takes operations on its sockets
+    /// through `post`. Once for each thread.
+    pub fn register(&self, thread: u32, post: ForeignPost) -> Result<()> {
+        let Some(slot) = self.slots.get(thread as usize) else {
+            return Err(Error::msg("too many threads have a socket set"));
+        };
+        check(slot.post.set(post).is_ok(), "a thread's sockets were registered twice")
+    }
+    /// The thread a socket number belongs to.
+    pub fn thread_of(fd: i32) -> u32 {
+        (fd >> 20) as u32
+    }
+    fn live(&self, thread: u32) -> Option<&LiveTable> {
+        Some(self.slots.get(thread as usize)?.live.get_or_init(|| Box::new(LiveTable::new())))
+    }
+    /// What is known of socket `fd` (any thread's). `None`: there is no
+    /// such socket.
+    pub fn probe(&self, fd: i32) -> Option<ForeignState> {
+        if fd < SocketRow::UNRESERVED_START {
+            return None;
+        }
+        let slot = self.slots.get(Self::thread_of(fd) as usize)?;
+        let word = slot.live.get()?.get((fd & ((1 << 20) - 1)) as usize);
+        (word != 0).then_some(ForeignState {
+            serial: word >> LIVE_SERIAL_SHIFT,
+            can_auto_close: word & LIVE_AUTO_CLOSE != 0,
+            closing: word & LIVE_CLOSING != 0,
+        })
+    }
+    /// Gives `op` to the thread that owns its socket. `false`: there is
+    /// no such thread (any more).
+    pub fn post(&self, op: Foreign) -> bool {
+        match self.slots.get(Self::thread_of(op.fd()) as usize).and_then(|slot| slot.post.get()) {
+            Some(post) => post(op),
+            None => false,
+        }
+    }
+}
+
+/// A change of flags of a socket of another thread that waits for the
+/// context's lock on the socket to be released.
+struct ForeignHeld {
+    fd: i32,
+    serial: u32,
+    mask: u32,
+    value: u32,
+    /// The owning thread keeps a lock for this context (a socket the
+    /// context opened there): it is told when the context lets go even if
+    /// no flag changed.
+    parked: bool,
+}
 
 /// Stands for a socket of another thread in a change of flags.
 struct ForeignSocket {
     base: SocketBase,
     fd: i32,
+    serial: u32,
     /// What the change does to the context's lock (`lockClose`), if
     /// anything.
     lock: Option<bool>,
@@ -537,9 +704,12 @@ impl Socket for ForeignSocket {
     fn info(&self) -> SocketInfo {
         unreachable!("a stand-in has no row")
     }
+    fn is_stand_in(&self) -> bool {
+        true
+    }
     fn flags_applied(&self, mask: u32, value: u32) {
         if let Some(sockets) = self.sockets.upgrade() {
-            sockets.foreign_flags_applied(self.fd, self.lock, mask & 0xff & !socket_flags::LOCK_CLOSE, value);
+            sockets.foreign_flags_applied(self.fd, self.serial, self.lock, mask & 0xff & !socket_flags::LOCK_CLOSE, value);
         }
     }
 }
@@ -561,7 +731,12 @@ impl Inner {
     fn slot(&self, id: i32) -> Option<usize> {
         if id < 0 {
             None
-        } else if id < SocketRow::UNRESERVED_START || self.base == 0 {
+        } else if id < SocketRow::UNRESERVED_START {
+            Some(id as usize)
+        } else if id >> 20 != self.base >> 20 {
+            // Another thread's block.
+            None
+        } else if self.base == 0 {
             Some(id as usize)
         } else if id >= self.base + SocketRow::UNRESERVED_START {
             Some((id - self.base) as usize)
@@ -592,15 +767,20 @@ pub fn thread_socket_base(n: u32) -> i32 {
 pub struct Sockets {
     pub shared_db: SharedDatabase,
     inner: RefCell<Inner>,
-    /// Set in the set of a thread whose services may name sockets that
-    /// live in another thread's set (the thread that executes blocks: the
-    /// sockets of requests live with the thread that serves HTTP). A number
-    /// that is not in this set is then that thread's: `send` and
-    /// `set_flags` become messages to it and answer 0.
-    foreign: RefCell<Option<ForeignSink>>,
+    /// The node's threads with a socket set ([`Sockets::attach_router`]). A
+    /// number of another thread's block is then that thread's socket:
+    /// `send` and `set_flags` become messages to it.
+    router: RefCell<Option<std::sync::Arc<SocketRouter>>>,
+    /// Told every operation this set gives to another thread (counters).
+    foreign_observer: RefCell<Option<Rc<dyn Fn(&Foreign)>>>,
     /// Changes of flags of sockets of another thread that wait for the
-    /// context's lock on the socket to be released: `(fd, mask, value)`.
-    foreign_held: RefCell<Vec<(i32, u32, u32)>>,
+    /// context's lock on the socket to be released.
+    foreign_held: RefCell<Vec<ForeignHeld>>,
+    /// The serial of the socket this set added last.
+    serial: Cell<u32>,
+    /// This set holds the reserved sockets only
+    /// ([`Sockets::set_reserved_only`]).
+    reserved_only: Cell<bool>,
     this: Weak<Sockets>,
 }
 
@@ -626,64 +806,196 @@ impl Sockets {
                 stopped: false,
                 base: 0,
             }),
-            foreign: RefCell::new(None),
+            router: RefCell::new(None),
+            foreign_observer: RefCell::new(None),
             foreign_held: RefCell::new(Vec::new()),
+            serial: Cell::new(0),
+            reserved_only: Cell::new(false),
             this: this.clone(),
         }))
     }
 
-    /// See the field `foreign`. `None` takes it away (the other thread has
-    /// ended).
-    pub fn set_foreign(&self, sink: Option<ForeignSink>) {
-        *self.foreign.borrow_mut() = sink;
+    /// This set becomes one of the node's ([`SocketRouter`]): its sockets
+    /// can be named by services of other threads, and its services can
+    /// name theirs. The caller registers the way to this thread
+    /// ([`SocketRouter::register`]) if the set is to hold sockets.
+    pub fn attach_router(&self, router: std::sync::Arc<SocketRouter>) {
+        *self.router.borrow_mut() = Some(router);
+    }
+    /// The other threads have ended: a number of another thread's block is
+    /// no socket again.
+    pub fn detach_router(&self) {
+        *self.router.borrow_mut() = None;
+    }
+    /// See the field `foreign_observer`.
+    pub fn observe_foreign(&self, observer: Option<Rc<dyn Fn(&Foreign)>>) {
+        *self.foreign_observer.borrow_mut() = observer;
+    }
+    /// The number of this set's block of socket numbers.
+    pub fn thread_number(&self) -> u32 {
+        (self.inner.borrow().base >> 20) as u32
+    }
+    /// What the other threads are to know of this set's socket at `id`
+    /// (0: there is none).
+    fn live_set(&self, id: i32, word: u32) {
+        if id < SocketRow::UNRESERVED_START {
+            return;
+        }
+        if let Some(router) = &*self.router.borrow() {
+            if let Some(live) = router.live(SocketRouter::thread_of(id)) {
+                live.set((id & ((1 << 20) - 1)) as usize, word);
+            }
+        }
+    }
+    fn live_word(&self, id: i32) -> u32 {
+        if id < SocketRow::UNRESERVED_START {
+            return 0;
+        }
+        match &*self.router.borrow() {
+            Some(router) => router
+                .live(SocketRouter::thread_of(id))
+                .map_or(0, |live| live.get((id & ((1 << 20) - 1)) as usize)),
+            None => 0,
+        }
+    }
+    /// The serial of this set's socket `fd`, as the other threads read it
+    /// (`None`: no socket, or the set is not one of a node's).
+    pub fn serial_of(&self, fd: i32) -> Option<u32> {
+        let word = self.live_word(fd);
+        (word != 0).then_some(word >> LIVE_SERIAL_SHIFT)
+    }
+    /// The close of this set's socket `id` has begun.
+    fn live_closing(&self, id: i32) {
+        let word = self.live_word(id);
+        if word != 0 {
+            self.live_set(id, word | LIVE_CLOSING);
+        }
+    }
+    /// A socket was added at `id`.
+    fn live_add(&self, id: i32, can_auto_close: bool) {
+        if self.router.borrow().is_none() {
+            return;
+        }
+        // (30 bits; 0 is never a serial)
+        let serial = (self.serial.get() + 1) & (u32::MAX >> LIVE_SERIAL_SHIFT);
+        let serial = serial.max(1);
+        self.serial.set(serial);
+        self.live_set(
+            id,
+            (serial << LIVE_SERIAL_SHIFT) | if can_auto_close { LIVE_AUTO_CLOSE } else { 0 },
+        );
     }
 
-    fn foreign_socket(&self, fd: i32, lock: Option<bool>) -> Option<Rc<ForeignSocket>> {
-        if fd < SocketRow::UNRESERVED_START || self.foreign.borrow().is_none() {
-            return None;
+    /// This set never holds any socket but the reserved ones (the set of
+    /// the thread that executes blocks, which serves no connection): every
+    /// other number is another thread's, also those of the low block.
+    pub fn set_reserved_only(&self) {
+        self.reserved_only.set(true);
+    }
+
+    /// Whether `fd` is a number of another thread's block.
+    pub fn is_foreign(&self, fd: i32) -> bool {
+        fd >= SocketRow::UNRESERVED_START && (self.reserved_only.get() || self.inner.borrow().slot(fd).is_none())
+    }
+
+    /// What is known here of a socket of another thread, or the errno a
+    /// service gets for naming it: `EBADF` if there is none (or this set is
+    /// not one of a node's).
+    fn foreign_state(&self, fd: i32) -> std::result::Result<ForeignState, i32> {
+        if !self.is_foreign(fd) {
+            return Err(WASI_ERRNO_BADF);
+        }
+        let Some(router) = self.router.borrow().clone() else {
+            return Err(WASI_ERRNO_BADF);
+        };
+        router.probe(fd).ok_or(WASI_ERRNO_BADF)
+    }
+
+    /// Gives an operation to the thread that owns its socket. Whether that
+    /// thread took it.
+    fn post_foreign(&self, op: Foreign) -> bool {
+        let Some(router) = self.router.borrow().clone() else {
+            return false;
+        };
+        if let Some(observer) = self.foreign_observer.borrow().clone() {
+            observer(&op);
+        }
+        router.post(op)
+    }
+
+    /// A stand-in for socket `fd` of another thread in a change of flags,
+    /// or the errno of the change.
+    fn foreign_socket(&self, fd: i32, lock: Option<bool>) -> std::result::Result<Rc<ForeignSocket>, i32> {
+        let state = self.foreign_state(fd)?;
+        if !state.can_auto_close {
+            return Err(WASI_ERRNO_NOTSUP);
+        }
+        // Once autoClose triggers, it can't be disabled
+        if state.closing {
+            return Err(WASI_ERRNO_ACCES);
         }
         let base = SocketBase::new();
         base.id.set(fd);
-        Some(Rc::new(ForeignSocket {
+        Ok(Rc::new(ForeignSocket {
             base,
             fd,
+            serial: state.serial,
             lock,
             sockets: self.this.clone(),
         }))
     }
 
+    /// A context of this thread opened socket `fd` on another thread
+    /// (`socketOpen`), which keeps a close lock on it for the context: the
+    /// lock is this context's from here, released when it clears
+    /// `lockClose` or ends ([`SocketAutoCloseSet::close`]), with the flags
+    /// it set meanwhile.
+    pub fn hold_foreign(&self, fd: i32, serial: u32) {
+        self.foreign_held.borrow_mut().push(ForeignHeld {
+            fd,
+            serial,
+            mask: 0,
+            value: 0,
+            parked: true,
+        });
+    }
+
     /// A change of flags of a socket of another thread has taken effect
     /// here. See [`Foreign::Flags`].
-    fn foreign_flags_applied(&self, fd: i32, lock: Option<bool>, mask: u32, value: u32) {
-        let Some(sink) = self.foreign.borrow().clone() else {
-            return;
-        };
+    fn foreign_flags_applied(&self, fd: i32, serial: u32, lock: Option<bool>, mask: u32, value: u32) {
         let value = value & mask;
         let send = {
             let mut held = self.foreign_held.borrow_mut();
-            let pos = held.iter().position(|h| h.0 == fd);
+            let pos = held.iter().position(|h| h.fd == fd && h.serial == serial);
             match (lock, pos) {
                 (Some(true), None) => {
-                    held.push((fd, mask, value));
+                    held.push(ForeignHeld {
+                        fd,
+                        serial,
+                        mask,
+                        value,
+                        parked: false,
+                    });
                     None
                 }
                 (Some(true) | None, Some(pos)) => {
                     let h = &mut held[pos];
-                    h.1 |= mask;
-                    h.2 = (h.2 & !mask) | value;
+                    h.mask |= mask;
+                    h.value = (h.value & !mask) | value;
                     None
                 }
                 (Some(false), Some(pos)) => {
                     let h = held.remove(pos);
-                    Some((h.1 | mask, (h.2 & !mask) | value))
+                    Some((h.mask | mask, (h.value & !mask) | value, h.parked))
                 }
-                (Some(false) | None, None) => Some((mask, value)),
+                (Some(false) | None, None) => Some((mask, value, false)),
             }
         };
-        if let Some((mask, value)) = send {
-            if mask != 0 {
-                sink(Foreign::Flags {
+        if let Some((mask, value, parked)) = send {
+            if mask != 0 || parked {
+                self.post_foreign(Foreign::Flags {
                     fd,
+                    serial,
                     mask,
                     value,
                     message: None,
@@ -699,15 +1011,13 @@ impl Sockets {
             return;
         }
         let held = std::mem::take(&mut *self.foreign_held.borrow_mut());
-        let Some(sink) = self.foreign.borrow().clone() else {
-            return;
-        };
-        for (fd, mask, value) in held {
-            if mask != 0 || message.is_some() {
-                sink(Foreign::Flags {
-                    fd,
-                    mask,
-                    value,
+        for h in held {
+            if h.mask != 0 || message.is_some() || h.parked {
+                self.post_foreign(Foreign::Flags {
+                    fd: h.fd,
+                    serial: h.serial,
+                    mask: h.mask,
+                    value: h.value,
                     message: message.map(str::to_string),
                 });
             }
@@ -718,10 +1028,11 @@ impl Sockets {
     /// requests and is not the node thread. It holds the sockets of the
     /// requests that thread is serving and nothing else: their numbers come
     /// from the thread's own block (`base`, [`thread_socket_base`]), their
-    /// rows are the thread's own (`shared_db` is a handle that is not the
-    /// writer: `SharedDatabase::kv_write_subjective`), and a number that is
-    /// not in the set is not `EBADF` but "needs the node thread": the
-    /// socket may exist there.
+    /// rows are the thread's own while the request is served (`shared_db`
+    /// is a handle that is not the writer:
+    /// `SharedDatabase::kv_write_subjective`; the row of a socket that
+    /// outlives its run is published, [`Sockets::keep`]), and a number
+    /// that is not in the set is another thread's ([`SocketRouter`]).
     pub fn new_thread(shared_db: SharedDatabase, base: i32) -> Rc<Sockets> {
         debug_assert!(base > 0 && !shared_db.is_writer());
         Rc::new_cyclic(|this| Sockets {
@@ -732,8 +1043,11 @@ impl Sockets {
                 stopped: false,
                 base,
             }),
-            foreign: RefCell::new(None),
+            router: RefCell::new(None),
+            foreign_observer: RefCell::new(None),
             foreign_held: RefCell::new(Vec::new()),
+            serial: Cell::new(0),
+            reserved_only: Cell::new(false),
             this: this.clone(),
         })
     }
@@ -754,34 +1068,52 @@ impl Sockets {
             std::mem::take(&mut inner.sockets)
         };
         for socket in sockets.iter().flatten() {
+            self.live_set(socket.base().id.get(), 0);
             socket.abandon();
         }
     }
 
-    /// A thread's own set, after a request that was abandoned (it needs
-    /// the node thread, or it was cut off): whatever socket of the request
-    /// is still here is dropped without its close being run. The reserved
-    /// sockets stay. Whether anything was dropped.
-    pub fn clear_thread(&self) -> bool {
-        let dropped: Vec<Rc<dyn Socket>> = {
+    /// A thread's own set, after a run that is given up before anything of
+    /// it left the thread (it was cut off at the thread's budget, or met a
+    /// module the thread does not load, and runs again elsewhere): the
+    /// run's socket, if its context did not close it, is dropped without
+    /// its close being run, and its row with it. Whether it was still here.
+    pub fn drop_socket(&self, socket: &Rc<dyn Socket>) -> bool {
+        let id = socket.base().id.get();
+        let dropped = {
             let mut inner = self.inner.borrow_mut();
             debug_assert!(inner.base != 0);
-            let start = SocketRow::UNRESERVED_START as usize;
-            let mut dropped = Vec::new();
-            for pos in start..inner.sockets.len() {
-                if let Some(socket) = inner.sockets[pos].take() {
-                    dropped.push(socket);
+            match (inner.slot(id), inner.at(id)) {
+                (Some(pos), Some(s)) if Rc::ptr_eq(s, socket) => {
+                    inner.available[pos] = true;
+                    inner.sockets[pos].take()
                 }
-                inner.available[pos] = true;
+                _ => None,
             }
-            dropped
         };
-        for socket in &dropped {
-            *socket.base().weak_sockets.borrow_mut() = Weak::new();
-            socket.base().closed.set(true);
-            socket.abandon();
-        }
-        !dropped.is_empty()
+        let Some(dropped) = dropped else {
+            return false;
+        };
+        self.live_set(id, 0);
+        *dropped.base().weak_sockets.borrow_mut() = Weak::new();
+        dropped.base().closed.set(true);
+        dropped.abandon();
+        self.shared_db.drop_thread_row(&psio::to_key(&socket_key(id)));
+        true
+    }
+
+    /// Whether `socket` is (still) in this set.
+    pub fn holds(&self, socket: &Rc<dyn Socket>) -> bool {
+        matches!(self.inner.borrow().at(socket.base().id.get()), Some(s) if Rc::ptr_eq(s, socket))
+    }
+
+    /// A thread's own set: `socket` outlives the run that made it (the
+    /// service keeps the request to answer it later). Its row, which was
+    /// the thread's own, is published: any thread's service may read it
+    /// from here on.
+    pub fn keep(&self, writer: &Writer, socket: &Rc<dyn Socket>) -> Result<()> {
+        let key = psio::to_key(&socket_key(socket.base().id.get()));
+        Ok(self.shared_db.publish_thread_row(writer, &key)?)
     }
 
     /// How many sockets there are (Rust only: tests and metrics).
@@ -799,21 +1131,24 @@ impl Sockets {
         head: Option<HeadBlock<'_>>,
     ) -> Result<i32> {
         let Some(socket) = self.get(fd) else {
-            if self.is_thread_set() {
-                return Err(self.shared_db.set_needs_node_for("socketSend to a socket that is not this thread's").into());
-            }
-            if fd >= SocketRow::UNRESERVED_START {
-                if let Some(sink) = self.foreign.borrow().clone() {
-                    sink(Foreign::Send {
-                        fd,
-                        data: buf.to_vec(),
-                        flags,
-                        head: head.and_then(|head| head()),
-                    });
-                    return Ok(0);
-                }
-            }
-            return Ok(WASI_ERRNO_BADF);
+            // Another thread's socket, if there is one with this number:
+            // the owner sends. (What the socket makes of the bytes, which
+            // the caller would have had as a failure of the send, is the
+            // owner's to log.)
+            let state = match self.foreign_state(fd) {
+                Ok(state) => state,
+                Err(errno) => return Ok(errno),
+            };
+            // From here something of the run is outside its thread.
+            self.shared_db.commit_run()?;
+            let taken = self.post_foreign(Foreign::Send {
+                fd,
+                serial: state.serial,
+                data: buf.to_vec(),
+                flags,
+                head: head.and_then(|head| head()),
+            });
+            return Ok(if taken { 0 } else { WASI_ERRNO_BADF });
         };
         socket.send_at(writer, buf, flags, head)?;
         Ok(0)
@@ -833,6 +1168,7 @@ impl Sockets {
         {
             let mut inner = self.inner.borrow_mut();
             check(!inner.stopped, "Shutting down")?;
+            check(!self.reserved_only.get(), "this thread keeps no sockets")?;
             let start = (SocketRow::UNRESERVED_START - 1) as usize;
             let pos = inner
                 .available
@@ -847,10 +1183,8 @@ impl Sockets {
                 inner.sockets[pos] = Some(socket.clone());
                 inner.available[pos] = false;
             } else {
-                check(
-                    inner.sockets.len() <= i32::MAX as usize,
-                    "Too many open sockets",
-                )?;
+                // (a set's block of numbers)
+                check(inner.sockets.len() < (1 << 20), "Too many open sockets")?;
                 // Numbers below unreservedStart are only given by `set`.
                 while inner.sockets.len() < SocketRow::UNRESERVED_START as usize {
                     inner.sockets.push(None);
@@ -870,6 +1204,7 @@ impl Sockets {
             }
             *base.weak_sockets.borrow_mut() = self.this.clone();
         }
+        self.live_add(socket.base().id.get(), socket.can_auto_close());
         let row = SocketRow {
             fd: socket.base().id.get(),
             info: socket.info(),
@@ -959,6 +1294,7 @@ impl Sockets {
             }
         };
         if matched {
+            self.live_set(id, 0);
             let key = socket_key(id);
             match db {
                 Some(db) => db.kv_remove(SocketRow::DB, &key)?,
@@ -983,6 +1319,7 @@ impl Sockets {
         self.shared_db
             .kv_remove_subjective(writer, SocketRow::DB, &psio::to_key(&socket_key(id)))?;
         *base.weak_sockets.borrow_mut() = Weak::new();
+        self.live_set(id, 0);
         let removed = {
             let mut inner = self.inner.borrow_mut();
             match inner.slot(id) {
@@ -1081,20 +1418,13 @@ impl Sockets {
         let socket = match self.get(fd) {
             Some(socket) => socket,
             None => {
-                if self.is_thread_set() {
-                    // The caller fails at its next step that could publish; the
-                    // request is the node thread's from here.
-                    let _ = self
-                        .shared_db
-                        .set_needs_node_for("socketSetFlags of a socket that is not this thread's");
-                }
                 // The lock of a context on a socket of another thread is
                 // kept here (`foreign_flags_applied`), not in the stand-in.
                 let lock = (mask & socket_flags::LOCK_CLOSE != 0).then_some(value & socket_flags::LOCK_CLOSE != 0);
                 mask &= !socket_flags::LOCK_CLOSE;
                 match self.foreign_socket(fd, lock) {
-                    Some(stand_in) => stand_in as Rc<dyn Socket>,
-                    None => return WASI_ERRNO_BADF,
+                    Ok(stand_in) => stand_in as Rc<dyn Socket>,
+                    Err(errno) => return errno,
                 }
             }
         };

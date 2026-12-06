@@ -131,7 +131,7 @@ fn threads_read_the_head_and_the_node_local_databases_while_the_writer_publishes
 
 #[test]
 fn a_thread_that_is_not_the_node_thread_writes_the_node_local_databases() {
-    use psinode_native::db::NEEDS_NODE_THREAD;
+    use psinode_native::db::NO_TREES_HERE;
     let scratch = Scratch::new("threads-write");
     let shared = SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
     let writer = shared.create_writer();
@@ -150,7 +150,6 @@ fn a_thread_that_is_not_the_node_thread_writes_the_node_local_databases() {
         // A node-local row is put directly, through the thread's own
         // write session.
         shared.kv_put_subjective(&session, DbId::Subjective, b"direct", b"1").unwrap();
-        assert!(!shared.needs_node());
         assert_eq!(shared.subjective_stats().direct_writes, 1);
 
         // The row of one of the thread's own sockets stays in the thread:
@@ -173,10 +172,8 @@ fn a_thread_that_is_not_the_node_thread_writes_the_node_local_databases() {
         db.kv_put_raw(DbId::Service, b"x", b"y").unwrap();
         assert_eq!(db.kv_get_raw(DbId::Service, b"x").unwrap().as_deref(), Some(&b"y"[..]));
         assert_eq!(number(db.kv_get_raw(DbId::Service, b"n").unwrap()), 1);
-        // Making trees of it is the node thread's.
-        assert_eq!(message(db.get_modified_revision().map(|_| ())), NEEDS_NODE_THREAD);
-        assert!(shared.needs_node());
-        shared.clear_needs_node();
+        // Making trees of it is the block thread's.
+        assert_eq!(message(db.get_modified_revision().map(|_| ())), NO_TREES_HERE);
 
         // `temporary` is the context's: written and read here, with the
         // nesting of sections, and never in the store.
@@ -219,7 +216,6 @@ fn a_thread_that_is_not_the_node_thread_writes_the_node_local_databases() {
         db.checkout_subjective().unwrap();
         db.kv_put_raw(DbId::Subjective, b"x", b"abandoned").unwrap();
         db.abort_subjective().unwrap();
-        assert!(!shared.needs_node());
         drop(write);
         shared
             .kv_remove_subjective(&session, DbId::NativeSession, &socket_key)
@@ -433,9 +429,7 @@ fn the_change_limit_fails_a_run_the_same_way_on_either_thread() {
     let there = std::thread::spawn(move || {
         let shared = share.attach().unwrap();
         let session = shared.create_writer();
-        let result = fill(&shared, &session);
-        assert!(!shared.needs_node());
-        result
+        fill(&shared, &session)
     })
     .join()
     .unwrap();
@@ -496,9 +490,10 @@ fn the_memory_databases_are_read_through_a_sections_changes_and_published_at_its
     assert_eq!(key_of(db.kv_greater_equal_raw(DbId::Session, b"a\0", 0).unwrap()), Some(b"b\0".to_vec()));
     assert_eq!(key_of(db.kv_max_raw(DbId::Session, b"").unwrap()), Some(b"c".to_vec()));
     // Nothing of it is published before the commit, in either kind of
-    // database: another thread reads what was there (this thread's own
-    // native reads of a memory database are through its section). A direct
-    // write inside the section is refused.
+    // database: another thread reads what was there, and so does this
+    // thread's own native code (as the C++ `kvGetSubjective`: only the
+    // section reads its changes). A direct write inside the section is
+    // refused.
     let share = shared.share();
     std::thread::spawn(move || {
         let shared = share.attach().unwrap();
@@ -512,7 +507,8 @@ fn the_memory_databases_are_read_through_a_sections_changes_and_published_at_its
     })
     .join()
     .expect("the thread failed");
-    assert_eq!(published(DbId::Session, b"a").as_deref(), Some(&b"outer"[..]));
+    assert_eq!(published(DbId::Session, b"a").as_deref(), Some(&b"1"[..]));
+    assert_eq!(db.kv_get_raw(DbId::Session, b"a").unwrap().as_deref(), Some(&b"outer"[..]));
     assert_eq!(published(DbId::Subjective, b"with"), None);
     assert!(message(shared.kv_put_subjective(&writer, DbId::NativeSession, b"k", b"v")).contains("inside a section"));
     assert!(db.commit_subjective().unwrap());
@@ -566,20 +562,21 @@ fn the_memory_databases_are_read_through_a_sections_changes_and_published_at_its
     assert_eq!(shared.kv_get_subjective(&writer, DbId::Subjective, b"with").unwrap().as_deref(), Some(&b"it"[..]));
 }
 
-/// A run whose writes are kept to its end (`begin_deferred`) beside threads
-/// whose sections publish at their commit: the order of the two locks (the
-/// store's node-local root, then the memory databases) holds whatever a
-/// section touches first, so nobody waits for ever, and a run that is
-/// abandoned leaves nothing.
+/// Sections of three threads that touch the memory databases and the
+/// persistent ones in either order: the order of the two locks (the memory
+/// databases, then the store's node-local root) holds whatever a section
+/// touches first, so nobody waits for ever; each section publishes at its
+/// own commit and holds what it took for the section only, so no update is
+/// lost.
 #[test]
-fn a_run_that_keeps_its_writes_and_sections_of_other_threads_do_not_wait_for_each_other_for_ever() {
+fn sections_of_several_threads_that_touch_both_kinds_of_database_do_not_wait_for_each_other_for_ever() {
     const ROUNDS: u64 = 400;
-    let scratch = Scratch::new("threads-deferred-memory");
+    let scratch = Scratch::new("threads-two-locks");
     let shared = SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
     let writer = shared.create_writer();
     publish(&shared, &writer, 1);
     let start = Arc::new(Barrier::new(3));
-    let run = |kept: bool| {
+    let run = || {
         let (share, start) = (shared.share(), start.clone());
         std::thread::spawn(move || {
             let shared = share.attach().unwrap();
@@ -587,11 +584,7 @@ fn a_run_that_keeps_its_writes_and_sections_of_other_threads_do_not_wait_for_eac
             let db = Database::new(shared.clone(), shared.get_head());
             let _write = db.start_write(session.clone()).unwrap();
             start.wait();
-            let mut published = 0u64;
             for round in 0..ROUNDS {
-                if kept {
-                    shared.begin_deferred();
-                }
                 // a section that only reads a memory database, ...
                 section(&db, |db| db.kv_get_raw(DbId::Session, b"counter").unwrap());
                 // ... one that only reads a persistent one, ...
@@ -604,19 +597,14 @@ fn a_run_that_keeps_its_writes_and_sections_of_other_threads_do_not_wait_for_eac
                         db.kv_put_raw(id, b"counter", &(n + 1).to_le_bytes()).unwrap();
                     }
                 });
-                if kept {
-                    // every third run is abandoned
-                    let publish = round % 3 != 0;
-                    assert_eq!(shared.end_deferred(&session, publish).unwrap(), publish);
-                    published += publish as u64;
-                } else {
-                    published += 1;
-                }
+                // Between two sections the thread holds nothing: a direct
+                // write of a native row is taken at once.
+                shared.kv_put_subjective(&session, DbId::NativeSession, b"between", &round.to_le_bytes()).unwrap();
             }
-            published
+            ROUNDS
         })
     };
-    let threads = [run(true), run(false)];
+    let threads = [run(), run()];
     start.wait();
     let db = Database::new(shared.clone(), shared.get_head());
     let write = db.start_write(writer.clone()).unwrap();
@@ -633,6 +621,59 @@ fn a_run_that_keeps_its_writes_and_sections_of_other_threads_do_not_wait_for_eac
     for id in [DbId::Session, DbId::Subjective] {
         assert_eq!(number(shared.kv_get_subjective(&writer, id, b"counter").unwrap()), published + ROUNDS, "{id:?}");
     }
+}
+
+/// Native code reads what is published, also on a thread that has a section
+/// open and has written in it (C++ `SharedDatabase::kvGetSubjective`,
+/// `usePsitri.cpp`: the published roots; a section's changes are in the
+/// `Database` that opened it until its commit). For the memory databases
+/// and the persistent ones alike; the section itself reads its own writes.
+#[test]
+fn native_code_reads_what_is_published_while_a_section_of_its_thread_is_open() {
+    let scratch = Scratch::new("threads-native-read");
+    let shared = SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
+    let writer = shared.create_writer();
+    publish(&shared, &writer, 1);
+    let native = |id: DbId, key: &[u8]| shared.kv_get_subjective(&writer, id, key).unwrap();
+    let scan = |id: DbId| {
+        let mut keys = Vec::new();
+        shared.kv_scan_subjective(&writer, id, b"k", |key, _| keys.push(key.to_vec())).unwrap();
+        keys
+    };
+    for id in [DbId::Session, DbId::NativeSession, DbId::Subjective] {
+        shared.kv_put_subjective(&writer, id, b"k0", b"published").unwrap();
+    }
+    let db = Database::new(shared.clone(), shared.get_head());
+    let write = db.start_write(writer.clone()).unwrap();
+    db.checkout_subjective().unwrap();
+    for id in [DbId::Session, DbId::NativeSession, DbId::Subjective] {
+        db.kv_put_raw(id, b"k0", b"section").unwrap();
+        db.kv_put_raw(id, b"k1", b"new").unwrap();
+        // The section reads its own writes; native code what is published.
+        assert_eq!(db.kv_get_raw(id, b"k0").unwrap().as_deref(), Some(&b"section"[..]), "{id:?}");
+        assert_eq!(native(id, b"k0").as_deref(), Some(&b"published"[..]), "{id:?}");
+        assert_eq!(native(id, b"k1"), None, "{id:?}");
+        assert_eq!(scan(id), vec![b"k0".to_vec()], "{id:?}");
+    }
+    // A nested level, and its abandonment, change nothing of that.
+    db.checkout_subjective().unwrap();
+    db.kv_remove_raw(DbId::Session, b"k0").unwrap();
+    assert_eq!(native(DbId::Session, b"k0").as_deref(), Some(&b"published"[..]));
+    db.abort_subjective().unwrap();
+    assert!(db.commit_subjective().unwrap());
+    // Committed: published.
+    for id in [DbId::Session, DbId::NativeSession, DbId::Subjective] {
+        assert_eq!(native(id, b"k0").as_deref(), Some(&b"section"[..]), "{id:?}");
+        assert_eq!(native(id, b"k1").as_deref(), Some(&b"new"[..]), "{id:?}");
+        assert_eq!(scan(id), vec![b"k0".to_vec(), b"k1".to_vec()], "{id:?}");
+    }
+    // An abandoned section's writes were never read by native code.
+    db.checkout_subjective().unwrap();
+    db.kv_put_raw(DbId::Session, b"k2", b"gone").unwrap();
+    assert_eq!(native(DbId::Session, b"k2"), None);
+    db.abort_subjective().unwrap();
+    assert_eq!(native(DbId::Session, b"k2"), None);
+    drop(write);
 }
 
 /// The rule by which a section takes no writer of the store's node-local

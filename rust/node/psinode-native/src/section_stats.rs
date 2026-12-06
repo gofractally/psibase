@@ -104,10 +104,6 @@ impl HistogramSum {
 pub struct HoldDetail {
     /// The service whose section began the hold (0: native code).
     pub service: u64,
-    /// The hold is a run's that keeps what it writes to its end
-    /// (`begin_deferred`): it spans the run's sections and what the run
-    /// does between them.
-    pub kept: bool,
     /// Modules loaded or compiled during the hold, and the time that took.
     pub module_loads: u64,
     pub module_ns: u64,
@@ -166,7 +162,7 @@ pub struct ThreadSections {
     wait: Histogram,
     /// The longest hold of this thread, and what it was made of.
     longest_ns: AtomicU64,
-    longest: [AtomicU64; 8],
+    longest: [AtomicU64; 7],
     /// Holds during which a module was loaded or compiled, and the time
     /// of those loads.
     holds_loading: AtomicU64,
@@ -222,7 +218,6 @@ impl ThreadSections {
             self.longest_ns.store(ns, Relaxed);
             for (to, from) in self.longest.iter().zip([
                 detail.service,
-                detail.kept as u64,
                 detail.module_loads,
                 detail.module_ns,
                 detail.memory_wait_ns,
@@ -316,7 +311,7 @@ pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
         hold: HistogramSum,
         wait: HistogramSum,
         longest_ns: u64,
-        longest: [u64; 8],
+        longest: [u64; 7],
         holds_loading: u64,
         loading_ns: u64,
         memory: [HistogramSum; 3],
@@ -336,7 +331,7 @@ pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
                     hold: HistogramSum::default(),
                     wait: HistogramSum::default(),
                     longest_ns: 0,
-                    longest: [0; 8],
+                    longest: [0; 7],
                     holds_loading: 0,
                     loading_ns: 0,
                     memory: Default::default(),
@@ -402,19 +397,18 @@ pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
                 s.hold.json(),
                 s.wait.json(),
                 format!(
-                    "{{\"ns\":{},\"service\":\"{}\",\"keptRun\":{},\"moduleLoads\":{},\"moduleNs\":{},\"memoryWaitNs\":{},\"commitNs\":{},\"instantiations\":{},\"instantiateNs\":{}}}",
+                    "{{\"ns\":{},\"service\":\"{}\",\"moduleLoads\":{},\"moduleNs\":{},\"memoryWaitNs\":{},\"commitNs\":{},\"instantiations\":{},\"instantiateNs\":{}}}",
                     s.longest_ns,
                     match s.longest[0] {
                         0 => "(native)".to_string(),
                         service => name_of(service),
                     },
-                    s.longest[1] != 0,
+                    s.longest[1],
                     s.longest[2],
                     s.longest[3],
                     s.longest[4],
                     s.longest[5],
-                    s.longest[6],
-                    s.longest[7]
+                    s.longest[6]
                 ),
                 s.holds_loading,
                 s.loading_ns,

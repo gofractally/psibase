@@ -107,11 +107,13 @@ pub fn tick_engines() {
 /// loaded there; the run fails with [`MODULE_ELSEWHERE`] and
 /// [`WasmCache::take_deferred`] says so, and the caller gives the request
 /// to a thread that may load (a query worker), after which every thread
-/// finds the module in the map.
+/// finds the module in the map. That is for a run nothing of which has
+/// left its thread: once something has, the run is finished where it is
+/// and the thread loads what it needs ([`WasmCache::set_defer`]).
 #[derive(Clone)]
 pub struct WasmCache {
     cache: std::rc::Rc<ModuleCache<'static, NativeFunctions>>,
-    defer: bool,
+    defer: std::rc::Rc<std::cell::Cell<bool>>,
     deferred: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
@@ -141,24 +143,31 @@ impl WasmCache {
     pub fn new(size: usize, artifacts: Option<ArtifactCache>) -> Result<WasmCache> {
         Ok(WasmCache {
             cache: std::rc::Rc::new(ModuleCache::new(runtimes()?, size, artifacts)),
-            defer: false,
+            defer: Default::default(),
             deferred: Default::default(),
         })
     }
     /// A cache of a thread that does not load modules itself: see the
     /// type's documentation.
     pub fn deferring(size: usize, artifacts: Option<ArtifactCache>) -> Result<WasmCache> {
-        let mut cache = WasmCache::new(size, artifacts)?;
-        cache.defer = true;
+        let cache = WasmCache::new(size, artifacts)?;
+        cache.defer.set(true);
         Ok(cache)
+    }
+    /// Whether this thread leaves a module no thread has loaded to another
+    /// thread (`true`), or loads it itself. Changed by a thread that made
+    /// its cache with [`WasmCache::deferring`], for the run in hand.
+    pub fn set_defer(&self, defer: bool) {
+        self.defer.set(defer);
     }
     /// Whether a module that is not loaded anywhere must not be loaded
     /// here. Marks the run as one for another thread.
     pub fn defers(&self) -> bool {
-        if self.defer {
+        let defer = self.defer.get();
+        if defer {
             self.deferred.set(true);
         }
-        self.defer
+        defer
     }
     /// Whether a run since the last call met a module it did not load.
     pub fn take_deferred(&self) -> bool {

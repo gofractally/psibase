@@ -10,7 +10,12 @@
 //! `/native/` (the native endpoints, which is how `x-admin` decides who
 //! reaches them), and otherwise with "service did not send a response".
 //!
-//! Everything here runs on the execution thread.
+//! Everything here runs on the thread of the `Node` it is given: the
+//! thread that owns the request's connection, a query worker, or the node
+//! thread (native endpoints, upgrades to a WebSocket). The request's socket
+//! lives in that thread's set until it is answered and closed, also when
+//! the service keeps it and answers from another run on another thread
+//! (`psinode_native::socket::SocketRouter`).
 
 use crate::message::Charged;
 use psinode_native::usage::UsageField;
@@ -805,8 +810,10 @@ impl HttpSocket {
             return Ok(());
         };
         if node.thread {
-            // A WebSocket lives on the node thread (plan T32, phase 2).
-            return Err(node.system.shared_database.set_needs_node().into());
+            // A WebSocket lives on the node thread, and a request that asks
+            // for one is given to it before it runs
+            // (`threads::is_node_request`): this cannot be reached.
+            return Err(Error::msg("a WebSocket is accepted on the thread of the WebSockets"));
         }
         let SocketInfo::HttpSocketInfo(info) = self.info() else {
             unreachable!("an HttpSocket's info");
@@ -1302,9 +1309,11 @@ fn is_private_header(name: &str) -> bool {
 /// C++ `handle_request`: answers `req`, now or later, through `reply`.
 ///
 /// On a thread's node ([`Node::new_thread`]) the caller holds the reply
-/// back and looks at `needs_node()` afterwards: see `threads.rs`.
+/// back until the run has ended, and decides then what becomes of the
+/// request's socket (`Node::last_socket`): see `threads.rs`.
 pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) {
     node.requests.set(node.requests.get() + 1);
+    node.last_socket.borrow_mut().take();
     if !node.thread {
         use crate::node::Work;
         node.work.count(if req.method == "POST" && req.target.starts_with(b"/push_transaction") {
@@ -1408,6 +1417,9 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
         let socket = HttpSocket::new(node, req, peer, reply);
         socket.base().set_usage(usage_record.clone());
         usage_socket = Some(socket.clone());
+        if node.thread {
+            *node.last_socket.borrow_mut() = Some(socket.clone() as Rc<dyn Socket>);
+        }
         if let Some(meter) = system.usage_meter() {
             meter.enforce_quota(usage_record.as_ref());
         }

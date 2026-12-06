@@ -1279,12 +1279,17 @@ impl Host for NativeFunctions {
         // borrowed from the caller's memory.
         let args = memory.slice(args)?.to_vec();
         let mut result = -1;
-        socket_open(&args, &mut |socket| {
+        let elsewhere = socket_open(&args, &mut |socket| {
             check(result == -1, "socket already added")?;
             sockets.add(writer, socket, Some(&tc.owned_sockets), None)?;
             result = socket.base().id.get();
             Ok(())
         })?;
+        if let Some(fd) = elsewhere {
+            // Opened by the thread that keeps outgoing connections.
+            check(result == -1, "socket already added")?;
+            result = fd;
+        }
         check(result != -1, "socketOpen failed to add a socket")?;
         Ok(result)
     }
@@ -1335,7 +1340,7 @@ impl Host for NativeFunctions {
         };
         Ok(bc
             .db
-            .socket_set_flags(fd, mask, value, &sockets, &tc.owned_sockets))
+            .socket_set_flags(fd, mask, value, &sockets, &tc.owned_sockets)?)
     }
 
     fn read_file(cx: &mut HostContext<'_, Self>, _path: Span) -> HostResult<u32> {

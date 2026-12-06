@@ -1,6 +1,6 @@
 //! Plan T32, phase 2: where a request runs, the time budget, and that a
-//! run which is abandoned (it needs the node thread, or it was cut off)
-//! leaves nothing behind.
+//! run which is given up (it was cut off at the inline budget before
+//! anything of it had left its thread) leaves nothing behind.
 //!
 //! The node of these tests has no chain: the queries are those of the
 //! node-local services (`x-admin`'s `/common/rootdomain` is answered
@@ -74,7 +74,7 @@ fn a_query_runs_on_the_thread_that_owns_its_connection() {
         assert_eq!(reply.header("keep-alive"), Some("timeout=4"));
     }
     assert_eq!(service(status, |s| &s.executed) - executed, 200);
-    assert_eq!(service(status, |s| &s.needs_node), 0);
+    assert_eq!(service(status, |s| &s.effects), 0);
     assert_eq!(service(status, |s| &s.to_node), 0);
     assert_eq!(service(status, |s| &s.to_worker), 0);
     assert_eq!(service(status, |s| &s.restarts) + service(status, |s| &s.timeouts), 0);
@@ -109,13 +109,15 @@ fn a_query_runs_on_the_thread_that_owns_its_connection() {
         host("x-admin"),
         changed.len()
     );
-    let needs = service(status, |s| &s.needs_node);
+    let effects = service(status, |s| &s.effects);
     let to_node = service(status, |s| &s.to_node);
     let node_requests = node_thread(&node).0;
     let published = service(status, |s| &s.published_sections);
     let reply = node.exchange(put.as_bytes()).unwrap();
     assert_eq!(reply.status, 200, "{}", reply.text());
-    assert_eq!(service(status, |s| &s.needs_node), needs);
+    // (the run changed something outside its thread, so it was one that
+    // is finished where it is)
+    assert_eq!(service(status, |s| &s.effects), effects + 1);
     assert_eq!(service(status, |s| &s.to_node), to_node);
     assert!(service(status, |s| &s.published_sections) > published);
     assert!(service(status, |s| &s.locked_sections) > 0);

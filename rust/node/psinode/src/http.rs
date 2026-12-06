@@ -3,18 +3,24 @@
 //! of the run loop it is.
 //!
 //! **The thread that applies and produces blocks executes nothing for an
-//! HTTP request or its reply** (gofractally/psibase#2277). The HTTP crate's
-//! execution state (`psinode_http::node::Node`: the socket set of the
-//! requests, the run queue, WebSockets, outgoing requests, the native
-//! endpoints) lives on a thread of its own, [`hub_main`]: it has a
-//! database handle and an engine write session of its own, runs
-//! `Node::run`, and everything the HTTP threads cannot finish themselves
-//! is a job of its queue. (One thread more than the node had: the socket
-//! set is one thread's (`Rc`), peer connections are sockets of it, and
-//! that thread must neither execute blocks nor a posted run's action,
-//! behind which a peer's message would wait. It goes when a socket can be
-//! used from any thread: its jobs are then the run workers'.) What crosses between it and the loop of
-//! [`crate::run`] is plain data:
+//! HTTP request or its reply** (gofractally/psibase#2277). A request is
+//! served by the thread that owns its connection or by a query worker
+//! (`psinode_http::threads`), with its socket in that thread's set, also
+//! when the service keeps it and answers later; a posted run and its
+//! continuation by a worker of the run queue. What needs one owner lives on
+//! a thread of its own, [`hub_main`] (`psinode-rs-http`), which has a
+//! database handle and an engine write session of its own and runs
+//! `Node::run`:
+//!
+//! * the run queue's cursor and its set of running rows (it gives the rows
+//!   to the workers), `rpc` rows and the timer;
+//! * WebSockets, the peers' among them: a peer's frames must not wait
+//!   behind a request or a run, so that thread executes neither;
+//! * the outgoing requests of services (`socketOpen`) and their replies;
+//! * the native endpoints, whose state (the status, the keys, the health
+//!   recorder) is the node's own.
+//!
+//! What crosses between it and the loop of [`crate::run`] is plain data:
 //!
 //! | from the HTTP thread to the loop ([`HubEvent`]) | |
 //! |---|---|
@@ -25,8 +31,13 @@
 //!
 //! | from the loop to the HTTP thread (jobs) | |
 //! | writes to and closes of a peer connection, the request for its next message | |
-//! | `socketSend` / `socketSetFlags` of a service that ran in block execution on a socket of a request (`psinode_http::node::attach_block_thread`) | |
 //! | "a run row was written in block execution" (flag bits) | |
+//!
+//! `socketSend` / `socketSetFlags` of a service that ran in block execution
+//! on a socket of a request (r-transact's callbacks answering `wait_for`)
+//! go from the loop straight to the thread that has the socket
+//! (`psinode_native::socket::SocketRouter`,
+//! `psinode_http::node::attach_block_thread`).
 //!
 //! What this gives a syncing node besides HTTP: a socket set and the
 //! watchdog manager in the `SystemContext` the fork database executes
@@ -556,7 +567,7 @@ fn hub_main(
     let _ = started.send(Ok(Started {
         status: server.status.clone(),
         bound: server.bound.iter().map(|bound| format!("{bound:?}")).collect(),
-        run_workers: node.run_pool_counts().map(|(workers, _, _)| workers),
+        run_workers: node.run_pool_counts().map(|(workers, _)| workers),
     }));
     node.run_on(&queue);
     // The node is stopping: no new connections; requests that are being
@@ -567,6 +578,10 @@ fn hub_main(
     server.close_listeners();
     let open = server.stats.clone();
     node.finish(&queue, args.stop_limit, &|| open.open.load(std::sync::atomic::Ordering::Relaxed));
+    // Nothing is taken from the queue any more: a thread that waits for
+    // this one's answer (`socketOpen`) is told so now, before the threads
+    // are joined.
+    drop(queue);
     server.stop();
     P2P.with(|p2p| p2p.borrow_mut().clear());
     node.shutdown_sockets();
@@ -622,6 +637,7 @@ impl Http {
                 cache_size: 128,
                 logger: Arc::new(log),
             }),
+            router: psinode_native::socket::SocketRouter::new(),
             usage: system.usage.borrow().clone(),
         };
         let (executor, queue) = psinode_http::node::job_queue();
@@ -632,6 +648,7 @@ impl Http {
         // watchdog.
         psinode_http::node::attach_block_thread(
             &system,
+            &threads.router,
             executor.clone(),
             Some({
                 let flag = hooks.transactions_available.clone();
@@ -759,7 +776,7 @@ impl Http {
         // `MAX_RUN_WORKERS` (one thread produces blocks: `run_pool.rs`).
         if let Some(workers) = started.run_workers {
             log::info!(target: "psinode",
-                "Run queue: {workers} worker thread(s) (service-threads = {}, at most {}) execute posted speculative and verify runs; their continuations run on the HTTP thread; the thread that executes blocks runs none",
+                "Run queue: {workers} worker thread(s) (service-threads = {}, at most {}) execute posted speculative and verify runs and their continuations; the thread that executes blocks runs none",
                 t.service_threads, psinode_http::run_pool::MAX_RUN_WORKERS);
         }
         for bound in &started.bound {
@@ -852,7 +869,7 @@ impl Http {
         // The block thread's services reach no socket of the HTTP thread
         // from here.
         if let Some(sockets) = chain.chain.system_context().sockets() {
-            sockets.set_foreign(None);
+            sockets.detach_router();
         }
         self.start.take();
         self.executor.post(Box::new(|node| {
