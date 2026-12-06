@@ -23,6 +23,7 @@
 //! | [`consensus_record`] | `ConsensusRecord.hpp`: what a producer keeps on disk so that it does not sign twice after a restart |
 //! | [`run`] | `main.cpp` `run`: the database, the loop, the subsystems |
 //! | [`http`] | the HTTP server (`psinode-http`) as a part of the run loop: `main.cpp:1716-1749`, `:2356-2393` |
+//! | [`admin_config`] | `main.cpp`: a configuration change, a restart or a shutdown asked for through x-admin (`ADMIN-CONFIG.md`) |
 //! | [`settings`] | what the node does with its options, and which it does not act on yet |
 //! | [`logging`] | the node's log through the configured loggers (`log.cpp`, in `psinode-config`) |
 //! | [`status`] | the status report, the status endpoint, the state dump |
@@ -30,6 +31,7 @@
 //!
 //! See `NOTES.md`.
 
+pub mod admin_config;
 pub mod bft;
 pub mod blocknet;
 pub mod cft;

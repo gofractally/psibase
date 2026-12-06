@@ -342,6 +342,21 @@ foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limi
     )
 endforeach()
 
+# Configuration changes, restart and shutdown through x-admin
+# (gofractally/psibase#2389; rust/node/psinode/ADMIN-CONFIG.md): one Rust
+# node, no C++ node, psinode/live/admin_config_live.py. It needs the
+# node-local services of this build and psinode-rs, nothing else.
+add_test(
+    NAME rust-node-live-admin-config
+    COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs
+            --phase admin-config --out ${CMAKE_BINARY_DIR}/rust-node-live/admin-config --time-limit 600
+)
+set_tests_properties(rust-node-live-admin-config PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    LABELS rust-node
+    TIMEOUT 900
+)
+
 # The ignored tests of psinode-net/tests/live.rs, run by
 # psinode-net/live/p2p_live.py against a C++ node it boots. The script
 # builds the test with cargo; the arguments name the target directory.
