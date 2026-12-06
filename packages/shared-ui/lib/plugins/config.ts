@@ -2,23 +2,8 @@ import { PluginInterface } from "@shared/hooks/plugin-function";
 import { Account } from "@shared/lib/schemas/account";
 import { InstalledPackageMeta } from "@shared/lib/schemas/installed-package";
 
-import type { MarketsOverview } from "./namemarket";
-import type { SystemTokenInfo } from "./tokens";
+import type { TokenInfo } from "./tokens2";
 import type { BillingConfig } from "./virtual-server";
-
-export type MarketConfigInput = {
-    length: number;
-    windowSeconds: number;
-    target: number;
-    floorPrice: string;
-    /** Whole-number percent (1–99), e.g. 5 for 5%. */
-    increasePct: number;
-    /** Whole-number percent (1–99), e.g. 5 for 5%. */
-    decreasePct: number;
-    enabled: boolean;
-    /** Required when creating a new market; ignored for existing markets. */
-    initialPrice: string | null;
-};
 
 export type PackageSource = {
     url?: string;
@@ -31,22 +16,6 @@ export type PackageInstallOp = {
     old?: unknown;
     new?: ArrayBuffer;
 };
-
-class NameMarket extends PluginInterface {
-    protected override readonly _intf = "name-market" as const;
-
-    get configureMarkets() {
-        return this._call<[configs: MarketConfigInput[]]>("configureMarkets");
-    }
-
-    get getMarketsOverview() {
-        return this._call<[], MarketsOverview>("getMarketsOverview");
-    }
-
-    get graphql() {
-        return this._call<[query: string], string>("graphql");
-    }
-}
 
 class Packaging extends PluginInterface {
     protected override readonly _intf = "packaging" as const;
@@ -142,8 +111,10 @@ class VirtualServer extends PluginInterface {
 class Tokens extends PluginInterface {
     protected override readonly _intf = "tokens" as const;
 
-    get getSystemToken() {
-        return this._call<[], SystemTokenInfo | undefined>("getSystemToken");
+    get getToken() {
+        return this._call<[tokenId: number], TokenInfo | undefined>(
+            "getToken",
+        );
     }
 }
 
@@ -184,7 +155,6 @@ class Accounts extends PluginInterface {
 }
 
 export class Plugin {
-    readonly nameMarket: NameMarket;
     readonly packaging: Packaging;
     readonly staged: Staged;
     readonly producers: Producers;
@@ -195,7 +165,6 @@ export class Plugin {
     readonly accounts: Accounts;
 
     constructor(readonly service: Account) {
-        this.nameMarket = new NameMarket();
         this.packaging = new Packaging();
         this.staged = new Staged();
         this.producers = new Producers();
@@ -206,7 +175,6 @@ export class Plugin {
         this.accounts = new Accounts();
 
         const instances = [
-            this.nameMarket,
             this.packaging,
             this.staged,
             this.producers,

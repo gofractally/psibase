@@ -7,7 +7,6 @@ use host::types::types::Error;
 use exports::config::plugin::{
     accounts::Guest as AccountsGuest,
     branding::Guest as Branding,
-    name_market::{Guest as NameMarket, MarketConfig},
     packaging::Guest as Packaging,
     producers::Guest as Producers,
     settings::Guest as Settings,
@@ -49,12 +48,6 @@ impl Settings for ConfigPlugin {
         set_propose_latch(Some("transact"))?;
 
         transact::plugin::network::set_snapshot_time(seconds)
-    }
-
-    fn set_system_token(token_id: u32) -> Result<(), Error> {
-        set_propose_latch(Some("tokens"))?;
-
-        Ok(tokens::plugin::admin::set_sys_token(token_id))
     }
 }
 
@@ -168,28 +161,6 @@ impl Packaging for ConfigPlugin {
             packages::plugin::private_api::propose_install(&tx)?;
         }
         Ok(())
-    }
-}
-
-impl NameMarket for ConfigPlugin {
-    fn configure_markets(configs: Vec<MarketConfig>) -> Result<(), Error> {
-        if configs.is_empty() {
-            return Ok(());
-        }
-
-        set_propose_latch(Some("namemarket"))?;
-
-        name_market::plugin::market_admin::configure_markets(&configs)
-    }
-
-    fn get_markets_overview() -> Result<name_market::plugin::types::MarketsOverview, Error> {
-        assert_caller_self();
-        name_market::plugin::api::get_markets_overview()
-    }
-
-    fn graphql(query: String) -> Result<String, Error> {
-        assert_caller_self();
-        name_market::plugin::authorized::graphql(&query)
     }
 }
 
@@ -319,9 +290,9 @@ impl AccountsGuest for ConfigPlugin {
 }
 
 impl Tokens for ConfigPlugin {
-    fn get_system_token() -> Result<Option<tokens::plugin::types::SystemTokenInfo>, Error> {
+    fn get_token(token_id: u32) -> Result<Option<tokens2::plugin::types::TokenInfo>, Error> {
         assert_caller_self();
-        tokens::plugin::helpers::get_system_token()
+        tokens2::plugin::queries::token(token_id)
     }
 }
 

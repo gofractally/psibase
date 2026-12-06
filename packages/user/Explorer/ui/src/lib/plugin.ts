@@ -2,7 +2,7 @@ import type { BlockHeader } from "./types";
 
 import { PluginInterface } from "@shared/hooks/plugin-function";
 import { Account } from "@shared/lib/schemas/account";
-import type { SystemTokenInfo, UserBalance } from "@shared/lib/plugins/tokens";
+import type { TokenInfo, UserBalance } from "@shared/lib/plugins/tokens2";
 
 export interface BlockRange {
     gt?: number;
@@ -130,16 +130,14 @@ class Network extends PluginInterface {
 class Tokens extends PluginInterface {
     protected override readonly _intf = "tokens" as const;
 
-    get getSystemToken() {
-        return this._call<[], SystemTokenInfo | undefined>("getSystemToken");
+    get getToken() {
+        return this._call<[tokenId: number], TokenInfo | undefined>(
+            "getToken",
+        );
     }
 
     get getUserBalances() {
-        return this._call<[user: string], UserBalance[]>("getUserBalances");
-    }
-
-    get graphql() {
-        return this._call<[query: string], string>("graphql");
+        return this._call<[], UserBalance[]>("getUserBalances");
     }
 }
 

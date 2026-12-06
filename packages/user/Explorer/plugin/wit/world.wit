@@ -74,11 +74,14 @@ interface network {
 
 interface tokens {
     use host:types/types.{error};
-    use tokens:plugin/types.{system-token-info, user-balance};
+    use tokens2:plugin/types.{token-info, user-balance};
 
-    get-system-token: func() -> result<option<system-token-info>, error>;
-    get-user-balances: func(user: string) -> result<list<user-balance>, error>;
-    graphql: func(query: string) -> result<string, error>;
+    /// A token's public details, by its number.
+    get-token: func(token-id: u32) -> result<option<token-info>, error>;
+
+    /// What the signed-in user can spend, a line per token. The token
+    /// service asks the user before Explorer reads them.
+    get-user-balances: func() -> result<list<user-balance>, error>;
 }
 
 interface virtual-server {
@@ -122,7 +125,7 @@ interface authorized {
     use host:types/types.{error};
 
     /// Executes a GraphQL query against the explorer service with the logged-in
-    /// user's credentials. Also callable by `homepage`.
+    /// user's credentials.
     graphql: func(query: string) -> result<string, error>;
 }
 

@@ -37,6 +37,9 @@ export const useSetFeeReceiverAccount = () =>
                     );
                     // useBillingConfig (shared) uses key ["billingConfig"]; keep cache in sync
                     queryClient.setQueryData(["billingConfig"], updater);
+                    void queryClient.invalidateQueries({
+                        queryKey: QueryKey.billingToken(),
+                    });
                 }
             },
         },

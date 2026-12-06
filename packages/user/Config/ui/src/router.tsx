@@ -3,7 +3,6 @@ import { createBrowserRouter } from "react-router-dom";
 import { ProtectedRoute } from "@shared/components/protected-route";
 
 import { Layout } from "./components/layout";
-import { NameMarketConfig } from "./pages/account-marketplace";
 import { BlockProduction } from "./pages/block-production";
 import { Branding } from "./pages/branding";
 import { FreezeAccounts } from "./pages/freeze-accounts";
@@ -86,14 +85,6 @@ export const router = createBrowserRouter([
                 element: (
                     <ProtectedRoute>
                         <ResourceProviders />
-                    </ProtectedRoute>
-                ),
-            },
-            {
-                path: "account-marketplace",
-                element: (
-                    <ProtectedRoute>
-                        <NameMarketConfig />
                     </ProtectedRoute>
                 ),
             },

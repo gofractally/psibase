@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 
+import { useBillingToken } from "@/hooks/use-billing-token";
 import { useSetEnableBilling } from "@/hooks/use-set-enable-billing";
 import { useSetFeeReceiverAccount } from "@/hooks/use-set-fee-receiver-account";
 
@@ -10,21 +11,13 @@ import { parseError } from "@shared/lib/parse-error-message";
 import { Button } from "@shared/shadcn/ui/button";
 import { Label } from "@shared/shadcn/ui/label";
 
-interface SystemTokenInfo {
-    id: string;
-    symbol?: string;
-}
-
 interface BillingFormData {
     tokenFeeReceiverAccount: { account: string };
 }
 
-interface BillingProps {
-    systemToken?: SystemTokenInfo | null;
-    systemTokenLoading: boolean;
-}
-
-export const Billing = ({ systemToken, systemTokenLoading }: BillingProps) => {
+export const Billing = () => {
+    const { data: currentToken, isLoading: currentTokenLoading } =
+        useBillingToken();
     const {
         mutateAsync: setFeeReceiverAccount,
         error: feeReceiverError,
@@ -113,13 +106,15 @@ export const Billing = ({ systemToken, systemTokenLoading }: BillingProps) => {
 
             <div className="space-y-6">
                 <div>
-                    <Label>System Token</Label>
+                    <Label>Billing token</Label>
                     <p className="mt-1 text-sm">
-                        {systemTokenLoading
+                        {currentTokenLoading
                             ? "Loading..."
-                            : (systemToken?.symbol ??
-                              systemToken?.id ??
-                              "None")}
+                            : currentToken
+                              ? currentToken.symbol
+                                  ? `${currentToken.symbol.toUpperCase()} (id ${currentToken.id})`
+                                  : `id ${currentToken.id}`
+                              : "None"}
                     </p>
                 </div>
 
