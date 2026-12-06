@@ -1567,6 +1567,7 @@ dependencies = [
  "psio",
  "serde",
  "serde_json",
+ "t2-hostile",
  "tokens2",
 ]
 
