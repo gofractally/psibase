@@ -10,7 +10,7 @@
 //! transaction trace, every event.
 //!
 //! THE OLD SERVICE is not in the repository. It is this crate at commit
-//! e29c4f83a, built by
+//! 16dccc3d3, built by
 //! `tools/vserver-baseline.sh <build-dir>`, which prints the file's path;
 //! the test is given that path in the environment variable
 //! `VSERVER_BASELINE_WASM` and checks the file against `BASELINE_SHA256`
@@ -65,6 +65,21 @@
 //! cancelling. The baseline is the service as that change left it,
 //! 6aa0d821c.
 //!
+//! REPLACED ONCE MORE for prepaid credit (gofractally/psibase#2408; the
+//! baseline was 6aa0d821c). #2408 changes what billing does on purpose, in
+//! every transaction: a payer's fuel is a credit in this service's own
+//! table, lowered by one write of that row at settlement, where it was a
+//! token transfer out of the payer's escrow; the escrow is taken whole,
+//! in one transfer, only when the credit runs low; the service reads no
+//! row of the token service before a run whose credit is at or above the
+//! floor; the three `consumed` history events of every transaction are
+//! gone, and a UI event (and, for an account that asked, one history
+//! event) says what it cost. So against the service of 6aa0d821c every
+//! billed transaction differs in its trace, its rows and its events, as
+//! it is meant to; what the change does is held by tests/credit.rs. The
+//! baseline is the service as that change left it, 16dccc3d3: the guard is
+//! armed for the next change that is meant to alter nothing.
+//!
 //! A LANDING RUN sets `VSERVER_BASELINE_REQUIRED=1` beside
 //! `VSERVER_BASELINE_WASM`: without the baseline the test then FAILS
 //! where it otherwise says so and does nothing.
@@ -93,8 +108,8 @@ use psibase::{
 
 /// The commit the baseline is built from and the sha256 of the build
 /// (`tools/vserver-baseline.sh`).
-const BASELINE_COMMIT: &str = "6aa0d821c";
-const BASELINE_SHA256: &str = "9B8DE4413DBE1DAE44E8B4137AE27CF738392038B1667811172EE23ADB0267CA";
+const BASELINE_COMMIT: &str = "16dccc3d3";
+const BASELINE_SHA256: &str = "1D8BAA39DE753D337826CBA634451EF663758E61CEAA20F9077BF5E78E0D4A7B";
 
 /// The old service and the mock clock, or why the test cannot run.
 fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
