@@ -138,6 +138,14 @@ impl Settings {
             true => format!("service 'x-admin' aborted with message: {e}"),
             false => e,
         })?;
+        // A key of the config file that nobody knows does not stop the
+        // node (gofractally/psibase#2389). With services x-admin says so
+        // when it starts; without them the node does.
+        if !http {
+            for key in AdminOptions::unknown_keys(&options.service) {
+                log::warn!(target: "psinode", "{}", AdminOptions::unknown_key_warning(key));
+            }
+        }
 
         // C++ `DbConfig`: the sizing hints "do not reserve RAM or configure
         // independent psitri storage tiers".
