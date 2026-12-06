@@ -1494,6 +1494,14 @@ No run holds either writer past a section any more (on 24ffa3b6c a query
 worker's kept run held the memory databases for 12.8 ms; the 15.4 ms above
 is one section).
 
+**Flood** (`live/tps_bench.py run --impl rust --connections 64 --seconds
+20`, a single Rust producer, one run each, load average under 11 at the
+start of both): 78686b8ef 1,104 pushes answered per second (latency p50 47
+ms, p99 248 ms; block interval 0.949 / 1.002 / 1.043 s; 2.04 cores);
+96a267353 1,100 per second (p50 44 ms, p99 240 ms; 0.972 / 1.001 / 1.015 s;
+2.07 cores). The same: this load is bounded by the one thread that
+produces blocks, not by where a push is served.
+
 **The live phase `run-pool`** now also checks: a TLS listener and the unix
 socket in one start both serve (a query on each, and a transfer pushed over
 TLS with `wait_for=applied`); push requests are served by more than one
