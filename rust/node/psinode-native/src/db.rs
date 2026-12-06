@@ -1595,9 +1595,25 @@ impl DatabaseImpl {
             "checkoutSubjective nesting exceeded limit",
         )?;
         if self.subjective_revisions.is_empty() {
-            // The section reads what is published now and takes no lock;
-            // its first write makes it the writer (`subjective_write`).
+            // A section is one engine transaction on the node-local root,
+            // from this thread's own write session, opened when the
+            // section opens: the root's writer is the lock, a second
+            // writer waits, and nothing is run again because of another
+            // writer (the owner's model, gofractally/psibase#2276). A
+            // section that only reads therefore waits for writers too;
+            // `sections` against `published_sections` says how often that
+            // happens. (A section whose intent is declared as reading
+            // would take nothing: `subjective_write` still takes the root
+            // at the first write of a section that does not hold it, and
+            // such a section is run again if somebody published since its
+            // start.) Without a write session nothing can be published
+            // and nothing is taken.
             self.shared.local.count(|s| s.sections += 1);
+            if let Some(session) = self.write_session.clone() {
+                self.shared.lock_subjective(&session)?;
+                self.subjective_locked = true;
+                self.shared.local.count(|s| s.locked_sections += 1);
+            }
             let (db, seen) = self.shared.get_subjective_versioned();
             self.subjective_seen = seen;
             if self.write_session.is_some() {

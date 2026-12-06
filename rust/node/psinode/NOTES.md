@@ -1078,18 +1078,27 @@ engine write session of its own (`psinode-storage`,
 `Database::start_thread_session`; it reads through the same session, so the
 slot arithmetic of the store's 64 sessions is unchanged). The node-local
 databases are under one top root (`LOCAL_ROOT_INDEX`; the choice is the
-function `local_root_of`, nothing else names the root). A section
-(`PSIBASE_SUBJECTIVE_TX`) reads what is published and takes nothing; **at
-its first write it opens the engine's transaction on that root**
-(`WriteSession::begin_local`) and is the root's one writer until its commit
-or abort. If somebody published between its start and its first write, its
-commit publishes nothing and answers `false`; the service's loop runs the
-section again, now as the writer from its start: this is what makes
-check-then-consume of a one-use row happen exactly once
-(`psinode-native/tests/threads.rs`,
+function `local_root_of`, nothing else names the root). **A section
+(`PSIBASE_SUBJECTIVE_TX`) is one engine transaction on that root, opened
+when the section opens** (`WriteSession::begin_local`) and ended by its
+commit or abort: the engine's root writer is the lock, a second writer
+waits, and nothing is run again because of another writer (the owner's
+model, 2026-12-05). Check-then-consume of a one-use row therefore happens
+exactly once (`psinode-native/tests/threads.rs`,
 `sections_on_several_threads_lose_no_update_and_consume_a_one_use_row_once`:
 four threads and the node thread, 300 rounds, a persistent and a session
-database). Native code that writes one row takes the same transaction for
+database, no section run again). A section that only reads waits for
+writers too: `sections` against `publishedSections` of every thread
+(`/native/admin/rs/threads`) says how many sections took the root and
+wrote nothing. (As first committed, `ccc11204d`, a section took the root at
+its first write and was run again by the service's loop when somebody had
+published since its start. On that commit the live phase `run-pool` lost
+transfers in 2 of 9 runs, against 0 of 5 on head 9e2fdfe8f and 0 of 5 with
+sections as transactions from their start. Suspected, not shown: a section
+body of a service that is not written to be run twice. The first-write path is still there for a
+section that does not hold the root, which is what a declared read section
+would be.)
+Native code that writes one row takes the same transaction for
 that row. There is no mutex, flag or lock of the node's own around these
 databases any more (`WriteLock` is gone). The persistent pair is committed
 in the transaction; a section that changed only `session` /

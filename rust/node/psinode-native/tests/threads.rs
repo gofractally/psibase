@@ -193,9 +193,10 @@ fn a_thread_that_is_not_the_node_thread_writes_the_node_local_databases() {
         assert_eq!(db.kv_get_raw(DbId::Temporary, b"t0").unwrap().as_deref(), Some(&b"0"[..]));
         assert!(db.commit_subjective().unwrap());
         assert_eq!(db.kv_get_raw(DbId::Temporary, b"t1").unwrap().as_deref(), Some(&b"1"[..]));
-        // A section that only reads, or writes `temporary`, never becomes
-        // the writer of the node-local databases.
-        assert_eq!(shared.subjective_stats().locked_sections, 0);
+        // A section that only reads, or writes `temporary`, is the root's
+        // writer while it is open (a section is the engine's transaction
+        // from its start) and publishes nothing.
+        assert_eq!(shared.subjective_stats().locked_sections, shared.subjective_stats().sections);
         assert_eq!(shared.subjective_stats().published_sections, 0);
 
         // A section that writes node-local rows: this thread is their
@@ -213,7 +214,6 @@ fn a_thread_that_is_not_the_node_thread_writes_the_node_local_databases() {
         db.kv_put_raw(DbId::Subjective, b"gone", b"1").unwrap();
         db.abort_subjective().unwrap();
         assert!(db.commit_subjective().unwrap());
-        assert_eq!(shared.subjective_stats().locked_sections, 1);
         assert_eq!(shared.subjective_stats().published_sections, 1);
         // A section that is abandoned after it wrote gives the root up.
         db.checkout_subjective().unwrap();
@@ -332,9 +332,9 @@ fn sections_on_several_threads_lose_no_update_and_consume_a_one_use_row_once() {
             won += w;
             reruns += r;
         }
-        // Sections did meet: some started on what another thread then
-        // replaced, and were run again as the writer.
-        assert!(reruns > 0, "no section was ever run again");
+        // A section is the root's writer from its start: it waits for
+        // the others and is never run again because of them.
+        assert_eq!(reruns, 0, "a section was run again");
         // Every ticket was taken by exactly one thread.
         assert_eq!(won, ROUNDS);
         // No increment was lost.

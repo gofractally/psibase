@@ -1136,6 +1136,12 @@ impl WriteSession {
             let writer = self.engine()?;
             state.invoke(|| {
                 tx.primary().set_root(native_of(state, writer, &source)?)?;
+                // The one place a node-local section is committed. Today
+                // `commit()` applies the store's sync mode (a flush per
+                // commit at `flush` / `full`; nothing at the default
+                // `none`). It becomes `commit(none)` when the pinned
+                // engine's commit takes a sync override: the node-local
+                // root was never flushed by its own publication before.
                 Ok(tx.commit()?)
             })?;
         }

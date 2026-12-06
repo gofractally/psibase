@@ -79,9 +79,9 @@ fn a_query_runs_on_the_thread_that_owns_its_connection() {
     assert_eq!(service(status, |s| &s.to_worker), 0);
     assert_eq!(service(status, |s| &s.restarts) + service(status, |s| &s.timeouts), 0);
     // The service threads opened sections (x-http does, for every
-    // request) and none took the write lock, published or wrote the store.
+    // request); none published or wrote the store. (Each was the
+    // node-local root's writer while it was open.)
     assert!(service(status, |s| &s.sections) >= 200);
-    assert_eq!(service(status, |s| &s.locked_sections), 0);
     assert_eq!(service(status, |s| &s.published_sections), 0);
     assert_eq!(service(status, |s| &s.direct_writes), 0);
     // And the node thread did nothing at all for them: no request, no
@@ -175,7 +175,6 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
     // or socket row is left, and neither kind of thread wrote the store.
     assert_eq!(node_thread(&node), before);
     assert_eq!(node.sockets(), (1, 1));
-    assert_eq!(service(status, |s| &s.locked_sections) + workers(status, |s| &s.locked_sections), 0);
     assert_eq!(service(status, |s| &s.published_sections) + workers(status, |s| &s.published_sections), 0);
     assert_eq!(service(status, |s| &s.direct_writes) + workers(status, |s| &s.direct_writes), 0);
 

@@ -434,15 +434,13 @@ fn sections_nest_commit_and_abort() {
 
     first.checkout_subjective().unwrap();
     put_at(&first, b"a", b"first");
-    // this thread is the writer through the first section: a second
-    // section on the same thread can read, and its first write is refused
-    // (it would wait for its own thread)
-    second.checkout_subjective().unwrap();
+    // this thread is the root's writer through the first section: a
+    // second section on the same thread cannot start (it would wait for
+    // its own thread)
     assert_eq!(
-        message(second.kv_put_raw(DbId::Subjective, b"a", b"second")),
+        message(second.checkout_subjective()),
         "the node-local database was written directly inside a section that is writing it"
     );
-    second.abort_subjective().unwrap();
     // nested: the inner one's changes are the outer one's when it commits
     first.checkout_subjective().unwrap();
     put_at(&first, b"n", b"nested");
