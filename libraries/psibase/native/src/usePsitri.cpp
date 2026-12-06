@@ -9,26 +9,43 @@
 #include <psibase/CpuAccounting.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psibase/headerValidation.hpp>
 #include <psibase/storage.hpp>
+#include <psibase/storageLayout.hpp>
 
 namespace psibase
 {
-   static constexpr uint8_t revisionHeadPrefix = 0;
-   static constexpr uint8_t revisionByIdPrefix = 1;
-   static constexpr uint8_t subjectivePrefix   = 2;
-
-   static const char revisionHeadKey[] = {revisionHeadPrefix};
-   static const char subjectiveKey[]   = {subjectivePrefix};
+   namespace layout = storage::layout;
 
    // TODO: should this be defined in a header or even loaded from the db?
    // It is not consensus, so it's somewhat safe to change it.
    static constexpr std::size_t maxSubjectiveTransactionDepth = 8;
 
-   static auto revisionById(const Checksum256& blockId)
+   // The trees of a block's state, as they are stored in the block's entry of
+   // the fork database (storageLayout.hpp): a database is either a whole tree
+   // or the keys of a tree that begin with the database's byte.
+   enum Tree : std::size_t
    {
-      std::array<char, std::tuple_size<Checksum256>() + 1> result;
-      result[0] = revisionByIdPrefix;
-      memcpy(result.data() + 1, blockId.data(), blockId.size());
+      objectiveTree,  // BlockPart::objective: service, native, blockLog, blockProof
+      eventTree,      // BlockPart::eventIndex0: writeOnly
+      lightTree,      // BlockPart::light
+      numTrees
+   };
+
+   // In the objective tree a database's byte is its DbId, and in the
+   // node-local tree likewise. These are the store's format.
+   static_assert(static_cast<int>(DbId::service) == 0x00);
+   static_assert(static_cast<int>(DbId::native) == 0x02);
+   static_assert(static_cast<int>(DbId::blockLog) == 0x03);
+   static_assert(static_cast<int>(DbId::blockProof) == 0x04);
+   static_assert(static_cast<int>(DbId::subjective) == 0x40);
+   static_assert(static_cast<int>(DbId::nativeSubjective) == 0x41);
+
+   static layout::BlockIdBytes idBytes(const Checksum256& blockId)
+   {
+      layout::BlockIdBytes result;
+      static_assert(sizeof(result) == std::tuple_size<Checksum256>());
+      std::memcpy(result.data(), blockId.data(), result.size());
       return result;
    }
 
@@ -38,17 +55,51 @@ namespace psibase
       {
          return db >= DbId::beginIndependent && db < DbId::endIndependent;
       }
+      bool isPersistent(DbId db)
+      {
+         return db >= DbId::beginIndependent && db < DbId::endPersistent;
+      }
+      // Where a node-local database is in an IndependentRevision. The
+      // persistent ones (subjective, nativeSubjective) are one tree, the
+      // node-local root, each under its own byte; it is kept at index 0 and
+      // index 1 is not used. The session databases are a tree each.
       std::uint32_t independentIndex(DbId db)
       {
          assert(isIndependent(db));
+         if (isPersistent(db))
+            return 0;
          return static_cast<std::uint32_t>(db) - static_cast<std::uint32_t>(DbId::beginIndependent);
       }
+      constexpr int noPrefix = -1;
+      int           independentPrefix(DbId db)
+      {
+         return isPersistent(db) ? static_cast<int>(db) : noPrefix;
+      }
 
+      // A key of a database inside its tree.
+      std::span<const char> placed(std::vector<char>& buffer, int prefix, std::span<const char> key)
+      {
+         if (prefix == noPrefix)
+            return key;
+         buffer.resize(key.size() + 1);
+         buffer[0] = static_cast<char>(prefix);
+         if (!key.empty())
+            std::memcpy(buffer.data() + 1, key.data(), key.size());
+         return buffer;
+      }
    }  // namespace
 
-      struct Revision
+   struct Revision
    {
-      storage::shared_root roots[numChainDatabases];
+      storage::shared_root roots[numTrees];
+      // The block this is the state of, once it is stored in the fork
+      // database (or was read from it).
+      std::optional<Checksum256> blockId;
+      // The byte the `native` database has in roots[objectiveTree]. Not
+      // DbId::native only in a view of a set of auth services (lightView): the
+      // tree is then a block's light tree and holds nothing else a reader of
+      // this revision may ask for.
+      std::uint8_t nativePrefix = static_cast<std::uint8_t>(DbId::native);
 
       Revision()                           = default;
       Revision(const Revision&)            = delete;
@@ -60,29 +111,72 @@ namespace psibase
       {
          std::shared_ptr<Revision> result = std::make_shared<Revision>();
 
-         for (uint32_t i = 0; i < numChainDatabases; ++i)
+         for (uint32_t i = 0; i < numTrees; ++i)
             result->roots[i] = roots[i];
+         result->nativePrefix = nativePrefix;
 
          return result;
       }
    };  // Revision
 
-   static std::shared_ptr<Revision> loadRevision(storage::write_session&     s,
-                                                 const storage::shared_root& topRoot,
-                                                 std::span<const char>       key,
-                                                 bool                        nullIfNotFound = false)
+   namespace
    {
-      auto                              revision = std::make_shared<Revision>();
-      std::vector<storage::shared_root> roots;
-      if (s.get(topRoot, key, nullptr, &roots))
+      // The tree of a chain database in a revision, and its byte there.
+      struct Place
       {
-         check(roots.size() == numChainDatabases, "wrong number of roots in database");
-         for (size_t i = 0; i < roots.size(); ++i)
-            revision->roots[i] = std::move(roots[i]);
+         std::size_t tree;
+         int         prefix;
+      };
+      Place chainPlace(const Revision& revision, DbId db)
+      {
+         switch (db)
+         {
+            case DbId::native:
+               return {objectiveTree, revision.nativePrefix};
+            case DbId::service:
+            case DbId::blockLog:
+            case DbId::blockProof:
+               return {objectiveTree, static_cast<int>(db)};
+            case DbId::writeOnly:
+               return {eventTree, noPrefix};
+            case DbId::prevAuthServices:
+               // No database of its own any more: the outgoing auth
+               // services in the block's light tree.
+               return {lightTree, static_cast<int>(layout::LightPart::authPrevious)};
+            default:
+               throw std::runtime_error("not a chain database");
+         }
       }
-      else if (nullIfNotFound)
-         return nullptr;
+      // One set of auth services of a light tree as a revision: its rows read
+      // as the `native` database.
+      std::shared_ptr<Revision> lightView(const storage::shared_root& light, layout::LightPart part)
+      {
+         auto result                  = std::make_shared<Revision>();
+         result->roots[objectiveTree] = light;
+         result->nativePrefix         = static_cast<std::uint8_t>(part);
+         return result;
+      }
+      std::array<char, 2> partRange(std::uint8_t part)
+      {
+         return {static_cast<char>(part), static_cast<char>(part + 1)};
+      }
+   }  // namespace
 
+   // The state of a block from its entry in the fork database. Null when the
+   // block has no entry.
+   static std::shared_ptr<Revision> loadRevision(storage::read_session&      s,
+                                                 const storage::shared_root& topRoot,
+                                                 const Checksum256&          blockId)
+   {
+      const auto id        = idBytes(blockId);
+      auto       objective = s.get_tree(topRoot, layout::blockPartKey(id, layout::BlockPart::objective));
+      if (!objective)
+         return nullptr;
+      auto revision                  = std::make_shared<Revision>();
+      revision->roots[objectiveTree] = std::move(objective);
+      revision->roots[eventTree]     = s.get_tree(topRoot, layout::blockPartKey(id, layout::eventIndex(0)));
+      revision->roots[lightTree]     = s.get_tree(topRoot, layout::blockPartKey(id, layout::BlockPart::light));
+      revision->blockId              = blockId;
       return revision;
    }
 
@@ -197,19 +291,29 @@ namespace psibase
          trie = std::make_shared<storage::database>(nativeDirectory, config, targetMode);
          auto s  = trie->start_write_session();
          topRoot = s->get_top_root();
-         head    = loadRevision(*s, topRoot, revisionHeadKey);
-
-         // Persistent subjective state lives under the store's local root: it is
-         // published without flushing and without touching the consensus manifest.
-         // (A store written before the local root existed kept it in the top root.)
-         std::vector<storage::shared_root> roots;
-         if (s->get(s->get_local_root(), subjectiveKey, nullptr, &roots) ||
-             s->get(topRoot, subjectiveKey, nullptr, &roots))
+         // The head is a key of the fork database: the id of the head block,
+         // whose entry holds its state.
+         std::vector<char> headId;
+         if (s->get(topRoot, layout::headKey, &headId, nullptr))
          {
-            check(roots.size() == numPersistentDatabases, "Wrong number of subjective databases");
-            for (std::size_t i = 0; i < numPersistentDatabases; ++i)
-               subjective[i] = roots[i];
+            check(headId.size() == std::tuple_size<Checksum256>(), "wrong size of the head id");
+            Checksum256 id;
+            std::memcpy(id.data(), headId.data(), id.size());
+            auto loaded = loadRevision(*s, topRoot, id);
+            check(loaded != nullptr, "the head block has no entry in the fork database");
+            head = std::move(loaded);
          }
+         else
+            head = std::make_shared<Revision>();
+         // The copy of the head's state readers of the store use is made
+         // again at every open: it is never what the node reads.
+         if (!trie->read_only())
+            s->set_head_cache(head->roots[objectiveTree]);
+
+         // The persistent node-local databases are the store's local root,
+         // each under its own byte: published without flushing and without
+         // touching the fork database.
+         subjective[0] = s->get_local_root();
       }
 
       SharedDatabaseImpl(const SharedDatabaseImpl& other)
@@ -239,6 +343,9 @@ namespace psibase
          return head;
       }
 
+      // Moves the head: the one publication that takes the store's
+      // configured durability (database-sync). The head's state is then
+      // copied to the head cache root, without a flush.
       void setHead(storage::write_session& session, std::shared_ptr<const Revision> r)
       {
          check(trie->owns(session), "writer belongs to another database view");
@@ -246,10 +353,22 @@ namespace psibase
          {
             std::lock_guard lock{topMutex};
             auto            proposed = topRoot;
-            session.upsert(proposed, revisionHeadKey, r->roots);
+            if (r->blockId)
+               session.upsert(proposed, layout::headKey,
+                              std::span<const char>{reinterpret_cast<const char*>(r->blockId->data()),
+                                                    r->blockId->size()});
+            else
+            {
+               // Only the state of no block at all has no id: a chain reset
+               // to nothing.
+               for (const auto& root : r->roots)
+                  check(!root, "the head must be a block stored in the fork database");
+               session.remove(proposed, layout::headKey);
+            }
             publication.emplace();
-            session.set_top_root(proposed);
+            session.set_top_root(proposed, true);
             topRoot = std::move(proposed);
+            session.set_head_cache(r->roots[objectiveTree]);
          }
          {
             std::lock_guard<std::mutex> lock(headMutex);
@@ -258,16 +377,25 @@ namespace psibase
          publication->finish();
       }
 
+      // Appends a block to the fork database: its entry is the trees of its
+      // state, each linked whole. Committed without a flush; the head has
+      // not moved.
       void writeRevision(storage::write_session& session,
                          const Checksum256&      blockId,
                          const Revision&         r)
       {
          check(trie->owns(session), "writer belongs to another database view");
+         const auto      id = idBytes(blockId);
          std::lock_guard lock{topMutex};
          auto            proposed = topRoot;
-         session.upsert(proposed, revisionById(blockId), r.roots);
+         session.upsert_tree(proposed, layout::blockPartKey(id, layout::BlockPart::light),
+                             r.roots[lightTree]);
+         session.upsert_tree(proposed, layout::blockPartKey(id, layout::BlockPart::objective),
+                             r.roots[objectiveTree]);
+         session.upsert_tree(proposed, layout::blockPartKey(id, layout::eventIndex(0)),
+                             r.roots[eventTree]);
          accounting::Publication publication;
-         session.set_top_root(proposed);
+         session.set_top_root(proposed, false);
          topRoot = std::move(proposed);
          publication.finish();
       }
@@ -277,9 +405,7 @@ namespace psibase
       // meet at the engine's single-writer step, never across a flush.
       void publishSubjective(storage::write_session& session, const IndependentRevision& proposed)
       {
-         auto local = session.get_local_root();
-         session.upsert(local, subjectiveKey, std::span(proposed).first(numPersistentDatabases));
-         session.set_local_root(std::move(local));
+         session.set_local_root(proposed[0]);
       }
 
       std::span<DbPtr> persistent()
@@ -340,28 +466,54 @@ namespace psibase
    ConstRevisionPtr SharedDatabase::getRevision(Writer& writer, const Checksum256& blockId)
    {
       check(impl->trie->owns(writer), "writer belongs to another database view");
-      return loadRevision(writer, impl->getTopRoot(), revisionById(blockId), true);
+      return loadRevision(writer, impl->getTopRoot(), blockId);
    }
 
-      void SharedDatabase::removeRevisions(Writer& writer, const Checksum256& irreversible)
+   void SharedDatabase::removeRevisions(Writer& writer, const Checksum256& irreversible)
    {
       check(impl->trie->owns(writer), "writer belongs to another database view");
-      auto nativeSubjective = impl->getNativeSubjective();
+      auto            nativeSubjective = impl->getNativeSubjective();
       std::lock_guard lock{impl->topMutex};
-      auto proposed         = impl->topRoot;
-      std::vector<char> key{revisionByIdPrefix};
-      std::vector<char> tmpKey;
-      bool              hasIrreversible = false;
+      auto            proposed        = impl->topRoot;
+      bool            hasIrreversible = false;
+      std::vector<char> tmpKey, scratch;
+
+      // The entries are in height order, each block's parts together. `key`
+      // is where the search goes on; `found` is a part of the next block.
+      std::vector<char> key{layout::blocksBegin.begin(), layout::blocksBegin.end()};
+      std::vector<char> found;
+      const std::size_t partKeySize = std::tuple_size<layout::BlockPartKey>();
+      auto next = [&](Checksum256& id)
+      {
+         if (!writer.get_greater_equal(proposed, key, &found, nullptr, nullptr))
+            return false;
+         if (found.size() != partKeySize || static_cast<std::uint8_t>(found[0]) != layout::blockTag)
+            return false;
+         std::memcpy(id.data(), found.data() + 1, id.size());
+         // past every part of this block
+         key.assign(found.begin(), found.end() - 1);
+         key.push_back(static_cast<char>(0xff));
+         return true;
+      };
+      auto removeBlock = [&](const Checksum256& id)
+      {
+         const auto begin = layout::blockPrefix(idBytes(id));
+         auto       end   = std::vector<char>(begin.begin(), begin.end());
+         end.push_back(static_cast<char>(0xff));
+         writer.remove_range(proposed, begin, end);
+      };
 
       // Remove everything with a blockNum <= irreversible's, except irreversible
       // and saved snapshots.
-      while (writer.get_greater_equal(proposed, key, &key, nullptr, nullptr))
+      Checksum256 id;
+      std::vector<Checksum256> later;
+      while (next(id))
       {
-         if (key.size() != 1 + irreversible.size() || key[0] != revisionByIdPrefix ||
-             memcmp(key.data() + 1, irreversible.data(), sizeof(BlockNum)) > 0)
-            break;
-         Checksum256 id;
-         std::memcpy(id.data(), key.data() + 1, id.size());
+         if (memcmp(id.data(), irreversible.data(), sizeof(BlockNum)) > 0)
+         {
+            later.push_back(id);
+            continue;
+         }
          if (id == irreversible)
          {
             hasIrreversible = true;
@@ -370,37 +522,40 @@ namespace psibase
          {
             tmpKey.clear();
             psio::to_key(snapshotKey(id), tmpKey);
-            if (!writer.get(nativeSubjective, tmpKey))
-               writer.remove(proposed, key);
+            if (!writer.get(nativeSubjective,
+                            placed(scratch, static_cast<int>(DbId::nativeSubjective), tmpKey)))
+               removeBlock(id);
          }
-         key.push_back(0);
       }
 
       if (hasIrreversible)
       {
          // Remove everything with a blockNum > irreversible's which builds on a block
-         // no longer present.
-         std::vector<storage::shared_root> roots;
-         std::vector<char>                 statusBytes;
-         auto                              sk = psio::to_key(statusKey());
-         while (writer.get_greater_equal(proposed, key, &key, nullptr, &roots))
+         // no longer present. (In height order: a block's parent is decided
+         // before the block.)
+         std::vector<char> statusBytes;
+         auto              sk = psio::to_key(statusKey());
+         for (const auto& block : later)
          {
-            if (key.size() != 1 + irreversible.size() || key[0] != revisionByIdPrefix)
-               break;
-            check(roots.size() == numChainDatabases, "wrong number of roots in fork");
-            if (!writer.get(roots[(int)StatusRow::db], sk, &statusBytes, nullptr))
+            auto objective = writer.get_tree(
+                proposed, layout::blockPartKey(idBytes(block), layout::BlockPart::objective));
+            if (!objective ||
+                !writer.get(objective, placed(scratch, static_cast<int>(StatusRow::db), sk),
+                            &statusBytes, nullptr))
                throw std::runtime_error("Status row missing in fork");
             auto status = psio::from_pssz<StatusRow>(psio::trusted{statusBytes});
             if (!status.head)
                throw std::runtime_error("Status row is missing head information in fork");
-            if (!writer.get(proposed, revisionById(status.head->header.previous), nullptr, nullptr))
-               writer.remove(proposed, key);
-            key.push_back(0);
+            if (!writer.get_tree(proposed,
+                                 layout::blockPartKey(idBytes(status.head->header.previous),
+                                                      layout::BlockPart::objective)))
+               removeBlock(block);
          }
       }
 
+      // Pruning does not move the head: no flush.
       accounting::Publication publication;
-      writer.set_top_root(proposed);
+      writer.set_top_root(proposed, false);
       impl->topRoot = std::move(proposed);
       publication.finish();
    }  // removeRevisions
@@ -413,7 +568,9 @@ namespace psibase
       check(impl->trie->owns(writer), "writer belongs to another database view");
       std::lock_guard l{impl->subjectiveMutex};
       auto            proposedSubjective = impl->subjective;
-      writer.upsert(proposedSubjective[independentIndex(db)], key, value);
+      std::vector<char> scratch;
+      writer.upsert(proposedSubjective[independentIndex(db)], placed(scratch, independentPrefix(db), key),
+                    value);
       accounting::Publication publication;
       impl->publishSubjective(writer, proposedSubjective);
       impl->setSubjective(std::move(proposedSubjective));
@@ -425,7 +582,8 @@ namespace psibase
       check(impl->trie->owns(writer), "writer belongs to another database view");
       std::lock_guard l{impl->subjectiveMutex};
       auto            proposedSubjective = impl->subjective;
-      writer.remove(proposedSubjective[independentIndex(db)], key);
+      std::vector<char> scratch;
+      writer.remove(proposedSubjective[independentIndex(db)], placed(scratch, independentPrefix(db), key));
       accounting::Publication publication;
       impl->publishSubjective(writer, proposedSubjective);
       impl->setSubjective(std::move(proposedSubjective));
@@ -437,8 +595,9 @@ namespace psibase
                                                                     std::span<const char> key)
    {
       check(impl->trie->owns(reader), "writer belongs to another database view");
-      auto root = impl->getNativeSubjective(db);
-      return reader.get(root, key);
+      auto              root = impl->getNativeSubjective(db);
+      std::vector<char> scratch;
+      return reader.get(root, placed(scratch, independentPrefix(db), key));
    }
 
    void SharedDatabase::kvWriteSubjective(Writer&                          writer,
@@ -451,12 +610,13 @@ namespace psibase
       std::lock_guard l{impl->subjectiveMutex};
       auto            proposedSubjective = impl->subjective;
       auto&           root               = proposedSubjective[independentIndex(db)];
+      std::vector<char> scratch;
       for (const auto& w : writes)
       {
          if (w.value)
-            writer.upsert(root, w.key, *w.value);
+            writer.upsert(root, placed(scratch, independentPrefix(db), w.key), *w.value);
          else
-            writer.remove(root, w.key);
+            writer.remove(root, placed(scratch, independentPrefix(db), w.key));
       }
       accounting::Publication publication;
       impl->publishSubjective(writer, proposedSubjective);
@@ -472,13 +632,21 @@ namespace psibase
    {
       check(impl->trie->owns(reader), "writer belongs to another database view");
       auto              root = impl->getNativeSubjective(db);
-      std::vector<char> key(prefix.begin(), prefix.end());
+      std::vector<char> key;
+      {
+         std::vector<char> scratch;
+         auto              first = placed(scratch, independentPrefix(db), prefix);
+         key.assign(first.begin(), first.end());
+      }
+      // the database's byte, if it has one, is before the caller's prefix
+      const std::size_t skip  = key.size() - prefix.size();
+      const auto        start = key;
       std::vector<char> value;
       while (reader.get_greater_equal(root, key, &key, &value))
       {
-         if (key.size() < prefix.size() || !std::equal(prefix.begin(), prefix.end(), key.begin()))
+         if (key.size() < start.size() || !std::equal(start.begin(), start.end(), key.begin()))
             break;
-         f(key, value);
+         f(std::span<const char>{key}.subspan(skip), value);
          // The next key in order
          key.push_back(0);
       }
@@ -625,12 +793,14 @@ namespace psibase
       // is a rollback to the mark.
       struct Frame
       {
-         storage::shared_root  roots[numChainDatabases];
-         storage::delta::mark  marks[numChainDatabases];
+         storage::shared_root  roots[numTrees];
+         storage::delta::mark  marks[numTrees];
       };
       bool                                           writing = false;
       Revision                                       work;
-      std::array<storage::delta, numChainDatabases>  pending;
+      // One set of changes per tree; a database's keys are in it as they
+      // are in the tree, with the database's byte.
+      std::array<storage::delta, numTrees>           pending;
       std::vector<Frame>                             frames;
       // The changes of one database are folded into its tree early once they
       // hold this much; their memory is one region of at most 4 GiB. The most
@@ -640,6 +810,8 @@ namespace psibase
       static constexpr std::uint64_t foldBytes = std::uint64_t(256) << 20;
       std::vector<char>                       keyBuffer;
       std::vector<char>                       valueBuffer;
+      // A caller's key with its database's byte before it
+      std::vector<char>                       placedKey;
 
       DbPtr                           temporaryDb;
       // A section's hold on the write lock of the node-local databases
@@ -684,7 +856,33 @@ namespace psibase
       std::size_t                     subjectiveLimit;
       DatabaseCallbacks::Flags        callbackFlags = {};
 
-      auto db(auto& revision, DbId db) -> decltype((revision.roots[(int)db]))
+      // The byte a database's keys begin with in its tree, or noPrefix.
+      int prefix(const Revision& revision, DbId db) const
+      {
+         if (isIndependent(db))
+            return independentPrefix(db);
+         if (db == DbId::temporary)
+            return noPrefix;
+         return chainPlace(revision, db).prefix;
+      }
+      // A key of `db` as it is in the tree. Valid until the next call.
+      std::span<const char> key(const Revision& revision, DbId db, std::span<const char> k)
+      {
+         return placed(placedKey, prefix(revision, db), k);
+      }
+      // What a seek found, as the caller's database has it: the key without
+      // the database's byte. Nothing if it is another database's key.
+      std::optional<Database::KVResult> found(const Revision& revision, DbId db)
+      {
+         const int p = prefix(revision, db);
+         if (p == noPrefix)
+            return {{{keyBuffer}, {valueBuffer}}};
+         if (keyBuffer.empty() || static_cast<unsigned char>(keyBuffer[0]) != p)
+            return {};
+         return {{std::span<const char>{keyBuffer}.subspan(1), {valueBuffer}}};
+      }
+
+      auto db(auto& revision, DbId db) -> decltype((revision.roots[0]))
       {
          if (isIndependent(db))
          {
@@ -710,7 +908,7 @@ namespace psibase
          }
          else
          {
-            return revision.roots[(int)db];
+            return revision.roots[chainPlace(revision, db).tree];
          }
       }
 
@@ -720,9 +918,10 @@ namespace psibase
       {
          if (!writing || !keptAside(db))
             return nullptr;
-         const auto& changes = pending[(int)db];
+         const auto& changes = pending[chainPlace(work, db).tree];
          return changes.empty() ? nullptr : &changes;
       }
+      // `key` is the key in the tree (DatabaseImpl::key).
       void put(storage::write_session& session,
                DbId                    db,
                std::span<const char>   key,
@@ -732,7 +931,7 @@ namespace psibase
          // No store work happens here, but every storage call is a point
          // where an exhausted budget stops the caller.
          accounting::check();
-         auto& changes = pending[(int)db];
+         auto& changes = pending[chainPlace(work, db).tree];
          changes.put(key, value);
          if (changes.bytes() > foldBytes)
             fold();
@@ -741,7 +940,7 @@ namespace psibase
       {
          session.require_writable();
          accounting::check();
-         pending[(int)db].erase(key);
+         pending[chainPlace(work, db).tree].erase(key);
       }
       // Make the trees current: apply every database's changes to its tree and
       // drop them. Each open nested session's saved trees are brought up to its
@@ -767,14 +966,14 @@ namespace psibase
       // A database whose changes stay aside until the revision is written
       // (Database::deferFold): its tree is replaced by one another thread
       // built, and these changes go on top of that.
-      std::array<bool, numChainDatabases> deferred = {};
+      std::array<bool, numTrees> deferred = {};
       // Databases whose trees are edited by a writer of this thread's own
       // (Database::setOwnedWriter)
-      std::array<std::shared_ptr<storage::owned_writer>, numChainDatabases> owned;
+      std::array<std::shared_ptr<storage::owned_writer>, numTrees> owned;
       void fold(bool all = false)
       {
          check((bool)writeSession, "writeSession is missing");
-         for (std::size_t i = 0; i < numChainDatabases; ++i)
+         for (std::size_t i = 0; i < numTrees; ++i)
          {
             auto& changes = pending[i];
             if (changes.empty() || (deferred[i] && !all))
@@ -858,14 +1057,15 @@ namespace psibase
          readSession  = nullptr;
          if (!writing)
          {
-            for (std::size_t i = 0; i < numChainDatabases; ++i)
+            for (std::size_t i = 0; i < numTrees; ++i)
                work.roots[i] = baseRevision->roots[i];
-            writing = true;
+            work.nativePrefix = baseRevision->nativePrefix;
+            writing           = true;
          }
          else
          {
             auto& frame = frames.emplace_back();
-            for (std::size_t i = 0; i < numChainDatabases; ++i)
+            for (std::size_t i = 0; i < numTrees; ++i)
             {
                frame.roots[i] = work.roots[i];
                frame.marks[i] = pending[i].save();
@@ -890,12 +1090,67 @@ namespace psibase
          check((bool)writeSession, "writeSession is missing");
          check(writing && frames.empty(), "not final commit");
          fold(true);
-         auto rev = work.clone();
+         writeLight();
+         auto rev     = work.clone();
+         rev->blockId = blockId;
          shared.impl->writeRevision(*writeSession, blockId, *rev);
          baseRevision = std::move(rev);
          endWrite();
          return baseRevision;
       }
+
+      // ── the block's light tree ─────────────────────────────────────────
+      //
+      // Edited as a tree, never through changes kept aside: a few rows, most
+      // blocks only the header.
+      storage::shared_root& light()
+      {
+         check(pending[lightTree].empty(), "the light tree has pending changes");
+         return work.roots[lightTree];
+      }
+      // The rows of a set of auth services, as a revision whose `native`
+      // database they are. Null when there are none.
+      ConstRevisionPtr lightAuth(storage::read_session& session,
+                                 const Revision&        revision,
+                                 layout::LightPart      part)
+      {
+         const auto& tree  = revision.roots[lightTree];
+         const auto  range = partRange(static_cast<std::uint8_t>(part));
+         if (session.is_empty(tree, std::span{range}.first(1), std::span{range}.subspan(1)))
+            return nullptr;
+         return lightView(tree, part);
+      }
+      // Replaces a set of auth services by the `native` rows of `from`: every
+      // one of them, so `from` holds auth services only (a view of a light
+      // tree, or a revision made by copyServices). Null empties the set.
+      void setLightAuth(layout::LightPart part, const ConstRevisionPtr& from)
+      {
+         auto&      tree  = light();
+         const auto range = partRange(static_cast<std::uint8_t>(part));
+         if (from && from->roots[objectiveTree] == tree &&
+             from->nativePrefix == static_cast<std::uint8_t>(part))
+            return;  // itself
+         writeSession->remove_range(tree, std::span{range}.first(1), std::span{range}.subspan(1));
+         if (!from)
+            return;
+         const auto&       source = from->roots[objectiveTree];
+         std::vector<char> k{static_cast<char>(from->nativePrefix)}, v;
+         while (writeSession->get_greater_equal(source, k, &k, &v) &&
+                static_cast<std::uint8_t>(k[0]) == from->nativePrefix)
+         {
+            k[0] = static_cast<char>(part);
+            writeSession->upsert(tree, k, v);
+            k[0] = static_cast<char>(from->nativePrefix);
+            k.push_back(0);  // the next key in order
+         }
+      }
+      // The rows of the light tree that are a function of the block's own
+      // state, written when the block's state is final: the consensus record
+      // and the header as the status row holds them, and the auth services of
+      // the newest consensus (the next one while two are in force). The auth
+      // services are copied again only when the consensus record changed.
+      // A state with no status row (no chain yet) has no light tree.
+      void writeLight();
 
       void abort()
       {
@@ -906,7 +1161,7 @@ namespace psibase
          else if (writing)
          {
             auto& frame = frames.back();
-            for (std::size_t i = 0; i < numChainDatabases; ++i)
+            for (std::size_t i = 0; i < numTrees; ++i)
             {
                work.roots[i] = std::move(frame.roots[i]);
                pending[i].restore(frame.marks[i]);
@@ -924,7 +1179,7 @@ namespace psibase
          auto result = work.clone();
          // What is kept aside until the end is in the trees handed out
          // all the same: applied to a copy, and kept.
-         for (std::size_t i = 0; i < numChainDatabases; ++i)
+         for (std::size_t i = 0; i < numTrees; ++i)
             if (deferred[i] && !pending[i].empty())
                writeSession->apply(result->roots[i], pending[i]);
          return result;
@@ -1103,21 +1358,23 @@ namespace psibase
 
    void Database::setOwnedWriter(DbId db, std::shared_ptr<storage::owned_writer> writer)
    {
-      impl->owned[(int)db] = std::move(writer);
+      impl->owned[chainPlace(impl->work, db).tree] = std::move(writer);
    }
 
    void Database::deferFold(DbId db)
    {
       check(impl->writing && impl->frames.empty(), "deferFold needs the top-level write session");
-      check(impl->pending[(int)db].empty(), "deferFold comes before the first write");
-      impl->deferred[(int)db] = true;
+      const auto tree = chainPlace(impl->work, db).tree;
+      check(impl->pending[tree].empty(), "deferFold comes before the first write");
+      impl->deferred[tree] = true;
    }
 
    void Database::adoptRoot(DbId db, const ConstRevisionPtr& from)
    {
       check(impl->writing && impl->frames.empty(), "adoptRoot needs the top-level write session");
-      check(impl->deferred[(int)db], "adoptRoot needs deferFold");
-      impl->work.roots[(int)db] = from->roots[(int)db];
+      const auto tree = chainPlace(impl->work, db).tree;
+      check(impl->deferred[tree], "adoptRoot needs deferFold");
+      impl->work.roots[tree] = from->roots[tree];
    }
 
    ConstRevisionPtr Database::getModifiedRevision()
@@ -1157,42 +1414,61 @@ namespace psibase
       return impl->read(
           [&](auto& session, auto& revision) -> ConstRevisionPtr
           {
-             auto        index  = static_cast<std::uint32_t>(DbId::prevAuthServices);
-             auto        native = static_cast<std::uint32_t>(DbId::native);
-             const auto& root   = revision.roots[index];
-             // Only ever replaced whole (setPrevAuthServices); a write kept
-             // aside for it would not be seen here.
-             check(impl->pending[index].empty(), "prevAuthServices has pending changes");
-             if (!session.is_empty(root, {}, {}))
-             {
-                auto result           = std::make_shared<Revision>();
-                result->roots[native] = root;
-                return result;
-             }
-             else
-             {
-                return nullptr;
-             }
+             check(impl->pending[lightTree].empty(), "the light tree has pending changes");
+             return impl->lightAuth(session, revision, layout::LightPart::authPrevious);
           });
+   }
+
+   ConstRevisionPtr Database::getBaseAuthServices()
+   {
+      return impl->read(
+          [&](auto& session, auto&) -> ConstRevisionPtr
+          { return impl->lightAuth(session, *impl->baseRevision, layout::LightPart::authCurrent); });
    }
 
    void Database::setPrevAuthServices(ConstRevisionPtr revision)
    {
-      impl->write(
-          [&](auto& session, auto& writeRevision)
-          {
-             auto index  = static_cast<std::uint32_t>(DbId::prevAuthServices);
-             auto native = static_cast<std::uint32_t>(DbId::native);
-             check(impl->pending[index].empty(), "prevAuthServices has pending changes");
-             if (revision)
-             {
-                writeRevision.roots[index] = revision->roots[native];
-             }
-             else
-             {
-                writeRevision.roots[index] = nullptr;
-             }
-          });
+      impl->write([&](auto&, auto&)
+                  { impl->setLightAuth(layout::LightPart::authPrevious, revision); });
+   }
+
+   void DatabaseImpl::writeLight()
+   {
+      std::vector<char> statusBytes, scratch;
+      const auto        sk = psio::to_key(statusKey());
+      if (!writeSession->get(work.roots[objectiveTree],
+                             placed(scratch, chainPlace(work, StatusRow::db).prefix, sk),
+                             &statusBytes, nullptr))
+         return;
+      auto  status = psio::from_pssz<StatusRow>(psio::trusted{statusBytes});
+      auto& tree   = light();
+
+      const auto        consensusKey = layout::lightPrefix(layout::LightPart::consensus);
+      const auto        consensus    = psio::to_pssz(status.consensus);
+      std::vector<char> stored;
+      if (!writeSession->get(tree, consensusKey, &stored, nullptr) ||
+          !std::ranges::equal(stored, consensus))
+      {
+         // The auth services of the newest consensus, read from this state
+         // as a node reads them when it loads the block.
+         const auto& newest =
+             status.consensus.next ? status.consensus.next->consensus : status.consensus.current;
+         auto     state = work.clone();
+         Database source{shared, state};
+         auto     reading = source.startRead();
+         Database copy{shared, shared.emptyRevision()};
+         auto     writing = copy.startWrite(writeSession);
+         copyServices(copy, source, newest.services, newest.wasmConfig);
+         setLightAuth(layout::LightPart::authCurrent, copy.getModifiedRevision());
+         writeSession->upsert(tree, consensusKey,
+                              std::span<const char>{consensus.data(), consensus.size()});
+      }
+      if (status.head)
+      {
+         const auto header = psio::to_pssz(status.head->header);
+         writeSession->upsert(tree, layout::lightPrefix(layout::LightPart::header),
+                              std::span<const char>{header.data(), header.size()});
+      }
    }
 
    void Database::checkoutEmptySubjective()
@@ -1286,10 +1562,11 @@ namespace psibase
           {
              if (isIndependent(db))
                 impl->subjectiveWrite();
+             const auto k = impl->key(revision, db, key);
              if (impl->keptAside(db))
-                impl->put(session, db, std::string_view{key.data(), key.size()}, std::string_view{value.data(), value.size()});
+                impl->put(session, db, k, value);
              else
-                session.upsert(impl->db(revision, db), std::string_view{key.data(), key.size()}, std::string_view{value.data(), value.size()});
+                session.upsert(impl->db(revision, db), k, value);
           });
    }
 
@@ -1302,10 +1579,11 @@ namespace psibase
           {
              if (isIndependent(db))
                 impl->subjectiveWrite();
+             const auto k = impl->key(revision, db, key);
              if (impl->keptAside(db))
-                impl->erase(session, db, std::string_view{key.data(), key.size()});
+                impl->erase(session, db, k);
              else
-                session.remove(impl->db(revision, db), std::string_view{key.data(), key.size()});
+                session.remove(impl->db(revision, db), k);
           });
    }
 
@@ -1315,10 +1593,9 @@ namespace psibase
           [&](auto& session, auto& revision) -> std::optional<std::span<const char>>
           {
              const auto* pending = impl->pendingFor(db);
-             if (!(pending ? session.get(impl->db(revision, db), *pending, std::string_view{key.data(), key.size()},
-                                         &impl->valueBuffer)
-                           : session.get(impl->db(revision, db), std::string_view{key.data(), key.size()},
-                                         &impl->valueBuffer, nullptr)))
+             const auto  k       = impl->key(revision, db, key);
+             if (!(pending ? session.get(impl->db(revision, db), *pending, k, &impl->valueBuffer)
+                           : session.get(impl->db(revision, db), k, &impl->valueBuffer, nullptr)))
              {
                 return {};
              }
@@ -1332,9 +1609,10 @@ namespace psibase
       return impl->read(
           [&](auto& session, auto& revision) -> bool
           {
+             const auto k = impl->key(revision, db, key);
              if (const auto* pending = impl->pendingFor(db))
-                return session.get(impl->db(revision, db), *pending, std::string_view{key.data(), key.size()}, nullptr);
-             return session.get(impl->db(revision, db), std::string_view{key.data(), key.size()}, nullptr, nullptr);
+                return session.get(impl->db(revision, db), *pending, k, nullptr);
+             return session.get(impl->db(revision, db), k, nullptr, nullptr);
           });
    }
 
@@ -1346,21 +1624,17 @@ namespace psibase
           [&](auto& session, auto& revision) -> std::optional<Database::KVResult>
           {
              const auto* pending = impl->pendingFor(db);
-             auto        found =
-                 pending ? session.get_greater_equal(impl->db(revision, db), *pending, std::string_view{key.data(), key.size()},
-                                      &impl->keyBuffer, &impl->valueBuffer)
-                         : session.get_greater_equal(impl->db(revision, db), std::string_view{key.data(), key.size()},
-                                      &impl->keyBuffer, &impl->valueBuffer, nullptr);
-             if (found && (impl->keyBuffer.size() < matchKeySize ||
-                           (matchKeySize && memcmp(impl->keyBuffer.data(), key.data(), matchKeySize))))
-                found = false;
-
-             if (!found)
-             {
+             const auto  k       = impl->key(revision, db, key);
+             if (!(pending ? session.get_greater_equal(impl->db(revision, db), *pending, k, &impl->keyBuffer,
+                                          &impl->valueBuffer)
+                           : session.get_greater_equal(impl->db(revision, db), k, &impl->keyBuffer,
+                                          &impl->valueBuffer, nullptr)))
                 return {};
-             }
-
-             return {{{impl->keyBuffer}, {impl->valueBuffer}}};
+             auto result = impl->found(revision, db);
+             if (result && (result->key.size() < matchKeySize ||
+                            (matchKeySize && memcmp(result->key.data(), key.data(), matchKeySize))))
+                return {};
+             return result;
           });
    }  // Database::kvGreaterEqualRaw
 
@@ -1372,21 +1646,17 @@ namespace psibase
           [&](auto& session, auto& revision) -> std::optional<Database::KVResult>
           {
              const auto* pending = impl->pendingFor(db);
-             auto        found =
-                 pending ? session.get_less_than(impl->db(revision, db), *pending, std::string_view{key.data(), key.size()},
-                                      &impl->keyBuffer, &impl->valueBuffer)
-                         : session.get_less_than(impl->db(revision, db), std::string_view{key.data(), key.size()},
-                                      &impl->keyBuffer, &impl->valueBuffer, nullptr);
-             if (found && (impl->keyBuffer.size() < matchKeySize ||
-                           (matchKeySize && memcmp(impl->keyBuffer.data(), key.data(), matchKeySize))))
-                found = false;
-
-             if (!found)
-             {
+             const auto  k       = impl->key(revision, db, key);
+             if (!(pending ? session.get_less_than(impl->db(revision, db), *pending, k, &impl->keyBuffer,
+                                          &impl->valueBuffer)
+                           : session.get_less_than(impl->db(revision, db), k, &impl->keyBuffer,
+                                          &impl->valueBuffer, nullptr)))
                 return {};
-             }
-
-             return {{{impl->keyBuffer}, {impl->valueBuffer}}};
+             auto result = impl->found(revision, db);
+             if (result && (result->key.size() < matchKeySize ||
+                            (matchKeySize && memcmp(result->key.data(), key.data(), matchKeySize))))
+                return {};
+             return result;
           });
    }  // Database::kvLessThanRaw
 
@@ -1396,18 +1666,13 @@ namespace psibase
           [&](auto& session, auto& revision) -> std::optional<Database::KVResult>
           {
              const auto* pending = impl->pendingFor(db);
-             auto        found =
-                 pending ? session.get_max(impl->db(revision, db), *pending, std::string_view{key.data(), key.size()},
-                                           &impl->keyBuffer, &impl->valueBuffer)
-                         : session.get_max(impl->db(revision, db), std::string_view{key.data(), key.size()},
-                                           &impl->keyBuffer, &impl->valueBuffer, nullptr);
-
-             if (!found)
-             {
+             const auto  k       = impl->key(revision, db, key);
+             if (!(pending ? session.get_max(impl->db(revision, db), *pending, k, &impl->keyBuffer,
+                                             &impl->valueBuffer)
+                           : session.get_max(impl->db(revision, db), k, &impl->keyBuffer,
+                                             &impl->valueBuffer, nullptr)))
                 return {};
-             }
-
-             return {{{impl->keyBuffer}, {impl->valueBuffer}}};
+             return impl->found(revision, db);
           });
    }  // Database::kvMaxRaw
 

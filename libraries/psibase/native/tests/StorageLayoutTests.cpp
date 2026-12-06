@@ -48,7 +48,6 @@ static_assert(rootIndex(TopRoot::forkDb) == 0);
 static_assert(rootIndex(TopRoot::nodeLocal) == 1);
 static_assert(rootIndex(TopRoot::moduleCache) == 2);
 static_assert(rootIndex(TopRoot::headCache) == 3);
-static_assert(rootIndex(TopRoot::pendingTransactions) == 4);
 static_assert(firstDynamicRoot == 8);
 static_assert(static_cast<int>(BlockPart::light) == 0x00);
 static_assert(static_cast<int>(BlockPart::objective) == 0x01);

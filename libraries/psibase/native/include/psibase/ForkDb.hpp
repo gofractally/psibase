@@ -1470,7 +1470,10 @@ namespace psibase
          {
             Database database{systemContext->sharedDatabase, revision};
             auto     session = database.startWrite(writer);
-            database.writeRevision(session, id);
+            // The stored revision is the block's entry in the fork database:
+            // the loaded state and the light tree made from it.
+            revision             = database.writeRevision(session, id);
+            pos->second.revision = revision;
          }
          systemContext->sharedDatabase.setHead(*writer, revision);
          head = &pos->second;

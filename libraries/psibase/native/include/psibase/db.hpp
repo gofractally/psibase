@@ -264,7 +264,13 @@ namespace psibase
       ConstRevisionPtr writeRevision(Session& session, const Checksum256& blockId);
       void             abort(Session&);
 
+      // The auth services of the outgoing producers (the block's light
+      // tree), as a revision whose `native` database holds them and nothing
+      // else. Null when there are none.
       ConstRevisionPtr getPrevAuthServices();
+      // The auth services of the newest consensus of the block this
+      // database was opened on, likewise.
+      ConstRevisionPtr getBaseAuthServices();
       void             setPrevAuthServices(ConstRevisionPtr revision);
 
       // Manage access to subjective database

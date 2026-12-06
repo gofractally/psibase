@@ -7,9 +7,10 @@
 // the same hex. Nothing else in either node may spell a root number or build
 // one of these keys by hand.
 //
-// A top root is for a tree that must be found after a restart and that several
-// writers read, modify and write. A tree with one writer (a block's state while
-// it is built, an index) is a temporary tree, stored whole as a value.
+// A top root is for a tree that must survive a restart of the node. Anything
+// else (a block's state while it is built, an index, the transactions waiting
+// for a block, the tree of a trial run) is a tree handle in memory, and what of
+// it is kept is stored whole as a value.
 
 #include <array>
 #include <cstddef>
@@ -31,12 +32,10 @@ namespace psibase::storage::layout
       // lookup. A copy of what the fork database holds under the head's id,
       // set when the head moves.
       headCache = 3,
-      // Reserved: the pending-transaction store.
-      pendingTransactions = 4,
    };
 
-   // Roots from here up belong to node-local services and are never named in
-   // code.
+   // Roots 4 to 7 are not assigned. Roots from here up belong to node-local
+   // services and are never named in code.
    // TODO: assign them dynamically (a persistent table, service -> root), so
    // that two services cannot hard-code the same number.
    inline constexpr std::uint32_t firstDynamicRoot = 8;
