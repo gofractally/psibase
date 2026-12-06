@@ -73,5 +73,6 @@ none libraries/psibase/native/include/psibase/Health
 none rust/node/psinode-native/src/usage.rs
 none rust/node/psinode-native/src/usage_meter.rs
 none rust/node/psinode-native/src/ui_events.rs
+none rust/node/psinode-native/src/ui_event_stream.rs
 none rust/node/psinode-native/src/event_indexer.rs
 none rust/node/psinode-native/src/health/
