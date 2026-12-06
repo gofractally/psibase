@@ -441,3 +441,196 @@ fn the_change_limit_fails_a_run_the_same_way_on_either_thread() {
     .unwrap();
     assert_eq!(there, here);
 }
+
+/// `session` and `nativeSession` are in process memory
+/// (`psinode_storage::memory`): what a section sees and what it publishes.
+#[test]
+fn the_memory_databases_are_read_through_a_sections_changes_and_published_at_its_commit() {
+    let scratch = Scratch::new("threads-memory");
+    let dir = scratch.join("node");
+    {
+    let shared = SharedDatabase::open(&dir, &config(), OpenMode::CreateNew).unwrap();
+    let writer = shared.create_writer();
+    publish(&shared, &writer, 1);
+    let published = |db: DbId, key: &[u8]| shared.kv_get_subjective(&writer, db, key).unwrap();
+    for (key, value) in [(&b"a"[..], &b"1"[..]), (b"b", b"2"), (b"b\0", b""), (b"c", b"3")] {
+        shared.kv_put_subjective(&writer, DbId::Session, key, value).unwrap();
+    }
+    let db = Database::new(shared.clone(), shared.get_head());
+    let _write = db.start_write(writer.clone()).unwrap();
+    let key_of = |found: Option<KvResult>| found.map(|r| r.key);
+
+    // Outside a section: what is published, in byte order.
+    assert_eq!(key_of(db.kv_greater_equal_raw(DbId::Session, b"b", 0).unwrap()), Some(b"b".to_vec()));
+    assert_eq!(key_of(db.kv_greater_equal_raw(DbId::Session, b"b\0\0", 0).unwrap()), Some(b"c".to_vec()));
+    assert_eq!(key_of(db.kv_greater_equal_raw(DbId::Session, b"b\0\0", 1).unwrap()), None);
+    assert_eq!(key_of(db.kv_less_than_raw(DbId::Session, b"b", 0).unwrap()), Some(b"a".to_vec()));
+    assert_eq!(key_of(db.kv_max_raw(DbId::Session, b"b").unwrap()), Some(b"b\0".to_vec()));
+    assert_eq!(key_of(db.kv_max_raw(DbId::Session, b"").unwrap()), Some(b"c".to_vec()));
+    assert_eq!(key_of(db.kv_max_raw(DbId::Session, b"d").unwrap()), None);
+    assert!(db.kv_contains(DbId::Session, b"b\0").unwrap());
+    // The other memory database is another database.
+    assert_eq!(db.kv_get_raw(DbId::NativeSession, b"a").unwrap(), None);
+    assert!(message(db.kv_put_raw(DbId::Session, b"x", b"y")).contains("subjectiveCheckout is required"));
+
+    // A section with a nested one that is abandoned: back to the mark.
+    db.checkout_subjective().unwrap();
+    db.kv_put_raw(DbId::Session, b"a", b"outer").unwrap();
+    db.kv_remove_raw(DbId::Session, b"b").unwrap();
+    db.kv_put_raw(DbId::Subjective, b"with", b"it").unwrap();
+    db.checkout_subjective().unwrap();
+    db.kv_put_raw(DbId::Session, b"a", b"inner").unwrap();
+    db.kv_put_raw(DbId::Session, b"b", b"back").unwrap();
+    db.kv_remove_raw(DbId::Session, b"c").unwrap();
+    db.kv_put_raw(DbId::NativeSession, b"n", b"1").unwrap();
+    assert_eq!(key_of(db.kv_max_raw(DbId::Session, b"").unwrap()), Some(b"b\0".to_vec()));
+    db.checkout_subjective().unwrap();
+    db.kv_put_raw(DbId::Session, b"z", b"kept").unwrap();
+    assert!(db.commit_subjective().unwrap());
+    assert_eq!(db.kv_get_raw(DbId::Session, b"z").unwrap().as_deref(), Some(&b"kept"[..]));
+    db.abort_subjective().unwrap();
+    assert_eq!(db.kv_get_raw(DbId::Session, b"a").unwrap().as_deref(), Some(&b"outer"[..]));
+    assert_eq!(db.kv_get_raw(DbId::Session, b"b").unwrap(), None);
+    assert_eq!(db.kv_get_raw(DbId::Session, b"z").unwrap(), None);
+    assert_eq!(db.kv_get_raw(DbId::NativeSession, b"n").unwrap(), None);
+    assert_eq!(key_of(db.kv_greater_equal_raw(DbId::Session, b"a\0", 0).unwrap()), Some(b"b\0".to_vec()));
+    assert_eq!(key_of(db.kv_max_raw(DbId::Session, b"").unwrap()), Some(b"c".to_vec()));
+    // Nothing of it is published before the commit, in either kind of
+    // database: another thread reads what was there (this thread's own
+    // native reads of a memory database are through its section). A direct
+    // write inside the section is refused.
+    let share = shared.share();
+    std::thread::spawn(move || {
+        let shared = share.attach().unwrap();
+        let session = shared.create_writer();
+        assert_eq!(shared.kv_get_subjective(&session, DbId::Session, b"a").unwrap().as_deref(), Some(&b"1"[..]));
+        assert_eq!(shared.kv_get_subjective(&session, DbId::Session, b"b").unwrap().as_deref(), Some(&b"2"[..]));
+        assert_eq!(shared.kv_get_subjective(&session, DbId::Subjective, b"with").unwrap(), None);
+        let mut rows = Vec::new();
+        shared.kv_scan_subjective(&session, DbId::Session, b"b", |k, _| rows.push(k.to_vec())).unwrap();
+        assert_eq!(rows, [b"b".to_vec(), b"b\0".to_vec()]);
+    })
+    .join()
+    .expect("the thread failed");
+    assert_eq!(published(DbId::Session, b"a").as_deref(), Some(&b"outer"[..]));
+    assert_eq!(published(DbId::Subjective, b"with"), None);
+    assert!(message(shared.kv_put_subjective(&writer, DbId::NativeSession, b"k", b"v")).contains("inside a section"));
+    assert!(db.commit_subjective().unwrap());
+    assert_eq!(published(DbId::Session, b"a").as_deref(), Some(&b"outer"[..]));
+    assert_eq!(published(DbId::Session, b"b"), None);
+    assert_eq!(published(DbId::Session, b"c").as_deref(), Some(&b"3"[..]));
+    assert_eq!(published(DbId::Subjective, b"with").as_deref(), Some(&b"it"[..]));
+
+    // A section that is abandoned whole leaves nothing, and gives the
+    // databases up: another thread writes them at once.
+    db.checkout_subjective().unwrap();
+    db.kv_put_raw(DbId::Session, b"a", b"dropped").unwrap();
+    db.kv_put_raw(DbId::Subjective, b"with", b"dropped").unwrap();
+    db.abort_subjective().unwrap();
+    assert_eq!(published(DbId::Session, b"a").as_deref(), Some(&b"outer"[..]));
+    assert_eq!(published(DbId::Subjective, b"with").as_deref(), Some(&b"it"[..]));
+    let share = shared.share();
+    std::thread::spawn(move || {
+        let shared = share.attach().unwrap();
+        let session = shared.create_writer();
+        shared.kv_put_subjective(&session, DbId::Session, b"other", b"thread").unwrap();
+        let db = Database::new(shared.clone(), shared.get_head());
+        let _write = db.start_write(session).unwrap();
+        section(&db, |db| db.kv_put_raw(DbId::Session, b"a", b"theirs").unwrap());
+    })
+    .join()
+    .expect("the thread failed");
+    assert_eq!(published(DbId::Session, b"other").as_deref(), Some(&b"thread"[..]));
+    assert_eq!(db.kv_get_raw(DbId::Session, b"a").unwrap().as_deref(), Some(&b"theirs"[..]));
+
+    // A section on empty databases sees nothing published, reads its own
+    // writes, and publishes nothing.
+    let empty = Database::new(shared.clone(), shared.get_head());
+    let _write = empty.start_write(writer.clone()).unwrap();
+    empty.checkout_empty_subjective().unwrap();
+    assert_eq!(empty.kv_get_raw(DbId::Session, b"a").unwrap(), None);
+    empty.kv_put_raw(DbId::Session, b"a", b"mine").unwrap();
+    empty.checkout_subjective().unwrap();
+    empty.kv_remove_raw(DbId::Session, b"a").unwrap();
+    assert_eq!(key_of(empty.kv_max_raw(DbId::Session, b"").unwrap()), None);
+    empty.abort_subjective().unwrap();
+    assert_eq!(empty.kv_get_raw(DbId::Session, b"a").unwrap().as_deref(), Some(&b"mine"[..]));
+    assert!(empty.commit_subjective().unwrap());
+    assert_eq!(published(DbId::Session, b"a").as_deref(), Some(&b"theirs"[..]));
+
+    // The store has no tree for them: opened again, they are empty.
+    }
+    let shared = SharedDatabase::open(&dir, &config(), OpenMode::ReadWrite).unwrap();
+    let writer = shared.create_writer();
+    assert_eq!(shared.kv_get_subjective(&writer, DbId::Session, b"a").unwrap(), None);
+    assert_eq!(shared.kv_get_subjective(&writer, DbId::Subjective, b"with").unwrap().as_deref(), Some(&b"it"[..]));
+}
+
+/// A run whose writes are kept to its end (`begin_deferred`) beside threads
+/// whose sections publish at their commit: the order of the two locks (the
+/// store's node-local root, then the memory databases) holds whatever a
+/// section touches first, so nobody waits for ever, and a run that is
+/// abandoned leaves nothing.
+#[test]
+fn a_run_that_keeps_its_writes_and_sections_of_other_threads_do_not_wait_for_each_other_for_ever() {
+    const ROUNDS: u64 = 400;
+    let scratch = Scratch::new("threads-deferred-memory");
+    let shared = SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
+    let writer = shared.create_writer();
+    publish(&shared, &writer, 1);
+    let start = Arc::new(Barrier::new(3));
+    let run = |kept: bool| {
+        let (share, start) = (shared.share(), start.clone());
+        std::thread::spawn(move || {
+            let shared = share.attach().unwrap();
+            let session = shared.create_writer();
+            let db = Database::new(shared.clone(), shared.get_head());
+            let _write = db.start_write(session.clone()).unwrap();
+            start.wait();
+            let mut published = 0u64;
+            for round in 0..ROUNDS {
+                if kept {
+                    shared.begin_deferred();
+                }
+                // a section that only reads a memory database, ...
+                section(&db, |db| db.kv_get_raw(DbId::Session, b"counter").unwrap());
+                // ... one that only reads a persistent one, ...
+                section(&db, |db| db.kv_get_raw(DbId::Subjective, b"counter").unwrap());
+                // ... and one that writes both, memory first or last.
+                section(&db, |db| {
+                    let order = if round % 2 == 0 { [DbId::Session, DbId::Subjective] } else { [DbId::Subjective, DbId::Session] };
+                    for id in order {
+                        let n = number(db.kv_get_raw(id, b"counter").unwrap());
+                        db.kv_put_raw(id, b"counter", &(n + 1).to_le_bytes()).unwrap();
+                    }
+                });
+                if kept {
+                    // every third run is abandoned
+                    let publish = round % 3 != 0;
+                    assert_eq!(shared.end_deferred(&session, publish).unwrap(), publish);
+                    published += publish as u64;
+                } else {
+                    published += 1;
+                }
+            }
+            published
+        })
+    };
+    let threads = [run(true), run(false)];
+    start.wait();
+    let db = Database::new(shared.clone(), shared.get_head());
+    let write = db.start_write(writer.clone()).unwrap();
+    for _ in 0..ROUNDS {
+        section(&db, |db| {
+            for id in [DbId::Session, DbId::Subjective] {
+                let n = number(db.kv_get_raw(id, b"counter").unwrap());
+                db.kv_put_raw(id, b"counter", &(n + 1).to_le_bytes()).unwrap();
+            }
+        });
+    }
+    drop(write);
+    let published: u64 = threads.into_iter().map(|t| t.join().expect("a thread failed")).sum();
+    for id in [DbId::Session, DbId::Subjective] {
+        assert_eq!(number(shared.kv_get_subjective(&writer, id, b"counter").unwrap()), published + ROUNDS, "{id:?}");
+    }
+}

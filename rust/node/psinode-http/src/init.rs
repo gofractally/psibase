@@ -505,30 +505,53 @@ pub fn initialize_database(node: &Rc<Node>, packages_dir: &Path, template: &str)
             Rc::new(psibase::SignedTransaction::default()),
             DbMode::rpc(),
         );
+        // Nothing slow runs while this thread is the writer of the
+        // node-local root (gofractally/psibase#2277): the packages are read
+        // from the disk and their services' modules compiled (or loaded
+        // from the artifact cache) before the section opens. Measured
+        // before this was so: one hold of the root of 410 to 490 ms at the
+        // first start of a new database, 370 ms of it loading the seven
+        // modules of the node-local services.
+        let key = psio::to_key(&psibase::code_prefix());
+        let installed = |db: &psinode_native::db::Database| -> Result<bool> {
+            Ok(db.kv_greater_equal_raw(DbId::NativeSubjective, &key, key.len())?.is_some())
+        };
+        let packages = if installed(&bc.db)? {
+            None
+        } else {
+            let packages = resolve(packages_dir, template)?
+                .iter()
+                .map(|info| {
+                    let package = Package::read(&packages_dir.join(&info.file))?;
+                    if package.meta.version != info.version {
+                        return Err(Error::msg(format!(
+                            "{}: the index says version {} and the package {}",
+                            info.file, info.version, package.meta.version
+                        )));
+                    }
+                    Ok(package)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            bc.start(None, AccountNumber::default(), 0, 0)?;
+            for package in &packages {
+                for (_, code, _) in &package.services {
+                    // (Code that is not admissible stops the load with the
+                    // reason, where it is stored: `load_local_packages`.)
+                    let code_hash = psibase::sha256(code);
+                    if tc.admit_code(&code_hash, code, 0, true).is_ok() {
+                        tc.precompile_for_serve(&code_hash, 0, code)?;
+                    }
+                }
+            }
+            Some(packages)
+        };
         let saved = bc.db.save_subjective();
         let result = (|| -> Result<()> {
             bc.db.checkout_subjective()?;
-            let key = psio::to_key(&psibase::code_prefix());
-            if bc
-                .db
-                .kv_greater_equal_raw(DbId::NativeSubjective, &key, key.len())?
-                .is_none()
-            {
-                let packages = resolve(packages_dir, template)?
-                    .iter()
-                    .map(|info| {
-                        let package = Package::read(&packages_dir.join(&info.file))?;
-                        if package.meta.version != info.version {
-                            return Err(Error::msg(format!(
-                                "{}: the index says version {} and the package {}",
-                                info.file, info.version, package.meta.version
-                            )));
-                        }
-                        Ok(package)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                bc.start(None, AccountNumber::default(), 0, 0)?;
-                load_local_packages(node, &tc, &packages)?;
+            // (Looked at again as the root's writer: only this thread
+            // installs, and it does so before the node serves.)
+            if let (Some(packages), false) = (&packages, installed(&bc.db)?) {
+                load_local_packages(node, &tc, packages)?;
             }
             if !bc
                 .db

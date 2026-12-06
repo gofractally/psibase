@@ -45,6 +45,7 @@
 //! not ported. See `NOTES.md`.
 
 pub mod accounting;
+pub mod memory;
 mod psitri_storage;
 
 pub use psitri_storage::{

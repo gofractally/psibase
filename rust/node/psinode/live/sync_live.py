@@ -2195,6 +2195,16 @@ class Live(cc.Capture):
             for which, key in (('hold', 'holdMax'), ('wait', 'waitMax')):
                 g[which] = [x + y for x, y in zip(g[which], t[which]['buckets'])]
                 g[key] = max(g[key], t[which]['maxNs'])
+            if t['longestHold']['ns'] >= g.setdefault('longest', {'ns': 0})['ns']:
+                g['longest'] = t['longestHold']
+            g['loading'] = [x + y for x, y in zip(g.get('loading', [0, 0]), [t['holdsLoadingModules'], t['moduleLoadNsInHolds']])]
+            # the memory databases (session, nativeSession): how long the
+            # thread was their writer, waited to become it, and held the
+            # published maps for writing while it applied its changes
+            for which in ('memoryHold', 'memoryWait', 'memoryApply'):
+                m = g.setdefault(which, {'buckets': [0] * len(t[which]['buckets']), 'max': 0})
+                m['buckets'] = [x + y for x, y in zip(m['buckets'], t[which]['buckets'])]
+                m['max'] = max(m['max'], t[which]['maxNs'])
             g['depth'] = [x + y for x, y in zip(g['depth'], t['depth'])]
             g['maxDepth'] = max(g['maxDepth'], t['maxDepth'])
             for row in t['services']:
@@ -2217,6 +2227,15 @@ class Live(cc.Capture):
             self.say('sections, %s (%s): writer of the node-local root %d times, held < %d us median, < %d us p99, %.3f ms max; waited for it < %d us median, < %d us p99, %.3f ms max'
                      % (name, ', '.join(sorted(g['names']))[:60], sum(g['hold']), quantile(g['hold'], 0.5), quantile(g['hold'], 0.99), g['holdMax'] / 1e6,
                         quantile(g['wait'], 0.5), quantile(g['wait'], 0.99), g['waitMax'] / 1e6))
+            lh = g['longest']
+            self.say('sections, %s: its longest hold of the node-local root, %.3f ms, began in a section of %s%s; of it %.3f ms loading %d modules, %.3f ms making %d instances, %.3f ms waiting for the memory databases, %.3f ms in the publication; in all %d holds loaded a module (%.3f ms)'
+                     % (name, lh['ns'] / 1e6, lh.get('service'), ' (a run that keeps its writes to its end)' if lh.get('keptRun') else '',
+                        lh.get('moduleNs', 0) / 1e6, lh.get('moduleLoads', 0), lh.get('instantiateNs', 0) / 1e6, lh.get('instantiations', 0),
+                        lh.get('memoryWaitNs', 0) / 1e6, lh.get('commitNs', 0) / 1e6, g['loading'][0], g['loading'][1] / 1e6))
+            self.say('sections, %s: writer of the memory databases %d times, held < %d us median, < %d us p99, %.3f ms max; waited < %d us median, < %d us p99, %.3f ms max; published maps locked for writing %d times, < %d us p99, %.3f ms max'
+                     % (name, sum(g['memoryHold']['buckets']), quantile(g['memoryHold']['buckets'], 0.5), quantile(g['memoryHold']['buckets'], 0.99), g['memoryHold']['max'] / 1e6,
+                        quantile(g['memoryWait']['buckets'], 0.5), quantile(g['memoryWait']['buckets'], 0.99), g['memoryWait']['max'] / 1e6,
+                        sum(g['memoryApply']['buckets']), quantile(g['memoryApply']['buckets'], 0.99), g['memoryApply']['max'] / 1e6))
             all_depth = g['depth'] if all_depth is None else [x + y for x, y in zip(all_depth, g['depth'])]
             max_depth = max(max_depth, g['maxDepth'])
             for service, n in g['services'].items():

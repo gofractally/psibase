@@ -98,6 +98,28 @@ impl HistogramSum {
     }
 }
 
+/// What one hold of the node-local root was made of, besides the service's
+/// own code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HoldDetail {
+    /// The service whose section began the hold (0: native code).
+    pub service: u64,
+    /// The hold is a run's that keeps what it writes to its end
+    /// (`begin_deferred`): it spans the run's sections and what the run
+    /// does between them.
+    pub kept: bool,
+    /// Modules loaded or compiled during the hold, and the time that took.
+    pub module_loads: u64,
+    pub module_ns: u64,
+    /// Instances made during the hold, and the time that took.
+    pub instantiations: u64,
+    pub instantiate_ns: u64,
+    /// The time the holder waited for the memory databases.
+    pub memory_wait_ns: u64,
+    /// The time of the publication (the store's commit of the root).
+    pub commit_ns: u64,
+}
+
 /// What became of the outermost sections one service opened.
 #[derive(Default)]
 struct ServiceSlot {
@@ -139,6 +161,21 @@ pub struct ThreadSections {
     /// How long it waited to become it, each time (the engine's
     /// `start_transaction` on the root).
     wait: Histogram,
+    /// The longest hold of this thread, and what it was made of.
+    longest_ns: AtomicU64,
+    longest: [AtomicU64; 8],
+    /// Holds during which a module was loaded or compiled, and the time
+    /// of those loads.
+    holds_loading: AtomicU64,
+    loading_ns: AtomicU64,
+    /// The same of the memory databases (`session`, `nativeSession`): how
+    /// long this thread was their writer each time (a section from its
+    /// first access of one to its end, a direct write), how long it waited
+    /// to become it, and how long the published maps were locked for
+    /// writing when it applied its changes.
+    memory_hold: Histogram,
+    memory_wait: Histogram,
+    memory_apply: Histogram,
     depth: [AtomicU64; DEPTH_BUCKETS],
     max_depth: AtomicU64,
     services: [ServiceSlot; SERVICE_SLOTS],
@@ -155,6 +192,13 @@ impl ThreadSections {
             thread: std::thread::current().name().unwrap_or("unnamed").to_string(),
             hold: Histogram::default(),
             wait: Histogram::default(),
+            longest_ns: AtomicU64::new(0),
+            longest: Default::default(),
+            holds_loading: AtomicU64::new(0),
+            loading_ns: AtomicU64::new(0),
+            memory_hold: Histogram::default(),
+            memory_wait: Histogram::default(),
+            memory_apply: Histogram::default(),
             depth: Default::default(),
             max_depth: AtomicU64::new(0),
             services: std::array::from_fn(|_| ServiceSlot::default()),
@@ -164,12 +208,44 @@ impl ThreadSections {
         block
     }
     #[inline]
-    pub fn held(&self, time: Duration) {
+    pub fn held(&self, time: Duration, detail: HoldDetail) {
         self.hold.record(time);
+        if detail.module_loads != 0 {
+            bump(&self.holds_loading, 1);
+            bump(&self.loading_ns, detail.module_ns);
+        }
+        let ns = time.as_nanos() as u64;
+        if ns > self.longest_ns.load(Relaxed) {
+            self.longest_ns.store(ns, Relaxed);
+            for (to, from) in self.longest.iter().zip([
+                detail.service,
+                detail.kept as u64,
+                detail.module_loads,
+                detail.module_ns,
+                detail.memory_wait_ns,
+                detail.commit_ns,
+                detail.instantiations,
+                detail.instantiate_ns,
+            ]) {
+                to.store(from, Relaxed);
+            }
+        }
     }
     #[inline]
     pub fn waited(&self, time: Duration) {
         self.wait.record(time);
+    }
+    #[inline]
+    pub fn memory_held(&self, time: Duration) {
+        self.memory_hold.record(time);
+    }
+    #[inline]
+    pub fn memory_waited(&self, time: Duration) {
+        self.memory_wait.record(time);
+    }
+    #[inline]
+    pub fn memory_applied(&self, time: Duration) {
+        self.memory_apply.record(time);
     }
     #[inline]
     pub fn opened_at_depth(&self, depth: usize) {
@@ -229,6 +305,11 @@ pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
         handles: usize,
         hold: HistogramSum,
         wait: HistogramSum,
+        longest_ns: u64,
+        longest: [u64; 8],
+        holds_loading: u64,
+        loading_ns: u64,
+        memory: [HistogramSum; 3],
         depth: [u64; DEPTH_BUCKETS],
         max_depth: u64,
         services: std::collections::BTreeMap<u64, [u64; 5]>,
@@ -244,6 +325,11 @@ pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
                     handles: 0,
                     hold: HistogramSum::default(),
                     wait: HistogramSum::default(),
+                    longest_ns: 0,
+                    longest: [0; 8],
+                    holds_loading: 0,
+                    loading_ns: 0,
+                    memory: Default::default(),
                     depth: [0; DEPTH_BUCKETS],
                     max_depth: 0,
                     services: Default::default(),
@@ -256,6 +342,16 @@ pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
         sum.handles += 1;
         block.hold.add_to(&mut sum.hold);
         block.wait.add_to(&mut sum.wait);
+        let longest_ns = block.longest_ns.load(Relaxed);
+        if longest_ns > sum.longest_ns {
+            sum.longest_ns = longest_ns;
+            sum.longest = std::array::from_fn(|i| block.longest[i].load(Relaxed));
+        }
+        sum.holds_loading += block.holds_loading.load(Relaxed);
+        sum.loading_ns += block.loading_ns.load(Relaxed);
+        block.memory_hold.add_to(&mut sum.memory[0]);
+        block.memory_wait.add_to(&mut sum.memory[1]);
+        block.memory_apply.add_to(&mut sum.memory[2]);
         for (to, from) in sum.depth.iter_mut().zip(&block.depth) {
             *to += from.load(Relaxed);
         }
@@ -290,11 +386,31 @@ pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
                 })
                 .collect();
             format!(
-                "{{\"thread\":\"{}\",\"handles\":{},\"hold\":{},\"wait\":{},\"depth\":[{}],\"maxDepth\":{},\"unslotted\":{},\"services\":[{}]}}",
+                "{{\"thread\":\"{}\",\"handles\":{},\"hold\":{},\"wait\":{},\"longestHold\":{},\"holdsLoadingModules\":{},\"moduleLoadNsInHolds\":{},\"memoryHold\":{},\"memoryWait\":{},\"memoryApply\":{},\"depth\":[{}],\"maxDepth\":{},\"unslotted\":{},\"services\":[{}]}}",
                 s.thread,
                 s.handles,
                 s.hold.json(),
                 s.wait.json(),
+                format!(
+                    "{{\"ns\":{},\"service\":\"{}\",\"keptRun\":{},\"moduleLoads\":{},\"moduleNs\":{},\"memoryWaitNs\":{},\"commitNs\":{},\"instantiations\":{},\"instantiateNs\":{}}}",
+                    s.longest_ns,
+                    match s.longest[0] {
+                        0 => "(native)".to_string(),
+                        service => name_of(service),
+                    },
+                    s.longest[1] != 0,
+                    s.longest[2],
+                    s.longest[3],
+                    s.longest[4],
+                    s.longest[5],
+                    s.longest[6],
+                    s.longest[7]
+                ),
+                s.holds_loading,
+                s.loading_ns,
+                s.memory[0].json(),
+                s.memory[1].json(),
+                s.memory[2].json(),
                 s.depth.iter().map(u64::to_string).collect::<Vec<_>>().join(","),
                 s.max_depth,
                 s.unslotted,
