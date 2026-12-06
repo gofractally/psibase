@@ -78,6 +78,8 @@ pub enum Exit {
     StopAtBlock,
     ConsensusFailure,
     LinkGone,
+    /// A write was refused because the store is full (`storage_full.rs`).
+    StorageFull,
 }
 
 /// Something the node thread runs between two events.
@@ -307,6 +309,7 @@ async fn event_loop(
     settings: &Settings,
     subsystems: Vec<Box<dyn Subsystem>>,
     mut http: Option<crate::http::Http>,
+    storage_full: &crate::storage_full::Watch,
 ) -> Result<Exit, String> {
     let config = PeerManagerConfig {
         connector: ConnectorConfig {
@@ -406,6 +409,9 @@ async fn event_loop(
             biased;
             _ = sigint.recv() => Ok(Some(Exit::Signal)),
             _ = sigterm.recv() => Ok(Some(Exit::Signal)),
+            // A write refused on another thread ends this wait; one refused
+            // in a turn of this thread is seen at the end of that turn.
+            _ = storage_full.refused() => Ok(Some(Exit::StorageFull)),
             _ = std::future::ready(()), if due => node.on_deadline().map(|()| None),
             Some((peer, ok)) = sent_rx.recv() => node.on_sent(peer, ok).map(|()| None),
             Some(task) = tasks_rx.recv() => {
@@ -486,6 +492,10 @@ async fn event_loop(
             // else that is ready (C++: other work goes between two runs).
             _ = async { match http_wake { Some(at) => tokio::time::sleep_until(at.into()).await, None => std::future::pending().await } } => Ok(None),
         };
+        if storage_full.seen() {
+            // Nothing more is handled: whatever it is would write too.
+            break Exit::StorageFull;
+        }
         publish_health(node);
         if let Some(http) = &http {
             http.set_status(Status::of(node).json());
@@ -546,11 +556,17 @@ async fn event_loop(
         match step {
             Ok(Some(exit)) => break exit,
             Ok(None) => {}
+            // (a production failure for lack of room is not a consensus
+            // failure: the store refused the write, the block was not made)
+            Err(_) if storage_full.seen() => break Exit::StorageFull,
             Err(ForkError::ConsensusFailure) => break Exit::ConsensusFailure,
             Err(ForkError::Other(e)) => {
                 // Not from a peer's message (those are handled in the node).
                 log::error!(target: "chain", "{e}");
             }
+        }
+        if storage_full.seen() {
+            break Exit::StorageFull;
         }
         if settings
             .stop_at_block
@@ -780,6 +796,36 @@ fn run_with(
         log::info!(target: "psinode", "Checked {keys} keys");
     }
     let (system_context, shared) = open_database(settings)?;
+    // From here a write the store has no room for stops the node
+    // (`storage_full.rs`).
+    let storage_full = crate::storage_full::Watch::install(&shared);
+    let result = run_node(
+        options,
+        startup,
+        settings,
+        config_template,
+        subsystems,
+        embedded,
+        system_context,
+        &shared,
+        &storage_full,
+    );
+    storage_full.finish(&shared, result)
+}
+
+/// [`run_with`] from the open database on.
+#[allow(clippy::too_many_arguments)]
+fn run_node(
+    options: &Options,
+    startup: &psinode_options::startup::Startup,
+    settings: &Settings,
+    config_template: &Path,
+    subsystems: Vec<Box<dyn Subsystem>>,
+    embedded: Embedded,
+    system_context: Rc<SystemContext>,
+    shared: &SharedDatabase,
+    storage_full: &crate::storage_full::Watch,
+) -> Result<i32, String> {
     #[cfg(feature = "embedding")]
     if embedded.asked.trust_producers_for_transaction_proofs {
         // The mark first: a database that may hold a block whose proofs
@@ -908,7 +954,7 @@ fn run_with(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let exit = runtime.block_on(event_loop(&mut node, settings, subsystems, http))?;
+    let exit = runtime.block_on(event_loop(&mut node, settings, subsystems, http, storage_full))?;
     // The runtime goes first (the link's tasks, the subsystems'), then the
     // node, which closes the store.
     drop(runtime);
@@ -919,6 +965,8 @@ fn run_with(
         }
         Exit::Signal | Exit::StopAtBlock => 0,
         Exit::LinkGone => 1,
+        // (the line is `Watch::finish`'s, after the store's last writes)
+        Exit::StorageFull => 1,
     };
     // C++ `reportModules`
     let stats = node.chain.system_context().wasm_cache.stats();

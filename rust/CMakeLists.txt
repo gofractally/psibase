@@ -116,7 +116,9 @@ endif()
 
 # ---- fixtures: the tools --------------------------------------------------
 
-# psinode-rs, psinode-rs-load-snapshot, psinode-replay and psitest-rs.
+# psinode-rs, psinode-rs-load-snapshot, psinode-rs-create-snapshot,
+# psinode-rs-truncate-block-log, psinode-rs-verify-store, psinode-replay and
+# psitest-rs.
 add_test(
     NAME rust-node-build-node
     COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode -p psinode-replay -p psitest --features psinode/crash-points
@@ -328,7 +330,9 @@ set_tests_properties(rust-node-service-count PROPERTIES
 # of a phase are in ${CMAKE_BINARY_DIR}/rust-node-live/<phase>: removed when
 # the phase passes (they hold a state dump of every node, hundreds of MB),
 # kept when it fails.
-foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limits service-count)
+# (snapshot-make and storage-full: the snapshot program, block-log truncation
+# and the storage-full stop: psinode/SNAPSHOT-AND-BLOCKLOG.md.)
+foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limits service-count snapshot-make storage-full)
     add_test(
         NAME rust-node-live-${phase}
         COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs

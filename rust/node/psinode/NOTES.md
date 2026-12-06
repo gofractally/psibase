@@ -86,6 +86,10 @@ name `psinode-options`, not `psinode`, in its `Cargo.toml`.
 | `src/shortest_path_routing.rs` | the whole class: neighbour, route, source and selected tables, feasibility, retraction, seqno requests and their cache, `RequestRoutes`, envelopes (to this node; forwarded, with `validate_message`), deferred delivery, the broadcast forms, `incrementSeqno` and its timer | `shortest_path_routing.hpp` |
 | `src/producer.rs` | block production: `start_leader` and the block timer, the transaction loop, `push_boot`, `set_producer_id`, `for_each_key`, signing a message, the producer broadcast forms, the producer socket and `WasmProducerMessage`, the native endpoints `push_boot` and `keys`, the node's deadlines. "Production" | `blocknet.hpp:256-280`, `:603-702`, `:739-999`, `:1388-1399`; `message_serializer.hpp`; `shortest_path_routing.hpp:232-262`; `main.cpp:1949-1959`, `:2101-2254` |
 | `src/blocknet.rs` | connection states *start* and *ready*: the hello exchange, receiving blocks, sending blocks, `update_last_received`, `switch_fork`, `reset_producers`, `on_fork_switch`, `do_gc`, `peer_has_block`, state checksum messages | `blocknet.hpp:382-533`, `:1007-1191` |
+| `src/create_snapshot.rs`, `src/bin/psinode-rs-create-snapshot.rs`, `tests/create_snapshot.rs` | a snapshot file from a database, byte for byte the C++ program's; `-s` (a private key in a file) is refused. `SNAPSHOT-AND-BLOCKLOG.md` | `programs/snapshot/create-snapshot.cpp` |
+| `src/truncate_block_log.rs`, `src/bin/psinode-rs-truncate-block-log.rs` | removes old blocks from the block log of a stopped node, leaving what a start from a snapshot leaves | none (the C++ truncates only by starting from a snapshot) |
+| `src/storage_full.rs`, `tests/storage_full.rs` | the node stops when its store is full | `main.cpp` `storage_full_stop`, `onStorageFull` |
+| `src/verify_store.rs`, `src/bin/psinode-rs-verify-store.rs` | the engine's full verification of a stopped node's store, then every row read once | none in psibase (`psitri-tool --verify`) |
 | `src/snapshot.rs`, `src/load_snapshot.rs`, `src/bin/psinode-rs-load-snapshot.rs`, `../psinode-native/src/fork_db_snapshot.rs`, `tests/snapshot.rs` | snapshots: the fast-forward and snapshot connection states, `light_verify`, a snapshot file into a database, the tool (`psibase load-snapshot`'s native equivalent). "Snapshots (plan T26)" | `blocknet.hpp` (the four snapshot states), `programs/snapshot/load-snapshot.cpp`, `LightValidator.hpp` |
 | `src/cft.rs` | the whole of CFT: `set_producers`, `update_term`, `on_accept_block_header`, `on_accept_block`, the election timer and the adaptive timeout, `request_vote`, votes, `match_index`, the follower's confirm, the three message handlers | `cft.hpp`, `random_timer.hpp`, `auto_timeout.hpp` |
 | `src/bft.rs` | the whole of BFT: `set_producers`, the leader rule, irreversibility proofs, prepare / commit bookkeeping and signing, `is_forbidden_fork`, views and this node's view change, becoming and ceasing to be leader, the timers, `set_root`, `makeBlockData`, `post_send_block`, the four message handlers | `bft.hpp` |
@@ -226,7 +230,7 @@ is selected, and `rust-node-fixtures-clean` afterwards.
 
 | Entry | What it runs |
 |---|---|
-| `rust-node-build-node`, `rust-node-build-difftest-tools` | `psinode-rs`, `psinode-rs-load-snapshot`, `psinode-replay`, `psitest-rs`, `p2p-tap`, `ws-relay`, `snapshot-file`, `p2p-dump`, release, in `<build>/rust/rust-node-target` |
+| `rust-node-build-node`, `rust-node-build-difftest-tools` | `psinode-rs`, `psinode-rs-load-snapshot`, `psinode-rs-create-snapshot`, `psinode-rs-truncate-block-log`, `psinode-rs-verify-store`, `psinode-replay`, `psitest-rs`, `p2p-tap`, `ws-relay`, `snapshot-file`, `p2p-dump`, release, in `<build>/rust/rust-node-target` |
 | `rust-node-build-state-dump` | `state-dump.wasm` |
 | `rust-node-capture-corpus`, `-kept`, `-logs`, `-modules` | `ci/rust_node_ci.py <step>`: the generated inputs, under `<build>/rust-node-fixtures` (about 2 GB, about 20 minutes) |
 | `rust-node-build-admission-reference`, `rust-node-build-vm-reference` | `psizam/cpp-reference/admission/build.sh` and `psizam/cpp-reference/engine/build.sh` (clang; the pinned checkouts in `external/` that the configure step made) |
@@ -235,7 +239,7 @@ is selected, and `rust-node-fixtures-clean` afterwards.
 | `rust-node-psizam-no-dependencies` | `cargo test -p psizam --test no_dependencies`: psizam without features has no dependency, and no file of `src/admission` names a crate but the standard library's |
 | `rust-node-admission-live`, `rust-node-vm-live` | the ignored `live_*` tests of `psizam` against the reference tools (`--test admission_differential`; `--features engine --test engine_differential`) |
 | `rust-node-psitest-compare` | `psitest/compare.py`; reports in `<build>/rust-node-psitest-compare` |
-| `rust-node-live-<phase>` | `live/sync_live.py`, phases `single`, `produce`, `produce-cft`, `produce-bft`, `snapshot`, `run-pool`, one at a time; databases in a `/tmp` directory removed at the end; reports in `<build>/rust-node-live/<phase>`, removed when the phase passes (about 260 MB of state dumps for `single`), kept when it fails |
+| `rust-node-live-<phase>` | `live/sync_live.py`, phases `single`, `produce`, `produce-cft`, `produce-bft`, `snapshot`, `run-pool`, `call-limits`, `service-count`, `snapshot-make`, `storage-full`, one at a time; databases in a `/tmp` directory removed at the end; reports in `<build>/rust-node-live/<phase>`, removed when the phase passes (about 260 MB of state dumps for `single`), kept when it fails |
 | `rust-node-live-p2p` | `psinode-net/live/p2p_live.py`: the ignored tests of `psinode-net/tests/live.rs` |
 
 Cargo runs with `--locked`, release profile, and one target directory below
@@ -305,7 +309,7 @@ option that only has its default is not reported.
 | `<database>` | the database directory, created if missing. The store is `<database>/state`, the config file `<database>/config`; if there is no config file it is made as a copy of `<prefix>/share/psibase/config.in` when the node starts, as in the C++ |
 | `database-sync` | `none`, `flush`, `full` with the C++ meaning: "Crash recovery and durability" below |
 | `database-cache-policy` | `disabled` or an error, as in the C++ |
-| `database-max-size`, `database-min-free-space` | given to the store with the C++ value forms (`1 GiB`, `500MB`, ...). **Not ported**: what the C++ node does when the store is full (`storage_full_stop`, "Stopped because the database is full"); what `psinode-rs` does then was not tried |
+| `database-max-size`, `database-min-free-space` | given to the store with the C++ value forms (`1 GiB`, `500MB`, ...). A node whose store is full stops as the C++ node does (`src/storage_full.rs`, `SNAPSHOT-AND-BLOCKLOG.md`): the same two critical lines, status 1 |
 | `database-cache-size` | refused with the C++ text (a removed control) |
 | `logger.<name>.*` (config file) | the node's log: `psinode-config`'s loggers (console, file, local socket, pipe; filters; formats). What those do not do that the C++ sinks do (file name patterns, rotation) is in `../psinode-config/NOTES.md` |
 | `-l`, `--listen` | TCP endpoints and unix socket paths: the HTTP server listens there, as in the C++ ("The HTTP server in the node"). TLS endpoints (`https://`) too, with `tls-cert` and `tls-key` ("TLS" below). In a node without the local services (no `share/psibase/packages` in the installation) there is no HTTP server: TCP endpoints are reported and a unix socket serves the Rust node's status report only |

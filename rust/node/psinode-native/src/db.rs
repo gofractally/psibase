@@ -769,6 +769,24 @@ impl SharedDatabase {
         .map(Arc::new))
     }
 
+    /// Rust only (`psinode::truncate_block_log`): the block ids a revision
+    /// is stored for, in key order (so by height).
+    pub fn stored_revision_ids(&self, writer: &Writer) -> Result<Vec<Checksum256>> {
+        self.imp.owns(writer)?;
+        let top_root = self.imp.get_top_root();
+        let mut key = vec![REVISION_BY_ID_PREFIX];
+        let (mut found, mut ids) = (Vec::new(), Vec::new());
+        while writer.get_greater_equal(&top_root, &key, Some(&mut found), None, None)? {
+            let Some(id) = found.strip_prefix(&[REVISION_BY_ID_PREFIX]).and_then(|id| id.try_into().ok()) else {
+                break;
+            };
+            ids.push(id);
+            key.clone_from(&found);
+            key.push(0);
+        }
+        Ok(ids)
+    }
+
     /// Relies on block ids sorting by height (their first four bytes are the
     /// block number, big-endian).
     pub fn remove_revisions(&self, writer: &Writer, irreversible: &Checksum256) -> Result<()> {

@@ -1,0 +1,254 @@
+# Snapshot files, the block log, and a full store: the contract
+
+What the C++ node and its tools do, read from the source at 797cca2ef, and
+what the Rust node does (gap 12 of the parity list,
+gofractally/psibase#2389). File and line numbers are the C++'s.
+
+| | C++ | Rust |
+|---|---|---|
+| Make a snapshot file | `psibase create-snapshot` (`programs/snapshot/create-snapshot.cpp`, a wasm program run by `psitest`) | `psinode-rs-create-snapshot` (`src/create_snapshot.rs`) |
+| Load one | `psibase load-snapshot` (`programs/snapshot/load-snapshot.cpp`, `LightValidator.hpp`) | `psinode-rs-load-snapshot` (`src/load_snapshot.rs`, was there before) |
+| Truncate the block log | no command: only by starting from a snapshot | the same, and `psinode-rs-truncate-block-log` (`src/truncate_block_log.rs`) |
+| A full store | the node stops (`main.cpp` `storage_full_stop`) | the same (`src/storage_full.rs`) |
+
+## 1. The snapshot file
+
+### Format (`create-snapshot.cpp:29-52`, `:218-229`; `SnapshotHeader.hpp`)
+
+```text
+header:  magic u32 = 0x7388cf00, version u32 = 0
+rows:    (db u32, key size u32, key, value size u32, value)*
+```
+
+Integers are written from memory (`stream.write(&value, 4)`): the byte
+order of the host, little-endian on every supported one. There is no
+length, no row count and no end marker: the file ends where the rows end.
+The first byte of a file is therefore `00` (the magic's low byte); a file
+that starts with `1f` is taken as gzip (`load-snapshot.cpp:479-493`).
+
+Rows come in this order, and `load-snapshot` refuses a file whose
+databases go backwards (`:307-313`):
+
+| # | `db` | Rows | Source |
+|---|---|---|---|
+| 1 | 0 `service` | every row, in key order | the state of the snapshot block |
+| 2 | 2 `native` | every row, in key order | the same |
+| 3 | 3 `blockLog` | with `--blocks`: every row. Without: the blocks that start, commit and end each consensus change, and every block from the start of a change that had not ended at the snapshot block, **headers only** (`Block{header}` re-encoded, `:119-122`) | the block log of that state, and the node-local `ConsensusChangeRow`s |
+| 4 | 4 `blockProof` | with `--blocks`: every row. Without: the proofs of the blocks that end a change (and of every block of an unfinished one), where the node has them | the same state |
+| 5 | 65 `nativeSubjective` | one `BlockDataRow` (the BFT `BlockConfirm`) per change, of the last header copied when the change's end was reached, where the node has it | node-local |
+| 6 | `0xffffffff` footer | key `00 00 00`: `StateChecksum{serviceRoot, nativeRoot}`. Then one row per signature, key `00 01 00` + the signer's account (u64, big-endian): `StateSignature{account, claim, rawData}` | computed; the node-local `SnapshotRow` |
+
+Included: all of `service` and `native`. Excluded: `writeOnly`, the event
+databases, every node-local row but the block data rows above (so: no
+keys, no node configuration, no usage counters, no consensus record).
+
+### Hashes and signatures
+
+* `serviceRoot`, `nativeRoot`: the `KvMerkle` root of the rows of each
+  database as written (`KvMerkle.hpp:13-20`: leaf `sha256(00 ‖ key size u32
+  LE ‖ key ‖ value size u32 LE ‖ value)`, inner `sha256(01 ‖ lhs ‖ rhs)`,
+  combined by key prefix). `create-snapshot` computes them from what it
+  writes and does not compare them with the checksum the producers signed
+  (the `SnapshotRow`'s); a state that differs from the signed one makes a
+  file that `load-snapshot` then refuses for its signatures.
+* What a producer signs (`SnapshotHeader.hpp:39-52`): `sha256` of the 36
+  bytes `00 ce a8 'C' ‖ sha256(pssz(StateChecksum))`, with the key of its
+  producer claim, verified by that claim's verify service.
+* Where the signatures come from: the node. After a block scheduled by
+  `transact::setSnapTime` becomes irreversible every node computes the
+  checksum, a producer signs it with the key it produces with (its prover:
+  in memory or a PKCS #11 token, `ForkDb.hpp:1824-1880`), the signatures
+  travel over p2p and each node stores those it receives, in the order they
+  arrive, in its `SnapshotRow` (node-local). `create-snapshot` copies that
+  list. **Two nodes of one chain therefore write files that differ in the
+  order and number of the signature rows**; from one store the file is
+  deterministic.
+* `-s KEY-FILE` (`create-snapshot.cpp:272-279`, `:380-404`) adds a signature
+  made on the spot with an **unencrypted PKCS #8 private key read from a
+  file**. **Not ported**: the Rust node keeps no private key in a file. The
+  Rust tool refuses the option (status 2) instead of writing a file
+  without the signature.
+
+### Which snapshot (`create-snapshot.cpp:282-327`)
+
+The newest `SnapshotRow` (highest block id) that has a checksum and at
+least `threshold` signatures, where for the producers of that state
+`threshold` is 1 for CFT and `(n + 2) / 3` for BFT. The state of that block
+must still be stored (`getFork`); the node keeps the state of every block
+that has a `SnapshotRow`. None: `No verified snapshot available`, status 1.
+
+### How a file is verified against the chain's producers (`load-snapshot.cpp:495-602`)
+
+Nothing is kept unless every step passes.
+
+1. Header; database numbers known and in order.
+2. The roots of the `service` and `native` rows read equal the footer's
+   (`Snapshot checksum failed`). A file without a footer checksum is loaded
+   with a warning, and then fails at 6 (`Snapshot is not signed`).
+3. The chain: into an existing database only of the same `chainId`; into a
+   new one only if the first block of the file's block log is the chain id's
+   block (or there are no blocks and the head is that block).
+4. The state against its own head: the head id is the id of its header,
+   `sha256(consensus)` is the header's `consensusState`, the verify services
+   in the state are those the consensus names.
+5. The producer chain (`LightValidator`): every block-log header below the
+   head, in order. A change must be announced by a header whose
+   `consensusState` matches and ended by a header proved irreversible under
+   the old producers (CFT: the block signature; BFT: a `BlockConfirm` by
+   both sets). The producers arrived at must be the state's (`Verification
+   of current producers failed`). **This is why a snapshot that does not
+   start at genesis loads only into a node that already has the block it
+   starts at.**
+6. The footer's signatures over the checksum, by the verify services step 5
+   established: at least `n / 3 + 1` (BFT) or 1 (CFT) distinct current
+   producers. A signature that does not verify refuses the file even when
+   enough others do. A good signature by a key that is not a producer's is
+   reported and not counted.
+
+Then: the `SnapshotRow` (so the loaded node can re-create and serve the
+snapshot), the `LogTruncateRow`, the `ConsensusChangeRow`s, and the state
+as the head.
+
+### What the Rust tool does
+
+`psinode-rs-create-snapshot [-b] [-z] DATABASE SNAPSHOT-FILE` reads what
+the C++ program reads in its order and **writes the same bytes** (compared
+in `tests/create_snapshot.rs` and in every live phase that makes a
+snapshot). Differences:
+
+| | C++ | Rust | Why |
+|---|---|---|---|
+| `-s KEY-FILE` | signs with a key file | refused, status 2 | no private keys in files |
+| `-z` | zlib's deflate | another deflate | the compressed bytes differ, what they inflate to is equal; the gzip header (no name, no time, OS 255) is equal |
+| A run that fails | leaves the part it wrote under the file's name | writes beside the file and renames when whole | a partial file must not look like a snapshot |
+| A state without a status row or head | prints `No chain` and reads through an empty optional (`:297-301`) | `No chain`, status 1 | undefined behaviour |
+| Success | prints nothing | one line on stderr; a warning when the file has fewer signatures than `load-snapshot` asks for | see the next section |
+| A store a node has open | (the engine decides) | refused: the store is locked by its writer | not tried against a running C++ node |
+
+### C++ oddities that the format inherits (kept; logged for review)
+
+* **Two thresholds.** `create-snapshot` and the node's snapshot transfer
+  ask for `(n + 2) / 3` BFT signatures (`create-snapshot.cpp:305`,
+  `ForkDb.hpp` `ProducerSet::weak_threshold`); `load-snapshot` asks for
+  `n / 3 + 1` (`load-snapshot.cpp:96-99`). They differ when `n` is a
+  multiple of 3: a BFT chain of 3 producers with one signature on its
+  newest checkpoint makes a file that `load-snapshot` refuses (`Not enough
+  block producer signatures on snapshot`) though the same snapshot is
+  accepted over p2p. `create_snapshot::tests::create_and_load_thresholds_...`
+  shows the arithmetic. Not changed on either side.
+* **The signed checksum is not checked when the file is made**, see above.
+* `lastId` is read before it is set if a change's blocks are all at or
+  below a block already copied (`:99-100`, `:150`); the Rust uses zeros.
+* Row sizes are cast to `u32` without a check (`:45-46`).
+
+## 2. The block log
+
+### What the C++ does
+
+There is **no option that truncates a block log**, in `psinode` or in the
+tools. A log is short for one reason: the node started from a snapshot.
+
+* `load-snapshot` writes only the block-log rows of the file, and
+  `LogTruncateRow{start}` where `start` is the first block of the run of
+  blocks that ends just below the head, or the head itself when the file
+  has no such run (`writeLogTruncateRow`, `:446-460`). After loading a file
+  made without `--blocks`, `start` is the snapshot block, **which is itself
+  not in the log**.
+* A snapshot received over p2p sets `logStart` to the snapshot block
+  (`ForkDb.hpp:1489-1493`).
+* The row is read once, at start (`ForkDb.hpp:2356-2361`).
+
+What a node with a short log serves (`blocknet.hpp:821-834`): a peer whose
+hello names a committed block below `logStart` is sent the headers of the
+consensus changes, then the newest snapshot that has enough signatures,
+then the blocks after it (`:889-919`). The headers are read from the head
+state's block log; one that is missing ends the connection (`Missing block
+header N`). If the node has no such snapshot, `get_last_snapshot_id`
+returns zeros, the state of that id cannot be read
+(`get_next_light_header_num`, `ForkDb.hpp:1347-1356`) and the connection
+ends with an error each time the peer connects: the peer stays behind
+(read from the source, not tried). A peer at or above `logStart` is sent
+blocks as usual. Blocks are
+read from the head state's log (`ForkDb.hpp:905-975`); a block that is not
+there is simply not found, so queries for old blocks return nothing.
+
+The Rust node had all of this already (`fork_db.rs` `log_start`,
+`blocknet.rs:265`, `snapshot.rs`).
+
+### What the Rust node adds: `psinode-rs-truncate-block-log`
+
+`psinode-rs-truncate-block-log [--start BLOCK] [--dry-run] DATABASE`, on a
+stopped node. A new command, not a port: it leaves a store in the state a
+snapshot start leaves it in, which both nodes read.
+
+* Kept: every block from `BLOCK` to the head, whole; below `BLOCK`, the
+  headers (no transactions) and proofs that `create-snapshot` copies, for
+  every stored state. `LogTruncateRow.start = BLOCK`.
+* Removed: every other block and proof below `BLOCK`, in the log of every
+  stored state (the head, the forks, the kept snapshot states: each has its
+  own log).
+* Not touched: `service`, `native`, events, every other node-local row.
+
+Guarantees, checked before anything is written:
+
+1. `BLOCK` is at most the block of the newest snapshot the node can send
+   (default: exactly that block). A peer behind `BLOCK` gets that snapshot
+   and every block after it. **No such snapshot: nothing is truncated.**
+2. `create-snapshot` without `--blocks` writes the same bytes before and
+   after.
+3. A `BLOCK` at or below the present start changes nothing.
+
+The order of writes makes a stop at any point safe: the row first, then
+one stored state at a time, the head last. The store's file does not
+shrink; the space is the store's to reuse.
+
+## 3. Storage full
+
+### What the C++ does (`main.cpp:1997-2023`, `:3159-3164`; `psitriStorage.cpp:139-150`)
+
+Two bounds: `database-max-size` (0: none) and `database-min-free-space`
+(default 1 GiB, kept free on the filesystem). At start the node logs
+`Storage size N MiB, may grow to M MiB (...)`. A write that would pass
+either bound is refused by the engine before it changes anything
+(`psitri::storage_full`); the caller sees a failed transaction, block or
+request, and the node is told through `onStorageFull`:
+
+```text
+[critical] The database has reached database-max-size: N MiB of M MiB. Stopping.
+[critical] The database cannot grow: the disk has F MiB free and database-min-free-space keeps K MiB of it (database size N MiB). Stopping.
+```
+
+(one of the two, once), then a `storage_full_stop` is posted to the chain's
+queue; the run loop is left, everything is destroyed in order, the store is
+closed, and the last line is
+
+```text
+[critical] Stopped because the database is full; see database-max-size and database-min-free-space
+```
+
+Exit status 1. The store opens again as it is and the node goes on once
+the limit is raised or the disk has room. On a filesystem that does not
+reserve blocks the node warns at start that a full disk can end it
+abruptly.
+
+### What the Rust node does (`src/storage_full.rs`)
+
+The same lines, severity and status. Two deliberate differences:
+
+* The callback is installed when the store is opened, so a refusal while
+  the node starts is reported the same way. The C++ installs it later and
+  ends such a start with the engine's text as an ordinary error.
+* The loop is left at the end of the turn in which the refusal was seen;
+  the C++ runs what was queued before the stop first.
+
+The numbers in the line are the engine's (`psitri::big::StorageFull`); the
+store's adapter used to fill them from the configuration.
+
+Not done: the start-up line still reports the configured bound and
+`database-max-size` as its cause whatever the engine says
+(`psitri_storage.rs` `usage()`: `disk_bound` false, `blocks_reserved`
+true), so the Rust node never prints the "does not reserve blocks" warning.
+
+## 4. Tests
+
+See `NOTES.md`, "Gap 12".
