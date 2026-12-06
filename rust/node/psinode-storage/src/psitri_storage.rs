@@ -118,6 +118,15 @@ pub struct DatabaseConfig {
     /// a C++ power-loss rebuild has no checksum to tell a whole flush from a
     /// partial one.
     pub allow_sync_without_checksums: bool,
+    /// Not in the C++. `false` (the default, and what a node runs with):
+    /// the local root is published without a flush whatever `sync` says.
+    /// `true`: each publication of the local root is flushed as `sync`
+    /// says before the call returns, so that a node-local row is on the
+    /// disk before what is written after it. For an offline tool whose
+    /// writes must become durable in the order they are made
+    /// (`psinode-rs-truncate-block-log`); a publication made without a
+    /// flush is not made durable by a later flushed one.
+    pub sync_local: bool,
 }
 
 impl DatabaseConfig {
@@ -133,6 +142,7 @@ impl DatabaseConfig {
             max_bytes: 0,
             min_free_bytes: 1 << 30,
             allow_sync_without_checksums: false,
+            sync_local: false,
         }
     }
 }
@@ -1093,11 +1103,17 @@ impl WriteSession {
         self.writable()?;
         if self.read.view.publish {
             state.invoke(|| {
-                // Published, never flushed: it becomes durable with the next
-                // flushed publication of the top root.
+                // Published without a flush, unless the store was opened
+                // with `sync_local` (an offline tool: see the field).
+                let sync = match state.config.sync {
+                    _ if !state.config.sync_local || state.temporary.load(Ordering::Relaxed) => psitri::SyncMode::None,
+                    Durability::None => psitri::SyncMode::None,
+                    Durability::Flush => psitri::SyncMode::Fsync,
+                    Durability::Full => psitri::SyncMode::Full,
+                };
                 Ok(state
                     .writer()?
-                    .set_root(LOCAL_ROOT_INDEX, &native(state, &source)?)?)
+                    .set_root_synced(LOCAL_ROOT_INDEX, &native(state, &source)?, sync)?)
             })?;
         } else {
             self.read.own(&source)?;

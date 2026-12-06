@@ -532,6 +532,11 @@ fn truncating_the_block_log() {
         let (system_context, _shared) = open_existing(&dir, OpenMode::ReadWrite);
         let chain = ForkDb::new(system_context).unwrap();
         assert_eq!(chain.get_log_start(), start);
+        // The bound the tool took for the last irreversible block is not
+        // above the block the node walks back to when it starts, and the
+        // log holds every block from there.
+        assert!(done.new_start <= done.irreversible, "{done:?}");
+        assert!(done.irreversible <= chain.commit_index(), "{done:?}: the node starts at {}", chain.commit_index());
         // (the head is past the snapshot: the capture ran on)
         assert_eq!(chain.get_head_state().block_num(), done.head);
         assert!(done.head >= snapshot);
@@ -785,8 +790,9 @@ fn the_program_writes_the_file_and_gzip_inflates_to_it() {
 }
 
 /// The program killed in the middle (it aborts itself at a named point, as
-/// a `kill -9` there would end it): after the row is written, and after
-/// the first stored state is rewritten. The store was not closed, so the
+/// a `kill -9` there would end it): after the row is written, after the
+/// first stored state is rewritten, and after the head's state is stored
+/// but before the head is published. The store was not closed, so the
 /// program refuses it until a node has opened (and so recovered) it; the
 /// node then knows where its log starts, the snapshot file is the same
 /// file, and the program run again finishes the truncation.
@@ -794,7 +800,7 @@ fn the_program_writes_the_file_and_gzip_inflates_to_it() {
 fn a_truncation_killed_in_the_middle_is_finished_by_the_next_run() {
     let Some(kept) = kept() else { return };
     let program = env!("CARGO_BIN_EXE_psinode-rs-truncate-block-log");
-    for point in ["row", "state:1"] {
+    for point in ["row", "state:1", "head"] {
         let scratch = tempfile::tempdir().unwrap();
         let dir = node_copy(&kept, "a", scratch.path());
         let light = Options { blocks: false, gzip: false };

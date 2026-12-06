@@ -229,6 +229,11 @@ fn a_good_block_refused_for_space_is_accepted_after_space_is_made() {
                 panic!("a full store is not a consensus failure (root ahead: {root_ahead})");
             };
             assert!(error.to_string().contains("not executed, the store is full"), "{error}");
+            // The error is typed, and the fork database says which block
+            // it was: what the node stops on.
+            assert!(error.is_storage_full(), "{error:?}");
+            assert_eq!(c.db.refused_for_space().map(|r| r.0), Some(id_of(&chain[3])));
+            assert!(c.db.last_rejected.is_none(), "not a rejected block");
             assert_eq!(c.accepted(), [2, 3, 4], "root ahead: {root_ahead}");
             assert_eq!(c.head_num(), 4);
             assert_eq!(c.executed(5), 1, "one attempt, root ahead: {root_ahead}");
@@ -302,6 +307,9 @@ fn a_bad_block_that_met_a_full_store_is_never_accepted() {
             // store's, so it is invalid as a bad block always is, with
             // everything on it. A full store does not shelter it.
             c.script.borrow_mut().fills.clear();
+            // (the store is still full: another write is refused)
+            assert!(write_a_mebibyte(&c.db.system_context().shared_database, 2_000_000)
+                .is_err_and(|e| psinode_native::Error::from(e).is_storage_full()));
             if root_ahead {
                 assert_eq!(c.switch(), Err(ForkError::ConsensusFailure));
             } else {

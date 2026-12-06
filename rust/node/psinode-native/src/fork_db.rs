@@ -890,6 +890,20 @@ pub type TestExecutor = Box<dyn Fn(&BlockHeaderState, &SignedBlock) -> Result<Co
 /// C++; a consensus failure stops everything.
 pub type OnAcceptBlock<'a> = &'a mut dyn FnMut(&mut ForkDb, &BlockHeaderState) -> ForkResult<()>;
 
+/// How the execution of one block ended ([`ForkDb::execute_block`]).
+enum Executed {
+    /// Executed (now or before): its state is set.
+    Accepted,
+    /// It failed as a block: it is to be marked invalid with what builds
+    /// on it.
+    Invalid,
+    /// The store refused a write of this block's own execution for lack of
+    /// room: the error is the typed one the write failed with
+    /// ([`Error::StorageFull`]), carried here by the block's failure
+    /// ([`BlockFailure`]). Nothing is known about the block.
+    NoRoom(Error),
+}
+
 /// C++ `ForkDb`. Block production (plan T23) is the section "Block
 /// production" below.
 ///
@@ -937,9 +951,12 @@ pub struct ForkDb {
     block_id_cache: RefCell<BTreeMap<BlockNum, Checksum256>>,
     /// The last block that failed execution and why (the C++ only logs it).
     pub last_rejected: Option<(Checksum256, String)>,
-    /// The block whose execution the store refused for lack of room
-    /// (`Error::StorageFull`), from `execute_block` to `execute_fork`.
-    refused_for_space: Option<Checksum256>,
+    /// The last block that was not executed because the store refused a
+    /// write of its own execution for lack of room (`Error::StorageFull`),
+    /// and the engine's text. It is not invalid and the node cannot go on:
+    /// whoever runs the fork database stops (psinode `storage_full.rs`).
+    /// Read with [`ForkDb::refused_for_space`].
+    refused_for_space: Option<(Checksum256, String)>,
     /// Counters for whoever reports on the node.
     pub blocks_executed: u64,
     /// Rust only: catch-up (see [`ForkDb::execute_fork`]). On unless a
@@ -1729,10 +1746,10 @@ impl ForkDb {
         id: &Checksum256,
         on_accept_block: OnAcceptBlock<'_>,
         store_revision: bool,
-    ) -> ForkResult<bool> {
+    ) -> ForkResult<Executed> {
         let state = self.states[id].clone();
         if state.revision.is_some() {
-            return Ok(true);
+            return Ok(Executed::Accepted);
         }
         let text = block_text(&state.info.header, id);
         let prev_state = self.states[prev].clone();
@@ -1806,15 +1823,20 @@ impl ForkDb {
                     }
                 }
                 log::info!(target: "block", "{text}: Accepted block");
-                Ok(true)
+                Ok(Executed::Accepted)
             }
             Err(e) => {
                 log::warn!(target: "block", "{text}: {e}");
+                // The error is this block's own (`BlockFailure::error`, or
+                // the test executor's), and whether the store had no room
+                // is its type: not a flag of the store, which a refused
+                // write of anything else on any thread would set, and not
+                // its text, which a service can make.
                 if e.is_storage_full() {
-                    self.refused_for_space = Some(*id);
+                    return Ok(Executed::NoRoom(e));
                 }
                 self.last_rejected = Some((*id, e.to_string()));
-                Ok(false)
+                Ok(Executed::Invalid)
             }
         }
     }
@@ -1847,7 +1869,7 @@ impl ForkDb {
     /// found with a signature that does not verify: nothing of the path
     /// has been executed then, and the caller rejects it and what builds
     /// on it (the path that is left is settled when it is executed).
-    fn verify_path(&mut self, from: &Checksum256, path: &[(BlockNum, Checksum256)]) -> Option<(BlockNum, Checksum256)> {
+    fn verify_path(&mut self, from: &Checksum256, path: &[(BlockNum, Checksum256)]) -> Option<(BlockNum, Checksum256, Error)> {
         if self.test_executor.is_some() || !self.catch_up {
             return None;
         }
@@ -1869,10 +1891,12 @@ impl ForkDb {
                     let signature = &self.blocks[&id].block.signature;
                     if let Err(e) = validate_block_signature(&self.system_context, prev, &state.info, signature) {
                         log::warn!(target: "block", "{}: {e}", block_text(&state.info.header, &id));
-                        self.last_rejected = Some((id, e.to_string()));
                         // What was to be stood for by this block or what
                         // follows it is not settled.
-                        return Some((num, id));
+                        if !e.is_storage_full() {
+                            self.last_rejected = Some((id, e.to_string()));
+                        }
+                        return Some((num, id, e));
                     }
                     self.signatures_verified += 1;
                     self.signature_settled.insert(id);
@@ -1919,7 +1943,14 @@ impl ForkDb {
                     let signature = &self.blocks[id].block.signature;
                     if let Err(e) = validate_block_signature(&self.system_context, prev, &state.info, signature) {
                         log::warn!(target: "block", "{}: {e}", block_text(&state.info.header, id));
-                        self.last_rejected = Some((*id, e.to_string()));
+                        if e.is_storage_full() {
+                            // Not a bad signature: the block goes (it is
+                            // not marked, and comes again from a peer) and
+                            // the node is told that it has no room.
+                            self.refused_for_space = Some((*id, e.to_string()));
+                        } else {
+                            self.last_rejected = Some((*id, e.to_string()));
+                        }
                         bad.insert(*id);
                         continue;
                     }
@@ -2022,8 +2053,12 @@ impl ForkDb {
         let last_moving = if moving >= CATCH_UP_MIN { irreversible } else { 0 };
         // Signatures (catch-up): settled for the whole path before any of
         // it is executed.
-        if let Some((num, id)) = self.verify_path(&prev, &path) {
+        if let Some((num, id, error)) = self.verify_path(&prev, &path) {
             self.by_blocknum_index.split_off(&num);
+            if error.is_storage_full() {
+                // (nothing of the path was executed: the head is as it was)
+                return Err(self.no_room(&id, error));
+            }
             self.blacklist_subtree(&id);
             return Ok(false);
         }
@@ -2047,21 +2082,18 @@ impl ForkDb {
             let slice_ends = run && self.may_slice && i + 1 < blocks && started.elapsed() >= self.slice_time;
             // Below the last irreversible block of the path: not stored.
             let store = num >= last_moving || slice_ends;
-            if !self.execute_block(&prev, &id, on_accept_block, store)? {
-                // The head is the block before: published now if it was
-                // not (whether or not its state was stored: a block with a
-                // scheduled snapshot is, without being published).
+            match self.execute_block(&prev, &id, on_accept_block, store)? {
+                Executed::Accepted => {}
                 // A block whose own execution the store refused for lack
-                // of room (the typed error, `Error::StorageFull`: not a
-                // text, and nothing a peer can make) is not known to be a
-                // bad block: it is not marked invalid and no other fork
-                // is tried; the error goes back to the node, which is
-                // stopping (psinode `storage_full.rs`). A block that fails
-                // for any other reason is invalid as always, whether or
-                // not the store is full.
+                // of room is not known to be a bad block: it is not marked
+                // invalid and no other fork is tried; the typed error goes
+                // back to the node, which stops (psinode `run.rs`,
+                // `storage_full.rs`). Only this arm does that: a block that
+                // fails for any other reason is invalid as always, whether
+                // or not the store is full or was ever found full.
                 // (C++: it is marked, and a node with one way forward
                 // ends with "no viable head block".)
-                if self.refused_for_space.take() == Some(id) {
+                Executed::NoRoom(error) => {
                     self.by_blocknum_index.split_off(&num);
                     self.head = prev;
                     if !prev_published {
@@ -2069,16 +2101,21 @@ impl ForkDb {
                         // the head it had stored)
                         let _ = self.publish_unstored(&prev, &mut events);
                     }
-                    let text = block_text(&self.states[&id].info.header, &id);
-                    return Err(Error::msg(format!("{text}: not executed, the store is full")).into());
+                    return Err(self.no_room(&id, error));
                 }
-                if !prev_published {
-                    self.publish_unstored(&prev, &mut events)?;
+                Executed::Invalid => {
+                    // The head is the block before: published now if it
+                    // was not (whether or not its state was stored: a block
+                    // with a scheduled snapshot is, without being
+                    // published).
+                    if !prev_published {
+                        self.publish_unstored(&prev, &mut events)?;
+                    }
+                    self.by_blocknum_index.split_off(&num);
+                    self.blacklist_subtree(&id);
+                    self.head = prev;
+                    return Ok(false);
                 }
-                self.by_blocknum_index.split_off(&num);
-                self.blacklist_subtree(&id);
-                self.head = prev;
-                return Ok(false);
             }
             if store {
                 let revision = self.states[&id].revision.clone().expect("executed");
@@ -2107,6 +2144,24 @@ impl ForkDb {
             prev_published = store;
         }
         Ok(true)
+    }
+
+    /// The end of a call that met a block the store had no room for: the
+    /// block is remembered ([`ForkDb::refused_for_space`]) and the error
+    /// that goes back is typed (`Error::is_storage_full`), with the
+    /// engine's text after the block's.
+    fn no_room(&mut self, id: &Checksum256, error: Error) -> ForkError {
+        let text = block_text(&self.states[id].info.header, id);
+        self.refused_for_space = Some((*id, error.to_string()));
+        ForkError::Other(Error::StorageFull(format!("{text}: not executed, the store is full: {error}")))
+    }
+
+    /// The last block that was not executed because the store had no room
+    /// for it, with the engine's text. Such a block is not invalid and is
+    /// not skipped: the node has no way forward until it has room, and
+    /// stops.
+    pub fn refused_for_space(&self) -> Option<&(Checksum256, String)> {
+        self.refused_for_space.as_ref()
     }
 
     /// C++ `publishUiEvents`. A block's events are given to the node's hub

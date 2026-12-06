@@ -43,21 +43,35 @@
 //! A stop at any point is harmless, by the order of the writes: the row
 //! first (a node that says its log starts at `START` and still has older
 //! blocks serves a snapshot where it could have served blocks), then one
-//! stored state at a time, the head last. The command run again finishes
+//! stored state at a time, the head last (its state under its id, then the
+//! published head). The command run again finishes
 //! what a stopped run left (a state with nothing below `START` to remove
 //! is not written).
 //!
-//! That order is also the order in which the writes become durable. The
-//! store is opened for this run with every publication of a state flushed
-//! (`Durability::Flush`, whatever `database-sync` the node runs with). The
-//! row is node-local, and the store's rule for node-local data is that it
-//! becomes durable with the next flushed publication: so the row reaches
-//! the disk with the first rewritten state, never after it. After a power
-//! loss the store holds the row and the first k rewritten states, for some
-//! k, or nothing of the run: no state without its blocks while the row
-//! says they are there. (A process that is killed loses nothing that was
-//! written: `tests/create_snapshot.rs` kills the program after the row and
-//! after the first state.)
+//! That order is also the order in which the writes reach the disk. For a
+//! run that writes, the store is opened so that every commit is flushed
+//! before the call that made it returns, whatever `database-sync` the node
+//! runs with: the row's (`DatabaseConfig::sync_local`: the node-local root
+//! is otherwise published without a flush, and such a publication is not
+//! made durable by a later flushed one) and each state's
+//! (`Durability::Flush`). The row is therefore on the disk before the first
+//! state is rewritten, and each state before the next. What a stop can
+//! leave, whether the process is killed or the machine stops:
+//!
+//! | Stopped | The store holds | A node on it | The command again |
+//! |---|---|---|---|
+//! | before the row | what it held | as before | truncates |
+//! | after the row, before any state | the row; every block | serves a snapshot to a peer behind `START` where it could have sent blocks | removes the blocks |
+//! | after k states | the row; k states without the blocks below `START` | the same | removes them from the rest |
+//! | after the head's state, before the head is published | the row; every state rewritten; the published head with every block | the same | publishes the head |
+//!
+//! There is no state in which a stored state lacks blocks that the row
+//! says the log has. `tests/create_snapshot.rs` kills the program after the
+//! row and after the first state, has a node open the store, and runs the
+//! command again. A loss of power is not tried (it cannot be on a
+//! developer's machine); the store is opened without commit checksums
+//! (the Rust engine writes none), so after one the engine's recovery, not
+//! this tool, decides which flushed commits it trusts.
 //!
 //! An error before the row is written changed nothing, and says so. An
 //! error after it says that the truncation had begun and how to finish.
@@ -113,6 +127,9 @@ pub enum AbortAfter {
     Row,
     /// This many stored states are rewritten and flushed.
     States(usize),
+    /// Every state is rewritten and flushed, the head's under its id too;
+    /// the head itself is not published yet.
+    HeadState,
 }
 
 /// What was done (or, for a dry run, would be).
@@ -366,7 +383,21 @@ pub fn truncate_block_log(shared: &SharedDatabase, options: Options) -> Result<T
              (The producers sign snapshots when transact::setSnapTime is set.)",
         );
     };
-    let irreversible = head.header.commitNum;
+    // The last irreversible block as this store has it: what the head's
+    // header names, and not above the oldest block the node reads when it
+    // starts (it walks back from the head for as long as the state of the
+    // block before is stored, and reads each of those blocks from the log).
+    let mut irreversible = head.header.commitNum.min(head_num);
+    {
+        let mut previous = head.header.previous;
+        while let Some(revision) = native(shared.get_revision(&writer, &previous))? {
+            let Some(before) = status_of(shared, &revision)?.and_then(|status| status.head) else {
+                break;
+            };
+            irreversible = irreversible.min(before.header.blockNum);
+            previous = before.header.previous;
+        }
+    }
     let new_start = start_for(options.start, snapshot, irreversible)?;
     let mut result = Truncated {
         head: head_num,
@@ -401,7 +432,10 @@ pub fn truncate_block_log(shared: &SharedDatabase, options: Options) -> Result<T
             return refuse(format!("The stored state of block {} has no head", psibase::get_block_num(id)));
         };
         keep.add(&consensus_change_steps(&changes, &status, state_head.header.blockNum + 1));
-        states.push((*id, revision));
+        // The head as it is published: after a run that was stopped
+        // between storing the head's state and publishing it, the state
+        // under the id is done and the published one is not.
+        states.push((*id, if *id == head.blockId { head_revision.clone() } else { revision }));
     }
     result.headers_kept = keep.headers.iter().copied().filter(|num| *num < new_start).collect();
     result.states = states.len();
@@ -446,6 +480,9 @@ pub fn truncate_block_log(shared: &SharedDatabase, options: Options) -> Result<T
             result.proofs_removed = counts.proofs_removed;
             result.bytes_removed = counts.bytes_removed;
             if let Some(revision) = revision {
+                if options.abort_after == Some(AbortAfter::HeadState) {
+                    std::process::abort();
+                }
                 native(shared.set_head(&writer, revision)).map_err(begun)?;
             }
         }
@@ -471,6 +508,9 @@ pub fn truncate_block_log_dir(database: &Path, options: Options) -> Result<Trunc
         // loss in the middle leaves what a stop at that point leaves.
         config.sync = psinode_storage::Durability::Flush;
         config.allow_sync_without_checksums = true;
+        // (the row's commit too: it is node-local, and not flushed
+        // otherwise)
+        config.sync_local = true;
     }
     let mode = if options.dry_run { OpenMode::ReadOnly } else { OpenMode::ReadWrite };
     let shared =

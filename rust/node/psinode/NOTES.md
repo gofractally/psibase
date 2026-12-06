@@ -4286,10 +4286,22 @@ Against the C++ build of this checkout (`~/psibase-rs-snap-build/cmake`),
 | `rust-node-live-storage-full` alone, three times, at `5121b037f` | 3 of 3, 48 to 51 s each |
 | second, at `5121b037f` | **28 of 28**, 3,568 s; `rust-node-crates` (with `PSINODE_REQUIRE=1`, so `tests/create_snapshot.rs` and `tests/storage_full.rs` ran against this build's captures and C++ programs) 368 s, `rust-node-live-snapshot-make` 182 s, `rust-node-live-storage-full` 48 s |
 
+### After the review (2026-12-06, branch `claude/rs-gap-snapshot-finish`)
+
+| Item | Change | Test |
+|---|---|---|
+| a full store and a failing block | the arm "not invalid, stop" is taken by the block's own typed error, not by a flag of the store (removed) | `psinode-native/tests/fork_db_full_store.rs` (3): a good block refused for space, a bad block while the store is full, a bad block below an irreversible block; `storage_full.rs` unit test of `Watch::block_refused` |
+| truncation: the bound | the lower of the snapshot block and the last irreversible block | `truncate_block_log::tests::the_start_is_bounded_...`; `tests/create_snapshot.rs` `truncating_the_block_log` against `ForkDb`'s start |
+| truncation: memory | the log is walked a row at a time | the same tests |
+| truncation: a stop in the middle | every commit flushed in order (`sync_local`); the program killed at three points | `tests/create_snapshot.rs` `a_truncation_killed_in_the_middle_is_finished_by_the_next_run` |
+| the snapshot file | `fsync` of the file, rename, `fsync` of the directory | `the_program_writes_the_file_and_gzip_inflates_to_it` (the path; a power loss is not tried) |
+| gofractally/psibase#2424 | both loaders ask for `(n + 2) / 3` | `doc/consensus/vectors/snapshot-signature-threshold.json`, read by `libraries/net/test/test_vectors.cpp` and `tests/snapshot_threshold_vector.rs` |
+
 ### Not verified
 
-* Which loop executed the refused block again and again before
-  `5121b037f`: not traced. The cut is where the block fails; the phase
+* (Traced since: `ForkDb::async_switch_fork`'s own loop, see
+  `psinode-native/tests/fork_db_full_store.rs`.) Which loop executed the refused block again and again before
+  `5121b037f`: not traced at the time. The cut is where the block fails; the phase
   passed 4 of 4 times since, and had passed once before the fix too.
 * Linux. Everything was run on macOS (arm64) only.
 * `psinode-rs-create-snapshot` on a directory a node is running on (the

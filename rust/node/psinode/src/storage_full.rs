@@ -51,6 +51,12 @@ pub fn message(info: &FullInfo) -> String {
     }
 }
 
+/// The line for a block that had no room when the store's callback had not
+/// reported the refusal (Rust only).
+pub fn block_refused_message(block: &str, why: &str) -> String {
+    format!("Block {block} was not executed because the database is full ({why}). Stopping.")
+}
+
 /// Whether a write of this run was refused for lack of room.
 #[derive(Clone)]
 pub struct Watch {
@@ -80,6 +86,20 @@ impl Watch {
 
     pub fn seen(&self) -> bool {
         self.seen.load(Ordering::SeqCst)
+    }
+
+    /// The fork database did not execute a block because the store had no
+    /// room for it (`ForkDb::refused_for_space`: the block's own typed
+    /// error). The node stops for that whether or not the store's callback
+    /// ran: a block that is neither executed nor invalid would otherwise
+    /// be tried again each time a peer sends it. Says so once if the
+    /// callback had not.
+    pub fn block_refused(&self, block: &str, why: &str) {
+        if self.seen.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        crate::logging::critical("psinode", &block_refused_message(block, why));
+        self.wake.notify_one();
     }
 
     /// Ends when a write has been refused: for the loop's `select!`, so
@@ -138,6 +158,33 @@ mod tests {
             message(&info),
             "The database cannot grow: the disk has 1500 MiB free and database-min-free-space keeps 1024 MiB of it (database size 300 MiB). Stopping."
         );
+    }
+
+    /// A block the fork database had no room for stops the node also when
+    /// the store's callback did not run (no callback installed at the time
+    /// of the refusal): the watch is told by the loop, once.
+    #[test]
+    fn a_block_refused_for_space_is_seen_without_the_callback() {
+        let watch = Watch {
+            seen: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new(tokio::sync::Notify::new()),
+        };
+        assert!(!watch.seen());
+        watch.block_refused("0000002a", "store full");
+        assert!(watch.seen());
+        // again: nothing more
+        watch.block_refused("0000002a", "store full");
+        assert!(watch.seen());
+        assert_eq!(
+            block_refused_message("0000002a", "store full"),
+            "Block 0000002a was not executed because the database is full (store full). Stopping."
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), watch.refused())
+                .await
+                .expect("the loop's wait ends");
+        });
     }
 
     #[test]
