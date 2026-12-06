@@ -4,5 +4,15 @@
         "service": "accounts",
         "method": "init",
         "data": {}
+    },
+    {
+        "sender": "accounts",
+        "service": "accounts",
+        "method": "newAccount",
+        "data": {
+            "name": "guest",
+            "authService": "auth-none",
+            "mode": 1
+        }
     }
 ]

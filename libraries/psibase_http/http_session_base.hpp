@@ -63,11 +63,16 @@ namespace psibase::http
 
       void do_close();
       void close_on_error();
+      // The server is stopping (gofractally/psibase#2280)
+      void close_if_idle();
 
       boost::beast::flat_buffer                  buffer;
       std::unique_ptr<boost::asio::steady_timer> _timer;
       bool                                       _closed = false;
       bool                                       _moved  = false;
+      // The server is stopping: the connection is closed as soon as it has
+      // no request to answer.
+      bool                                       _stopping = false;
       std::chrono::steady_clock::time_point      _expiration;
 
       // The parser is stored in an optional container so we can
@@ -86,6 +91,14 @@ namespace psibase::http
       std::optional<std::tuple<scoped_attribute, scoped_attribute, scoped_attribute>> request_attrs;
 
      public:
+      // The server is stopping (server_state::shutdown_connections). A
+      // connection that is waiting for a request is closed now, as its idle
+      // timer would close it later; one that has a request to answer is
+      // closed when the reply has been written. Without this the server's
+      // threads run until the idle timer of every open connection has
+      // fired, and the node's exit waits for them.
+      static void close(std::shared_ptr<http_session_base>&& self, bool restart);
+
       bool pause_read = false;
 
       // Node-local statistics (gofractally/psibase#2396): when the request

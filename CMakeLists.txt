@@ -601,6 +601,8 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Accounts.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Accounts-schema.json
         SERVER accounts+1
+        # Starts the service and creates the `guest` account, which uses
+        # auth-none (gofractally/psibase#2307; doc/src/default-apps/accounts.md)
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/postinstall.json
     SERVICE accounts+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RAccounts.wasm
@@ -929,8 +931,6 @@ psibase_package(
     SERVICE auth-sig+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RAuthSig.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RAuthSig-schema.json
-    # Creates the `guest` account: packages/system/AuthSig/include/services/system/GuestAccount.hpp
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/postinstall.json
     DEPENDS wasm
     PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "VerifyK1(^${PSIBASE_VERSION}.0)" "VerifyR1(^${PSIBASE_VERSION}.0)" "VerifyBr1(^${PSIBASE_VERSION}.0)"
 )

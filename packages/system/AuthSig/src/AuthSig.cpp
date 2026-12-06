@@ -317,37 +317,6 @@ namespace SystemService
          eraseRecoveryRequests(sender);
       }
 
-      void AuthSig::initKeys(psibase::AccountNumber account, KeySpec owner, KeySpec active)
-      {
-         check(getSender() == getReceiver(), "only auth-sig itself may give an account keys");
-         check(to<Accounts>().getAuthOf(account) == AuthSig::service,
-               "account does not use auth-sig");
-         auto ownerKey  = resolve(std::move(owner));
-         auto activeKey = resolve(std::move(active));
-         auto authTable = open<AuthTable>(KvMode::readWrite);
-         if (auto existing = authTable.getIndex<0>().get(account))
-         {
-            // Never a way to change a record: only to find it as it would
-            // have been written. The comparison is of the keys and the
-            // partner and must stay that: the rest of a record moves by
-            // other actions (nextRequestId with each recovery request, the
-            // state and its times), and a package's postinstall sends this
-            // action again at every upgrade. Comparing the whole record
-            // would make an upgrade fail for an account that is still
-            // exactly whose it was.
-            check(existing->owner == ownerKey && existing->active == activeKey &&
-                      !existing->partner.has_value(),
-                  "account already has keys");
-            return;
-         }
-         authTable.put(AuthRecord{
-             .account = account,
-             .owner   = std::move(ownerKey),
-             .active  = std::move(activeKey),
-         });
-         eraseRecoveryRequests(account);
-      }
-
       void AuthSig::setActive(KeySpec active)
       {
          auto own = loadOwn();
