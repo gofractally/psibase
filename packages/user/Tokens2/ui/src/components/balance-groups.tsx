@@ -55,7 +55,7 @@ const SMALL = "h-7 rounded-xl px-2.5 text-xs";
 
 /** The columns of a group's table on a wide window. */
 const COLUMNS =
-    "lg:grid-cols-[7.5rem_minmax(0,1fr)_8.5rem_minmax(0,1.5fr)]";
+    "lg:grid-cols-[7.5rem_minmax(0,1fr)_8.5rem_minmax(0,1.9fr)]";
 
 export type RowHandlers = {
     /** A command is running: nothing else is started. */
@@ -270,7 +270,7 @@ const Heading = ({
                 </span>
             )}
         </h3>
-        <span className="text-right tabular-nums">
+        <span className="ml-auto text-right tabular-nums">
             {children ?? (
                 <b
                     className={large ? "text-3xl tracking-tight" : "text-base"}
@@ -295,7 +295,12 @@ const Rows = ({ group, handlers }: { group: Group; handlers: RowHandlers }) =>
         group.empty === "" ? null : (
             <p
                 className="text-muted-foreground mt-1 text-sm"
-                data-testid="group-empty"
+                // (The names these two lines had on the addresses page.)
+                data-testid={
+                    group.id === "held-by-you"
+                        ? "none-held-for-others"
+                        : "none-held-for-me"
+                }
             >
                 {group.empty}
             </p>
@@ -304,7 +309,7 @@ const Rows = ({ group, handlers }: { group: Group; handlers: RowHandlers }) =>
         <div className="mt-1.5" data-testid="group-rows">
             <div
                 className={cn(
-                    "text-muted-foreground hidden gap-x-3 pb-1 text-[11px] font-medium uppercase tracking-wider lg:grid",
+                    "text-muted-foreground hidden gap-x-3 pb-1 text-xs font-medium lg:grid",
                     COLUMNS,
                 )}
                 data-testid="group-columns"

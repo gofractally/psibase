@@ -1445,7 +1445,7 @@ impl Wallet {
                     .token_rows()
                     .iter()
                     .flat_map(|r| &r.actions)
-                    .find(|a| a.draft.kind == api::draft::BETWEEN && a.draft.option == api::between::WITHDRAW)
+                    .find(|a| a.draft.kind == api::draft::WITHDRAW || (a.draft.kind == api::draft::BETWEEN && a.draft.option == api::between::WITHDRAW))
                     .map(|a| a.draft.clone());
                 // What the row the selection is on lets the user do, each
                 // by the key the screen says.

@@ -596,8 +596,15 @@ await step("b4", "B accepts it in the wallet tab: the home page's card shows the
     // the transfer is accepted.
     await nav(bWallet, "Wallet");
     await main(bWallet).locator('[data-testid="banner"]').click();
-    await main(bWallet).locator('[data-testid="waiting-for-you"]').getByRole("button", { name: "Accept" }).click();
-    await toast(bWallet, "Accepted");
+    // (What waits is a row under HELD FOR YOU on the token's screen; its
+    // button is "Claim", or for a token not accepted yet "Accept <token>'s
+    // terms to claim"; either opens the wallet's form, whose button does it.)
+    const waitingRow = main(bWallet).locator('[data-testid="group"][data-group="held-for-you"] [data-testid="address-row"][data-what="waiting"]').first();
+    await waitingRow.getByRole("button", { name: /^(Claim|Accept .+'s terms to claim)$/ }).click();
+    const claim = bWallet.getByRole("dialog").locator('[data-testid="form-submit"]');
+    await claim.waitFor({ timeout: T });
+    await claim.click();
+    await toast(bWallet, "It is in your balance");
     const line = tokensCard(page).locator(".line", { hasText: `Token #${token}` });
     await line.waitFor({ timeout: 60000 });
     check((await line.locator("dd").innerText()).trim() === "25.5000", `the card says ${await line.innerText()}`);

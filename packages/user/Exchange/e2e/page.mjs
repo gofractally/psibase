@@ -300,11 +300,17 @@ const throughWallet = async (way, token, amount, { accept = false } = {}) => {
         const said = (await waits.innerText()).replace(/\s+/g, " ");
         expect((await page.locator('button[type="submit"]').filter({ hasText: /^Deposit/ }).count()) === 0, "a deposit is offered while the balance is empty");
         await waits.getByRole("link").click();
-        // (A token the account has not accepted: the wallet's button accepts it and claims the payment in one press,
+        // (A token the account has not accepted: the wallet accepts it and claims the payment in one transaction,
         // "Accept token and claim". Nothing is accepted for an account by anybody else, a sign-up included:
         // gofractally/psibase#2404. This walk never spends the person's PSI, so their welcome payment is left waiting.)
-        await page.locator('[data-testid="waiting-for-you"]').getByRole("button", { name: /^(Accept token and claim|Agree and accept|Accept)$/ }).click();
-        await page.locator("[data-sonner-toast]").filter({ hasText: "Accepted" }).first().waitFor({ timeout: 60000 });
+        // (The wallet's token screen shows what waits as a row under HELD FOR YOU; its button is "Claim", or, for a
+        // token not accepted, "Accept <token>'s terms to claim"; either opens the wallet's form, whose button does it.)
+        const waitingRow = page.locator('main [data-testid="group"][data-group="held-for-you"] [data-testid="address-row"][data-what="waiting"]').first();
+        await waitingRow.getByRole("button", { name: /^(Claim|Accept .+'s terms to claim)$/ }).click();
+        const claim = page.getByRole("dialog").locator('[data-testid="form-submit"]');
+        await claim.waitFor({ timeout: 30000 });
+        await claim.click();
+        await page.locator("[data-sonner-toast]").filter({ hasText: "It is in your balance" }).first().waitFor({ timeout: 60000 });
         await page.goBack();
         await waits.waitFor({ state: "detached", timeout: 30000 });
         accepted = `the wallet said "${said.slice(0, 90)}…", accepted on the token's screen; `;

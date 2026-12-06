@@ -19,17 +19,23 @@ for a confirmation or a passphrase: the client does, before it signs.
 | `src/lib.rs` | the state (the pages loaded, the selection, the form), keys and mouse, the plugin's events |
 | `src/draw.rs` | drawing that state with ratatui; changes nothing |
 
-Screens: `1` Balances (live), `Enter` a token's details, `2` Waiting (`a`
-accept, `d` decline, `c` take back), `3` Activity (paged history), `4`
-Requests; `s` the send form; `:` a command line (`:send bob 5 psi lunch`,
+Screens: `1` Balances (live: the user's tokens, each with its three
+figures: yours, held for you, held by you), `Enter` a token's screen: ITS
+BALANCES IN THREE GROUPS (YOURS; HELD FOR YOU, by trustee; HELD BY YOU FOR
+OTHERS, by beneficiary), each a table of the other account, the name, the
+amount and what the row's terms let the user do; `↑↓` step through the
+rows, the row's actions are done by the keys the line below says, `i`
+shows the token's facts, and after a form the token's screen comes back;
+`2` Waiting (`a` accept, `d` decline, `c` take back), `3` Activity (paged
+history), `4` Requests; `s` the send form; `:` a command line (`:send bob 5 psi lunch`,
 `:burn 1 psi`, `:accept psi`, `:watch 3`, `:token psi`, `:q`); `q` leaves.
 The mouse selects a row, switches tabs, scrolls.
 
 ## Whose words
 
 The plugin's. Rows, sentences, forms, refusals, receipts and the liveness
-line are what `accounts`, `waiting_rows`, `activity`, `form`, `place`,
-`home` and `liveness` answer; this view lays them out and gives them keys.
+line are what `figures`, `groups`, `accounts`, `waiting_rows`, `activity`,
+`form`, `place`, `home` and `liveness` answer; this view lays them out and gives them keys.
 Its own: the key hints, the tables' headings, the command line (a
 command's words are its form's fields, in the form's order; `open
 <address>` reads an address of the wallet's), and the screens the plugin
@@ -37,7 +43,10 @@ does not answer display-ready yet (the issuer's and permissions' tables,
 the approval of another app's request, a token's facts).
 
 `tests/screen.rs` draws every case of
-`../client-plugin/tests/view-cases.json` and looks for every text of its
+`../client-plugin/tests/view-cases.json` (of `groups`: also each row with
+the selection on it, for its `says_when_open` and the keys of its
+actions; of `rows`: the sub-accounts, the one list of accounts this view
+still makes) and looks for every text of its
 `says`, and of its `says_among_tokens` (every list here is of several
 tokens, so the token's name stands beside each figure). The status line
 shows the liveness's whole `text`, by this view's choice: what it is held

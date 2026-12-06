@@ -24187,135 +24187,7 @@
       ]
     },
     {
-      "name": "a row's action: Withdraw all (Holding · type 17, what apps hold for the account: one it may withdraw from, one only the app moves)",
-      "asked": {
-        "kind": "between",
-        "token": 1,
-        "token_text": "1",
-        "account": "",
-        "beneficiary": "",
-        "amount": "3.0000",
-        "memo": "",
-        "name": "",
-        "other": "",
-        "type_text": "",
-        "tag": "",
-        "each": "",
-        "total": "",
-        "days": "",
-        "option": "withdraw",
-        "second": "3.0000",
-        "from": {
-          "trustee": "bridge",
-          "beneficiary": "alice",
-          "kind": 17,
-          "tag": "",
-          "name": ""
-        },
-        "to": {
-          "trustee": "alice",
-          "beneficiary": "alice",
-          "kind": 0,
-          "tag": "",
-          "name": ""
-        },
-        "require_ack": false,
-        "from_now_on": false,
-        "fixed": [
-          "amount"
-        ]
-      },
-      "form": {
-        "kind": "between",
-        "title": "Withdraw",
-        "fields": [
-          {
-            "name": "amount",
-            "label": "Amount",
-            "unit": "PSI",
-            "value": "3.0000",
-            "placeholder": "1,250.5000",
-            "problem": "",
-            "optional": false,
-            "choices": [],
-            "fixed": true
-          },
-          {
-            "name": "memo",
-            "label": "Memo (optional)",
-            "unit": "",
-            "value": "",
-            "placeholder": "",
-            "problem": "",
-            "optional": true,
-            "choices": [],
-            "fixed": null
-          }
-        ],
-        "note": "Into your balance, out of what @bridge holds for you. It leaves only all at once.",
-        "caution": "",
-        "problem": "",
-        "confirm": [],
-        "action": "Withdraw",
-        "doing": "Withdrawing",
-        "done": "It is in your balance",
-        "failed": "Could not withdraw",
-        "ready": true,
-        "draft": {
-          "kind": "between",
-          "token": 1,
-          "token_text": "1",
-          "account": "",
-          "beneficiary": "",
-          "amount": "3.0000",
-          "memo": "",
-          "name": "",
-          "other": "",
-          "type_text": "",
-          "tag": "",
-          "each": "",
-          "total": "",
-          "days": "",
-          "option": "withdraw",
-          "second": "3.0000",
-          "from": {
-            "trustee": "bridge",
-            "beneficiary": "alice",
-            "kind": 17,
-            "tag": "",
-            "name": ""
-          },
-          "to": {
-            "trustee": "alice",
-            "beneficiary": "alice",
-            "kind": 0,
-            "tag": "",
-            "name": ""
-          },
-          "require_ack": false,
-          "from_now_on": false,
-          "fixed": [
-            "amount"
-          ]
-        },
-        "offers": [],
-        "names": [
-          "bridge"
-        ],
-        "asks": null,
-        "decline": null
-      },
-      "says": [
-        "Withdraw",
-        "Amount",
-        "3.0000",
-        "Memo (optional)",
-        "Into your balance, out of what @bridge holds for you. It leaves only all at once.",
-        "Withdraw"
-      ]
-    },
-    {
-      "name": "a row's action: Deposit more (Holding · type 17, what apps hold for the account: one it may withdraw from, one only the app moves)",
+      "name": "a row's action: Deposit more (deal-7 · type 20, what apps hold for the account: one it may withdraw from, one only the app moves)",
       "asked": {
         "kind": "between",
         "token": 1,
@@ -24341,11 +24213,11 @@
           "name": ""
         },
         "to": {
-          "trustee": "bridge",
+          "trustee": "escrowapp",
           "beneficiary": "alice",
-          "kind": 17,
-          "tag": "",
-          "name": ""
+          "kind": 20,
+          "tag": "6465616c2d3700000000000000000000",
+          "name": "deal-7"
         },
         "require_ack": false,
         "from_now_on": false,
@@ -24378,7 +24250,7 @@
             "fixed": null
           }
         ],
-        "note": "From your balance into what @bridge holds for you.",
+        "note": "From your balance into what @escrowapp holds for you.",
         "caution": "",
         "problem": "",
         "confirm": [],
@@ -24412,11 +24284,11 @@
             "name": ""
           },
           "to": {
-            "trustee": "bridge",
+            "trustee": "escrowapp",
             "beneficiary": "alice",
-            "kind": 17,
-            "tag": "",
-            "name": ""
+            "kind": 20,
+            "tag": "6465616c2d3700000000000000000000",
+            "name": "deal-7"
           },
           "require_ack": false,
           "from_now_on": false,
@@ -24424,7 +24296,7 @@
         },
         "offers": [],
         "names": [
-          "bridge"
+          "escrowapp"
         ],
         "asks": null,
         "decline": null
@@ -24433,131 +24305,8 @@
         "Deposit more",
         "Amount",
         "Memo (optional)",
-        "From your balance into what @bridge holds for you.",
+        "From your balance into what @escrowapp holds for you.",
         "Deposit"
-      ]
-    },
-    {
-      "name": "a row's action: Withdraw (Holding · type 16, what apps hold for the account: one it may withdraw from, one only the app moves)",
-      "asked": {
-        "kind": "between",
-        "token": 1,
-        "token_text": "1",
-        "account": "",
-        "beneficiary": "",
-        "amount": "",
-        "memo": "",
-        "name": "",
-        "other": "",
-        "type_text": "",
-        "tag": "",
-        "each": "",
-        "total": "",
-        "days": "",
-        "option": "withdraw",
-        "second": "12.5000",
-        "from": {
-          "trustee": "exchange",
-          "beneficiary": "alice",
-          "kind": 16,
-          "tag": "",
-          "name": ""
-        },
-        "to": {
-          "trustee": "alice",
-          "beneficiary": "alice",
-          "kind": 0,
-          "tag": "",
-          "name": ""
-        },
-        "require_ack": false,
-        "from_now_on": false,
-        "fixed": null
-      },
-      "form": {
-        "kind": "between",
-        "title": "Withdraw",
-        "fields": [
-          {
-            "name": "amount",
-            "label": "Amount",
-            "unit": "PSI",
-            "value": "",
-            "placeholder": "1,250.5000",
-            "problem": "",
-            "optional": false,
-            "choices": [],
-            "fixed": null
-          },
-          {
-            "name": "memo",
-            "label": "Memo (optional)",
-            "unit": "",
-            "value": "",
-            "placeholder": "",
-            "problem": "",
-            "optional": true,
-            "choices": [],
-            "fixed": null
-          }
-        ],
-        "note": "Into your balance, out of what @exchange holds for you.",
-        "caution": "",
-        "problem": "",
-        "confirm": [],
-        "action": "Withdraw",
-        "doing": "Withdrawing",
-        "done": "It is in your balance",
-        "failed": "Could not withdraw",
-        "ready": false,
-        "draft": {
-          "kind": "between",
-          "token": 1,
-          "token_text": "1",
-          "account": "",
-          "beneficiary": "",
-          "amount": "",
-          "memo": "",
-          "name": "",
-          "other": "",
-          "type_text": "",
-          "tag": "",
-          "each": "",
-          "total": "",
-          "days": "",
-          "option": "withdraw",
-          "second": "12.5000",
-          "from": {
-            "trustee": "exchange",
-            "beneficiary": "alice",
-            "kind": 16,
-            "tag": "",
-            "name": ""
-          },
-          "to": {
-            "trustee": "alice",
-            "beneficiary": "alice",
-            "kind": 0,
-            "tag": "",
-            "name": ""
-          },
-          "require_ack": false,
-          "from_now_on": false,
-          "fixed": null
-        },
-        "offers": [],
-        "names": [
-          "exchange"
-        ],
-        "asks": null,
-        "decline": null
-      },
-      "says": [
-        "Withdraw",
-        "Amount",
-        "Memo (optional)",
-        "Into your balance, out of what @exchange holds for you.",
-        "Withdraw"
       ]
     },
     {
@@ -33361,45 +33110,43 @@
               ],
               "actions": [
                 {
-                  "label": "Withdraw all",
+                  "label": "Withdraw",
                   "primary": true,
-                  "form": true,
+                  "form": false,
                   "draft": {
-                    "kind": "between",
+                    "kind": "withdraw",
                     "token": 1,
                     "token_text": "1",
-                    "account": "",
+                    "account": "bridge",
                     "beneficiary": "",
                     "amount": "3.0000",
                     "memo": "",
                     "name": "",
                     "other": "",
-                    "type_text": "",
+                    "type_text": "17",
                     "tag": "",
                     "each": "",
                     "total": "",
                     "days": "",
-                    "option": "withdraw",
-                    "second": "3.0000",
+                    "option": "",
+                    "second": "",
                     "from": {
-                      "trustee": "bridge",
-                      "beneficiary": "alice",
-                      "kind": 17,
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
                       "tag": "",
                       "name": ""
                     },
                     "to": {
-                      "trustee": "alice",
-                      "beneficiary": "alice",
+                      "trustee": "",
+                      "beneficiary": "",
                       "kind": 0,
                       "tag": "",
                       "name": ""
                     },
                     "require_ack": false,
                     "from_now_on": false,
-                    "fixed": [
-                      "amount"
-                    ]
+                    "fixed": null
                   }
                 },
                 {
@@ -33407,33 +33154,33 @@
                   "primary": false,
                   "form": true,
                   "draft": {
-                    "kind": "between",
+                    "kind": "deposit",
                     "token": 1,
                     "token_text": "1",
-                    "account": "",
+                    "account": "bridge",
                     "beneficiary": "",
                     "amount": "",
                     "memo": "",
                     "name": "",
                     "other": "",
-                    "type_text": "",
+                    "type_text": "17",
                     "tag": "",
                     "each": "",
                     "total": "",
                     "days": "",
-                    "option": "deposit",
+                    "option": "",
                     "second": "",
                     "from": {
-                      "trustee": "alice",
-                      "beneficiary": "alice",
+                      "trustee": "",
+                      "beneficiary": "",
                       "kind": 0,
                       "tag": "",
                       "name": ""
                     },
                     "to": {
-                      "trustee": "bridge",
-                      "beneficiary": "alice",
-                      "kind": 17,
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
                       "tag": "",
                       "name": ""
                     },
@@ -33626,34 +33373,34 @@
                 {
                   "label": "Withdraw",
                   "primary": true,
-                  "form": true,
+                  "form": false,
                   "draft": {
-                    "kind": "between",
+                    "kind": "withdraw",
                     "token": 1,
                     "token_text": "1",
-                    "account": "",
+                    "account": "exchange",
                     "beneficiary": "",
-                    "amount": "",
+                    "amount": "12.5000",
                     "memo": "",
                     "name": "",
                     "other": "",
-                    "type_text": "",
+                    "type_text": "16",
                     "tag": "",
                     "each": "",
                     "total": "",
                     "days": "",
-                    "option": "withdraw",
-                    "second": "12.5000",
+                    "option": "",
+                    "second": "",
                     "from": {
-                      "trustee": "exchange",
-                      "beneficiary": "alice",
-                      "kind": 16,
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
                       "tag": "",
                       "name": ""
                     },
                     "to": {
-                      "trustee": "alice",
-                      "beneficiary": "alice",
+                      "trustee": "",
+                      "beneficiary": "",
                       "kind": 0,
                       "tag": "",
                       "name": ""
@@ -33668,33 +33415,73 @@
                   "primary": false,
                   "form": true,
                   "draft": {
-                    "kind": "between",
+                    "kind": "deposit",
                     "token": 1,
                     "token_text": "1",
-                    "account": "",
+                    "account": "exchange",
                     "beneficiary": "",
                     "amount": "",
                     "memo": "",
                     "name": "",
                     "other": "",
-                    "type_text": "",
+                    "type_text": "16",
                     "tag": "",
                     "each": "",
                     "total": "",
                     "days": "",
-                    "option": "deposit",
+                    "option": "",
                     "second": "",
                     "from": {
-                      "trustee": "alice",
-                      "beneficiary": "alice",
+                      "trustee": "",
+                      "beneficiary": "",
                       "kind": 0,
                       "tag": "",
                       "name": ""
                     },
                     "to": {
-                      "trustee": "exchange",
-                      "beneficiary": "alice",
-                      "kind": 16,
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
+                      "tag": "",
+                      "name": ""
+                    },
+                    "require_ack": false,
+                    "from_now_on": false,
+                    "fixed": null
+                  }
+                },
+                {
+                  "label": "Withdraw part",
+                  "primary": false,
+                  "form": true,
+                  "draft": {
+                    "kind": "withdraw",
+                    "token": 1,
+                    "token_text": "1",
+                    "account": "exchange",
+                    "beneficiary": "",
+                    "amount": "",
+                    "memo": "",
+                    "name": "",
+                    "other": "",
+                    "type_text": "16",
+                    "tag": "",
+                    "each": "",
+                    "total": "",
+                    "days": "",
+                    "option": "",
+                    "second": "",
+                    "from": {
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
+                      "tag": "",
+                      "name": ""
+                    },
+                    "to": {
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
                       "tag": "",
                       "name": ""
                     },
@@ -33783,7 +33570,7 @@
         "bridge",
         "Holding · type 17",
         "3.0000",
-        "Withdraw all",
+        "Withdraw",
         "Deposit more",
         "escrowapp",
         "deal-7 · type 20",
@@ -33795,6 +33582,7 @@
         "12.5000",
         "Withdraw",
         "Deposit more",
+        "Withdraw part",
         "HELD BY YOU FOR OTHERS",
         "(you are the trustee)",
         "0.0000",
@@ -35808,34 +35596,34 @@
                 {
                   "label": "Withdraw",
                   "primary": true,
-                  "form": true,
+                  "form": false,
                   "draft": {
-                    "kind": "between",
+                    "kind": "withdraw",
                     "token": 3,
                     "token_text": "3",
-                    "account": "",
+                    "account": "exchange",
                     "beneficiary": "",
-                    "amount": "",
+                    "amount": "40",
                     "memo": "",
                     "name": "",
                     "other": "",
-                    "type_text": "",
+                    "type_text": "16",
                     "tag": "",
                     "each": "",
                     "total": "",
                     "days": "",
-                    "option": "withdraw",
-                    "second": "40",
+                    "option": "",
+                    "second": "",
                     "from": {
-                      "trustee": "exchange",
-                      "beneficiary": "alice",
-                      "kind": 16,
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
                       "tag": "",
                       "name": ""
                     },
                     "to": {
-                      "trustee": "alice",
-                      "beneficiary": "alice",
+                      "trustee": "",
+                      "beneficiary": "",
                       "kind": 0,
                       "tag": "",
                       "name": ""
@@ -35850,33 +35638,73 @@
                   "primary": false,
                   "form": true,
                   "draft": {
-                    "kind": "between",
+                    "kind": "deposit",
                     "token": 3,
                     "token_text": "3",
-                    "account": "",
+                    "account": "exchange",
                     "beneficiary": "",
                     "amount": "",
                     "memo": "",
                     "name": "",
                     "other": "",
-                    "type_text": "",
+                    "type_text": "16",
                     "tag": "",
                     "each": "",
                     "total": "",
                     "days": "",
-                    "option": "deposit",
+                    "option": "",
                     "second": "",
                     "from": {
-                      "trustee": "alice",
-                      "beneficiary": "alice",
+                      "trustee": "",
+                      "beneficiary": "",
                       "kind": 0,
                       "tag": "",
                       "name": ""
                     },
                     "to": {
-                      "trustee": "exchange",
-                      "beneficiary": "alice",
-                      "kind": 16,
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
+                      "tag": "",
+                      "name": ""
+                    },
+                    "require_ack": false,
+                    "from_now_on": false,
+                    "fixed": null
+                  }
+                },
+                {
+                  "label": "Withdraw part",
+                  "primary": false,
+                  "form": true,
+                  "draft": {
+                    "kind": "withdraw",
+                    "token": 3,
+                    "token_text": "3",
+                    "account": "exchange",
+                    "beneficiary": "",
+                    "amount": "",
+                    "memo": "",
+                    "name": "",
+                    "other": "",
+                    "type_text": "16",
+                    "tag": "",
+                    "each": "",
+                    "total": "",
+                    "days": "",
+                    "option": "",
+                    "second": "",
+                    "from": {
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
+                      "tag": "",
+                      "name": ""
+                    },
+                    "to": {
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
                       "tag": "",
                       "name": ""
                     },
@@ -36203,6 +36031,7 @@
         "40",
         "Withdraw",
         "Deposit more",
+        "Withdraw part",
         "HELD BY YOU FOR OTHERS",
         "(you are the trustee)",
         "7",

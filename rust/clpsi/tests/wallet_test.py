@@ -608,8 +608,18 @@ def m4_terminal(alice, bob):
     check('Nothing waits' in parts[2], 'Waiting: nothing')
     check('You have asked for nothing' in parts[3], 'Requests: nothing in this session')
 
-    screen = alice.headless('until:PSI Enter until:decimals dump Esc')
-    check('Token PSI' in screen and 'decimals      4' in screen, 'a token\'s details')
+    # (UNRUN since the balances were laid out in three groups,
+    # gofractally/psibase#2404: the list of tokens shows each token's three
+    # figures under "Yours", "Held for you", "Held by you"; Enter opens the
+    # token's three groups; its facts are under i.)
+    screen = alice.headless('until:PSI dump Enter until:HELD_FOR_YOU dump i until:decimals dump Esc Esc')
+    parts = screen.split('----\n')
+    check('Yours' in parts[0] and 'Held for you' in parts[0] and 'Held by you' in parts[0], 'the list of tokens: the three figures of each')
+    check('PSI · Token #1' in parts[1] and 'YOURS' in parts[1] and 'HELD FOR YOU  (you are the beneficiary)' in parts[1]
+          and 'HELD BY YOU FOR OTHERS  (you are the trustee)' in parts[1], 'a token\'s screen: its balances in three groups')
+    fuel = [l for l in parts[1].splitlines() if '@vserver' in l and 'Fuel' in l]
+    check(len(fuel) == 1 and 'only @vserver moves it' in fuel[0], 'fuel is a row under HELD FOR YOU: its trustee, its name, who moves it')
+    check('Token PSI' in parts[2] and 'decimals      4' in parts[2], 'a token\'s facts, under i')
 
     # The send form. Nothing is asked per transaction; the vault's
     # passphrase is, once in a run, by clpsi and in its colour.
@@ -1239,11 +1249,14 @@ def c5_terminal(alice, bob, token):
     b.close()
 
     # A token's details: deposit and withdraw from there.
-    keys = ('until:PSI Enter until:decimals d text:1 Tab Tab text:symbol Tab text:16 Tab Enter until:Deposited_1.0000_PSI_with_@symbol '
-            'Enter until:Kept_by_@symbol dump w Enter until:It_is_in_your_balance')
+    # (UNRUN since #2404: after the form the token's screen comes back by
+    # itself, with what symbol holds for alice as a row under HELD FOR YOU.)
+    keys = ('until:PSI Enter until:YOURS d text:1 Tab Tab text:symbol Tab text:16 Tab Enter until:Deposited_1.0000_PSI_with_@symbol '
+            'until:Holding_·_type_16 dump w Enter until:It_is_in_your_balance')
     screen = alice.headless(keys)
     check('Deposited 1.0000 PSI with @symbol: applied in block' in screen, 'token details: d deposits (a form)')
-    check('Kept by @symbol' in screen and 'account type 16' in screen and 'It is yours, and @symbol' in screen, 'what is held for alice is listed there')
+    held = [l for l in screen.splitlines() if '@symbol' in l and 'Holding · type 16' in l]
+    check('HELD FOR YOU' in screen and held and '1.0000' in held[0] and 'Withdraw' in held[0], 'what is held for alice is a row there: its trustee, its name, the amount, what she may do')
     check('It is in your balance, 1.0000 PSI from @symbol' in screen, 'w withdraws it, the form filled from the list')
 
     # The Issuer screen; a second token; a symbol with its price first,
@@ -1298,7 +1311,7 @@ def c6_shell(alice):
         time.sleep(6)
         give('alice', 30000)
     threading.Thread(target=later, daemon=True).start()
-    keys = 'until:Your_apps dump 1 until:PSI F1 until:live_in_the_background dump until:You_received dump 1 until:KEPT_BY dump'
+    keys = 'until:Your_apps dump 1 until:PSI F1 until:live_in_the_background dump until:You_received dump 1 until:Held_for_you dump'
     screen = alice.headless(keys, app=None)
     parts = screen.split('----\n')
     check('Your apps' in parts[0] and 'tokens2' in parts[0] and 'signed in as alice' in parts[0], 'no app named: the home screen, with the apps that have a view')
@@ -1306,7 +1319,7 @@ def c6_shell(alice):
     check('open, live in the background' in parts[1], 'F1: back at home, the wallet stays live behind it')
     bar = parts[2].splitlines()[0]
     check('✉ tokens2: You received 3.0000 PSI from prod' in bar, 'what its plugin says in the background is a notice on clpsi\'s frame: ' + bar.strip()[-60:])
-    check('KEPT BY' in parts[3] and '✉' not in parts[3].splitlines()[0], 'back in the wallet (the same instance), the notice is gone')
+    check('Held for you' in parts[3] and '✉' not in parts[3].splitlines()[0], 'back in the wallet (the same instance), the notice is gone')
 
     # Another account of the vault: one user per broker, so a new session.
     carla = alice.clpsi('key', 'generate', 'carla')
@@ -1512,7 +1525,7 @@ def c9_landing(alice, bob):
             time.sleep(8)
             b.call('send', {'token': 1, 'to': 'alice', 'amount': '2', 'memo': 'for the card', 'require_ack': False})
         threading.Thread(target=later, daemon=True).start()
-        keys = 'until:Your_apps until:%s_PSI dump until:%s_PSI dump Enter until:KEPT_BY dump F1 until:Your_apps dump' % (before, after)
+        keys = 'until:Your_apps until:%s_PSI dump until:%s_PSI dump Enter until:Held_for_you dump F1 until:Your_apps dump' % (before, after)
         screen = alice.headless(keys, app=None, size='110x30')
         b.close()
         parts = screen.split('----\n')
@@ -1569,16 +1582,16 @@ def c12_navigation(alice):
     try:
         # From the landing page into the wallet (a press on its card), Ctrl-G
         # home, F1 back to the wallet, a press on the bar's `clpsi` home again.
-        screen = alice.headless('until:Your_apps until:PSI clickon:Wallet until:KEPT_BY dump Ctrl-G until:Your_apps dump '
-                                'F1 until:KEPT_BY dump clickon:clpsi until:Your_apps dump', app=None, size='110x30')
+        screen = alice.headless('until:Your_apps until:PSI clickon:Wallet until:Held_for_you dump Ctrl-G until:Your_apps dump '
+                                'F1 until:Held_for_you dump clickon:clpsi until:Your_apps dump', app=None, size='110x30')
         parts = screen.split('----\n')
-        check('KEPT BY' in parts[0] and 'tokens2 │ alice' in parts[0].splitlines()[0], 'a press on the wallet\'s card opens the wallet (the card is a hit region for its number)')
+        check('Held for you' in parts[0] and 'tokens2 │ alice' in parts[0].splitlines()[0], 'a press on the wallet\'s card opens the wallet (the card is a hit region for its number)')
         check('Esc back  F1 or ^G home' in parts[0].splitlines()[-1], 'the bar says the way back and the way home')
         check('Your apps' in parts[1] and 'F1 back to tokens2' in parts[1].splitlines()[-1], 'Ctrl-G: home; the bar says F1 goes back to the wallet')
-        check('KEPT BY' in parts[2], 'F1 at home: back to the app the user came from')
+        check('Held for you' in parts[2], 'F1 at home: back to the app the user came from')
         check('Your apps' in parts[3], 'a press on the bar\'s `clpsi` is the home key')
         # Esc: back one level inside the wallet, and at its top level out to the landing page.
-        screen = alice.headless('until:Your_apps 1 until:KEPT_BY 6 until:EACH_PAYMENT a until:Let_an_app dump Esc gone:Let_an_app dump '
+        screen = alice.headless('until:Your_apps 1 until:Held_for_you 6 until:EACH_PAYMENT a until:Let_an_app dump Esc gone:Let_an_app dump '
                                 'Esc until:Your_apps dump', app=None, size='110x30')
         parts = screen.split('----\n')
         check('Let an app take payments' in parts[0] and 'Let an app take payments' not in parts[1] and 'EACH PAYMENT' in parts[1],
@@ -1586,9 +1599,9 @@ def c12_navigation(alice):
         check('Your apps' in parts[2], 'Esc at the wallet\'s top level: the landing page')
         check('F1 back to tokens2' in parts[2].splitlines()[-1], 'and F1 there goes back to the app just left')
         # A tab is a hit region: a press on it is its number's key.
-        screen = alice.headless('until:Your_apps 1 until:KEPT_BY clickon:6_Permissions until:EACH_PAYMENT dump clickon:1_Balances until:KEPT_BY dump',
+        screen = alice.headless('until:Your_apps 1 until:Held_for_you clickon:6_Permissions until:EACH_PAYMENT dump clickon:1_Balances until:Held_for_you dump',
                                 app=None, size='110x30')
-        check('EACH PAYMENT' in screen.split('----\n')[0] and 'KEPT BY' in screen.split('----\n')[1], 'a press on a tab of the wallet shows that screen')
+        check('EACH PAYMENT' in screen.split('----\n')[0] and 'Held for you' in screen.split('----\n')[1], 'a press on a tab of the wallet shows that screen')
         # The account on the bar opens the client's own sign-in screen.
         screen = alice.headless('until:Your_apps clickon:alice_@ until:Sign_in_with_your_browser dump Esc', app=None, size='110x30')
         check('sign in │' in screen.splitlines()[0], 'a press on the account in the bar: the client\'s sign-in screen')
@@ -1596,7 +1609,7 @@ def c12_navigation(alice):
         screen = alice.headless('until:Your_apps clickon:alice_@ until:Sign_in_with_your_browser clickon:I_have_a_key_file until:Key_file dump Esc Esc',
                                 app=None, size='110x30')
         check('Key file' in screen, 'a press on a row of the sign-in screen chooses it')
-        screen = alice.headless('until:Your_apps 1 until:KEPT_BY clickon:PSI___ wait:300 clickon:PSI___ until:accept_deposits dump Esc', app=None, size='110x30')
+        screen = alice.headless('until:Your_apps 1 until:Held_for_you clickon:PSI___ wait:300 clickon:PSI___ until:accept_deposits dump Esc', app=None, size='110x30')
         check('accept deposits' in screen, 'a press on a row of the wallet selects it, a second opens the token (the row is a hit region: `row:N`)')
     finally:
         alice.dev = dev
@@ -1929,13 +1942,13 @@ def c14_contract(alice):
     try:
         # A view built for a contract this clpsi does not know (99): not
         # started; clpsi says so where it would have been; the rest works.
-        screen = alice.headless('until:Your_apps clickon:future until:cannot_be_shown_here dump F1 until:Your_apps 1 until:KEPT_BY dump', app=None, size='120x30')
+        screen = alice.headless('until:Your_apps clickon:future until:cannot_be_shown_here dump F1 until:Your_apps 1 until:Held_for_you dump', app=None, size='120x30')
         parts = screen.split('----\n')
         show('V1. a view of a contract this clpsi does not know', parts[0])
         check('future cannot be shown here' in parts[0] and 'it was built for a newer clpsi than this one: update clpsi' in parts[0]
               and 'Your other apps are not affected' in parts[0] and 'The shop' not in parts[0],
               'a view built for a newer contract is not started, and clpsi says so in words where it would have been shown')
-        check('KEPT BY' in parts[1], 'the way home is still clpsi\'s, and the other apps work')
+        check('Held for you' in parts[1], 'the way home is still clpsi\'s, and the other apps work')
     finally:
         alice.dev = dev
     # Additive changes: a clpsi built BEFORE hit regions existed runs the

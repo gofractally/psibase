@@ -1772,25 +1772,55 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 row.note = CANCELLED_ROW.to_string();
             } else if line.frozen {
                 row.note = FROZEN_ROW.to_string();
+            } else if for_me {
+                // What somebody holds for the user. All of it comes back
+                // at once by its row's own button; adding to it and taking
+                // a part are asked first. Under a keeper's own type and no
+                // tag these are the keeper's deposit and withdrawal (the
+                // drafts of `account_row`: their forms say the keeper's
+                // terms as read, and what to check before depositing);
+                // any other escrow is moved by the one transfer.
+                let whole = line.terms.all_or_nothing;
+                let keeper = at.kind >= api::link::FIRST_KEEPER_KIND;
+                let custody = |kind: &str| api::Draft { account: at.trustee.clone(), type_text: at.kind.to_string(), tag: at.tag.clone(), ..of(kind) };
+                let between = |option: &str, from: &api::Address, to: &api::Address| api::Draft {
+                    from: from.clone(),
+                    to: to.clone(),
+                    option: option.to_string(),
+                    ..of(api::draft::BETWEEN)
+                };
+                let out = |amount: &str| api::Draft { second: line.amount.clone(), amount: amount.to_string(), ..between(api::between::WITHDRAW, at, &own) };
+                if may && has {
+                    let all = if keeper { api::Draft { amount: line.amount.clone(), ..custody(api::draft::WITHDRAW) } } else { out(&line.amount) };
+                    row.actions.push(action("Withdraw", true, false, all));
+                }
+                if !may {
+                    row.note = format!("only {other} moves it");
+                }
+                if spendable {
+                    let draft = if keeper && at.tag.is_empty() { custody(api::draft::DEPOSIT) } else { between(api::between::DEPOSIT, &own, at) };
+                    row.actions.push(action("Deposit more", false, true, draft));
+                }
+                if may && has && !whole {
+                    let draft = if keeper && at.tag.is_empty() { custody(api::draft::WITHDRAW) } else { out("") };
+                    row.actions.push(action("Withdraw part", false, true, draft));
+                }
             } else {
+                // What the user holds for somebody: taken back into the
+                // user's balance where the trustee may (how much is asked;
+                // what leaves only whole is not the user's to choose).
                 if may && has {
                     let whole = line.terms.all_or_nothing;
                     let draft = api::Draft {
                         from: at.clone(),
                         to: own.clone(),
-                        option: if for_me { api::between::WITHDRAW } else { api::between::TAKE_BACK }.to_string(),
+                        option: api::between::TAKE_BACK.to_string(),
                         second: line.amount.clone(),
                         amount: if whole { line.amount.clone() } else { String::new() },
                         fixed: whole.then(|| vec!["amount".to_string()]),
                         ..of(api::draft::BETWEEN)
                     };
-                    let label = match (for_me, whole) {
-                        (true, false) => "Withdraw",
-                        (true, true) => "Withdraw all",
-                        (false, false) => "Take back",
-                        (false, true) => "Take back all",
-                    };
-                    row.actions.push(action(label, true, true, draft));
+                    row.actions.push(action(if whole { "Take back all" } else { "Take back" }, true, true, draft));
                 }
                 if !may {
                     row.note = format!("only {other} moves it");

@@ -2,6 +2,7 @@ import type { Draft, Form, GroupRow, RowAction } from "@/lib/groups";
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
+import { useNavigate } from "react-router-dom";
 
 import { commands, give } from "@/lib/commands";
 import { zReceipt } from "@/lib/groups";
@@ -10,7 +11,17 @@ import QueryKey from "@/lib/query-keys";
 import { toast } from "@shared/shadcn/ui/sonner";
 
 import { useAccountChanged } from "./use-command";
-import { askForm } from "./use-groups";
+import { askForm, linkTo } from "./use-groups";
+
+/**
+ * What the wallet has a PAGE of its own for: adding to what a keeper
+ * holds and taking a part of it back (pages/custody.tsx: who the keeper
+ * is, its terms as read, what to check before depositing). A row's
+ * action of these kinds that asks something first opens that page, by
+ * the address the plugin writes for its draft; every other form is a
+ * dialog over the token's screen.
+ */
+const HAS_A_PAGE = new Set(["deposit", "withdraw"]);
 
 /** What is asked of the user before a row's action is done. */
 export type Asking = { row: GroupRow; action: RowAction; form: Form };
@@ -30,6 +41,7 @@ export const useRowActions = (
     onDone?: (draft: Draft) => void,
 ) => {
     const client = useQueryClient();
+    const navigate = useNavigate();
     const accountChanged = useAccountChanged();
     const [asking, setAsking] = useState<Asking | null>(null);
     const [busy, setBusy] = useState(false);
@@ -82,6 +94,11 @@ export const useRowActions = (
         async (row: GroupRow, action: RowAction) => {
             setBusy(true);
             try {
+                if (action.form && HAS_A_PAGE.has(action.draft.kind)) {
+                    navigate(await linkTo(user, action.draft));
+                    setBusy(false);
+                    return;
+                }
                 // The plugin's form for the draft: what it asks, and the
                 // words of its notices (also of an action that asks nothing).
                 const form = await askForm(user, action.draft);
@@ -99,7 +116,7 @@ export const useRowActions = (
                 setBusy(false);
             }
         },
-        [user, place, accountChanged],
+        [user, place, accountChanged, navigate],
     );
 
     return { asking, busy, act, place, close: () => setAsking(null), again };

@@ -138,3 +138,15 @@ export const useFigures = (
 /** What a row's action asks, as the plugin says it for the draft as it stands. */
 export const askForm = async (user: string, draft: Draft) =>
     zForm.parse(await account.callAs(user, wallet(), "form", { draft }));
+
+/**
+ * The address of the wallet's own page for a draft, where it has one: a
+ * keeper's deposit or withdrawal ("/deposit?custodian=…"), as the plugin
+ * writes it (`link_to`).
+ */
+export const linkTo = async (user: string, draft: Draft): Promise<string> => {
+    const to: unknown = await account.callAs(user, wallet(), "link_to", { draft });
+    if (typeof to !== "string" || !to.startsWith("/"))
+        throw new Error("The wallet gave no page for it.");
+    return to;
+};

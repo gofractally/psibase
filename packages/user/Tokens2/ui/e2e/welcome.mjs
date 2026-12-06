@@ -11,11 +11,19 @@
 // `welcomeWaits` asserts the first, as the wallet shows it; `claimWelcome`
 // does the second THROUGH THE PAGE, as a person does: no command line.
 // Both act in the page they are given, in which the person is signed in.
+//
+// The token's screen shows its balances in three groups (groups.mjs): the
+// welcome is the row under HELD FOR YOU whose trustee is genesis.
+import { act, heldFor, rowButton, rowSays } from "./groups.mjs";
 
 /** What a sign-up is sent, as the wallet writes it. */
 export const WELCOME = "100.0000";
 /** The line the wallet shows wherever the new account's balance of 0 is shown. */
-export const WAITING_LINE = `${WELCOME} waiting from genesis: accept PSI's terms to claim it`;
+export const WAITING_LINE = `${WELCOME} waiting from @genesis: accept PSI's terms to claim it`;
+/** What the welcome's row is called: what genesis wrote, and that it waits. */
+export const WELCOME_ROW = "Welcome · waiting";
+/** What the row's button says to an account that has not accepted the token. */
+export const ACCEPT_TO_CLAIM = "Accept PSI's terms to claim";
 
 const T = 30000;
 
@@ -78,21 +86,28 @@ export const welcomeWaits = async (page, { root, psi }) => {
     const terms = await panel.locator('[data-testid="issuer-terms-link"]').getAttribute("href");
     if (terms !== `https://genesis.${root}/token/psi/terms`) throw new Error(`the link to the token's terms is ${terms}`);
     await panel.getByRole("button", { name: "Accept this token", exact: true }).waitFor({ timeout: T });
-    // What waits: from genesis, the whole of it, with its memo.
-    const waiting = main.locator('[data-testid="waiting-for-you"]');
-    await waiting.getByText(`genesis sent you ${WELCOME}`).waitFor({ timeout: T });
-    await waiting.locator('[data-testid="pending-memo"]').getByText("Welcome").waitFor({ timeout: T });
-    if ((await waiting.locator('[data-testid="waiting"]').count()) !== 1) throw new Error("more than the one payment waits for a new account");
-    await waiting.getByRole("button", { name: "Accept token and claim", exact: true }).waitFor({ timeout: T });
-    if (await waiting.getByRole("button", { name: "Accept", exact: true }).count()) throw new Error("the payment is offered with a plain Accept to an account that has not accepted the token");
+    // What waits: ONE row under HELD FOR YOU, held by genesis, named by
+    // what genesis wrote, the whole of it; its button accepts the token's
+    // terms with the claim, and there is no plain Claim.
+    const waiting = heldFor(main, "genesis", { what: "waiting" });
+    await waiting.first().waitFor({ timeout: T });
+    if ((await waiting.count()) !== 1) throw new Error("more than the one payment waits for a new account");
+    const says = await rowSays(waiting);
+    if (says.party !== "genesis" || says.name !== WELCOME_ROW || says.figure !== WELCOME) throw new Error(`the welcome's row says ${JSON.stringify(says)}`);
+    await rowButton(waiting, ACCEPT_TO_CLAIM).waitFor({ timeout: T });
+    if (await rowButton(waiting, "Claim").count()) throw new Error("the payment is offered with a plain Claim to an account that has not accepted the token");
+    // And the fuel it can act with, held by the billing service: not its to move.
+    const fuel = heldFor(main, "vserver", { what: "fuel" });
+    await fuel.locator('[data-testid="row-note"]').getByText("only @vserver moves it").waitFor({ timeout: T });
     return WAITING_LINE;
 };
 
 /**
  * THE PERSON ACCEPTS THE NETWORK'S TOKEN AND CLAIMS THE WELCOME PAYMENT,
- * on the token's screen of the wallet: one press ("Accept token and
- * claim": the acceptance and the claim, one transaction), after which
- * their balance is 100.0000 and nothing waits. The wallet then asks
+ * on the token's screen of the wallet: the row's button ("Accept PSI's
+ * terms to claim"), then the form that says whose terms those are, with
+ * its button "Accept token and claim" (the acceptance and the claim, one
+ * transaction), after which their balance is 100.0000 and nothing waits. The wallet then asks
  * whether to take the token in automatically from now on: `always`
  * answers yes (what the suites written before this assumed of the
  * network's token: a payment of it lands), otherwise "Just this once".
@@ -100,9 +115,12 @@ export const welcomeWaits = async (page, { root, psi }) => {
 export const claimWelcome = async (page, { root, psi, always = true }) => {
     await toToken(page, root, psi);
     const main = page.locator("main");
-    const waiting = main.locator('[data-testid="waiting-for-you"]');
-    await waiting.getByText(`genesis sent you ${WELCOME}`).waitFor({ timeout: T });
-    await waiting.getByRole("button", { name: "Accept token and claim", exact: true }).click();
+    const waiting = heldFor(main, "genesis", { what: "waiting" });
+    await waiting.first().waitFor({ timeout: T });
+    await act(page, waiting, ACCEPT_TO_CLAIM, {
+        submit: "Accept token and claim",
+        says: [`Accept PSI and claim ${WELCOME}`, "agreeing to the terms of its issuer, @genesis"],
+    });
     await main.locator('[data-testid="token-balance"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: 60000 });
     await main.locator(`[data-testid="accept-token"][data-token="${psi}"]`).waitFor({ state: "detached", timeout: T });
     await waiting.waitFor({ state: "detached", timeout: T });

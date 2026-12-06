@@ -93,7 +93,7 @@ export const Banner = ({ wallet, user }: { wallet: Wallet; user: string }) => {
 const Figures = ({ row }: { row: Row }) => (
     <dl
         className="grid grid-cols-[auto_auto] items-baseline gap-x-2.5 text-right"
-        data-testid="token-figures"
+        data-testid="token-three-figures"
     >
         {row.figures.map((figure) => (
             <div key={figure.id} className="contents" data-figure={figure.id}>

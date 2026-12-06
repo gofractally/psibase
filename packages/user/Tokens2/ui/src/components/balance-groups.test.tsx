@@ -123,7 +123,7 @@ describe("one token's balances in three groups, as the plugin answers them", () 
         const markup = drawn(alone.groups);
         expect(markup).not.toContain('data-testid="group-rows"');
         expect(markup).not.toContain('data-testid="group-columns"');
-        expect([...markup.matchAll(/data-testid="group-empty">([^<]*)</g)].map((m) => m[1])).toEqual([
+        expect([...markup.matchAll(/data-testid="none-held-for-(?:me|others)">([^<]*)</g)].map((m) => m[1])).toEqual([
             "Nothing is held for you",
             "You hold nothing for others",
         ]);

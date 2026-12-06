@@ -161,23 +161,38 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
     let g = the("what apps hold for the account").groups();
     let h = &g.held_for_you;
     assert_eq!(h.rows.iter().map(|r| (r.party.as_str(), r.name.as_str())).collect::<Vec<_>>(), [("bridge", "Holding · type 17"), ("escrowapp", "deal-7 · type 20"), ("exchange", "Holding · type 16")]);
-    // The beneficiary may withdraw: any part, and deposit more.
+    // The beneficiary may withdraw: all of it at once by the row's own
+    // button; adding to it and taking a part are the keeper's forms.
     let exchange = row_of(h, "exchange");
-    assert_eq!(labels(&exchange.actions), ["Withdraw", "Deposit more"]);
-    let withdraw = &exchange.actions[0].draft;
-    assert_eq!((withdraw.kind.as_str(), withdraw.option.as_str(), withdraw.second.as_str()), (kind::BETWEEN, between::WITHDRAW, "12.5000"));
-    assert!(withdraw.to.is_own() && withdraw.from == exchange.address && withdraw.fixed.is_none());
+    assert_eq!(labels(&exchange.actions), ["Withdraw", "Deposit more", "Withdraw part"]);
+    let all = &exchange.actions[0];
+    assert!(all.primary && !all.form);
+    assert_eq!((all.draft.kind.as_str(), all.draft.account.as_str(), all.draft.type_text.as_str(), all.draft.amount.as_str()), (kind::WITHDRAW, "exchange", "16", "12.5000"));
+    assert_eq!((exchange.actions[1].draft.kind.as_str(), exchange.actions[1].form), (kind::DEPOSIT, true));
+    assert_eq!((exchange.actions[2].draft.kind.as_str(), exchange.actions[2].draft.amount.as_str(), exchange.actions[2].form), (kind::WITHDRAW, "", true));
     assert!(exchange.note.is_empty());
     assert_eq!(marks(exchange), ["You and @exchange may withdraw", "Kept when empty"]);
-    // Only its trustee moves it: said where an action would stand.
+    // Only its trustee moves it: said where an action would stand. (One
+    // of several under a tag: added to by the one transfer.)
     let escrow = row_of(h, "escrowapp");
     assert_eq!(labels(&escrow.actions), ["Deposit more"]);
+    assert_eq!((escrow.actions[0].draft.kind.as_str(), escrow.actions[0].draft.option.as_str()), (kind::BETWEEN, between::DEPOSIT));
     assert_eq!(escrow.note, "only @escrowapp moves it");
-    // All or nothing: the whole amount, which is not the user's to change.
+    // All or nothing: the whole of it, and no part.
     let bridge = row_of(h, "bridge");
-    assert_eq!(labels(&bridge.actions), ["Withdraw all", "Deposit more"]);
-    assert_eq!((bridge.actions[0].draft.amount.as_str(), bridge.actions[0].draft.fixed.clone()), ("3.0000", Some(vec!["amount".to_string()])));
+    assert_eq!(labels(&bridge.actions), ["Withdraw", "Deposit more"]);
+    assert_eq!(bridge.actions[0].draft.amount, "3.0000");
     assert_eq!(marks(bridge), ["Only you may withdraw", "All or nothing"]);
+    // A holding under one of the token rule's own types (none of a
+    // keeper's): taken back by the one transfer, whole or in part.
+    let plain = Case { lines: vec![group_cases::own("1.0000"), group_cases::line("carol", ME, 0, &api::tag_of_name("gift").unwrap(), "2.0000", 0x03)], ..the("a balance and nothing else") };
+    let g2 = plain.groups();
+    let gift = row_of(&g2.held_for_you, "carol");
+    assert_eq!((gift.name.as_str(), labels(&gift.actions)), ("gift", vec!["Withdraw", "Deposit more", "Withdraw part"]));
+    let whole = &gift.actions[0].draft;
+    assert_eq!((whole.kind.as_str(), whole.option.as_str(), whole.amount.as_str(), whole.second.as_str()), (kind::BETWEEN, between::WITHDRAW, "2.0000", "2.0000"));
+    assert!(whole.to.is_own() && whole.from == gift.address && !gift.actions[0].form);
+    assert_eq!((gift.actions[2].draft.amount.as_str(), gift.actions[2].form), ("", true));
     assert_eq!(h.total, "24.5000");
 }
 
@@ -196,10 +211,10 @@ fn what_is_held_for_others_offers_what_each_rows_terms_allow_the_trustee() {
     // Both.
     assert_eq!(labels(&row_of(b, "dave").actions), ["Take back", "Deposit more"]);
     assert_eq!(marks(row_of(b, "dave")), ["You and @dave may withdraw"]);
-    // All or nothing.
+    // All or nothing: the whole amount, which is not the user's to change.
     let erin = row_of(b, "erin");
     assert_eq!(labels(&erin.actions), ["Take back all", "Deposit more"]);
-    assert_eq!(erin.actions[0].draft.amount, "4.0000");
+    assert_eq!((erin.actions[0].draft.amount.as_str(), erin.actions[0].draft.fixed.clone()), ("4.0000", Some(vec!["amount".to_string()])));
     // Empty and kept, anyone deposits: nothing to take back.
     let frank = row_of(b, "frank");
     assert_eq!((frank.name.as_str(), labels(&frank.actions)), ("rent · type 18", vec!["Deposit more"]));
