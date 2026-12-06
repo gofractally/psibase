@@ -145,7 +145,7 @@ namespace psibase::health
    F(244, mlock_failures,              std::uint16_t, stat)       \
    F(246, control_block_zones,         std::uint16_t, stat)       \
    F(248, cache_difficulty,            std::uint32_t, stat)       \
-   F(252, zero_252,                    std::uint32_t, zero)       \
+   F(252, store_compacted,             std::uint32_t, stat)       \
    /* store operations, in the order of the store's session_ops.bin */ \
    F(256, op_cursor_get,               std::uint32_t, stat)       \
    F(260, op_cursor_find,              std::uint32_t, stat)       \

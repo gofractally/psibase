@@ -56,6 +56,7 @@ import {
     lineOf,
     memoryTotal,
     operationKinds,
+    writeAmplification,
     peakLinesOf,
     pointsOfBuckets,
     pointsOfRecords,
@@ -156,6 +157,7 @@ export const HealthPage = () => {
     const chart = (testId: string, title: string, metrics: Metric[], note?: string, colors?: (number | string)[]) =>
         drawn(testId, title, metrics[0].unit, metrics.map((m) => lineOf(m, view.points)), note, colors);
     const kinds = useMemo(() => operationKinds(view.points), [view.points]);
+    const amplification = useMemo(() => writeAmplification(view.points), [view.points]);
     const reclaim = useMemo(() => (stream.segments ? reclaimOf(stream.segments.segments, rules) : undefined), [stream.segments, rules]);
 
     if (recorder.isLoading) return null;
@@ -317,6 +319,16 @@ export const HealthPage = () => {
                         detail={lag === 0 ? "no reader is behind" : "positions of the recycle queue a reader holds back"}
                     />
                     <Tile
+                        testId="tile-amplification"
+                        label="Write amplification"
+                        value={amplification !== undefined ? `${amplification.toFixed(2)}×` : undefined}
+                        detail={
+                            amplification !== undefined
+                                ? "bytes the store synced for each one that was not a copy by the compactor, over the time shown"
+                                : "nothing synced beyond the compactor's copies in the time shown"
+                        }
+                    />
+                    <Tile
                         testId="tile-memory"
                         label="Process memory"
                         value={memory !== undefined ? formatBytes(memory) : undefined}
@@ -449,7 +461,7 @@ export const HealthPage = () => {
                 <div className="grid gap-3 lg:grid-cols-2">
                     {chart("chart-memory", "Process memory", MEMORY)}
                     {chart("chart-cpu", "Processor time", CPU, "100% is one processor busy for the whole second.")}
-                    {chart("chart-disk", "Disk", DISK, "Bytes the process read from and wrote to storage, and bytes the store synced.")}
+                    {chart("chart-disk", "Disk", DISK, "Bytes the process read from and wrote to storage, bytes the store synced, and bytes the compactor copied.")}
                     {chart("chart-page-faults", "Major page faults", [PAGE_FAULTS])}
                 </div>
             </Section>

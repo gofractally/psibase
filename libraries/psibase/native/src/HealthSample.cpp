@@ -141,6 +141,7 @@ namespace psibase::health
          {
             const auto& b    = *before.store;
             r.store_written  = sat32(delta(s.bytesWritten, b.bytesWritten));
+            r.store_compacted = sat32(delta(s.compactorBytesCopied, b.compactorBytesCopied));
             r.mlock_failures = sat16(delta(s.mlockFailures, b.mlockFailures));
             for (std::size_t kind = 0; kind < operations; ++kind)
                operation(r, kind) = sat32(delta(s.operationCounts[kind], b.operationCounts[kind]));

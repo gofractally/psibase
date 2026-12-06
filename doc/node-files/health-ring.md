@@ -162,7 +162,7 @@ under 60.
 | 244 | 2 | mlock failures | in this second, saturating |
 | 246 | 2 | control-block zones | allocated, saturating |
 | 248 | 4 | cache difficulty | the high 32 bits of the store's 64-bit promotion threshold |
-| 252 | 4 | zero | |
+| 252 | 4 | store compacted | bytes the store's compactor copied in this second (the difference of the store's `compactor_bytes_copied`), saturating. These bytes are in store written too, once they are synced |
 | **store operations** | | | each a u32: operations of that kind by all sessions in this second, saturating |
 | 256 | 4 | cursor get | |
 | 260 | 4 | cursor find | |
@@ -286,7 +286,11 @@ microseconds for everything else.)
 On the Rust node, with no flag: segments pinned and mlock failures are 0
 (its store pins and locks nothing), segments queued is 0 unless a C++ node
 left some, and cache difficulty is the value the store's header was made
-with (the Rust store promotes nothing, so it does not change). Wasm memory
+with (the Rust store promotes nothing, so it does not change). Store
+compacted is on both nodes the difference of the same figure of the store
+(`compactor_bytes_copied`): what the compactor copied out of the segments
+it compacted, and in the C++ store also what it promoted to the cache.
+Wasm memory
 and wasm code are what the engine wrapper reports. The store-operation
 counts are the 25 kinds of the store's per-session counters
 (`session_ops.bin`), in its order; on the Rust node at psitri 90c2badf the

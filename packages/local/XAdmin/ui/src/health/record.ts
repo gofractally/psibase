@@ -120,7 +120,7 @@ export const LAYOUT: readonly Field[] = [
     f("mlock_failures", 244, 2),
     f("control_block_zones", 246, 2),
     f("cache_difficulty", 248, 4),
-    f("zero_252", 252, 4, "Zero"),
+    f("store_compacted", 252, 4),
     ...OPERATION_KINDS.map((name, i) => f(name, 256 + 4 * i, 4)),
 ];
 
@@ -185,7 +185,7 @@ export type FieldName =
     | "mlock_failures"
     | "control_block_zones"
     | "cache_difficulty"
-    | "zero_252"
+    | "store_compacted"
     | OperationKind;
 
 /**

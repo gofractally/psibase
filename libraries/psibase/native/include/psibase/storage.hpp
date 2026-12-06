@@ -89,6 +89,7 @@ namespace psibase::storage
       std::uint32_t control_block_zones        = 0;
       std::uint64_t compactor_heartbeat_age_ms = 0;
       std::uint64_t bytes_written              = 0;
+      std::uint64_t compactor_bytes_copied     = 0;
       std::uint64_t mlock_failures             = 0;
       std::uint64_t cache_difficulty           = 0;
       // Operations by kind, in the order of the store's session_ops.bin
