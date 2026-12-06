@@ -146,10 +146,38 @@ fn node_copy(kept: &Path, node: &str, scratch: &Path) -> PathBuf {
     to
 }
 
+/// A store this test has just closed, opened to be read.
+///
+/// The tests of this file run on threads of one process, and some start
+/// child processes (`Cpp::run`). A child that is started while a store is
+/// open here inherits copies of its descriptors, and with them its lock,
+/// until its exec closes them: a read-only open at that moment finds the
+/// store "held by a writer" that no longer exists. The node's own writable
+/// open waits for exactly this (`psinode_storage`, "a locked store is waited
+/// for"); the read-only one, which the tools use from a process of their
+/// own, does not. So a locked store is waited for here, for at most 3 s.
+fn open_read_only(dir: &Path) -> SharedDatabase {
+    let mut tries = 0;
+    loop {
+        match SharedDatabase::open(dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadOnly) {
+            Ok(shared) => {
+                if tries != 0 {
+                    eprintln!("{}: the store was locked for {} ms after it was closed here", dir.display(), tries * 10);
+                }
+                return shared;
+            }
+            Err(e) if tries < 300 && e.to_string().contains("is held by a writer") => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => panic!("{}: {e}", dir.display()),
+        }
+    }
+}
+
 /// The Rust program's file of a directory.
 fn rs_create(dir: &Path, options: Options) -> Vec<u8> {
-    let shared = SharedDatabase::open(dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadOnly)
-        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let shared = open_read_only(dir);
     let mut bytes = Vec::new();
     let made = create_snapshot(&shared, options, &mut bytes).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     assert_eq!(made.bytes, bytes.len() as u64);
@@ -334,7 +362,7 @@ fn a_snapshot_file_loaded_and_made_again_is_the_same_file() {
 }
 
 fn log_start(dir: &Path) -> Option<u32> {
-    let shared = SharedDatabase::open(dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadOnly).unwrap();
+    let shared = open_read_only(dir);
     let writer = shared.create_writer();
     shared
         .kv_get_subjective(&writer, LogTruncateRow::DB, &psio::to_key(&psibase::log_truncate_key()))
@@ -536,7 +564,7 @@ fn without_a_signed_snapshot_no_file_is_made_and_nothing_is_truncated() {
             shared.kv_remove_subjective(&writer, DbId::NativeSubjective, &key).unwrap();
         }
     }
-    let shared = SharedDatabase::open(&dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadOnly).unwrap();
+    let shared = open_read_only(&dir);
     let mut bytes = Vec::new();
     let failed = create_snapshot(&shared, Options::default(), &mut bytes).unwrap_err();
     assert_eq!(failed.0, "No verified snapshot available");
