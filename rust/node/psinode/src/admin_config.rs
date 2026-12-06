@@ -70,6 +70,92 @@ pub fn validate(document: &str, root: &Path, query_threads: usize) -> Result<Com
     Ok(config)
 }
 
+/// What a document that arrives over HTTP may not set
+/// (gofractally/psibase#2389, the owner's reader): a `pipe` logger runs its
+/// command with `/bin/sh -c` as the node's user, and a `file` logger writes
+/// where it is told. Both are the operator's to set, in the config file or
+/// on the command line. A document is refused if it has
+///
+/// * a pipe logger that the node does not run under that name, or whose
+///   command is not the running one's;
+/// * a file logger that the node does not have under that name, or whose
+///   `filename` or `target` (the rotation directory) is not the running
+///   one's.
+///
+/// A logger of either kind that the document repeats as it runs is taken
+/// (its filter, its format and a file logger's rotation may change), and so
+/// is its removal. `Err` starts with
+/// `psinode_http::handle_request::HOST_CONFIG_REFUSED`: the request is
+/// answered 403.
+///
+/// The C++ node has no such rule: it runs the command and opens the file.
+pub fn refuse_over_http(running: &LoggersConfig, new: &LoggersConfig) -> Result<(), String> {
+    use psinode_config::log::config::Backend;
+    use psinode_http::handle_request::HOST_CONFIG_REFUSED;
+    const WHERE: &str = "it can be set in the node's config file or on its command line only, not through x-admin";
+    for (name, sink) in &new.sinks {
+        let old = running.sinks.get(name).map(|sink| &sink.backend);
+        match (&sink.backend, old) {
+            (Backend::Pipe(new), Some(Backend::Pipe(old))) if new.command == old.command => {}
+            (Backend::Pipe(_), _) => {
+                return Err(format!(
+                    "{HOST_CONFIG_REFUSED}logger \"{name}\": the command of a pipe logger runs as the node's user: {WHERE}"
+                ))
+            }
+            (Backend::File(new), Some(Backend::File(old)))
+                if new.filename == old.filename && new.target == old.target && new.target_directory == old.target_directory => {}
+            (Backend::File(_), _) => {
+                return Err(format!(
+                    "{HOST_CONFIG_REFUSED}logger \"{name}\": where a file logger writes (filename, target): {WHERE}"
+                ))
+            }
+            (Backend::Console | Backend::Local(_), _) => {}
+        }
+    }
+    Ok(())
+}
+
+/// The document with the command of each pipe logger that has none put
+/// back from the logger the node runs under that name. The node gives the
+/// document out without the commands (C++ `to_json`, `log.cpp`), so what
+/// the admin page sends back has none, and read as it is it fails with
+/// "Missing command": on a node with a pipe logger no change could be made
+/// through x-admin at all (the C++ node: still so). A document that cannot
+/// be read is returned as it is, for the reader to refuse.
+pub fn with_running_commands(document: &str, running: &LoggersConfig) -> String {
+    use psinode_config::log::config::Backend;
+    use psio::json::{IJson, JsonValue};
+    let Ok(mut doc) = psio::json::decode::<IJson, JsonValue>(document) else {
+        return document.to_string();
+    };
+    let Some(mut host) = doc.find("host").cloned() else {
+        return document.to_string();
+    };
+    let Some(mut loggers) = host.find("loggers").cloned() else {
+        return document.to_string();
+    };
+    let mut changed = false;
+    for (name, sink) in &running.sinks {
+        let Backend::Pipe(pipe) = &sink.backend else {
+            continue;
+        };
+        let Some(mut logger) = loggers.find(name).cloned() else {
+            continue;
+        };
+        if logger.find("type").and_then(JsonValue::as_str) == Some("pipe") && logger.find("command").is_none() {
+            logger.set("command", pipe.command.as_str());
+            loggers.set(name.as_str(), logger);
+            changed = true;
+        }
+    }
+    if !changed {
+        return document.to_string();
+    }
+    host.set("loggers", loggers);
+    doc.set("host", host);
+    psio::json::encode::<IJson, JsonValue>(&doc)
+}
+
 /// The loggers of a new configuration replace the running ones.
 ///
 /// The one call into the logging module (its `reload(loggers config) ->
@@ -161,7 +247,17 @@ impl AdminConfig {
     pub fn validate_row(&self, row: &[u8]) -> Result<(), String> {
         let row = psio::from_pssz::<psibase::HostConfigRow>(row)
             .map_err(|_| "HostConfigRow has invalid format".to_string())?;
-        validate(&row.config, &self.root, self.query_threads).map(|_| ())
+        self.check(&row.config).map(|_| ())
+    }
+
+    /// What a service's write of the document has to pass: [`validate`],
+    /// and [`refuse_over_http`] against the configuration the node runs.
+    fn check(&self, document: &str) -> Result<CombinedConfig, String> {
+        let running = lock(&self.running);
+        let document = with_running_commands(document, &running.loggers);
+        let config = validate(&document, &self.root, self.query_threads)?;
+        refuse_over_http(&running.loggers, &config.host.loggers)?;
+        Ok(config)
     }
 
     /// A service changed the host configuration (C++ `onChangeHostConfig`).
@@ -174,7 +270,7 @@ impl AdminConfig {
     /// others; the node runs on.
     pub fn apply(&self, document: &str) -> Applied {
         let mut applied = Applied::default();
-        let config = match validate(document, &self.root, self.query_threads) {
+        let config = match self.check(document) {
             Ok(config) => config,
             Err(e) => {
                 // Not reachable through a service's write (the row was
@@ -249,14 +345,40 @@ impl AdminConfig {
 
     /// Puts the three hooks into the HTTP configuration. The one call the
     /// node makes (`http.rs`).
+    ///
+    /// WHERE EACH RUNS. The check ([`AdminConfig::validate_row`]) runs on
+    /// the thread that executes the service's write, before the row is
+    /// stored: it reads the document and touches no file. The apply
+    /// ([`AdminConfig::apply`]: the config file with its two flushes, the
+    /// loggers, where stopping a replaced pipe logger can take a second)
+    /// does NOT run on the thread that calls the hook (the node's, which
+    /// applies blocks): the hook hands the document to a thread of its own,
+    /// `psinode-rs-config`, one document after the other in order.
+    /// [`take_restart`] waits for it. (On claude/http-off-main-2277 the
+    /// hook is called on the HTTP thread; nothing here depends on which.)
     pub fn install(self, http: &mut psinode_http::handle_request::HttpConfig) {
-        let this = std::rc::Rc::new(self);
+        let this = std::sync::Arc::new(self);
         http.validate_host_config = Some({
             let this = this.clone();
             std::rc::Rc::new(move |row: &[u8]| this.validate_row(row))
         });
+        let (documents, queue) = std::sync::mpsc::channel::<String>();
+        let worker = {
+            let this = this.clone();
+            std::thread::Builder::new().name("psinode-rs-config".into()).spawn(move || {
+                for document in queue {
+                    this.apply(&document);
+                    applying(-1);
+                }
+            })
+        };
         http.on_host_config = Some(Box::new(move |_, row| {
-            this.apply(&row.config);
+            applying(1);
+            // (no thread could be made: on this one, as before)
+            if worker.is_err() || documents.send(row.config.clone()).is_err() {
+                this.apply(&row.config);
+                applying(-1);
+            }
         }));
         http.on_shutdown = Some(Box::new(|node, _| {
             // The whole of the arguments: the HTTP crate keeps whether a
@@ -345,6 +467,9 @@ pub struct Restart {
 
 /// After the node has stopped: `Some` if it stopped for a restart request.
 pub fn take_restart(config_path: &Path) -> Option<Restart> {
+    // A change that is still being written is part of what the new
+    // process starts with.
+    wait_applied(std::time::Duration::from_secs(10));
     let args = lock(&SHUTDOWN).take()?;
     args.restart.as_ref()?;
     let keys_changed = lock(&KEYS_AT_START)
@@ -440,6 +565,21 @@ static PRODUCER_CHANGED: AtomicBool = AtomicBool::new(false);
 static PRODUCER: Mutex<Option<psibase::AccountNumber>> = Mutex::new(None);
 static SHUTDOWN: Mutex<Option<ShutdownArgs>> = Mutex::new(None);
 static KEYS_AT_START: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// The documents handed to the config thread and not yet applied.
+static APPLYING: (Mutex<isize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+
+fn applying(change: isize) {
+    *lock(&APPLYING.0) += change;
+    APPLYING.1.notify_all();
+}
+
+/// Waits until every configuration change that was handed over has been
+/// applied, at most `limit`.
+pub fn wait_applied(limit: std::time::Duration) {
+    let guard = lock(&APPLYING.0);
+    let _ = APPLYING.1.wait_timeout_while(guard, limit, |pending| *pending > 0);
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -724,6 +864,147 @@ mod tests {
         assert_eq!(file_keys(&path), Vec::<String>::new());
         std::fs::write(&path, "key = a\n# key = b\nproducer = p\nkey = \"c d\"\n[logger.x]\nkey = no\n").unwrap();
         assert_eq!(file_keys(&path), ["a", "c d"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // ---- what may not be set over HTTP (a pipe logger runs its command
+    // with /bin/sh as the node's user; a file logger writes where it is
+    // told) -----------------------------------------------------------------
+
+    const OPERATORS: [(&str, &str); 9] = [
+        ("logger.stderr.type", "console"),
+        ("logger.stderr.filter", "Severity >= info"),
+        ("logger.stderr.format", "{Message}"),
+        ("logger.sink.type", "pipe"),
+        ("logger.sink.format", "{Message}"),
+        ("logger.sink.command", "cat > /dev/null"),
+        ("logger.file.type", "file"),
+        ("logger.file.format", "{Message}"),
+        ("logger.file.filename", "node.log"),
+    ];
+
+    /// The document with its loggers edited as JSON (the admin page's PUT).
+    fn with_loggers(host: &PsinodeConfig, edit: impl Fn(&mut psio::json::JsonValue)) -> String {
+        use psio::json::{IJson, JsonValue};
+        let mut doc = psio::json::decode::<IJson, JsonValue>(&document(host, &[])).unwrap();
+        let mut host_json = doc.find("host").unwrap().clone();
+        let mut loggers = host_json.find("loggers").unwrap().clone();
+        edit(&mut loggers);
+        host_json.set("loggers", loggers);
+        doc.set("host", host_json);
+        psio::json::encode::<IJson, JsonValue>(&doc)
+    }
+
+    fn logger(members: &[(&str, &str)]) -> psio::json::JsonValue {
+        let mut out = psio::json::JsonValue::from(Vec::<(String, psio::json::JsonValue)>::new());
+        for (key, value) in members {
+            out.set(*key, *value);
+        }
+        out
+    }
+
+    fn row(document: String) -> Vec<u8> {
+        psio::to_pssz(&psibase::HostConfigRow { hostVersion: "test".into(), config: document })
+    }
+
+    #[test]
+    fn a_pipe_or_file_logger_is_not_set_over_http() {
+        let root = scratch("over-http");
+        std::fs::write(root.join("config"), "service-threads = 4\n").unwrap();
+        let running = host(&root, &OPERATORS);
+        let admin = AdminConfig::for_directory(&root, running.clone(), 2);
+        let marker = root.join("ran");
+        let touch = format!("touch {}", marker.display());
+        let refused = |what: &str, document: String, words: &[&str]| {
+            let e = admin.validate_row(&row(document.clone())).expect_err(what);
+            assert!(e.starts_with(psinode_http::handle_request::HOST_CONFIG_REFUSED), "{what}: {e}");
+            for word in words {
+                assert!(e.contains(word), "{what}: {e}");
+            }
+            // And a row that got past the check is not applied either.
+            let applied = admin.apply(&document);
+            assert_eq!(applied, Applied::default(), "{what}");
+        };
+        refused(
+            "a new pipe logger",
+            with_loggers(&running, |l| {
+                l.set("evil", logger(&[("type", "pipe"), ("format", "x"), ("command", &touch)]));
+            }),
+            &["\"evil\"", "pipe", "config file"],
+        );
+        refused(
+            "the command of a running pipe logger changed",
+            with_loggers(&running, |l| {
+                l.set("sink", logger(&[("type", "pipe"), ("format", "{Message}"), ("command", &touch)]));
+            }),
+            &["\"sink\"", "pipe", "config file"],
+        );
+        refused(
+            "a console logger turned into a pipe",
+            with_loggers(&running, |l| {
+                l.set("stderr", logger(&[("type", "pipe"), ("format", "{Message}"), ("command", &touch)]));
+            }),
+            &["\"stderr\"", "pipe"],
+        );
+        refused(
+            "a new file logger",
+            with_loggers(&running, |l| {
+                l.set("drop", logger(&[("type", "file"), ("format", "x"), ("filename", "/tmp/anywhere.log")]));
+            }),
+            &["\"drop\"", "file", "config file"],
+        );
+        for key in ["filename", "target"] {
+            refused(
+                "a path of a running file logger changed",
+                with_loggers(&running, |l| {
+                    let mut file = l.find("file").unwrap().clone();
+                    file.set(key, "/tmp/elsewhere-%N.log");
+                    l.set("file", file);
+                }),
+                &["\"file\"", "file", "config file"],
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!marker.exists(), "a refused command ran");
+        assert_eq!(std::fs::read_to_string(root.join("config")).unwrap(), "service-threads = 4\n");
+
+        // What is taken: the document as the node gives it out (a pipe
+        // logger has no command there: the running one's stands), other
+        // edits beside the operator's loggers, a file logger's rotation,
+        // and a logger removed.
+        let as_given = document(&running, &[]);
+        assert!(!as_given.contains("cat > /dev/null"), "{as_given}");
+        admin.validate_row(&row(as_given.clone())).unwrap();
+        let same_command = with_loggers(&running, |l| {
+            let mut sink = l.find("sink").unwrap().clone();
+            sink.set("command", "cat > /dev/null");
+            sink.set("filter", "Severity >= error");
+            l.set("sink", sink);
+        });
+        admin.validate_row(&row(same_command)).unwrap();
+        let rotation = with_loggers(&running, |l| {
+            let mut file = l.find("file").unwrap().clone();
+            file.set("rotationSize", "1048576");
+            file.set("flush", false);
+            l.set("file", file);
+            l.set("stderr", logger(&[("type", "console"), ("filter", "Severity >= debug"), ("format", "{Message}")]));
+        });
+        admin.validate_row(&row(rotation.clone())).unwrap();
+        let applied = admin.apply(&rotation);
+        assert_eq!(applied.file, Some(Ok(())));
+        let written = std::fs::read_to_string(root.join("config")).unwrap();
+        assert!(written.contains("command = cat > /dev/null\n"), "{written}");
+        assert!(written.contains("rotationSize = 1048576\n"), "{written}");
+        let removed = with_loggers(&running, |l| {
+            l.erase("sink");
+            l.erase("file");
+        });
+        admin.validate_row(&row(removed.clone())).unwrap();
+        admin.apply(&removed);
+        let written = std::fs::read_to_string(root.join("config")).unwrap();
+        assert!(!written.contains("[logger.sink]") && !written.contains("[logger.file]"), "{written}");
+        // Once removed it is the operator's to bring back.
+        assert!(admin.validate_row(&row(as_given)).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
