@@ -4232,3 +4232,66 @@ What a node that is stopped in the middle does not do:
 * A relayed signature of the state of such a block is not taken (the state
   was not kept) and the peer is not disconnected for it.
 
+
+## Gap 12: a snapshot file, the block log, a full store (2026-12-06)
+
+The contract (what the C++ does, file and line, and what the Rust node
+does) is `SNAPSHOT-AND-BLOCKLOG.md`. This section is what was added and
+how it is tested.
+
+### What was added
+
+| Program / module | What |
+|---|---|
+| `psinode-rs-create-snapshot [-b] [-z] DATABASE FILE` (`src/create_snapshot.rs`) | the port of `psibase create-snapshot`. Same bytes from the same directory. `-s KEY-FILE` is refused (a private key in a file) |
+| `psinode-rs-truncate-block-log [--start N] [--dry-run] DATABASE` (`src/truncate_block_log.rs`) | **not in the C++**: removes the blocks below `N` from a stopped node's log, leaving what a start from a snapshot leaves. Refuses above the newest snapshot the node can send |
+| `src/storage_full.rs`, `run.rs`, `node.rs` | the storage-full stop: the C++ node's two critical lines, status 1; from the refusal on the node takes no more peer messages |
+| `psinode-rs-verify-store DATABASE` (`src/verify_store.rs`, `psinode-storage` `verify_store`) | the engine's `FullVerify`, then every row of every stored state read once |
+| `psinode-storage` `full_info` | a refused write is reported with the engine's numbers (was: the configuration's) |
+| `psinode-native` `SharedDatabase::stored_revision_ids` | the one addition to `db.rs`: the ids that have a stored state |
+
+### Tests
+
+| Where | What it shows |
+|---|---|
+| `src/create_snapshot.rs` (7 unit tests) | the bytes of a row and of the gzip header; the blocks a snapshot needs for each shape of consensus change (`consensus_change_steps`, a pure function of the `ConsensusChangeRow`s); the two C++ thresholds and where they differ |
+| `src/truncate_block_log.rs` (3), `src/storage_full.rs` (2) | what is kept; the C++ lines, digit for digit; a refusal on another thread ends the loop's wait |
+| `tests/create_snapshot.rs` (7 tests; needs the kept capture, the corpus and the C++ build) | the Rust program's file against the capture's `a.snapshot`, `a.light.snapshot`, `b.snapshot` and against the C++ program run again on the same copy, with and without `--blocks`, for both nodes of the capture: **byte-identical**; the Rust-made file loaded by the Rust loader and by the C++ `load-snapshot`, and made again by both from what each loaded: the same file; capture files loaded and made again; truncation: the log before and after, `create-snapshot` before and after by both programs, the C++ `create-snapshot --blocks` and `load-snapshot` on the truncated directory, `ForkDb` on it, the store verified; no signed snapshot: no file, nothing truncated, in both programs; the command lines; `--gzip` and standard output |
+| `tests/storage_full.rs` (1 test, a store of its own bounded at 256 MiB) | the write that has no room is refused, the node is told the engine's numbers, the store closes cleanly and verifies, holds every block stored before, stops again with the same limit, goes on with the limit raised |
+| `live/sync_live.py` `create_snapshot` (every phase that makes a snapshot file: `single`, `produce`, `snapshot`, `snapshot-cluster`, `peers`, `produce-peers`, ...) | each time the C++ program makes a file, the Rust program makes one from the same directory: one check, byte for byte |
+| `live/sync_live.py --phase snapshot-make` | three directories (C++ producer, C++ follower, Rust follower), with and without `--blocks`; `--gzip`; the Rust-made file loaded by both load programs (same words, same rows); truncation of a Rust node's and of a C++ node's directory, read back by the C++ `psitest` and by `psinode-rs`; both truncated nodes restarted, an empty C++ node and an empty Rust node behind each are sent a snapshot; a Rust node on the database loaded from the Rust-made file becomes the producer and produces; every node's state at the end against the C++ node's |
+| `live/sync_live.py --phase storage-full` | a Rust and a C++ follower with `database-max-size` 192 MiB on a chain that needs about 254 MiB: the Rust node exits with status 1 and exactly the two critical lines, its store verifies and holds the chain up to a block of the producer's, it stops again with the same limit, catches up without it, state byte-identical at the end; what the C++ node says last is recorded (a consensus failure: see the contract) |
+
+`rust/CMakeLists.txt` runs the two phases as `rust-node-live-snapshot-make`
+and `rust-node-live-storage-full` (`ctest -L rust-node`: 28 entries).
+
+### Results
+
+Against the C++ build of `~/psibase-ea-build/head` (797cca2ef with that
+session's uncommitted changes; my own C++ build had not been made yet), on
+the Mac, 2026-12-06:
+
+| Run | Result |
+|---|---|
+| `tests/create_snapshot.rs` with the kept capture | node `a`: 79,381,041 bytes (`--blocks`) and 40,048,032 bytes, node `1`: the same sizes: identical to the capture's files and to the C++ program run again; the Rust-made file loads in both, and both make it again; truncation 2 -> 62 of a log 2..72 (head 76): 53 blocks and 53 proofs removed, 7 headers kept, in 55 stored states; the C++ programs write the same files from the truncated directory |
+| `--phase snapshot-make` | 70 of 70 checks: six files identical (38,755,736 / 76,800,429 bytes for the producer); gzip headers equal (`1f8b08000000000000ff`), compressed 19,583,599 bytes by the Rust program and 19,409,834 by the C++, both inflate to the file; truncation 2 -> 108 of both directories (99 blocks and 99 proofs removed, 7 headers kept, 96 stored states); four empty nodes were sent a snapshot by the truncated nodes; the Rust producer's first block 137; nine nodes ended on block 158 with 1,382 rows byte-identical |
+| `--phase storage-full` | 16 of 16 checks; the Rust node stopped at block 3 of 29 ("64 MiB of 192 MiB"), the C++ node with "192 MiB of 192 MiB" and then "Exiting because of consensus failure" |
+
+### Not verified
+
+* `ctest -L rust-node` as a whole with these changes, and every run above
+  against the C++ build of this checkout: see the report of the branch.
+* Linux. Everything was run on macOS (arm64) only.
+* `psinode-rs-create-snapshot` on a directory a node is running on (the
+  engine refuses a read-only open of a store its writer holds; not tried
+  against a running C++ node, whose own tool behaves as the engine decides).
+* A BFT chain whose producer count is a multiple of 3 (the threshold
+  difference): shown by arithmetic only, no such chain was made.
+* A peer behind a node that has a short log and no sendable snapshot: read
+  from the source, not tried (the truncation program refuses to make one).
+* The disk-bound stop ("The database cannot grow: the disk has ..."): the
+  line is unit-tested; no filesystem was filled.
+* Truncation of a store with forks above the last irreversible block, and
+  of a chain in the middle of a producer change: the rule is tested as a
+  pure function (`consensus_change_steps`), the live runs truncated chains
+  whose changes had ended.
