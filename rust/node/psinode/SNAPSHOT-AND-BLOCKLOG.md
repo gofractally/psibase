@@ -233,7 +233,18 @@ abruptly.
 
 ### What the Rust node does (`src/storage_full.rs`)
 
-The same lines, severity and status. Two deliberate differences:
+The same lines, severity and status. Deliberate differences:
+
+* **The last line is always "Stopped because the database is full".** In
+  the C++ node it is only when the refused write was not a block's. A
+  block that has no room is a block that failed; when it is the node's
+  only way forward (a follower catching up) the C++ node ends with
+  `[critical] [chain] Consensus failure: failed to switch forks, because
+  there is no viable head block` and `[critical] Exiting because of
+  consensus failure`, the stop it had posted never run (seen in the live
+  phase `storage-full`: C++ of 797cca2ef, a follower with a 192 MiB limit).
+  The Rust node warns about the block, does not count it against the peer
+  or the chain, and stops.
 
 * The callback is installed when the store is opened, so a refusal while
   the node starts (reading the head, the start of the HTTP session, the
@@ -247,7 +258,11 @@ The same lines, severity and status. Two deliberate differences:
   the C++ runs what was queued before the stop first.
 
 The numbers in the line are the engine's (`psitri::big::StorageFull`); the
-store's adapter used to fill them from the configuration.
+store's adapter used to fill them from the configuration. They are not the
+C++ engine's numbers for the same situation: the C++ store's file already
+holds the engine's reserve (4 segments), the Rust store's does not, so
+where the C++ node says "192 MiB of 192 MiB" the Rust node says "64 MiB of
+192 MiB".
 
 Not done: the start-up line still reports the configured bound and
 `database-max-size` as its cause whatever the engine says

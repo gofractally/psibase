@@ -937,6 +937,7 @@ fn run_node(
     )
     .map_err(|e| e.to_string())?;
     node.production.transactions_available = hooks.transactions_available.clone();
+    node.storage_full = Some(storage_full.clone());
     #[cfg(feature = "embedding")]
     if embedded.follower {
         node.follow_only();
