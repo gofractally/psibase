@@ -402,8 +402,15 @@ fn truncating_the_block_log() {
         "the dry run said what was done"
     );
     assert_eq!(log_start(&dir), Some(start));
-    let kept_headers: Vec<u32> = headers.iter().copied().filter(|n| *n < start).collect();
-    assert_eq!(done.headers_kept, kept_headers);
+    // Kept below the start: the headers the newest snapshot needs, and
+    // those a snapshot of any other stored state needs (a state stored
+    // while a change of producers was pending needs every block of it).
+    let kept_headers = done.headers_kept.clone();
+    assert!(kept_headers.windows(2).all(|w| w[0] < w[1]) && kept_headers.iter().all(|n| *n < start));
+    for num in headers.iter().filter(|n| **n < start) {
+        assert!(kept_headers.contains(num), "block {num}, which the snapshot file holds, is kept");
+    }
+    assert!(kept_headers.len() < (start - first) as usize / 2, "most of the log below the start is removed");
     assert_eq!(
         done.blocks_removed as usize,
         (first..start).filter(|n| !kept_headers.contains(n)).count()
@@ -448,12 +455,9 @@ fn truncating_the_block_log() {
         let (system_context, _shared) = open(&dir, OpenMode::ReadWrite);
         let chain = ForkDb::new(system_context).unwrap();
         assert_eq!(chain.get_log_start(), start);
-        assert_eq!(chain.get_head_state().block_num(), {
-            let mut head = 0;
-            // (the head is past the snapshot: the capture ran on)
-            head += done.head;
-            head
-        });
+        // (the head is past the snapshot: the capture ran on)
+        assert_eq!(chain.get_head_state().block_num(), done.head);
+        assert!(done.head >= snapshot);
         assert_eq!(psibase::get_block_num(&chain.get_last_snapshot_id().unwrap()), snapshot);
     }
 

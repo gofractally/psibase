@@ -6050,14 +6050,19 @@ class Live(cc.Capture):
                 self.check(log_cpp == log_rs and proofs_cpp == proofs_rs,
                            'truncate: %s: the C++ psitest and psinode-rs read the same block log and proofs from the truncated directory (%d blocks, %d proofs)'
                            % (name, len(log_cpp), len(proofs_cpp)))
-                kept_headers = [n for n in headers if n < start]
+                # Below the start: the headers the snapshot file holds, and
+                # those a snapshot of another stored state would hold (a
+                # state stored while a change of producers was pending
+                # needs every block of it). Nothing else.
+                kept_headers = [n for n in sorted(log_cpp) if n < start]
+                needed = [n for n in headers if n < start]
                 expected = kept_headers + list(range(start, last + 1))
                 whole = all(log_cpp.get(n) == log_before[n] for n in range(start, last + 1))
-                below = [n for n in sorted(log_cpp) if n < start]
-                smaller = all(len(log_cpp[n]) <= len(log_before[n]) for n in below)
-                self.check(whole_before and sorted(log_cpp) == expected and whole and smaller,
-                           'truncate: %s: before, blocks %d to %d (whole: %s); after, the %d headers a snapshot holds below block %d (%s) and every block from %d to %d as it was (%s)'
-                           % (name, first, last, whole_before, len(kept_headers), start, kept_headers[:8], start, last, whole))
+                smaller = all(len(log_cpp[n]) <= len(log_before[n]) for n in kept_headers)
+                self.check(whole_before and sorted(log_cpp) == expected and whole and smaller
+                           and all(n in kept_headers for n in needed) and len(kept_headers) < (start - first) / 2,
+                           'truncate: %s: before, blocks %d to %d (whole: %s); after, %d headers below block %d (%s; the snapshot file holds %s of them) and every block from %d to %d as it was (%s)'
+                           % (name, first, last, whole_before, len(kept_headers), start, kept_headers[:10], needed[:10], start, last, whole))
                 self.check(all(proofs_cpp.get(n) == proofs_before[n] for n in proofs_before if n >= start)
                            and all(n in proofs_before for n in proofs_cpp),
                            'truncate: %s: every block proof from block %d is as it was; %d of %d below it are kept' % (
