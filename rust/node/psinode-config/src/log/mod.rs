@@ -17,14 +17,18 @@
 //!   of the config file, the `loggers` object of the host configuration
 //!   JSON, and what is written back to the file.
 //!
-//! [`core`] is a small logging core that feeds records to console and file
-//! sinks. It is the least finished part; see `NOTES.md` for what the C++
-//! sinks do that it does not (rotation, the local socket and pipe sinks).
+//! [`core`] is the logger of a process: the configured loggers
+//! ([`rotation`] is the file logger) and the readers of the admin log
+//! stream ([`stream`]), fed records; [`scope`] is the attributes of what a
+//! thread is doing. `rust/node/psinode/LOGGING.md` is the contract.
 
 pub mod config;
 pub mod core;
 pub mod filter;
 pub mod format;
+pub mod rotation;
+pub mod scope;
+pub mod stream;
 
 use psibase::{AccountNumber, BlockHeader, Checksum256, TransactionTrace};
 use std::sync::Arc;
@@ -339,7 +343,8 @@ pub fn attribute(name: &str) -> Option<(&'static str, Kind)> {
 /// record the node makes ([`Record::new`]).
 #[derive(Debug, Clone, Default)]
 pub struct Record {
-    attrs: Vec<(String, Value)>,
+    /// The name of a registered attribute is the table's (no allocation).
+    attrs: Vec<(std::borrow::Cow<'static, str>, Value)>,
 }
 
 impl Record {
@@ -367,7 +372,13 @@ impl Record {
         let value = value.into();
         match self.attrs.iter_mut().find(|(n, _)| n == name) {
             Some(slot) => slot.1 = value,
-            None => self.attrs.push((name.to_string(), value)),
+            None => {
+                let name = match attribute(name) {
+                    Some((name, _)) => std::borrow::Cow::Borrowed(name),
+                    None => std::borrow::Cow::Owned(name.to_string()),
+                };
+                self.attrs.push((name, value));
+            }
         }
         self
     }
