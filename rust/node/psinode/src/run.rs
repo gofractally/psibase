@@ -511,6 +511,11 @@ async fn event_loop(
         let mut step = step;
         if service_peers.is_some() {
             loop {
+                // (A block that had no room is offered again by the peer's
+                // next message: without this the turn would not end.)
+                if storage_full.seen() {
+                    break;
+                }
                 drain_actions(node, &peers, &mut service_peers, &sent_tx);
                 match service_peers.as_mut().expect("checked").turn(node) {
                     Ok(false) => break,

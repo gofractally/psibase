@@ -6408,9 +6408,21 @@ class Live(cc.Capture):
             self.note('cfull connecting: %s' % str(ex)[:200])
         code_c = wait_exit(cfull.child, 300)
         reached_c, stopped_c, critical_c = lines_of(self.cpp_log(cfull))
-        self.check(code_c == 1 and len(reached_c) == 1 and stopped_c == 1,
-                   '1: the C++ node with the same limit stops the same way: status %s, "%s" / "%s"' % (
-                       code_c, critical_c[0].split(']: ', 1)[-1] if critical_c else None, critical_c[-1].split(']: ', 1)[-1] if critical_c else None))
+        # The C++ node says the first line and exits with status 1 too.
+        # What it says last depends on what was refused: a block that had
+        # no room is a block that failed, and when it is the only way
+        # forward the node ends as for a consensus failure ("failed to
+        # switch forks, because there is no viable head block", "Exiting
+        # because of consensus failure") before the stop it posted is
+        # run. The Rust node ends with "Stopped because the database is
+        # full" in both cases (SNAPSHOT-AND-BLOCKLOG.md).
+        last_c = critical_c[-1].split(']: ', 1)[-1] if critical_c else None
+        self.check(code_c == 1 and len(reached_c) == 1,
+                   '1: the C++ node with the same limit says the same first line and exits with status %s: "%s"; its last critical line: "%s"' % (
+                       code_c, critical_c[0].split(']: ', 1)[-1] if critical_c else None, last_c))
+        self.note('the C++ node %s' % ('ended with "Stopped because the database is full"' if stopped_c else
+                                       'did NOT end with "Stopped because the database is full": %d critical lines' % len(critical_c)))
+        self.report['cpp_last_critical'] = last_c
         self.report['stops'] = {'rust': {'reached': reached, 'critical': len(critical)}, 'cpp': {'status': code_c, 'reached': reached_c, 'critical': len(critical_c)}}
         if code_c is None:
             cfull.child.kill()
