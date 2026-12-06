@@ -25,7 +25,7 @@ TEST_CASE("schema")
 
 TEST_CASE("Steal resources")
 {
-   DefaultTestChain t{{"TestDefault", "TokenUsers", "Invite"}};
+   DefaultTestChain t{{"TestDefault", "TestUsers", "Invite"}};
    t.addService<CredResThief>("CredResThief.wasm");
 
    auto alice  = AccountNumber{"alice"};

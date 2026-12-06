@@ -14,13 +14,16 @@ import json
 import os
 import time
 from predicates import *
-from services import AuthSig, Tokens, Transact, XAdmin
+from services import AuthSig, Tokens, Transact, XAdmin, transfer_args
 from psinode import PrivateKey
 from psibase import Transaction, Action
 import websockets
 from test_websocket import websocket_url
 
-FAUCET_DEBIT = {"token_id": 1, "creditor": "faucet-tok", "amount": {"value": 1000000000}, "memo": ""}
+# The token service. TestUsers gives alice and bob 1000000000 each of token 1.
+SERVICE = 'tokens2'
+# More than either holds
+TOO_MUCH = 10000000000
 CLIENT = '198.51.100.7'
 
 COUNTERS = ['requests', 'bytesIn', 'bytesOut', 'messagesIn', 'messagesOut', 'requestNs',
@@ -99,23 +102,21 @@ class TestUsage(unittest.TestCase):
     @testutil.psinode_test
     def test_identities(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
-        a.push_action('alice', 'tokens', 'debit', FAUCET_DEBIT)
-        a.push_action('bob', 'tokens', 'debit', FAUCET_DEBIT)
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.wait(new_block())
 
         # An anonymous client behind the local proxy: charged to its address
         anon = forwarded_api(a)
         self.assertEqual(me(anon)['identity'], 'ip:' + CLIENT)
-        Transact(anon).push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":100}, "memo":"anon"})
+        Transact(anon).push_action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 100, "anon"))
 
         # A logged-in client: charged to the account, wherever it comes from
         token = Transact(a).login('alice')
         user = forwarded_api(a, '203.0.113.50')
         user.session.headers['Authorization'] = 'Bearer ' + token
         self.assertEqual(me(user)['identity'], 'account:alice')
-        Transact(user).push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":100}, "memo":"user"})
-        Transact(user).push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":100}, "memo":"user2"})
+        Transact(user).push_action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 100, "user"))
+        Transact(user).push_action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 100, "user2"))
 
         def pushed(api, n):
             usage = me(api)['usage']
@@ -315,7 +316,7 @@ class TestUsage(unittest.TestCase):
         self.assertEqual(int(identity(a, 'account:alice')['quota']['requests']), 1)
         self.assertEqual(int(me(anon)['usage']['quota']['requests']), 5)
         # Far over the stored quota, and still served
-        Transact(user).push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":100}, "memo":"user3"})
+        Transact(user).push_action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 100, "user3"))
         wait_for(lambda: pushed(user, 3))
         limits['requests'] = '0'
         with a.post('/quota', service='x-usage', json={'identity': 'ip:*', 'perWindow': limits}) as reply:
@@ -343,19 +344,19 @@ class TestUsage(unittest.TestCase):
         with a.get('/quotas', service='x-usage') as reply:
             self.assertEqual([q['identity'] for q in reply.json()], ['account:alice'])
         # and counting continues
-        Transact(user).push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":100}, "memo":"user4"})
+        Transact(user).push_action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 100, "user4"))
         wait_for(lambda: pushed(user, 4))
 
     @testutil.psinode_test
     def test_failed_trial(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.wait(new_block())
         anon = forwarded_api(a)
         from psinode import TransactionError
         with self.assertRaises(TransactionError):
-            # alice has no tokens
-            Transact(anon).push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":1000000000}, "memo":"fail"}, timeout=4)
+            # more than alice has
+            Transact(anon).push_action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, TOO_MUCH, "fail"), timeout=4)
         def failed():
             usage = me(anon)['usage']
             return usage if usage and int(usage['total']['trialFailed']) >= 1 else None
@@ -373,8 +374,7 @@ class TestUsage(unittest.TestCase):
         # and the count of pushed transactions are that account's, as an
         # ordinary push's are, and not local:node's.
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
-        a.push_action('alice', 'tokens', 'debit', FAUCET_DEBIT)
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.wait(new_block())
         key = PrivateKey()
         AuthSig(a).set_key('alice', key)
@@ -385,8 +385,7 @@ class TestUsage(unittest.TestCase):
 
         def credit(memo):
             return a.pack_signed_transaction(Transaction(a.get_tapos(timeout=30), actions=[
-                Action('alice', 'tokens', 'credit',
-                       {"token_id": 1, "debitor": "bob", "amount": {"value": 100}, "memo": memo})],
+                Action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 100, memo))],
                 claims=[]), [key])
         def push(packed, after=None):
             query = 'wait_for=applied' + ('&after=%d' % after if after is not None else '')
@@ -475,15 +474,14 @@ class TestUsage(unittest.TestCase):
         # default); the bound is raised here so that a slow compiler (LLVM)
         # does not turn the install into a retry.
         (a,) = cluster.complete(*testutil.generate_names(1), env={'PSIBASE_SPECULATIVE_COMPILE_MS': '120000'})
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
-        a.push_action('alice', 'tokens', 'debit', FAUCET_DEBIT)
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.wait(new_block())
         key = PrivateKey()
         AuthSig(a).set_key('alice', key)
         a.wait(new_block())
 
         signer = forwarded_api(a, '198.51.100.20')
-        Transact(signer).push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":100}, "memo":"signed"}, keys=[key])
+        Transact(signer).push_action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 100, "signed"), keys=[key])
         def verified():
             usage = me(signer)['usage']
             return usage if usage and int(usage['total']['verifyRuns']) >= 1 and int(usage['total']['trialOk']) >= 1 else None
@@ -493,7 +491,7 @@ class TestUsage(unittest.TestCase):
         self.assertGreater(total['verifyNs'], 0)
         # An unsigned transaction from another client costs no signature check
         other = forwarded_api(a, '198.51.100.21')
-        Transact(other).push_action('bob', 'tokens', 'debit', FAUCET_DEBIT)
+        Transact(other).push_action('bob', SERVICE, 'transfer', transfer_args('bob', 'alice', 1, 100, "unsigned"))
         def pushed():
             usage = me(other)['usage']
             return usage if usage and int(usage['total']['trialOk']) >= 1 else None
@@ -594,8 +592,7 @@ class TestUsage(unittest.TestCase):
         # the node the client talked to charges the client; a node that
         # received it from a peer charges that peer connection (kind `peer`).
         prods = cluster.complete(*testutil.generate_names(3))
-        a = testutil.boot_with_producers(prods, packages=['Minimal', 'Explorer', 'TokenUsers'])
-        a.push_action('alice', 'tokens', 'debit', FAUCET_DEBIT)
+        a = testutil.boot_with_producers(prods, packages=['Minimal', 'Explorer', 'TestUsers'])
         a.wait(new_block())
         # alice signs: a forwarded transaction costs the receiving node a
         # signature check too, and the peer connection pays for it
@@ -609,7 +606,7 @@ class TestUsage(unittest.TestCase):
         verify_before = [kind_total(node, 'peer')['verifyRuns'] for node in prods]
 
         anon = forwarded_api(entry)
-        Transact(anon).push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":100}, "memo":"forward"}, keys=[key])
+        Transact(anon).push_action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 100, "forward"), keys=[key])
 
         def pushed():
             usage = me(anon)['usage']

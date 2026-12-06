@@ -26,6 +26,8 @@ UI, HISTORY = 1, 2
 def split(type_):
     return type_ >> 56, type_ & ((1 << 56) - 1)
 EMITTER = 'ui-emitter'
+# Another service, which emits nothing while a test listens
+SERVICE = 'tokens2'
 
 def websocket_url(node, path='/', service=None):
     url = urllib3.util.parse_url(node.url)
@@ -133,7 +135,7 @@ class TestUiEvents(unittest.TestCase):
     @testutil.psinode_test
     async def test_ui_events(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
         a.install_local(['XEvents'])
         a.wait(new_block())
@@ -165,14 +167,14 @@ class TestUiEvents(unittest.TestCase):
             # Only the events of type bit 1
             await bob.subscribe([{'service': EMITTER, 'mask': 2}])
             # Another service's events
-            await other.subscribe([{'service': 'tokens'}])
+            await other.subscribe([{'service': SERVICE}])
             # What the supervisor does: a socket opened with no credential
             # (a browser cannot send one), the token as the first message,
             # then a subscribe message as each app is queried
             ws_tok = await connect()
             tok = Listener(ws_tok)
             await tok.sign_in(alice_token)
-            await tok.subscribe([{'service': 'tokens'}])
+            await tok.subscribe([{'service': SERVICE}])
             await tok.subscribe([{'service': EMITTER}])
             head = a.get_block_header()['blockNum']
             self.assertLessEqual(anon.after, head)
@@ -265,7 +267,7 @@ class TestUiEvents(unittest.TestCase):
                 a.wait(new_block())
                 await two.subscribe([{'service': EMITTER, 'kinds': HISTORY}])
                 a.wait(new_block())
-                await two.subscribe([{'service': 'tokens'}])
+                await two.subscribe([{'service': SERVICE}])
                 await mixed()
                 self.assertEqual([t[0] for t in await two.texts(2)], ['b', 'd'])
                 # Naming a service again replaces what was asked of it
@@ -273,7 +275,7 @@ class TestUiEvents(unittest.TestCase):
                 await two.subscribe([{'service': EMITTER, 'kinds': UI}])
                 await mixed()
                 self.assertEqual([t[0] for t in await two.texts(2)], ['a', 'c'])
-                # Still subscribed to tokens: the node says from which block
+                # Still subscribed to the other service: the node says from which block
                 # what remains is in effect
                 await ws_two.send(request(unsubscribe=[account_to_number(EMITTER)]))
                 kind, _, _ = parse(await asyncio.wait_for(ws_two.recv(), 10))
@@ -308,7 +310,7 @@ class TestUiEvents(unittest.TestCase):
         # in. A query on a new socket, many times, must then be sent exactly
         # the events of the blocks after its B, from the first, in order.
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
         a.install_local(['XEvents'])
         a.wait(new_block())
@@ -411,7 +413,7 @@ class TestUiEvents(unittest.TestCase):
         # History events are always written (the indexer reads them), so a
         # block with only those is whole and brings no reset.
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
         a.install_local(['XEvents'])
         a.wait(new_block())
@@ -475,7 +477,7 @@ class TestUiEvents(unittest.TestCase):
         # more is closed, and told why; the ones that are subscribed go on,
         # and when one of them leaves there is room again.
         (a,) = cluster.complete(*testutil.generate_names(1), extra_args=['--max-websockets', '2'])
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
         a.install_local(['XEvents'])
         a.wait(new_block())
@@ -538,7 +540,7 @@ class TestUiEvents(unittest.TestCase):
         # node; one that reads has nothing waiting and stays.
         (a,) = cluster.complete(*testutil.generate_names(1),
                                 extra_args=['--socket-lag-budget', '0'])
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
         a.install_local(['XEvents'])
         a.wait(new_block())
@@ -654,7 +656,7 @@ class TestUiEvents(unittest.TestCase):
         # when the block is finished: so a block can come in several
         # messages, in order, and its own event closes it.
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
         a.install_local(['XEvents'])
         a.wait(new_block())
@@ -693,7 +695,7 @@ class TestUiEvents(unittest.TestCase):
         # is answered with the block it was read at, and the service's
         # events follow from the next block under the query's number.
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
         a.install_local(['XEvents'])
         a.wait(new_block())
@@ -791,7 +793,7 @@ class TestUiEvents(unittest.TestCase):
                     await recv(ws)
 
         # So is a query that is not a small request
-        for big in (Query(9, account_to_number(EMITTER), target='/proxy/tokens/graphql', method='GET'),
+        for big in (Query(9, account_to_number(EMITTER), target='/proxy/' + SERVICE + '/graphql', method='GET'),
                     Query(9, account_to_number(EMITTER), target='/' + 'a' * 2048, method='GET'),
                     Query(9, account_to_number(EMITTER), body='a' * (64 * 1024 + 1))):
             async with websockets.unix_connect(a.socketpath, url) as ws:
@@ -826,7 +828,7 @@ class TestUiEvents(unittest.TestCase):
         # same rule as a request: nobody is told nothing, not even what is
         # public
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
         a.install_local(['XEvents'])
         a.wait(new_block())
@@ -868,7 +870,7 @@ class TestUiEvents(unittest.TestCase):
     @testutil.psinode_test
     async def test_limits(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
         a.install_local(['XEvents'])
         a.wait(new_block())

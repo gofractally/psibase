@@ -44,6 +44,9 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
 ROOT = 'psibase.localhost'
+# The token service: the app whose host most cases ask (the raw requests
+# below name its host in full)
+SERVICE = 'tokens2'
 EXCLUDED_HEADERS = ('server', 'date')
 
 
@@ -165,7 +168,7 @@ def normalized(resp, volatile=False, own=None, trace=False):
 
 # ---- the corpus --------------------------------------------------------------
 
-SERVICES = ['accounts', 'auth-any', 'auth-sig', 'auth-delegate', 'tokens', 'symbol', 'nft', 'producers',
+SERVICES = ['accounts', 'auth-any', 'auth-sig', 'auth-delegate', SERVICE, 'symbol', 'nft', 'producers',
             'transact', 'transact+1', 'setcode', 'packages', 'sites', 'explorer', 'events', 'invite',
             'staged-tx', 'common-api', 'homepage', 'supervisor', 'chainmail', 'cpu-limit', 'virtual-server',
             'x-admin', 'x-http', 'x-peers', 'x-packages', 'x-transact', 'x-run', 'x-db', 'x-sites', 'x-usage',
@@ -174,9 +177,9 @@ SERVICES = ['accounts', 'auth-any', 'auth-sig', 'auth-delegate', 'tokens', 'symb
 GRAPHQL = {
     'accounts': ['{ getAccount(accountName: "alice") { accountNum authService } }',
                  '{ getAccount(accountName: "nobodyhere") { accountNum } }'],
-    'tokens': ['{ token(tokenId: "1") { id precision } }',
-               '{ userBalances(user: "alice") { edges { node { tokenId balance } } } }',
-               '{ nosuchfield }', '{ token(tokenId: "1") { id '],
+    SERVICE: ['{ token(tokenId: 1) { id precision } }',
+              '{ address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "") { amount } }',
+              '{ nosuchfield }', '{ token(tokenId: 1) { id '],
     'producers': ['query { producers { name } nextProducers { name } }'],
     'explorer': ['{ blocks(last: 3) { edges { node { header { blockNum previous producer } } } } }',
                  '{ __schema { queryType { name } } }'],
@@ -258,10 +261,10 @@ def corpus():
     for target in ['/common/rootdomain', '/common/thisservice', '/common/tapos/head', '/common/common-lib.js',
                    '/common/chainid', '/common/nosuch', '/common/', '/common']:
         add('root %s' % target, 'GET', target)
-        add('tokens %s' % target, 'GET', target, 'tokens')
+        add('%s %s' % (SERVICE, target), 'GET', target, SERVICE)
         add('x-admin %s' % target, 'GET', target, 'x-admin')
-    add('common pack/Transaction, malformed', 'POST', '/common/pack/Transaction', 'tokens', headers=JSON, body=b'{')
-    add('common pack/SignedTransaction, empty object', 'POST', '/common/pack/SignedTransaction', 'tokens',
+    add('common pack/Transaction, malformed', 'POST', '/common/pack/Transaction', SERVICE, headers=JSON, body=b'{')
+    add('common pack/SignedTransaction, empty object', 'POST', '/common/pack/SignedTransaction', SERVICE,
         headers=JSON, body=b'{}')
 
     # -- every service: /, a missing file, its GraphQL endpoint
@@ -278,30 +281,28 @@ def corpus():
                 body=json.dumps({'query': query}).encode())
             add('%s graphql %d (graphql)' % (service, i), 'POST', '/graphql', service,
                 headers=[('Content-Type', 'application/graphql')], body=query.encode())
-    add('tokens graphql by GET', 'GET', '/graphql?query=%7B%20__typename%20%7D', 'tokens')
-    add('tokens graphql, malformed JSON', 'POST', '/graphql', 'tokens', headers=JSON, body=b'{"query": ')
-    add('tokens graphql, JSON without query', 'POST', '/graphql', 'tokens', headers=JSON, body=b'{}')
-    add('tokens graphql, wrong content type', 'POST', '/graphql', 'tokens',
+    add('token service graphql by GET', 'GET', '/graphql?query=%7B%20__typename%20%7D', SERVICE)
+    add('token service graphql, malformed JSON', 'POST', '/graphql', SERVICE, headers=JSON, body=b'{"query": ')
+    add('token service graphql, JSON without query', 'POST', '/graphql', SERVICE, headers=JSON, body=b'{}')
+    add('token service graphql, wrong content type', 'POST', '/graphql', SERVICE,
         headers=[('Content-Type', 'text/plain')], body=b'{ __typename }')
-    add('tokens graphql, empty body', 'POST', '/graphql', 'tokens', headers=JSON)
+    add('token service graphql, empty body', 'POST', '/graphql', SERVICE, headers=JSON)
 
     # -- pack_action and schema helpers
-    credit = json.dumps({'token_id': 1, 'debitor': 'bob', 'amount': {'value': 7}, 'memo': 'x'}).encode()
-    add('tokens pack_action/credit', 'POST', '/pack_action/credit', 'tokens', headers=JSON, body=credit)
-    add('tokens pack_action/credit, malformed', 'POST', '/pack_action/credit', 'tokens', headers=JSON, body=b'{"token_id":')
-    add('tokens pack_action/credit, missing member', 'POST', '/pack_action/credit', 'tokens', headers=JSON, body=b'{}')
-    add('tokens pack_action/nosuch', 'POST', '/pack_action/nosuch', 'tokens', headers=JSON, body=b'{}')
-    add('tokens pack_action/credit by GET', 'GET', '/pack_action/credit', 'tokens')
     add('accounts pack_action/newAccount', 'POST', '/pack_action/newAccount', 'accounts', headers=JSON,
         body=json.dumps({'name': 'zed', 'authService': 'auth-any', 'mode': 2}).encode())
-    for service in ['tokens', 'accounts', 'transact', 'nosuchsvc']:
+    add('accounts pack_action/newAccount, malformed', 'POST', '/pack_action/newAccount', 'accounts', headers=JSON, body=b'{"name":')
+    add('accounts pack_action/newAccount, missing member', 'POST', '/pack_action/newAccount', 'accounts', headers=JSON, body=b'{}')
+    add('accounts pack_action/nosuch', 'POST', '/pack_action/nosuch', 'accounts', headers=JSON, body=b'{}')
+    add('accounts pack_action/newAccount by GET', 'GET', '/pack_action/newAccount', 'accounts')
+    for service in [SERVICE, 'accounts', 'transact', 'nosuchsvc']:
         add('packages /schema?service=%s' % service, 'GET', '/schema?service=%s' % service, 'packages')
         add('%s /schema' % service, 'GET', '/schema', service)
 
     # -- static content, with what a browser sends
     BROWSER = [('Accept', 'text/html,application/xhtml+xml'), ('Accept-Encoding', 'gzip, deflate, br'),
                ('Sec-Fetch-Dest', 'document'), ('Sec-Fetch-Mode', 'navigate'), ('Sec-Fetch-Site', 'none')]
-    for service in ['homepage', 'supervisor', 'x-admin', 'explorer', 'tokens', 'docs', 'chainmail']:
+    for service in ['homepage', 'supervisor', 'x-admin', 'explorer', SERVICE, 'docs', 'chainmail']:
         add('%s / as a browser' % service, 'GET', '/', service, headers=BROWSER)
     add('x-admin /index.html', 'GET', '/index.html', 'x-admin')
     add('x-admin /favicon.svg', 'GET', '/favicon.svg', 'x-admin')
@@ -317,38 +318,38 @@ def corpus():
     add('no Host header', 'GET', '/', host=False)
     add('no Host header, HTTP/1.0', 'GET', '/common/rootdomain', host=False, version='1.0')
     add('unknown root host', 'GET', '/', host='example.com')
-    add('unknown root host, service', 'GET', '/', host='tokens.example.com')
+    add('unknown root host, service', 'GET', '/', host=SERVICE + '.example.com')
     add('root host with a port', 'GET', '/common/rootdomain', host=ROOT + ':8080')
-    add('service host with a port', 'GET', '/common/thisservice', host='tokens.%s:8080' % ROOT)
-    add('host in upper case', 'GET', '/common/thisservice', host='TOKENS.' + ROOT.upper())
-    add('two-level subdomain', 'GET', '/', host='a.tokens.' + ROOT)
+    add('service host with a port', 'GET', '/common/thisservice', host='%s.%s:8080' % (SERVICE, ROOT))
+    add('host in upper case', 'GET', '/common/thisservice', host=SERVICE.upper() + '.' + ROOT.upper())
+    add('two-level subdomain', 'GET', '/', host='a.' + SERVICE + '.' + ROOT)
     add('empty Host', 'GET', '/', host='')
     add('Host that is not UTF-8', 'GET', '/', host='tok\xffens.' + ROOT)
-    add('Content-Type that is not UTF-8', 'POST', '/graphql', 'tokens', headers=[('Content-Type', 'text/\xff')], body=b'x')
-    add('absolute-form target', 'GET', 'http://tokens.%s/common/thisservice' % ROOT, host='ignored.example')
-    add('absolute-form target, https, userinfo', 'GET', 'https://u:p@tokens.%s/common/thisservice' % ROOT, host=ROOT)
-    add('absolute-form target without a path', 'GET', 'http://tokens.%s' % ROOT, host=ROOT)
-    add('asterisk-form', 'OPTIONS', '*', 'tokens')
-    add('target that is neither', 'GET', 'tokens/x', 'tokens')
-    add('authority-form', 'CONNECT', 'tokens.%s:80' % ROOT, 'tokens')
+    add('Content-Type that is not UTF-8', 'POST', '/graphql', SERVICE, headers=[('Content-Type', 'text/\xff')], body=b'x')
+    add('absolute-form target', 'GET', 'http://%s.%s/common/thisservice' % (SERVICE, ROOT), host='ignored.example')
+    add('absolute-form target, https, userinfo', 'GET', 'https://u:p@%s.%s/common/thisservice' % (SERVICE, ROOT), host=ROOT)
+    add('absolute-form target without a path', 'GET', 'http://%s.%s' % (SERVICE, ROOT), host=ROOT)
+    add('asterisk-form', 'OPTIONS', '*', SERVICE)
+    add('target that is neither', 'GET', SERVICE + '/x', SERVICE)
+    add('authority-form', 'CONNECT', '%s.%s:80' % (SERVICE, ROOT), SERVICE)
 
     # -- methods
     for method in ['PUT', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH', 'TRACE', 'FOO', 'get']:
-        add('%s /common/thisservice' % method, method, '/common/thisservice', 'tokens')
+        add('%s /common/thisservice' % method, method, '/common/thisservice', SERVICE)
         add('%s /native/admin/status' % method, method, '/native/admin/status', 'x-admin')
 
     # -- CORS: a page of one service asks another
-    add('preflight from a sibling', 'OPTIONS', '/graphql', 'tokens',
+    add('preflight from a sibling', 'OPTIONS', '/graphql', SERVICE,
         headers=[('Origin', 'http://accounts.' + ROOT), ('Access-Control-Request-Method', 'POST'),
                  ('Access-Control-Request-Headers', 'content-type, authorization')])
-    add('query from a sibling', 'POST', '/graphql', 'tokens',
+    add('query from a sibling', 'POST', '/graphql', SERVICE,
         headers=[('Origin', 'http://accounts.' + ROOT), ('Content-Type', 'application/graphql')], body=b'{ __typename }')
-    add('query from a stranger', 'POST', '/graphql', 'tokens',
+    add('query from a stranger', 'POST', '/graphql', SERVICE,
         headers=[('Origin', 'http://evil.example'), ('Content-Type', 'application/graphql')], body=b'{ __typename }')
     add('query from a sibling to a local service', 'GET', '/peers', 'x-peers', headers=[('Origin', 'http://accounts.' + ROOT)])
-    add('query with Origin null', 'GET', '/common/thisservice', 'tokens', headers=[('Origin', 'null')])
-    add('private header is not forwarded', 'GET', '/common/thisservice', 'tokens', headers=[('Proxy-Authorization', 'Basic eDp5')])
-    add('cookies and authorization', 'GET', '/common/thisservice', 'tokens',
+    add('query with Origin null', 'GET', '/common/thisservice', SERVICE, headers=[('Origin', 'null')])
+    add('private header is not forwarded', 'GET', '/common/thisservice', SERVICE, headers=[('Proxy-Authorization', 'Basic eDp5')])
+    add('cookies and authorization', 'GET', '/common/thisservice', SERVICE,
         headers=[('Cookie', '__Host-SESSION=abc'), ('Authorization', 'Bearer abc')])
 
     # -- transactions refused before they run
@@ -529,18 +530,22 @@ def transactions(capture, b):
             t = psibase.SignedTransaction(b.pack_transaction(t), list(proofs))
         return b.pack_signed_transaction(t)
 
+    def own(account):
+        return {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': ''}
+
     key = {'service': 'verify-k1', 'rawData': '00' * 33}
-    nosuch = psibase.Action('alice', 'tokens', 'nosuchmethod', rawData=b'')
+    nosuch = psibase.Action('alice', SERVICE, 'nosuchmethod', rawData=b'')
     cases.append(('claim without proof (RTransact: proofs and claims must have same size)',
                   packed(trx([nosuch], [key]), [])))
     cases.append(('proof without claim', packed(trx([nosuch]), [b'\x11' * 64])))
     cases.append(('action on a missing service', packed(trx([psibase.Action('alice', 'missingsvc', 'frob', rawData=b'')]))))
     cases.append(('missing method', packed(trx([nosuch]))))
     cases.append(('insufficient balance',
-                  packed(trx([psibase.Action('carolcapa', 'tokens', 'credit',
-                                             {'token_id': 1, 'debitor': 'bob', 'amount': {'value': 1000000000000},
-                                              'memo': 'too much'})]))))
-    cases.append(('unknown sender', packed(trx([psibase.Action('nobodyhere', 'tokens', 'credit', rawData=b'')]))))
+                  packed(trx([psibase.Action('carolcapa', SERVICE, 'transfer',
+                                             {'token_id': 1, 'from': own('carolcapa'), 'to': own('bob'),
+                                              'amount': {'value': 1000000000000}, 'memo': 'too much',
+                                              'data': '', 'flags': 0, 'terms': 0})]))))
+    cases.append(('unknown sender', packed(trx([psibase.Action('nobodyhere', SERVICE, 'transfer', rawData=b'')]))))
     cases.append(('bad signature', packed(trx([nosuch], [key]), [b'\x11' * 64])))
     cases.append(('no actions', packed(trx([]))))
     expired = psibase.Transaction(b.get_tapos(), [nosuch], [])
@@ -810,10 +815,10 @@ def malformed_cases():
     """Requests at the edges of what an HTTP/1 parser takes: (name, bytes)."""
     R = ROOT.encode()
     return [
-        ('bad chunk size', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n' % ROOT.encode()),
-        ('two Content-Length fields', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na' % ROOT.encode()),
-        ('Content-Length and chunked', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n' % ROOT.encode()),
-        ('negative Content-Length', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: -1\r\n\r\n' % ROOT.encode()),
+        ('bad chunk size', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n' % ROOT.encode()),
+        ('two Content-Length fields', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na' % ROOT.encode()),
+        ('Content-Length and chunked', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n' % ROOT.encode()),
+        ('negative Content-Length', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: -1\r\n\r\n' % ROOT.encode()),
         ('HTTP/2.0', b'GET / HTTP/2.0\r\nHost: %s\r\n\r\n' % ROOT.encode()),
         ('HTTP/0.9', b'GET /\r\n\r\n'),
         ('bare LF line ends', b'GET /native/admin/status HTTP/1.1\nHost: x-admin.%s\n\n' % ROOT.encode()),
@@ -823,17 +828,17 @@ def malformed_cases():
         ('an obsolete folded field', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nX-A: a\r\n b\r\n\r\n' % ROOT.encode()),
         ('binary garbage', b'\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03' + b'\x00' * 64 + b'\r\n\r\n'),
         ('a control byte in the target', b'GET /a\x01b HTTP/1.1\r\nHost: %s\r\n\r\n' % ROOT.encode()),
-        ('a high byte in the target', b'GET /a\xffb HTTP/1.1\r\nHost: tokens.%s\r\n\r\n' % ROOT.encode()),
+        ('a high byte in the target', b'GET /a\xffb HTTP/1.1\r\nHost: tokens2.%s\r\n\r\n' % ROOT.encode()),
         ('a lower-case method', b'get /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\n\r\n' % ROOT.encode()),
         ('an empty line before the request', b'\r\nGET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\n\r\n' % ROOT.encode()),
-        ('Content-Length repeated with other values', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab' % R),
-        ('Content-Length as a list of equal values', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nContent-Length: 14, 14\r\n\r\n{ __typename }' % R),
-        ('Content-Length as a list of unequal values', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 14, 15\r\n\r\n{ __typename }' % R),
-        ('Content-Length with a plus sign', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: +14\r\n\r\n{ __typename }' % R),
-        ('Content-Length in hexadecimal', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 0xe\r\n\r\n{ __typename }' % R),
-        ('Content-Length beyond 64 bits', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 99999999999999999999999\r\n\r\n' % R),
-        ('empty Content-Length', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length:\r\n\r\n' % R),
-        ('a body on a GET', b'GET /common/thisservice HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 3\r\n\r\nabc' % R),
+        ('Content-Length repeated with other values', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab' % R),
+        ('Content-Length as a list of equal values', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nContent-Length: 14, 14\r\n\r\n{ __typename }' % R),
+        ('Content-Length as a list of unequal values', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 14, 15\r\n\r\n{ __typename }' % R),
+        ('Content-Length with a plus sign', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: +14\r\n\r\n{ __typename }' % R),
+        ('Content-Length in hexadecimal', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 0xe\r\n\r\n{ __typename }' % R),
+        ('Content-Length beyond 64 bits', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 99999999999999999999999\r\n\r\n' % R),
+        ('empty Content-Length', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length:\r\n\r\n' % R),
+        ('a body on a GET', b'GET /common/thisservice HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 3\r\n\r\nabc' % R),
         ('a fold with a tab, twice', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nX-A: a \r\n\t b\r\n   c\r\n\r\n' % R),
         ('a folded Host', b'GET /native/admin/status HTTP/1.1\r\nHost:\r\n x-admin.%s\r\n\r\n' % R),
         ('a fold right after the request line', b'GET /native/admin/status HTTP/1.1\r\n Host: x-admin.%s\r\n\r\n' % R),
@@ -845,8 +850,8 @@ def malformed_cases():
         ('a tab in a field value', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nX-A: a\tb\r\n\r\n' % R),
         ('a NUL in a field value', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nX-A: a\x00b\r\n\r\n' % R),
         ('a bare CR in a field value', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nX-A: a\rb\r\n\r\n' % R),
-        ('two Host fields', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nHost: tokens.%s\r\n\r\n' % (R, R)),
-        ('DEL in the target', b'GET /a\x7fb HTTP/1.1\r\nHost: tokens.%s\r\n\r\n' % R),
+        ('two Host fields', b'GET /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\nHost: tokens2.%s\r\n\r\n' % (R, R)),
+        ('DEL in the target', b'GET /a\x7fb HTTP/1.1\r\nHost: tokens2.%s\r\n\r\n' % R),
         ('a tab in the request line', b'GET\t/native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\n\r\n' % R),
         ('a space after the version', b'GET /native/admin/status HTTP/1.1 \r\nHost: x-admin.%s\r\n\r\n' % R),
         ('HTTP/1.2', b'GET /native/admin/status HTTP/1.2\r\nHost: x-admin.%s\r\n\r\n' % R),
@@ -855,14 +860,14 @@ def malformed_cases():
         ('a method with a bad character', b'G(T /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\n\r\n' % R),
         ('a method of 300 letters', b'G' * 300 + b' /native/admin/status HTTP/1.1\r\nHost: x-admin.%s\r\n\r\n' % R),
         ('an empty target', b'GET  HTTP/1.1\r\nHost: x-admin.%s\r\n\r\n' % R),
-        ('chunked in upper case, with an extension and a trailer', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: CHUNKED\r\n\r\nE;x=y\r\n{ __typename }\r\n0\r\nX-T: v\r\n\r\n' % R),
-        ('gzip, chunked', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: gzip, chunked\r\n\r\ne\r\n{ __typename }\r\n0\r\n\r\n' % R),
-        ('chunked, gzip', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked, gzip\r\n\r\ne\r\n{ __typename }\r\n0\r\n\r\n' % R),
-        ('Transfer-Encoding: identity with a length', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: identity\r\nContent-Length: 14\r\n\r\n{ __typename }' % R),
-        ('a chunk size with a space', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked\r\n\r\ne \r\n{ __typename }\r\n0\r\n\r\n' % R),
-        ('a chunk size of 17 digits', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked\r\n\r\n0000000000000000e\r\n{ __typename }\r\n0\r\n\r\n' % R),
-        ('a chunk ended by LF', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked\r\n\r\ne\n{ __typename }\n0\n\n' % R),
-        ('Expect: 100-continue', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nExpect: 100-continue\r\nContent-Length: 14\r\n\r\n{ __typename }' % R),
+        ('chunked in upper case, with an extension and a trailer', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: CHUNKED\r\n\r\nE;x=y\r\n{ __typename }\r\n0\r\nX-T: v\r\n\r\n' % R),
+        ('gzip, chunked', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: gzip, chunked\r\n\r\ne\r\n{ __typename }\r\n0\r\n\r\n' % R),
+        ('chunked, gzip', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked, gzip\r\n\r\ne\r\n{ __typename }\r\n0\r\n\r\n' % R),
+        ('Transfer-Encoding: identity with a length', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: identity\r\nContent-Length: 14\r\n\r\n{ __typename }' % R),
+        ('a chunk size with a space', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked\r\n\r\ne \r\n{ __typename }\r\n0\r\n\r\n' % R),
+        ('a chunk size of 17 digits', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked\r\n\r\n0000000000000000e\r\n{ __typename }\r\n0\r\n\r\n' % R),
+        ('a chunk ended by LF', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nTransfer-Encoding: chunked\r\n\r\ne\n{ __typename }\n0\n\n' % R),
+        ('Expect: 100-continue', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nExpect: 100-continue\r\nContent-Length: 14\r\n\r\n{ __typename }' % R),
         ('truncated head, then close', b'GET /native/admin/status HTTP/1.1\r\nHost: x-adm'),
     ]
 
@@ -892,17 +897,17 @@ def limits(cpp_sock, rust_sock, results, measurements):
     # The body limit: declared sizes around 20 MiB. Only the head is sent
     # for the refused one; the accepted one is sent whole.
     limit = 20 * 1024 * 1024
-    over = ('POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nContent-Length: %d\r\n\r\n'
+    over = ('POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nContent-Length: %d\r\n\r\n'
             % (ROOT, limit + 1)).encode()
     compare('Content-Length one over the body limit (head only)', over, {'section': 'limits'}, cpp_sock, rust_sock, results)
-    exact = ('POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\nContent-Length: %d\r\n\r\n'
+    exact = ('POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\nContent-Length: %d\r\n\r\n'
              % (ROOT, limit)).encode() + b'{ __typename }' + b' ' * (limit - 14)
     compare('a body of exactly the limit', exact, {'section': 'limits'}, cpp_sock, rust_sock, results, timeout=90)
     chunk = b'10000\r\n' + b' ' * 65536 + b'\r\n'
-    chunked_over = ('POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\n'
+    chunked_over = ('POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\n'
                     'Transfer-Encoding: chunked\r\n\r\n' % ROOT).encode() + chunk * (limit // 65536 + 1) + b'0\r\n\r\n'
     compare('a chunked body over the limit', chunked_over, {'section': 'limits'}, cpp_sock, rust_sock, results, timeout=90)
-    chunked_ok = ('POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Type: application/graphql\r\n'
+    chunked_ok = ('POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Type: application/graphql\r\n'
                   'Transfer-Encoding: chunked\r\n\r\ne\r\n{ __typename }\r\n0\r\n\r\n' % ROOT).encode()
     compare('a chunked body', chunked_ok, {'section': 'limits'}, cpp_sock, rust_sock, results)
     for name, raw in malformed_cases():
@@ -923,7 +928,7 @@ def limits(cpp_sock, rust_sock, results, measurements):
         compare('malformed: %s' % name, raw, {'section': 'limits'}, cpp_sock, rust_sock, results)
     # Pipelining: three requests in one write, three replies in order.
     one = request('GET', '/native/admin/status', 'x-admin.' + ROOT)
-    two = request('GET', '/common/thisservice', 'tokens.' + ROOT)
+    two = request('GET', '/common/thisservice', SERVICE + '.' + ROOT)
     for which, sock in (('cpp', cpp_sock), ('rust', rust_sock)):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(20)
@@ -984,7 +989,7 @@ def timeouts(cpp_sock, rust_sock, measurements):
     for name, first in [
         ('a connection that sends nothing', b''),
         ('a head that stops in the middle', b'GET /native/admin/status HTTP/1.1\r\nHost: x-adm'),
-        ('a body that stops in the middle', b'POST /graphql HTTP/1.1\r\nHost: tokens.%s\r\nContent-Length: 100\r\n\r\nabc' % ROOT.encode()),
+        ('a body that stops in the middle', b'POST /graphql HTTP/1.1\r\nHost: tokens2.%s\r\nContent-Length: 100\r\n\r\nabc' % ROOT.encode()),
         ('idle after a reply (keep-alive)', request('GET', '/native/admin/status', 'x-admin.' + ROOT)),
     ]:
         for which, sock in (('cpp', cpp_sock), ('rust', rust_sock)):

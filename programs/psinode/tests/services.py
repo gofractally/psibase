@@ -3,17 +3,24 @@ import time
 import json
 import psio
 
+def own(account):
+    """an account's own balance, as an address of the token service"""
+    return {"trustee": account, "beneficiary": account, "kind": 0, "tag": ""}
+
+def transfer_args(sender, receiver, token, amount, memo=""):
+    """the arguments of a transfer between two accounts' own balances"""
+    return {"token_id": token, "from": own(sender), "to": own(receiver), "amount": {"value": amount},
+            "memo": memo, "data": "", "flags": 0, "terms": 0}
+
 class Tokens(Service):
-    service = 'tokens'
-    def credit(self, sender, debitor, token, amount, memo):
-        self.push_action(sender, 'credit', {"tokenId":token,"debitor":debitor,"amount":{"value":amount}, "memo":memo})
+    service = 'tokens2'
+    def transfer(self, sender, receiver, token, amount, memo):
+        self.push_action(sender, 'transfer', transfer_args(sender, receiver, token, amount, memo))
     def balance(self, account, token, token_auth=None):
-        balances = self.graphql('query { userBalances(user: "%s") { edges { node { tokenId balance } } } }' % account, token=token_auth)
-        for edge in balances['userBalances']['edges']:
-            node = edge['node']
-            if node['tokenId'] == token:
-                return int(node['balance'].replace('.', ''))
-        return 0
+        # An own balance is read by the account itself: token_auth is its login token.
+        result = self.graphql('query { address(tokenId: %d, trustee: "%s", beneficiary: "%s", kind: 0, tag: "") { amount } }' % (token, account, account), token=token_auth)
+        row = result['address']
+        return int(row['amount']) if row is not None else 0
 
 class Transact(Service):
     service = 'transact'

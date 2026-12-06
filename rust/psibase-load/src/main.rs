@@ -5,7 +5,9 @@
 // Two modes, one JSON line of results on stdout per run:
 //
 //   push  Prepares signed token transfers ahead of time (real signatures,
-//         each transaction unique), then pushes them over keep-alive HTTP
+//         each transaction unique; a `tokens2` transfer of 1 from the
+//         sender's own balance to the receiver's), then pushes them over
+//         keep-alive HTTP
 //         connections, as fast as the node answers or at a fixed offered
 //         rate. Transactions are prepared in batches, each with the tapos
 //         and expiration of the moment it is prepared, so a run can last
@@ -25,7 +27,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context};
-use psibase::services::{token_types::Quantity, tokens::Wrapper as Tokens};
+use psibase::services::token_types::Quantity;
+use psibase::services::tokens2::{Address, Wrapper as Tokens};
 use psibase::{AnyPrivateKey, ServiceWrapper};
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq)]
@@ -88,11 +91,14 @@ struct Args {
     #[clap(long, value_enum, default_value = "applied")]
     wait_for: WaitFor,
 
-    /// push: the account that sends the transfers (repeatable; all sign with --sign)
+    /// push: the account that sends the transfers (repeatable; all sign with
+    /// --sign). It must hold the token
     #[clap(long, value_name = "ACCOUNT", value_parser = psibase::AccountNumber::from_exact)]
     from: Vec<psibase::AccountNumber>,
 
-    /// push: the account that receives the transfers
+    /// push: the account that receives the transfers. It should take the
+    /// token at once (`accept`, then `setState` 1), as `bob` of the TestUsers
+    /// package does: otherwise every transfer waits in an escrow of its own
     #[clap(long, value_name = "ACCOUNT", default_value = "bob", value_parser = psibase::AccountNumber::from_exact)]
     to: psibase::AccountNumber,
 
@@ -101,7 +107,7 @@ struct Args {
     #[clap(short = 's', long, value_name = "KEY")]
     sign: Vec<AnyPrivateKey>,
 
-    /// push: token id
+    /// push: token id (1: the token the TestUsers package gives `alice` and `bob`)
     #[clap(long, default_value_t = 1)]
     token_id: u32,
 
@@ -136,7 +142,7 @@ struct Args {
     queue: usize,
 
     /// push --duration: transfer in a ring, each --from account to the next
-    /// one, instead of all to --to
+    /// one, instead of all to --to (each must then take the token at once)
     #[clap(long)]
     ring: bool,
 
@@ -431,11 +437,15 @@ async fn sustained(
                 let sender_account = from[n % from.len()];
                 let receiver_account = if ring { from[(n + 1) % from.len()] } else { to };
                 let memo = format!("load {:08x} {}", run_id, n);
-                let action = Tokens::pack_from(sender_account).credit(
+                let action = Tokens::pack_from(sender_account).transfer(
                     token_id,
-                    receiver_account,
+                    Address::own(sender_account),
+                    Address::own(receiver_account),
                     Quantity::from(1u64),
                     memo.try_into()?,
+                    Vec::new(),
+                    0,
+                    0,
                 );
                 let (suffix, index, expiration) = *head.read().unwrap();
                 let trx = psibase::Transaction {
@@ -644,11 +654,15 @@ async fn main() -> Result<(), anyhow::Error> {
                     let from = args.from[sequence % args.from.len()];
                     let memo = format!("load {:08x} {}", run_id, sequence);
                     sequence += 1;
-                    let action = Tokens::pack_from(from).credit(
+                    let action = Tokens::pack_from(from).transfer(
                         args.token_id,
-                        args.to,
+                        Address::own(from),
+                        Address::own(args.to),
                         Quantity::from(1u64),
                         memo.try_into()?,
+                        Vec::new(),
+                        0,
+                        0,
                     );
                     let trx = psibase::Transaction {
                         tapos: psibase::Tapos {

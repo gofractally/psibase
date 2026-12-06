@@ -296,7 +296,7 @@ class TestSites(unittest.TestCase):
         """Switching accounts in place (gofractally/psibase#2390): the supervisor's frame posts
         the entering form to the top window with mode=switch."""
         a = cluster.complete(*testutil.generate_names(1))[0]
-        a.boot(packages=['Minimal', 'Explorer', 'Sites', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'Sites', 'TestUsers'])
         apps = TestPackage('Apps', '1.0.0').depends('Sites')
         apps.service('foo', data={'index.html': 'foo home', 'about.html': 'foo about'})
         apps.service('bar', data={'index.html': 'bar home'})
@@ -752,22 +752,6 @@ class TestSites(unittest.TestCase):
         with a.post('/common/accept-session', 'foo', data=form, headers={'Origin': origin('supervisor')}) as reply:
             self.assertEqual(reply.status_code, 200)
             self.assertIn('__Host-SESSION=abc.def.ghi', reply.headers['Set-Cookie'])
-
-    @testutil.psinode_test
-    def test_tokens_transfer_prompt(self, cluster):
-        # An app's transfer is confirmed on a page of the tokens site, shown by the supervisor
-        a = cluster.complete(*testutil.generate_names(1))[0]
-        a.boot(packages=['DevDefault'])
-        a.wait(new_block())
-        for path in ['/plugin/web/prompt/transfer', '/plugin/web/prompt/transfer/index.html']:
-            with a.get(path, 'tokens') as reply:
-                reply.raise_for_status()
-                self.assertIn('wallet-assets/transfer.mjs', reply.text)
-                policy = reply.headers['Content-Security-Policy']
-                self.assertRegex(policy, r"frame-ancestors 'self' supervisor\.[^;{]+;", path)
-        for path in ['/wallet-assets/transfer.mjs', '/wallet-assets/transfer.css', '/wallet-assets/common-lib.js']:
-            with a.get(path, 'tokens') as reply:
-                reply.raise_for_status()
 
     # What a site's configuration row does to a file as served: single-page
     # routing, the site-wide policy, the caching switch and the proxy, alone

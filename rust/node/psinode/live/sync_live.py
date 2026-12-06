@@ -1514,12 +1514,12 @@ class Live(cc.Capture):
             ['install', '-y'] + a.node_args() + ['--package-source=' + source, 'Kvtests'])
         actions = os.path.join(self.work, scenario, 'transfer.json')
         with open(actions, 'w') as f:
-            json.dump([{'sender': 'alice', 'service': 'tokens', 'method': 'credit',
-                        'data': {'token_id': 1, 'debitor': 'bob', 'amount': {'value': 4242}, 'memo': 'psibase push'}}], f)
+            json.dump([{'sender': 'alice', 'service': cc.SERVICE, 'method': 'transfer',
+                        'data': cc.transfer_args('alice', 'bob', 1, 4242, 'psibase push')}], f)
         cli('push a token transfer (an action file)', ['push'] + a.node_args() + [actions])
         cli('list the installed packages', ['list'] + a.node_args())
         self.step('a token transfer after the command line', lambda: a.push_action(
-            'alice', 'tokens', 'credit', {'token_id': 1, 'debitor': 'bob', 'amount': {'value': 4243}, 'memo': 'after the cli'}))
+            'alice', cc.SERVICE, 'transfer', cc.transfer_args('alice', 'bob', 1, 4243, 'after the cli')))
         self.traces = []
 
         # ---- kill -9 mid-production, twice ----
@@ -1814,10 +1814,10 @@ class Live(cc.Capture):
             return sum(w[field] for w in p['workers'])
 
         def transfer(node, i, tag):
-            """(step, packed): a credit between alice and bob with a memo of its own."""
+            """(step, packed): a transfer between alice and bob with a memo of its own."""
             sender, receiver = ('alice', 'bob') if i % 2 == 0 else ('bob', 'alice')
-            trx = psibase.Transaction(node.get_tapos(), [psibase.Action(sender, 'tokens', 'credit', {
-                'token_id': 1, 'debitor': receiver, 'amount': {'value': 100 + i}, 'memo': 'pool %s %d' % (tag, i)})], [])
+            trx = psibase.Transaction(node.get_tapos(), [psibase.Action(
+                sender, cc.SERVICE, 'transfer', cc.transfer_args(sender, receiver, 1, 100 + i, 'pool %s %d' % (tag, i)))], [])
             return 'transfer %d' % i, node.pack_signed_transaction(trx, [])
 
         def push(node, step, packed, into, timeout=60):
@@ -1927,22 +1927,16 @@ class Live(cc.Capture):
                       lambda: node.set_producers([{'name': 'a', 'auth': key}], algorithm='cft'), required=True)
             self.step('setSnapTime 1',
                       lambda: node.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
-            for account in ('alice', 'bob'):
-                self.step('%s takes faucet tokens' % account,
-                          lambda account=account: node.push_action(account, 'tokens', 'debit',
-                                                                   {'token_id': 1, 'creditor': 'faucet-tok',
-                                                                    'amount': {'value': 1000000000}, 'memo': ''}), required=True)
             self.wait_blocks(node, 3)
-            # The first credit between two accounts does more than a later
-            # one (it makes their rows). One each way first, so that every
-            # transfer compared below does the same whichever of them is
-            # applied first: pushed at once, they are applied in the order
-            # their runs finish.
+            # One transfer each way first (TestUsers gave both accounts
+            # token 1), so that every transfer compared below does the
+            # same whichever of them is applied first: pushed at once,
+            # they are applied in the order their runs finish.
             for sender, receiver in (('alice', 'bob'), ('bob', 'alice')):
                 self.step('first transfer %s to %s' % (sender, receiver),
                           lambda sender=sender, receiver=receiver: node.push_action(
-                              sender, 'tokens', 'credit', {'token_id': 1, 'debitor': receiver,
-                                                           'amount': {'value': 10000}, 'memo': 'first'}), required=True)
+                              sender, cc.SERVICE, 'transfer',
+                              cc.transfer_args(sender, receiver, 1, 10000, 'first')), required=True)
                 self.wait_blocks(node, 2)
             return cluster, node
 
@@ -3149,7 +3143,7 @@ class Live(cc.Capture):
         out = os.path.join(self.out, scenario)
         os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
         count = self.args.events_count
-        packages = ['Minimal', 'Explorer', 'TokenUsers']
+        packages = ['Minimal', 'Explorer', 'TestUsers']
         subscription = [{'service': ev.EMITTER}, {'service': 'transact'}]
         results = {}
 
@@ -3329,8 +3323,9 @@ class Live(cc.Capture):
             cli('list', ['list'] + a.node_args())
             actions = os.path.join(self.work, '%s-%s-transfer.json' % (scenario, kind))
             with open(actions, 'w') as f:
-                json.dump([{'sender': 'a', 'service': 'tokens', 'method': 'credit',
-                            'data': {'token_id': 1, 'debitor': 'frankcli', 'amount': {'value': 100}, 'memo': 'cli'}}], f)
+                # (the dev chain's own token is 1; 9999 is nobody's)
+                json.dump([{'sender': 'a', 'service': cc.SERVICE, 'method': 'transfer',
+                            'data': cc.transfer_args('a', 'frankcli', 9999, 100, 'cli')}], f)
             cli('push (a transfer of a token that does not exist)', ['push'] + a.node_args() + [actions])
             time.sleep(3)
             target = self.head(a)['blockNum']
@@ -7844,7 +7839,7 @@ def main():
     parser.add_argument('--before-seconds', type=int, default=150, help='single: seconds of transfers before the Rust node starts')
     parser.add_argument('--follow-seconds', type=int, default=130, help='single: seconds of live follow')
     parser.add_argument('--kinds', default='signature,header,producer,transaction,startblock', help='bad: the corruptions')
-    parser.add_argument('--packages', nargs='*', default=['Minimal', 'Explorer', 'AuthSig', 'TokenUsers'])
+    parser.add_argument('--packages', nargs='*', default=['Minimal', 'Explorer', 'AuthSig', 'TestUsers'])
     parser.add_argument('--install', nargs='*', default=['Nop', 'Kvtests', 'Chainmail', 'Docs'])
     parser.add_argument('--transfers', type=int, default=10)
     parser.add_argument('--events-count', type=int, default=60, help='ui-events: transactions pushed per measurement')

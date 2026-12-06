@@ -16,9 +16,9 @@ What one `run` does (the same for both nodes; ../PERF.md has the numbers):
      the C++ build, so both run the same service wasm;
   3. creates --accounts accounts that sign with one secp256k1 key (auth-sig,
      verify-k1), gives each fuel from the producer's treasury (the dev chain
-     bills resources), creates a token of the `tokens` service and gives each
-     account a balance of it;
-  4. runs psibase-load: signed `tokens::credit` of 1 unit around the ring of
+     bills resources), creates a token of the `tokens2` service and gives each
+     account a balance of it (each accepts the token and takes it at once);
+  4. runs psibase-load: signed `tokens2::transfer` of 1 unit around the ring of
      accounts, each transaction with a memo of its own, --connections
      transactions in flight, for --warmup + --seconds + 3 s;
   5. counts what the node put in blocks. The blocks are those the node logged
@@ -50,6 +50,9 @@ import subprocess
 import sys
 import time
 import http.client
+
+# The token service whose transfers are measured
+SERVICE = 'tokens2'
 
 # The bench times blocks by their "Produced block" lines. Those are debug
 # lines (gofractally/psibase#2401), so the filter asks for the block channel
@@ -299,7 +302,7 @@ class Bench:
 
     def accounts(self, node):
         """Accounts tps1..N with one key, fuel, and a balance of a new token
-        of the `tokens` service. Returns (names, token id, PEM key file)."""
+        of the token service. Returns (names, token id, PEM key file)."""
         a = self.args
         wif = os.path.join(node.dir, 'key.wif')
         pem = os.path.join(node.dir, 'key.pem')
@@ -330,38 +333,45 @@ class Bench:
         # Fuel: a tokens2 transfer of the billing token (PSI, token 1 of
         # tokens2 on a booted chain) to vserver.<account>.31 (the billing service's fuel kind).
         fuel = int(a.fuel * 10000)
-        node.push([{'sender': 'prod', 'service': 'tokens2', 'method': 'transfer',
+        node.push([{'sender': 'prod', 'service': SERVICE, 'method': 'transfer',
                     'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', name, 31),
                              'amount': {'value': fuel}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}
                    for name in names + ['transact']], name='fuel')
         first = names[0]
-        node.push([{'sender': first, 'service': 'tokens', 'method': 'create',
-                    'data': {'precision': 4, 'max_issued_supply': {'value': 10 ** 15}}}], sign=wif, name='create')
+        node.push([{'sender': first, 'service': SERVICE, 'method': 'create',
+                    'data': {'precision': 4, 'max_issued': {'value': 10 ** 15}}}], sign=wif, name='create')
+        # The new token is the last one whose issuer is the first account.
         token = None
-        for tid in range(1, 20):
+        for tid in range(1, 1000):
             try:
-                t = node.graphql('tokens', '{ token(tokenId:"%d") { id nftId } }' % tid)['token']
+                t = node.graphql(SERVICE, '{ token(tokenId: %d) { id issuer } }' % tid)['token']
             except Exception:
                 break
             if t is None:
                 break
-            token = t
+            if t['issuer'] == first:
+                token = t
         if token is None:
-            raise Exception('no token of the tokens service after create')
+            raise Exception('no token of the token service after create')
         share = 10 ** 12
-        node.push([{'sender': first, 'service': 'nft', 'method': 'debit', 'data': {'nftId': token['nftId'], 'memo': 'm'}},
-                   {'sender': first, 'service': 'tokens', 'method': 'mint',
-                    'data': {'token_id': token['id'], 'amount': {'value': share * len(names)}, 'memo': 'm'}}],
+        # The issuer accepted its token by creating it; it takes what the
+        # ring sends it at once, like the others.
+        node.push([{'sender': first, 'service': SERVICE, 'method': 'mint',
+                    'data': {'token_id': token['id'], 'amount': {'value': share * len(names)}, 'memo': 'm'}},
+                   {'sender': first, 'service': SERVICE, 'method': 'setState',
+                    'data': {'token_id': token['id'], 'state': 1}}],
                   sign=wif, name='mint')
         actions = []
         for name in names[1:]:
-            actions.append({'sender': first, 'service': 'tokens', 'method': 'credit',
-                            'data': {'token_id': token['id'], 'debitor': name, 'amount': {'value': share}, 'memo': 'm'}})
-            actions.append({'sender': name, 'service': 'tokens', 'method': 'debit',
-                            'data': {'token_id': token['id'], 'creditor': first, 'amount': {'value': share}, 'memo': 'm'}})
-        for i in range(0, len(actions), 16):
-            node.push(actions[i:i + 16], sign=wif, name='fund%d' % i)
-        self.note('%s: %d accounts, token %d of `tokens`' % (node.name, len(names), token['id']))
+            actions.append({'sender': name, 'service': SERVICE, 'method': 'accept', 'data': {'token_id': token['id']}})
+            actions.append({'sender': name, 'service': SERVICE, 'method': 'setState',
+                            'data': {'token_id': token['id'], 'state': 1}})
+            actions.append({'sender': first, 'service': SERVICE, 'method': 'transfer',
+                            'data': {'token_id': token['id'], 'from': address(first, first, 0), 'to': address(name, name, 0),
+                                     'amount': {'value': share}, 'memo': 'm', 'data': '', 'flags': 0, 'terms': 0}})
+        for i in range(0, len(actions), 15):
+            node.push(actions[i:i + 15], sign=wif, name='fund%d' % i)
+        self.note('%s: %d accounts, token %d of `%s`' % (node.name, len(names), token['id'], SERVICE))
         return names, token['id'], pem
 
     # ---- the load -----------------------------------------------------------

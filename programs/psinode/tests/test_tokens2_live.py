@@ -28,7 +28,7 @@ import urllib3
 import websockets
 from name import account_to_number
 from predicates import *
-from services import Transact
+from services import Accounts, Transact
 
 SUBSCRIBED, EVENTS, RESET, RESULT, GAP = 0, 1, 2, 3, 4
 SERVICE = 'tokens2'
@@ -287,12 +287,18 @@ class TestTokens2Live(unittest.TestCase):
     @testutil.psinode_test
     async def test_live_view(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer'])
         # The packages built beside psinode, unless told otherwise.
         packages = os.environ.get('TOKENS2_PACKAGES') or os.path.join(
             os.path.dirname(shutil.which(testutil.args.psinode)), 'share', 'psibase', 'packages')
         a.install(sources=[packages], packages=['Tokens2'])
         a.install_local(['XEvents'])
+        # The accounts only: the test numbers its own tokens from 1, so
+        # no package that creates a token (TestUsers) is installed. (A
+        # name this short is made by the accounts service itself, as
+        # TestUsers does.)
+        for name in ('alice', 'bob'):
+            Accounts(a).new_account(name, sender='accounts')
         a.wait(new_block())
 
         transact = Transact(a)
