@@ -617,7 +617,10 @@ impl TransactionContext {
             return self.exec_called_action(caller_flags, action);
         }
         // Only a service whose code row allows the mode is called in it,
-        // whoever the caller is (gofractally/psibase#2416). The chain's row
+        // whoever the caller is (gofractally/psibase#2416). This call, which
+        // changes the run mode, is the only one checked: a plain call made
+        // from inside it reaches a service in this mode whatever its flags.
+        // The chain's row
         // decides, not the code that will run (a node may run its own in
         // place of it), and it is asked before anything else so that a node
         // that makes the call and one that only reads its recorded result

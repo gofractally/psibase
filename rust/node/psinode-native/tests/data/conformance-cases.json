@@ -296,6 +296,30 @@
   "console": ""
  },
  {
+  "name": "call: run mode rpc, the callee does not allow it",
+  "privileged": false,
+  "data": "505349434F4E460109000000280000001C000000007CCCE0F4E2D405008C95AC26BCAC0D56118000000000001C000000505349434F4E46010100000000000000",
+  "error": "service may not be called in subjective mode",
+  "retval": "",
+  "console": ""
+ },
+ {
+  "name": "call: run mode callback, the callee does not allow it",
+  "privileged": false,
+  "data": "505349434F4E460109000000280000001C000000007CCCE0F4E2D405008C95AC26BCAC0D56118000000000001C000000505349434F4E46010200000000000000",
+  "error": "service may not be called in callback mode",
+  "retval": "",
+  "console": ""
+ },
+ {
+  "name": "call: run mode rpc, missing service",
+  "privileged": false,
+  "data": "505349434F4E460109000000280000001C000000007CCCE0F4E2D405009E3ACEA4615A0A56118000000000001C000000505349434F4E46010100000000000000",
+  "error": "service may not be called in subjective mode",
+  "retval": "",
+  "console": ""
+ },
+ {
   "name": "subjective sections",
   "privileged": false,
   "data": "505349434F4E4601160000001700000016000000160000001800000017000000",

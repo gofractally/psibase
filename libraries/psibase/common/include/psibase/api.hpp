@@ -38,7 +38,9 @@ namespace psibase
       /// Can only be used in a transaction, and only to call a service whose
       /// code row has the flag `CodeRow::allowSubjectiveMode` ("service may
       /// not be called in subjective mode" otherwise; RPC mode is what
-      /// users are told is subjective mode).
+      /// users are told is subjective mode). Only this call is checked: a
+      /// service reached by a plain call from inside it runs in the mode
+      /// whatever its flags.
       ///
       /// All services called during subjective execution will be instantiated
       /// in a separate namespace. Thus, if a service is called normally and

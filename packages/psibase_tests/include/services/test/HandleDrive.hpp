@@ -3,12 +3,24 @@
 #include <cstdint>
 #include <psibase/Service.hpp>
 #include <psibase/nativeTables.hpp>
+#include <vector>
 
 namespace TestService
 {
    // A privileged service that drives HandleKeep through two run modes in one
    // transaction: it opens a writeOnly handle in callback mode, then tries to
    // write through it in rpc mode.
+   // One call of HandleDrive::sequence: `method` of `service` with the
+   // packed arguments `data`, in a run mode (0: none, 1: rpc, 2: callback).
+   struct ModeCall
+   {
+      psibase::AccountNumber service;
+      psibase::MethodNumber  method;
+      std::vector<char>      data;
+      std::uint8_t           mode = 0;
+   };
+   PSIO_REFLECT(ModeCall, service, method, data, mode)
+
    struct HandleDrive : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"hdl-drive"};
@@ -29,10 +41,15 @@ namespace TestService
       // callback mode, left alone by a call in rpc mode, written through
       // in callback mode again. The write is made.
       void variantPermitted();
+
+      // Makes the calls in order, each in the run mode it names, as this
+      // service.
+      void sequence(std::vector<ModeCall> calls);
    };
    PSIO_REFLECT(HandleDrive,
                 method(variantGlobal),
                 method(variantPass),
                 method(controlFresh),
-                method(variantPermitted))
+                method(variantPermitted),
+                method(sequence, calls))
 }  // namespace TestService

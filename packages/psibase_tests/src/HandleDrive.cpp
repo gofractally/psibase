@@ -34,4 +34,16 @@ void HandleDrive::variantPermitted()
    to<HandleKeep>().withFlags(CallFlags::runModeCallback).putKeptCallback();
 }
 
+void HandleDrive::sequence(std::vector<ModeCall> calls)
+{
+   for (auto& c : calls)
+   {
+      Action action{.sender  = getReceiver(),
+                    .service = c.service,
+                    .method  = c.method,
+                    .rawData = std::move(c.data)};
+      call(action, static_cast<CallFlags>(c.mode));
+   }
+}
+
 PSIBASE_DISPATCH(HandleDrive)

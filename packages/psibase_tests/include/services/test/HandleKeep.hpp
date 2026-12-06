@@ -37,6 +37,22 @@ namespace TestService
       // The mode permits it, so the write is made.
       void putKeptCallback();
 
+      // Run in callback mode: open writeOnly for write, derive a second
+      // handle from it (kvOpenAt), close the first and keep the derived one.
+      std::uint32_t openDerived();
+
+      // Remove the row through the kept handle.
+      void removeKept();
+
+      // Open writeOnly (for write, or to read) and call `peer`, which runs
+      // this same code under another account, with the handle exported:
+      // a plain call, in whatever run mode this one is in.
+      void exportTo(psibase::AccountNumber peer, bool write, bool use);
+
+      // Import the handle the caller exported and keep it; if `use`, write
+      // (or read) a row through it at once.
+      void importKept(bool write, bool use);
+
       // Does nothing: a call in a mode in which the kept handle may not
       // write leaves the handle as it was.
       void idle();
@@ -50,6 +66,10 @@ namespace TestService
                 method(putKept),
                 method(putKeptCallback),
                 method(idle),
+                method(openDerived),
+                method(removeKept),
+                method(exportTo, peer, write, use),
+                method(importKept, write, use),
                 method(putHandle, handle),
                 method(freshOpenWrite))
 }  // namespace TestService

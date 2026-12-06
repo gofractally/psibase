@@ -276,12 +276,14 @@ impl CodeRow {
     pub const DB: DbId = DbId::Native;
     pub const IS_PRIVILEGED: u64 = 1u64 << 0;
     pub const IS_VERIFY: u64 = 1u64 << 1;
-    /// The service may be the target of a call that asks for subjective
-    /// mode (`runModeRpc`); see C++ `CodeRow::allowSubjectiveMode`
-    /// (gofractally/psibase#2416).
+    /// The service may be named in the call that changes the run mode to
+    /// subjective mode (`runModeRpc`); see C++ `CodeRow::allowSubjectiveMode`
+    /// (gofractally/psibase#2416). Only that call is gated: a service
+    /// reached by a plain call from inside it runs in the mode whatever
+    /// its flags.
     pub const ALLOW_SUBJECTIVE_MODE: u64 = 1u64 << 2;
-    /// The service may be the target of a call that asks for callback mode
-    /// (`runModeCallback`).
+    /// The service may be named in the call that changes the run mode to
+    /// callback mode (`runModeCallback`).
     pub const ALLOW_CALLBACK_MODE: u64 = 1u64 << 3;
     pub const IS_REPLACEMENT: u64 = 1u64 << 32;
     pub fn key(&self) -> (NativeTable, NativeIndex, AccountNumber) {

@@ -48,4 +48,37 @@ void HandleKeep::putKeptCallback()
 
 void HandleKeep::idle() {}
 
+std::uint32_t HandleKeep::openDerived()
+{
+   auto first = kvOpen(DbId::writeOnly, std::span<const char>{}, KvMode::write);
+   g_kept     = kvOpen(first, std::span<const char>{}, KvMode::write);
+   kvClose(first);
+   return static_cast<std::uint32_t>(g_kept);
+}
+
+void HandleKeep::removeKept()
+{
+   kvRemove(g_kept, rowKey());
+}
+
+void HandleKeep::exportTo(AccountNumber peer, bool write, bool use)
+{
+   auto handle =
+       kvOpen(DbId::writeOnly, std::span<const char>{}, write ? KvMode::write : KvMode::read);
+   exportHandles(std::span{&handle, 1});
+   Actor<HandleKeep>{getReceiver(), peer}.importKept(write, use);
+   kvClose(handle);
+}
+
+void HandleKeep::importKept(bool write, bool use)
+{
+   auto handles = importHandles();
+   check(handles.size() == 1, "expected one imported handle");
+   g_kept = handles[0];
+   if (use && write)
+      putKept();
+   else if (use)
+      kvGet<std::uint32_t>(g_kept, rowKey());
+}
+
 PSIBASE_DISPATCH(HandleKeep)

@@ -81,7 +81,7 @@ the outcome:
 | 4 | the flags: a run mode may only be asked for from the ordinary run mode of a transaction; any flag other than 0, 1, 2 is invalid | `Can only change run mode in a transaction`; `Invalid call flags: F` |
 | 5 | a service that sends as another account is privileged | `service is not authorized to call as another sender` |
 | 6 | no service of this execution has aborted (only where aborts return to callers) | the first abort's message, or `the transaction was aborted` |
-| 6a | a call with a run-mode flag: the code row of the service called (the chain's row, `DbId::native`) has the flag for that mode, `allowSubjectiveMode` (bit 2) for RPC mode, `allowCallbackMode` (bit 3) for callback mode; an account with no code row has neither (gofractally/psibase#2416) | `service may not be called in subjective mode`; `service may not be called in callback mode` |
+| 6a | only for a call with a run-mode flag, which is the call that changes the run mode: the code row of the service that call names (the chain's row, `DbId::native`, as it is at that moment, with what the transaction has written so far) has the flag for the mode asked for, `allowSubjectiveMode` (bit 2) for RPC mode, `allowCallbackMode` (bit 3) for callback mode; an account with no code row has neither (gofractally/psibase#2416) | `service may not be called in subjective mode`; `service may not be called in callback mode` |
 | 7 | **the count** (rule 4) | above |
 | 8 | the execution has not timed out | `transaction timed out` |
 | 9 | the name has code | rule 3 |
@@ -184,6 +184,11 @@ is therefore not objective, and:
 - inside such a call no run mode can be asked for again (check 4): a call
   with a run-mode flag fails there and its name is counted nowhere. A call
   without a flag stays in the other run mode;
+- check 6a is made for the name in the call that changes the run mode and
+  for no other: a service reached by a call without a flag from inside
+  such a call runs in that run mode whatever the flags of its code row.
+  The flags say which services may be *entered* in a run mode from a
+  transaction, not which services may run in one;
 - those names have one count of their own for the transaction (RPC and
   callback together), bounded by `numExecutionMemories` of the transaction
   wasm configuration. The chain's own services use it too (opening a table

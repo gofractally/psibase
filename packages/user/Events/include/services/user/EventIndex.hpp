@@ -15,7 +15,8 @@ namespace UserService
       static constexpr auto                   serviceFlags =
           psibase::CodeRow::allowCallbackMode;  // events calls update in callback mode
 
-      /// Mark the table as having a pending index update
+      /// Mark the table as having a pending index update. The sender must
+      /// be the events service, which calls it in callback mode.
       void update(EventDb db, psibase::AccountNumber service, psibase::MethodNumber event);
       /// Indexes all new events. This is run automatically at the end of every transaction.
       void sync();

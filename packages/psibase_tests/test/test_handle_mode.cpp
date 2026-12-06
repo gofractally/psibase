@@ -14,11 +14,14 @@
 // (NativeFunctions.cpp checkDbAccess; the Rust node's check_db_access). The
 // cases named "#2416 ..." are the ones that failed before the fix.
 //
-// Who may be called in a run mode. A call that asks for rpc mode ("subjective
-// mode") or callback mode is refused unless the code row of the service
-// called allows that mode (CodeRow::allowSubjectiveMode, allowCallbackMode),
-// whoever the caller is. The flags are set the way every flag is: by the
-// setcode service acting for itself.
+// Who may be called in a run mode. The call that CHANGES the run mode (a
+// call with CallFlags::runModeRpc, "subjective mode", or runModeCallback) is
+// refused unless the code row of the service that call names allows that
+// mode (CodeRow::allowSubjectiveMode, allowCallbackMode), whoever the caller
+// is. Nothing else is checked: a plain call made from inside such a call
+// stays in its run mode, and the service it reaches runs in that mode
+// whatever its flags. The flags are set the way every flag is: by the
+// setcode service acting for itself, and a change counts from the next call.
 //
 // Every case has the tag [handle-mode]: the Rust node's tester runs them too
 // (rust-node-handle-mode).
@@ -28,6 +31,7 @@
 #include <services/test/HandleKeep.hpp>
 #include <services/test/HandleUser.hpp>
 #include <services/test/HandleUserDrive.hpp>
+#include <services/user/EventIndex.hpp>
 
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
@@ -51,6 +55,40 @@ namespace
       return t.kvGet<std::uint32_t>(DbId::writeOnly, std::tuple{service, std::uint32_t{1}})
           .has_value();
    }
+
+   constexpr std::uint8_t rpc      = 1;
+   constexpr std::uint8_t callback = 2;
+   constexpr auto         keep2    = AccountNumber{"hdl-keep2"};
+   constexpr auto         allModes = HandleKeep::flags;
+   constexpr auto         onlySubjective = CodeRow::isPrivileged | CodeRow::allowSubjectiveMode;
+   constexpr auto         onlyCallback   = CodeRow::isPrivileged | CodeRow::allowCallbackMode;
+
+   // A call for HandleDrive::sequence
+   ModeCall in(std::uint8_t mode, const Action& action)
+   {
+      return ModeCall{action.service, action.method, action.rawData, mode};
+   }
+   transactor<HandleKeep> keepAt(AccountNumber service)
+   {
+      return transactor<HandleKeep>{HandleDrive::service, service};
+   }
+   // HandleKeep's code under two names, and the driver
+   struct TwoKeepers
+   {
+      DefaultTestChain t;
+      TwoKeepers(std::uint64_t flags1, std::uint64_t flags2)
+      {
+         t.addService(HandleKeep::service, "HandleKeep.wasm", flags1);
+         t.addService(keep2, "HandleKeep.wasm", flags2);
+         t.addService(HandleDrive::service, "HandleDrive.wasm", HandleDrive::flags);
+      }
+      auto run(std::vector<ModeCall> calls)
+      {
+         // A block of its own: a test may send the same calls twice
+         t.startBlock();
+         return t.from(HandleDrive::service).to<HandleDrive>().sequence(std::move(calls));
+      }
+   };
 
    std::uint64_t flagsOf(DefaultTestChain& t, AccountNumber service)
    {
@@ -261,4 +299,146 @@ TEST_CASE("run mode: the flags are set by the setcode service acting for itself 
    CHECK(drive.controlFresh().failed(async));
    CHECK(drive.variantPermitted().succeeded());
    CHECK(rowPresent(t, HandleUser::service));
+}
+
+// ---- every use of a handle, not only kvPut ----
+
+TEST_CASE("run mode: kvRemove through a kept writeOnly handle in rpc mode is refused",
+          "[handle-mode]")
+{
+   TwoKeepers c{allModes, allModes};
+   auto       keep = keepAt(HandleKeep::service);
+   // The row is there, written in callback mode
+   REQUIRE(c.run({in(callback, keep.openForWrite()), in(callback, keep.putKeptCallback())})
+               .succeeded());
+   REQUIRE(rowPresent(c.t, HandleKeep::service));
+   CHECK(c.run({in(callback, keep.openForWrite()), in(rpc, keep.removeKept())}).failed(async));
+   CHECK(rowPresent(c.t, HandleKeep::service));
+   // In the mode that permits the write it is removed
+   CHECK(c.run({in(callback, keep.openForWrite()), in(rpc, keep.idle()),
+                in(callback, keep.removeKept())})
+             .succeeded());
+   CHECK_FALSE(rowPresent(c.t, HandleKeep::service));
+}
+
+TEST_CASE("run mode: a kept handle derived with kvOpenAt is refused a write in rpc mode",
+          "[handle-mode]")
+{
+   TwoKeepers c{allModes, allModes};
+   auto       keep = keepAt(HandleKeep::service);
+   CHECK(c.run({in(callback, keep.openDerived()), in(rpc, keep.putKept())}).failed(async));
+   CHECK_FALSE(rowPresent(c.t, HandleKeep::service));
+   CHECK(c.run({in(callback, keep.openDerived()), in(callback, keep.putKeptCallback())})
+             .succeeded());
+   CHECK(rowPresent(c.t, HandleKeep::service));
+}
+
+TEST_CASE("run mode: a handle exported inside a run-mode call is held to the mode in which the "
+          "importer uses it",
+          "[handle-mode]")
+{
+   TwoKeepers c{allModes, allModes};
+   auto       keep  = keepAt(HandleKeep::service);
+   auto       other = keepAt(keep2);
+   // Subjective mode: a read handle is exported and the importer reads
+   CHECK(c.run({in(rpc, keep.exportTo(keep2, false, true))}).succeeded());
+   // Callback mode: a write handle is exported, kept by the importer, and
+   // refused a write when the importer is next called in rpc mode
+   CHECK(c.run({in(callback, keep.exportTo(keep2, true, false)), in(rpc, other.putKept())})
+             .failed(async));
+   CHECK_FALSE(rowPresent(c.t, keep2));
+   // Callback mode: the importer writes through it at once
+   CHECK(c.run({in(callback, keep.exportTo(keep2, true, true))}).succeeded());
+   CHECK(rowPresent(c.t, keep2));
+}
+
+// ---- what the flags gate, precisely ----
+
+TEST_CASE("run mode: the flag gates the call that changes the run mode; a plain call inside "
+          "it is not checked",
+          "[handle-mode]")
+{
+   // hdl-keep may be called in subjective mode only, hdl-keep2 in callback
+   // mode only
+   TwoKeepers c{onlySubjective, onlyCallback};
+   auto       keep  = keepAt(HandleKeep::service);
+   auto       other = keepAt(keep2);
+   // The call that changes the mode names hdl-keep2: refused
+   CHECK(c.run({in(rpc, other.idle())}).failed(noSubjective));
+   CHECK(c.run({in(callback, keep.idle())}).failed(noCallback));
+   // hdl-keep, called in subjective mode, calls hdl-keep2 plainly:
+   // hdl-keep2 runs in subjective mode (it reads writeOnly, which only a
+   // subjective context may) though its row allows callback mode alone
+   CHECK(c.run({in(rpc, keep.exportTo(keep2, false, true))}).succeeded());
+   // ... and the other way round: hdl-keep runs in callback mode (it
+   // writes writeOnly) though its row allows subjective mode alone
+   CHECK(c.run({in(callback, other.exportTo(HandleKeep::service, true, true))}).succeeded());
+   CHECK(rowPresent(c.t, HandleKeep::service));
+}
+
+TEST_CASE("run mode: a flag given or taken away earlier in a transaction counts at once",
+          "[handle-mode]")
+{
+   TwoKeepers c{CodeRow::isPrivileged, allModes};
+   auto&      t       = c.t;
+   auto       keep    = keepAt(HandleKeep::service);
+   auto       setCode = transactor<SetCode>{SetCode::service, SetCode::service};
+   auto       drive   = transactor<HandleDrive>{HandleDrive::service, HandleDrive::service};
+   auto       calls   = [&](std::uint8_t mode)
+   {
+      return drive.sequence(std::vector<ModeCall>{in(mode, keep.idle())});
+   };
+   auto       push    = [&](std::vector<Action> actions)
+   {
+      t.startBlock();
+      return t.pushTransaction(t.makeTransaction(std::move(actions)));
+   };
+   auto error = [](const TransactionTrace& trace) { return trace.error.value_or(""); };
+
+   // Not allowed yet
+   CHECK(error(push({calls(rpc)})).find(noSubjective) != std::string::npos);
+   // Given, then called, in one transaction: both modes
+   CHECK(error(push({setCode.setFlags(HandleKeep::service, allModes), calls(rpc),
+                     calls(callback)})) == "");
+   // Called, taken away, called again, in one transaction: the first call
+   // was made, the second is refused
+   CHECK(error(push({calls(rpc), setCode.setFlags(HandleKeep::service, onlyCallback),
+                     calls(rpc)}))
+             .find(noSubjective) != std::string::npos);
+   // That transaction failed, so the flags are as they were
+   CHECK(flagsOf(t, HandleKeep::service) == allModes);
+   CHECK(error(push({calls(callback), setCode.setFlags(HandleKeep::service, onlySubjective),
+                     calls(rpc), calls(callback)}))
+             .find(noCallback) != std::string::npos);
+   // Taken away for good; given back and called in the transaction that
+   // gives it
+   CHECK(error(push({setCode.setFlags(HandleKeep::service, CodeRow::isPrivileged)})) == "");
+   CHECK(error(push({calls(callback)})).find(noCallback) != std::string::npos);
+   CHECK(error(push({setCode.setFlags(HandleKeep::service, onlyCallback), calls(callback)})) ==
+         "");
+   CHECK(error(push({calls(rpc)})).find(noSubjective) != std::string::npos);
+}
+
+// ---- the one production service called in callback mode ----
+
+TEST_CASE("run mode: events+2.update is for the events service alone", "[handle-mode]")
+{
+   using UserService::EventIndex;
+   TwoKeepers c{allModes, allModes};
+   auto&      t     = c.t;
+   auto       alice = t.addAccount("alice"_a);
+   auto       mark  = [](AccountNumber sender)
+   {
+      return transactor<EventIndex>{sender, EventIndex::service}.update(
+          EventDb::historyEvent, "alice"_a, MethodNumber{"made"});
+   };
+   // A service calling it in callback mode, as events does: the row it
+   // would write there is charged to nobody
+   CHECK(c.run({in(callback, mark(HandleDrive::service))}).failed("wrong sender"));
+   // An account calling it in a transaction
+   t.startBlock();
+   CHECK(t.from(alice)
+             .to<EventIndex>()
+             .update(EventDb::historyEvent, "alice"_a, MethodNumber{"made"})
+             .failed("wrong sender"));
 }

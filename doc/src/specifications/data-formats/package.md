@@ -52,8 +52,8 @@ Properties associated with a service.
 
 - `isPrivileged`: The service has access to restricted databases and host functions
 - `isVerify`: The service can be used to verify signatures
-- `allowSubjectiveMode`: Other services may call the service in subjective mode (`CallFlags::runModeRpc`) inside a transaction
-- `allowCallbackMode`: Other services may call the service in callback mode (`CallFlags::runModeCallback`) inside a transaction
+- `allowSubjectiveMode`: A call that changes the run mode to subjective mode (`CallFlags::runModeRpc`) may name the service. Calls made from inside such a call are not checked
+- `allowCallbackMode`: A call that changes the run mode to callback mode (`CallFlags::runModeCallback`) may name the service. Calls made from inside such a call are not checked
 
 ## data/&lt;service&gt;/*
 

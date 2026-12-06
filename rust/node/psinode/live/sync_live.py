@@ -2240,6 +2240,13 @@ class Live(cc.Capture):
                 calls.append(node(rest[0], [node(n) for n in rest[1:inside]], mode=mode))
             return node(root, calls, write=write)
 
+        refusal = {'rpc': 'service may not be called in subjective mode',
+                   'callback': 'service may not be called in callback mode'}
+
+        def unflagged(mode):
+            return {'service': roots[0], 'mode': '', 'write': False, 'abort': False,
+                    'calls': [{'service': 'accounts', 'mode': mode, 'write': False, 'abort': False, 'calls': []}]}
+
         def push(node, t):
             """None if applied, else the error."""
             self.wait_blocks(node, 1)
@@ -2302,6 +2309,15 @@ class Live(cc.Capture):
                 error = push(a, tree(roots[1], most, mode, inside))
                 seen['both at once in %s' % mode] = error
                 self.check(error is None, '%s: at the limit and at the bound of %s mode at once, it is applied (error %r)' % (who, mode, error))
+            # A call that changes the run mode names a service whose code
+            # row does not allow that mode (gofractally/psibase#2416):
+            # `accounts` has neither flag
+            for mode in ('rpc', 'callback'):
+                error = push(a, unflagged(mode))
+                seen['unflagged in %s' % mode] = error and refusal[mode] in error
+                self.check(seen['unflagged in %s' % mode],
+                           '%s: a call in %s mode to a service whose code row does not allow it is refused: %r'
+                           % (who, mode, (error or 'applied')[-60:]))
             self.wait_blocks(a, 3)
             seen['writes'] = [writes(a, r) for r in roots]
             return seen
@@ -2326,6 +2342,10 @@ class Live(cc.Capture):
                 error = push(follower, tree(roots[2], 1, mode, seen['most in %s' % mode] + 1, write=False))
                 self.check(error is not None and modes_text in error,
                            '%s itself refuses one over the bound of %s mode with the same words' % (who, mode))
+            for mode in ('rpc', 'callback'):
+                error = push(follower, unflagged(mode))
+                self.check(error is not None and refusal[mode] in error,
+                           '%s itself refuses a call in %s mode to a service whose code row does not allow it, with the same words' % (who, mode))
             theirs = [writes(follower, r) for r in roots]
             self.check(theirs == seen['writes'] and all(w.startswith('writes=') for w in theirs),
                        '%s has the rows the producer has (%s; the producer: %s)' % (who, theirs, seen['writes']))

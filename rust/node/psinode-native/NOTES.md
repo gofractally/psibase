@@ -22,7 +22,7 @@ that have one; `service`, `native`, `blockLog`, `blockProof` and
 (8,200 rows); 326 block signatures and 6 transaction proofs were verified by
 running the chain's verify services; and the trace of every transaction the
 traced capture pushed and the node ran (83 applied, 90 that failed) equals
-the C++ node's, the 114 cases of the native-function conformance service
+the C++ node's, the 117 cases of the native-function conformance service
 among them. One answer of the C++ node differs in text, and comes from a
 service the replay does not run ("Results", 2). No divergence in state is
 open. `writeOnly` differs, and has to: see "What differs".
@@ -45,7 +45,7 @@ open. `writeOnly` differs, and has to: see "What differs".
 | `src/fork_db_snapshot.rs` | added by T26: `LightHeaderState`, `SnapshotLoader`, `SnapshotSender`, `apply_snapshot` and the rest of the snapshot side of `ForkDb` (see "Snapshots in the fork database" below) | `ForkDb.hpp:539-812`, `:1306-1493`, `ForkDb.cpp:6-21` |
 | `src/error.rs` | `Error { Timeout, Deferred, Other }` | the exception types the C++ tells apart |
 | `src/db.rs` | added: `OwnedSession`, `Database::start_read_owned` / `start_write_owned` | (see "Changes to earlier work") |
-| `tests/native_functions.rs`, `tests/data/conformance-cases.json` | 114 native-function cases against recorded C++ answers, 23 cases for the modes a chain service cannot reach | |
+| `tests/native_functions.rs`, `tests/data/conformance-cases.json` | 117 native-function cases against recorded C++ answers, 23 cases for the modes a chain service cannot reach | |
 | `../psinode-replay/` | the replay library and the `psinode-replay` binary; `tests/replay.rs` | plan T13 |
 | `../psinode-replay/conformance/` | the conformance service (Rust, `no_std`, 5.7 KB of wasm), its build script, the fixture extractor | plan W2 |
 | `../psinode-difftest/capture/capture_chain.py` | extended: records the node's answer to every pushed transaction; failing transactions; the conformance cases | |
