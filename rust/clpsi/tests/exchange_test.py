@@ -138,7 +138,7 @@ def q(units):
 def graphql(user, service, query, raw=False):
     """A query sent to a service as `user` (their token), outside clpsi."""
     token = json.load(open(user.home + '/session.json'))['token']
-    reply = subprocess.run(['curl', '-sS', '--unix-socket', wt.CHAIN + '/socket', 'http://%s.psibase.localhost/graphql' % service,
+    reply = subprocess.run(['curl', '-sS', '--unix-socket', wt.CHAIN + '/socket', 'http://%s.%s/graphql' % (service, wt.HOSTNAME),
                             '-H', 'Content-Type: application/graphql', '-H', 'Authorization: Bearer ' + token, '-d', query],
                            capture_output=True, text=True).stdout
     return reply if raw else json.loads(reply)['data']
@@ -401,7 +401,7 @@ def x3_own(alice, bob, market, base, quote):
 
 def anonymous(query):
     """A query with no session at all: the status and the body."""
-    reply = subprocess.run(['curl', '-sS', '--unix-socket', wt.CHAIN + '/socket', 'http://exchange.psibase.localhost/graphql',
+    reply = subprocess.run(['curl', '-sS', '--unix-socket', wt.CHAIN + '/socket', 'http://exchange.%s/graphql' % wt.HOSTNAME,
                             '-H', 'Content-Type: application/graphql', '-d', query, '-w', '\n%{http_code}'],
                            capture_output=True, text=True).stdout
     body, _, status = reply.rpartition('\n')

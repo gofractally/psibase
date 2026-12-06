@@ -12,6 +12,7 @@
 // there.
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
+//   PSIBASE_HOST=<the network's host; default psibase.localhost> PSIBASE_CA=<its developer CA's directory; default ~/.psibase-dev-ca> \
 //   node page.mjs <port> <psibase tool> <chain dir> <market> [name]
 //
 // Every argument but the name is required. Every step asserts what it says
@@ -32,7 +33,10 @@ if (!/^\d+$/.test(port ?? "") || !psibase || !chain || !/^\d+$/.test(market ?? "
 }
 const rand = () => Array.from({ length: 5 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 const A = process.argv[6] ?? `exc${rand()}`;
-const root = `psibase.localhost:${port}`;
+// The network's host name: each test chain has its own (PSIBASE_HOST, as
+// the boot script and the other suites take it).
+const host = process.env.PSIBASE_HOST ?? "psibase.localhost";
+const root = `${host}:${port}`;
 const home = `https://exchange.${root}/`;
 const exe =
     process.env.CHROME ??
@@ -101,10 +105,10 @@ const until = (selector, wanted, timeout = 30000) =>
     page.waitForFunction(([s, w]) => (document.querySelector(s)?.textContent ?? "").includes(w), [selector, wanted], { timeout });
 const untilNot = (selector, unwanted, timeout = 30000) =>
     page.waitForFunction(([s, w]) => !(document.querySelector(s)?.textContent ?? "").includes(w), [selector, unwanted], { timeout });
-const push = (actions) => execFileSync(psibase, ["push", "-", "-a", "http://psibase.localhost/", "--proxy", `unix:${chain}/socket`], { input: JSON.stringify(actions), stdio: ["pipe", "pipe", "pipe"] });
+const push = (actions) => execFileSync(psibase, ["push", "-", "-a", `http://${host}/`, "--proxy", `unix:${chain}/socket`], { input: JSON.stringify(actions), stdio: ["pipe", "pipe", "pipe"] });
 /** What an action of a service answers, read from the trace of a transaction that calls it (the answer of a read-only action). */
 const chainSays = (sender, service, method, data) => {
-    const out = execFileSync(psibase, ["push", "-", "-a", "http://psibase.localhost/", "--proxy", `unix:${chain}/socket`, "--trace", "json"], { input: JSON.stringify([{ sender, service, method, data }]), stdio: ["pipe", "pipe", "pipe"], maxBuffer: 64 << 20 }).toString();
+    const out = execFileSync(psibase, ["push", "-", "-a", `http://${host}/`, "--proxy", `unix:${chain}/socket`, "--trace", "json"], { input: JSON.stringify([{ sender, service, method, data }]), stdio: ["pipe", "pipe", "pipe"], maxBuffer: 64 << 20 }).toString();
     const find = (trace) => {
         if (trace.action?.service === service && trace.action?.method === method) return trace;
         for (const inner of trace.innerTraces ?? []) {
@@ -116,7 +120,7 @@ const chainSays = (sender, service, method, data) => {
     if (!found) throw new Error(`the trace has no ${service}.${method}`);
     return found.retval;
 };
-const curl = (...args) => execFileSync("curl", ["-sS", "--cacert", path.join(os.homedir(), ".psibase-dev-ca/ca.pem"), "--resolve", `x-http.${root}:127.0.0.1`, "--resolve", `exchange.${root}:127.0.0.1`, ...args], { stdio: ["pipe", "pipe", "pipe"] }).toString();
+const curl = (...args) => execFileSync("curl", ["-sS", "--cacert", path.join(process.env.PSIBASE_CA ?? path.join(os.homedir(), ".psibase-dev-ca"), "ca.pem"), "--resolve", `x-http.${root}:127.0.0.1`, "--resolve", `exchange.${root}:127.0.0.1`, ...args], { stdio: ["pipe", "pipe", "pipe"] }).toString();
 /** Whether the NODE refuses every request with no session (its identity gate): a setting of the node, not of any app. */
 const gateRequired = () => JSON.parse(curl(`https://x-http.${root}/identity_gate`)).required === true;
 const gateAtStart = gateRequired();
