@@ -278,6 +278,11 @@ export const commands = {
             on,
         }),
     ),
+    // WHAT A ROW OF A TOKEN'S GROUPS OFFERS: the plugin's own draft, as
+    // the row gave it and with what the user typed into its form, done by
+    // the plugin (`place`). The page does not know which action of the
+    // service it becomes.
+    place: command("place", (draft: object) => ({ draft })),
     // A trustee opens an escrow in its own name before it is funded.
     setUpEscrow: command(
         "set_up_escrow",

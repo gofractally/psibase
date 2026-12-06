@@ -78,7 +78,7 @@ const Waiting = ({
  * the future, with a plain way to say no. The same choice is on the
  * token's screen, under its details.
  */
-const AlwaysAcceptOffer = ({
+export const AlwaysAcceptOffer = ({
     tokenId,
     onDone,
 }: {

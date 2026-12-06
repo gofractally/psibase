@@ -1,80 +1,25 @@
+import type { TokenFigures } from "@/lib/groups";
 import type { Wallet } from "@/lib/schemas";
 
 import { Link } from "react-router-dom";
 
+import { Said } from "@/components/balance-groups";
 import { TokenIcon } from "@/components/token-icon";
 
-import { formatAmount, fromUnits, isZero, sumAmounts } from "@/lib/decimal";
-import { CANCELLED } from "@/lib/issuer";
-import {
-    listedBalances,
-    tokenName,
-    tokenOf,
-    waitingToClaim,
-} from "@/lib/wallet";
+import { formatAmount } from "@/lib/decimal";
+import { tokenName } from "@/lib/wallet";
 
 import { cn } from "@shared/lib/utils";
-
-/** One token of the user's, with everything of theirs that is not in its balance. */
-export type Row = {
-    tokenId: number;
-    /** What they can spend; zero, written as the token writes it, if none. */
-    amount: string;
-    /** The total that waits for them to accept, if any. */
-    waiting?: string;
-    /**
-     * Of a token they have not accepted: what waits, from whom, and that
-     * accepting the token's terms is what claims it (`waitingToClaim`).
-     */
-    toClaim?: string;
-    /** The total others hold for them, and who, if it is one holder. */
-    held?: { amount: string; by?: string };
-};
+import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 /**
- * The user's tokens: those they have some of or chose to accept, and any
- * other of which something waits for them or is held for them, so that
- * nothing of theirs is anywhere but on this list.
+ * A token of the user's as the list shows it: the wallet's client
+ * plugin's row (`figures`), with the three figures of the token's three
+ * groups: yours, held for you, held by you. Which tokens are listed, the
+ * figures and what waits to be claimed are the plugin's; the terminal
+ * view lists the same rows.
  */
-export function tokenRows(wallet: Wallet, user: string): Row[] {
-    const ids = new Set(listedBalances(wallet).map((b) => b.tokenId));
-    const incoming = wallet.pending.filter((p) => p.debitor === user);
-    const held = wallet.heldForMe.filter((h) => !isZero(h.amount));
-    for (const p of incoming) ids.add(p.tokenId);
-    for (const h of held) ids.add(h.tokenId);
-
-    return [...ids]
-        .sort((a, b) => a - b)
-        .map((tokenId) => {
-            const precision = tokenOf(wallet, tokenId)?.precision ?? 0;
-            const row: Row = {
-                tokenId,
-                amount:
-                    wallet.balances.find((b) => b.tokenId === tokenId)
-                        ?.amount ?? fromUnits(0n, precision),
-            };
-            const waits = incoming.filter((p) => p.tokenId === tokenId);
-            if (waits.length) {
-                row.waiting = sumAmounts(
-                    waits.map((p) => p.amount),
-                    precision,
-                );
-                row.toClaim = waitingToClaim(wallet, user, tokenId);
-            }
-            const holds = held.filter((h) => h.tokenId === tokenId);
-            if (holds.length) {
-                const holders = new Set(holds.map((h) => h.custodian));
-                row.held = {
-                    amount: sumAmounts(
-                        holds.map((h) => h.amount),
-                        precision,
-                    ),
-                    by: holders.size === 1 ? holds[0].custodian : undefined,
-                };
-            }
-            return row;
-        });
-}
+export type Row = TokenFigures;
 
 /** The account, how many tokens it has, and how many transfers wait. */
 export const Summary = ({
@@ -84,7 +29,8 @@ export const Summary = ({
 }: {
     wallet: Wallet;
     user: string;
-    rows: Row[];
+    /** `undefined`: the plugin has not answered yet. */
+    rows: Row[] | undefined;
 }) => {
     const waiting = wallet.pending.filter((p) => p.debitor === user).length;
     // The wallet holds the first hundred of each list and counts nothing
@@ -94,11 +40,13 @@ export const Summary = ({
         <div className="px-5 pb-3.5 pt-1.5">
             <div className="text-muted-foreground text-[13px]">{user}</div>
             <div className="my-1 text-3xl font-bold tracking-tight">
-                {wallet.moreBalances
-                    ? `${rows.length} tokens and more`
-                    : rows.length === 1
-                      ? "1 token"
-                      : `${rows.length} tokens`}
+                {rows === undefined
+                    ? "…"
+                    : wallet.moreBalances
+                      ? `${rows.length} tokens and more`
+                      : rows.length === 1
+                        ? "1 token"
+                        : `${rows.length} tokens`}
             </div>
             <div className="text-muted-foreground text-[13px]">
                 {wallet.morePending
@@ -141,27 +89,77 @@ export const Banner = ({ wallet, user }: { wallet: Wallet; user: string }) => {
     );
 };
 
+/** The three figures of a token, each under the plugin's label. */
+const Figures = ({ row }: { row: Row }) => (
+    <dl
+        className="grid grid-cols-[auto_auto] items-baseline gap-x-2.5 text-right"
+        data-testid="token-figures"
+    >
+        {row.figures.map((figure) => (
+            <div key={figure.id} className="contents" data-figure={figure.id}>
+                <dt className="text-muted-foreground text-[11px]">
+                    {figure.label}
+                </dt>
+                <dd
+                    className={cn(
+                        "tabular-nums",
+                        figure.id === "yours"
+                            ? "font-semibold"
+                            : "text-xs",
+                        figure.id !== "yours" &&
+                            figure.zero &&
+                            "text-muted-foreground",
+                    )}
+                    data-testid={
+                        figure.id === "yours"
+                            ? "token-amount"
+                            : figure.id === "held-for-you"
+                              ? "token-held-for-you"
+                              : "token-held-by-you"
+                    }
+                >
+                    {figure.figure}
+                </dd>
+            </div>
+        ))}
+    </dl>
+);
+
 /**
- * One row per token: its mark, what it is called, the balance, and on the
- * row anything of the user's that is not in the balance (what waits, what
- * is held). A row opens the token.
+ * One row per token: its mark, what it is called, and its three figures
+ * (yours, held for you, held by you: the three groups of its own screen).
+ * Of a token not accepted yet with something waiting, a line the row's
+ * whole width says what waits and what claims it. A row opens the token.
  */
 export const TokenList = ({
-    wallet,
     user,
     rows,
+    failed,
     selected,
     brief,
 }: {
-    wallet: Wallet;
     user: string;
-    rows: Row[];
+    /** `undefined`: the plugin has not answered yet. */
+    rows: Row[] | undefined;
+    /** The plugin could not be asked. */
+    failed?: boolean;
     /** The token whose screen is open beside the list, if any. */
     selected?: number;
     /** Beside a pane that already says how to get some: only that there are none. */
     brief?: boolean;
 }) =>
-    rows.length === 0 ? (
+    rows === undefined ? (
+        failed ? (
+            <p className="text-muted-foreground px-3.5 py-2 text-sm">
+                Your tokens could not be listed.
+            </p>
+        ) : (
+            <div className="space-y-2 px-3.5 py-2">
+                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-12 w-full" />
+            </div>
+        )
+    ) : rows.length === 0 ? (
         brief ? (
             <p className="text-muted-foreground px-3.5 py-2 text-sm">
                 You have no tokens yet
@@ -179,28 +177,28 @@ export const TokenList = ({
     ) : (
         <ul>
             {rows.map((row) => (
-                <li key={row.tokenId}>
+                <li key={row.token.id}>
                     <Link
-                        to={`/token/${row.tokenId}`}
+                        to={row.route}
                         data-testid="token-row"
-                        data-token={row.tokenId}
+                        data-token={row.token.id}
                         aria-current={
-                            row.tokenId === selected ? "true" : undefined
+                            row.token.id === selected ? "true" : undefined
                         }
                         className={cn(
                             "hover:bg-muted/60 flex flex-wrap items-center gap-x-3 rounded-2xl px-3.5 py-2.5",
-                            row.tokenId === selected && "bg-muted",
+                            row.token.id === selected && "bg-muted",
                         )}
                     >
                         <TokenIcon
-                            tokenId={row.tokenId}
-                            iconHash={tokenOf(wallet, row.tokenId)?.iconHash}
+                            tokenId={row.token.id}
+                            iconHash={row.token.iconHash}
                             className="size-10 text-[15px]"
                         />
                         <div className="min-w-0 flex-1">
                             <div className="font-semibold">
                                 <span data-testid="token-name">
-                                    {tokenName(row.tokenId)}
+                                    {row.token_name}
                                 </span>
                                 {row.waiting && (
                                     <span
@@ -209,54 +207,31 @@ export const TokenList = ({
                                     />
                                 )}
                             </div>
-                            {tokenOf(wallet, row.tokenId)?.symbol && (
+                            {row.token.symbol && (
                                 <div className="text-muted-foreground text-xs">
-                                    Token #{row.tokenId}
+                                    Token #{row.token.id}
                                 </div>
                             )}
-                            {tokenOf(wallet, row.tokenId)?.cancelled ? (
+                            {row.status !== "" && (
                                 <div
                                     className="text-destructive text-xs"
                                     data-testid="token-row-cancelled"
                                 >
-                                    {CANCELLED}
-                                </div>
-                            ) : null}
-                        </div>
-                        <div className="text-right">
-                            <div
-                                className="font-semibold tabular-nums"
-                                data-testid="token-amount"
-                            >
-                                {formatAmount(row.amount)}
-                            </div>
-                            {row.waiting && !row.toClaim && (
-                                <div
-                                    className="text-muted-foreground text-xs tabular-nums"
-                                    data-testid="token-waiting"
-                                >
-                                    +{formatAmount(row.waiting)} waiting
-                                </div>
-                            )}
-                            {row.held && (
-                                <div className="text-muted-foreground text-xs tabular-nums">
-                                    {formatAmount(row.held.amount)} held
-                                    {row.held.by
-                                        ? ` by ${row.held.by}`
-                                        : " for you"}
+                                    {row.status}
                                 </div>
                             )}
                         </div>
-                        {/* Of a token not accepted yet: the amount above
-                            is the user's own (0), and this line, the
-                            row's whole width, says where the rest is and
-                            what claims it. */}
-                        {row.toClaim && (
+                        <Figures row={row} />
+                        {/* Of a token not accepted yet: "Yours" above is
+                            the user's own (0), and this line, the row's
+                            whole width, says where the rest is and what
+                            claims it. */}
+                        {row.to_claim !== "" && (
                             <div
                                 className="text-muted-foreground basis-full pl-[3.25rem] text-xs tabular-nums"
                                 data-testid="token-waiting"
                             >
-                                {row.toClaim}
+                                <Said text={row.to_claim} names={row.names} />
                             </div>
                         )}
                     </Link>
