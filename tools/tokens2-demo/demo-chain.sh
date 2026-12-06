@@ -98,18 +98,21 @@ def walk(x):
 walk(json.load(sys.stdin))' "$@"
 }
 # The network's token, PSI, is made by the boot (the Genesis package): it
-# exists, billing in it is on, and somebody who signs up starts with 100.00
-# of it and fuel. The first producer, `prod`, holds the treasury, which is
+# exists, billing in it is on, and somebody who signs up is given fuel and
+# is SENT 100.00 of it, which waits, held by genesis, until they accept PSI
+# in their wallet and claim it (the sign-up accepts nothing for them). The first producer, `prod`, holds the treasury, which is
 # what give.sh pays from. Nothing here makes a token.
 TOKEN=$(echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | P push --trace json - | returned prod get_token)
 [ -n "$TOKEN" ] && [ "$TOKEN" != "None" ] || { echo "the boot made no network token: is the Genesis package in this build?" >&2; exit 1; }
-# `prod` may have accounts that the command line makes funded as a page
-# sign-up is (fund.sh, store.sh): 100.0000 PSI, accepted, and fuel.
+# `prod` is named a sign-up sponsor (it may ask `genesis.welcome` for an
+# account). fund.sh and store.sh do not use that: an account the command
+# line acts as accepts PSI itself and is paid from the treasury.
 echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"prod","enabled":true}}]' | P push - > /dev/null \
     || echo "prod could not be named a sponsor: accounts made by the command line will have no fuel" >&2
 echo "$TOKEN" > "$CHAIN/psi-token"
 echo "token #$TOKEN is PSI; prod holds the treasury"
 echo "open:  https://$HOST:$PORT"
 echo "admin: https://x-admin.$HOST:$PORT   one-time password: $(cat "$CHAIN/admin-enroll-password.txt" 2>/dev/null)"
-echo "then:  CHAIN=$CHAIN $HERE/give.sh <your account>     (sends it another 100.0000 PSI)"
+echo "first: sign up; your wallet shows 0.0000 PSI of your own and 100.0000 waiting from genesis: open PSI, accept its terms and claim it"
+echo "then:  CHAIN=$CHAIN $HERE/give.sh <your account>     (sends it another 100.0000 PSI; it waits in your wallet unless you take PSI in automatically)"
 echo "and:   CHAIN=$CHAIN $HERE/store.sh     (a small store that is paid through the wallet)"

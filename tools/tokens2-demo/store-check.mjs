@@ -1,6 +1,7 @@
 // Walks the demo store (store.sh) in a browser, as a new visitor: signs up
-// at the store (which gives the visitor the 100.0000 PSI every sign-up
-// starts with), pays an invoice at the wallet, lets the store take
+// at the store, accepts PSI and claims the 100.0000 PSI every sign-up is
+// sent (it waits until then: the visitor's own balance starts at 0), pays
+// an invoice at the wallet, lets the store take
 // payments, buys without the wallet's page, and is refused what is over
 // the limit.
 //
@@ -13,6 +14,8 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+
+import { claimWelcome, welcomeWaits } from "../../packages/user/Tokens2/ui/e2e/welcome.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -129,13 +132,18 @@ try {
         return await shot("store");
     });
 
-    await step("the visitor's wallet has the 100.0000 PSI a sign-up starts with, and nothing waits to be accepted", async () => {
+    await step("the visitor has 0.0000 PSI of their own and has not accepted PSI: 100.0000 waits from genesis; they accept PSI and claim it in the wallet, and then have 100.0000 with nothing waiting", async () => {
         await page.goto(`${WALLET}/`);
         await through(`tokens2.${root}`);
         const row = main().locator('[data-testid="token-row"]', { hasText: "PSI" });
-        await row.getByText("100.0000", { exact: true }).waitFor({ timeout: T });
-        if (await main().locator('[data-testid="banner"]').count()) throw new Error("something waits to be accepted");
+        await row.locator('[data-testid="token-amount"]').getByText("0.0000", { exact: true }).waitFor({ timeout: T });
+        if ((await balance()) !== "0" && (await balance()) !== "0.0000") throw new Error(`the visitor has ${await balance()} PSI before accepting it`);
+        await row.click();
+        const psi = Number(new URL(page.url()).pathname.split("/").pop());
+        const said = await welcomeWaits(page, { root, psi });
+        await claimWelcome(page, { root, psi });
         if ((await balance()) !== "100.0000") throw new Error(`the visitor has ${await balance()} PSI`);
+        return said;
     });
 
     await step("Pay at the wallet: the wallet shows the store, 1.25 PSI and the order; paid, the visitor is back at the store, which says so", async () => {

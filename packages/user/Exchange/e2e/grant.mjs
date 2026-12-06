@@ -17,7 +17,7 @@
 // it needs with accounts of fresh random names: a maker (by the command
 // line), three tokens, and two markets:
 //   NOT   <t1> / <t2>    the person holds and accepted neither
-//   YOURS <t3> / PSI     the person holds PSI (a sign-up accepts it)
+//   YOURS <t3> / PSI     the person holds PSI (they accept it and claim the welcome payment: G1.1)
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
 //   PSIBASE_HOST=<host> PSIBASE=<build>/rust/release/psibase CHAIN_DIR=<chain dir> \
@@ -37,6 +37,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { findCli } from "../../Tokens2/ui/e2e/chain-cli.mjs";
+import { claimWelcome } from "../../Tokens2/ui/e2e/welcome.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -353,11 +354,23 @@ const signed = await step("G1", "a new person signs up from the exchange's own a
     await page.goto(HOME);
     await signUp(A);
     await until("#account-name", "@" + A, 60000);
-    // A balance nothing else is: the sign-up's own PSI and 23.4567 more.
-    cli.push([transfer(MAKER, PSI, own(MAKER), own(A), EXTRA, "for the walk")]);
     return `${A}; ${await snap("signed-up")}`;
 });
 if (!signed) await finish(1);
+// A SIGN-UP ACCEPTS NOTHING FOR THE ACCOUNT (gofractally/psibase#2404):
+// the person's 100.0000 PSI wait, held by genesis, and their own balance
+// is 0. A deposit is paid from the balance, so the person accepts PSI and
+// claims the welcome payment first, in the wallet, as a person does, and
+// chooses to take PSI in automatically (wallet.mjs asserts what the wallet
+// shows before). Only then does what the maker sends them land.
+const claimed = await step("G1.1", "the person opens the wallet, accepts PSI and claims the welcome payment there: 100.0000 of their own; then the maker's 23.4567 PSI lands", async () => {
+    const said = await claimWelcome(page, { root, psi: PSI });
+    // A balance nothing else is: the welcome payment and 23.4567 more.
+    cli.push([transfer(MAKER, PSI, own(MAKER), own(A), EXTRA, "for the walk")]);
+    await page.locator('main [data-testid="token-balance"]').getByText("123.4567", { exact: true }).waitFor({ timeout: T });
+    return `${said}; ${await snap("welcome-claimed")}`;
+});
+if (!claimed) await finish(1);
 
 // ---------------------------------------------------------------------
 // D1: a deposit, as a person makes one: the exchange's ticket leads to the

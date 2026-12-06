@@ -189,9 +189,12 @@ the token rules beyond balances was not checked line by line): `relay_balance_ba
 
 - Genesis: `a_booted_network_has_its_token_and_billing` (the token's record, all of it
   issued, its symbol, billing in it and switched on, fuel of the first accounts);
-  `a_new_account_is_funded_and_can_act` (`welcome`: the welcome balance LANDS and fuel is
-  given; PSI is `unrecallable` and `unfreezable` and is issued by `genesis`; nobody
-  freezes an address of it; the new account's transfer lands and is billed).
+  `a_new_account_is_funded_and_can_act` (`welcome`: the welcome balance WAITS under
+  genesis, the account has not accepted PSI and its own balance is 0, fuel is given under
+  vserver; the account sends a billed transaction before accepting anything; a claim
+  before `accept` is refused; after its own `accept` and claim it holds 100; a second
+  welcome waits too; PSI is `unrecallable` and `unfreezable` and is issued by `genesis`;
+  nobody freezes an address of it; the account's transfer lands and is billed).
 - Symbol, the parts that are tokens2's: `a_symbol_goes_on_a_token_and_comes_off` (only
   the token's issuer assigns; `getToken().symbol` follows; `setSymbol` by the issuer
   itself is "not authorized"); `a_token_and_its_symbol_in_one_action` (`newToken`: the
@@ -299,7 +302,7 @@ Sym = Symbol). "random sequence only" is explained at the top.
 | Accepting C: the callback `holderAsks` | the same test, against a function in the model | only the case of a plain-account issuer, where the call cannot be made (any error) | an issuer SERVICE that answers |
 | Accepting D: a rejection does nothing to what is held | `the_issuer_approves_or_rejects_...` | random sequence only | |
 | Accepting E: `setState` | `a_state_is_the_accounts_own_and_is_told_to_it_alone` (`core/src/tests.rs`) | `reads_for_other_services`, `the_issuer_is_an_account_...` | |
-| Accepting F: `genesis.welcome` | none (it is another service) | Gen `a_new_account_is_funded_and_can_act` (asserts that the welcome balance landed, not the `Accepted` event) | |
+| Accepting F: `genesis.welcome` accepts nothing for the account; the welcome balance waits | none (it is another service) | Gen `a_new_account_is_funded_and_can_act` (no balance row and 0 after `welcome`; the waiting row under genesis on the waiting terms; `accept` and the claim by the account) | |
 | The issuer is the creator, for good; no NFT | `the_issuer_is_the_account_that_created_the_token_for_good` | `the_chain_agrees_with_the_model` (`getToken().issuer` after every create), `the_issuer_is_an_account_...`; Sym `a_token_and_its_symbol_in_one_action` | |
 | issuer-sees-all: fixed at creation; `getBalance` / `getEscrow`; audiences | `whether_the_issuer_sees_all_is_given_at_creation_...` | `the_issuer_is_an_account_...`, `reads_for_other_services` | |
 | Queries `holders`, `tokenHistory`, `address`, `issuedTokens`, `holder` | lists only: `the_tokens_an_account_issues_are_listed_from_their_creation` (`core/src/tests.rs`) | `the_issuer_is_an_account_...` | |
@@ -355,8 +358,9 @@ Sym = Symbol). "random sequence only" is explained at the top.
    its refusals; `setOffer`'s refusals; `setOffer` / `setOrder` before `accept`; a
    rejection in advance leaving a holder as it was; the two refusals of a stranger's
    deposit into an escrow; an escrow with `WAIT`; the per-kind table.
-10. **`genesis.welcome`'s acceptance event** and the network token's `approves-holders`
-    and `issuer-sees-all` being off are not asserted.
+10. The network token's `approves-holders` and `issuer-sees-all` being off are not
+    asserted. (`genesis.welcome` makes no acceptance any more; that no `Accepted` event
+    is emitted for the new account is asserted by its having no balance row.)
 11. **Genesis's two chain tests are in no ctest target**
     (`packages/CMakeLists.txt` registers Tokens2, Symbol, Nft, VirtualServer and others,
     not Genesis), so a full `ctest` run does not run them.

@@ -26,8 +26,11 @@
 //   T2  the page shows the token's terms in words (the six rights, the
 //       supply, the issuer's own text), the same by symbol and by number
 //   T3  where the account stands: not known until the user lets the page
-//       ask the wallet; then "has accepted" (a sign-up accepts PSI), and
-//       the other choice is offered; after that it is read as the page loads
+//       ask the wallet; then "has NOT accepted" (a sign-up accepts nothing
+//       for the account: its own PSI is 0 and 100 waits from genesis, as
+//       the wallet shows); the user presses Accept here, the page says
+//       "has accepted", and the wallet then gives the welcome payment with
+//       a plain Accept; after that the standing is read as the page loads
 //   T4  Reject (an account that has accepted): nobody can send it the
 //       token; the wallet says the same; Accept takes it again
 //   T5  a return address is shown as a link and never followed; one that
@@ -44,6 +47,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { findCli } from "./chain-cli.mjs";
+import { WAITING_LINE, WELCOME, welcomeWaits } from "./welcome.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -325,18 +329,49 @@ await step("T2", "the page shows PSI's terms in words: issued by genesis, every 
     return `token #${psiId}; ${bySymbol.length} characters`;
 });
 
-await step("T3", `where ${A} stands is not known until ${A} lets the page ask the wallet; then the page says ${A} has accepted PSI (a sign-up accepts it) and offers the other choice only; loaded again, it says so by itself`, async () => {
+await step("T3", `where ${A} stands is not known until ${A} lets the page ask the wallet; then the page says ${A} has NOT accepted PSI (a sign-up accepts nothing for the account) and offers both choices; the wallet shows 0.0000 of ${A}'s own and 100.0000 waiting from genesis; ${A} presses Accept on the terms page, which then says ${A} has accepted PSI; the wallet gives the welcome payment with a plain Accept: 100.0000; loaded again, the terms page says so by itself`, async () => {
     await standing("unknown");
     must((await text("standing")).includes(`Signed in as ${A}`) && (await text("standing")).includes("has not asked your wallet"), await text("standing"));
     must((await shown("accept")) && (await shown("reject")) && (await shown("check")), "Accept, Reject and Show where I stand are not all offered");
-    const asked = await press(PSI, "check", () => standing("accepted", 45000));
+    // NOBODY ACCEPTED PSI FOR THIS ACCOUNT (gofractally/psibase#2404).
+    let asked = await press(PSI, "check", () => standing("none", 45000));
+    must((await text("standing")) === `${A} has not accepted PSI.`, await text("standing"));
+    must((await shown("accept")) && (await shown("reject")), "an account that has not accepted is not offered both choices");
+    must(!(await part("check").isVisible()), "the page still offers to ask");
+    const before = await snap("psi-not-accepted");
+    // The wallet says the same, and where the welcome payment is: 0.0000
+    // of the account's own, 100.0000 waiting from genesis, the accept step.
+    const said = await welcomeWaits(page, { root, psi: psiId });
+    must(said === WAITING_LINE, said);
+    await snap("psi-wallet-before");
+    // ACCEPT, on the issuer's own page: the account's act.
+    await page.goto(PSI);
+    await standing("none");
+    asked = asked.concat(await press(PSI, "accept", () => standing("accepted", 45000)));
+    must((await text("note")) === "You accepted PSI.", await text("note"));
     must((await text("standing")) === `${A} has accepted PSI.`, await text("standing"));
     must(!(await part("accept").isVisible()), "Accept is offered to an account that has accepted");
     must(await shown("reject"), "the other choice, Reject, is not offered");
-    must(!(await part("check").isVisible()), "the page still offers to ask");
+    // Accepting moved nothing: the payment still waits, and the wallet now
+    // gives it with a plain Accept (the token is accepted; its terms were
+    // agreed to on the page above).
+    await page.goto(`${site("tokens2")}/token/${psiId}`);
+    const main = page.locator("main");
+    await main.locator('[data-testid="token-balance"]').getByText("0.0000", { exact: true }).waitFor({ timeout: 60000 });
+    must((await page.locator(`[data-testid="accept-token"][data-token="${psiId}"]`).count()) === 0, "the wallet still asks the user to accept PSI");
+    must((await main.locator('[data-testid="waiting-to-claim"]').count()) === 0, "the wallet still says PSI's terms must be accepted to claim");
+    const waiting = main.locator('[data-testid="waiting-for-you"]');
+    await waiting.getByText(`genesis sent you ${WELCOME}`).waitFor({ timeout: T });
+    must((await waiting.getByRole("button", { name: "Accept token and claim" }).count()) === 0, "the payment's button still accepts the token");
+    await waiting.getByRole("button", { name: "Accept", exact: true }).click();
+    await main.locator('[data-testid="token-balance"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: 60000 });
+    await waiting.waitFor({ state: "detached", timeout: T });
+    const after = await snap("psi-wallet-claimed");
+    await page.goto(PSI);
+    await standing("accepted");
     await page.reload();
     await standing("accepted");
-    return `${askedText(asked)}; ${await snap("psi-accepted")}`;
+    return `${askedText(asked)}; ${before}; ${after}; ${await snap("psi-accepted")}`;
 });
 
 await step("T4", `${A} presses Reject: the page says ${A} refuses PSI from now on and keeps what it holds, and offers Accept only; the wallet's Settings lists PSI under "Nobody can send you these"; Accept takes it again`, async () => {

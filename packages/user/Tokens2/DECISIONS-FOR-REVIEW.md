@@ -66,10 +66,17 @@ already decided is in gofractally/psibase#2404 and is not repeated here.
 15. **An accepted token's balance row is never removed** (it is the record of acceptance):
     one row per account and token, kept at zero for good, paid by the account. [57]
 16. **Fuel is not refundable to the account** (only the billing service withdraws). [34]
-17. **Sign-up accepts the network token on the new account's behalf** and pays it a welcome
-    balance; and the network token's issuer is the `genesis` account, so its terms page
-    and any sale would live on that account's site. Alternative: a dedicated issuer
-    account for the network token; the welcome balance held until the account accepts. [36]
+17. **DECIDED by the owner, 6 December 2026: sign-up accepts nothing for the new account.**
+    Its welcome balance waits, held by `genesis`, until the account accepts PSI and
+    claims it; its own balance is 0 until then ("how did I get any PSI *before* I agreed
+    to its terms?"). [36] Still for review under this number: the network token's issuer
+    is the `genesis` account, so its terms page and any sale live on that account's site
+    (alternative: a dedicated issuer account); the boot still accepts PSI as the first
+    producer to place the treasury (a network's own account, before anybody exists); and
+    **whether genesis should take back welcome payments never claimed**: the rule lets
+    it (a waiting transfer's sender may take it back whole until it is claimed), nothing
+    does, and each unclaimed sign-up is a row genesis pays for and 100 PSI out of the
+    funds for new accounts. [36]
 18. **Anyone can queue waiting payments for you in a token you never accepted** (they sit
     in the sender's namespace at the sender's cost, and show in your wallet). There is no
     per-account "reject unknown tokens". [3]

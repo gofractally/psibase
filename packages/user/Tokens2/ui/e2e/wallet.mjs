@@ -20,6 +20,7 @@ const pwHome =
     process.env.PLAYWRIGHT_CORE ??
     path.join(os.homedir(), "psibase-page-load/tools/page-load");
 import { findCli } from "./chain-cli.mjs";
+import { WAITING_LINE, claimWelcome, welcomeWaits } from "./welcome.mjs";
 
 const { chromium, request } = createRequire(path.join(pwHome, "package.json"))(
     "playwright-core",
@@ -457,17 +458,50 @@ await step("0a", `A signs up as ${A} and lands on the wallet`, a, async () => {
 await step("0b", `B signs up as ${B} and lands on the wallet`, b, async () => {
     await signUp(b, B);
 });
-// On a network that bills from its boot, somebody who signs up starts
-// with 100.0000 of the network's token and a buffer of fuel.
+// On a network that bills from its boot, somebody who signs up is SENT
+// 100.0000 of the network's token and given a buffer of fuel. The sign-up
+// accepts nothing for them (gofractally/psibase#2404): the 100.0000 wait,
+// held by genesis, their own balance is 0.0000, and they have not accepted
+// the token. The fuel is held by vserver and needs no acceptance.
 const PSI = cli?.networkToken() || 0;
 if (PSI) {
-    await step("0c", "a new account starts with 100.0000 of the network's token, accepted, with nothing waiting, and with fuel held for it", b, async (page) => {
+    await step("0c", "a new account has 0.0000 of the network's token of its own and has NOT accepted it: 100.0000 waits from genesis, and the wallet says that accepting PSI's terms claims it; fuel is held for it", b, async (page) => {
+        // The first screen: PSI's row says both figures.
         const row = tokenRow(page, PSI);
         await row.locator('[data-testid="token-name"]', { hasText: "PSI" }).waitFor({ timeout: 60000 });
-        await row.getByText("100.0000", { exact: true }).waitFor({ timeout: T });
-        if (await banner(page).count()) throw new Error("something waits to be accepted");
+        await row.locator('[data-testid="token-amount"]').getByText("0.0000", { exact: true }).waitFor({ timeout: T });
+        const says = (await row.locator('[data-testid="token-waiting"]').innerText()).replace(/\s+/g, " ").trim();
+        if (says !== WAITING_LINE) throw new Error(`the row says "${says}", not "${WAITING_LINE}"`);
         const held = (await row.innerText()).replace(/\s+/g, " ").match(/([\d,]+\.\d{4}) held by vserver/);
         if (!held || !/[1-9]/.test(held[1])) throw new Error(`no fuel is shown as held for it: ${(await row.innerText()).replace(/\s+/g, " ")}`);
+        // The newest thing that needs a decision is a banner, with its memo.
+        await banner(page).getByText("genesis sent you 100.0000 PSI").waitFor({ timeout: T });
+        await banner(page).getByText("Welcome").waitFor({ timeout: T });
+        const file = await snap(b, "new-account");
+        // PSI's own screen: 0.0000, not accepted (the accept step, naming
+        // genesis and linking to its terms page), and the payment that
+        // waits, to be taken only with the acceptance.
+        await tokenRow(page, PSI).click();
+        await welcomeWaits(page, { root, psi: PSI });
+        // Nothing to send: the Send page says so, and where the rest is.
+        await nav(page, "Send");
+        await see(page, "You have no tokens to send yet.");
+        const hint = (await main(page).locator('[data-testid="send-waiting-to-claim"]').innerText()).replace(/\s+/g, " ").trim();
+        if (hint !== `PSI: ${WAITING_LINE}.`) throw new Error(`the Send page says "${hint}"`);
+        await nav(page, "Wallet");
+        return `fuel at sign-up: ${held[1]} PSI; ${file}; ${await snap(b, "new-account-psi")}`;
+    });
+    await step("0d", "A and B each accept PSI and claim the welcome payment on PSI's screen (one press: the acceptance and the claim), and choose to take PSI in automatically from now on: each has 100.0000 and nothing waits", null, async () => {
+        const out = [];
+        for (const p of [a, b]) {
+            await tokenRow(p.page, PSI).click();
+            out.push(`${p.label}: ${await claimWelcome(p.page, { root, psi: PSI })}`);
+            await nav(p.page, "Wallet");
+            const row = tokenRow(p.page, PSI);
+            await row.locator('[data-testid="token-amount"]').getByText("100.0000", { exact: true }).waitFor({ timeout: T });
+            if (await row.locator('[data-testid="token-waiting"]').count()) throw new Error(`${p.label}'s row still says something waits`);
+            if (await banner(p.page).count()) throw new Error(`something still waits for ${p.label}`);
+        }
         // This script sends hundreds of transactions from each of the two:
         // they are given fuel from the treasury, so that what follows tests
         // the wallet and not what fuel costs. The gift itself is not touched.
@@ -476,7 +510,7 @@ if (PSI) {
         // And the symbol service, which this script acts as from the
         // command line: a service's own transactions are paid for too.
         cli.fuel("symbol");
-        return `fuel at sign-up: ${held[1]} PSI; ${await snap(b, "new-account")}`;
+        return out.join("; ");
     });
 }
 if (results.some((r) => !r.ok)) {
@@ -839,10 +873,12 @@ if (HISTORY_N > 0) {
         await list.getByText("lunch on friday").first().waitFor({ timeout: T });
         const after = await list.locator("li").count();
         // 2 for the first transfer (sent, accepted), 1 for the second, and the
-        // rest. On a network that bills, three before them: the gift a new
-        // account starts with, its fuel, and the fuel this script added.
-        // (What the fuel paid for is not listed.)
-        const expected = HISTORY_N + 3 + (PSI ? 3 : 0);
+        // rest. On a network that bills, four before them: the welcome
+        // payment a new account is sent (which waits) and B's claim of it
+        // (step 0d), its fuel, and the fuel this script added. (What the
+        // fuel paid for is not listed. NOT RUN since the welcome payment
+        // waits: on the run before, this count was already off.)
+        const expected = HISTORY_N + 3 + (PSI ? 4 : 0);
         if (after !== expected) throw new Error(`${after} entries after Load more, expected ${expected}`);
         if (await more.count()) throw new Error("Load more is still offered at the end");
         const texts = await list.locator('li [data-testid="memo"]').allInnerTexts();
@@ -1415,8 +1451,8 @@ if (!cli) {
     // Buying a symbol where the token is. A symbol is paid for in the
     // token the symbol service names (the token service has no token of
     // the network's: each service says which it takes). The boot names
-    // the network's token, PSI, of which A has had 100.0000 since signing
-    // up. Seven-letter symbols are put on sale here at 2.5000; on a chain
+    // the network's token, PSI, of which A has had 100.0000 since claiming
+    // the welcome payment (step 0d). Seven-letter symbols are put on sale here at 2.5000; on a chain
     // an earlier run left them on sale on, the price is whatever it has
     // come to since (it moves with demand), so the price is read from what
     // the wallet says.

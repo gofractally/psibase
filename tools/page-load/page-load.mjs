@@ -17,6 +17,7 @@ import https from "node:https";
 import tls from "node:tls";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { claimWelcome } from "../../packages/user/Tokens2/ui/e2e/welcome.mjs";
 
 // ---------------------------------------------------------------- options
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1040,7 +1041,7 @@ const FLOWS = [
     {
         id: "transfer",
         title: "Transfer in the tokens2 wallet: \"Send\" click → the wallet shows it sent",
-        what: `an account made a moment before in the same tab (untimed; it starts with 100 of the network's token) enters tokens2; the HTTP cache is emptied and tokens2.<root>/send loaded (first column) and left to go idle; 1 token to ${TRANSFER_TO}; the clock runs from the click on "Send" to the wallet moving to the token's screen, which it does when the plugin's call has returned (the transaction was accepted). Then back to the form and the same again at once.`,
+        what: `an account made a moment before in the same tab (untimed) enters tokens2, accepts the network's token and claims the 100 a sign-up is sent (untimed); the HTTP cache is emptied and tokens2.<root>/send loaded (first column) and left to go idle; 1 token to ${TRANSFER_TO}; the clock runs from the click on "Send" to the wallet moving to the token's screen, which it does when the plugin's call has returned (the transaction was accepted). Then back to the form and the same again at once.`,
     },
     {
         id: "btcwallet",
@@ -1282,6 +1283,13 @@ const runFlow = async (f, newContext, profile) => {
             });
             const { name } = await liveAccount(page, w);
             await enterApp(page, name, "tokens2");
+            // Untimed: a new account has nothing of its own to send. The
+            // sign-up accepts nothing for it (gofractally/psibase#2404):
+            // its 100 of the network's token wait, held by genesis, until
+            // it accepts the token and claims them, here, in the wallet.
+            const psiRow = page.locator('main [data-testid="token-row"]', { hasText: "PSI" }).first();
+            await psiRow.waitFor({ timeout: TIMEOUT });
+            await claimWelcome(page, { root: ROOT, psi: Number(await psiRow.getAttribute("data-token")) });
             await w.idle();
             await emptyHttpCache(w);
             markerAt = null;

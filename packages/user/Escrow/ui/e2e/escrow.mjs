@@ -18,6 +18,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { FUEL_KIND, findCli } from "../../../Tokens2/ui/e2e/chain-cli.mjs";
+import { claimWelcome } from "../../../Tokens2/ui/e2e/welcome.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -344,6 +345,25 @@ await step("0d", "BILLING IS ON: the network has a token and each new account ha
         if (!(fuel[account] > 0)) throw new Error(`${account} has no fuel: ${fuel[account]}`);
     }
     return `token ${PSI}; fuel at sign-up: buyer ${fuel[M]}, seller ${fuel[N]}, agent ${fuel[EA]} (smallest units)`;
+});
+// A SIGN-UP ACCEPTS NOTHING FOR THE ACCOUNT (gofractally/psibase#2404):
+// its 100.0000 PSI wait, held by genesis, and its own balance is 0. A deal
+// is paid from the buyer's own balance, and what the seller collects lands
+// in the seller's: each of the two accepts PSI and claims the welcome
+// payment first, in the wallet, as a person does (wallet.mjs asserts what
+// the wallet shows before). The agent does neither: it holds no PSI in
+// this walk, and acts on its fuel alone without ever accepting the token.
+await step("0d.1", "the buyer and the seller each open the wallet, accept PSI and claim the welcome payment there (their first transaction: billed to the fuel held for them), and come back to the escrow site", null, async () => {
+    const out = [];
+    for (const [p, account] of [[m, M], [n, N]]) {
+        out.push(`${p.label}: ${await claimWelcome(p.page, { root, psi: PSI })}`);
+        const after = fuelOf(account);
+        if (!(after < fuel[account])) throw new Error(`the claim was not billed to ${account}: its fuel escrow is as it was (${after})`);
+        fuel[account] = after;
+        await p.page.goto(`${APP}/`);
+        await p.page.locator(`[data-testid="whoami"] [data-account="${account}"]`).waitFor({ timeout: 60000 });
+    }
+    return out.join("; ");
 });
 await step("0e", "a signed-in account with no deals is told so, and the page says it is live", m, async (page) => {
     await main(page).locator('[data-testid="no-deals"]').waitFor({ timeout: T });

@@ -300,7 +300,10 @@ const throughWallet = async (way, token, amount, { accept = false } = {}) => {
         const said = (await waits.innerText()).replace(/\s+/g, " ");
         expect((await page.locator('button[type="submit"]').filter({ hasText: /^Deposit/ }).count()) === 0, "a deposit is offered while the balance is empty");
         await waits.getByRole("link").click();
-        await page.locator('[data-testid="waiting-for-you"]').getByRole("button", { name: /^(Agree and accept|Accept)$/ }).click();
+        // (A token the account has not accepted: the wallet's button accepts it and claims the payment in one press,
+        // "Accept token and claim". Nothing is accepted for an account by anybody else, a sign-up included:
+        // gofractally/psibase#2404. This walk never spends the person's PSI, so their welcome payment is left waiting.)
+        await page.locator('[data-testid="waiting-for-you"]').getByRole("button", { name: /^(Accept token and claim|Agree and accept|Accept)$/ }).click();
         await page.locator("[data-sonner-toast]").filter({ hasText: "Accepted" }).first().waitFor({ timeout: 60000 });
         await page.goBack();
         await waits.waitFor({ state: "detached", timeout: 30000 });

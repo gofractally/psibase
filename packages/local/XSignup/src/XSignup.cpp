@@ -1172,10 +1172,12 @@ namespace
                     .rawData = psio::to_pssz(std::tuple{name, owner, active})};
       std::vector<Action> actions{std::move(create)};
       // On a network that funds its new accounts (gofractally/psibase#2331), the
-      // sponsor has the account funded in the transaction that creates it: PSI
-      // in its balance and fuel, so that it can act from the start. If the funds
-      // for new accounts are used up, that action fails, and the account is not
-      // created.
+      // sponsor has the account funded in the transaction that creates it: fuel,
+      // so that it can act from the start, and PSI that WAITS for it, held by
+      // the genesis service, until the account itself accepts PSI and claims it
+      // (nothing is accepted for an account: gofractally/psibase#2404). If the
+      // funds for new accounts are used up, that action fails, and the account
+      // is not created.
       if (funded)
          actions.push_back(Action{.sender  = sponsor,
                                   .service = Genesis::service,

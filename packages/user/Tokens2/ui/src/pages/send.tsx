@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import {
+    Link,
+    useLocation,
+    useNavigate,
+    useSearchParams,
+} from "react-router-dom";
 
 import { MemoField, memoTooLong } from "@/components/memo-field";
 import { FormScreen } from "@/components/screen";
@@ -19,7 +24,13 @@ import {
 } from "@/lib/decimal";
 import { balancesKeptByIssuer } from "@/lib/issuer";
 import { parseRequest } from "@/lib/request-link";
-import { ACCOUNT_PATTERN, spendable, tokenName, tokenOf } from "@/lib/wallet";
+import {
+    ACCOUNT_PATTERN,
+    spendable,
+    tokenName,
+    tokenOf,
+    waitingToClaim,
+} from "@/lib/wallet";
 
 import { Alert, AlertDescription, AlertTitle } from "@shared/shadcn/ui/alert";
 import { Button } from "@shared/shadcn/ui/button";
@@ -119,6 +130,17 @@ export const Send = () => {
         }
     }
 
+    const unclaimed = [
+        ...new Set(
+            wallet.pending
+                .filter((p) => p.debitor === user)
+                .map((p) => p.tokenId),
+        ),
+    ].flatMap((id) => {
+        const line = waitingToClaim(wallet, user, id);
+        return line ? [{ tokenId: id, line }] : [];
+    });
+
     const ready =
         tokenId !== undefined &&
         normalized !== null &&
@@ -142,9 +164,24 @@ export const Send = () => {
                 </Alert>
             )}
             {mine.length === 0 && !kept ? (
-                <p className="text-muted-foreground text-sm">
-                    You have no tokens to send yet.
-                </p>
+                <div className="text-muted-foreground space-y-1 text-sm">
+                    <p>You have no tokens to send yet.</p>
+                    {/* What waits of a token not accepted yet (a new
+                        account's welcome payment): not the user's to
+                        send until they accept the token and claim it,
+                        on the token's screen. */}
+                    {unclaimed.map(({ tokenId, line }) => (
+                        <p key={tokenId} data-testid="send-waiting-to-claim">
+                            <Link
+                                to={`/token/${tokenId}`}
+                                className="underline underline-offset-2"
+                            >
+                                {tokenName(tokenId)}
+                            </Link>
+                            : {line}.
+                        </p>
+                    ))}
+                </div>
             ) : (
                         <form
                             className="space-y-4"

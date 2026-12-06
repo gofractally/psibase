@@ -127,7 +127,8 @@ A "http://x-signup.$HOST/sponsor" | python3 -c "import json,sys;open('$DIR/spons
 P create $API -k "$DIR/sponsor.pem" signupsvc > "$DIR/sponsor.log" 2>&1 || { echo "sponsor account failed; see $DIR/sponsor.log" >&2; }
 # Billing is on from the boot (the Genesis package): the sponsor is named to the
 # service that funds new accounts, which gives it fuel and lets it have each
-# account it creates funded (100 PSI and a full buffer of fuel) as it creates it.
+# account it creates funded as it creates it: a full buffer of fuel, and 100 PSI
+# that wait, held by genesis, until the account accepts PSI and claims them.
 echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"signupsvc","enabled":true}}]' \
     | P push $API - >> "$DIR/sponsor.log" 2>&1 || { echo "naming the sponsor failed; see $DIR/sponsor.log" >&2; }
 A -X PUT "http://x-http.$HOST/identity_gate" -H "Content-Type: application/json" \

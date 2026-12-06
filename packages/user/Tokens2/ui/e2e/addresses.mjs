@@ -59,6 +59,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { findCli } from "./chain-cli.mjs";
+import { claimWelcome } from "./welcome.mjs";
 
 const pwHome =
     process.env.PLAYWRIGHT_CORE ??
@@ -348,6 +349,16 @@ if (results.some((r) => !r.ok)) {
 const PSI = cli?.networkToken() || 0;
 let fuelAtStart = 0;
 if (PSI) {
+    // A sign-up accepts nothing for the account (gofractally/psibase#2404):
+    // its 100.0000 PSI wait, held by genesis, until the person accepts PSI
+    // and claims them. The steps below add fuel from the balance, so each
+    // of the two does that first, in the wallet, as a person does.
+    // (wallet.mjs asserts what the wallet shows before.)
+    await step("0b.1", "A and B each accept PSI and claim the welcome payment on PSI's screen of the wallet: each has 100.0000 of their own", null, async () => {
+        const out = [];
+        for (const p of [a, b]) out.push(`${p.label}: ${await claimWelcome(p.page, { root, psi: PSI })}`);
+        return out.join("; ");
+    });
     await step("0c", "A's fuel is a line of its own on the addresses of the network's token, apart from the balance to spend", a, async (page) => {
         // This script sends a dozen transactions from each of the two: they
         // are given fuel from the treasury first (5,000.0000 each), so that
