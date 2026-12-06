@@ -1915,7 +1915,12 @@ if (cli) {
         await rowButton(rest, "Withdraw").click();
         bal.b += 15000;
         await balanceIs(page, amount(bal.b), 60000);
-        await noRows(holdingRows(page));
+        // Nothing is held any more. (The first holding was opened to be
+        // kept when empty: its row stays, at 0.0000, with nothing to take.)
+        await noRows(heldFor(main(page), custodian, { what: "holding", kind: WHOLE }));
+        await rowFigureIs(rest, "0.0000");
+        if (await rest.getByRole("button", { name: /Withdraw/ }).count()) throw new Error("an empty holding offers a withdrawal");
+        await rowFigure(page, token, "held-for-you").getByText("0.0000", { exact: true }).waitFor({ timeout: T });
         b.loads = 0;
         return file;
     });
@@ -2002,8 +2007,10 @@ await step("4e", "over the whole run no page opened a WebSocket to x-events itse
 await step("4.1", "loading the wallet again asks for no plugin file, and asks sites once which are current", a, async (page) => {
     const wasm = [];
     const versions = [];
+    const asked = [];
     const seen = (r) => {
         const url = r.url();
+        asked.push([Date.now(), `${r.method()} ${url.slice(0, 120)}`]);
         if (r.method() === "GET" && /\.wasm(\?|$)/.test(url)) wasm.push(url);
         if (r.method() === "POST" && url.includes("//sites.") && url.includes("/plugin-hashes"))
             versions.push(url);
@@ -2021,7 +2028,21 @@ await step("4.1", "loading the wallet again asks for no plugin file, and asks si
     try {
         await page.reload();
         await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
-        await page.waitForLoadState("networkidle");
+        // The page has fallen quiet when it has asked for nothing for two
+        // seconds. (Not Playwright's "networkidle": the wallet reads its
+        // balances through its client plugin on every load now, whose host
+        // runs in a worker of the supervisor's frame, and Playwright never
+        // reports that worker's script as finished, so the page is never
+        // "idle" to it though it asks for nothing.)
+        await main(page).locator('[data-testid="balance-groups"], [data-testid="your-tokens"]').first().waitFor({ timeout: T });
+        const end = Date.now() + T;
+        while (asked.length === 0 || asked[asked.length - 1][0] > Date.now() - 2000) {
+            if (Date.now() > end) {
+                const late = asked.filter(([at]) => at > Date.now() - 10000).map(([, what]) => what);
+                throw new Error(`the page never fell quiet: in its last 10 s it asked ${late.length} times: ${[...new Set(late)].slice(0, 12).join(" | ")}`);
+            }
+            await page.waitForTimeout(250);
+        }
     } finally {
         page.off("request", seen);
     }

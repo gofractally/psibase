@@ -156,7 +156,7 @@ describe("one token's balances in three groups, as the plugin answers them", () 
 
 describe("the list of tokens, as the plugin answers it", () => {
     it.each(FIGURES.map((c) => [c.name, c] as const))("shows the three figures of: %s", (_, c) => {
-        const { rows } = figuresOf({ edges: [{ node: c.row }], page_info: { has_next_page: false } });
+        const { rows } = figuresOf({ edges: [{ node: c.row }], pageInfo: { hasNextPage: false } });
         const markup = renderToStaticMarkup(
             <MemoryRouter>
                 <TokenList user="alice" rows={rows} />

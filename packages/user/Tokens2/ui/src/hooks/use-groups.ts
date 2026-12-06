@@ -96,14 +96,20 @@ export const useGroups = (
         // What was shown stays until the new answer is here.
         placeholderData: (previous, query) =>
             query?.queryKey[2] === tokenId ? previous : undefined,
-        queryFn: async () =>
-            zGroups.parse(
-                await account.callAs(user, wallet(), "groups", {
-                    token: tokenId,
-                    fuel: said,
-                    rows,
-                }),
-            ),
+        queryFn: async () => {
+            try {
+                return zGroups.parse(
+                    await account.callAs(user, wallet(), "groups", {
+                        token: tokenId,
+                        fuel: said,
+                        rows,
+                    }),
+                );
+            } catch (error) {
+                console.error("A token's balances could not be read:", error);
+                throw error;
+            }
+        },
     });
 };
 
@@ -125,13 +131,19 @@ export const useFigures = (
         retry: 1,
         refetchOnWindowFocus: false,
         placeholderData: (previous) => previous,
-        queryFn: async () =>
-            figuresOf(
-                await account.callAs(user!, wallet(), "figures", {
-                    fuel: said,
-                    page: FIRST,
-                }),
-            ),
+        queryFn: async () => {
+            try {
+                return figuresOf(
+                    await account.callAs(user!, wallet(), "figures", {
+                        fuel: said,
+                        page: FIRST,
+                    }),
+                );
+            } catch (error) {
+                console.error("The wallet's tokens could not be listed:", error);
+                throw error;
+            }
+        },
     });
 };
 
