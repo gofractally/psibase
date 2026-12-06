@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import QueryKey from "@/lib/query-keys";
 import { type Fuel, zFuel } from "@/lib/schemas";
+import { BILLING_SERVICE } from "@/lib/wallet";
 
 import { callPluginFunction } from "@shared/lib/plugins";
 import { type PluginCall } from "@shared/lib/plugins/lib/call-plugin-function";
@@ -11,8 +12,12 @@ import { type PluginCall } from "@shared/lib/plugins/lib/call-plugin-function";
 // knows nothing of, and what waits in its fuel escrow
 // (gofractally/psibase#2408). It answers nothing on a network that does not
 // bill.
+// (The plugin is asked for by the ACCOUNT that serves it, `vserver`;
+// `virtual-server` is the name of its interface package, and no host: asked
+// for by that name, the supervisor fetched a plugin from a site that does
+// not exist and the whole wallet's plugin failed with it.)
 const fuelOf: PluginCall<[], unknown> = {
-    service: "virtual-server",
+    service: BILLING_SERVICE,
     intf: "billing",
     method: "fuel",
 };
