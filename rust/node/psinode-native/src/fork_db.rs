@@ -1786,6 +1786,13 @@ impl ForkDb {
             }
             Err(e) => {
                 log::warn!(target: "block", "{text}: {e}");
+                // A block that failed after the store refused a write is
+                // not known to be a bad block: it is not marked invalid
+                // and no other fork is tried (C++: it is, and a node with
+                // one way forward ends with "no viable head block").
+                if self.system_context.shared_database.storage_refused() {
+                    return Err(Error::msg(format!("{text}: not executed, the store is full")).into());
+                }
                 self.last_rejected = Some((*id, e.to_string()));
                 Ok(false)
             }

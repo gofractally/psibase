@@ -243,8 +243,10 @@ The same lines, severity and status. Deliberate differences:
   there is no viable head block` and `[critical] Exiting because of
   consensus failure`, the stop it had posted never run (seen in the live
   phase `storage-full`: C++ of 797cca2ef, a follower with a 192 MiB limit).
-  The Rust node warns about the block, does not count it against the peer
-  or the chain, and stops.
+  The Rust node warns about the block, does not mark it invalid and tries
+  no other fork (`fork_db.rs` `execute_block`: a block that fails after the
+  store refused a write is not known to be a bad block), takes no more
+  messages from peers, and stops.
 
 * The callback is installed when the store is opened, so a refusal while
   the node starts (reading the head, the start of the HTTP session, the
