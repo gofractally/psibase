@@ -86,10 +86,10 @@ page        ◄─ the function's result, or the error that stopped the transact
 ## D. One plugin calling another
 
 ```
-your plugin ─► tokens::plugin::helpers::get_user_balances(user)
+your plugin ─► tokens2::plugin::helpers::get_user_balances()
                     │ a direct call inside the supervisor; no message, no network
                     ▼
-               Tokens plugin: checks the caller against its trust rule, then runs
+               tokens2 plugin: checks the caller against its trust rule, then runs
 ```
 
 The called plugin sees who called it (`get_sender`) and which app the user is on. Arguments and results are copied between the two plugins' memories; they share nothing.
@@ -108,22 +108,22 @@ A call is never resumed after a prompt. Write UIs so that repeating the action i
 
 ## Worked example: another app's balances
 
-An exchange wants to show the user's wallet balances, which belong to the Tokens app.
+An exchange wants to show the user's wallet balances, which belong to the token wallet (`tokens2`).
 
 ```
 Exchange page
   └─► exchange plugin: balances()                                         flow A
-        └─► tokens plugin: helpers.get-user-balances(user)                flow D
+        └─► tokens2 plugin: helpers.get-user-balances()                   flow D
               │  trust: High, with a whitelist. The exchange is not on it:
               │  the first time, the user is asked (flow E) and repeats.
-              └─► POST https://tokens.<root>/graphql  + the user's token  flow B
-                    └─► tokens+1: is the token's user the user asked about? then read
+              └─► POST https://tokens2.<root>/graphql + the user's token  flow B
+                    └─► r-tokens2: is the token's user the user asked about? then read
               ◄── JSON ─► list<user-balance>
         ◄── typed list
   ◄── what the exchange's own function returns
 ```
 
-The exchange page could not have made that request itself. It has no session token: the token is in the supervisor, and the page's own session cookie is unreadable to script and is not sent to another service's address. A request without a user is refused by the query. This is deliberate. It puts the Tokens plugin between every other app and the user's balances, so the user's consent, and whatever narrowing Tokens chooses to apply, happen in the user's browser.
+The exchange page could not have made that request itself. It has no session token: the token is in the supervisor, and the page's own session cookie is unreadable to script and is not sent to another service's address. A request without a user is refused by the query. This is deliberate. It puts the tokens2 plugin between every other app and the user's balances, so the user's consent, and whatever narrowing the wallet chooses to apply, happen in the user's browser.
 
 ## Where this is going: asynchronous calls
 

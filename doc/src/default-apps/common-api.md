@@ -8,7 +8,7 @@ The common-api service endpoints start with the `/common/*` path across all doma
 |--------|----------------------------------|------------------------------------------------------------------------------------------------------------------------|
 | `GET`  | `/common/chainid`                | Returns the unique identifier for the chain (Chain ID)                                                                 |
 | `GET`  | `/common/tapos/head`             | Returns [TaPoS](#tapos) for the current head block                                                                     |
-| `GET`  | `/common/thisservice`            | Returns a JSON string containing the service associated with the domain. If it's the root domain, returns `"homepage"` |
+| `GET`  | `/common/thisservice`            | Returns a JSON string containing the service associated with the domain. On the root domain it is an error (`Invalid host`) |
 | `GET`  | `/common/rootdomain`             | Returns a JSON string containing the root domain, e.g. `"psibase.localhost"`                                           |
 | `POST` | `/common/pack/Transaction`       | [Packs a transaction](#pack-transaction)                                                                               |
 | `POST` | `/common/pack/SignedTransaction` | [Packs a signed transaction](#pack-signed-transaction)                                                                 |

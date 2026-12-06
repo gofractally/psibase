@@ -1,6 +1,6 @@
 # Building an app
 
-This guide describes the one pattern a psibase app follows, from chain state to the screen. It is written from the packages that follow it most closely: `packages/user/Fractals` (all Rust), `packages/user/Tokens` (Rust service with a C++ header), and `packages/user/Invite` (C++ service with a Rust plugin). Read those beside this guide.
+This guide describes the one pattern a psibase app follows, from chain state to the screen. It is written from the packages that follow it most closely: `packages/user/Escrow` (all Rust), `packages/user/Tokens2` (Rust service with a C++ header), and `packages/user/Invite` (C++ service with a Rust plugin). Read those beside this guide.
 
 > **Status: draft for review** ([#2286](https://github.com/gofractally/psibase/issues/2286)). Where practice in the tree is split, this guide picks one side; the choices are listed in [Choices this guide makes](#choices-this-guide-makes) and await confirmation.
 
@@ -204,7 +204,7 @@ mod service {
 
 - **GraphQL, not REST.** One `Query` object; `serve_graphiql` gives a browsable schema at `/graphiql`.
 - **Lists are connections** with `first`, `last`, `before`, `after`. Use `TableQuery::subindex` to list by a key prefix.
-- **Private data:** `user` is the account the request's session token names, or nothing. A query that returns one user's private data refuses unless `self.user == Some(asked_about)`. See `Tokens/query-service/src/lib.rs` (`check_user_auth`), which also only honours `user` on its own host.
+- **Private data:** `user` is the account the request's session token names, or nothing. A query that returns one user's private data refuses unless `self.user == Some(asked_about)`. See `Tokens2/query-service/src/lib.rs` (`check_user_auth`), which also only honours `user` on its own host.
 - **A query costs the node that serves it.** Keep each one bounded: an index lookup or a page, never a scan.
 
 ## 3. The plugin
@@ -289,7 +289,7 @@ bindings::export!(MyAppPlugin with_types_in bindings);
 
 **Writing.** `Wrapper::add_to_tx().action(args)` packs the arguments and adds the action to the call's transaction. It does not send anything; the transaction goes when the call returns. The sender is the logged-in user.
 
-**Reading.** `host::server::post_graphql_get_json(query)` posts to the plugin's **own** service with the user's session attached, and returns the JSON text. Parse it into local `serde` structs (`#[serde(rename_all = "camelCase")]`); see `Fractals/plugin/src/graphql.rs`. A plugin cannot reach any other address.
+**Reading.** `host::server::post_graphql_get_json(query)` posts to the plugin's **own** service with the user's session attached, and returns the JSON text. Parse it into local `serde` structs (`#[serde(rename_all = "camelCase")]`); see `Escrow/plugin/src/logic.rs`. A plugin cannot reach any other address.
 
 **Trust levels.** Every exported function carries `#[psibase_plugin::authorized(Level)]`:
 
@@ -301,7 +301,7 @@ bindings::export!(MyAppPlugin with_types_in bindings);
 | `High` | Moving value, changing settings | Same, shown as a high-trust request |
 | `Max` | Things only this app itself should ever do | Refused unless the caller is on the whitelist |
 
-A plugin calling itself always passes, as does the app the user is on when it calls its own plugin. `whitelist = ["homepage", ...]` lets named apps through without a prompt. The strings in `capabilities()` are what the user reads when asked, so write them as things a person would recognise.
+A plugin calling itself always passes, as does the app the user is on when it calls its own plugin. `whitelist = ["www", ...]` lets named apps through without a prompt. The strings in `capabilities()` are what the user reads when asked, so write them as things a person would recognise.
 
 **Types across the boundary.** Parameters are scalars. Account names and decimal amounts are `string`. Structured results are WIT `record`s. Do not pass JSON text as an argument or a result, with the one exception of `authorized.graphql`.
 
@@ -320,13 +320,13 @@ pub enum ErrorType {
 
 **What a plugin cannot do.** Wait for the user, hold a connection open, run in the background, or call the browser's own APIs. A plugin that needs a decision from the user calls `host:prompt`; the call is abandoned, the user is shown the prompt, and the UI repeats the action afterwards.
 
-**Tests.** Keep logic that does not touch the host in plain functions and test them natively with `#[cfg(test)]` (see `Tokens/plugin/src/transfer_policy.rs`).
+**Tests.** Keep logic that does not touch the host in plain functions and test them natively with `#[cfg(test)]` (see `Tokens2/plugin/src/logic.rs`).
 
-`plugin/Cargo.toml` needs `crate-type = ["cdylib"]`, `[package.metadata.component] package = "myapp:plugin"`, `target.world = "impl"`, the mapping `"host:types/types" = "psibase_plugin::types"`, and a `target.dependencies` entry for each plugin it imports. Copy `Fractals/plugin/Cargo.toml`. The generated `src/bindings.rs` is committed.
+`plugin/Cargo.toml` needs `crate-type = ["cdylib"]`, `[package.metadata.component] package = "myapp:plugin"`, `target.world = "impl"`, the mapping `"host:types/types" = "psibase_plugin::types"`, and a `target.dependencies` entry for each plugin it imports. Copy `Escrow/plugin/Cargo.toml`. The generated `src/bindings.rs` is committed.
 
 ## 4. The UI
 
-The stack is fixed, so that every app looks and behaves alike: React, Vite through `packages/vite.shared.ts`, the shared library `packages/shared-ui` (imported as `@shared/...`: shadcn components, the theme provider, the query client, sonner toasts), TanStack Query for data, zod for validating what comes back, and the sidebar shell (`components/layout.tsx`, `app-sidebar.tsx`, `nav-main.tsx`). Dark theme is the default. Copy `Fractals/ui` for the configuration files.
+The stack is fixed, so that every app looks and behaves alike: React, Vite through `packages/vite.shared.ts`, the shared library `packages/shared-ui` (imported as `@shared/...`: shadcn components, the theme provider, the query client, sonner toasts), TanStack Query for data, zod for validating what comes back, and the sidebar shell (`components/layout.tsx`, `app-sidebar.tsx`, `nav-main.tsx`). Dark theme is the default. Copy `Escrow/ui` for the configuration files.
 
 **Describe your plugin once**, in `packages/shared-ui/lib/plugins/`, so calls are typed:
 
@@ -374,11 +374,11 @@ const { mutate: create } = usePluginFunctionMutation(myapp.api.create, {
 
 Suppose your app needs the user's token balances.
 
-1. Add the other plugin to `impl.wit` (`include tokens:plugin/imports;`) and to `target.dependencies` in the plugin's `Cargo.toml`.
-2. Call it from **your plugin**: `tokens::plugin::helpers::get_user_balances(&user)`.
+1. Add the other plugin to `impl.wit` (`include tokens2:plugin/imports;`) and to `target.dependencies` in the plugin's `Cargo.toml`.
+2. Call it from **your plugin**: `tokens2::plugin::helpers::get_user_balances()` (the signed-in user's own balances).
 3. Return what your UI needs from your own plugin function, as a typed record.
 
-The Tokens plugin decides whether your app may have the answer. Its function is `authorized(High, whitelist = [...])`, so the first time, the user is asked whether your app may do this; the call is abandoned and the user repeats the action after approving. Design the screen so that repeating is natural.
+The tokens2 plugin decides whether your app may have the answer. Its function is `authorized(High, whitelist = [...])`, so the first time, the user is asked whether your app may do this; the call is abandoned and the user repeats the action after approving. Design the screen so that repeating is natural.
 
 When you write the function another app will call, you are deciding what that app learns. Return the least that serves the purpose: one balance, not the list; yes or no, not the amount. That decision lives in your plugin, not in your service, and no chain state records it.
 
@@ -448,11 +448,11 @@ Practice in the tree is not uniform. This guide teaches one side of each of thes
 
 | Topic | This guide | Also found in the tree |
 |---|---|---|
-| Plugin style | `psibase_plugin`: `TrustConfig`, `#[authorized]`, `add_to_tx()` (Fractals, Guilds, Tokens, Invite) | `define_trust!` with `add_action_to_transaction` (most older plugins, and the package template) |
+| Plugin style | `psibase_plugin`: `TrustConfig`, `#[authorized]`, `add_to_tx()` (Escrow, Tokens2, Explorer, Invite) | `define_trust!` with `add_action_to_transaction` (most older plugins, and the package template) |
 | UI to plugin | Typed descriptors and `usePluginFunctionMutation` | `supervisor.functionCall` with names as strings |
 | UI reads | Through the app's own plugin | Direct `fetch` to a service's `/graphql` |
 | Where HTTP is served | A `<service>+1` GraphQL query service | The service's own account (Branding, Identity, Chainmail, VirtualServer); REST endpoints |
 | Plugin function types | Typed WIT records and scalars | JSON text in and out (`execute(method, args-json)` in Exchange and the bridges) |
-| UI toolchain | The shared workspace | Stand-alone builds outside it (Exchange, Favor, the bridges, the Tokens prompt page) |
+| UI toolchain | The shared workspace | Stand-alone builds outside it (Exchange, Favor) |
 
 Not yet documented anywhere, and so not covered here: the local development loop for a UI against a running node, and linking plugins at run time (`dyn-ld`).

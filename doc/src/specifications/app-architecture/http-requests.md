@@ -17,7 +17,7 @@ flowchart TD
    sites --> E{{was site data found?}} -->|yes| 200
    E -->|no| 404
    C --> R{{root host / no subdomain?}}
-   R -->|yes| homeRedir[redirect to the front page (www)] --> 308
+   R -->|yes| homeRedir["redirect to the front page (www)"] --> 308
    R -->|no| SR{{subdomain has HttpServer redirect?}}
    SR -->|yes| sibRedir[308 redirect to sibling subdomain] --> 308
    SR -->|no| G{{target begins with '/common/'?}}

@@ -62,7 +62,6 @@ const OUT = opt("out", path.join(HERE, "results"));
 const NODE_COMMIT = opt("commit", "unknown");
 const ACCOUNT = opt("account", undefined);
 const KEY_FILE = opt("key-file", undefined);
-const HOME_APP = opt("home-app", LOCAL ? "network" : undefined);
 const TIMEOUT = Number(opt("timeout", 90)) * 1000;
 const NOTE = opt("note", ""); // anything about this run that the reader of the table must know
 // The certificate the delay proxy serves is the node's own: by default the one
@@ -120,8 +119,7 @@ const PROFILE = {
 };
 
 // ---------------------------------------------------------------- pages
-// One row per page. `app` is the subdomain; `home` stands for the network's
-// home app (HOME_APP: "network" on a local chain).
+// One row per page. `app` is the subdomain (`www` is the network's home).
 //
 // `marker` is the condition that is true only once the page's first content
 // that came from the chain is on screen. It is checked inside the page on
@@ -138,7 +136,7 @@ const PAGES = [
         title: "Sign-in page",
         signedIn: false,
         app: "supervisor",
-        path: () => `/sign-in.html?app=${HOME_APP}&path=/`,
+        path: () => `/sign-in.html?app=${HOME}&path=/`,
         // Not chain content: "form usable". The welcome view is hidden in the
         // HTML and shown by the page's script once it has decided what this
         // browser holds (sign-in/main.ts show("welcome")); the name field in it
@@ -150,54 +148,15 @@ const PAGES = [
         id: "redirect",
         title: "Signed-out app visit → sign-in",
         signedIn: false,
-        app: "home",
+        // (An app that is not public: the home page, `www`, shows its
+        // landing page to a visitor.)
+        app: "tokens2",
         path: () => "/",
         // The same condition, reached through the node's redirect of a
         // signed-out visit: measured from the start of the navigation to the
         // app, on whatever document the browser ends on.
         marker: { url: "/sign-in\\.html", selector: "#view-welcome:not([hidden]) #start-name", visible: true, enabled: true },
         what: "redirected, sign-in form usable",
-    },
-    {
-        id: "home",
-        title: "Home / dashboard",
-        signedIn: true,
-        app: "home",
-        path: () => "/",
-        // The first thing on the dashboard that needs the chain: the hero
-        // heading (display name, or the account name when no profile is
-        // published) is a skeleton until the profile query has answered, then
-        // an <h1 title=…> (Homepage components/home/passport-hero.tsx). The
-        // network cards and activity lists below it arrive later.
-        marker: { selector: "h1[title]" },
-        what: "the account's name from its profile (the hero heading); the rest of the dashboard fills in later, see network idle",
-    },
-    {
-        id: "wallet",
-        title: "Wallet (tokens)",
-        signedIn: true,
-        app: "home",
-        path: () => "/tokens",
-        // The wallet renders "Loading wallet…" until the account's balances
-        // have loaded, then the stats row whose first card is "Available"
-        // (apps/tokens/layout.tsx, components/wallet-stats.tsx).
-        marker: { text: "Available", flags: "i", absent: "Loading wallet" },
-        what: "the account's balances (or their empty state)",
-    },
-    {
-        id: "wallet-activity",
-        title: "Wallet (tokens): activity of the selected token",
-        signedIn: true,
-        app: "home",
-        path: () => "/tokens",
-        // The old wallet has no history page: the "Activity" panel under the
-        // send form lists the selected token's balance changes. It shows
-        // skeleton rows while its query (balChanges) is pending, then a table
-        // whose header has "Counterparty", or "No activity yet"
-        // (apps/tokens/components/credit-table.tsx). It has no paging.
-        marker: { text: "Counterparty|No activity yet", absent: "Loading wallet" },
-        what: "the selected token's activity table (all rows its query returns; there is no paging)",
-        rows: "tbody tr",
     },
     {
         id: "tokens2",
@@ -267,15 +226,6 @@ const PAGES = [
         what: "the Tokens card filled in by the tokens2 plugin (the account's balances)",
     },
     {
-        id: "tokens-root",
-        title: "tokens.<root>/ (the old service's own subdomain)",
-        signedIn: true,
-        app: "tokens",
-        path: () => "/",
-        marker: null, // recorded to show what is there: the service publishes no page
-        what: "LCP of whatever the service's subdomain serves (it has no wallet page)",
-    },
-    {
         id: "btcwallet",
         title: "Bitcoin wallet (btcwallet.<root>)",
         signedIn: true,
@@ -305,58 +255,6 @@ const PAGES = [
             await sleep(3000);
         },
         what: "what the vault says of the account's keys: the card \"Unlock your vault\" in a browser that has not unlocked it (every cold load here), or the wallet itself",
-    },
-    {
-        id: "contacts",
-        title: "Contacts / profile",
-        signedIn: true,
-        app: "home",
-        path: () => "/contacts",
-        // The contact list is kept on the device, not on the chain; it is read
-        // through the supervisor and the contacts plugin, the same path chain
-        // data takes. "Loading contacts…" is replaced by the list, whose header
-        // counts the contacts "· stored locally on this device", or by the
-        // empty state "Contacts are stored locally…" (apps/contacts/page.tsx).
-        // The public profile beside it comes from the chain, but an
-        // unpublished profile renders the same before and after its query.
-        marker: { text: "stored locally", absent: "Loading contacts" },
-        what: "contact list (device data read through the supervisor; not chain data)",
-    },
-    {
-        id: "mail",
-        title: "Mail",
-        signedIn: true,
-        app: "home",
-        path: () => "/chainmail",
-        // The conversation list shows skeleton rows while the query is
-        // pending, then either rows (each with a time) or "No chats yet"
-        // (apps/chainmail/components/conversation-list.tsx).
-        marker: { text: "No chats yet|Search chats" },
-        what: "conversation list (or its empty state)",
-    },
-    {
-        id: "name-market",
-        title: "Name market",
-        signedIn: true,
-        app: "home",
-        path: () => "/account-marketplace",
-        // Either "Purchases are disabled" (decided from the system token and
-        // can-buy queries) or the buy form, whose price line appears when the
-        // markets query has answered (apps/accounts-marketplace/buy-page.tsx).
-        marker: { text: "Purchases are disabled|Current price|Price" },
-        what: "market state (or 'purchases are disabled')",
-    },
-    {
-        id: "swap",
-        title: "Swap",
-        signedIn: true,
-        app: "home",
-        path: () => "/tokens/swap",
-        // The pools panel shows skeletons while the pools query is pending,
-        // then "No pools yet" or a table headed Pool / Pair / Reserves
-        // (apps/token-swap/page.tsx).
-        marker: { text: "No pools yet|Reserves", absent: "Loading wallet" },
-        what: "liquidity pools (or their empty state)",
     },
     {
         id: "explorer",
@@ -513,7 +411,10 @@ const isOurs = (u) => {
     const h = new URL(u).host;
     return h === ROOT || h.endsWith("." + ROOT);
 };
-const appHost = (app) => `${app === "home" ? HOME_APP : app}.${ROOT}`;
+const HOME = "www"; // the network's home app
+const appHost = (app) => `${app}.${ROOT}`;
+// Where a visitor signs in or up for the home page (the home page itself is public).
+const signInUrl = () => `https://supervisor.${ROOT}/sign-in.html?app=${HOME}&path=/`;
 const pageUrl = (p) => `https://${appHost(p.app)}${p.path()}`;
 
 const AUTHENTICATOR = { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true };
@@ -656,7 +557,7 @@ const signIn = async (apps, optionalApps = new Set()) => {
         if (KEY_FILE) {
             // An existing account with a key file (the way psiber-account.mjs signs in). No transaction is sent.
             const pem = fs.readFileSync(KEY_FILE, "utf8");
-            await page.goto(`https://${appHost("home")}/`);
+            await page.goto(signInUrl());
             await page.waitForSelector("#start-name", { state: "visible", timeout: 60000 });
             flow = await signInFlowOf(page);
             await page.fill("#start-name", name);
@@ -669,15 +570,15 @@ const signIn = async (apps, optionalApps = new Set()) => {
             await page.click("#import-go");
         } else {
             name ??= newName("pl");
-            await page.goto(`https://${appHost("home")}/`);
+            await page.goto(signInUrl());
             flow = await signInFlowOf(page);
             await startSignup(page, flow, name);
-            await answerSignIn(page, name, () => new URL(page.url()).host === appHost("home"));
+            await answerSignIn(page, name, () => new URL(page.url()).host === appHost(HOME));
         }
-        await page.waitForURL((u) => u.host === appHost("home"), { timeout: 120000 });
+        await page.waitForURL((u) => u.host === appHost(HOME), { timeout: 120000 });
         await page.waitForLoadState("networkidle").catch(() => {});
         for (const app of apps) {
-            if (app === "home" || app === HOME_APP || app === "supervisor") continue;
+            if (app === HOME || app === "supervisor") continue;
             try {
                 const status = await enterApp(page, name, app, optionalApps.has(app) ? 30000 : 60000);
                 if (optionalApps.has(app) && status === 404) {
@@ -1031,7 +932,7 @@ const FLOWS = [
     {
         id: "signup",
         title: "Sign-up: starting click → home page's first chain content",
-        what: "a new visitor (empty browser) on the first screen; name-first: the name is typed, then the clock starts at \"Sign up\"; provider-first: the clock starts at the provider's button, and the name is confirmed on the way. Ends at the home page's first chain content (the hero heading).",
+        what: "a new visitor (empty browser) on the first screen; name-first: the name is typed, then the clock starts at \"Sign up\"; provider-first: the clock starts at the provider's button, and the name is confirmed on the way. Ends at the home page's first chain content (its status strip saying the live view is connected).",
     },
     {
         id: "login",
@@ -1184,7 +1085,9 @@ const account = (w, t0, t1, startUrl) => {
         failed: within.filter((x) => x.failed).map((x) => `${x.method} ${x.url.slice(0, 100)}: ${x.error}`).slice(0, 8),
     };
 };
-const HOME_MARKER = () => ({ selector: "h1[title]", url: `^https://${appHost("home").replace(/\./g, "\\.")}/` });
+// The home page's status strip says "live" once the supervisor's feed of the
+// account's apps is open (Www ui/src/home.ts renderStatus).
+const HOME_MARKER = () => ({ selector: '#status[data-connection="live"]', url: `^https://${appHost(HOME).replace(/\./g, "\\.")}/` });
 const bodyText = (page) => page.locator("body").innerText().then((t) => t.replace(/\s+/g, " ").slice(0, 200), () => "");
 
 // A flow that needs the account's keys cannot run in a context seeded from
@@ -1197,11 +1100,11 @@ const bodyText = (page) => page.locator("body").innerText().then((t) => t.replac
 // what is called cold there is: the HTTP cache emptied, storage as sign-up
 // left it.
 const liveAccount = async (page, w) => {
-    await page.goto(`https://${appHost("home")}/`, { timeout: TIMEOUT });
+    await page.goto(signInUrl(), { timeout: TIMEOUT });
     const order = await signInFlowOf(page);
     const name = newName("pf");
     await startSignup(page, order, name);
-    if (!(await answerSignIn(page, name, () => new URL(page.url()).host === appHost("home"), { timeout: 120000 }))) throw new Error("the sign-up before the flow did not reach the app");
+    if (!(await answerSignIn(page, name, () => new URL(page.url()).host === appHost(HOME), { timeout: 120000 }))) throw new Error("the sign-up before the flow did not reach the app");
     await page.waitForLoadState("networkidle").catch(() => {});
     await w.idle();
     return { name, order };
@@ -1243,7 +1146,7 @@ const runFlow = async (f, newContext, profile) => {
                 await forgetNetwork(context, page, w);
                 markerAt = null;
             } else name = newName("pf");
-            await page.goto(`https://${appHost("home")}/`, { timeout: TIMEOUT });
+            await page.goto(signInUrl(), { timeout: TIMEOUT });
             order = await signInFlowOf(page);
             await w.idle();
             let t0, lookupMs;

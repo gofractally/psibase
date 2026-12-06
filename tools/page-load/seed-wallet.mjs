@@ -1,23 +1,21 @@
 #!/usr/bin/env node
-// Gives ONE account a realistic wallet in both token services, so that the
-// page-load figures are taken on pages that have something to show.
+// Gives ONE account a realistic wallet in the token service (`tokens2`), so
+// that the page-load figures are taken on pages that have something to show.
 //
 //   node seed-wallet.mjs [--build ~/psibase-tokens2-build] [--chain /tmp/tokens2-chain]
-//        [--target https://psibase.localhost:8563] [--services tokens2,tokens]
+//        [--target https://psibase.localhost:8563]
 //        [--user NAME] [--transfers 1000] [--out /tmp/page-load-seed-<port>]
 //
-// What it creates (the same in `tokens2` and in the old `tokens` service):
+// What it creates:
 //   - the measured account (default: a new name), secured by a secp256k1 key
 //     this script generates and KEEPS in <out>/<user>.wif (and .pem). The browser signs in
 //     as it by importing that key file (page-load.mjs --account/--key-file,
 //     wallet-activity.mjs --seed), so the chain's sign-in is not weakened;
-//   - 5 counterparties that accept transfers automatically (in tokens2 that
-//     is said for each token, `setState`; in the old service once, for all)
-//     and 1 that does not, created with `psibase create -i` (no key: anyone
+//   - 5 counterparties that accept transfers automatically (said for each
+//     token, `setState`) and 1 that does not, created with `psibase create -i` (no key: anyone
 //     may act as them, which is what lets one script send "their" transfers);
 //   - 5 tokens with 0, 2, 4, 6 and 8 decimal places, created and minted by the
-//     measured account (1,000,000 whole tokens each; in the old service the
-//     account first takes the NFT that carries each token's ownership);
+//     measured account (1,000,000 whole tokens each);
 //   - 25 funding transfers (each token to each automatic counterparty);
 //   - 3 transfers TO the measured account that stay waiting for it (sent
 //     before it turns automatic acceptance on), on three tokens;
@@ -57,7 +55,7 @@ const HOST = target.hostname;
 const BUILD = opt("build", path.join(os.homedir(), "psibase-tokens2-build"));
 const CHAIN = opt("chain", "/tmp/tokens2-chain");
 const OUT = opt("out", `/tmp/page-load-seed-${PORT}`);
-const SERVICES = opt("services", "tokens2,tokens").split(",");
+const SERVICES = ["tokens2"];
 const TRANSFERS = Number(opt("transfers", 1000));
 const BATCH = Number(opt("batch", 50));
 const rand = () => Array.from({ length: 5 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
@@ -71,8 +69,6 @@ const cli = (...a) => execFileSync(CLI, a, { encoding: "utf8", stdio: ["pipe", "
 // (An admin's request: over the node's socket, which needs no sign-in; the service is named by the Host of the URL.)
 const curl = (...a) => execFileSync("curl", ["-sS", "--unix-socket", `${CHAIN}/socket`, ...a], { encoding: "utf8" });
 const gateUrl = `http://x-http.${HOST}/identity_gate`;
-const gql = (service, query) =>
-    JSON.parse(execFileSync("curl", ["-sS", "--unix-socket", `${CHAIN}/socket`, `http://${service}.${HOST}/graphql`, "-H", "Content-Type: application/graphql", "-d", query], { encoding: "utf8" }));
 
 // The key as the CLI takes it (WIF, signing for the compressed public key, the
 // form the sign-in page also claims) and as the sign-in page imports it (PEM).
@@ -113,8 +109,8 @@ const pushAll = (actions, what) => {
     console.error(`  ${what}: ${actions.length} actions in ${Math.ceil(actions.length / BATCH)} transaction(s)`);
 };
 
-// How each service spells the same things. `act(sender, method, data)` is
-// an action of the service.
+// How the service spells things. `act(sender, method, data)` is an action
+// of the service.
 const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
 const SPEC = {
     tokens2: {
@@ -127,7 +123,6 @@ const SPEC = {
                 if (!Number.isInteger(id)) throw new Error(`tokens2: creating a token with ${precision} decimal places gave no number: ${JSON.stringify(id)}`);
                 return { id, precision };
             }),
-        extraBeforeMint: () => [],
         // Accepting is said per token (state 1), and is what opens an
         // account's balance of it: until then what it is sent waits.
         accept: (act, names, tokens) => names.flatMap((name) => tokens.map((t) => act(name, "setState", { token_id: t.id, state: 1 }))),
@@ -135,36 +130,6 @@ const SPEC = {
         // event, and it waits only where the receiver does not accept.
         transfer: (act, from, to, t, units, memo) =>
             act(from, "transfer", { token_id: t.id, from: own(from), to: own(to), amount: String(units), memo, data: "", flags: 0, terms: 0 }),
-    },
-    tokens: {
-        amount: (units) => ({ value: String(units) }),
-        // Every token of the service that was not there before (ids are
-        // consecutive from 1): a new token's ownership is an NFT that waits
-        // for its creator to take it, so "owned by" says nothing until
-        // extraBeforeMint has run. Created one transaction each so that
-        // their order is known.
-        createAll: (act, user, max) => {
-            const all = () => {
-                const found = [];
-                for (let id = 1; ; id++) {
-                    const t = gql("tokens", `{ token(tokenId: "${id}") { id precision nftId } }`).data.token;
-                    if (!t) return found;
-                    found.push(t);
-                }
-            };
-            const before = new Set(all().map((t) => t.id));
-            for (const precision of PRECISIONS) push([act(user, "create", { precision, max_issued_supply: { value: String(max(precision)) } })]);
-            let tokens = [];
-            for (let i = 0; i < 20 && tokens.length < PRECISIONS.length; i++) {
-                execFileSync("sleep", ["1"]);
-                tokens = all().filter((t) => !before.has(t.id));
-            }
-            return tokens;
-        },
-        extraBeforeMint: (tokens, user) => tokens.map((t) => ({ sender: user, service: "nft", method: "debit", data: { nftId: t.nftId, memo: "token ownership" } })),
-        // Accepting is said once for every token (flag 0 of the user settings).
-        accept: (act, names) => names.map((name) => act(name, "setUserConf", { index: 0, enabled: true })),
-        transfer: (act, from, to, t, units, memo) => act(from, "credit", { token_id: t.id, debitor: to, amount: { value: String(units) }, memo }),
     },
 };
 
@@ -194,7 +159,7 @@ try {
         tokens.sort((a, b) => a.id - b.id);
         sent.tokens = tokens.map((t) => ({ id: t.id, precision: t.precision }));
         console.error(`  tokens: ${tokens.map((t) => `#${t.id} (${t.precision} dp)`).join(", ")}`);
-        pushAll([...S.extraBeforeMint(tokens, USER), ...tokens.map((t) => act(USER, "mint", { token_id: t.id, amount: S.amount(1_000_000n * whole(t.precision)), memo: "seed mint" }))], "mint 1,000,000 of each");
+        pushAll([...tokens.map((t) => act(USER, "mint", { token_id: t.id, amount: S.amount(1_000_000n * whole(t.precision)), memo: "seed mint" }))], "mint 1,000,000 of each");
         sent.mints = tokens.length;
         // counterparties: automatic acceptance on
         pushAll(S.accept(act, autos, tokens), "automatic acceptance for the counterparties");

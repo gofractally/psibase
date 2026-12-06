@@ -63,7 +63,7 @@ const SAFARI = process.env.VAULT_PARTITIONED === "1" && process.env.FRAMES_PARTI
 const MODE = SAFARI ? "safari" : "normal";
 /** A pair `[as any browser, as Safari]`, or one value for both. */
 const mode = (v) => (Array.isArray(v) ? v[SAFARI ? 1 : 0] : v);
-const home = process.env.HOME_APP ?? "www";
+const home = "www";
 const WALLET = `${S}://${wallet}.${root}`;
 const btcwallet = process.env.BTC_WALLET ?? "btcwallet";
 const BTC_WALLET = `${S}://${btcwallet}.${root}`;

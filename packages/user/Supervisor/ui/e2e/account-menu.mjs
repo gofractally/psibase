@@ -12,10 +12,8 @@ const A = `am${rand()}1`;
 const a = await newAccount("A", A);
 console.log(`ok   ${A} signs up`);
 
-// The network's home page: the app the network's bare name leads to. (It
-// was the older `homepage` app, under the network's name; HOME_APP names
-// it on a chain where it still is.)
-const home = process.env.HOME_APP ?? "www";
+// The network's home page: the app the network's bare name leads to.
+const home = "www";
 const enter = async (page, appName, host) => {
     await page.goto(`${S}://supervisor.${root}/sign-in.html?app=${appName}&path=/`);
     // An app that is entered as whoever is signed in asks nothing.

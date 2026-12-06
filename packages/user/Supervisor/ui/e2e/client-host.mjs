@@ -1859,7 +1859,7 @@ await step("account.links: the addresses of the rounds, for this page's own app"
         connect: `${SIGN_IN}?step=account&app=tokens2&path=%2F`,
         logOut: `${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`,
         manage: `${SIGN_IN}?step=manage&app=tokens2&path=%2F`,
-        profile: `https://homepage.${root}/?account=profile`,
+        profile: `https://profiles.${root}/`,
     };
     expect(JSON.stringify(urls) === JSON.stringify(want), `they are ${JSON.stringify(urls)}`);
 });

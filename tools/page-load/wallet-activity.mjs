@@ -1,15 +1,14 @@
 #!/usr/bin/env node
-// What the two wallets ask the node for AFTER they have loaded: while nobody
-// touches them, and for one transfer. The old wallet is the Homepage app's
-// /tokens page (the `tokens` service has no page of its own); the new one is
-// tokens2. Also checks, by querying as the account, what seed-wallet.mjs left.
+// What the wallet (tokens2) asks the node for AFTER it has loaded: while
+// nobody touches it, and for one transfer. Also checks, by querying as the
+// account, what seed-wallet.mjs left.
 //
 //   node wallet-activity.mjs --seed /tmp/page-load-seed-8563/seed.json [--commit X]
-//        [--idle 120] [--wallets old,tokens2] [--verify-only]
+//        [--idle 120] [--verify-only]
 //
 // It signs in as the seeded account by importing its key file on the sign-in
 // page (a virtual passkey is made for the device, as for any imported key),
-// then, for each wallet:
+// then:
 //   verify   counts balances, waiting transfers and history entries by query;
 //   idle     opens the wallet, waits until it has been quiet for 3 s, and
 //            counts HTTP requests and WebSocket frames for --idle seconds;
@@ -17,7 +16,7 @@
 //            and counts separately what filling in the form caused and what
 //            the submission caused (from the click that sends until the page
 //            has been quiet for 3 s);
-//   tokens2 only: with the History page open in one tab and untouched, a
+//   history  with the History page open in one tab and untouched, a
 //            transfer is sent from a second tab of the same account, and what
 //            the History tab then asked for is counted.
 // Requests are counted from the DevTools protocol of the tab, which sees the
@@ -40,12 +39,11 @@ const flag = (name) => args.includes("--" + name);
 const SEED = JSON.parse(fs.readFileSync(opt("seed", "/tmp/page-load-seed-8563/seed.json"), "utf8"));
 const target = new URL(opt("target", SEED.target));
 const ROOT = target.host;
-const HOME_APP = opt("home-app", "network");
 const IDLE = Number(opt("idle", 120));
 const COMMIT = opt("commit", "unknown");
 const OUT = opt("out", path.join(HERE, "results"));
 const SHOTS = opt("shots", "/tmp/page-load-activity-shots");
-const ONLY = opt("wallets", "old,tokens2").split(",");
+const ONLY = ["tokens2"];
 const USER = SEED.user;
 const OTHER = SEED.counterparties.automatic[0];
 fs.mkdirSync(SHOTS, { recursive: true });
@@ -150,10 +148,11 @@ const newTab = async () => {
 };
 
 // ---------------------------------------------------------------- sign in by key file
-const signIn = async (apps) => {
+// (For the wallet: the session is per app, and the wallet is the only app used here.)
+const signIn = async (app) => {
     const tab = await newTab();
     const { page } = tab;
-    await page.goto(`https://${host(HOME_APP)}/`);
+    await page.goto(`https://supervisor.${ROOT}/sign-in.html?app=${app}&path=/`);
     await page.waitForSelector("#start-name", { state: "visible", timeout: T });
     await page.fill("#start-name", USER);
     await page.click("#btn-create");
@@ -163,15 +162,8 @@ const signIn = async (apps) => {
     if (!(await page.inputValue("#import-name"))) await page.fill("#import-name", USER);
     await page.fill("#import-key", fs.readFileSync(SEED.keyFile, "utf8"));
     await page.click("#import-go");
-    await page.waitForURL((u) => u.host === host(HOME_APP), { timeout: 120000 });
+    await page.waitForURL((u) => u.host === host(app), { timeout: 120000 });
     await page.waitForLoadState("networkidle").catch(() => {});
-    for (const app of apps) {
-        await page.goto(`https://supervisor.${ROOT}/sign-in.html?app=${app}&path=/`);
-        await page.waitForSelector(`text=Continue as ${USER}`, { timeout: T });
-        await page.click(`text=Continue as ${USER}`);
-        await page.waitForURL((u) => u.host === host(app), { timeout: T });
-        await page.waitForLoadState("networkidle").catch(() => {});
-    }
     authenticator = (await tab.cdp.send("WebAuthn.getCredentials", { authenticatorId: tab.authenticatorId })).credentials;
     return tab;
 };
@@ -243,57 +235,10 @@ const verify = {
         out.history.tokens = out.history.tokens.size;
         return out;
     },
-    old: async (page) => {
-        // The `tokens` service answers on its own subdomain (it has no page there, but the query endpoint is the same).
-        await page.goto(`https://${host("tokens")}/`);
-        const b = await ask(page, `{ userBalances(user: "${USER}") { nodes { tokenId balance precision } } userPending(user: "${USER}") { nodes { sharedBal { creditor debitor balance } } } userSettings(user: "${USER}") { settings { autoDebit } } }`);
-        if (b.errors) return { error: b.errors[0].message };
-        const out = { balances: b.data.userBalances.nodes.length, precisions: b.data.userBalances.nodes.map((t) => t.precision).sort((x, y) => x - y), waitingForAccount: b.data.userPending.nodes.filter((p) => p.sharedBal.debitor === USER).length, awaitingOthers: b.data.userPending.nodes.filter((p) => p.sharedBal.creditor === USER).length, autoAccept: b.data.userSettings.settings.autoDebit, history: { entries: 0, byKind: {}, counterparties: new Set(), tokens: 0, perToken: {}, asThePageAsks: {} } };
-        for (const t of b.data.userBalances.nodes) {
-            // what the page asks (no paging arguments), and everything there is
-            const page1 = await ask(page, `{ balChanges(tokenId: ${t.tokenId}, account: "${USER}") { nodes { tokenId account counterParty action amount memo } } }`);
-            out.history.asThePageAsks[t.tokenId] = page1.errors ? page1.errors[0].message : `${page1.data.balChanges.nodes.length} rows, ${page1.bytes} B`;
-            let after = "",
-                n = 0;
-            for (let pageNo = 0; pageNo < 100; pageNo++) {
-                const h = await ask(page, `{ balChanges(tokenId: ${t.tokenId}, account: "${USER}", first: 100${after ? `, after: "${after}"` : ""}) { edges { cursor node { counterParty action } } pageInfo { hasNextPage endCursor } } }`);
-                if (h.errors) { out.history.pagingError = h.errors[0].message; break; }
-                for (const { node } of h.data.balChanges.edges) {
-                    n++;
-                    out.history.byKind[node.action] = (out.history.byKind[node.action] || 0) + 1;
-                    if (node.counterParty !== USER) out.history.counterparties.add(node.counterParty);
-                }
-                if (!h.data.balChanges.pageInfo.hasNextPage) break;
-                after = h.data.balChanges.pageInfo.endCursor;
-            }
-            out.history.perToken[t.tokenId] = n;
-            out.history.entries += n;
-            if (n) out.history.tokens++;
-        }
-        out.history.counterparties = out.history.counterparties.size;
-        return out;
-    },
 };
 
-// ---------------------------------------------------------------- the two wallets
+// ---------------------------------------------------------------- the wallet
 const WALLET = {
-    old: {
-        title: "old wallet (network.<root>/tokens)",
-        url: `https://${host(HOME_APP)}/tokens`,
-        ready: (page) => page.waitForFunction(() => /Counterparty|No activity yet/.test(document.body.textContent) && !/Loading wallet/.test(document.body.textContent), null, { timeout: T }),
-        // fills in the send form for 1 token to `to`; returns the click that sends
-        fill: async (page, to) => {
-            await page.getByRole("combobox").filter({ hasText: /Account|Select account/ }).first().click();
-            await page.getByPlaceholder("Search account...").fill(to);
-            await sleep(1500);
-            await page.getByRole("option").filter({ hasText: to }).first().click({ timeout: 5000 }).catch(async () => page.keyboard.press("Enter"));
-            await page.getByPlaceholder(/^e\.g\./).first().fill("1");
-            await page.getByRole("button", { name: "Send", exact: true }).click();
-            await page.getByRole("alertdialog").waitFor({ timeout: 15000 });
-            return () => page.getByRole("alertdialog").getByRole("button", { name: /Confirm transfer/ }).click();
-        },
-        sent: (page) => page.locator("[data-sonner-toast]").filter({ hasText: "Sent" }).first().waitFor({ timeout: T }),
-    },
     tokens2: {
         title: "tokens2 wallet (tokens2.<root>/)",
         url: `https://${host("tokens2")}/`,
@@ -316,7 +261,7 @@ const WALLET = {
 
 const meta = { target: target.origin, commit: COMMIT, date: new Date().toISOString(), account: USER, sentTo: OTHER, idleSeconds: IDLE, machine: `${os.cpus()[0]?.model}, ${os.cpus().length} cores`, loadAverage1m: +os.loadavg()[0].toFixed(2), browser: "Chromium " + browser.version() };
 const result = { meta, seed: SEED.services, verified: {}, wallets: {} };
-const first = await signIn(["tokens", "tokens2"]);
+const first = await signIn("tokens2");
 console.error(`signed in as ${USER} by key file`);
 for (const [name, fn] of Object.entries(verify)) {
     result.verified[name] = await fn(first.page).catch((e) => ({ error: e.message.split("\n")[0] }));
@@ -391,8 +336,7 @@ await browser.close();
 const list = (o) => Object.entries(o ?? {}).map(([k, v]) => `${v}× ${k}`).join("; ") || "none";
 let md = `# Wallet activity after load: ${meta.target}\n\n- commit \`${COMMIT}\`; ${meta.date}; ${meta.machine}; 1-minute load average ${meta.loadAverage1m}; ${meta.browser}, headless\n- account \`${USER}\` (signed in by importing its key file); transfers go to \`${OTHER}\`\n\n## The data set, as queried\n\n| | tokens held | precisions | waiting for the account | awaiting others | history entries | by kind | counterparties | auto-accept |\n|---|---|---|---|---|---|---|---|---|\n`;
 for (const [name, v] of Object.entries(result.verified))
-    md += v.error && !v.history ? `| ${name} | could not be queried: ${v.error} | | | | | | | |\n` : `| ${name} | ${v.balances} | ${v.precisions.join(", ")} | ${v.waitingForAccount} | ${v.awaitingOthers} | ${v.history.entries}${v.error ? ` (stopped: ${v.error})` : ""}${v.history.pagingError ? ` (paging: ${v.history.pagingError})` : ""} | ${list(v.history.byKind)} | ${v.history.counterparties} | ${v.autoAccept} |\n`;
-if (result.verified.old?.history?.asThePageAsks) md += `\nOld wallet, the activity query as the page sends it (no paging), per token: ${Object.entries(result.verified.old.history.asThePageAsks).map(([k, v]) => `#${k}: ${v}`).join("; ")}. All entries per token: ${JSON.stringify(result.verified.old.history.perToken)}.\n`;
+    md += v.error && !v.history ? `| ${name} | could not be queried: ${v.error} | | | | | | | |\n` : `| ${name} | ${v.balances} | ${v.precisions.join(", ")} | ${v.waitingForAccount} | ${v.awaitingOthers} | ${v.history.entries}${v.error ? ` (stopped: ${v.error})` : ""} | ${list(v.history.byKind)} | ${v.history.counterparties} | ${v.autoAccept} |\n`;
 if (result.verified.tokens2?.history) md += `\ntokens2, the first history page as the plugin asks it (last: 25): ${result.verified.tokens2.history.firstPageBytes} B.\n`;
 if (Object.keys(result.wallets).length) {
     md += `\n## Idle (${IDLE} s, nobody touching the page)\n\n| Wallet | HTTP requests | per minute | of them preflights | WebSocket frames in / out | per minute | what |\n|---|---|---|---|---|---|---|\n`;

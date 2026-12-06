@@ -40,7 +40,6 @@ of the first baseline are committed in `results/`.
 | `--delay-method` | `proxy` | `proxy`, or `route` (the earlier profile scripts' way, see below) |
 | `--pages a,b` | all | only these page ids |
 | `--account`, `--key-file` | — | remote target: an existing account and its key file |
-| `--home-app` | `network` locally | subdomain of the network's home app (required for a remote target, e.g. `psibernet`) |
 | `--out DIR`, `--tag T` | `results/` | where the files go; a suffix for their names |
 | `--timeout S` | 90 | how long to wait for a page's content before recording a failure |
 | `--force` | off | run although the machine is busy |
@@ -51,7 +50,7 @@ of the first baseline are committed in `results/`.
 | `--flows a,b` | all on a local chain where the script signs its own account up; otherwise none | `signup`, `login`, `transfer`, `btcwallet`, `all` or `none` (see "Flows"). `--pages none` runs the flows alone |
 | `--transfer-to NAME` | `prod` | who the `transfer` flow pays |
 | `--block-hosts a,b` | `mempool.space,blockstream.info` | hosts made unresolvable in the browser, so that no load reaches a public server (the Bitcoin wallet's Esplora servers) |
-| `--warm-gap MS` | 6000 | the pause between the end of a cold load and its warm load. Chromium keeps a CORS preflight for 5 s when the node names no `Access-Control-Max-Age`: a warm load taken sooner is spared preflights that a returning visitor pays (the legacy wallet: 32 requests at once, 48 after 6 s). `0` = at once, as before this option existed |
+| `--warm-gap MS` | 6000 | the pause between the end of a cold load and its warm load. Chromium keeps a CORS preflight for 5 s when the node names no `Access-Control-Max-Age`: a warm load taken sooner is spared preflights that a returning visitor pays (the old wallet, which has left the build: 32 requests at once, 48 after 6 s). `0` = at once, as before this option existed |
 
 Host names all come from `--target`: give each test network a name of its own
 (`PSIBASE_HOST=mynet.localhost ./boot-chain.sh …`, then
@@ -61,13 +60,13 @@ subdomains and the result file's name follow.
 ### Against a real deployment
 
 ```sh
-node page-load.mjs --target https://psiber.net --home-app psibernet \
+node page-load.mjs --target https://psiber.net \
      --account probetest1 --key-file /path/to/probetest1.key.pem --commit <deployed commit>
 ```
 
 Read-only: it signs in with the key file and navigates; it sends no
-transaction. Without `--account`/`--key-file` only the two signed-out pages are
-measured. No delay is added (the line has its own), three repeats by default.
+transaction. The network's home is `www`. Without `--account`/`--key-file`
+only the two signed-out pages are measured. No delay is added (the line has its own), three repeats by default.
 These are **real-network figures: they vary with the line and the hour**, and
 are a second column, never the reference.
 
@@ -131,7 +130,8 @@ While a route is installed Playwright **switches the browser's HTTP cache off**
 (a "repeat load" re-downloads everything) and **answers CORS preflights itself**
 (they cost nothing, where a browser pays a round trip for each). Numbers taken
 that way are therefore lower than a browser would see and blind to caching:
-on the baseline build the dashboard's cold first content is 3.21 s with
+on the baseline build the dashboard's (the Homepage app's, which has
+since left the build) cold first content is 3.21 s with
 `route` and 4.54 s through the proxy. `--delay-method route` keeps that method
 available only for comparing with figures taken that way.
 
@@ -156,7 +156,7 @@ and say so beside the figures. The desktop profile is not affected.
 - The script refuses to start when less than half the CPU is idle (`--force`
   overrides, and the output then says the machine was busy). Under another
   job's load the same page took twice as long, erratically; on a quiet machine
-  five cold loads of the dashboard fell within 60 ms of each other.
+  five cold loads of the old Homepage dashboard fell within 60 ms of each other.
 - Every load records `undelayed`: requests that finished sooner than the
   profile's per-request latency. It should be empty or nearly so. Known
   entries: Docs fetches MathJax from cdnjs.cloudflare.com, which the local
@@ -240,7 +240,7 @@ Add an entry to `PAGES` in `page-load.mjs`:
 ```js
 {
     id: "my-page", title: "My page", signedIn: true,
-    app: "my-app",                 // subdomain; "home" = the network's home app
+    app: "my-app",                 // subdomain ("www" is the network's home)
     path: () => "/",
     // why this is only true once chain data is on screen:
     marker: { selector: "…", text: "regex", absent: "regex", visible: true },
@@ -265,7 +265,7 @@ From #2315: every commit that changes a page's load time references the issue
 and states **page, condition, before → after**, for example
 
 ```
-Homepage, cold, desktop +150 ms: 4.9 s → 2.1 s first chain content
+Home page (www), cold, desktop +150 ms: 4.9 s → 2.1 s first chain content
 
 Refs gofractally/psibase#2315
 ```
@@ -276,16 +276,16 @@ same machine in the same session. A page meets the target when its **cold**
 number is ≤ 2 s. Post the full table as a comment on the issue, with the
 commit that was measured.
 
-## Wallet comparison (old `tokens` wallet, tokens2, home) on an account with data
+## The wallet on an account with data
 
 A new account's wallet is empty, so its load time says little. Three more
-scripts measure the wallets on an account that holds something:
+scripts measure the wallet on an account that holds something:
 
 ```sh
 # 1. data: one account with 5 tokens (0, 2, 4, 6, 8 decimals), 1000 transfers
 #    (500 sent, 500 received, 5 counterparties) and 3 + 3 waiting transfers, in
-#    `tokens2` AND in the old `tokens` service. Its header says exactly what it
-#    creates. It writes the account's key to /tmp/page-load-seed-<port>/.
+#    `tokens2`. Its header says exactly what it creates. It writes the
+#    account's key to /tmp/page-load-seed-<port>/.
 node seed-wallet.mjs --build ~/psibase-tokens2-build --chain /tmp/tokens2-chain --target https://psibase.localhost:8563
 
 # 2. timed loads (four runs: +150 ms, +40 ms, no delay, +40 ms with an empty
@@ -298,18 +298,29 @@ node seed-wallet.mjs --build ~/psibase-tokens2-build --chain /tmp/tokens2-chain 
 node wallet-activity.mjs --seed /tmp/page-load-seed-8563/seed.json --commit <commit>
 ```
 
-Pages added to `PAGES` for this: `tokens2`, `tokens2-history` (first page of 25
-and one "Load more"), `wallet-activity` (the old wallet's Activity table; it has
-no history page and no paging) and `tokens-root` (what `tokens.<root>/` serves:
-the service publishes no page). The old wallet itself is `wallet`
-(`<home>.<root>/tokens`), as in the baseline.
+Pages of `PAGES` for this: `tokens2`, `tokens2-history` (first page of 25
+and one "Load more") and `www`.
 
-Besides the baseline's columns each run now reports, per page: the requests
+Besides the baseline's columns each run reports, per page: the requests
 before the content **by purpose** (the page's own files; supervisor and plugin
 loading; queries; the preflights of each), how many waves held a query, every
 query before the content with its start, duration and answer size, the
 WebSockets opened before the content, and the state of the prepared-plugin
 cache before and after each load.
+
+### The old wallet (an app that has left the build)
+
+The results of 2026-11-28 and 2026-11-29 in `results/` also hold the old
+wallet: the Homepage app's `/tokens` page on the old `tokens` service (rows
+`home`, `wallet`, `wallet-activity`, `tokens-root`, and the "old" half of
+`wallet-activity`'s report), and the Homepage app's other pages (`contacts`,
+`mail`, `name-market`, `swap`). Those apps have left the build and the scripts
+no longer measure them; the figures stay as the record of what they were
+compared with. In the results up to 2026-12-06 the sign-in page's destination,
+the signed-out redirect and the `signup` and `login` flows were measured at the
+Homepage app (the host named after the network); they are now measured at
+`www` (the flows end when its status strip says the live view is connected)
+and, for the redirect, at `tokens2`, since `www` is public.
 
 ## Pages that paint a static shell first
 
@@ -324,7 +335,7 @@ entered on the device before the page can show its content (for `www`:
 `tokens2`, whose plugin draws the Tokens card).
 
 ```sh
-node seed-wallet.mjs --target https://psibase.localhost:8573 --chain /tmp/tokens2-chain-b --services tokens2 --transfers 60
+node seed-wallet.mjs --target https://psibase.localhost:8573 --chain /tmp/tokens2-chain-b --transfers 60
 node page-load.mjs --target https://psibase.localhost:8573 --pages www --repeats 5 --delay 40 \
     --account <user> --key-file /tmp/page-load-seed-8573/<user>.pem --commit <commit> --tag www-d40
 ```

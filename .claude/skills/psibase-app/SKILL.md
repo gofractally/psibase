@@ -18,13 +18,13 @@ The pattern is documented for people in two pages. **Read both before writing co
 
 | For | Read |
 |---|---|
-| A complete Rust app | `packages/user/Fractals/` (service, query-service, plugin, ui) |
-| Typed plugin results, trust levels with whitelists, native plugin tests, a C++ mirror header | `packages/user/Tokens/` |
+| A complete Rust app | `packages/user/Escrow/` (service, query-service, plugin, ui) |
+| Typed plugin results, trust levels with whitelists, native plugin tests, a C++ mirror header | `packages/user/Tokens2/` |
 | A C++ service with a Rust plugin | `packages/user/Invite/` |
-| A UI that calls only its own plugin, with typed hooks | `packages/user/Homepage/ui/`, `packages/user/Config/ui/` |
+| A UI that calls only its own plugin, with typed hooks | `packages/user/Config/ui/` |
 | Shared UI code | `packages/shared-ui/` (`lib/plugins`, `lib/graphql/graphql-auth.ts`, `hooks/plugin-function`) |
 
-**Do not model new work on** `Exchange`, `Favor`, `BtcBridge`, `EthBridge`, `Signing`, `Tokens/ui`, `Evaluations/plugin`, or `package-templates/basic-01`. They predate or depart from the pattern (JSON-text plugin functions, REST query services, stand-alone UI builds, the older trust macros). The same goes for any plugin that uses `define_trust!` or calls `add_action_to_transaction` directly.
+**Do not model new work on** `Exchange`, `Favor`, `Signing`, `Evaluations/plugin`, or `package-templates/basic-01`. They predate or depart from the pattern (JSON-text plugin functions, REST query services, stand-alone UI builds, the older trust macros). The same goes for any plugin that uses `define_trust!` or calls `add_action_to_transaction` directly.
 
 Some pages of the book are out of date: anything showing `#[derive(Pack, Unpack, ToSchema)]` or the word fracpack describes removed code. Use the `psio::` derives shown in the guide.
 
@@ -89,8 +89,6 @@ Design the queries and the events together. For each field a query returns, list
 - **Stay inside the limits.** An audience is at most 64 accounts, which is deliberate: it bounds how far one event can be broadcast. A list is for the few people an event concerns; beyond that it is a group. An event's data is bounded too, and a service has at most 56 event types across all kinds; the numbers are in `psibase/UiEvent.hpp`.
 
 The design is gofractally/psibase#2311: read it before designing events. It is being built on the `claude/ui-events` branch (`emitEvent`, `psibase/UiEvent.hpp`, the `x-events` socket service). Check what the tree you are working in has before relying on any of it: where the Rust SDK declares history and merkle events only, design to these rules, emit as history events anything that would be a UI event and say which ones they are, and leave the UI refetching as the guide describes. Do not invent a subscription mechanism.
-
-`packages/user/Tokens/` is not a model for events. Its amounts are strings, its three events are told apart by an `action` string, several actions emit nothing (`setUserConf`, `setBalConf`, `createSub`, `deleteSub`), and a recall does not say which balance it took from.
 
 ## Showing an account name
 
