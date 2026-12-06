@@ -1348,17 +1348,20 @@ impl Host for NativeFunctions {
             .socket_set_flags(fd, mask, value, &sockets, &tc.owned_sockets))
     }
 
-    fn read_file(cx: &mut HostContext<'_, Self>, _path: Span) -> HostResult<u32> {
+    fn read_file(cx: &mut HostContext<'_, Self>, path: Span) -> HostResult<u32> {
         let tc = tc_of(cx);
-        let host = cx.host_mut();
         check(
             db_mode_of(&tc).is_subjective,
             "Files are only available during subjective execution",
         )?;
-        check(host.is_privileged(), "Service is not allowed to read files")?;
-        check(host.is_local(), "Service is not allowed to read files")?;
-        // No mount points (plan T29): every path fails to open.
-        Ok(host.clear_result())
+        check(cx.host().is_privileged(), "Service is not allowed to read files")?;
+        check(cx.host().is_local(), "Service is not allowed to read files")?;
+        let path = cx.memory().slice(path)?.to_vec();
+        // The mounts of the node (`mount.rs`, `psinode/MOUNTS.md`). Every
+        // way of not reading the file is the same -1 to the service, as in
+        // the C++; why is not said, to the service or in the log.
+        let content = crate::mount::installed().and_then(|mounts| mounts.read(&path).ok());
+        Ok(cx.host_mut().set_result_option(content))
     }
 
     fn emit_event(cx: &mut HostContext<'_, Self>, kind: u32, event: Span) -> HostResult<()> {

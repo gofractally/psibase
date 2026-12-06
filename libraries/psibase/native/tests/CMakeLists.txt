@@ -19,6 +19,10 @@ target_link_libraries(saturatingTests psibase)
 
 add_executable(MountTests MountTests.cpp)
 target_compile_definitions(MountTests PUBLIC -DCATCH_CONFIG_ENABLE_ALL_STRINGMAKERS=1)
+# The paths both nodes are tested against; the Rust node reads the same file
+# (rust/node/psinode-native/tests/mount.rs).
+target_compile_definitions(MountTests PRIVATE
+    PSIBASE_MOUNT_CASES="${CMAKE_CURRENT_SOURCE_DIR}/mount-cases.json")
 target_link_directories(MountTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(MountTests psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME MountTests COMMAND MountTests)

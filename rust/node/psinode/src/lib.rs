@@ -26,6 +26,7 @@
 //! | [`admin_config`] | `main.cpp`: a configuration change, a restart or a shutdown asked for through x-admin (`ADMIN-CONFIG.md`) |
 //! | [`settings`] | what the node does with its options, and which it does not act on yet |
 //! | [`logging`] | the node's log through the configured loggers (`log.cpp`, in `psinode-config`) |
+//! | [`mounts`] | `--mount`: the host files services may read (`MOUNTS.md`) |
 //! | [`status`] | the status report, the status endpoint, the state dump |
 //! | [`options`], [`program_options`], [`listen`], [`ip`], [`config`], [`startup`] | the command line, the config file, the host configuration: the crate `psinode-options`, under the names they had when they were modules here |
 //!
@@ -39,6 +40,7 @@ pub mod consensus_record;
 pub mod http;
 pub mod logging;
 pub mod load_snapshot;
+pub mod mounts;
 pub mod node;
 pub mod peer_manager;
 pub mod producer;

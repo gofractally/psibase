@@ -323,15 +323,16 @@ option that only has its default is not reported.
 | `tls-cert`, `tls-key` | the certificate chain and the key of the TLS listeners, PEM, loaded when the node starts whether or not a TLS endpoint is listed (as the C++ loads them): a file that cannot be read or used, or a key that is not the certificate's, is an error (`use_certificate_chain_file: ...`, `use_private_key_file: ...`) and the node does not start. A TLS endpoint without `tls-cert` is an error too (the C++ node listens and fails every handshake). **Reported** in a node without the local services |
 | `ui-events`, `max-websockets`, `socket-lag-budget` | UI events (`psinode_native::ui_events`, made in `run.rs`): `ui-events` (default on) makes the hub that delivers the events of each block to the WebSockets subscribed through `x-events`; off, nobody can subscribe (`socketSubscribe` answers `-ENOSYS`, as in the C++). `max-websockets`: the most sockets subscribed at once; one more only answers queries and is closed with `1013 "too many subscribers"`. `socket-lag-budget` (ms): how late the dispatch thread may come to a block before it closes the hundredth of the subscribers with the most waiting (`1008 "too slow"`). The C++ chain thread also waits for its dispatch thread up to this budget; this node's never waits (`../psinode-native/NOTES.md`, "Events"). History events are indexed with or without `ui-events`. **Reported** in a node without the local services |
 | `usage-metering`, `usage-trusted-proxy`, `usage-max-records`, `usage-retention-base`, `usage-retention-per-unit`, `usage-retention-max`, `usage-window`, `usage-flush-interval` | the usage meter (`psinode_native::usage_meter`, made in `run.rs`): who used how much of this node. Acted on with or without an HTTP server. See "Usage metering" |
-| `mount`, `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `transaction-traces`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
+| `mount` | the host files the node-local services may read with `readFile` (`src/mounts.rs`, `psinode_native::mount`): the config file's `mount = $PSIBASE_DATADIR/packages` is what x-admin serves the packages from. A mount that cannot be made (no such host path, a mount path that is not rooted) is an error and the node does not start, as in the C++. What is read and what is refused, and where this node is stricter than the C++: `MOUNTS.md`. **Reported** in a node without the local services (nothing there can read a file, and the mounts are not made) |
+| `passphrase-file`, `pkcs11-module`, `tls-trustfile`, `transaction-traces`, `--debug-services` / `PSIBASE_DEBUG_SERVICES` | **reported** (`passphrase-file` only when not empty). Their values are still checked as the C++ checks them: a bad one is the C++ error and the node does not start |
 | any other `--option`, positional argument or config file key | a service option. x-admin stops the C++ node on one it does not know ("Unknown option: ..."), and so does `psinode-rs`, with the same line at `error` and exit status 1 |
 
 So **accepted and not implemented**, complete list for a node with its
-local services: `passphrase-file`, `mount`, `tls-trustfile` (outgoing
+local services: `passphrase-file`, `tls-trustfile` (outgoing
 TLS), `pkcs11-module` (the node signs with software keys
 only), `transaction-traces`, `debug-services`. (A node without
 the local services adds TCP `listen`, `tls-cert`, `tls-key`, `host`,
-`http-timeout`, `database-template`, and the service option `p2p`.) The rule is in `src/settings.rs`
+`mount`, `http-timeout`, `database-template`, and the service option `p2p`.) The rule is in `src/settings.rs`
 (`IMPLEMENTED` lists what is acted on; everything else that is given is
 reported), so an option cannot be forgotten: it is reported until someone
 adds it to that list.
@@ -679,7 +680,7 @@ through x-admin (as for every listener: item 7 of "What differs" below).
 
 **Not wired** (each is listed as not ported in `psinode-http`'s notes, or
 is the node's to do):
-`mount` and file replies; TLS for `socketOpen`; the log stream
+file replies (`sendFile`); TLS for `socketOpen`; the log stream
 `/native/admin/log`; the PKCS #11 key endpoints
 (`keys/devices`, `keys/unlock`, `keys/lock` answer as a node without a
 module; `GET` and `POST /native/admin/keys` and `push_boot` are wired

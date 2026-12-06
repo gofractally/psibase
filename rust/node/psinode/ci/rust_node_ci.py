@@ -15,6 +15,7 @@ section "CI", has the commands.
   rust_node_ci.py p2p     --build B --fixtures F --tools T --out DIR
                           [options of p2p_live.py]
   rust_node_ci.py logging --build B --fixtures F --psinode-rs P --out DIR
+  rust_node_ci.py mounts  --build B --fixtures F --psinode-rs P --out DIR
   rust_node_ci.py clean   --fixtures F
 
 B is the C++ build directory (the CMake build directory of this commit:
@@ -58,6 +59,10 @@ loggers, made to log, its files rotated by size, by time and at its end
 (LOGGING.md). Its scratch directory is in /tmp; on a failure the node's
 directory (the log files) is copied to --out.
 
+`mounts` runs live/mounts_live.py the same way: psinode-rs with mounts,
+files read through x-admin over HTTP, and refused outside them
+(psinode/MOUNTS.md); its report is --out/report.txt.
+
 `clean` removes what the steps wrote: each directory by its name, then F
 itself. A directory it does not know is left, and reported.
 
@@ -86,6 +91,7 @@ SYNC_LIVE = os.path.join(NODE, 'psinode', 'live', 'sync_live.py')
 ADMIN_CONFIG_LIVE = os.path.join(NODE, 'psinode', 'live', 'admin_config_live.py')
 P2P_LIVE = os.path.join(NODE, 'psinode-net', 'live', 'p2p_live.py')
 LOGGING_LIVE = os.path.join(NODE, 'psinode', 'live', 'logging_live.py')
+MOUNTS_LIVE = os.path.join(NODE, 'psinode', 'live', 'mounts_live.py')
 
 # Everything a step or a ctest entry puts below the fixtures directory.
 # `clean` removes these and nothing else.
@@ -325,6 +331,20 @@ def step_logging(args):
     passed(args.out)
 
 
+def step_mounts(args):
+    need(os.path.join(args.build, 'share', 'psibase', 'packages', 'index.json'), 'the package index')
+    need(args.psinode_rs, 'psinode-rs')
+    fresh(args.out)
+    work = scratch('psinode-rs-ci-')
+    try:
+        run([sys.executable, MOUNTS_LIVE, '--build', args.build, '--node', args.psinode_rs,
+             '--work', os.path.join(work, 'w'), '--out', args.out, '--artifacts', os.path.join(work, 'rs-artifacts')],
+            args.time_limit)
+    finally:
+        remove_scratch(work)
+    passed(args.out)
+
+
 def step_clean(args):
     if not os.path.isdir(args.fixtures):
         print('nothing to remove: %s' % args.fixtures, flush=True)
@@ -343,16 +363,16 @@ def step_clean(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'logging', 'clean'])
+    parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'logging', 'mounts', 'clean'])
     parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
                         help='the C++ build directory (default: $PSINODE_CPP_BUILD; there is no other default)')
     parser.add_argument('--fixtures', required=True, help='where the generated inputs go (CMake: <build>/rust-node-fixtures)')
     parser.add_argument('--tools', help='the directory of p2p-tap, ws-relay, snapshot-file, p2p-dump')
     parser.add_argument('--state-dump', help='state-dump.wasm')
-    parser.add_argument('--psinode-rs', help='live: the Rust node')
+    parser.add_argument('--psinode-rs', help='live, mounts: the Rust node')
     parser.add_argument('--phase', help='live: the phase of sync_live.py')
-    parser.add_argument('--out', help='live, p2p: where the reports and logs go')
-    parser.add_argument('--time-limit', type=int, default=1400, help='live, p2p: seconds')
+    parser.add_argument('--out', help='live, p2p, mounts: where the reports and logs go')
+    parser.add_argument('--time-limit', type=int, default=1400, help='live, p2p, mounts: seconds')
     # live, p2p: options this script does not know go to the live script as
     # they are.
     args, args.rest = parser.parse_known_args()
@@ -378,7 +398,7 @@ def main():
     if args.step == 'p2p':
         required('tools', 'out')
         args.out = os.path.abspath(args.out)
-    if args.step == 'logging':
+    if args.step in ('logging', 'mounts'):
         required('psinode_rs', 'out')
         args.out = os.path.abspath(args.out)
         args.psinode_rs = os.path.abspath(args.psinode_rs)
@@ -386,9 +406,11 @@ def main():
         args.tools = os.path.abspath(args.tools)
     if args.state_dump:
         args.state_dump = os.path.abspath(args.state_dump)
-    os.makedirs(os.path.join(args.fixtures, 'aot-cache'), exist_ok=True)
+    # (`mounts` uses no fixture: it must not leave one behind after `clean`.)
+    if args.step != 'mounts':
+        os.makedirs(os.path.join(args.fixtures, 'aot-cache'), exist_ok=True)
     {'corpus': step_corpus, 'kept': step_kept, 'logs': step_logs, 'modules': step_modules,
-     'live': step_live, 'p2p': step_p2p, 'logging': step_logging}[args.step](args)
+     'live': step_live, 'p2p': step_p2p, 'logging': step_logging, 'mounts': step_mounts}[args.step](args)
 
 
 if __name__ == '__main__':

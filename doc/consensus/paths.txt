@@ -75,3 +75,6 @@ none rust/node/psinode-native/src/usage_meter.rs
 none rust/node/psinode-native/src/ui_events.rs
 none rust/node/psinode-native/src/event_indexer.rs
 none rust/node/psinode-native/src/health/
+
+# The host files a node lets its own services read (subjective only)
+none rust/node/psinode-native/src/mount.rs
