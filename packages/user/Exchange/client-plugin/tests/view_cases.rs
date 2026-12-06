@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 fn market(margin: bool) -> Market {
     let mut market = logic::finish(Market {
         id: 7,
-        base: Token { id: 2, symbol: "BTC".to_string(), precision: 8 },
-        quote: Token { id: 3, symbol: "USD".to_string(), precision: 4 },
+        base: Token { id: 2, symbol: "BTC".to_string(), precision: 8, issuer: "btc-issuer".to_string(), firm: true, ..Default::default() },
+        quote: Token { id: 3, symbol: "USD".to_string(), precision: 4, issuer: "usd-issuer".to_string(), firm: true, ..Default::default() },
         base_lot: 10_000, // 0.0001 BTC
         quote_tick: 100,  // 0.01 USD a lot: a price step of 100 USD
         x: 200_000_000,   // 2 BTC
@@ -121,6 +121,7 @@ fn cases() -> Value {
             token: if funds { Some(&quote) } else if asked.kind == "create_market" { Some(&base) } else { None },
             other: if asked.kind == "create_market" { Some(&quote) } else { None },
             joins_a_stop: false,
+            new_token: name.contains("new to the trading balance"),
         };
         let form = ticket::form(&asked, &context, signed_in);
         // The draft a view sends back: the form's, with what is in its fields.
@@ -145,6 +146,7 @@ fn cases() -> Value {
         forms.push(json!({ "name": name, "asked": record(&asked), "typed": typed.iter().map(|(n, t)| json!([n, t])).collect::<Vec<_>>(), "form": record(&form), "estimate": record(&estimate), "says": form_says(&form, &estimate) }));
     };
     ticket("a market buy, nothing typed", Some(&m), draft("market", true), &[], true);
+    ticket("a market buy of a token new to the trading balance: what holding it there means", Some(&m), draft("market", true), &[("amount", "100")], true);
     ticket("a market sell of .1 (no zero before the point)", Some(&m), draft("market", false), &[("amount", ".1")], true);
     ticket("a market sell of 0.1: the same", Some(&m), draft("market", false), &[("amount", "0.1")], true);
     ticket("a limit buy at its default, 5% under the relay, rounded down to a step", Some(&m), draft("limit", true), &[("amount", "0.001")], true);
@@ -275,7 +277,7 @@ fn every_divergence_of_the_two_views_has_one_answer() {
     }
     assert_eq!(logic::typed_number("4294967296", "token", u32::MAX as u64), Err("A token is its number.".to_string()));
     // A balance of nothing is said, not left empty.
-    assert_eq!(logic::held_text(0, &Token { id: 3, symbol: "USD".to_string(), precision: 4 }), "0 USD");
+    assert_eq!(logic::held_text(0, &Token { id: 3, symbol: "USD".to_string(), precision: 4, ..Default::default() }), "0 USD");
 }
 
 /// A ticket with nothing to fill in is a draft too: what it sends, and

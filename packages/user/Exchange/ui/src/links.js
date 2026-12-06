@@ -48,14 +48,17 @@ export function marketUrl(current,id){
 // Never a link to the wallet's /send: a plain transfer to the account
 // `exchange` is not a deposit.
 const walletOrigin = (location) => `${location.protocol}//tokens2.${location.host.split('.').slice(1).join('.')}`;
-/** The escrow type of a trading balance (`exchange.<user>.16`). */
+/** The kind of a trading balance in the token ledger (`{exchange, user, 16}`). */
 export const KIND_FUNDS = 16;
 /**
  * `kind`: "deposit" or "withdraw"; `amount`: plain decimal text ("" for
  * none); `back`: the address of this page to come back to ("" for none).
- * `needsOffer`: before a deposit the exchange must have offered the token
- * (the wallet's page refuses otherwise): the caller asks the plugin's
- * `offered(token)` and has `offer(token)` made first.
+ * `needsOffer`: before a deposit the exchange must hold the token (it has
+ * accepted it and offers trading balances in it; the wallet's page refuses
+ * otherwise): the caller asks the plugin's `offered(token)` and has
+ * `offer(token)` made first. A token the exchange does not hold at all
+ * (cancelled, or run by its issuer's contract) is refused by `offer` in
+ * words, and the user is not sent to the wallet.
  */
 export function moveFunds(kind, token, amount, back = '', location = globalThis.location) {
   if (kind !== 'deposit' && kind !== 'withdraw') throw new Error('deposit or withdraw');

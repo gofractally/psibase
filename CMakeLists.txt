@@ -877,6 +877,11 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${Exchange_js_DEP} ExchangeClientPlugin
 )
+# cargo_psibase_package takes ONE value after DEPENDS (the page's target);
+# the rest is dropped. The package takes `/client-plugin.wasm` and
+# `/cli.view.wasm` from Exchange/client-plugin/dist, so without this line it
+# was packed with whatever was there from an earlier build.
+add_dependencies(Exchange_ext ExchangeClientPlugin)
 
 
 cargo_psibase_package(

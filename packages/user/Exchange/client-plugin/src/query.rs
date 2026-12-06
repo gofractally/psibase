@@ -6,7 +6,9 @@ use crate::logic::{self, RawCandle, RawLevel};
 use exchange_client_api::{Market, Token};
 use serde_json::Value;
 
-const MARKET: &str = "id baseLot quoteTick x y k lpSupply vaultBase vaultQuote debtBase debtQuote lendingBase lendingQuote maturity marginEnabled legacyUnsupported baseFunded quoteFunded baseToken{id precision symbol} quoteToken{id precision symbol}";
+/// A token's details, as every query asks for them.
+const TOKEN: &str = "id precision symbol issuer firm refused";
+const MARKET: &str = "id baseLot quoteTick x y k lpSupply vaultBase vaultQuote debtBase debtQuote lendingBase lendingQuote maturity marginEnabled legacyUnsupported baseFunded quoteFunded baseToken{id precision symbol issuer firm refused} quoteToken{id precision symbol issuer firm refused}";
 const PAGE_INFO: &str = "pageInfo{hasNextPage hasPreviousPage startCursor endCursor}";
 
 /// A cursor in a query: only what a cursor may be made of gets there.
@@ -126,13 +128,13 @@ pub fn funds(user: &str, tokens: &[u32]) -> Result<String, String> {
         return Err("not an account".to_string());
     }
     let ids: Vec<String> = tokens.iter().map(u32::to_string).collect();
-    let details: Vec<String> = tokens.iter().map(|id| format!("t{id}: token(id:{id}){{id precision symbol}}")).collect();
-    Ok(format!(r#"query{{funds(user:"{user}", tokenIds:[{}]){{token held}} {}}}"#, ids.join(","), details.join(" ")))
+    let details: Vec<String> = tokens.iter().map(|id| format!("t{id}: token(id:{id}){{{TOKEN}}}")).collect();
+    Ok(format!(r#"query{{funds(user:"{user}", tokenIds:[{}]){{token held opened frozen}} {}}}"#, ids.join(","), details.join(" ")))
 }
 
 /// Whether the exchange takes deposits of a token yet.
 pub fn token_offered(id: u32) -> String {
-    format!("query{{tokenOffered(id:{id}) token(id:{id}){{id precision symbol}}}}")
+    format!("query{{tokenOffered(id:{id}) token(id:{id}){{{TOKEN}}}}}")
 }
 
 /// A stretch of what the user's positions would pay.
@@ -154,7 +156,7 @@ pub fn claims(user: &str, first: u32, cursor: &str) -> Result<String, String> {
 }
 
 pub fn token(id: u32) -> String {
-    format!("query{{token(id:{id}){{id precision symbol}}}}")
+    format!("query{{token(id:{id}){{{TOKEN}}}}}")
 }
 
 /// One of the user's own lists. `user` is the host's word for who is
@@ -227,6 +229,9 @@ pub fn token_of(v: &Value) -> Token {
         id,
         symbol: if symbol.is_empty() { format!("#{id}") } else { symbol.to_ascii_uppercase() },
         precision: n64(&v["precision"]).min(18) as u8,
+        issuer: v["issuer"].as_str().unwrap_or("").to_string(),
+        firm: v["firm"] == true,
+        refused: v["refused"].as_str().unwrap_or("").to_string(),
     }
 }
 

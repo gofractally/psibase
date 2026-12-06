@@ -16,7 +16,7 @@ use crate::{logic, own_view, query, read, Balance, STATE};
 use psibase_client_plugin::{host, interface, Error, Remote, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
-/// The escrow type of a trading balance at the exchange (`exchange.<user>.16`).
+/// The kind of a trading balance at the exchange (`{exchange, user, 16}`).
 pub const KIND_FUNDS: u8 = 16;
 /// How many of the user's rows one `settle_all` looks at.
 pub const CLAIM_ROWS: u32 = 16;
@@ -72,9 +72,17 @@ pub async fn deposit(token: u32, amount: u64, memo: String) -> Result<Receipt> {
     if !data["token"].is_object() {
         return Err(Error::new(format!("there is no token {token}")));
     }
+    // A token the exchange does not hold (cancelled, or answered for by
+    // its issuer's service) is refused before anything is asked of the
+    // wallet: the exchange's `offer` would refuse it in the same words.
+    let details = query::token_of(&data["token"]);
+    if !details.refused.is_empty() {
+        return Err(Error::new(logic::not_held_text(&details)));
+    }
     let tx = host::open_transaction().await?;
-    // The exchange takes deposits of a token once it has offered it: its
-    // own action, first in the same transaction where it has not.
+    // The exchange takes deposits of a token once it holds it (it accepts
+    // the token and offers trading balances in it): its own action, first
+    // in the same transaction where it has not.
     if data["tokenOffered"] != true {
         tx.add("offer", psio::to_pssz(&(token,))).await?;
     }
@@ -91,7 +99,10 @@ pub async fn withdraw(token: u32, amount: u64, memo: String) -> Result<Receipt> 
     }
     let tx = host::open_transaction().await?;
     wallet().withdraw_from(tx.handle(), token, KIND_FUNDS, amount.to_string(), memo).await?;
-    let receipt = receipt(tx.submit().await?);
+    // The token ledger pays an account only a token it has accepted (its
+    // issuer's terms): a user who was paid a token here that they never
+    // held is told where that is done. Nothing was moved.
+    let receipt = receipt(tx.submit().await.map_err(|refused| if refused.text().contains(logic::NOT_ACCEPTED) { Error::new(logic::ACCEPT_FIRST) } else { refused })?);
     moved(token).await;
     Ok(receipt)
 }
@@ -132,17 +143,26 @@ pub async fn funds(tokens: Vec<u32>) -> Result<Vec<Funds>> {
         }
         let token = query::token_of(details);
         let held = query::num(&row["held"]) as u64;
+        let (opened, frozen) = (row["opened"] == true, row["frozen"] == true);
         let table = Table::<Balance>::new();
         // What an event already brought to a later block stands.
         let kept = match table.get(&id).await? {
             Some(known) if known.block > block => known,
             _ => {
-                let fresh = Balance { token: token.clone(), held, block };
+                let fresh = Balance { token: token.clone(), held, block, opened, frozen };
                 table.put(&fresh).await?;
                 fresh
             }
         };
-        found.push(Funds { held_text: logic::held_text(kept.held as u128, &kept.token), token: kept.token, held: kept.held, block: kept.block });
+        found.push(Funds {
+            // (Said in the figure itself, so that every view shows it.)
+            held_text: logic::held_text(kept.held as u128, &kept.token) + if kept.frozen { " · frozen by the token's issuer" } else { "" },
+            token: kept.token,
+            held: kept.held,
+            block: kept.block,
+            opened: kept.opened,
+            frozen: kept.frozen,
+        });
     }
     Ok(found)
 }
@@ -239,6 +259,9 @@ pub async fn settle_all(cursor: String) -> Result<Settled> {
             "settle" => tx.add("settle", psio::to_pssz(&(market, side, price))),
             "claim" => tx.add("claim", psio::to_pssz(&(market, side, price))),
             "claimstop" => tx.add("claimstop", psio::to_pssz(&(query::num(&node["generation"]) as u64,))),
+            // What a book owes in a token it could not pay when it fell
+            // due, and can now (the row's amounts are nothing until then).
+            "collect" => tx.add("collect", psio::to_pssz(&(market, query::num(&node["generation"]) as u32))),
             _ => continue,
         };
         claimed += 1;

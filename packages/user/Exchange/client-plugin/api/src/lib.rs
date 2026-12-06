@@ -41,6 +41,15 @@ pub struct Token {
     /// Its symbol in capitals, or `#<id>` where it has none.
     pub symbol: String,
     pub precision: u8,
+    /// The account that issues it; its site has the token's terms.
+    pub issuer: String,
+    /// Its issuer gave up taking from any address, freezing and
+    /// cancelling, and it may proxy nothing: nobody but the parties of an
+    /// address can change what is at it. Margin and lending take such
+    /// tokens only.
+    pub firm: bool,
+    /// Why the exchange does not hold this token at all; empty: it does.
+    pub refused: String,
 }
 
 /// One book.
@@ -319,6 +328,12 @@ pub struct Funds {
     pub held_text: String,
     /// The block this is as of.
     pub block: u32,
+    /// The user has a trading balance of the token (it may hold nothing):
+    /// they deposited it once, or were paid it here.
+    pub opened: bool,
+    /// The token's issuer has frozen it: nothing goes in or comes out
+    /// until the issuer unfreezes it.
+    pub frozen: bool,
 }
 
 /// A transaction that was applied: its id and the block it is in.

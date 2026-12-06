@@ -43,33 +43,49 @@ installed before the event existed asks for its indexes by running `init`
 once more (`init` asks every time; asking twice changes nothing); rows from
 before the upgrade do not exist.
 
-## A book's funds, and what the check of them does not see
+## Funds in the token ledger
 
-A user's trading balance is the escrow `exchange.<user>.16` of the token
-ledger; what a book has committed is `exchange.exchange.17.<market>`, one
-per token (`service/src/custody.rs`). The exchange keeps its own running
-total of each book escrow (EscrowTable) and, at the end of every action that
-pays a token out of a book or commits anything to it, compares that total
-with what the ledger says the escrow holds (`service/src/ledger.rs`); where
-they differ the action is refused.
+How the exchange holds funds in `tokens2`, which tokens it holds, what margin
+requires of a token and what happens when a token's issuer acts on funds the
+exchange holds are in [DESIGN-TOKENS2.md](DESIGN-TOKENS2.md); the choices
+that are the owner's to look at in
+[DECISIONS-FOR-REVIEW.md](DECISIONS-FOR-REVIEW.md); what was not walked on a
+live chain in [LIVE-CHECKLIST.md](LIVE-CHECKLIST.md). In short:
 
-That check sees ONE thing: a change of the escrow made by somebody else,
-which can only be the token's issuer recalling from it (a token that is not
-unrecallable). It does NOT see an error in the exchange's own accounts: the
-running total is moved by the same amounts the exchange transfers, and
-nothing in the service adds up the relay's reserves, the vaults, the
-levels' offers and proceeds, the stops' principal and unclaimed batches and
-the loans' collateral and surplus to hold the sum to it. That sum is made by
-the chain tests (`audit` in `service/src/tests.rs`), after every action of
-a seeded random sequence of all the actions among others
-(`service/src/review1_tests.rs`).
+- A user's trading balance is the address `{exchange, user, 16}`; what a book
+  has committed is `{exchange, exchange, 17, market}`, one per token
+  (`service/src/custody.rs`). A deposit and a withdrawal are each ONE
+  transfer of the user's own; every movement the exchange makes is one
+  transfer between a trading balance and a book, netted per token at the end
+  of the action (`service/src/ledger.rs`).
+- The exchange does not hold a cancelled token nor one whose issuer's service
+  may answer for its transfers, set-up or balances. Margin and lending need
+  FIRM tokens (the issuer gave up taking, freezing and cancelling; no proxy
+  right). Other tokens trade spot only.
+- The exchange keeps its own running total of each book address (EscrowTable)
+  and, at the end of every action that pays a token out of a book or commits
+  anything to it, asks the ledger for the row: where the amounts differ, the
+  row is frozen or the token is cancelled, nothing new is committed to that
+  book. An exit that pays two tokens pays the one it can and writes the other
+  down as owed (`collect`).
+
+## What the check of a book's funds does not see
+
+That check sees ONE thing: a change of the row made by somebody else, which
+can only be the token's issuer (of a token that is not firm). It does NOT
+see an error in the exchange's own accounts: the running total is moved by
+the same amounts the exchange transfers, and nothing in the service adds up
+the relay's reserves, the vaults, the levels' offers and proceeds, the
+stops' principal and unclaimed batches, the loans' collateral and surplus
+and what is owed to hold the sum to it. That sum is made by the chain tests
+(`audit` in `service/src/tests.rs`), after every action of a seeded random
+sequence of all the actions among others (`service/src/review1_tests.rs`).
 
 Known and pinned by tests in `review1_tests.rs`, each as it is today:
-- a recall of even one unit from a book's escrow is never made good: every
-  action that would pay or commit that token in that market is refused from
-  then on, and an order or stop that is owed both tokens cannot leave with
-  either (what is owed in the other token alone still can). How to end that
-  state is not decided;
+- one unit taken from a book's row by the token's issuer pauses that market
+  until the issuer pays it back; what is owed in the other token still
+  leaves, and an order or stop that is owed both leaves with the other and
+  is owed the short one (it was locked with both; `DESIGN-TOKENS2.md` 6);
 - the first lender of a vault can make its one share worth much and take up
   to a quarter of the next lender's deposit by rounding;
 - the limits on a market's price levels, stop prices and loan prices are

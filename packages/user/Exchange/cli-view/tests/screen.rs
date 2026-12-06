@@ -68,8 +68,8 @@ fn market(id: u64, pair: &str) -> api::Market {
     api::Market {
         id,
         pair: pair.to_string(),
-        base: api::Token { id: 2, symbol: base.to_string(), precision: 8 },
-        quote: api::Token { id: 3, symbol: quote.to_string(), precision: 4 },
+        base: api::Token { id: 2, symbol: base.to_string(), precision: 8, ..Default::default() },
+        quote: api::Token { id: 3, symbol: quote.to_string(), precision: 4, ..Default::default() },
         price: "65,000".to_string(),
         base_liquidity: "1".to_string(),
         quote_liquidity: "65,000".to_string(),
@@ -548,7 +548,7 @@ fn funds_are_shown_from_the_plugin_and_everything_else_is_asked_for_there() {
     open();
     let (_, asked) = key("5");
     assert_eq!(psio::from_pssz::<(Vec<u32>,)>(&one(&asked, "funds").body).unwrap().0, [2, 3]);
-    let held = |id: u32, symbol: &str, text: &str| api::Funds { token: api::Token { id, symbol: symbol.to_string(), precision: 4 }, held: 5, held_text: text.to_string(), block: 41 };
+    let held = |id: u32, symbol: &str, text: &str| api::Funds { token: api::Token { id, symbol: symbol.to_string(), precision: 4, ..Default::default() }, held: 5, held_text: text.to_string(), block: 41, opened: true, frozen: false };
     let (frame, _) = reply(one(&asked, "funds"), &vec![held(2, "BTC", "4.9995 BTC"), held(3, "USD", "0 USD")]);
     let (screen, frame) = frame.unwrap();
     assert!(screen.contains("what @exchange holds for @alice") && screen.contains("4.9995 BTC") && screen.contains("0 USD") && screen.contains("as of block 41"), "{screen}");

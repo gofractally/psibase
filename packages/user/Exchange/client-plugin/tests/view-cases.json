@@ -120,6 +120,149 @@
         "owned": 0,
         "price": "",
         "second": "",
+        "side": true,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Buy BTC",
+        "amount": "100",
+        "available": "5 USD",
+        "lines": [
+          {
+            "label": "You spend",
+            "text": "100 USD"
+          },
+          {
+            "label": "Estimated receive",
+            "text": "0.00153727 BTC"
+          },
+          {
+            "label": "Minimum receive",
+            "text": "0.00152189 BTC"
+          },
+          {
+            "label": "Trading fee",
+            "text": "0%"
+          },
+          {
+            "label": "New token",
+            "text": "BTC is new to your trading balance. The exchange holds it for you; to take it to your wallet, accept BTC there first (the terms of its issuer, btc-issuer)."
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "draft": {
+          "amount": "",
+          "kind": "market",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": true,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Amount to spend",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": ""
+          },
+          {
+            "label": "Slippage limit",
+            "name": "second",
+            "placeholder": "",
+            "unit": "%",
+            "value": "1.00"
+          }
+        ],
+        "kind": "market",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "note": "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a market buy of a token new to the trading balance: what holding it there means",
+      "says": [
+        "Place an order · BTC/USD",
+        "Buy",
+        "Sell",
+        "Market",
+        "Limit",
+        "Stop market",
+        "Amount to spend",
+        "USD",
+        "Slippage limit",
+        "1.00",
+        "%",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "You spend",
+        "100 USD",
+        "Estimated receive",
+        "0.00153727 BTC",
+        "Minimum receive",
+        "0.00152189 BTC",
+        "Trading fee",
+        "0%",
+        "New token",
+        "BTC is new to your trading balance. The exchange holds it for you; to take it to your wallet, accept BTC there first (the terms of its issuer, btc-issuer).",
+        "5 USD",
+        "Buy BTC"
+      ],
+      "typed": [
+        [
+          "amount",
+          "100"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "market",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
         "side": false,
         "ticks": 0,
         "token": 0,
@@ -1712,7 +1855,7 @@
         "amount": "",
         "available": "5 BTC",
         "lines": [],
-        "problem": "This book is spot only: margin and lending need a market made of tokens nobody can recall or change."
+        "problem": "This book is spot only: margin and lending need a market of tokens whose issuers gave up taking, freezing and cancelling them."
       },
       "form": {
         "draft": {
@@ -1755,7 +1898,7 @@
           75,
           100
         ],
-        "problem": "This book is spot only: margin and lending need a market made of tokens nobody can recall or change.",
+        "problem": "This book is spot only: margin and lending need a market of tokens whose issuers gave up taking, freezing and cancelling them.",
         "sides": [
           "Long BTC",
           "Short BTC"
@@ -1765,7 +1908,7 @@
       "name": "a margin loan in a spot-only market",
       "says": [
         "Open a margin loan · BTC/USD",
-        "This book is spot only: margin and lending need a market made of tokens nobody can recall or change."
+        "This book is spot only: margin and lending need a market of tokens whose issuers gave up taking, freezing and cancelling them."
       ],
       "typed": []
     },
@@ -2347,6 +2490,10 @@
           {
             "label": "Funded from",
             "text": "your trading balances of the two tokens"
+          },
+          {
+            "label": "Margin and lending",
+            "text": "available: neither token's issuer can take, freeze or cancel it"
           }
         ],
         "problem": ""
@@ -2413,7 +2560,7 @@
         ],
         "kind": "create_market",
         "kinds": [],
-        "note": "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. You can create an independent market even when the same pair is already listed. Margin is available when the tokens are eligible.",
+        "note": "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. The same pair may be listed more than once. Margin needs tokens whose issuers gave up taking, freezing and cancelling them. A token run by its issuer's contract cannot be listed.",
         "parts": [],
         "problem": "",
         "sides": [],
@@ -2434,7 +2581,7 @@
         "0.0001",
         "Price step (quote)",
         "100",
-        "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. You can create an independent market even when the same pair is already listed. Margin is available when the tokens are eligible.",
+        "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. The same pair may be listed more than once. Margin needs tokens whose issuers gave up taking, freezing and cancelling them. A token run by its issuer's contract cannot be listed.",
         "Market",
         "BTC/USD",
         "Opening price",
@@ -2445,6 +2592,8 @@
         "100 USD",
         "Funded from",
         "your trading balances of the two tokens",
+        "Margin and lending",
+        "available: neither token's issuer can take, freeze or cancel it",
         "Create market"
       ],
       "typed": [
@@ -2494,6 +2643,10 @@
           {
             "label": "Asked by",
             "text": "your client: the transfer is the wallet's, in one transaction"
+          },
+          {
+            "label": "Held on these terms",
+            "text": "you and the exchange take from your trading balance; nobody else pays into it or takes from it"
           }
         ],
         "problem": ""
@@ -2532,7 +2685,7 @@
         ],
         "kind": "deposit",
         "kinds": [],
-        "note": "Move tokens from your wallet into your trading balance: what the exchange holds for you.",
+        "note": "Move tokens from your wallet into your trading balance: what the exchange holds for you. Taking them back is your own transfer: it does not wait on the exchange.",
         "parts": [],
         "problem": "",
         "sides": [],
@@ -2545,7 +2698,7 @@
         "3",
         "Amount",
         "USD",
-        "Move tokens from your wallet into your trading balance: what the exchange holds for you.",
+        "Move tokens from your wallet into your trading balance: what the exchange holds for you. Taking them back is your own transfer: it does not wait on the exchange.",
         "You deposit",
         "1.5 USD",
         "From",
@@ -2554,6 +2707,8 @@
         "your trading balance at the exchange",
         "Asked by",
         "your client: the transfer is the wallet's, in one transaction",
+        "Held on these terms",
+        "you and the exchange take from your trading balance; nobody else pays into it or takes from it",
         "Deposit"
       ],
       "typed": [
@@ -2620,7 +2775,7 @@
         ],
         "kind": "withdraw",
         "kinds": [],
-        "note": "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan.",
+        "note": "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan. A token you were paid here and never held must be accepted in your wallet first.",
         "parts": [
           25,
           50,
@@ -2642,7 +2797,7 @@
         "50%",
         "75%",
         "100%",
-        "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan.",
+        "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan. A token you were paid here and never held must be accepted in your wallet first.",
         "Amount has a comma that is not a thousands separator: write 1,000.5 or 1000.5.",
         "5 USD",
         "Withdraw"
@@ -2748,8 +2903,11 @@
   ],
   "market": {
     "base": {
+      "firm": true,
       "id": 2,
+      "issuer": "btc-issuer",
       "precision": 8,
+      "refused": "",
       "symbol": "BTC"
     },
     "base_liquidity": "2",
@@ -2776,8 +2934,11 @@
     "price_step": "100",
     "price_ticks": 650,
     "quote": {
+      "firm": true,
       "id": 3,
+      "issuer": "usd-issuer",
       "precision": 4,
+      "refused": "",
       "symbol": "USD"
     },
     "quote_liquidity": "130,000",

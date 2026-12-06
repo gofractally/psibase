@@ -85,9 +85,41 @@ pub fn no_credit(margin_enabled: bool, paused: bool) -> &'static str {
     if paused {
         "New funding is paused: this market's token backing is not what it should be. What is open can still be closed."
     } else if !margin_enabled {
-        "This book is spot only: margin and lending need a market made of tokens nobody can recall or change."
+        "This book is spot only: margin and lending need a market of tokens whose issuers gave up taking, freezing and cancelling them."
     } else {
         ""
+    }
+}
+
+/// The token ledger's words where an account that has not accepted a
+/// token would be paid it into its own balance.
+pub const NOT_ACCEPTED: &str = "the account has not accepted this token";
+/// What a withdrawal that the ledger refused for that reason says.
+pub const ACCEPT_FIRST: &str = "Accept this token in your wallet first (its issuer's terms), then withdraw. Nothing was moved: it is still in your trading balance.";
+
+/// Why a ticket in a token the exchange does not hold cannot be sent.
+pub fn not_held_text(token: &Token) -> String {
+    format!("The exchange does not hold {}: {}.", token.symbol, token.refused.trim_start_matches("the exchange does not hold ").trim_end_matches('.'))
+}
+
+/// What a ticket says where it would pay the user a token they have no
+/// trading balance of yet.
+pub fn new_token_text(token: &Token) -> String {
+    format!(
+        "{0} is new to your trading balance. The exchange holds it for you; to take it to your wallet, accept {0} there first (the terms of its issuer{1}).",
+        token.symbol,
+        if token.issuer.is_empty() { String::new() } else { format!(", {}", token.issuer) }
+    )
+}
+
+/// Whether margin can be had in a market of these two tokens, as the
+/// ticket that makes one says it.
+pub fn margin_text(base: &Token, quote: &Token) -> String {
+    match (base.firm, quote.firm) {
+        (true, true) => "available: neither token's issuer can take, freeze or cancel it".to_string(),
+        (false, true) => format!("not available: the issuer of {} can still take, freeze or cancel it. Spot only, for good.", base.symbol),
+        (true, false) => format!("not available: the issuer of {} can still take, freeze or cancel it. Spot only, for good.", quote.symbol),
+        (false, false) => "not available: the issuers of both tokens can still take, freeze or cancel them. Spot only, for good.".to_string(),
     }
 }
 
@@ -498,8 +530,8 @@ mod tests {
     fn btc_usd() -> Market {
         finish(Market {
             id: 7,
-            base: Token { id: 2, symbol: "BTC".to_string(), precision: 8 },
-            quote: Token { id: 3, symbol: "USD".to_string(), precision: 4 },
+            base: Token { id: 2, symbol: "BTC".to_string(), precision: 8, ..Default::default() },
+            quote: Token { id: 3, symbol: "USD".to_string(), precision: 4, ..Default::default() },
             base_lot: 10_000,          // 0.0001 BTC
             quote_tick: 1,             // 0.0001 USD per lot = 1 USD per BTC
             x: 100_000_000,            // 1 BTC
@@ -758,6 +790,19 @@ pub fn history_row(market: &Market, raw: &RawActivity) -> crate::api::HistoryRow
         kind::LIQUIDITY_ADDED => ("Liquidity added".into(), String::new(), both(b(amount), q(other)), String::new(), String::new(), ""),
         kind::LIQUIDITY_REMOVED => ("Liquidity removed".into(), String::new(), String::new(), both(b(amount), q(other)), String::new(), ""),
         kind::MARKET_CREATED => ("Market created".into(), String::new(), both(b(amount), q(other)), String::new(), String::new(), ""),
+        // `side`: the token is the market's base.
+        kind::PAYOUT_HELD => (
+            "Payout held back".into(),
+            String::new(),
+            String::new(),
+            String::new(),
+            format!(
+                "{} could not be paid: its issuer took from or froze the funds, or cancelled the token. It is owed to you; Collect proceeds pays it once it can be",
+                if raw.side { b(amount) } else { q(amount) }
+            ),
+            "",
+        ),
+        kind::PAYOUT_COLLECTED => ("Held payout collected".into(), String::new(), String::new(), if raw.side { b(other) } else { q(other) }, String::new(), ""),
         other => (format!("Activity of kind {other}"), limit, String::new(), String::new(), String::new(), ""),
     };
     row.title = title;

@@ -326,8 +326,8 @@ mod tests {
     fn market() -> BTreeMap<u64, Market> {
         let m = logic::finish(Market {
             id: 7,
-            base: crate::api::Token { id: 2, symbol: "BTC".to_string(), precision: 8 },
-            quote: crate::api::Token { id: 3, symbol: "USD".to_string(), precision: 4 },
+            base: crate::api::Token { id: 2, symbol: "BTC".to_string(), precision: 8, ..Default::default() },
+            quote: crate::api::Token { id: 3, symbol: "USD".to_string(), precision: 4, ..Default::default() },
             base_lot: 10_000,
             quote_tick: 1,
             x: 200_000_000,

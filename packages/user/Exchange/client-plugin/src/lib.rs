@@ -79,6 +79,9 @@ pub struct Balance {
     pub token: Token,
     pub held: u64,
     pub block: u32,
+    /// There is a trading balance of the token (it may hold nothing).
+    pub opened: bool,
+    pub frozen: bool,
 }
 table!(Balance, transient, u32, |row| row.token.id);
 
@@ -533,6 +536,7 @@ struct Gathered {
     other: Option<Token>,
     available: Option<u128>,
     joins_a_stop: bool,
+    new_token: bool,
 }
 
 /// A draft with the tokens it names as numbers: what was typed is read
@@ -562,12 +566,33 @@ async fn gather(draft: &Draft) -> Result<Gathered> {
     // The balance a ticket spends from, where somebody is signed in: what
     // is held of it, or one read (it is then kept by events).
     let spent = ticket::spends(draft, market.as_ref()).cloned().or(if draft.kind == "withdraw" { token.clone() } else { None });
-    let mut available = None;
-    if let (Some(spent), Ok(_)) = (&spent, own_view()) {
-        available = match Table::<Balance>::new().get(&spent.id).await? {
-            Some(held) => Some(held.held as u128),
-            None => act::funds(vec![spent.id]).await.ok().and_then(|found| found.first().map(|f| f.held as u128)),
-        };
+    // And the token it would pay the user, where that may be one they
+    // never held: whether it is new to their trading balance.
+    let paid = ticket::receives(draft, market.as_ref()).cloned();
+    let (mut available, mut new_token) = (None, false);
+    if own_view().is_ok() {
+        // What is not held yet is read in ONE query, and then kept.
+        let table = Table::<Balance>::new();
+        let mut known = std::collections::BTreeMap::new();
+        let mut missing = Vec::new();
+        for token in [&spent, &paid].into_iter().flatten() {
+            match table.get(&token.id).await? {
+                Some(held) => {
+                    known.insert(token.id, (held.held, held.opened));
+                }
+                None if !missing.contains(&token.id) => missing.push(token.id),
+                None => {}
+            }
+        }
+        if !missing.is_empty() {
+            for read in act::funds(missing).await.unwrap_or_default() {
+                known.insert(read.token.id, (read.held, read.opened));
+            }
+        }
+        available = spent.as_ref().and_then(|t| known.get(&t.id)).map(|(held, _)| *held as u128);
+        // (The user's own position: for this app's own view only, as
+        // `own_view` held above; unknown is not said to be new.)
+        new_token = paid.as_ref().and_then(|t| known.get(&t.id)).is_some_and(|(_, opened)| !opened);
     }
     // Whether the user already has a stop there changes the minimum: it is
     // the user's position, so it is looked at for this app's own view
@@ -582,12 +607,19 @@ async fn gather(draft: &Draft) -> Result<Gathered> {
         }
         _ => false,
     };
-    Ok(Gathered { market, token, other, available, joins_a_stop })
+    Ok(Gathered { market, token, other, available, joins_a_stop, new_token })
 }
 
 impl Gathered {
     fn context(&self) -> ticket::Context<'_> {
-        ticket::Context { market: self.market.as_ref(), available: self.available, token: self.token.as_ref(), other: self.other.as_ref(), joins_a_stop: self.joins_a_stop }
+        ticket::Context {
+            market: self.market.as_ref(),
+            available: self.available,
+            token: self.token.as_ref(),
+            other: self.other.as_ref(),
+            joins_a_stop: self.joins_a_stop,
+            new_token: self.new_token,
+        }
     }
 }
 
@@ -988,7 +1020,7 @@ impl ApiHandler for Exchange {
     async fn offer(&self, token: u32) -> Result<Receipt> {
         let mut receipt = act::one("offer", psio::to_pssz(&(token,))).await?;
         let symbol = token_of(token).await.ok().flatten().map_or(format!("#{token}"), |t| t.symbol);
-        receipt.text = logic::receipt_text(&format!("Have the exchange take {symbol}"), receipt.block);
+        receipt.text = logic::receipt_text(&format!("Have the exchange hold {symbol}"), receipt.block);
         act::sent(&receipt.text, &receipt.id).await;
         Ok(receipt)
     }

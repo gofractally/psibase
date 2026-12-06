@@ -117,6 +117,15 @@ pub mod activity {
     pub const LIQUIDITY_REMOVED: u8 = 14;
     /// A market was made: `amount` base and `other` quote put in its relay.
     pub const MARKET_CREATED: u8 = 15;
+    /// A payout that could not be made when it fell due was written down
+    /// as owed (the token's issuer took from or froze the funds, or
+    /// cancelled the token; the action's other payout was made): `side`
+    /// true where the token is the market's base, `amount` what is owed,
+    /// `item` the token's number.
+    pub const PAYOUT_HELD: u8 = 16;
+    /// What was owed was paid (`collect`): `side`, `item` as above,
+    /// `other` what was paid.
+    pub const PAYOUT_COLLECTED: u8 = 17;
 }
 
 /// Who an event was sent to: its first argument, as it is on the wire

@@ -278,13 +278,33 @@ pub mod tables {
             (self.market, self.interval)
         }
     }
-    /// A token the exchange has offered its two escrow types for in the
-    /// token ledger (`offer`): written once, so that offering it again
+    /// A token the exchange holds: it has accepted it (a trustee holds
+    /// only a token whose issuer's terms it accepted) and offers trading
+    /// balances in it (`offer`). Written once, so that listing it again
     /// asks the ledger nothing.
     #[table(name = "OfferedTable", index = 16)]
     #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Offered {
         #[primary_key]
         pub token: u32,
+    }
+    /// What a book owes an account in a token that could not be paid when
+    /// it fell due (the token's issuer took from or froze the book's row
+    /// or the account's trading balance, or cancelled the token), while
+    /// the action's other payout was made. It stays counted in the book's
+    /// total; `collect` pays it and removes the row.
+    #[table(name = "OwedTable", index = 17)]
+    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Owed {
+        pub owner: AccountNumber,
+        pub market: u64,
+        pub token: u32,
+        pub amount: u64,
+    }
+    impl Owed {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u64, u32) {
+            (self.owner, self.market, self.token)
+        }
     }
 }

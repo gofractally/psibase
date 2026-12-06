@@ -158,13 +158,13 @@ def own(account):
 
 
 def trading(account):
-    """What the exchange holds for an account: `exchange.<account>.16`."""
+    """What the exchange holds for an account: `{exchange, account, 16}`."""
     return {'trustee': 'exchange', 'beneficiary': account, 'kind': 16, 'tag': ''}
 
 
 def transfer(sender, token, source, to, units, memo='test'):
     return tokens(sender, 'transfer', {'token_id': token, 'from': source, 'to': to, 'amount': q(units), 'memo': memo,
-                                       'data': '', 'requireAck': False})
+                                       'data': '', 'flags': 0, 'terms': 0})
 
 
 def seed():
@@ -187,15 +187,17 @@ def seed():
           tokens('maker', 'create', {'precision': 4, 'max_issued': q(10 ** 15)})])
     push([tokens('maker', 'mint', {'token_id': base, 'amount': q(10 ** 12), 'memo': 'test'}),
           tokens('maker', 'mint', {'token_id': quote, 'amount': q(10 ** 13), 'memo': 'test'})])
-    check(alice.call('exchange', 'token', {'id': base}) == {'id': base, 'symbol': '#%d' % base, 'precision': 8},
-          'a token is read by its number: its precision, and its number where it has no symbol')
-    # Tokens nobody can recall or change (so that the market takes margin):
-    # unrecallable, and the NFT that carries each token's control burned.
-    owned = graphql(alice, 'tokens2', 'query{b:token(tokenId:%d){nft} q:token(tokenId:%d){nft}}' % (base, quote))
-    push([tokens('maker', 'setTokenConf', {'token_id': token, 'index': 0, 'enabled': True}) for token in (base, quote)])
-    push([{'sender': 'maker', 'service': 'nft', 'method': 'burn', 'data': {'nftId': owned[side]['nft']}} for side in 'bq'])
-    # Before the exchange offers a token nobody can deposit it: the token
-    # service refuses, in its own words. Anybody may have it offered.
+    read = alice.call('exchange', 'token', {'id': base})
+    check((read['id'], read['symbol'], read['precision'], read['issuer'], read['firm'], read['refused']) == (base, '#%d' % base, 8, 'maker', False, ''),
+          'a token is read by its number: its precision, its number where it has no symbol, its issuer, and that it is not firm yet')
+    # FIRM tokens (so that the market takes margin): the issuer gives up
+    # taking from any address (0), freezing (1) and cancelling (2), each for
+    # good; a token made by `create` may proxy nothing.
+    push([tokens('maker', 'setTokenConf', {'token_id': token, 'index': right, 'enabled': True}) for token in (base, quote) for right in (0, 1, 2)])
+    check(alice.call('exchange', 'token', {'id': base})['firm'], 'the token is firm now')
+    # Before the exchange holds a token (it accepts it and offers trading
+    # balances in it) nobody can deposit it: the token service refuses, in
+    # its own words. Anybody may have the exchange hold it.
     refused = subprocess.run([wt.PSIBASE, 'push', '-', *wt.API], input=json.dumps([transfer('maker', base, own('maker'), trading('maker'), 1)]),
                              capture_output=True, text=True)
     check(refused.returncode != 0 and 'the trustee does not offer one' in refused.stderr,
@@ -205,6 +207,9 @@ def seed():
     # then everybody deposits: one transfer into what the exchange holds
     # for them.
     for name, send in (('taker', push), ('alice', alice.act)):
+        # (Accepting a token is agreeing to its issuer's terms: it is what
+        # lets an account hold it. Then deposits are let land.)
+        send([tokens(name, 'accept', {'token_id': base}), tokens(name, 'accept', {'token_id': quote})])
         send([tokens(name, 'setState', {'token_id': base, 'state': 1}), tokens(name, 'setState', {'token_id': quote, 'state': 1})])
         push([transfer('maker', base, own('maker'), own(name), 10 ** 10), transfer('maker', quote, own('maker'), own(name), 10 ** 11)])
     for name, send in (('maker', push), ('taker', push), ('alice', alice.act)):

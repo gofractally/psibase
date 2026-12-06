@@ -16,7 +16,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 [ -f "$HERE/../ui/dist/index.html" ] || { echo "build the page first: cd ../ui && node build.mjs" >&2; exit 2; }
 P() { "$PSIBASE" "$@" -a http://psibase.localhost/ --proxy "unix:$CHAIN/socket"; }
 for app in supervisor common-api exchange tokens2; do
-    echo "[{\"sender\":\"prod\",\"service\":\"tokens2\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":2,\"tag\":\"\"},\"amount\":{\"value\":300000000},\"memo\":\"fuel\",\"data\":\"\",\"requireAck\":false}}]" | P push - > /dev/null
+    echo "[{\"sender\":\"prod\",\"service\":\"tokens2\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$app\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":300000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}}]" | P push - > /dev/null
 done
 P upload -r -S supervisor "$DIST" / > /dev/null
 P upload -S common-api -t text/javascript "$LIB" /common/common-lib.js > /dev/null

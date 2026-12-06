@@ -103,14 +103,7 @@ fn review_reproduction_recalled_quote_still_cancels_base_order(chain: Chain) -> 
         .get()?;
     let quote_cash = native_market_balance(&chain, f.market, f.quote);
     let base_cash = native_market_balance(&chain, f.market, f.base);
-    Tokens::push_from(&chain, account!("issuer"))
-        .recall(
-            f.quote,
-            book_of(f.market),
-            quote_cash.into(),
-            "issuer recall".into(),
-        )
-        .get()?;
+    recall(&chain, f.quote, book_of(f.market), quote_cash)?;
     let deficits = [(f.market, f.quote, quote_cash)];
     audit_with_deficits(&chain, &deficits);
     let (refund, paid) = Wrapper::push_from(&chain, account!("alice"))

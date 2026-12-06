@@ -144,7 +144,10 @@ async fn funds_moved(e: &FundsMoved, block: u32) -> Result<Vec<u32>> {
             continue;
         }
         let held = known.held.saturating_add(m.added).saturating_sub(m.taken);
-        table.put(&Balance { held, block, ..known }).await?;
+        // (What the exchange paid in opened the trading balance, if
+        // there was none.)
+        let opened = known.opened || m.added > 0;
+        table.put(&Balance { held, block, opened, ..known }).await?;
         changed.push(m.token);
     }
     Ok(changed)

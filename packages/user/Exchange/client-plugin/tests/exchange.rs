@@ -573,11 +573,24 @@ fn a_ticket_is_laid_out_by_the_plugin_and_a_number_as_typed_is_read_by_it() {
     let opened: api::Market = reply_to(&ask(3, "market", psio::to_pssz(&(7u64,))), 3).unwrap();
     let default = form.fields[0].value.clone();
     let out = ask(4, "estimate", psio::to_pssz(&(api::Draft { price: default, amount: opened.min_size.clone(), ..form.draft.clone() },)));
-    // (What it would spend from is read once: her trading balance.)
-    let (request, _) = the_read(&out);
-    let out = answer(request, r#"{"funds":[{"token":3,"held":"1000000000"}],"t3":{"id":3,"precision":4,"symbol":"USD"}}"#.to_string(), 40);
+    // (What it would spend from and what it would pay her are read once,
+    // together: her trading balances of the market's two tokens.)
+    let (request, query) = the_read(&out);
+    assert!(query.contains("tokenIds:[3,2]") && query.contains("opened frozen"), "{query}");
+    let out = answer(
+        request,
+        r#"{"funds":[{"token":2,"held":"0","opened":false,"frozen":false},{"token":3,"held":"1000000000","opened":true,"frozen":false}],"t2":{"id":2,"precision":8,"symbol":"BTC","issuer":"btc-issuer","firm":true,"refused":""},"t3":{"id":3,"precision":4,"symbol":"USD","issuer":"usd-issuer","firm":true,"refused":""}}"#.to_string(),
+        40,
+    );
     let estimate: api::Estimate = reply_to(&out, 4).unwrap();
     assert_eq!(estimate.problem, "", "the default price is one the market takes");
+    // She has never held BTC at the exchange: the ticket says what holding
+    // it there means, and where it is accepted, before she sends it.
+    let new_token = estimate.lines.iter().find(|l| l.label == "New token").unwrap_or_else(|| panic!("{:?}", estimate.lines));
+    assert!(new_token.text.starts_with("BTC is new to your trading balance") && new_token.text.contains("accept BTC there first"), "{}", new_token.text);
+    // Selling it, she is paid USD, of which she has a trading balance: nothing is said.
+    let sell: api::Estimate = reply_to(&ask(40, "estimate", psio::to_pssz(&(api::Draft { side: false, price: "70000".to_string(), amount: opened.min_size.clone(), ..form.draft.clone() },))), 40).unwrap();
+    assert!(sell.lines.iter().all(|l| l.label != "New token"), "{:?}", sell.lines);
     // A level pointed at: the ticket on the side that trades against it.
     let pointed = api::Draft { kind: "level".to_string(), market: 7, side: false, ticks: 65_010, ..api::Draft::default() };
     let form: api::Form = reply_to(&ask(5, "form", psio::to_pssz(&(pointed,))), 5).unwrap();
@@ -623,4 +636,66 @@ fn what_was_sent_is_the_plugins_own_record_kept_by_the_host_and_only_the_users_o
     // Nobody signed in, or another app asking: nothing is said.
     start("");
     assert!(reply_to::<Connection<api::Sent>>(&ask(1, "recent", psio::to_pssz(&(Page::first(10),))), 1).is_err());
+}
+
+#[test]
+fn a_deposit_of_a_token_the_exchange_does_not_hold_is_refused_before_the_wallet_is_asked() {
+    start("alice");
+    // A token run by its issuer's contract: the exchange would refuse to
+    // hold it, so nothing is opened and the wallet is asked nothing.
+    let out = ask(1, "deposit", psio::to_pssz(&(9u32, 5u64, String::new())));
+    let (request, query) = the_read(&out);
+    assert!(query.contains("tokenOffered(id:9)") && query.contains("refused"), "{query}");
+    let refused = "the exchange does not hold a token whose issuer's service may answer for its transfers, set-up or balances";
+    let out = answer(request, format!(r#"{{"tokenOffered":false,"token":{{"id":9,"precision":4,"symbol":"own","issuer":"bank","firm":false,"refused":"{refused}"}}}}"#), 40);
+    let said = reply_to::<api::Receipt>(&out, 1).unwrap_err();
+    assert_eq!(said, "The exchange does not hold OWN: a token whose issuer's service may answer for its transfers, set-up or balances.");
+    assert!(out.iter().all(|e| e.to != HOST), "nothing more is asked of the host: {out:?}");
+    // One it holds, not offered yet: a transaction is opened (the offer
+    // and the wallet's transfer go into it).
+    let out = ask(2, "deposit", psio::to_pssz(&(8u32, 5u64, String::new())));
+    let (request, _) = the_read(&out);
+    let out = answer(request, r#"{"tokenOffered":false,"token":{"id":8,"precision":4,"symbol":"ok","issuer":"mint","firm":true,"refused":""}}"#.to_string(), 40);
+    assert!(out.iter().any(|e| e.to == HOST && e.method == "tx_open"), "{out:?}");
+    // The ticket says the same before it is sent.
+    let draft = api::Draft { kind: "create_market".to_string(), token: 9, other: 8, amount: "1".to_string(), second: "1".to_string(), lot: "0.01".to_string(), price: "1".to_string(), ..api::Draft::default() };
+    let mut out = ask(3, "estimate", psio::to_pssz(&(draft,)));
+    while let Some(read) = out.iter().find(|e| e.to == HOST && e.method == "read").cloned() {
+        let query = String::from_utf8(psio::from_pssz::<args::read>(&read.body).unwrap().request.body).unwrap();
+        let token = if query.contains("token(id:9)") {
+            format!(r#"{{"id":9,"precision":4,"symbol":"own","issuer":"bank","firm":false,"refused":"{refused}"}}"#)
+        } else {
+            r#"{"id":8,"precision":4,"symbol":"ok","issuer":"mint","firm":true,"refused":""}"#.to_string()
+        };
+        out = answer(read.request, format!(r#"{{"token":{token}}}"#), 40);
+    }
+    let estimate: api::Estimate = reply_to(&out, 3).unwrap();
+    assert!(estimate.problem.starts_with("The exchange does not hold OWN"), "{estimate:?}");
+}
+
+#[test]
+fn collecting_takes_what_a_book_owes_once_it_can_be_paid() {
+    start("alice");
+    let out = ask(1, "settle_all", psio::to_pssz(&(String::new(),)));
+    let (request, _) = the_read(&out);
+    // Two payouts owed to her: one that can be paid now, one whose token
+    // is still short (the query answers nothing for it).
+    let claim = |cursor: &str, market: u64, token: u32, amount: u64| {
+        format!(r#"{{"cursor":"{cursor}","node":{{"action":"collect","market":"{market}","side":true,"price":"0","generation":"{token}","base":{token},"baseAmount":"{amount}","quote":3,"quoteAmount":"0"}}}}"#)
+    };
+    let out = answer(
+        request,
+        format!(
+            r#"{{"claims":{{"edges":[{},{}],"pageInfo":{{"hasNextPage":false,"hasPreviousPage":false,"startCursor":"w:7/2","endCursor":"w:8/5"}}}}}}"#,
+            claim("w:7/2", 7, 2, 1_900),
+            claim("w:8/5", 8, 5, 0)
+        ),
+        40,
+    );
+    let submit = out.iter().find(|e| e.to == HOST && e.method == "submit").unwrap_or_else(|| panic!("nothing was sent: {out:?}"));
+    let body = String::from_utf8_lossy(&submit.body).to_string();
+    assert_eq!(body.matches("collect").count(), 1, "one action, of the payout that can be made: {body:?}");
+    // Its arguments: the market and the token.
+    let packed = psio::to_pssz(&(7u64, 2u32));
+    assert!(submit.body.windows(packed.len()).any(|w| w == packed.as_slice()), "{:?}", submit.body);
 }

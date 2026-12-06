@@ -19,9 +19,10 @@
 //! this app's own events, INTERIM, see `trades`.) A token's details are the
 //! token ledger's declared `getToken`; what the exchange holds for an
 //! account (`funds`) and what the ledger holds for a book (`market`'s
-//! `baseFunded`) are asked through the exchange's own read actions
-//! `heldFor` and `bookFunds`, which only this service may call and which
-//! ask the ledger as the escrow's trustee. Each is a call, so each is made
+//! `baseFunded`) are asked with the ledger's declared `getEscrow`, which
+//! answers this service as it answers the exchange: the sub-account of an
+//! address's trustee (`exchange+1`) reads as the trustee, and only an
+//! account makes its own sub-accounts. Each is a call, so each is made
 //! for what one query names (at most 16 tokens; one market), never for
 //! the rows of a list.
 //!
@@ -32,7 +33,9 @@ use async_graphql::connection::{Connection, Edge};
 use async_graphql::{Object, OutputType, SimpleObject};
 use core::ops::Bound;
 use exchange_core::claims;
+use exchange::custody::{book_of, funds_of};
 use exchange::tables::tables::*;
+use psibase::services::tokens2::{Wrapper as Tokens, FROZEN};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -50,34 +53,54 @@ pub struct Token {
     pub precision: u8,
     /// The symbol on the token; empty for none.
     pub symbol: String,
+    /// The account that issues the token; its site has the token's terms.
+    pub issuer: String,
+    /// Nobody but the parties of an address can ever change what is at
+    /// it: the issuer gave up taking, freezing and cancelling, and the
+    /// token may proxy nothing. Margin and lending take such tokens only.
+    pub firm: bool,
+    /// Why the exchange does not hold this token at all (cancelled, or
+    /// answered for by its issuer's service); empty where it does.
+    pub refused: String,
+    /// The issuer cancelled the token: every action of it is refused.
+    pub cancelled: bool,
 }
 
 /// What the exchange holds for an account in one token: its trading
-/// balance (`exchange.<account>.16` in the token ledger). Deposits and
+/// balance (`{exchange, account, 16}` in the token ledger). Deposits and
 /// withdrawals are the account's own transfers there; what the exchange
 /// pays lands here and not in the account's wallet balance.
 #[derive(SimpleObject, psio::GraphqlObject)]
 pub struct Funds {
     pub token: u32,
     pub held: String,
+    /// There is a row at the address: the account deposited the token
+    /// once, or was paid it here. (It stays when empty.)
+    pub opened: bool,
+    /// The token's issuer has frozen it: nothing goes in or comes out.
+    pub frozen: bool,
 }
 
 /// Something of an account's that an action of the exchange would pay
 /// out: an order's proceeds (`settle`), a liquidated loan's surplus
-/// (`claim`), a triggered stop's refund and output (`claimstop`). The
-/// amounts are what the action would pay NOW and may be nothing (an order
-/// nothing has filled, a loan still active, a stop still armed).
+/// (`claim`), a triggered stop's refund and output (`claimstop`), a
+/// payout that was written down as owed (`collect`). The amounts are what
+/// the action would pay NOW and may be nothing (an order nothing has
+/// filled, a loan still active, a stop still armed, an owed payout whose
+/// token is still short, frozen or cancelled).
 #[derive(SimpleObject, psio::GraphqlObject)]
 pub struct Claim {
-    /// `settle`, `claim` or `claimstop`: the action, whose arguments are
-    /// the fields below.
+    /// `settle`, `claim`, `claimstop` or `collect`: the action, whose
+    /// arguments are the fields below.
     pub action: String,
     pub market: String,
-    /// An order's `bid`, a loan's `long`, a stop's `sell_base`.
+    /// An order's `bid`, a loan's `long`, a stop's `sell_base`; for
+    /// `collect`, whether the token owed is the market's base.
     pub side: bool,
-    /// An order's or a loan's price in ticks; 0 for a stop.
+    /// An order's or a loan's price in ticks; 0 for a stop and for `collect`.
     pub price: String,
-    /// A stop's number; the level's or the cohort's for the others.
+    /// A stop's number; the level's or the cohort's for an order and a
+    /// loan; the token's number for `collect`.
     pub generation: String,
     pub base: u32,
     pub base_amount: String,
@@ -255,10 +278,14 @@ fn token_lookup(id: u32) -> Option<Token> {
     if let Some(known) = TOKENS.with(|t| t.borrow().get(&id).cloned()) {
         return known;
     }
-    let found = psibase::services::tokens2::Wrapper::call().getToken(id).map(|t| Token {
+    let found = Tokens::call().getToken(id).map(|t| Token {
         id: t.id,
         precision: t.precision,
         symbol: if t.symbol.value == 0 { String::new() } else { t.symbol.to_string() },
+        issuer: t.issuer.to_string(),
+        firm: exchange::custody::is_firm(&t),
+        refused: exchange::custody::not_held(&t).unwrap_or("").to_string(),
+        cancelled: t.cancelled != 0,
     });
     TOKENS.with(|t| t.borrow_mut().insert(id, found.clone()));
     found
@@ -268,15 +295,26 @@ fn token_details(id: u32) -> Token {
     token_lookup(id).unwrap_or(Token { id, ..Token::default() })
 }
 
-/// Whether the ledger holds for a book, in one of its tokens, what the
-/// book's accounts say: the book's cached total (a point read) and the
-/// exchange's `bookFunds` (a call, which asks the ledger as trustee).
+/// Whether the book's funds of one of its tokens are whole (the service's
+/// rule, `ledger::token_intact`): the ledger holds what the book's accounts
+/// say and the row is not frozen (the book's cached total, a point read,
+/// and the ledger's `getEscrow`, a call), and the token is not cancelled
+/// (its details, asked once a request).
 fn funded(market: u64, token: u32) -> bool {
     let expected = EscrowTable::with_service(exchange::SERVICE)
         .get_index_pk()
         .get(&(market, token))
         .map_or(0, |e| e.balance);
-    exchange::Wrapper::call().bookFunds(market, token) == expected
+    let row = Tokens::call().getEscrow(token, book_of(market));
+    row.amount.value == expected && row.orders & FROZEN == 0 && token_lookup(token).is_some_and(|t| !t.cancelled)
+}
+
+/// Whether `collect` would pay `user` what a book owes it in a token now
+/// (the service's rule, `ledger::payable`): the book's funds of it are
+/// whole, and, where the token is not firm, it is not cancelled and the
+/// user's trading balance of it is not frozen.
+fn collectable(user: AccountNumber, m: &exchange::tables::tables::Market, token: u32) -> bool {
+    funded(m.id, token) && (m.margin_enabled == Some(true) || Tokens::call().getEscrow(token, funds_of(user)).orders & FROZEN == 0)
 }
 
 /// One market with its two tokens. THE READS OF ONE NODE: the market's
@@ -497,21 +535,27 @@ fn upper<K>(before: Option<K>, end: K) -> Bound<K> {
 /// The most tokens one `funds` query names: each is a call.
 pub const MAX_FUNDS: usize = 16;
 
-/// A row's place in `claims`: which of the three lists, and its key there.
+/// A row's place in `claims`: which of the four lists, and its key there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClaimKey {
     Order(u64, bool, u64),
     Loan(u64, bool, u64),
     Stop(u64),
+    Owed(u64, u32),
 }
 
-/// `o:market/side/price`, `l:market/side/price` or `s:number`.
+/// `o:market/side/price`, `l:market/side/price`, `s:number` or
+/// `w:market/token`.
 fn claim_from_cursor(text: &str) -> Option<ClaimKey> {
     let (list, key) = text.split_once(':')?;
     match list {
         "o" => side_from_cursor(key).map(|(m, s, p)| ClaimKey::Order(m, s, p)),
         "l" => side_from_cursor(key).map(|(m, s, p)| ClaimKey::Loan(m, s, p)),
         "s" => number(key).map(ClaimKey::Stop),
+        "w" => {
+            let (market, token) = key.split_once('/')?;
+            Some(ClaimKey::Owed(number(market)?, u32::try_from(number(token)?).ok()?))
+        }
         _ => None,
     }
 }
@@ -520,6 +564,7 @@ enum ClaimRow {
     Order(Maker),
     Loan(Borrower),
     Stop(StopPosition),
+    Owed(Owed),
 }
 
 impl ClaimRow {
@@ -528,6 +573,7 @@ impl ClaimRow {
             ClaimRow::Order(p) => format!("o:{}", side_cursor(p.market, p.bid, p.price)),
             ClaimRow::Loan(p) => format!("l:{}", side_cursor(p.market, p.long, p.price)),
             ClaimRow::Stop(p) => format!("s:{}", p.generation),
+            ClaimRow::Owed(o) => format!("w:{}/{}", o.market, o.token),
         }
     }
 
@@ -577,6 +623,14 @@ impl ClaimRow {
                 // The refund is of its input, the output is the other token.
                 let (base, quote) = if pool.sell_base { (refund, output) } else { (output, refund) };
                 Some(made("claimstop", &m, pool.sell_base, 0, p.generation, base, quote))
+            }
+            ClaimRow::Owed(o) => {
+                let m = market(o.market)?;
+                // Nothing where `collect` would be refused now: a client
+                // that collects everything leaves the row for later.
+                let paid = if collectable(o.owner, &m, o.token) { o.amount } else { 0 };
+                let (base, quote) = if o.token == m.base { (paid, 0) } else { (0, paid) };
+                Some(made("collect", &m, o.token == m.base, 0, o.token as u64, base, quote))
             }
         }
     }
@@ -847,10 +901,10 @@ impl Query {
         Ok(token_lookup(id))
     }
 
-    /// Whether the exchange takes deposits of a token: it has offered its
-    /// escrow types for it in the token ledger (`offer(token)`, which
-    /// anybody may call, and `create` calls). A deposit of a token not
-    /// yet offered is refused by the ledger.
+    /// Whether the exchange takes deposits of a token: it has accepted it
+    /// and offers trading balances in it in the token ledger
+    /// (`offer(token)`, which anybody may call, and `create` calls). A
+    /// deposit of a token not yet offered is refused by the ledger.
     async fn token_offered(&self, id: u32) -> async_graphql::Result<bool> {
         Ok(OfferedTable::with_service(exchange::SERVICE).get_index_pk().get(&id).is_some())
     }
@@ -869,7 +923,10 @@ impl Query {
         ids.dedup();
         Ok(ids
             .into_iter()
-            .map(|token| Funds { token, held: exchange::Wrapper::call().heldFor(user, token).to_string() })
+            .map(|token| {
+                let row = Tokens::call().getEscrow(token, funds_of(user));
+                Funds { token, held: row.amount.value.to_string(), opened: row.exists, frozen: row.orders & FROZEN != 0 }
+            })
             .collect())
     }
 
@@ -924,7 +981,8 @@ impl Query {
     }
 
     /// What actions of the exchange would pay `user` now: every order
-    /// (`settle`), every loan (`claim`) and every stop (`claimstop`) of
+    /// (`settle`), every loan (`claim`), every stop (`claimstop`) and
+    /// every payout owed (`collect`) of
     /// theirs, in that order and each in the order of its own list, with
     /// the amounts in the market's two tokens, which may be nothing. Read
     /// from its start only: `first` rows after `after`. Each row is a few
@@ -946,12 +1004,15 @@ impl Query {
         let after = cursor(&after, claim_from_cursor)?;
         // Where each of the three lists starts: after the cursor in its
         // own list, at the start of a later one, nowhere in an earlier one.
-        let (orders_from, loans_from, stops_from) = match after {
-            None => (Some(None), Some(None), Some(None)),
-            Some(ClaimKey::Order(m, s, p)) => (Some(Some((m, s, p))), Some(None), Some(None)),
-            Some(ClaimKey::Loan(m, s, p)) => (None, Some(Some((m, s, p))), Some(None)),
-            Some(ClaimKey::Stop(g)) => (None, None, Some(Some(g))),
+        let (orders_from, loans_from, stops_from, owed_from) = match after {
+            None => (Some(None), Some(None), Some(None), Some(None)),
+            Some(ClaimKey::Order(m, s, p)) => (Some(Some((m, s, p))), Some(None), Some(None), Some(None)),
+            Some(ClaimKey::Loan(m, s, p)) => (None, Some(Some((m, s, p))), Some(None), Some(None)),
+            Some(ClaimKey::Stop(g)) => (None, None, Some(Some(g)), Some(None)),
+            Some(ClaimKey::Owed(m, t)) => (None, None, None, Some(Some((m, t)))),
         };
+        let owed_table = OwedTable::with_service(exchange::SERVICE);
+        let owed_index = owed_table.get_index_pk();
         let makers = MakerTable::with_service(exchange::SERVICE);
         let borrowers = BorrowerTable::with_service(exchange::SERVICE);
         let stops = StopPositionTable::with_service(exchange::SERVICE);
@@ -972,8 +1033,13 @@ impl Query {
                 .range((lower(from.map(|g| (user, g)), (user, 0)), Bound::Included((user, u64::MAX))))
                 .map(ClaimRow::Stop)
         });
+        let owed = owed_from.into_iter().flat_map(|from| {
+            owed_index
+                .range((lower(from.map(|(m, t)| (user, m, t)), (user, 0, 0)), Bound::Included((user, u64::MAX, u32::MAX))))
+                .map(ClaimRow::Owed)
+        });
         let (limit, _) = page_size(first, None)?;
-        let mut taken: Vec<ClaimRow> = orders.chain(loans).chain(stops).take(limit + 1).collect();
+        let mut taken: Vec<ClaimRow> = orders.chain(loans).chain(stops).chain(owed).take(limit + 1).collect();
         let more = taken.len() > limit;
         taken.truncate(limit);
         let mut connection = Connection::new(after.is_some(), more);

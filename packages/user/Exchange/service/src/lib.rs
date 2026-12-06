@@ -1,7 +1,8 @@
 //! Native Psibase exchange on the `tokens2` ledger. A user's trading
-//! balance is the escrow `exchange.<user>.16`; what a book has committed is
-//! `exchange.exchange.17.<market>` (see `custody`). Every movement the
-//! exchange makes is one `tokens2.transfer` between the two.
+//! balance is the address `{exchange, <user>, 16}`; what a book has
+//! committed is `{exchange, exchange, 17, <market>}` (see `custody` and
+//! `DESIGN-TOKENS2.md`). Every movement the exchange makes is one
+//! `tokens2.transfer` between the two.
 #![allow(non_snake_case)]
 pub mod candles;
 pub mod custody;
@@ -19,20 +20,15 @@ pub mod trades;
 pub mod service {
     use exchange_core::events::activity as kinds;
     use crate::{
-        custody::{book_of, funds_of, BOOK_SETTINGS, FUNDS_SETTINGS, KIND_BOOK, KIND_FUNDS},
+        custody::{is_firm, not_held, FUNDS_TERMS, KIND_FUNDS, MARGIN_NEEDS_FIRM},
         ledger::{give, take, token_intact as token_solvent, PAUSED},
         math::*,
         tables::tables::*,
     };
     use psibase::{
-        services::{nft::Wrapper as Nft, tokens2::Wrapper as Tokens},
+        services::tokens2::Wrapper as Tokens,
         *,
     };
-    /// The account of this app's query service: the only caller of the
-    /// reads that tell what an escrow holds.
-    fn query_service() -> AccountNumber {
-        AccountNumber::from_exact("exchange+1").unwrap()
-    }
     const MAX_LOAN_PRICES: usize = 64;
     pub(crate) fn now() -> u64 {
         crate::outbox::now()
@@ -87,38 +83,45 @@ pub mod service {
     /// The last thing every action does: the ledger checks and transfers
     /// it owes, then the events of what it changed.
     fn finish() {
-        let moved = crate::ledger::settle();
+        let (moved, held) = crate::ledger::settle();
+        for (owner, market, token, amount) in held {
+            let base = MarketTable::read().get_index_pk().get(&market).is_some_and(|m| m.base == token);
+            crate::outbox::did(owner, kinds::PAYOUT_HELD, market, base, 0, amount, 0, token as u64);
+        }
         crate::outbox::flush(moved);
     }
-    /// The exchange offers its two escrow types for a token: anybody may
-    /// then open a trading balance in it. Done once per token: the
-    /// exchange keeps a row saying so, and a second call reads that row and
-    /// asks the ledger nothing.
-    fn offer_token(token: u32) {
-        if OfferedTable::read().get_index_pk().get(&token).is_some() {
-            return;
+    /// The exchange comes to hold a token: it accepts it (a trustee holds
+    /// only a token whose issuer's terms it accepted; where the issuer
+    /// chooses its holders this fails in the issuer's words until it
+    /// approved the exchange) and offers trading balances in it, so that a
+    /// user's own deposit opens `{exchange, user, 16}`. A token the
+    /// exchange does not hold (`custody::not_held`) is refused. Done once
+    /// per token: the exchange keeps a row saying so, and a second call
+    /// reads that row and asks the ledger nothing. (What made a token
+    /// refused cannot come to it later: the right to proxy is given at
+    /// creation and only given up. It can still be cancelled, unless its
+    /// issuer gave that up; the ledger then refuses its every action.)
+    fn list_token(token: u32) -> psibase::services::tokens2::TokenRow {
+        let t = Tokens::call().getToken(token).expect("unknown token");
+        if let Some(why) = not_held(&t) {
+            abort_message(why);
         }
-        assert!(Tokens::call().getToken(token).is_some(), "unknown token");
-        Tokens::call().setOffer(token, KIND_FUNDS, Some(FUNDS_SETTINGS));
-        Tokens::call().setOffer(token, KIND_BOOK, Some(BOOK_SETTINGS));
-        OfferedTable::read_write().put(&Offered { token }).unwrap();
+        if OfferedTable::read().get_index_pk().get(&token).is_none() {
+            Tokens::call().accept(token);
+            Tokens::call().setOffer(token, KIND_FUNDS, Some(FUNDS_TERMS));
+            OfferedTable::read_write().put(&Offered { token }).unwrap();
+        }
+        t
     }
-    // Margin needs tokens nobody can take back or change: the token is
-    // unrecallable (a flag that cannot be cleared) and nobody controls it
-    // (the NFT that carries its control is burned). tokens2 has no frozen
-    // or untransferable token to test for: that will be a policy.
-    fn is_immutable(token: u32) -> bool {
-        Tokens::call()
-            .getToken(token)
-            .is_some_and(|t| t.flags & 1 != 0 && Nft::call().getNft(t.nft).is_none())
-    }
+    // Margin and lending need FIRM tokens: nobody but the parties of an
+    // address can ever change what is at it (the issuer gave up taking,
+    // freezing and cancelling, and the token may proxy nothing; each is for
+    // good). v5's rule was "unrecallable, and nobody controls the token":
+    // an issuer is an account for good now, so "nobody controls it" is
+    // restated as every right of the issuer's over others' funds given up.
     fn immutable(token: u32) {
         let t = Tokens::call().getToken(token).expect("unknown token");
-        assert!(t.flags & 1 != 0, "margin requires unrecallable tokens");
-        assert!(
-            Nft::call().getNft(t.nft).is_none(),
-            "margin requires burned token administration NFT (no future control)"
-        );
+        assert!(is_firm(&t), "{}", MARGIN_NEEDS_FIRM);
     }
     fn credit_assets(m: &Market) {
         assert!(
@@ -518,31 +521,34 @@ pub mod service {
         events.addIndex(psibase::services::events::EventDb::HistoryEvent, Wrapper::SERVICE, activity, 1);
         events.addCompositeIndex(psibase::services::events::EventDb::HistoryEvent, Wrapper::SERVICE, activity, 1, 2);
     }
-    /// Makes the exchange take deposits of a token: it offers its two
-    /// escrow types for it in the token ledger. Anybody may call it, and
-    /// it must be called before the first deposit of a token (a deposit
-    /// opens `exchange.<user>.16` under the offer). `create` does the same
-    /// for its two tokens.
+    /// Makes the exchange take deposits of a token: it accepts the token
+    /// and offers trading balances in it in the token ledger. Anybody may
+    /// call it, and it must be called before the first deposit of a token
+    /// (a deposit opens `{exchange, user, 16}` under the offer). `create`
+    /// does the same for its two tokens. A token the exchange does not
+    /// hold (cancelled, or answered for by its issuer's service) is refused.
     #[action]
     fn offer(token: u32) {
-        offer_token(token);
+        if OfferedTable::read().get_index_pk().get(&token).is_none() {
+            list_token(token);
+        }
     }
-    /// What the exchange holds for `account` in a token: its trading
-    /// balance. For this app's query service, which tells it to that
-    /// account only (an escrow is read by its trustee, its beneficiary and
-    /// whoever controls the token, and nobody else).
+    /// The sender takes what a book owes it in a token that could not be
+    /// paid when it fell due (`ledger`: a payout the ledger cannot make is
+    /// kept), now that it can be: the book's funds of the token are whole
+    /// again and the sender's trading balance is not frozen. Answers what
+    /// was paid.
     #[action]
-    fn heldFor(account: AccountNumber, token: u32) -> u64 {
-        assert_eq!(get_sender(), query_service(), "for the exchange's query service");
-        Tokens::call().getEscrow(token, funds_of(account)).value
-    }
-    /// What the ledger holds as a book's committed funds in one of its
-    /// tokens, to compare with what the book's accounts say. For this
-    /// app's query service.
-    #[action]
-    fn bookFunds(market: u64, token: u32) -> u64 {
-        assert_eq!(get_sender(), query_service(), "for the exchange's query service");
-        Tokens::call().getEscrow(token, book_of(market)).value
+    fn collect(market: u64, token: u32) -> u64 {
+        let user = get_sender();
+        let m = self::market(market);
+        let amount = crate::ledger::owed_to(user, market, token);
+        assert!(amount > 0, "nothing is owed to you in this token of this market");
+        OwedTable::read_write().erase(&(user, market, token));
+        give(user, market, token, amount);
+        crate::outbox::did(user, kinds::PAYOUT_COLLECTED, market, m.base == token, 0, 0, amount, token as u64);
+        finish();
+        amount
     }
     fn do_create(
         base: u32,
@@ -564,12 +570,12 @@ pub mod service {
         amount(quote_amount as u128);
         amount(base_lot as u128);
         amount(quote_tick as u128);
-        for tid in [base, quote] {
-            offer_token(tid);
-        }
+        // Both tokens are tokens the exchange holds; margin and lending
+        // only where both are firm, decided here for good.
+        let firm = is_firm(&list_token(base)) & is_firm(&list_token(quote));
         let owner = get_sender();
         let id = next();
-        let margin_enabled = Some(is_immutable(base) && is_immutable(quote));
+        let margin_enabled = Some(firm);
         take(owner, id, base, base_amount);
         take(owner, id, quote, quote_amount);
         crate::outbox::did(owner, kinds::MARKET_CREATED, id, false, 0, base_amount, quote_amount, 0);

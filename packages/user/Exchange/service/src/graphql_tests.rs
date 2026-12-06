@@ -90,9 +90,7 @@ fn graphql_funds_are_the_trading_balance_and_only_their_owners(chain: Chain) -> 
 #[psibase::test_case(packages("Exchange"))]
 fn graphql_market_says_when_the_ledger_is_short_of_a_books_funds(chain: Chain) -> Result<(), Error> {
     let f = setup_tokens(&chain, false, false)?;
-    Tokens::push_from(&chain, account!("issuer"))
-        .recall(f.quote, book_of(f.market), 1_u64.into(), "issuer recall".into())
-        .get()?;
+    recall(&chain, f.quote, book_of(f.market), 1)?;
     let reply = ask(
         &chain,
         None,

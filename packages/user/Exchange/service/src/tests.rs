@@ -1,20 +1,17 @@
 //! Actual-chain tests: token-ledger integration, actor isolation and independent
 //! custody/share/credit accounting. These are not just arithmetic-model tests.
 //!
-//! Funds are `tokens2` funds. A user's trading balance is the escrow
-//! `exchange.<user>.16` (`held`); what a book has committed is
-//! `exchange.exchange.17.<market>` (`native_market_balance`), both read with
-//! the ledger's own `getEscrow`.
+//! Funds are `tokens2` funds. A user's trading balance is the address
+//! `{exchange, <user>, 16}` (`held`); what a book has committed is
+//! `{exchange, exchange, 17, <market>}` (`native_market_balance`), both read
+//! with the ledger's own `getEscrow`.
 use crate::{
-    custody::{book_of, funds_of},
+    custody::{book_of, funds_of, FIRM_SETTINGS, FUNDS_TERMS},
     math::Q,
     tables::tables::*,
     Wrapper,
 };
-use psibase::services::{
-    nft::Wrapper as Nft,
-    tokens2::{Address, Wrapper as Tokens},
-};
+use psibase::services::tokens2::{Address, Wrapper as Tokens, KIND_RETIRED};
 use psibase::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -25,8 +22,10 @@ struct Fixture {
     quote: u32,
 }
 /// A new token of the issuer's, all of it minted to the issuer.
-/// `unrecallable` sets the flag; `immutable` then burns the NFT that
-/// carries the token's control, so nobody can ever change it again.
+/// `unrecallable` gives up the issuer's right to take from any address;
+/// `immutable` makes the token FIRM: the issuer also gives up freezing and
+/// cancelling (a token made by `create` may proxy nothing), so nobody but
+/// the parties of an address can ever change what is at it.
 fn issue_token(
     chain: &Chain,
     supply: u64,
@@ -36,64 +35,62 @@ fn issue_token(
     let issuer = account!("issuer");
     let t = Tokens::push_from(chain, issuer);
     let id = t.create(4.try_into().unwrap(), supply.into()).get()?;
-    let nft = t.getToken(id).get()?.unwrap().nft;
-    // The NFT arrives directly unless the account takes NFTs by hand.
-    if Nft::push(chain).getNft(nft).get()?.unwrap().owner != issuer {
-        Nft::push_from(chain, issuer).debit(nft, "".into()).get()?;
-    }
     t.mint(id, supply.into(), "".into()).get()?;
-    if unrecallable {
+    if unrecallable || immutable {
         t.setTokenConf(id, 0, true).get()?;
     }
     if immutable {
-        Nft::push_from(chain, issuer).burn(nft).get()?;
+        t.setTokenConf(id, 1, true).get()?;
+        t.setTokenConf(id, 2, true).get()?;
+        assert_eq!(t.getToken(id).get()?.unwrap().flags & FIRM_SETTINGS, FIRM_SETTINGS);
     }
     Ok(id)
 }
-/// Gives `user` `n` of a token in its trading balance: the issuer pays the
-/// user's wallet (which accepts the token), and the user deposits it with
-/// the one transfer a deposit is. The exchange must have offered the token.
-fn fund(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<(), Error> {
+/// The issuer pays `n` of a token into `user`'s own balance: the user
+/// accepts the token (its issuer's terms) and lets deposits land.
+fn pay(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<(), Error> {
     let issuer = account!("issuer");
-    Wrapper::push_from(chain, user).offer(token).get()?;
+    Tokens::push_from(chain, user).accept(token).get()?;
     Tokens::push_from(chain, user).setState(token, 1).get()?;
     Tokens::push_from(chain, issuer)
-        .transfer(
-            token,
-            Address::own(issuer),
-            Address::own(user),
-            n.into(),
-            "".into(),
-            vec![],
-            false,
-        )
-        .get()?;
-    Tokens::push_from(chain, user)
-        .transfer(
-            token,
-            Address::own(user),
-            funds_of(user),
-            n.into(),
-            "deposit".into(),
-            vec![],
-            false,
-        )
-        .get()?;
-    Ok(())
+        .transfer(token, Address::own(issuer), Address::own(user), n.into(), "".into(), vec![], 0, 0)
+        .get()
 }
-/// Takes `n` out of the user's trading balance, back to its wallet.
+/// A deposit: the ONE transfer of the user's from its own balance into its
+/// trading balance, stating the terms the exchange offers (what a wallet
+/// showed the user is what the ledger enforces).
+fn deposit(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<(), Error> {
+    Tokens::push_from(chain, user)
+        .transfer(token, Address::own(user), funds_of(user), n.into(), "deposit".into(), vec![], 0, FUNDS_TERMS)
+        .get()
+}
+/// Gives `user` `n` of a token in its trading balance: the exchange comes
+/// to hold the token (`offer`), the issuer pays the user's wallet, and the
+/// user deposits it.
+fn fund(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<(), Error> {
+    Wrapper::push_from(chain, user).offer(token).get()?;
+    pay(chain, user, token, n)?;
+    deposit(chain, user, token, n)
+}
+/// Takes `n` out of the user's trading balance, back to its wallet: the
+/// user's own transfer.
 fn withdraw(chain: &Chain, user: AccountNumber, token: u32, n: u64) -> Result<(), Error> {
     Tokens::push_from(chain, user)
-        .transfer(
-            token,
-            funds_of(user),
-            Address::own(user),
-            n.into(),
-            "withdraw".into(),
-            vec![],
-            false,
-        )
+        .transfer(token, funds_of(user), Address::own(user), n.into(), "withdraw".into(), vec![], 0, 0)
         .get()
+}
+/// The issuer takes `n` of its token out of an address by its right (what
+/// was `recall`): an ordinary transfer to the token's retired address.
+fn recall(chain: &Chain, token: u32, from: Address, n: u64) -> Result<(), Error> {
+    let issuer = account!("issuer");
+    let retired = Address { trustee: issuer, beneficiary: issuer, kind: KIND_RETIRED, tag: String::new() };
+    Tokens::push_from(chain, issuer)
+        .transfer(token, from, retired, n.into(), "issuer recall".into(), vec![], 0, 0)
+        .get()
+}
+/// What a book owes `user` in a token it could not pay (OwedTable).
+fn owed(chain: &Chain, user: AccountNumber, market: u64, token: u32) -> u64 {
+    chain.open::<_, OwedTable>().get_index_pk().get(&(user, market, token)).map_or(0, |o| o.amount)
 }
 /// The user's trading balance, as the ledger tells the user.
 fn held(chain: &Chain, user: AccountNumber, token: u32) -> u64 {
@@ -101,6 +98,7 @@ fn held(chain: &Chain, user: AccountNumber, token: u32) -> u64 {
         .getEscrow(token, funds_of(user))
         .get()
         .unwrap()
+        .amount
         .value
 }
 fn setup(chain: &Chain, immutable: bool) -> Result<Fixture, Error> {
@@ -154,11 +152,13 @@ fn state(chain: &Chain) -> Value {
         // with its declared `getEscrow`.
         "ledger_settings":chain.open::<_,tokens2::tables::tables::SettingsTable>().get_index_pk().iter().collect::<Vec<_>>(),
         "ledger_tokens":chain.open::<_,tokens2::tables::tables::TokenTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "ledger_records":chain.open::<_,tokens2::tables::tables::RecordTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "ledger_escrows":chain.open::<_,tokens2::tables::tables::EscrowTable>().get_index_pk().iter().collect::<Vec<_>>(),
-        "ledger_pending":chain.open::<_,tokens2::tables::tables::PendingTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_totals":chain.open::<_,tokens2::tables::tables::TotalsTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_addresses":chain.open::<_,tokens2::tables::tables::AddressTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_offers":chain.open::<_,tokens2::tables::tables::OfferTable>().get_index_pk().iter().collect::<Vec<_>>(),
+        "ledger_holders":chain.open::<_,tokens2::tables::tables::HolderTable>().get_index_pk().iter().collect::<Vec<_>>(),
         "escrow":chain.open::<_,EscrowTable>().get_index_pk().iter().collect::<Vec<_>>()
         ,"offered":chain.open::<_,OfferedTable>().get_index_pk().iter().collect::<Vec<_>>()
+        ,"owed":chain.open::<_,OwedTable>().get_index_pk().iter().collect::<Vec<_>>()
         ,"stop_pool":chain.open::<_,StopPoolTable>().get_index_pk().iter().collect::<Vec<_>>()
         ,"stop_book":chain.open::<_,StopBookTable>().get_index_pk().iter().collect::<Vec<_>>()
         ,"stop_position":chain.open::<_,StopPositionTable>().get_index_pk().iter().collect::<Vec<_>>()
@@ -185,6 +185,7 @@ fn native_market_balance(chain: &Chain, market: u64, token: u32) -> u64 {
         .getEscrow(token, book_of(market))
         .get()
         .unwrap()
+        .amount
         .value
 }
 fn audit(chain: &Chain) {
@@ -457,6 +458,11 @@ fn audit_with_deficits(chain: &Chain, deficits: &[(u64, u32, u64)]) {
                 .or_default() += p.incoming as u128;
         }
     }
+    // What a book owes in a token it could not pay stays in the book.
+    for o in chain.open::<_, OwedTable>().get_index_pk().iter() {
+        assert!(o.amount > 0);
+        *cash.entry((o.market, o.token)).or_default() += o.amount as u128;
+    }
     let mut own: BTreeMap<u32, u64> = BTreeMap::new();
     for ((market, token), expected) in cash {
         let actual = native_market_balance(chain, market, token);
@@ -720,11 +726,11 @@ fn proceeds_land_in_the_trading_balance(
         0,
         "nothing was paid to the account's own balance"
     );
-    // What an escrow holds is told by the exchange to its own query service
-    // and to nobody else, the account itself included (the account asks
-    // the ledger, or the query service on the exchange's own host).
-    rejects!(chain, Wrapper::push_from(&chain, user).heldFor(user, f.quote));
-    rejects!(chain, Wrapper::push_from(&chain, user).bookFunds(f.market, f.quote));
+    // What an address holds is told by the ledger to its trustee (and the
+    // trustee's own query service, `exchange+1`), to its beneficiary, and
+    // to nobody else: another account is refused.
+    assert!(Tokens::push_from(&chain, account!("bob")).getEscrow(f.quote, funds_of(user)).trace.error.is_some());
+    assert!(Tokens::push_from(&chain, user).getEscrow(f.quote, book_of(f.market)).trace.error.is_some());
     // The proceeds are the user's to withdraw with their own transfer (an
     // account's own act lands in its balance whatever it says of deposits).
     withdraw(&chain, user, f.quote, result.1)?;
@@ -1014,20 +1020,14 @@ fn recalled_old_spot_book_cannot_drain_new_guaranteed_market(chain: Chain) -> Re
             .margin_enabled,
         Some(false)
     );
-    t.recall(
-        f.quote,
-        book_of(f.market),
-        100_000_000_u64.into(),
-        "issuer recall".into(),
-    )
-    .get()?;
+    recall(&chain, f.quote, book_of(f.market), 100_000_000)?;
     let deficits = [(f.market, f.quote, 100_000_000)];
     audit_with_deficits(&chain, &deficits);
-    // Sealing these token contracts cannot retrospectively certify old books.
+    // Making these tokens firm cannot retrospectively certify old books.
     for token in [f.base, f.quote] {
-        t.setTokenConf(token, 0, true).get()?;
-        let admin = t.getToken(token).get()?.unwrap().nft;
-        Nft::push_from(&chain, issuer).burn(admin).get()?;
+        for right in 0..3 {
+            t.setTokenConf(token, right, true).get()?;
+        }
     }
     let lender = Wrapper::push_from(&chain, account!("lender"));
     let before = state(&chain);
@@ -1154,29 +1154,7 @@ fn offer_opens_a_token_to_deposits_once_and_writes_nothing_else(chain: Chain) ->
     chain.new_account(alice)?;
     let token = issue_token(&chain, 1_000_000, true, true)?;
     let tokens = Tokens::push_from(&chain, alice);
-    tokens.setState(token, 1).get()?;
-    Tokens::push_from(&chain, issuer)
-        .transfer(
-            token,
-            Address::own(issuer),
-            Address::own(alice),
-            1_000_u64.into(),
-            "".into(),
-            vec![],
-            false,
-        )
-        .get()?;
-    let deposit = |n: u64| {
-        tokens.transfer(
-            token,
-            Address::own(alice),
-            funds_of(alice),
-            n.into(),
-            "deposit".into(),
-            vec![],
-            false,
-        )
-    };
+    pay(&chain, alice, token, 1_000)?;
     let offers = || {
         (
             Tokens::push(&chain)
@@ -1192,7 +1170,16 @@ fn offer_opens_a_token_to_deposits_once_and_writes_nothing_else(chain: Chain) ->
     assert_eq!(offers(), (None, None));
     // Before the exchange offers the token nobody can deposit it: the
     // token service refuses, in its own words.
-    let refused = deposit(400);
+    let refused = Tokens::push_from(&chain, alice).transfer(
+        token,
+        Address::own(alice),
+        funds_of(alice),
+        400_u64.into(),
+        "deposit".into(),
+        vec![],
+        0,
+        0,
+    );
     assert!(
         refused
             .trace
@@ -1201,16 +1188,23 @@ fn offer_opens_a_token_to_deposits_once_and_writes_nothing_else(chain: Chain) ->
         "{:?}",
         refused.trace.error_text()
     );
-    // Anybody may make the exchange offer an existing token.
+    // Anybody may make the exchange hold an existing token. It accepts the
+    // token (a trustee holds only what it accepted) and offers trading
+    // balances; a book's kind is NOT offered: only the exchange opens one.
     Wrapper::push_from(&chain, alice).offer(token).get()?;
-    assert_eq!(offers(), (Some(26), Some(25)));
+    assert_eq!(offers(), (Some(FUNDS_TERMS), None));
+    assert!(
+        Tokens::push_from(&chain, crate::SERVICE).getEscrow(token, Address::own(crate::SERVICE)).get()?.exists,
+        "the exchange has accepted the token: its own balance row is there"
+    );
     let once = state(&chain);
-    // It wrote the two offers, the exchange's own note that it made them
-    // (so that the next call asks the ledger nothing), and nothing else.
+    // It wrote the offer, the exchange's acceptance, the exchange's own
+    // note that it made them (so that the next call asks the ledger
+    // nothing), and nothing else.
     assert_eq!(once["offered"].as_array().unwrap().len(), 1);
     for table in [
         "market", "pool", "book", "maker", "loan", "loanbook", "borrower", "lender", "lp",
-        "escrow", "stop_pool", "stop_book", "stop_position", "stop_batch",
+        "escrow", "owed", "stop_pool", "stop_book", "stop_position", "stop_batch",
     ] {
         assert!(once[table].as_array().unwrap().is_empty(), "{table}");
     }
@@ -1228,7 +1222,7 @@ fn offer_opens_a_token_to_deposits_once_and_writes_nothing_else(chain: Chain) ->
         .is_some());
     assert_eq!(state(&chain), once);
     // Now a deposit lands, and stays the depositor's to take back.
-    deposit(400).get()?;
+    deposit(&chain, alice, token, 400)?;
     assert_eq!(held(&chain, alice, token), 400);
     withdraw(&chain, alice, token, 400)?;
     assert_eq!(held(&chain, alice, token), 0);
@@ -1289,6 +1283,9 @@ mod review_reproduction_tests;
 
 #[path = "review1_tests.rs"]
 mod review1_tests;
+
+#[path = "token_safety_tests.rs"]
+mod token_safety_tests;
 
 #[path = "candle_native_tests.rs"]
 mod candle_native_tests;

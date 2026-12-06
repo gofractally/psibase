@@ -48,6 +48,9 @@ pub struct Context<'a> {
     pub other: Option<&'a Token>,
     /// The user has an armed stop at this market, side and trigger.
     pub joins_a_stop: bool,
+    /// The ticket would pay the user a token they have no trading
+    /// balance of (known only for this app's own view).
+    pub new_token: bool,
 }
 
 type Fallible<T> = Result<T, String>;
@@ -221,6 +224,17 @@ pub fn spends<'a>(draft: &Draft, market: Option<&'a Market>) -> Option<&'a Token
     }
 }
 
+/// The token an order pays into the trading balance, where it is one
+/// the user may never have held: what is bought, and what a loan advances.
+pub fn receives<'a>(draft: &Draft, market: Option<&'a Market>) -> Option<&'a Token> {
+    let m = market?;
+    match draft.kind.as_str() {
+        "market" | "limit" | "stop" => Some(if draft.side { &m.base } else { &m.quote }),
+        "borrow" => Some(if draft.side { &m.quote } else { &m.base }),
+        _ => None,
+    }
+}
+
 /// What a ticket's button says.
 pub fn action(draft: &Draft, market: Option<&Market>) -> String {
     let base = market.map_or("", |m| m.base.symbol.as_str());
@@ -252,7 +266,15 @@ pub fn action(draft: &Draft, market: Option<&Market>) -> String {
 /// A ticket read in full: what it would do and what it sends, or why it
 /// cannot be sent.
 pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
-    let done = |lines: Vec<Line>, amount: String, send: Send| Ok(Plan { lines, action: action(draft, context.market), amount, send });
+    let done = |mut lines: Vec<Line>, amount: String, send: Send| {
+        // ACCEPTANCE IS SAID HERE: the first order that would leave the
+        // user holding a token at the exchange says what holding it
+        // there means, before it is sent.
+        if let Some(token) = receives(draft, context.market).filter(|_| context.new_token) {
+            lines.push(line("New token", crate::logic::new_token_text(token)));
+        }
+        Ok(Plan { lines, action: action(draft, context.market), amount, send })
+    };
     match draft.kind.as_str() {
         "market" => {
             let m = open_market(context)?;
@@ -487,6 +509,9 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
             if base.id == quote.id {
                 return Err("Choose two different tokens.".to_string());
             }
+            if let Some(refused) = [base, quote].into_iter().find(|t| !t.refused.is_empty()) {
+                return Err(crate::logic::not_held_text(refused));
+            }
             let lot = committed(atoms(&draft.lot, base.precision, "Smallest order", false)?, "Smallest order")?;
             let step = atoms(&draft.price, quote.precision, "Price step", false)?;
             let scale = 10u128.pow(base.precision as u32);
@@ -504,6 +529,7 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
                     line("Smallest order", with(lot as u128, base)),
                     line("Price step", with(step, quote)),
                     line("Funded from", "your trading balances of the two tokens"),
+                    line("Margin and lending", crate::logic::margin_text(base, quote)),
                 ],
                 plain(base_reserve as u128, base.precision),
                 Send::Action("create", psio::to_pssz(&(base.id, quote.id, base_reserve, quote_reserve, lot, tick))),
@@ -512,6 +538,9 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
         "deposit" | "withdraw" => {
             let token = context.token.ok_or_else(|| format!("there is no token {}", draft.token))?;
             let deposit = draft.kind == "deposit";
+            if deposit && !token.refused.is_empty() {
+                return Err(crate::logic::not_held_text(token));
+            }
             let units = amount_of(&draft.amount, token.precision, "Amount", if deposit { None } else { context.available })? as u64;
             let (wallet, trading) = ("your wallet balance", "your trading balance at the exchange");
             done(
@@ -520,6 +549,14 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
                     line("From", if deposit { wallet } else { trading }),
                     line("To", if deposit { trading } else { wallet }),
                     line("Asked by", "your client: the transfer is the wallet's, in one transaction"),
+                    line(
+                        "Held on these terms",
+                        if deposit {
+                            "you and the exchange take from your trading balance; nobody else pays into it or takes from it"
+                        } else {
+                            "your wallet takes a token it has accepted; accept it there first if you never held it"
+                        },
+                    ),
                 ],
                 plain(units as u128, token.precision),
                 if deposit { Send::Deposit { token: token.id, units } } else { Send::Withdraw { token: token.id, units } },
@@ -700,7 +737,7 @@ pub fn form(draft: &Draft, context: &Context, signed_in: bool) -> Form {
                 field("lot", "Smallest order (base)", "", m.map_or("0.0001".to_string(), |m| m.min_size.replace(',', "")), ""),
                 field("price", "Price step (quote)", "", m.map_or("1".to_string(), |m| m.price_step.replace(',', "")), ""),
             ];
-            form.note = "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. You can create an independent market even when the same pair is already listed. Margin is available when the tokens are eligible.".to_string();
+            form.note = "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. The same pair may be listed more than once. Margin needs tokens whose issuers gave up taking, freezing and cancelling them. A token run by its issuer's contract cannot be listed.".to_string();
         }
         "deposit" | "withdraw" => {
             let deposit = draft.kind == "deposit";
@@ -713,9 +750,9 @@ pub fn form(draft: &Draft, context: &Context, signed_in: bool) -> Form {
             let symbol = context.token.map(|t| t.symbol.as_str()).or(if draft.token == 0 { m.map(|m| m.quote.symbol.as_str()) } else { None }).unwrap_or("");
             form.fields = vec![field("token", "Token number", "", token, "a token's number"), field("amount", "Amount", symbol, String::new(), "0.00")];
             form.note = if deposit {
-                "Move tokens from your wallet into your trading balance: what the exchange holds for you."
+                "Move tokens from your wallet into your trading balance: what the exchange holds for you. Taking them back is your own transfer: it does not wait on the exchange."
             } else {
-                "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan."
+                "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan. A token you were paid here and never held must be accepted in your wallet first."
             }
             .to_string();
         }
@@ -755,8 +792,8 @@ mod tests {
     fn btc_usd() -> Market {
         finish(Market {
             id: 7,
-            base: Token { id: 2, symbol: "BTC".to_string(), precision: 8 },
-            quote: Token { id: 3, symbol: "USD".to_string(), precision: 4 },
+            base: Token { id: 2, symbol: "BTC".to_string(), precision: 8, ..Default::default() },
+            quote: Token { id: 3, symbol: "USD".to_string(), precision: 4, ..Default::default() },
             base_lot: 10_000, // 0.0001 BTC
             quote_tick: 1,    // 1 USD a BTC
             x: 200_000_000,   // 2 BTC

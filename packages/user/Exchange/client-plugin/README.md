@@ -167,7 +167,13 @@ the stream ended and is being asked for again.
 - **Funds.** `deposit` and `withdraw` are one transaction each, whose
   transfer the WALLET's plugin adds (`deposit_into` / `withdraw_from`): it
   crosses apps, so the user is asked by their client. A first deposit of a
-  token also carries the exchange's `offer`. What the exchange pays
+  token also carries the exchange's `offer` (the exchange accepts the token
+  and offers trading balances in it); a token the exchange does not hold
+  (cancelled, or run by its issuer's contract) is refused before the wallet
+  is asked. A token the user was PAID here and never held must be accepted
+  in the wallet before it can be withdrawn: the ticket of the order says so
+  ("New token"), and a withdrawal the ledger refuses for it is answered in
+  those words. What the exchange pays
   (proceeds, refunds, claims) is in the trading balance, `funds(tokens)`,
   not in the wallet's balance: the wallet shows it as held by the exchange,
   to withdraw. `wallet_balance` asks the wallet's plugin, which asks the
@@ -201,10 +207,13 @@ the stream ended and is being asked for again.
 | deposit, withdraw | `place` (`deposit`, `withdraw`) | Funds: `d`, `w` | X7, X8 |
 | collect everything | `settle_all(cursor)` until `next` is empty | Mine or Funds: `e` | X6, X9 |
 | the user's history at the exchange, the newest first (`market` 0: every market) | `history(market, page)`; a new row comes whole by the event `history_added(row)` | Funds: `h`; in it `o` older, `h` back | native tests, X10, page.mjs |
-| the escrow types the exchange holds funds under, named (16 "Trading balance"; 17 "A book's funds", never a user's): for ANY caller | `account_kinds()` | — (the wallet asks) | native test, X10 |
+| the kinds of address the exchange holds funds at, named (16 "Trading balance"; 17 "A book's funds", never a user's): for ANY caller | `account_kinds()` | — (the wallet asks) | native test, X10 |
 | whether news of the chain is arriving: the head block heard of, the block what is held is as of, how long ago the node was heard from, `fresh` / `behind` / `stalled` / `off` | `liveness()`; the event `head_changed(head, stalled)` | the footer's line, on every screen | native tests, X10, page.mjs |
 | who, which market, as of which block | `summary()`, `card()` | the tabs' line; the landing page's card | X1 |
 | what the user's orders, stops and loans of a market keep committed, per token | `reserved(market)` (the first hundred rows of each list; `more` where a list has more) | (the web page's Assets) | `logic.rs`, the page's browser test |
+| a token: its issuer, whether it is firm (margin), why the exchange does not hold it | `token(id)` (`issuer`, `firm`, `refused`) | the Create market and Deposit tickets say it | native tests; `token_safety_tests.rs` |
+| a trading balance: whether there is one, whether its token's issuer froze it | `funds(tokens)` (`opened`, `frozen`; a frozen one says so in `held_text`) | Funds | native tests; `token_safety_tests.rs` |
+| a payout a book could not make and owes | listed by `settle_all` (the service's `collect`); the history rows "Payout held back", "Held payout collected" | Mine or Funds: `e` | native test; `token_safety_tests.rs` |
 | whether the exchange takes deposits of a token; having it take them | `offered(token)`, `offer(token)` | (a deposit made by this plugin offers by itself; the web page asks before it links to the wallet) | the page's browser test; the service's `offer` tests |
 
 Events to views: `market_changed(market)`, `book_changed(market)`,

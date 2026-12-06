@@ -253,7 +253,7 @@ const base = () => details.base.id;
 const quote = () => details.quote.id;
 const own = (account) => ({ trustee: account, beneficiary: account, kind: 0, tag: "" });
 const trading = (account) => ({ trustee: "exchange", beneficiary: account, kind: 16, tag: "" });
-const transfer = (sender, token, from, to, units) => ({ sender, service: "tokens2", method: "transfer", data: { token_id: token, from, to, amount: { value: units }, memo: "page test", data: "", requireAck: false } });
+const transfer = (sender, token, from, to, units) => ({ sender, service: "tokens2", method: "transfer", data: { token_id: token, from, to, amount: { value: units }, memo: "page test", data: "", flags: 0, terms: 0 } });
 const ticks = () => BigInt(details.price_ticks);
 
 /** Decimal text of `units` of a token (a test's own writing of an amount). */

@@ -101,9 +101,15 @@ token and amount, and says so:
     https://tokens2.<root>/deposit?custodian=exchange&kind=16&token=<id>&amount=<decimal>&return=<this page, at the open market>
     https://tokens2.<root>/withdraw?...
 
-Before sending a user to deposit a token the exchange has not offered, the
-page has the exchange make its offer (`offered` / `offer` of the plugin: the
-wallet's page refuses otherwise). The wallet's page (`/deposit`, `/withdraw`:
+Before sending a user to deposit a token the exchange does not hold yet,
+the page has the exchange take it (`offered` / `offer` of the plugin: the
+exchange accepts the token and offers trading balances in it; the wallet's
+page refuses otherwise). A token the exchange does not hold at all (a
+cancelled one, one run by its issuer's contract) is refused there in words
+and the user is not sent to the wallet. A token the user was paid at the
+exchange and never held must be accepted in the wallet before it can be
+withdrawn: the order's ticket says so (the estimate's "New token" line),
+and the wallet's own page is where it is accepted. The wallet's page (`/deposit`, `/withdraw`:
 Tokens2 `ui/src/pages/custody.tsx`) reads those five parts and nothing else,
 says from the chain who will hold the funds and on what terms, and moves
 nothing until the user presses its own button; what was sent to the user and
