@@ -22,6 +22,7 @@
 pub use exchange_client_api as api;
 
 pub mod act;
+pub mod grant;
 pub mod live;
 pub mod logic;
 pub mod own;
@@ -82,6 +83,9 @@ pub struct Balance {
     /// There is a trading balance of the token (it may hold nothing).
     pub opened: bool,
     pub frozen: bool,
+    /// What markets owe the user in it: kept to be paid, written down.
+    pub owed: u64,
+    pub short: u64,
 }
 table!(Balance, transient, u32, |row| row.token.id);
 
@@ -516,7 +520,7 @@ thread_local! {
     static TOKENS: RefCell<std::collections::BTreeMap<u32, Token>> = RefCell::new(Default::default());
 }
 
-async fn token_of(id: u32) -> Result<Option<Token>> {
+pub(crate) async fn token_of(id: u32) -> Result<Option<Token>> {
     if let Some(token) = TOKENS.with(|t| t.borrow().get(&id).cloned()) {
         return Ok(Some(token));
     }
@@ -536,7 +540,8 @@ struct Gathered {
     other: Option<Token>,
     available: Option<u128>,
     joins_a_stop: bool,
-    new_token: bool,
+    gate: Option<act::Gate>,
+    wallet: Option<u128>,
 }
 
 /// A draft with the tokens it names as numbers: what was typed is read
@@ -566,33 +571,16 @@ async fn gather(draft: &Draft) -> Result<Gathered> {
     // The balance a ticket spends from, where somebody is signed in: what
     // is held of it, or one read (it is then kept by events).
     let spent = ticket::spends(draft, market.as_ref()).cloned().or(if draft.kind == "withdraw" { token.clone() } else { None });
-    // And the token it would pay the user, where that may be one they
-    // never held: whether it is new to their trading balance.
-    let paid = ticket::receives(draft, market.as_ref()).cloned();
-    let (mut available, mut new_token) = (None, false);
-    if own_view().is_ok() {
-        // What is not held yet is read in ONE query, and then kept.
-        let table = Table::<Balance>::new();
-        let mut known = std::collections::BTreeMap::new();
-        let mut missing = Vec::new();
-        for token in [&spent, &paid].into_iter().flatten() {
-            match table.get(&token.id).await? {
-                Some(held) => {
-                    known.insert(token.id, (held.held, held.opened));
-                }
-                None if !missing.contains(&token.id) => missing.push(token.id),
-                None => {}
-            }
-        }
-        if !missing.is_empty() {
-            for read in act::funds(missing).await.unwrap_or_default() {
-                known.insert(read.token.id, (read.held, read.opened));
-            }
-        }
-        available = spent.as_ref().and_then(|t| known.get(&t.id)).map(|(held, _)| *held as u128);
-        // (The user's own position: for this app's own view only, as
-        // `own_view` held above; unknown is not said to be new.)
-        new_token = paid.as_ref().and_then(|t| known.get(&t.id)).is_some_and(|(_, opened)| !opened);
+    // A ticket of a token whose terms the user has not accepted is not
+    // read any further: it is the terms' link.
+    let gate = act::gate(&draft.kind, market.as_ref(), token.as_ref(), other.as_ref()).await;
+    let held_back = gate.as_ref().is_some_and(|g| matches!(g.seen, grant::Seen::NotAccepted | grant::Seen::Rejected));
+    let mut available = None;
+    if let (Some(spent), Ok(_), false) = (&spent, own_view(), held_back) {
+        available = match Table::<Balance>::new().get(&spent.id).await? {
+            Some(held) => Some(held.held as u128),
+            None => act::funds(vec![spent.id]).await.ok().and_then(|found| found.first().map(|f| f.held as u128)),
+        };
     }
     // Whether the user already has a stop there changes the minimum: it is
     // the user's position, so it is looked at for this app's own view
@@ -607,7 +595,39 @@ async fn gather(draft: &Draft) -> Result<Gathered> {
         }
         _ => false,
     };
-    Ok(Gathered { market, token, other, available, joins_a_stop, new_token })
+    // What the wallet holds of the token a deposit takes or an order
+    // spends, where the user lets the exchange read it: for this app's own
+    // view, on the device (`grant`).
+    let wallet = match (own_view(), if draft.kind == "deposit" { token.as_ref() } else { spent.as_ref() }) {
+        (Ok(_), Some(of)) if !held_back && draft.kind != "withdraw" => grant::balance(of.id).await.map(u128::from),
+        _ => None,
+    };
+    Ok(Gathered { market, token, other, available, joins_a_stop, gate, wallet })
+}
+
+/// A page of markets as the node gave it, for this app's own view: the
+/// user's markets first and each marked, WORKED OUT HERE from what the user
+/// lets the exchange read (`grant::mark`). The node is asked nothing more.
+async fn yours_first(mut page: Connection<Market>) -> Connection<Market> {
+    if own_view().is_err() {
+        return page;
+    }
+    let mut trading = std::collections::BTreeSet::new();
+    for edge in &page.edges {
+        for token in [edge.node.base.id, edge.node.quote.id] {
+            if let Ok(Some(held)) = Table::<Balance>::new().get(&token).await {
+                if held.held > 0 {
+                    trading.insert(token);
+                }
+            }
+        }
+    }
+    let mut markets: Vec<Market> = page.edges.iter().map(|e| e.node.clone()).collect();
+    grant::mark(&mut markets, &|token| trading.contains(&token)).await;
+    // (Each row keeps its own cursor: a row is still found by its market.)
+    let cursors: std::collections::BTreeMap<u64, String> = page.edges.iter().map(|e| (e.node.id, e.cursor.clone())).collect();
+    page.edges = markets.into_iter().map(|node| pcp::Edge { cursor: cursors.get(&node.id).cloned().unwrap_or_default(), node }).collect();
+    page
 }
 
 impl Gathered {
@@ -618,7 +638,8 @@ impl Gathered {
             token: self.token.as_ref(),
             other: self.other.as_ref(),
             joins_a_stop: self.joins_a_stop,
-            new_token: self.new_token,
+            gate: self.gate.as_ref().map(|g| (&g.token, g.seen)),
+            wallet: self.wallet,
         }
     }
 }
@@ -638,6 +659,23 @@ async fn own_list<T>(list: &str, market: u64, page: &Page, row: impl Fn(&Market,
 
 impl ApiHandler for Exchange {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        Ok(())
+    }
+
+    async fn access(&self) -> Result<api::Access> {
+        own_view()?;
+        Ok(grant::access().await)
+    }
+    async fn grant(&self) -> Result<api::Access> {
+        own_view()?;
+        let access = grant::ask().await;
+        emit().access_changed();
+        Ok(access)
+    }
+    async fn at(&self, origin: String) -> Result<()> {
+        logic::set_origin(&origin);
+        // (Tokens answered before were given the site and the path.)
+        TOKENS.with(|t| t.borrow_mut().clear());
         Ok(())
     }
 
@@ -679,7 +717,7 @@ impl ApiHandler for Exchange {
             }
         }
         let mut found = found.into_iter();
-        Ok(connection_of(&data["markets"], number(&block), after.is_some(), |_| found.next()))
+        Ok(yours_first(connection_of(&data["markets"], number(&block), after.is_some(), |_| found.next())).await)
     }
 
     async fn enter(&self, market: u64, page: Page) -> Result<api::Entered> {
@@ -698,7 +736,7 @@ impl ApiHandler for Exchange {
             }
         }
         let mut found = found.into_iter();
-        let markets = connection_of(&data["markets"], number(&block), false, |_| found.next());
+        let markets = yours_first(connection_of(&data["markets"], number(&block), false, |_| found.next())).await;
         let opened = if data["market"].is_object() { Some(opened(wanted, &data, &block).await?) } else { None };
         Ok(api::Entered { markets, opened })
     }
@@ -893,19 +931,19 @@ impl ApiHandler for Exchange {
         act::one("create", psio::to_pssz(&(base, quote, base_amount, quote_amount, base_lot, quote_tick))).await
     }
     async fn trade(&self, market: u64, sell_base: bool, amount: u64, min_output: u64, max_events: u32) -> Result<Receipt> {
-        act::one("trade", psio::to_pssz(&(market, sell_base, amount, min_output, max_events))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "trade", psio::to_pssz(&(market, sell_base, amount, min_output, max_events))).await
     }
     async fn limit(&self, market: u64, bid: bool, price: u64, amount: u64) -> Result<Receipt> {
-        act::one("limit", psio::to_pssz(&(market, bid, price, amount))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "limit", psio::to_pssz(&(market, bid, price, amount))).await
     }
     async fn cancel(&self, market: u64, bid: bool, price: u64) -> Result<Receipt> {
-        act::one("cancel", psio::to_pssz(&(market, bid, price))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "cancel", psio::to_pssz(&(market, bid, price))).await
     }
     async fn settle(&self, market: u64, bid: bool, price: u64) -> Result<Receipt> {
-        act::one("settle", psio::to_pssz(&(market, bid, price))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "settle", psio::to_pssz(&(market, bid, price))).await
     }
     async fn stop(&self, market: u64, sell_base: bool, trigger: u64, amount: u64) -> Result<Receipt> {
-        act::one("stop", psio::to_pssz(&(market, sell_base, trigger, amount))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "stop", psio::to_pssz(&(market, sell_base, trigger, amount))).await
     }
     async fn cancel_stop(&self, generation: u64) -> Result<Receipt> {
         act::one("cancelstop", psio::to_pssz(&(generation,))).await
@@ -914,34 +952,34 @@ impl ApiHandler for Exchange {
         act::one("claimstop", psio::to_pssz(&(generation,))).await
     }
     async fn borrow(&self, market: u64, long: bool, price: u64, units: u64) -> Result<Receipt> {
-        act::one("borrow", psio::to_pssz(&(market, long, price, units))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "borrow", psio::to_pssz(&(market, long, price, units))).await
     }
     async fn repay(&self, market: u64, long: bool, price: u64, units: u64) -> Result<Receipt> {
-        act::one("repay", psio::to_pssz(&(market, long, price, units))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "repay", psio::to_pssz(&(market, long, price, units))).await
     }
     async fn claim(&self, market: u64, long: bool, price: u64) -> Result<Receipt> {
-        act::one("claim", psio::to_pssz(&(market, long, price))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "claim", psio::to_pssz(&(market, long, price))).await
     }
     async fn lend(&self, market: u64, base: bool, amount: u64) -> Result<Receipt> {
-        act::one("lend", psio::to_pssz(&(market, base, amount))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "lend", psio::to_pssz(&(market, base, amount))).await
     }
     async fn unlend(&self, market: u64, base: bool, shares: u64) -> Result<Receipt> {
-        act::one("unlend", psio::to_pssz(&(market, base, shares))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "unlend", psio::to_pssz(&(market, base, shares))).await
     }
     async fn add_liquidity(&self, market: u64, shares: u64) -> Result<Receipt> {
-        act::one("addliq", psio::to_pssz(&(market, shares))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "addliq", psio::to_pssz(&(market, shares))).await
     }
     async fn remove_liquidity(&self, market: u64, shares: u64) -> Result<Receipt> {
-        act::one("remliq", psio::to_pssz(&(market, shares))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "remliq", psio::to_pssz(&(market, shares))).await
     }
     async fn liquidate(&self, market: u64, max_events: u32) -> Result<Receipt> {
-        act::one("liquidate", psio::to_pssz(&(market, max_events))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "liquidate", psio::to_pssz(&(market, max_events))).await
     }
     async fn renew(&self, market: u64) -> Result<Receipt> {
-        act::one("renew", psio::to_pssz(&(market,))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "renew", psio::to_pssz(&(market,))).await
     }
     async fn process(&self, market: u64) -> Result<Receipt> {
-        act::one("process", psio::to_pssz(&(market,))).await
+        act::in_market(market_of(market).await.ok().as_ref(), "process", psio::to_pssz(&(market,))).await
     }
     async fn estimate(&self, draft: Draft) -> Result<Estimate> {
         let draft = match named(&draft) {
@@ -957,12 +995,12 @@ impl ApiHandler for Exchange {
         let gathered = gather(&draft).await?;
         let plan = ticket::plan(&draft, &gathered.context()).map_err(Error::new)?;
         let mut receipt = match plan.send {
-            ticket::Send::Action(method, args) => act::one(method, args).await,
+            ticket::Send::Action(method, args) => act::in_market(gathered.market.as_ref(), method, args).await,
             ticket::Send::Deposit { token, units } => act::deposit(token, units, String::new()).await,
             ticket::Send::Withdraw { token, units } => act::withdraw(token, units, String::new()).await,
         }?;
         // The receipt names what the ticket's button said.
-        receipt.text = logic::receipt_text(&plan.action, receipt.block);
+        receipt.text = logic::receipt_text(&plan.action, receipt.block) + &receipt.note;
         act::sent(&receipt.text, &receipt.id).await;
         Ok(receipt)
     }
@@ -982,7 +1020,19 @@ impl ApiHandler for Exchange {
             token = if base > 0 { token_of(base).await.ok().flatten() } else { None };
             other = if quote > 0 { token_of(quote).await.ok().flatten() } else { None };
         }
-        let context = ticket::Context { market: market.as_ref(), token: token.as_ref(), other: other.as_ref(), ..Default::default() };
+        let gate = act::gate(&draft.kind, market.as_ref(), token.as_ref(), other.as_ref()).await;
+        let wallet = match (own_view(), draft.kind.as_str(), &token) {
+            (Ok(_), "deposit", Some(of)) => grant::balance(of.id).await.map(u128::from),
+            _ => None,
+        };
+        let context = ticket::Context {
+            market: market.as_ref(),
+            token: token.as_ref(),
+            other: other.as_ref(),
+            gate: gate.as_ref().map(|g| (&g.token, g.seen)),
+            wallet,
+            ..Default::default()
+        };
         // Whether somebody is signed in is said to this app's own view only.
         Ok(ticket::form(&draft, &context, !own_caller() || !host::user().is_empty()))
     }

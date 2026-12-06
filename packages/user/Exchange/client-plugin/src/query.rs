@@ -7,8 +7,8 @@ use exchange_client_api::{Market, Token};
 use serde_json::Value;
 
 /// A token's details, as every query asks for them.
-const TOKEN: &str = "id precision symbol issuer firm refused";
-const MARKET: &str = "id baseLot quoteTick x y k lpSupply vaultBase vaultQuote debtBase debtQuote lendingBase lendingQuote maturity marginEnabled legacyUnsupported baseFunded quoteFunded baseToken{id precision symbol issuer firm refused} quoteToken{id precision symbol issuer firm refused}";
+const TOKEN: &str = "id precision symbol issuer firm settings proxies mayProxy refused";
+const MARKET: &str = "id baseLot quoteTick x y k lpSupply vaultBase vaultQuote debtBase debtQuote lendingBase lendingQuote maturity marginEnabled legacyUnsupported baseFunded quoteFunded baseToken{id precision symbol issuer firm settings proxies mayProxy refused} quoteToken{id precision symbol issuer firm settings proxies mayProxy refused}";
 const PAGE_INFO: &str = "pageInfo{hasNextPage hasPreviousPage startCursor endCursor}";
 
 /// A cursor in a query: only what a cursor may be made of gets there.
@@ -129,7 +129,7 @@ pub fn funds(user: &str, tokens: &[u32]) -> Result<String, String> {
     }
     let ids: Vec<String> = tokens.iter().map(u32::to_string).collect();
     let details: Vec<String> = tokens.iter().map(|id| format!("t{id}: token(id:{id}){{{TOKEN}}}")).collect();
-    Ok(format!(r#"query{{funds(user:"{user}", tokenIds:[{}]){{token held opened frozen}} {}}}"#, ids.join(","), details.join(" ")))
+    Ok(format!(r#"query{{funds(user:"{user}", tokenIds:[{}]){{token held opened frozen owed short}} {}}}"#, ids.join(","), details.join(" ")))
 }
 
 /// Whether the exchange takes deposits of a token yet.
@@ -225,13 +225,19 @@ pub fn n64(v: &Value) -> u64 {
 pub fn token_of(v: &Value) -> Token {
     let id = n64(&v["id"]) as u32;
     let symbol = v["symbol"].as_str().unwrap_or("");
+    let issuer = v["issuer"].as_str().unwrap_or("").to_string();
+    let (settings, proxies, may_proxy) = (n64(&v["settings"]) as u8, n64(&v["proxies"]) as u8, n64(&v["mayProxy"]) as u8);
+    let shown = if symbol.is_empty() { format!("#{id}") } else { symbol.to_ascii_uppercase() };
     Token {
         id,
-        symbol: if symbol.is_empty() { format!("#{id}") } else { symbol.to_ascii_uppercase() },
         precision: n64(&v["precision"]).min(18) as u8,
-        issuer: v["issuer"].as_str().unwrap_or("").to_string(),
         firm: v["firm"] == true,
         refused: v["refused"].as_str().unwrap_or("").to_string(),
+        say: logic::issuer_say(&shown, &issuer, settings, proxies, may_proxy),
+        terms_url: logic::terms_url(&issuer, symbol, id),
+        proxied: may_proxy & 1 != 0,
+        symbol: shown,
+        issuer,
     }
 }
 

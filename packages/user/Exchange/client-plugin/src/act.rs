@@ -40,6 +40,37 @@ interface! {
     }
 }
 
+/// Why a ticket is held back, or what it is told, for a token's terms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gate {
+    pub token: crate::api::Token,
+    pub seen: crate::grant::Seen,
+}
+
+/// The first token of a ticket whose terms the signed-in user is not known
+/// to have accepted, and what is known. Asked for this app's own view
+/// only, and only of the tickets that put the user into a token
+/// (`ticket::asks_acceptance`). What is seen is read through the grant
+/// (`grant`), on the device.
+pub async fn gate(kind: &str, market: Option<&crate::api::Market>, token: Option<&crate::api::Token>, other: Option<&crate::api::Token>) -> Option<Gate> {
+    use crate::grant::Seen;
+    if own_view().is_err() || !crate::ticket::asks_acceptance(kind) {
+        return None;
+    }
+    let tokens: Vec<&crate::api::Token> = match kind {
+        "create_market" | "deposit" => [token, other].into_iter().flatten().collect(),
+        _ => market.map(|m| vec![&m.base, &m.quote]).unwrap_or_default(),
+    };
+    for token in tokens {
+        match crate::grant::acceptance(token.id).await {
+            Seen::Accepted => {}
+            Seen::Off => return None,
+            seen => return Some(Gate { token: token.clone(), seen }),
+        }
+    }
+    None
+}
+
 fn wallet() -> wallet::Proxy<Remote> {
     // (A decision of the user's may be awaited: no limit of this plugin's.)
     wallet::Proxy(Remote::new("tokens2").timeout(0))
@@ -52,7 +83,42 @@ fn receipt(applied: host::Applied) -> Receipt {
         let mut s = s.borrow_mut();
         s.floor = s.floor.max(block);
     });
-    Receipt { id: applied.id, block, text: logic::receipt_text("", block) }
+    Receipt { id: applied.id, block, text: logic::receipt_text("", block), note: String::new() }
+}
+
+/// One action of the exchange's in a market, and what follows from it.
+///
+/// A CANCELLED TOKEN: the ledger refuses whatever would move it until the
+/// market has taken note (`assess`, which anybody may send); the plugin
+/// sends it and the action again, once.
+///
+/// A TOKEN WHOSE ISSUER'S CONTRACT ANSWERS FOR ITS TRANSFERS: the service
+/// does not pay it in an action that moves anything else; it keeps it,
+/// and `collect` pays it. The plugin sends that `collect` right after, AS
+/// A TRANSACTION OF ITS OWN, so that a refusal by the issuer's contract
+/// fails that payment alone: the receipt's `note` says which happened.
+pub async fn in_market(market: Option<&crate::api::Market>, method: &str, args: Vec<u8>) -> Result<Receipt> {
+    let mut receipt = match one(method, args.clone()).await {
+        Err(refused) if refused.text().contains(logic::CANCELLED) && market.is_some() => {
+            one("assess", psio::to_pssz(&(market.map_or(0, |m| m.id),))).await?;
+            one(method, args).await?
+        }
+        other => other?,
+    };
+    let Some(market) = market else { return Ok(receipt) };
+    for token in [&market.base, &market.quote].into_iter().filter(|t| t.proxied) {
+        // What is kept for the user in it, as of this action's block.
+        let Some(kept) = funds(vec![token.id]).await.ok().and_then(|found| found.first().map(|f| f.owed)) else { continue };
+        if kept == 0 {
+            continue;
+        }
+        receipt.note.push_str(&match one("collect", psio::to_pssz(&(market.id, token.id))).await {
+            Ok(paid) => format!(" · {} paid in a transaction of its own (block {})", token.symbol, paid.block),
+            Err(refused) => format!(" · {} is kept for you: its payment was refused ({}). Collect proceeds tries again.", token.symbol, refused.text()),
+        });
+    }
+    receipt.text.push_str(&receipt.note);
+    Ok(receipt)
 }
 
 /// One action of the exchange's own, as one transaction.
@@ -99,10 +165,20 @@ pub async fn withdraw(token: u32, amount: u64, memo: String) -> Result<Receipt> 
     }
     let tx = host::open_transaction().await?;
     wallet().withdraw_from(tx.handle(), token, KIND_FUNDS, amount.to_string(), memo).await?;
-    // The token ledger pays an account only a token it has accepted (its
-    // issuer's terms): a user who was paid a token here that they never
-    // held is told where that is done. Nothing was moved.
-    let receipt = receipt(tx.submit().await.map_err(|refused| if refused.text().contains(logic::NOT_ACCEPTED) { Error::new(logic::ACCEPT_FIRST) } else { refused })?);
+    // The token ledger pays an account's own balance only a token whose
+    // terms the account accepted: where it refuses for that, the user is
+    // told where the terms are. Nothing was moved.
+    let applied = match tx.submit().await {
+        Ok(applied) => applied,
+        Err(refused) if refused.text().contains(logic::NOT_ACCEPTED) => {
+            return Err(match crate::token_of(token).await.ok().flatten() {
+                Some(details) => Error::new(logic::accept_to_withdraw(&details)),
+                None => refused,
+            })
+        }
+        Err(refused) => return Err(refused),
+    };
+    let receipt = receipt(applied);
     moved(token).await;
     Ok(receipt)
 }
@@ -112,6 +188,7 @@ pub async fn withdraw(token: u32, amount: u64, memo: String) -> Result<Receipt> 
 /// reads the trading balance again, at the block the transfer is in or
 /// later (never from the reply), and tells its views.
 async fn moved(token: u32) {
+    crate::grant::moved();
     if funds(vec![token]).await.is_ok() {
         crate::emit().funds_changed(token);
     }
@@ -144,19 +221,23 @@ pub async fn funds(tokens: Vec<u32>) -> Result<Vec<Funds>> {
         let token = query::token_of(details);
         let held = query::num(&row["held"]) as u64;
         let (opened, frozen) = (row["opened"] == true, row["frozen"] == true);
+        let (owed, short) = (query::num(&row["owed"]) as u64, query::num(&row["short"]) as u64);
         let table = Table::<Balance>::new();
         // What an event already brought to a later block stands.
         let kept = match table.get(&id).await? {
             Some(known) if known.block > block => known,
             _ => {
-                let fresh = Balance { token: token.clone(), held, block, opened, frozen };
+                let fresh = Balance { token: token.clone(), held, block, opened, frozen, owed, short };
                 table.put(&fresh).await?;
                 fresh
             }
         };
         found.push(Funds {
-            // (Said in the figure itself, so that every view shows it.)
-            held_text: logic::held_text(kept.held as u128, &kept.token) + if kept.frozen { " · frozen by the token's issuer" } else { "" },
+            // (Said beside the figure itself, so that every view shows it.
+            // What is owed is as this read found it, whatever is kept.)
+            held_text: logic::held_text(kept.held as u128, &kept.token) + &logic::held_note(&kept.token, frozen, owed, short),
+            owed,
+            short,
             token: kept.token,
             held: kept.held,
             block: kept.block,
@@ -247,7 +328,11 @@ pub async fn settle_all(cursor: String) -> Result<Settled> {
     let (data, _) = read(query::claims(&user, CLAIM_ROWS, &cursor).map_err(Error::new)?).await?;
     let rows = query::rows(&data["claims"]);
     let mut tx = host::transaction();
-    let mut claimed = 0;
+    let (mut claimed, mut in_one) = (0, 0);
+    // What a book kept for the user is collected in a transaction of its
+    // own each: the token's issuer's contract may refuse it, and must not
+    // fail the rest with it.
+    let mut apart = Vec::new();
     for (_, node) in &rows.rows {
         if query::num(&node["baseAmount"]) == 0 && query::num(&node["quoteAmount"]) == 0 {
             continue;
@@ -259,14 +344,25 @@ pub async fn settle_all(cursor: String) -> Result<Settled> {
             "settle" => tx.add("settle", psio::to_pssz(&(market, side, price))),
             "claim" => tx.add("claim", psio::to_pssz(&(market, side, price))),
             "claimstop" => tx.add("claimstop", psio::to_pssz(&(query::num(&node["generation"]) as u64,))),
-            // What a book owes in a token it could not pay when it fell
-            // due, and can now (the row's amounts are nothing until then).
-            "collect" => tx.add("collect", psio::to_pssz(&(market, query::num(&node["generation"]) as u32))),
+            "collect" => {
+                apart.push(psio::to_pssz(&(market, query::num(&node["generation"]) as u32)));
+                continue;
+            }
             _ => continue,
         };
-        claimed += 1;
+        in_one += 1;
     }
-    let mut receipt = if claimed > 0 { Some(receipt(tx.submit().await?)) } else { None };
+    let mut receipt = if in_one > 0 { Some(receipt(tx.submit().await?)) } else { None };
+    claimed += in_one;
+    for args in apart {
+        match one("collect", args).await {
+            Ok(paid) => {
+                claimed += 1;
+                receipt = Some(paid);
+            }
+            Err(refused) => psibase_client_plugin::log(&format!("a kept payout was not collected: {}", refused.text())),
+        }
+    }
     let looked_at = rows.rows.len() as u32;
     let next = if rows.more { rows.rows.last().map_or(String::new(), |(cursor, _)| cursor.to_string()) } else { String::new() };
     // The collecting so far: this call continues the one whose `next` it

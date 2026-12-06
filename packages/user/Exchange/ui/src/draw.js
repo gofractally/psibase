@@ -43,7 +43,16 @@ export function estimateParts(got, quiet = false) {
 }
 
 /** A market in the list of markets (`coin`: its mark, the page's own drawing). */
-export const marketRowHtml = (m, coin = '') => `<tr><td><div class="asset-name">${coin}<div><strong>${esc(m.base.symbol)} / ${esc(m.quote.symbol)} · #${esc(m.id)} <span class="market-mode ${m.no_credit ? 'spot-only' : 'enabled'}">${esc(m.mode)}</span></strong><small>${esc(m.rules_text)}</small></div></div></td><td>${esc(m.price)}</td><td>${esc(m.base_reserve_text)}</td><td>${esc(m.quote_reserve_text)}</td><td>${esc(m.spread_text)}</td><td><button class="button small subtle" data-select-market="${esc(m.id)}">Trade →</button></td></tr>`;
+export const marketRowHtml = (m, coin = '') => `<tr><td><div class="asset-name">${coin}<div><strong>${esc(m.base.symbol)} / ${esc(m.quote.symbol)} · #${esc(m.id)} <span class="market-mode ${m.no_credit ? 'spot-only' : 'enabled'}">${esc(m.mode)}</span>${m.mark ? ` <span class="market-mark ${m.yours ? 'yours' : 'rejected'}">${esc(m.mark)}</span>` : ''}</strong><small>${esc(m.rules_text)}</small>${issuersHtml(m)}</div></div></td><td>${esc(m.price)}</td><td>${esc(m.base_reserve_text)}</td><td>${esc(m.quote_reserve_text)}</td><td>${esc(m.spread_text)}</td><td><button class="button small subtle" data-select-market="${esc(m.id)}">Trade →</button></td></tr>`;
+
+/** A link the plugin answered: an address of a site is a link that says where it leads; anything else is said as it is. */
+export const linkHtml = (text, address) => !address ? '' : /^https?:\/\//.test(address)
+  ? `<a class="terms-link" href="${esc(address)}" target="_blank" rel="noopener">${esc(text)} ↗</a> <small class="link-address">${esc(address)}</small>`
+  : `<span class="terms-link">${esc(text)}: ${esc(address)}</span>`;
+/** What each of a market's tokens' issuers has a say over, and where its terms are: the plugin's words. */
+export const issuersHtml = m => [m.base, m.quote].filter(t => t.say).map(t => `<small class="issuer-say">${esc(t.say)}. ${linkHtml('Terms', t.terms_url)}</small>`).join('');
+/** The one line that asks to read the user's balances, where the plugin says it is to be asked; nothing otherwise. */
+export const accessHtml = a => a?.text ? `<span>${esc(a.text)}</span> <button type="button" class="button small subtle" data-grant>${esc(a.button)}</button>` : '';
 
 /**
  * A ticket as the plugin lays it out. `ids`: the element ids the page gives
@@ -57,7 +66,10 @@ export const marketRowHtml = (m, coin = '') => `<tr><td><div class="asset-name">
 export function formHtml(id, form, { ids = {}, kept = {}, tokens = null, known = [], submit = null, more = '', css = 'ticket-body' } = {}) {
   const head = `<form id="${esc(id)}" class="${css}" data-kind="${esc(form.kind)}">`;
   // Why this ticket cannot be filled in at all, in the plugin's words.
-  if (form.problem) return `${head}<div class="credit-unavailable"><span>◇</span><h3>${esc(form.title)}</h3><p class="form-problem">${esc(form.problem)}</p></div>${more}</form>`;
+  // (Where it is ended somewhere else, the link there is its only action.)
+  if (form.problem) return `${head}<div class="credit-unavailable"><span>◇</span><h3>${esc(form.title)}</h3><p class="form-problem">${esc(form.problem)}</p>${form.link ? `<p class="form-link">${linkHtml(form.link_text, form.link)}</p>` : ''}</div>${more}</form>`;
+  // Something to know that holds nothing back, above the fields.
+  const notice = form.notice ? `<p class="form-notice">${esc(form.notice)} ${linkHtml(form.link_text, form.link)}${form.ask ? ` <button type="button" class="button small subtle" data-grant>${esc(form.ask)}</button>` : ''}</p>` : '';
   const side = form.draft.side;
   const sides = form.sides.length === 2 ? `<div class="buy-sell-toggle">${form.sides.map((label, i) => `<button type="button" class="${(i === 0) === side ? 'active' : ''}" data-side="${i === 0 ? 'buy' : 'sell'}">${esc(label)}</button>`).join('')}</div>` : '';
   const kinds = form.kinds.length ? `<div class="order-type">${form.kinds.map(c => `<button type="button" data-type="${esc(c.kind)}" class="${c.kind === form.kind ? 'active' : ''}">${esc(c.label)}</button>`).join('')}</div>` : '';
@@ -70,7 +82,7 @@ export function formHtml(id, form, { ids = {}, kept = {}, tokens = null, known =
   }).join('');
   const parts = form.parts.length ? `<div class="percentage-row">${form.parts.map(n => `<button type="button" data-percent="${esc(n)}">${esc(n)}%</button>`).join('')}</div>` : '';
   const button = submit ?? `<button type="submit" class="button ${form.sides.length === 2 && form.kinds.length ? (side ? 'buy' : 'sell') : 'primary'}">${esc(form.title)}</button>`;
-  return `${head}${sides}${kinds}<div class="available-row"><span>${AVAILABLE}</span><strong ${ids.available ? `id="${esc(ids.available)}"` : ''} data-available>—</strong></div>${fields}${parts}<div ${ids.estimate ? `id="${esc(ids.estimate)}"` : ''} class="estimate-box" data-estimate></div>${button}<p class="help-inline">${esc(form.note)}</p>${known.length ? `<datalist id="${esc(id)}-known">${known.map(t => `<option value="${esc(t.id)}">${esc(t.symbol)} · token #${esc(t.id)}</option>`).join('')}</datalist>` : ''}${more}</form>`;
+  return `${head}${notice}${sides}${kinds}<div class="available-row"><span>${AVAILABLE}</span><strong ${ids.available ? `id="${esc(ids.available)}"` : ''} data-available>—</strong></div>${fields}${parts}<div ${ids.estimate ? `id="${esc(ids.estimate)}"` : ''} class="estimate-box" data-estimate></div>${button}<p class="help-inline">${esc(form.note)}</p>${known.length ? `<datalist id="${esc(id)}-known">${known.map(t => `<option value="${esc(t.id)}">${esc(t.symbol)} · token #${esc(t.id)}</option>`).join('')}</datalist>` : ''}${more}</form>`;
 }
 
 /** What is in a ticket's fields, by field name, as typed (less the spaces around it). */

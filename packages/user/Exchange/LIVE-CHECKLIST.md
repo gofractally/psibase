@@ -4,57 +4,87 @@ Nothing here was run on a node: the port was tested in the tester and natively o
 `rust/clpsi/tests/exchange_test.py`, `e2e/page.mjs`, `e2e/upload.sh` and `demo/seed.py`
 were PORTED to the new actions (accept, `transfer` with `flags` and `terms`, the three
 rights given up by `setTokenConf` 0, 1, 2; no NFT) and NOT RUN; expect small faults in
-them first.
+them first. The wallet's side of the grant (`request_read`, `balances`, `acceptances`,
+`acceptance` of the tokens2 client plugin) and the issuers' terms pages are other
+branches': until they are there, the exchange asks, is not answered, and holds nothing
+back (steps 7 to 12 then show nothing).
 
 ## Before anything
 1. The package installs: `psibase install Exchange` on a chain with Tokens2 at
    624cfc226 or later. Its dependencies no longer name `Nft`.
-2. `exchange_test.py` on a fresh chain (it was 174 checks on v5). Its seed now makes
-   the tokens firm and has every account `accept` them.
+2. `exchange_test.py` on a fresh chain (174 checks on v5). Its seed makes the tokens
+   firm and has every account `accept` them. Its checks of a market's `mode` and of
+   "spot only" wording will differ: every market has margin now.
 
 ## Deposit and withdrawal (terminal, then browser)
 3. A token the exchange does not hold yet: the Deposit ticket's transaction carries the
-   exchange's `offer` first (it accepts the token and publishes the offer), then the
-   wallet's transfer; the trading balance shows it at the applied block.
-4. The wallet lists the trading balance under what `exchange` holds for the user, with
-   its terms as the wallet words them (the user and the exchange withdraw; kept when
-   empty), and the wallet's `/deposit` and `/withdraw` pages take the exchange's link
+   exchange's `offer` first, then the wallet's transfer; the trading balance shows it at
+   the applied block.
+4. The wallet lists the trading balance under what `exchange` holds for the user, and
+   its `/deposit` and `/withdraw` pages take the exchange's link
    (`custodian=exchange&kind=16&token=&amount=&return=`) as before.
-5. Withdraw part, then all: the row stays at zero in the wallet's list (or is hidden: the
-   wallet's choice).
-6. **A token the user never accepted**: sign in as an account that holds only the quote
-   token; open the Buy ticket: the estimate has the line "New token" naming the base
-   token and its issuer. Buy. The trading balance shows the base token. Withdraw it:
-   in the terminal the refusal reads "Accept this token in your wallet first..."; in the
-   browser the wallet's `/withdraw` page is where it is refused or asked: SEE WHAT THE
-   WALLET SAYS THERE (not known). Accept on the wallet's token screen; withdraw again.
+5. Withdraw part, then all.
+6. A token the user was paid at the exchange and never accepted (with a client of
+   their own, or before the gate was there): Withdraw is refused by the ledger; the
+   terminal says "<TOKEN> goes to your wallet once you have accepted its terms:
+   <address>"; in the browser SEE WHAT THE WALLET'S `/withdraw` PAGE SAYS (not known).
 
-## Tokens
-7. Create a market of a token whose issuer kept a right (a plain `create` token): the
-   ticket's estimate says "Margin and lending: not available: the issuer of ... can
-   still take, freeze or cancel it"; the market reads "spot only"; the Borrow and Lend
-   tickets say why.
-8. A token run by its issuer's contract (T2Issuers has examples): `offer` and Create
-   market are refused in the exchange's words, and the Deposit ticket refuses before the
-   wallet is asked.
-9. A token whose issuer chooses its holders (ACCEPT proxied): `offer` fails with the
-   issuer's refusal until the issuer approves `exchange`; then it lists.
+## The grant and the acceptance gate (needs the wallet's branch)
+7. Signed in, no grant: ONE line under the open market's name, "Let the exchange read
+   your balances to show your markets", with its button; nothing else is in the way; every
+   ticket works; a ticket of a token says "The exchange cannot see whether you accepted
+   <TOKEN>'s terms." with the terms' link and a button.
+8. Press it: the wallet's view asks; refuse: the line goes for the visit (reload: it is
+   back); everything still works.
+9. Grant: the market list leads with "Your market" rows (tokens the user holds or
+   accepted, or has a trading balance of); a market of a token the user rejected is
+   marked. The Deposit ticket has percent buttons, says "Your wallet has ...", and
+   refuses more than it.
+10. A market of a token the user has NOT accepted: Buy, Limit, Stop, Borrow, Lend, Add
+    liquidity and Deposit show "Accept <TOKEN>'s terms to trade it." and the link
+    `https://<issuer>.<network>/token/<symbol|number>/terms` and nothing to fill in;
+    Cancel, Repay, Withdraw still work. Accept on the issuer's page, come back: the ticket
+    is there. Reject there: "You rejected <TOKEN>'s terms...".
+11. **WATCH THE NETWORK with the grant given** (the browser's network panel, all
+    requests of the exchange's page and of the supervisor's frame, through steps 9 and
+    10, an order and a deposit): no request to `exchange.<network>` (GraphQL, the
+    transaction) and no address carries a wallet balance, a list of the user's tokens, or
+    "accepted" / "rejected". The market list's query is the same with and without the
+    grant (`markets(first:100)`). Nothing of it is in localStorage, sessionStorage or
+    IndexedDB of the exchange's origin.
+12. In the terminal the terms' link is the site and the path (`btc-issuer
+    /token/btc/terms`): the terminal's host gives the plugin no network address.
 
-## What an issuer does to a market that is not firm
-10. With a partly filled order open: as the issuer, freeze the book's row (the wallet's
+## What a market says of its tokens
+13. Each market's header says, per token, what its issuer has a say over ("can take it
+    from any address, freeze addresses and cancel the token", "its contract answers for
+    transfers", or "has given up ...") with a Terms link; the Create market ticket's
+    estimate says the same of the two tokens. Every market reads "Margin enabled".
+
+## The recourse rule, on a market whose tokens' issuer kept its rights
+14. With a partly filled order open: as the issuer, FREEZE the book's row (the wallet's
     issuer page, address `exchange / exchange / 17 / <market as 32 hex digits>`). The
-    market's line says funding is paused; a trade is refused in words; cancelling the
-    order pays the other token, and the history has "Payout held back". Unfreeze:
-    "Collect proceeds" pays it ("Held payout collected").
-11. The same with one unit TAKEN from the book's row and then paid back by the issuer.
-12. Freeze one user's trading balance: the page shows "frozen by the token's issuer"
-    beside the figure; the other user trades on.
+    market says it takes nothing new; a trade is refused in words; cancelling the order
+    pays the other token; the history has "Payout kept"; Funds says "... kept for you by a
+    market". Unfreeze: "Collect proceeds" pays it ("Kept payout collected").
+15. TAKE half of the book's row: two users exit; each is paid the same part; the history
+    has "Payout written down", Funds says "... taken from a market by the token's issuer:
+    owed to you if it is paid back". The issuer pays it back: Collect proceeds pays the
+    rest; the market trades again.
+16. CANCEL a token of a market: the first exit is refused by the ledger, the client sends
+    `assess` and the exit again by itself; the other token is paid.
+17. A PROXIED token (T2Issuers has issuers' services): buy it: the receipt reads "...
+    applied in block N · <TOKEN> paid in a transaction of its own (block M)"; with the
+    issuer's service refusing: "... · <TOKEN> is kept for you: its payment was refused
+    (...). Collect proceeds tries again."; the trade itself stands.
+18. Margin on such a token through a taking: borrow, the issuer takes from the book,
+    Liquidate is refused, Repay works and returns the collateral's part.
 
-## The rest of v5's walk, unchanged by the port
-13. `e2e/page.mjs` (25 steps on v5) and the page-load figure (#2315): the ticket's first
-    estimate now reads the trading balances of BOTH tokens of the market in one query
-    where it read one; no request more.
-14. Both views say the same words: the shared cases were regenerated
-    (`client-plugin/tests/view-cases.json`); look at the Deposit, Withdraw and Create
-    market tickets in the page and in the terminal at 110 columns (the terminal draws a
-    ticket's note on one line and cuts it at the window's edge, as before).
+## The rest of v5's walk
+19. `e2e/page.mjs` (25 steps on v5) and the page-load figure (#2315): the page makes two
+    calls more of its plugin at the start (`at`, `access`), and the plugin one of the
+    wallet's; no request more to the node.
+20. Both views say the same words (`client-plugin/tests/view-cases.json` was
+    regenerated): look at a held-back ticket, the line that asks, the market list with
+    marks, in the page and in the terminal at 110 columns (the terminal draws long lines
+    on one line and cuts them at the window's edge, as before).

@@ -20,8 +20,8 @@ pub mod trades;
 pub mod service {
     use exchange_core::events::activity as kinds;
     use crate::{
-        custody::{is_firm, not_held, FUNDS_TERMS, KIND_FUNDS, MARGIN_NEEDS_FIRM},
-        ledger::{give, take, token_intact as token_solvent, PAUSED},
+        custody::{not_held, state_of, FUNDS_TERMS, KIND_FUNDS},
+        ledger::{give, take, take_to_exit, token_intact as token_solvent},
         math::*,
         tables::tables::*,
     };
@@ -84,9 +84,9 @@ pub mod service {
     /// it owes, then the events of what it changed.
     fn finish() {
         let (moved, held) = crate::ledger::settle();
-        for (owner, market, token, amount) in held {
+        for (owner, market, token, kept, short) in held {
             let base = MarketTable::read().get_index_pk().get(&market).is_some_and(|m| m.base == token);
-            crate::outbox::did(owner, kinds::PAYOUT_HELD, market, base, 0, amount, 0, token as u64);
+            crate::outbox::did(owner, kinds::PAYOUT_HELD, market, base, 0, kept, short, token as u64);
         }
         crate::outbox::flush(moved);
     }
@@ -94,13 +94,15 @@ pub mod service {
     /// only a token whose issuer's terms it accepted; where the issuer
     /// chooses its holders this fails in the issuer's words until it
     /// approved the exchange) and offers trading balances in it, so that a
-    /// user's own deposit opens `{exchange, user, 16}`. A token the
-    /// exchange does not hold (`custody::not_held`) is refused. Done once
-    /// per token: the exchange keeps a row saying so, and a second call
-    /// reads that row and asks the ledger nothing. (What made a token
-    /// refused cannot come to it later: the right to proxy is given at
-    /// creation and only given up. It can still be cancelled, unless its
-    /// issuer gave that up; the ledger then refuses its every action.)
+    /// user's own deposit opens `{exchange, user, 16}`. Any token that is
+    /// not cancelled: what its issuer may do to it is the risk of those
+    /// who trade it. Done once per token: the exchange keeps a row saying
+    /// so. WHAT IT COSTS THE EXCHANGE: nothing. The three rows it writes
+    /// (the exchange's empty balance and its offer in the token ledger,
+    /// this row) are written in the caller's transaction and never
+    /// again, an empty balance gives its issuer nothing to take or
+    /// freeze, and no later action reads or pays anything for a token
+    /// nobody trades.
     fn list_token(token: u32) -> psibase::services::tokens2::TokenRow {
         let t = Tokens::call().getToken(token).expect("unknown token");
         if let Some(why) = not_held(&t) {
@@ -113,23 +115,11 @@ pub mod service {
         }
         t
     }
-    // Margin and lending need FIRM tokens: nobody but the parties of an
-    // address can ever change what is at it (the issuer gave up taking,
-    // freezing and cancelling, and the token may proxy nothing; each is for
-    // good). v5's rule was "unrecallable, and nobody controls the token":
-    // an issuer is an account for good now, so "nobody controls it" is
-    // restated as every right of the issuer's over others' funds given up.
-    fn immutable(token: u32) {
-        let t = Tokens::call().getToken(token).expect("unknown token");
-        assert!(is_firm(&t), "{}", MARGIN_NEEDS_FIRM);
-    }
+    // Margin and lending are had in every market: those who lend and
+    // borrow a token know what its issuer may do to it. What happens to
+    // them if it does is the recourse rule (`ledger`).
     fn credit_assets(m: &Market) {
-        assert!(
-            m.margin_enabled == Some(true),
-            "market was not immutable at creation; create a new funded margin book"
-        );
-        immutable(m.base);
-        immutable(m.quote);
+        assert!(m.margin_enabled == Some(true), "this market takes no credit");
     }
     fn loan_rows(m: u64, long: bool) -> Vec<LoanBook> {
         LoanBookTable::read()
@@ -533,22 +523,42 @@ pub mod service {
             list_token(token);
         }
     }
-    /// The sender takes what a book owes it in a token that could not be
-    /// paid when it fell due (`ledger`: a payout the ledger cannot make is
-    /// kept), now that it can be: the book's funds of the token are whole
-    /// again and the sender's trading balance is not frozen. Answers what
-    /// was paid.
+    /// The sender takes what a book owes it in a token and can pay now
+    /// (`ledger::collect`): what was kept because the row or the sender's
+    /// trading balance was frozen, or because the token's issuer's service
+    /// answers for its transfers and the payment is made apart; and what
+    /// was written down, once the row holds everything again. Answers what
+    /// was paid. Refused while nothing can be paid.
     #[action]
     fn collect(market: u64, token: u32) -> u64 {
         let user = get_sender();
         let m = self::market(market);
-        let amount = crate::ledger::owed_to(user, market, token);
-        assert!(amount > 0, "nothing is owed to you in this token of this market");
-        OwedTable::read_write().erase(&(user, market, token));
-        give(user, market, token, amount);
-        crate::outbox::did(user, kinds::PAYOUT_COLLECTED, market, m.base == token, 0, 0, amount, token as u64);
-        finish();
-        amount
+        let (paid, short) = crate::ledger::collect(user, market, token);
+        crate::outbox::did(user, kinds::PAYOUT_COLLECTED, market, m.base == token, 0, 0, paid, token as u64);
+        if short > 0 {
+            crate::outbox::did(user, kinds::PAYOUT_HELD, market, m.base == token, 0, 0, short, token as u64);
+        }
+        crate::outbox::flush(vec![(user, token, -(paid as i128))]);
+        paid
+    }
+    /// Reads again what a market's two tokens are (firm, proxied,
+    /// cancelled) and keeps it with the book. Anybody may send it. It is
+    /// how a CANCELLATION is taken note of: until then an action that
+    /// would pay the cancelled token is refused by the ledger; after it,
+    /// what is owed in that token is written down and the other token is
+    /// paid. (A token is cancelled for good, and firm for good.)
+    #[action]
+    fn assess(market: u64) {
+        let m = self::market(market);
+        for token in [m.base, m.quote] {
+            let state = state_of(Tokens::call().getToken(token).as_ref());
+            let table = EscrowTable::read_write();
+            let mut row = table.get_index_pk().get(&(market, token)).unwrap_or(Escrow { market, token, balance: 0, short: 0, state });
+            if row.state != state {
+                row.state = state;
+                table.put(&row).unwrap();
+            }
+        }
     }
     fn do_create(
         base: u32,
@@ -570,12 +580,15 @@ pub mod service {
         amount(quote_amount as u128);
         amount(base_lot as u128);
         amount(quote_tick as u128);
-        // Both tokens are tokens the exchange holds; margin and lending
-        // only where both are firm, decided here for good.
-        let firm = is_firm(&list_token(base)) & is_firm(&list_token(quote));
         let owner = get_sender();
         let id = next();
-        let margin_enabled = Some(firm);
+        // Both tokens are taken up, and what each is (firm, proxied) is
+        // kept with the book, so that no action need ask again.
+        for tid in [base, quote] {
+            let state = state_of(Some(&list_token(tid)));
+            EscrowTable::read_write().put(&Escrow { market: id, token: tid, balance: 0, short: 0, state }).unwrap();
+        }
+        let margin_enabled = Some(true);
         take(owner, id, base, base_amount);
         take(owner, id, quote, quote_amount);
         crate::outbox::did(owner, kinds::MARKET_CREATED, id, false, 0, base_amount, quote_amount, 0);
@@ -1053,7 +1066,9 @@ pub mod service {
         );
         let d = mul(units, g.face_unit);
         let c = mul(units, g.collateral_unit);
-        take(get_sender(), m.id, if long { m.quote } else { m.base }, d);
+        // (A repayment closes a position: it is taken whatever state the
+        // book is in, where every other commitment is refused.)
+        take_to_exit(get_sender(), m.id, if long { m.quote } else { m.base }, d);
         if long {
             m.vault_quote = add(m.vault_quote, d);
             m.debt_quote -= d;
@@ -1146,22 +1161,15 @@ pub mod service {
             shares > 0 && shares <= pos.shares && shares < m.lp_supply,
             "keep positive relay supply"
         );
-        // The spot exit: in a book that never had margin, with exactly one
-        // token short, a liquidity provider burns shares and takes its part
-        // of the intact token only; the short side's reserve stays.
-        let base_ok = token_solvent(m.id, m.base);
-        let quote_ok = token_solvent(m.id, m.quote);
-        let spot_exit = m.margin_enabled != Some(true) && base_ok != quote_ok;
-        assert!((base_ok && quote_ok) || spot_exit, "{}", PAUSED);
+        // Liquidity leaves whatever state the book is in: each token is
+        // paid as the recourse rule pays any claim (its part of a row that
+        // holds less; kept while frozen).
+        let whole = token_solvent(m.id, m.base) && token_solvent(m.id, m.quote);
         let s = m.lp_supply - shares;
         let dx = amount(shares as u128 * m.x as u128 / m.lp_supply as u128);
         let dy = amount(shares as u128 * m.y as u128 / m.lp_supply as u128);
-        if base_ok {
-            m.x -= dx;
-        }
-        if quote_ok {
-            m.y -= dy;
-        }
+        m.x -= dx;
+        m.y -= dy;
         m.k = (m.x as u128 * m.y as u128).into();
         m.lp_supply = s;
         pos.shares -= shares;
@@ -1172,11 +1180,11 @@ pub mod service {
             LiquidityTable::read_write().put(&pos).unwrap();
         }
         crate::outbox::liquidity(&pos);
-        if base_ok && quote_ok && crate::stops::armed(market) {
+        if whole && crate::stops::armed(market) {
             crate::stops::execute(&mut m, get_sender(), None, true);
         }
         save(&m);
-        let (out_x, out_y) = (if base_ok { dx } else { 0 }, if quote_ok { dy } else { 0 });
+        let (out_x, out_y) = (dx, dy);
         give(get_sender(), m.id, m.base, out_x);
         give(get_sender(), m.id, m.quote, out_y);
         crate::outbox::did(get_sender(), kinds::LIQUIDITY_REMOVED, m.id, false, 0, out_x, out_y, shares);

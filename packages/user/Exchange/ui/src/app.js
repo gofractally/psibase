@@ -18,7 +18,7 @@
 // What this file computes: the two SVG charts' geometry, the book's depth
 // bars and change flashes.
 import * as lib from '/common/common-lib.js';
-import { empty, estimateParts, fieldValues, formDraft, formHtml, historyHtml, livenessLine, loansHtml, marketRowHtml, ordersHtml, positionHtml, sentHtml, shareHtml, typed, typedValues, u64, safeText as esc } from './draw.js';
+import { accessHtml, issuersHtml, empty, estimateParts, fieldValues, formDraft, formHtml, historyHtml, livenessLine, loansHtml, marketRowHtml, ordersHtml, positionHtml, sentHtml, shareHtml, typed, typedValues, u64, safeText as esc } from './draw.js';
 import { bars, chartWindow, depthBounds, CANDLE_INTERVALS, CANDLE_ZOOMS } from './charts.js';
 import { account, accountRoute, accountText, initialMarket, marketUrl, moveFunds, thisApp, viewUrl, walletAccount, walletPage } from './links.js';
 
@@ -253,6 +253,8 @@ function render() {
   $('#ticker-levels').textContent = $('#book-spread').textContent = m.spread_text;
   $('#pair-subtitle').textContent = m.rules_text;
   $('#pair-subtitle').title = `Market #${m.id}: ${m.rules_text}. As of block ${m.block}.`;
+  // What each token's issuer has a say over, and its terms: stated for whoever trades here.
+  $('#pair-issuers').innerHTML = issuersHtml(m);
   $('#market-mode').textContent = m.mode;
   $('#market-mode').className = `market-mode ${m.funding_paused ? 'paused' : m.margin_enabled ? 'enabled' : 'spot-only'}`;
   $('#market-mode').title = m.no_credit || 'This book was funded with tokens eligible for protected margin lending.';
@@ -269,8 +271,22 @@ function renderMarketSelect() {
   }
   $('#market-select').value = key(state.market);
 }
+// The list of markets IN THE PLUGIN'S ORDER (the user's markets lead it,
+// where the user lets the exchange read their balances: worked out by the
+// plugin on this device), each with the plugin's mark.
+const listedMarkets = () => state.catalog.map(m => state.m && key(state.m.id) === key(m.id) ? { ...state.m, yours: m.yours, mark: m.mark } : m);
+function renderAccess() { const el = $('#access-line'); el.innerHTML = accessHtml(state.access); el.hidden = !state.access?.text; }
+async function readAccess() { const got = await exchange.attempt('access', {}); state.access = got.ok ? got.value : null; renderAccess(); }
+// The user pressed the button: the wallet asks them; then the list and
+// the ticket are the plugin's to answer again.
+async function grantAccess() {
+  const got = await exchange.attempt('grant', {}); if (!got.ok) { toast(got.error.message, 'error'); return; }
+  state.access = got.value; renderAccess();
+  const list = await exchange.attempt('markets', { page: first(100) }); if (list.ok) takeMarkets(list.value);
+  await renderTicket({ keep: true });
+}
 function renderMarketList() {
-  $('#market-list').innerHTML = catalogMarkets().map(m => marketRowHtml(m, coin(m.base))).join('')
+  $('#market-list').innerHTML = listedMarkets().map(m => marketRowHtml(m, coin(m.base))).join('')
     || `<tr><td colspan="6" style="text-align:center;padding:35px;color:var(--muted)">${state.catalogRead ? 'Supply liquidity to create the first market.' : 'Reading the markets…'}</td></tr>`;
   $('#more-markets').hidden = !state.catalogMore;
   $('#market-discovery-note').textContent = `${state.catalog.length} markets read${state.catalogMore ? ' · more available' : ''}. A market's figures here are as of when it was read; the open market is live. Open any market by its number.`;
@@ -797,6 +813,7 @@ async function readEverything() {
   Object.assign(state.history, { rows: [], more: null, read: false, scope: null });
   if (accountRoute(location.pathname, location.search)) setView('account', { address: false });
   readLiveness();
+  readAccess();
 }
 async function initialize() {
   // Subscribe first, then read: events are not replayed.
@@ -809,6 +826,7 @@ async function initialize() {
   });
   exchange.on('positions_changed', () => { readOwn(); if ($('#account-dialog').open && state.accountTab === 'positions' && state.positions.read) loadOwnPositions(); });
   exchange.on('funds_changed', () => { readFunds(); });
+  exchange.on('access_changed', () => { readAccess(); });
   exchange.on('history_added', ({ row }) => historyAdded(row));
   // News of the chain, as the host delivers it: no request is made for it.
   exchange.on('head_changed', () => { readLiveness(); });
@@ -824,6 +842,9 @@ async function initialize() {
   // a result; the trading balances are read again and say what the chain says.
   const came = new URL(location.href), status = came.searchParams.get('status');
   if (status) { came.searchParams.delete('status'); history.replaceState(null, '', came.href); }
+  // The page says where it is, so that the links the plugin answers (a
+  // token's terms on its issuer's site) are whole addresses.
+  await exchange.attempt('at', { origin: location.origin });
   await readEverything();
   if (status) toast('Back from your wallet. Your trading balance was read again: it shows what the chain says.');
 }
@@ -838,6 +859,7 @@ $('#account').addEventListener('change', () => { const chosen = $('#account').va
 window.addEventListener('focus', () => { if (!state.pending) readSession().then(() => readFunds()); });
 
 document.addEventListener('click', async event => {
+  if (event.target.closest?.('[data-grant]')) { event.preventDefault(); await grantAccess(); return; }
   if (event.target.closest('#funds-link')) { event.preventDefault(); await goMoveFunds(); return; }
   const button = event.target.closest('button,[data-price]'); if (!button) return;
   const d = button.dataset;

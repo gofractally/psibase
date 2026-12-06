@@ -194,9 +194,25 @@ impl Ticket {
         if !self.form.problem.is_empty() {
             // Why this ticket cannot be filled in, in the plugin's words.
             out.line(Line::styled(format!("    {}", self.form.problem), Style::new().fg(RED)));
+            // The one thing to do about it, where it is done elsewhere.
+            if !self.form.link.is_empty() {
+                out.line(Line::from(format!("    {}: {}", self.form.link_text, self.form.link)));
+            }
             out.line(Line::from(""));
             out.pieces(vec![("  ".to_string(), Style::new(), ""), (" Esc  Close ".to_string(), Style::new().add_modifier(Modifier::REVERSED), "Esc")]);
             return;
+        }
+        // Something to know that holds nothing back, with where to read
+        // of it and, where there is one, the button that ends it.
+        if !self.form.notice.is_empty() {
+            out.line(Line::styled(format!("    {}", self.form.notice), dim()));
+            if !self.form.link.is_empty() {
+                out.line(Line::from(format!("    {}: {}", self.form.link_text, self.form.link)));
+            }
+            if !self.form.ask.is_empty() {
+                out.pieces(vec![("    ".to_string(), Style::new(), ""), (format!(" {} ", self.form.ask), Style::new().add_modifier(Modifier::REVERSED), "grant")]);
+            }
+            out.line(Line::from(""));
         }
         if let [yes, no] = self.form.sides.as_slice() {
             let side = self.form.draft.side;

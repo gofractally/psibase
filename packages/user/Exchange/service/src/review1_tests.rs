@@ -23,124 +23,35 @@ fn market_row(chain: &Chain, market: u64) -> Market {
 
 // ---------------------------------------------------------------- item 1
 
-/// REVIEW-1 item 1, AS IT IS NOW (it was a fault: a one-unit recall locked
-/// the other token of a book for good; `DESIGN-TOKENS2.md`, "A payout the
-/// ledger cannot make").
-///
-/// A market whose base token its issuer can take from any address. Alice's
-/// bid is partly filled, so her order now owns quote (what it still
-/// offers) and base (what it earned). The issuer takes ONE unit of base out
-/// of the book's row. From then on, in that market:
-/// - every `trade` and `limit` is refused, in both directions: nothing new
-///   is committed to a book that is short;
-/// - her `settle` (pays base alone) is refused;
-/// - her `cancel` (pays quote and base) PAYS HER QUOTE, a token nobody
-///   touched, and writes the base down as owed to her;
-/// - nobody but the issuer can put the unit back (the row takes deposits
-///   from the exchange alone; the issuer pays in by its right);
-/// - once it is back she takes what she is owed with `collect`.
+/// REVIEW-1 item 1 was: one unit recalled from a book's row refused every
+/// exit that pays both tokens, for good, and so locked the OTHER token of
+/// every such order and stop. It is ended by the recourse rule
+/// (`ledger.rs`; `DESIGN-TOKENS2.md` 5), whose tests are
+/// `token_safety_tests.rs`. Pinned here in the review's own case: one unit
+/// taken, a partly filled bid.
 #[psibase::test_case(packages("Exchange"))]
-fn review1_item1_one_unit_recalled_from_a_book_pauses_it_and_does_not_strand_the_other_token(chain: Chain) -> Result<(), Error> {
+fn review1_item1_one_unit_taken_from_a_book_no_longer_locks_the_other_token(chain: Chain) -> Result<(), Error> {
     let f = setup_tokens(&chain, false, false)?;
-    let (alice, bob, trader, lp, issuer) = (account!("alice"), account!("bob"), account!("trader"), account!("lp"), account!("issuer"));
-    // Alice bids 50 lots at 99; Bob bids lower, and is never reached.
+    let (alice, trader) = (account!("alice"), account!("trader"));
     Wrapper::push_from(&chain, alice).limit(f.market, true, 99, 50 * 99 * 100).get()?;
-    Wrapper::push_from(&chain, bob).limit(f.market, true, 90, 9_000).get()?;
-    // A sale takes the relay down to 99 and then part of her bid.
     Wrapper::push_from(&chain, trader).trade(f.market, true, 7_000, 0, 64).get()?;
     let level = pool_at(&chain, f.market, true, 99);
     assert!(level.incoming > 0 && level.outgoing > 0 && level.active, "a partly filled bid: {level:?}");
-    let (earned_base, offered_quote) = (level.incoming, level.outgoing);
-    // (One unit of base in her wallet, for the attempt to put it back below.)
-    withdraw(&chain, alice, f.base, 1)?;
-    audit(&chain);
-
-    // The issuer takes one unit of base out of the book's row.
-    let base_before = native_market_balance(&chain, f.market, f.base);
     recall(&chain, f.base, book_of(f.market), 1)?;
-    assert_eq!(native_market_balance(&chain, f.market, f.base), base_before - 1);
     let deficits = [(f.market, f.base, 1)];
-    audit_with_deficits(&chain, &deficits);
-    let paused = state(&chain);
-
-    // What pays base alone is refused.
-    let a = Wrapper::push_from(&chain, alice);
-    let settle = a.settle(f.market, true, 99);
-    assert!(refused_with(&settle, crate::ledger::PAUSED), "{:?}", settle.trace.error);
-    // Every take, either way, and every new order.
+    // Nothing new enters the market.
     let t = Wrapper::push_from(&chain, trader);
-    for sell in [true, false] {
-        let trade = t.trade(f.market, sell, if sell { 1_000 } else { 100_000 }, 0, 16);
-        assert!(refused_with(&trade, crate::ledger::PAUSED), "{:?}", trade.trace.error);
-    }
-    for (bid, price, amount) in [(true, 95, 9_500), (false, 110, 100)] {
-        let limit = t.limit(f.market, bid, price, amount);
-        assert!(refused_with(&limit, crate::ledger::PAUSED), "{:?}", limit.trace.error);
-    }
-    assert!(refused_with(&Wrapper::push_from(&chain, lp).addliq(f.market, 10), crate::ledger::PAUSED));
-    assert!(refused_with(&t.process(f.market), crate::ledger::PAUSED));
-    // Nothing is owed to her yet, so there is nothing to collect.
-    assert!(a.collect(f.market, f.base).trace.error.is_some());
-    assert_eq!(state(&chain), paused, "a refused action changed something");
-
-    // Nobody else can put the unit back.
-    let back = |payer: AccountNumber| {
-        Tokens::push_from(&chain, payer).transfer(
-            f.base,
-            Address::own(payer),
-            book_of(f.market),
-            1.into(),
-            "put it back".into(),
-            vec![],
-            0,
-            0,
-        )
-    };
-    assert!(back(alice).trace.error.is_some(), "alice paid into the book's row");
-    assert_eq!(state(&chain), paused);
-
-    // HER EXIT: the quote her order still offers comes out; the base it
-    // earned is written down as owed to her and stays in the book.
-    let quote_before = held(&chain, alice, f.quote);
-    let base_held = held(&chain, alice, f.base);
-    // (What her fills earned, less the level's rounding dust.)
-    let (refund, earned) = a.cancel(f.market, true, 99).get()?;
-    assert_eq!(refund, offered_quote);
-    assert!(earned > 0 && earned <= earned_base && earned_base - earned <= 1, "{earned} of {earned_base}");
-    let earned_base = earned;
-    assert_eq!(held(&chain, alice, f.quote), quote_before + offered_quote);
-    assert_eq!(held(&chain, alice, f.base), base_held, "no base was paid");
-    assert_eq!(owed(&chain, alice, f.market, f.base), earned_base);
-    assert_eq!(native_market_balance(&chain, f.market, f.base), base_before - 1);
+    assert!(refused_with(&t.trade(f.market, true, 1_000, 0, 16), crate::ledger::PAUSED));
+    assert!(refused_with(&t.limit(f.market, false, 110, 100), crate::ledger::PAUSED));
+    // Her exit: all of her quote; of her base, all but at most the unit.
+    let (quote_before, base_before) = (held(&chain, alice, f.quote), held(&chain, alice, f.base));
+    let (refund, earned) = Wrapper::push_from(&chain, alice).cancel(f.market, true, 99).get()?;
+    assert_eq!(refund, level.outgoing);
+    assert_eq!(held(&chain, alice, f.quote), quote_before + refund);
+    let paid = held(&chain, alice, f.base) - base_before;
+    assert!(earned - paid <= 1, "{paid} of {earned}");
+    assert_eq!(owed(&chain, alice, f.market, f.base), (0, earned - paid));
     audit_with_deficits(&chain, &deficits);
-    // It cannot be collected while the book is short of the token.
-    assert!(refused_with(&a.collect(f.market, f.base), crate::ledger::PAUSED));
-
-    // What pays out quote alone always worked.
-    let bob_quote = held(&chain, bob, f.quote);
-    assert_eq!(Wrapper::push_from(&chain, bob).cancel(f.market, true, 90).get()?, (9_000, 0));
-    assert_eq!(held(&chain, bob, f.quote), bob_quote + 9_000);
-    let m = market_row(&chain, f.market);
-    let (out_base, out_quote) = Wrapper::push_from(&chain, lp).remliq(f.market, 1_000).get()?;
-    assert_eq!(out_base, 0, "the short side stays in the relay");
-    assert_eq!(out_quote as u128, 1_000 * m.y as u128 / m.lp_supply as u128);
-    // And her trading balance itself (what is not in the book) is hers to withdraw.
-    withdraw(&chain, alice, f.quote, 1)?;
-    audit_with_deficits(&chain, &deficits);
-
-    // The issuer puts the unit back, by its right to pay into any address
-    // of its token: the book is whole again, and she collects.
-    back(issuer).get()?;
-    audit(&chain);
-    // (Nobody collects what is owed to somebody else.)
-    assert!(Wrapper::push_from(&chain, bob).collect(f.market, f.base).trace.error.is_some());
-    assert_eq!(a.collect(f.market, f.base).get()?, earned_base);
-    assert_eq!(held(&chain, alice, f.base), base_held + earned_base);
-    assert_eq!(owed(&chain, alice, f.market, f.base), 0);
-    assert!(a.collect(f.market, f.base).trace.error.is_some(), "collected twice");
-    // And the market trades again.
-    t.trade(f.market, true, 1_000, 0, 16).get()?;
-    audit(&chain);
     Ok(())
 }
 

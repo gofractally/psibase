@@ -104,12 +104,18 @@ token and amount, and says so:
 Before sending a user to deposit a token the exchange does not hold yet,
 the page has the exchange take it (`offered` / `offer` of the plugin: the
 exchange accepts the token and offers trading balances in it; the wallet's
-page refuses otherwise). A token the exchange does not hold at all (a
-cancelled one, one run by its issuer's contract) is refused there in words
-and the user is not sent to the wallet. A token the user was paid at the
-exchange and never held must be accepted in the wallet before it can be
-withdrawn: the order's ticket says so (the estimate's "New token" line),
-and the wallet's own page is where it is accepted. The wallet's page (`/deposit`, `/withdraw`:
+page refuses otherwise). A cancelled token is refused there in words and the
+user is not sent to the wallet.
+
+The page says of the open market, for each token, what its issuer has a say
+over, with a link to the token's terms on its issuer's site (the plugin's
+words and address: the page gives the plugin its own origin once, `at`). A
+ticket of a token whose terms the signed-in user has not accepted is the
+plugin's reason and that link, and nothing to fill in. Under the open
+market's name one line asks to let the exchange read the user's balances
+(`access` / `grant` of the plugin); with it the list leads with the user's
+markets. What that gives is used by the plugin on the device: the page
+never sees a balance it sends anywhere, and keeps none. The wallet's page (`/deposit`, `/withdraw`:
 Tokens2 `ui/src/pages/custody.tsx`) reads those five parts and nothing else,
 says from the chain who will hold the funds and on what terms, and moves
 nothing until the user presses its own button; what was sent to the user and

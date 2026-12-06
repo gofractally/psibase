@@ -118,3 +118,85 @@ mod tests {
         assert_eq!(liquidity_value(10, 1000, 5000, 100), (100, 500));
     }
 }
+
+/// THE RECOURSE RULE'S ARITHMETIC: what of a claim of `n` in a token is
+/// paid when the token ledger holds `actual` for a book whose accounts say
+/// it owes `owed` in all, of which `short` is already written down as
+/// claims that were paid their part. Answers (paid now, written down).
+///
+/// What is still to be paid its part is `owed - short`. Where the ledger
+/// holds at least that, a claim is paid whole. Where it holds less, every
+/// claim is paid the same part, `actual / (owed - short)`, rounded down,
+/// and the rest is written down. The part does not depend on who comes
+/// first: after a claim of `n` is paid `n * a / u`, what is held is
+/// `a - n * a / u` and what is still to be paid is `u - n`, whose ratio
+/// is again `a / u`.
+pub fn part(n: u64, actual: u64, owed: u64, short: u64) -> (u64, u64) {
+    let unpaid = owed.saturating_sub(short);
+    if actual >= unpaid || unpaid == 0 {
+        return (n.min(actual), n - n.min(actual));
+    }
+    let paid = (n as u128 * actual as u128 / unpaid as u128) as u64;
+    (paid, n - paid)
+}
+
+/// What is written down is paid only when the ledger holds everything the
+/// book owes again (`actual >= owed`): then all of it.
+pub fn written_down_is_due(actual: u64, owed: u64) -> bool {
+    actual >= owed
+}
+
+#[cfg(test)]
+mod recourse_tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_book_pays_whole_and_a_short_one_pays_every_claim_the_same_part() {
+        assert_eq!(part(40, 100, 100, 0), (40, 0));
+        // (More than is owed, the issuer's gift: whole all the same.)
+        assert_eq!(part(40, 150, 100, 0), (40, 0));
+        // Half is gone: half of every claim.
+        assert_eq!(part(40, 50, 100, 0), (20, 20));
+        // Nothing is left: nothing, all of it written down.
+        assert_eq!(part(40, 0, 100, 0), (0, 40));
+        // What was written down is not counted again: 20 short of 80 that
+        // were owed, 30 held for the 60 still to be paid their part.
+        assert_eq!(part(60, 30, 80, 20), (30, 30));
+        // Paid back so far that what is still unpaid is covered: whole.
+        assert_eq!(part(60, 60, 80, 20), (60, 0));
+        assert!(!written_down_is_due(60, 80) && written_down_is_due(80, 80));
+    }
+
+    #[test]
+    fn the_part_does_not_depend_on_the_order_of_the_claims() {
+        // Three claims of a book that owes 1,000 and holds 400, in every order.
+        let claims = [500u64, 300, 200];
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let (mut actual, mut owed, mut short) = (400u64, 1_000u64, 0u64);
+            let mut paid = [0u64; 3];
+            for i in order {
+                let (now, down) = part(claims[i], actual, owed, short);
+                paid[i] = now;
+                actual -= now;
+                owed -= now;
+                short += down;
+            }
+            assert_eq!(paid, [200, 120, 80], "{order:?}");
+            assert_eq!((actual, owed, short), (0, 600, 600));
+        }
+        // With amounts that do not divide: nobody is paid more than its
+        // part rounded up, and never more than is held.
+        let claims = [333u64, 333, 334];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let (mut actual, mut owed, mut short) = (100u64, 1_000u64, 0u64);
+            for i in order {
+                let (now, down) = part(claims[i], actual, owed, short);
+                assert!(now * 10 <= claims[i] + 10 && now <= actual, "{now} of {}", claims[i]);
+                actual -= now;
+                owed -= now;
+                short += down;
+            }
+            assert!(actual <= 2, "{actual} left by rounding");
+        }
+    }
+}

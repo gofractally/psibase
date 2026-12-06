@@ -48,9 +48,14 @@ pub struct Context<'a> {
     pub other: Option<&'a Token>,
     /// The user has an armed stop at this market, side and trigger.
     pub joins_a_stop: bool,
-    /// The ticket would pay the user a token they have no trading
-    /// balance of (known only for this app's own view).
-    pub new_token: bool,
+    /// A token of the ticket whose terms the user is not known to have
+    /// accepted, and what is known: not accepted or rejected (the ticket
+    /// is then not filled in), or that the exchange cannot see it.
+    pub gate: Option<(&'a Token, crate::grant::Seen)>,
+    /// What the user's wallet holds of the token the ticket takes from it
+    /// (a deposit) or spends (an order), where the user lets the exchange
+    /// read it. On the device only.
+    pub wallet: Option<u128>,
 }
 
 type Fallible<T> = Result<T, String>;
@@ -224,15 +229,22 @@ pub fn spends<'a>(draft: &Draft, market: Option<&'a Market>) -> Option<&'a Token
     }
 }
 
-/// The token an order pays into the trading balance, where it is one
-/// the user may never have held: what is bought, and what a loan advances.
-pub fn receives<'a>(draft: &Draft, market: Option<&'a Market>) -> Option<&'a Token> {
-    let m = market?;
-    match draft.kind.as_str() {
-        "market" | "limit" | "stop" => Some(if draft.side { &m.base } else { &m.quote }),
-        "borrow" => Some(if draft.side { &m.quote } else { &m.base }),
+/// The tickets that put the user into a market's tokens, or a token into
+/// the exchange: asked only of a user who accepted the tokens' terms. What
+/// takes a position out (cancel, settle, repay, withdraw, remove) is not.
+/// The token a ticket is held back for, and whether its terms were
+/// rejected: only where the exchange SEES that they are not accepted.
+fn held_back<'a>(context: &Context<'a>, kind: &str) -> Option<(&'a Token, bool)> {
+    use crate::grant::Seen;
+    match context.gate.filter(|_| asks_acceptance(kind)) {
+        Some((token, Seen::NotAccepted)) => Some((token, false)),
+        Some((token, Seen::Rejected)) => Some((token, true)),
         _ => None,
     }
+}
+
+pub fn asks_acceptance(kind: &str) -> bool {
+    matches!(kind, "market" | "limit" | "level" | "stop" | "borrow" | "lend" | "add_liquidity" | "create_market" | "deposit")
 }
 
 /// What a ticket's button says.
@@ -266,15 +278,11 @@ pub fn action(draft: &Draft, market: Option<&Market>) -> String {
 /// A ticket read in full: what it would do and what it sends, or why it
 /// cannot be sent.
 pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
-    let done = |mut lines: Vec<Line>, amount: String, send: Send| {
-        // ACCEPTANCE IS SAID HERE: the first order that would leave the
-        // user holding a token at the exchange says what holding it
-        // there means, before it is sent.
-        if let Some(token) = receives(draft, context.market).filter(|_| context.new_token) {
-            lines.push(line("New token", crate::logic::new_token_text(token)));
-        }
-        Ok(Plan { lines, action: action(draft, context.market), amount, send })
-    };
+    // A token whose terms the user has not accepted is not traded here.
+    if let Some((token, rejected)) = held_back(context, &draft.kind) {
+        return Err(crate::logic::accept_to_trade(token, rejected).0);
+    }
+    let done = |lines: Vec<Line>, amount: String, send: Send| Ok(Plan { lines, action: action(draft, context.market), amount, send });
     match draft.kind.as_str() {
         "market" => {
             let m = open_market(context)?;
@@ -529,7 +537,7 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
                     line("Smallest order", with(lot as u128, base)),
                     line("Price step", with(step, quote)),
                     line("Funded from", "your trading balances of the two tokens"),
-                    line("Margin and lending", crate::logic::margin_text(base, quote)),
+                    line("Its tokens", format!("{}. {}.", base.say, quote.say)),
                 ],
                 plain(base_reserve as u128, base.precision),
                 Send::Action("create", psio::to_pssz(&(base.id, quote.id, base_reserve, quote_reserve, lot, tick))),
@@ -541,7 +549,12 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
             if deposit && !token.refused.is_empty() {
                 return Err(crate::logic::not_held_text(token));
             }
-            let units = amount_of(&draft.amount, token.precision, "Amount", if deposit { None } else { context.available })? as u64;
+            // (A deposit's percentage is of what the wallet holds, where
+            // the user lets the exchange read it.)
+            let units = amount_of(&draft.amount, token.precision, "Amount", if deposit { context.wallet } else { context.available })? as u64;
+            if let Some(has) = context.wallet.filter(|has| deposit && units as u128 > *has) {
+                return Err(format!("Your wallet has {}.", with(has, token)));
+            }
             let (wallet, trading) = ("your wallet balance", "your trading balance at the exchange");
             done(
                 vec![
@@ -549,15 +562,10 @@ pub fn plan(draft: &Draft, context: &Context) -> Fallible<Plan> {
                     line("From", if deposit { wallet } else { trading }),
                     line("To", if deposit { trading } else { wallet }),
                     line("Asked by", "your client: the transfer is the wallet's, in one transaction"),
-                    line(
-                        "Held on these terms",
-                        if deposit {
-                            "you and the exchange take from your trading balance; nobody else pays into it or takes from it"
-                        } else {
-                            "your wallet takes a token it has accepted; accept it there first if you never held it"
-                        },
-                    ),
-                ],
+                ]
+                .into_iter()
+                .chain(context.wallet.filter(|_| deposit).map(|has| line("Your wallet has", with(has, token))))
+                .collect(),
                 plain(units as u128, token.precision),
                 if deposit { Send::Deposit { token: token.id, units } } else { Send::Withdraw { token: token.id, units } },
             )
@@ -737,12 +745,14 @@ pub fn form(draft: &Draft, context: &Context, signed_in: bool) -> Form {
                 field("lot", "Smallest order (base)", "", m.map_or("0.0001".to_string(), |m| m.min_size.replace(',', "")), ""),
                 field("price", "Price step (quote)", "", m.map_or("1".to_string(), |m| m.price_step.replace(',', "")), ""),
             ];
-            form.note = "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. The same pair may be listed more than once. Margin needs tokens whose issuers gave up taking, freezing and cancelling them. A token run by its issuer's contract cannot be listed.".to_string();
+            form.note = "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. The same pair may be listed more than once. What each token's issuer has a say over is said of the market, for those who trade it.".to_string();
         }
         "deposit" | "withdraw" => {
             let deposit = draft.kind == "deposit";
             form.title = if deposit { "Deposit: from your wallet to your trading balance" } else { "Withdraw: from your trading balance to your wallet" }.to_string();
-            if !deposit {
+            // (Of the trading balance for a withdrawal; of the wallet's
+            // balance for a deposit, where it is known.)
+            if !deposit || context.wallet.is_some() {
                 form.parts = PARTS.to_vec();
             }
             // The token named; else the open market's quote token.
@@ -752,7 +762,7 @@ pub fn form(draft: &Draft, context: &Context, signed_in: bool) -> Form {
             form.note = if deposit {
                 "Move tokens from your wallet into your trading balance: what the exchange holds for you. Taking them back is your own transfer: it does not wait on the exchange."
             } else {
-                "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan. A token you were paid here and never held must be accepted in your wallet first."
+                "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan."
             }
             .to_string();
         }
@@ -763,6 +773,21 @@ pub fn form(draft: &Draft, context: &Context, signed_in: bool) -> Form {
     }
     if !signed_in {
         form.problem = "Sign in to trade: a ticket is sent as your account.".to_string();
+    } else if let Some((token, rejected)) = held_back(context, &form.kind) {
+        // THE EXCHANGE'S VIEWS TRADE A TOKEN ONLY FOR A USER WHO ACCEPTED
+        // ITS TERMS. In place of the fields: why, and the one thing to do,
+        // on the issuer's site. (The service enforces nothing of it.)
+        let (problem, link_text) = crate::logic::accept_to_trade(token, rejected);
+        form.problem = problem;
+        form.link = token.terms_url.clone();
+        form.link_text = link_text;
+    } else if let Some((token, crate::grant::Seen::CannotSee)) = context.gate.filter(|_| asks_acceptance(&form.kind)) {
+        // Without the grant nothing is held back: the ticket says what
+        // the exchange cannot see, where the terms are, and how to let it.
+        form.notice = format!("The exchange cannot see whether you accepted {}'s terms.", token.symbol);
+        form.link = token.terms_url.clone();
+        form.link_text = format!("{}'s terms", token.symbol);
+        form.ask = "Let the exchange read your balances".to_string();
     }
     if !matches!(draft.kind.as_str(), "create_market" | "deposit" | "withdraw") {
         if let Some(m) = m.filter(|_| !form.title.is_empty()) {
@@ -780,7 +805,16 @@ pub fn estimate(draft: &Draft, context: &Context) -> Estimate {
     };
     match plan(draft, context) {
         Ok(plan) => Estimate { lines: plan.lines, problem: String::new(), available, amount: plan.amount, action: plan.action },
-        Err(problem) => Estimate { lines: Vec::new(), problem, available, amount: String::new(), action: action(draft, context.market) },
+        Err(mut problem) => {
+            // What the wallet holds besides, where an order asks for more
+            // than the trading balance has and the user lets it be read.
+            if let (Some(has), Some(token), Some(held)) = (context.wallet.filter(|has| *has > 0), spends(draft, context.market), context.available) {
+                if amount_of(&draft.amount, token.precision, "Amount", None).is_ok_and(|asked| asked > held) {
+                    problem.push_str(&format!(" Your wallet has {} more: deposit it to trade it.", with(has, token)));
+                }
+            }
+            Estimate { lines: Vec::new(), problem, available, amount: String::new(), action: action(draft, context.market) }
+        }
     }
 }
 
@@ -979,7 +1013,7 @@ mod tests {
         assert_eq!(sent(&super::plan(&d, &context).unwrap()), ("remliq", psio::to_pssz(&(7u64, 500u64))));
         // A spot-only market takes no credit, in words.
         let spot = Market { margin_enabled: false, ..btc_usd() };
-        assert!(super::plan(&draft("lend", false, "", "100"), &Context { market: Some(&spot), ..Context::default() }).unwrap_err().starts_with("This book is spot only"));
+        assert!(super::plan(&draft("lend", false, "", "100"), &Context { market: Some(&spot), ..Context::default() }).unwrap_err().starts_with("This market takes no credit"));
     }
 
     #[test]

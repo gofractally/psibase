@@ -1,5 +1,46 @@
 {
   "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Both views draw every case and must show every text of its `says`.",
+  "accesses": [
+    {
+      "access": {
+        "button": "Let the exchange read your balances to show your markets",
+        "state": "none",
+        "text": "Your markets first, and what your wallet holds beside a deposit: on this device only."
+      },
+      "says": [
+        "Your markets first, and what your wallet holds beside a deposit: on this device only.",
+        "Let the exchange read your balances to show your markets"
+      ],
+      "state": "none"
+    },
+    {
+      "access": {
+        "button": "",
+        "state": "granted",
+        "text": ""
+      },
+      "says": [],
+      "state": "granted"
+    },
+    {
+      "access": {
+        "button": "",
+        "state": "refused",
+        "text": ""
+      },
+      "says": [],
+      "state": "refused"
+    },
+    {
+      "access": {
+        "button": "",
+        "state": "off",
+        "text": ""
+      },
+      "says": [],
+      "state": "off"
+    }
+  ],
   "forms": [
     {
       "asked": {
@@ -25,6 +66,7 @@
         "problem": "Amount must be a positive decimal number."
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "market",
@@ -71,7 +113,10 @@
             "label": "Stop market"
           }
         ],
+        "link": "",
+        "link_text": "",
         "note": "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -127,33 +172,13 @@
       },
       "estimate": {
         "action": "Buy BTC",
-        "amount": "100",
+        "amount": "",
         "available": "5 USD",
-        "lines": [
-          {
-            "label": "You spend",
-            "text": "100 USD"
-          },
-          {
-            "label": "Estimated receive",
-            "text": "0.00153727 BTC"
-          },
-          {
-            "label": "Minimum receive",
-            "text": "0.00152189 BTC"
-          },
-          {
-            "label": "Trading fee",
-            "text": "0%"
-          },
-          {
-            "label": "New token",
-            "text": "BTC is new to your trading balance. The exchange holds it for you; to take it to your wallet, accept BTC there first (the terms of its issuer, btc-issuer)."
-          }
-        ],
-        "problem": ""
+        "lines": [],
+        "problem": "Accept BTC's terms to trade it."
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "market",
@@ -200,7 +225,320 @@
             "label": "Stop market"
           }
         ],
+        "link": "btc-issuer /token/btc/terms",
+        "link_text": "Read and accept BTC's terms",
         "note": "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "notice": "",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "Accept BTC's terms to trade it.",
+        "sides": [
+          "Buy",
+          "Sell"
+        ],
+        "title": "Place an order · BTC/USD"
+      },
+      "name": "a market buy where BTC's terms are not accepted: the terms' link in place of the fields",
+      "says": [
+        "Place an order · BTC/USD",
+        "Accept BTC's terms to trade it.",
+        "Read and accept BTC's terms",
+        "btc-issuer /token/btc/terms"
+      ],
+      "typed": []
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "lend",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Supply to lending vault",
+        "amount": "",
+        "available": "5 USD",
+        "lines": [],
+        "problem": "You rejected USD's terms. A market of USD is traded only by accounts that accepted them."
+      },
+      "form": {
+        "ask": "",
+        "draft": {
+          "amount": "",
+          "kind": "lend",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Amount to lend",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": ""
+          }
+        ],
+        "kind": "lend",
+        "kinds": [],
+        "link": "usd-issuer /token/usd/terms",
+        "link_text": "USD's terms",
+        "note": "Your lending position includes available cash and outstanding loans. Withdrawals use available cash; lent funds become available when loans are repaid.",
+        "notice": "",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "You rejected USD's terms. A market of USD is traded only by accounts that accepted them.",
+        "sides": [
+          "BTC vault",
+          "USD vault"
+        ],
+        "title": "Lend to a vault · BTC/USD"
+      },
+      "name": "lending where USD's terms were rejected: said so, with the same link",
+      "says": [
+        "Lend to a vault · BTC/USD",
+        "You rejected USD's terms. A market of USD is traded only by accounts that accepted them.",
+        "USD's terms",
+        "usd-issuer /token/usd/terms"
+      ],
+      "typed": []
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "withdraw",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Withdraw",
+        "amount": "1",
+        "available": "5 USD",
+        "lines": [
+          {
+            "label": "You withdraw",
+            "text": "1 USD"
+          },
+          {
+            "label": "From",
+            "text": "your trading balance at the exchange"
+          },
+          {
+            "label": "To",
+            "text": "your wallet balance"
+          },
+          {
+            "label": "Asked by",
+            "text": "your client: the transfer is the wallet's, in one transaction"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "ask": "",
+        "draft": {
+          "amount": "",
+          "kind": "withdraw",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Token number",
+            "name": "token",
+            "placeholder": "a token's number",
+            "unit": "",
+            "value": "3"
+          },
+          {
+            "label": "Amount",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": ""
+          }
+        ],
+        "kind": "withdraw",
+        "kinds": [],
+        "link": "",
+        "link_text": "",
+        "note": "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan.",
+        "notice": "",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [],
+        "title": "Withdraw: from your trading balance to your wallet"
+      },
+      "name": "a withdrawal where a token's terms are not accepted: not held back (it takes a position out)",
+      "says": [
+        "Withdraw: from your trading balance to your wallet",
+        "Token number",
+        "3",
+        "Amount",
+        "USD",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan.",
+        "You withdraw",
+        "1 USD",
+        "From",
+        "your trading balance at the exchange",
+        "To",
+        "your wallet balance",
+        "Asked by",
+        "your client: the transfer is the wallet's, in one transaction",
+        "5 USD",
+        "Withdraw"
+      ],
+      "typed": [
+        [
+          "amount",
+          "1"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "limit",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": true,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Buy BTC",
+        "amount": "0.001",
+        "available": "5 USD",
+        "lines": [
+          {
+            "label": "Limit price",
+            "text": "61,700 USD"
+          },
+          {
+            "label": "Size",
+            "text": "0.001 BTC"
+          },
+          {
+            "label": "Order value",
+            "text": "61.7 USD"
+          },
+          {
+            "label": "Trading fee",
+            "text": "0%"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "ask": "Let the exchange read your balances",
+        "draft": {
+          "amount": "",
+          "kind": "limit",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": true,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Limit price",
+            "name": "price",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": "61700"
+          },
+          {
+            "label": "Size",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "BTC",
+            "value": ""
+          }
+        ],
+        "kind": "limit",
+        "kinds": [
+          {
+            "kind": "market",
+            "label": "Market"
+          },
+          {
+            "kind": "limit",
+            "label": "Limit"
+          },
+          {
+            "kind": "stop",
+            "label": "Stop market"
+          }
+        ],
+        "link": "btc-issuer /token/btc/terms",
+        "link_text": "BTC's terms",
+        "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "notice": "The exchange cannot see whether you accepted BTC's terms.",
         "parts": [
           25,
           50,
@@ -214,41 +552,167 @@
         ],
         "title": "Place an order · BTC/USD"
       },
-      "name": "a market buy of a token new to the trading balance: what holding it there means",
+      "name": "a limit buy where the exchange cannot see the acceptance (no grant): said, with the terms and a way to let it; nothing held back",
       "says": [
         "Place an order · BTC/USD",
+        "The exchange cannot see whether you accepted BTC's terms.",
+        "BTC's terms",
+        "btc-issuer /token/btc/terms",
+        "Let the exchange read your balances",
         "Buy",
         "Sell",
         "Market",
         "Limit",
         "Stop market",
-        "Amount to spend",
+        "Limit price",
+        "61700",
         "USD",
-        "Slippage limit",
-        "1.00",
-        "%",
+        "Size",
+        "BTC",
         "25%",
         "50%",
         "75%",
         "100%",
-        "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
-        "You spend",
-        "100 USD",
-        "Estimated receive",
-        "0.00153727 BTC",
-        "Minimum receive",
-        "0.00152189 BTC",
+        "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "Limit price",
+        "61,700 USD",
+        "Size",
+        "0.001 BTC",
+        "Order value",
+        "61.7 USD",
         "Trading fee",
         "0%",
-        "New token",
-        "BTC is new to your trading balance. The exchange holds it for you; to take it to your wallet, accept BTC there first (the terms of its issuer, btc-issuer).",
         "5 USD",
         "Buy BTC"
       ],
       "typed": [
         [
           "amount",
-          "100"
+          "0.001"
+        ]
+      ]
+    },
+    {
+      "asked": {
+        "amount": "",
+        "kind": "deposit",
+        "lot": "",
+        "market": 7,
+        "other": 0,
+        "other_text": "",
+        "owned": 0,
+        "price": "",
+        "second": "",
+        "side": false,
+        "ticks": 0,
+        "token": 0,
+        "token_text": ""
+      },
+      "estimate": {
+        "action": "Deposit",
+        "amount": "1.25",
+        "available": "",
+        "lines": [
+          {
+            "label": "You deposit",
+            "text": "1.25 USD"
+          },
+          {
+            "label": "From",
+            "text": "your wallet balance"
+          },
+          {
+            "label": "To",
+            "text": "your trading balance at the exchange"
+          },
+          {
+            "label": "Asked by",
+            "text": "your client: the transfer is the wallet's, in one transaction"
+          },
+          {
+            "label": "Your wallet has",
+            "text": "2.5 USD"
+          }
+        ],
+        "problem": ""
+      },
+      "form": {
+        "ask": "",
+        "draft": {
+          "amount": "",
+          "kind": "deposit",
+          "lot": "",
+          "market": 7,
+          "other": 0,
+          "other_text": "",
+          "owned": 0,
+          "price": "",
+          "second": "",
+          "side": false,
+          "ticks": 0,
+          "token": 0,
+          "token_text": ""
+        },
+        "fields": [
+          {
+            "label": "Token number",
+            "name": "token",
+            "placeholder": "a token's number",
+            "unit": "",
+            "value": "3"
+          },
+          {
+            "label": "Amount",
+            "name": "amount",
+            "placeholder": "0.00",
+            "unit": "USD",
+            "value": ""
+          }
+        ],
+        "kind": "deposit",
+        "kinds": [],
+        "link": "",
+        "link_text": "",
+        "note": "Move tokens from your wallet into your trading balance: what the exchange holds for you. Taking them back is your own transfer: it does not wait on the exchange.",
+        "notice": "",
+        "parts": [
+          25,
+          50,
+          75,
+          100
+        ],
+        "problem": "",
+        "sides": [],
+        "title": "Deposit: from your wallet to your trading balance"
+      },
+      "name": "a deposit where the wallet's balance is read: half of it, and what it is",
+      "says": [
+        "Deposit: from your wallet to your trading balance",
+        "Token number",
+        "3",
+        "Amount",
+        "USD",
+        "25%",
+        "50%",
+        "75%",
+        "100%",
+        "Move tokens from your wallet into your trading balance: what the exchange holds for you. Taking them back is your own transfer: it does not wait on the exchange.",
+        "You deposit",
+        "1.25 USD",
+        "From",
+        "your wallet balance",
+        "To",
+        "your trading balance at the exchange",
+        "Asked by",
+        "your client: the transfer is the wallet's, in one transaction",
+        "Your wallet has",
+        "2.5 USD",
+        "Deposit"
+      ],
+      "typed": [
+        [
+          "amount",
+          "50%"
         ]
       ]
     },
@@ -293,6 +757,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "market",
@@ -339,7 +804,10 @@
             "label": "Stop market"
           }
         ],
+        "link": "",
+        "link_text": "",
         "note": "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -430,6 +898,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "market",
@@ -476,7 +945,10 @@
             "label": "Stop market"
           }
         ],
+        "link": "",
+        "link_text": "",
         "note": "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -567,6 +1039,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "limit",
@@ -613,7 +1086,10 @@
             "label": "Stop market"
           }
         ],
+        "link": "",
+        "link_text": "",
         "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -704,6 +1180,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "limit",
@@ -750,7 +1227,10 @@
             "label": "Stop market"
           }
         ],
+        "link": "",
+        "link_text": "",
         "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -824,6 +1304,7 @@
         "problem": "Order size must be a multiple of this market's smallest size (0.0001 BTC)."
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "limit",
@@ -870,7 +1351,10 @@
             "label": "Stop market"
           }
         ],
+        "link": "",
+        "link_text": "",
         "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -937,6 +1421,7 @@
         "problem": "Price must be an exact multiple of this market's price step (100 USD)."
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "limit",
@@ -983,7 +1468,10 @@
             "label": "Stop market"
           }
         ],
+        "link": "",
+        "link_text": "",
         "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -1071,6 +1559,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "limit",
@@ -1117,7 +1606,10 @@
             "label": "Stop market"
           }
         ],
+        "link": "",
+        "link_text": "",
         "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -1207,6 +1699,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "limit",
@@ -1253,7 +1746,10 @@
             "label": "Stop market"
           }
         ],
+        "link": "",
+        "link_text": "",
         "note": "A limit order executes at your price or better. You can cancel its remaining amount at any time.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -1347,6 +1843,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "stop",
@@ -1393,7 +1890,10 @@
             "label": "Stop market"
           }
         ],
+        "link": "",
+        "link_text": "",
         "note": "Your order is funded now and executes at market when the trigger is reached. The execution price may differ from the trigger. What it bought and what it did not spend are held for you by the exchange, to claim.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -1490,6 +1990,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "stop",
@@ -1536,7 +2037,10 @@
             "label": "Stop market"
           }
         ],
+        "link": "",
+        "link_text": "",
         "note": "Your order is funded now and executes at market when the trigger is reached. The execution price may differ from the trigger. What it bought and what it did not spend are held for you by the exchange, to claim.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -1633,6 +2137,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "borrow",
@@ -1666,7 +2171,10 @@
         ],
         "kind": "borrow",
         "kinds": [],
+        "link": "",
+        "link_text": "",
         "note": "Collateral remains reserved until repayment or liquidation. The financing charge is included in the amount owed.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -1756,6 +2264,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "borrow",
@@ -1789,7 +2298,10 @@
         ],
         "kind": "borrow",
         "kinds": [],
+        "link": "",
+        "link_text": "",
         "note": "Collateral remains reserved until repayment or liquidation. The financing charge is included in the amount owed.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -1855,9 +2367,10 @@
         "amount": "",
         "available": "5 BTC",
         "lines": [],
-        "problem": "This book is spot only: margin and lending need a market of tokens whose issuers gave up taking, freezing and cancelling them."
+        "problem": "This market takes no credit."
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "borrow",
@@ -1891,24 +2404,27 @@
         ],
         "kind": "borrow",
         "kinds": [],
+        "link": "",
+        "link_text": "",
         "note": "Collateral remains reserved until repayment or liquidation. The financing charge is included in the amount owed.",
+        "notice": "",
         "parts": [
           25,
           50,
           75,
           100
         ],
-        "problem": "This book is spot only: margin and lending need a market of tokens whose issuers gave up taking, freezing and cancelling them.",
+        "problem": "This market takes no credit.",
         "sides": [
           "Long BTC",
           "Short BTC"
         ],
         "title": "Open a margin loan · BTC/USD"
       },
-      "name": "a margin loan in a spot-only market",
+      "name": "a margin loan in a market that takes no credit",
       "says": [
         "Open a margin loan · BTC/USD",
-        "This book is spot only: margin and lending need a market of tokens whose issuers gave up taking, freezing and cancelling them."
+        "This market takes no credit."
       ],
       "typed": []
     },
@@ -1945,6 +2461,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "repay",
@@ -1971,7 +2488,10 @@
         ],
         "kind": "repay",
         "kinds": [],
+        "link": "",
+        "link_text": "",
         "note": "Repay the amount owed and release collateral. The financing charge is included.",
+        "notice": "",
         "parts": [],
         "problem": "",
         "sides": [],
@@ -2026,6 +2546,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "lend",
@@ -2052,7 +2573,10 @@
         ],
         "kind": "lend",
         "kinds": [],
+        "link": "",
+        "link_text": "",
         "note": "Your lending position includes available cash and outstanding loans. Withdrawals use available cash; lent funds become available when loans are repaid.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -2125,6 +2649,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "lend",
@@ -2151,7 +2676,10 @@
         ],
         "kind": "lend",
         "kinds": [],
+        "link": "",
+        "link_text": "",
         "note": "Your lending position includes available cash and outstanding loans. Withdrawals use available cash; lent funds become available when loans are repaid.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -2224,6 +2752,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "unlend",
@@ -2250,7 +2779,10 @@
         ],
         "kind": "unlend",
         "kinds": [],
+        "link": "",
+        "link_text": "",
         "note": "Withdrawals use available cash. Funds lent to borrowers become available when loans are repaid.",
+        "notice": "",
         "parts": [],
         "problem": "",
         "sides": [],
@@ -2304,6 +2836,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "add_liquidity",
@@ -2330,7 +2863,10 @@
         ],
         "kind": "add_liquidity",
         "kinds": [],
+        "link": "",
+        "link_text": "",
         "note": "Both tokens are supplied in the relay's proportion: you give the base amount, and the quote amount it requires is shown.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -2398,6 +2934,7 @@
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "remove_liquidity",
@@ -2424,7 +2961,10 @@
         ],
         "kind": "remove_liquidity",
         "kinds": [],
+        "link": "",
+        "link_text": "",
         "note": "Choose the portion of your supplied liquidity to remove. Outstanding loans must remain fully backed.",
+        "notice": "",
         "parts": [],
         "problem": "",
         "sides": [],
@@ -2492,13 +3032,14 @@
             "text": "your trading balances of the two tokens"
           },
           {
-            "label": "Margin and lending",
-            "text": "available: neither token's issuer can take, freeze or cancel it"
+            "label": "Its tokens",
+            "text": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it. USD: its issuer usd-issuer has given up taking, freezing and cancelling."
           }
         ],
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "create_market",
@@ -2560,7 +3101,10 @@
         ],
         "kind": "create_market",
         "kinds": [],
-        "note": "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. The same pair may be listed more than once. Margin needs tokens whose issuers gave up taking, freezing and cancelling them. A token run by its issuer's contract cannot be listed.",
+        "link": "",
+        "link_text": "",
+        "note": "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. The same pair may be listed more than once. What each token's issuer has a say over is said of the market, for those who trade it.",
+        "notice": "",
         "parts": [],
         "problem": "",
         "sides": [],
@@ -2581,7 +3125,7 @@
         "0.0001",
         "Price step (quote)",
         "100",
-        "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. The same pair may be listed more than once. Margin needs tokens whose issuers gave up taking, freezing and cancelling them. A token run by its issuer's contract cannot be listed.",
+        "Choose two tokens and supply the initial buy and sell liquidity from your trading balances. You set the starting price with the amounts you supply. The same pair may be listed more than once. What each token's issuer has a say over is said of the market, for those who trade it.",
         "Market",
         "BTC/USD",
         "Opening price",
@@ -2592,8 +3136,8 @@
         "100 USD",
         "Funded from",
         "your trading balances of the two tokens",
-        "Margin and lending",
-        "available: neither token's issuer can take, freeze or cancel it",
+        "Its tokens",
+        "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it. USD: its issuer usd-issuer has given up taking, freezing and cancelling.",
         "Create market"
       ],
       "typed": [
@@ -2643,15 +3187,12 @@
           {
             "label": "Asked by",
             "text": "your client: the transfer is the wallet's, in one transaction"
-          },
-          {
-            "label": "Held on these terms",
-            "text": "you and the exchange take from your trading balance; nobody else pays into it or takes from it"
           }
         ],
         "problem": ""
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "deposit",
@@ -2685,7 +3226,10 @@
         ],
         "kind": "deposit",
         "kinds": [],
+        "link": "",
+        "link_text": "",
         "note": "Move tokens from your wallet into your trading balance: what the exchange holds for you. Taking them back is your own transfer: it does not wait on the exchange.",
+        "notice": "",
         "parts": [],
         "problem": "",
         "sides": [],
@@ -2707,8 +3251,6 @@
         "your trading balance at the exchange",
         "Asked by",
         "your client: the transfer is the wallet's, in one transaction",
-        "Held on these terms",
-        "you and the exchange take from your trading balance; nobody else pays into it or takes from it",
         "Deposit"
       ],
       "typed": [
@@ -2742,6 +3284,7 @@
         "problem": "Amount has a comma that is not a thousands separator: write 1,000.5 or 1000.5."
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "withdraw",
@@ -2775,7 +3318,10 @@
         ],
         "kind": "withdraw",
         "kinds": [],
-        "note": "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan. A token you were paid here and never held must be accepted in your wallet first.",
+        "link": "",
+        "link_text": "",
+        "note": "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -2797,7 +3343,7 @@
         "50%",
         "75%",
         "100%",
-        "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan. A token you were paid here and never held must be accepted in your wallet first.",
+        "Take tokens of your trading balance back to your wallet. Funds committed to open orders or collateral are released by cancelling the order or repaying the loan.",
         "Amount has a comma that is not a thousands separator: write 1,000.5 or 1000.5.",
         "5 USD",
         "Withdraw"
@@ -2833,6 +3379,7 @@
         "problem": "Amount must be a positive decimal number."
       },
       "form": {
+        "ask": "",
         "draft": {
           "amount": "",
           "kind": "market",
@@ -2879,7 +3426,10 @@
             "label": "Stop market"
           }
         ],
+        "link": "",
+        "link_text": "",
         "note": "Your order executes against available buy and sell liquidity. Your minimum receive amount is protected.",
+        "notice": "",
         "parts": [
           25,
           50,
@@ -2901,14 +3451,554 @@
       "typed": []
     }
   ],
+  "lists": [
+    {
+      "markets": [
+        {
+          "base": {
+            "firm": false,
+            "id": 2,
+            "issuer": "btc-issuer",
+            "precision": 8,
+            "proxied": true,
+            "refused": "",
+            "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
+            "symbol": "BTC",
+            "terms_url": "btc-issuer /token/btc/terms"
+          },
+          "base_liquidity": "2",
+          "base_lot": 10000,
+          "base_reserve_text": "2 BTC",
+          "block": 40,
+          "debt_base": 500,
+          "debt_quote": 500,
+          "funding_paused": false,
+          "id": 7,
+          "k": "260000000000000000",
+          "lending_base": 1000,
+          "lending_quote": 1000,
+          "lp_supply": 1000000,
+          "margin_enabled": true,
+          "mark": "",
+          "maturity": 1795000000,
+          "maturity_text": "2026-11-18",
+          "min_size": "0.0001",
+          "mode": "Margin enabled",
+          "no_credit": "",
+          "pair": "BTC/USD",
+          "price": "65,000",
+          "price_precision": 14,
+          "price_step": "100",
+          "price_ticks": 650,
+          "quote": {
+            "firm": true,
+            "id": 3,
+            "issuer": "usd-issuer",
+            "precision": 4,
+            "proxied": false,
+            "refused": "",
+            "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
+            "symbol": "USD",
+            "terms_url": "usd-issuer /token/usd/terms"
+          },
+          "quote_liquidity": "130,000",
+          "quote_reserve_text": "130,000 USD",
+          "quote_tick": 100,
+          "rules_text": "Min 0.0001 BTC · price step 100 USD",
+          "spread": "200",
+          "spread_percent": "0.3076%",
+          "spread_text": "200 USD · 0.3076%",
+          "vault_base": 1500,
+          "vault_base_text": "0.000015 BTC",
+          "vault_quote": 1500,
+          "vault_quote_text": "0.15 USD",
+          "x": 200000000,
+          "y": 1300000000,
+          "yours": false
+        },
+        {
+          "base": {
+            "firm": false,
+            "id": 2,
+            "issuer": "btc-issuer",
+            "precision": 8,
+            "proxied": true,
+            "refused": "",
+            "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
+            "symbol": "BTC",
+            "terms_url": "btc-issuer /token/btc/terms"
+          },
+          "base_liquidity": "2",
+          "base_lot": 10000,
+          "base_reserve_text": "2 BTC",
+          "block": 40,
+          "debt_base": 500,
+          "debt_quote": 500,
+          "funding_paused": false,
+          "id": 8,
+          "k": "260000000000000000",
+          "lending_base": 1000,
+          "lending_quote": 1000,
+          "lp_supply": 1000000,
+          "margin_enabled": true,
+          "mark": "",
+          "maturity": 1795000000,
+          "maturity_text": "2026-11-18",
+          "min_size": "0.0001",
+          "mode": "Margin enabled",
+          "no_credit": "",
+          "pair": "BTC/USD",
+          "price": "65,000",
+          "price_precision": 14,
+          "price_step": "100",
+          "price_ticks": 650,
+          "quote": {
+            "firm": true,
+            "id": 3,
+            "issuer": "usd-issuer",
+            "precision": 4,
+            "proxied": false,
+            "refused": "",
+            "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
+            "symbol": "USD",
+            "terms_url": "usd-issuer /token/usd/terms"
+          },
+          "quote_liquidity": "130,000",
+          "quote_reserve_text": "130,000 USD",
+          "quote_tick": 100,
+          "rules_text": "Min 0.0001 BTC · price step 100 USD",
+          "spread": "200",
+          "spread_percent": "0.3076%",
+          "spread_text": "200 USD · 0.3076%",
+          "vault_base": 1500,
+          "vault_base_text": "0.000015 BTC",
+          "vault_quote": 1500,
+          "vault_quote_text": "0.15 USD",
+          "x": 200000000,
+          "y": 1300000000,
+          "yours": false
+        },
+        {
+          "base": {
+            "firm": false,
+            "id": 2,
+            "issuer": "btc-issuer",
+            "precision": 8,
+            "proxied": true,
+            "refused": "",
+            "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
+            "symbol": "BTC",
+            "terms_url": "btc-issuer /token/btc/terms"
+          },
+          "base_liquidity": "2",
+          "base_lot": 10000,
+          "base_reserve_text": "2 BTC",
+          "block": 40,
+          "debt_base": 500,
+          "debt_quote": 500,
+          "funding_paused": false,
+          "id": 9,
+          "k": "260000000000000000",
+          "lending_base": 1000,
+          "lending_quote": 1000,
+          "lp_supply": 1000000,
+          "margin_enabled": true,
+          "mark": "",
+          "maturity": 1795000000,
+          "maturity_text": "2026-11-18",
+          "min_size": "0.0001",
+          "mode": "Margin enabled",
+          "no_credit": "",
+          "pair": "BTC/USD",
+          "price": "65,000",
+          "price_precision": 14,
+          "price_step": "100",
+          "price_ticks": 650,
+          "quote": {
+            "firm": true,
+            "id": 3,
+            "issuer": "usd-issuer",
+            "precision": 4,
+            "proxied": false,
+            "refused": "",
+            "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
+            "symbol": "USD",
+            "terms_url": "usd-issuer /token/usd/terms"
+          },
+          "quote_liquidity": "130,000",
+          "quote_reserve_text": "130,000 USD",
+          "quote_tick": 100,
+          "rules_text": "Min 0.0001 BTC · price step 100 USD",
+          "spread": "200",
+          "spread_percent": "0.3076%",
+          "spread_text": "200 USD · 0.3076%",
+          "vault_base": 1500,
+          "vault_base_text": "0.000015 BTC",
+          "vault_quote": 1500,
+          "vault_quote_text": "0.15 USD",
+          "x": 200000000,
+          "y": 1300000000,
+          "yours": false
+        }
+      ],
+      "name": "no grant: as the node listed them, nothing marked",
+      "says": [
+        "BTC",
+        "USD",
+        "BTC",
+        "USD",
+        "BTC",
+        "USD"
+      ]
+    },
+    {
+      "markets": [
+        {
+          "base": {
+            "firm": false,
+            "id": 2,
+            "issuer": "btc-issuer",
+            "precision": 8,
+            "proxied": true,
+            "refused": "",
+            "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
+            "symbol": "BTC",
+            "terms_url": "btc-issuer /token/btc/terms"
+          },
+          "base_liquidity": "2",
+          "base_lot": 10000,
+          "base_reserve_text": "2 BTC",
+          "block": 40,
+          "debt_base": 500,
+          "debt_quote": 500,
+          "funding_paused": false,
+          "id": 9,
+          "k": "260000000000000000",
+          "lending_base": 1000,
+          "lending_quote": 1000,
+          "lp_supply": 1000000,
+          "margin_enabled": true,
+          "mark": "Your market",
+          "maturity": 1795000000,
+          "maturity_text": "2026-11-18",
+          "min_size": "0.0001",
+          "mode": "Margin enabled",
+          "no_credit": "",
+          "pair": "BTC/USD",
+          "price": "65,000",
+          "price_precision": 14,
+          "price_step": "100",
+          "price_ticks": 650,
+          "quote": {
+            "firm": true,
+            "id": 3,
+            "issuer": "usd-issuer",
+            "precision": 4,
+            "proxied": false,
+            "refused": "",
+            "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
+            "symbol": "USD",
+            "terms_url": "usd-issuer /token/usd/terms"
+          },
+          "quote_liquidity": "130,000",
+          "quote_reserve_text": "130,000 USD",
+          "quote_tick": 100,
+          "rules_text": "Min 0.0001 BTC · price step 100 USD",
+          "spread": "200",
+          "spread_percent": "0.3076%",
+          "spread_text": "200 USD · 0.3076%",
+          "vault_base": 1500,
+          "vault_base_text": "0.000015 BTC",
+          "vault_quote": 1500,
+          "vault_quote_text": "0.15 USD",
+          "x": 200000000,
+          "y": 1300000000,
+          "yours": true
+        },
+        {
+          "base": {
+            "firm": false,
+            "id": 2,
+            "issuer": "btc-issuer",
+            "precision": 8,
+            "proxied": true,
+            "refused": "",
+            "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
+            "symbol": "BTC",
+            "terms_url": "btc-issuer /token/btc/terms"
+          },
+          "base_liquidity": "2",
+          "base_lot": 10000,
+          "base_reserve_text": "2 BTC",
+          "block": 40,
+          "debt_base": 500,
+          "debt_quote": 500,
+          "funding_paused": false,
+          "id": 7,
+          "k": "260000000000000000",
+          "lending_base": 1000,
+          "lending_quote": 1000,
+          "lp_supply": 1000000,
+          "margin_enabled": true,
+          "mark": "",
+          "maturity": 1795000000,
+          "maturity_text": "2026-11-18",
+          "min_size": "0.0001",
+          "mode": "Margin enabled",
+          "no_credit": "",
+          "pair": "BTC/USD",
+          "price": "65,000",
+          "price_precision": 14,
+          "price_step": "100",
+          "price_ticks": 650,
+          "quote": {
+            "firm": true,
+            "id": 3,
+            "issuer": "usd-issuer",
+            "precision": 4,
+            "proxied": false,
+            "refused": "",
+            "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
+            "symbol": "USD",
+            "terms_url": "usd-issuer /token/usd/terms"
+          },
+          "quote_liquidity": "130,000",
+          "quote_reserve_text": "130,000 USD",
+          "quote_tick": 100,
+          "rules_text": "Min 0.0001 BTC · price step 100 USD",
+          "spread": "200",
+          "spread_percent": "0.3076%",
+          "spread_text": "200 USD · 0.3076%",
+          "vault_base": 1500,
+          "vault_base_text": "0.000015 BTC",
+          "vault_quote": 1500,
+          "vault_quote_text": "0.15 USD",
+          "x": 200000000,
+          "y": 1300000000,
+          "yours": false
+        },
+        {
+          "base": {
+            "firm": false,
+            "id": 2,
+            "issuer": "btc-issuer",
+            "precision": 8,
+            "proxied": true,
+            "refused": "",
+            "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
+            "symbol": "BTC",
+            "terms_url": "btc-issuer /token/btc/terms"
+          },
+          "base_liquidity": "2",
+          "base_lot": 10000,
+          "base_reserve_text": "2 BTC",
+          "block": 40,
+          "debt_base": 500,
+          "debt_quote": 500,
+          "funding_paused": false,
+          "id": 8,
+          "k": "260000000000000000",
+          "lending_base": 1000,
+          "lending_quote": 1000,
+          "lp_supply": 1000000,
+          "margin_enabled": true,
+          "mark": "You rejected USD's terms",
+          "maturity": 1795000000,
+          "maturity_text": "2026-11-18",
+          "min_size": "0.0001",
+          "mode": "Margin enabled",
+          "no_credit": "",
+          "pair": "BTC/USD",
+          "price": "65,000",
+          "price_precision": 14,
+          "price_step": "100",
+          "price_ticks": 650,
+          "quote": {
+            "firm": true,
+            "id": 3,
+            "issuer": "usd-issuer",
+            "precision": 4,
+            "proxied": false,
+            "refused": "",
+            "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
+            "symbol": "USD",
+            "terms_url": "usd-issuer /token/usd/terms"
+          },
+          "quote_liquidity": "130,000",
+          "quote_reserve_text": "130,000 USD",
+          "quote_tick": 100,
+          "rules_text": "Min 0.0001 BTC · price step 100 USD",
+          "spread": "200",
+          "spread_percent": "0.3076%",
+          "spread_text": "200 USD · 0.3076%",
+          "vault_base": 1500,
+          "vault_base_text": "0.000015 BTC",
+          "vault_quote": 1500,
+          "vault_quote_text": "0.15 USD",
+          "x": 200000000,
+          "y": 1300000000,
+          "yours": false
+        }
+      ],
+      "name": "granted: the user's markets lead, a rejected token's market says so",
+      "says": [
+        "BTC",
+        "USD",
+        "Your market",
+        "BTC",
+        "USD",
+        "BTC",
+        "USD",
+        "You rejected USD's terms"
+      ]
+    },
+    {
+      "markets": [
+        {
+          "base": {
+            "firm": false,
+            "id": 2,
+            "issuer": "btc-issuer",
+            "precision": 8,
+            "proxied": true,
+            "refused": "",
+            "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
+            "symbol": "BTC",
+            "terms_url": "btc-issuer /token/btc/terms"
+          },
+          "base_liquidity": "2",
+          "base_lot": 10000,
+          "base_reserve_text": "2 BTC",
+          "block": 40,
+          "debt_base": 500,
+          "debt_quote": 500,
+          "funding_paused": false,
+          "id": 7,
+          "k": "260000000000000000",
+          "lending_base": 1000,
+          "lending_quote": 1000,
+          "lp_supply": 1000000,
+          "margin_enabled": true,
+          "mark": "",
+          "maturity": 1795000000,
+          "maturity_text": "2026-11-18",
+          "min_size": "0.0001",
+          "mode": "Margin enabled",
+          "no_credit": "",
+          "pair": "BTC/USD",
+          "price": "65,000",
+          "price_precision": 14,
+          "price_step": "100",
+          "price_ticks": 650,
+          "quote": {
+            "firm": true,
+            "id": 3,
+            "issuer": "usd-issuer",
+            "precision": 4,
+            "proxied": false,
+            "refused": "",
+            "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
+            "symbol": "USD",
+            "terms_url": "usd-issuer /token/usd/terms"
+          },
+          "quote_liquidity": "130,000",
+          "quote_reserve_text": "130,000 USD",
+          "quote_tick": 100,
+          "rules_text": "Min 0.0001 BTC · price step 100 USD",
+          "spread": "200",
+          "spread_percent": "0.3076%",
+          "spread_text": "200 USD · 0.3076%",
+          "vault_base": 1500,
+          "vault_base_text": "0.000015 BTC",
+          "vault_quote": 1500,
+          "vault_quote_text": "0.15 USD",
+          "x": 200000000,
+          "y": 1300000000,
+          "yours": false
+        },
+        {
+          "base": {
+            "firm": false,
+            "id": 2,
+            "issuer": "btc-issuer",
+            "precision": 8,
+            "proxied": true,
+            "refused": "",
+            "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
+            "symbol": "BTC",
+            "terms_url": "btc-issuer /token/btc/terms"
+          },
+          "base_liquidity": "2",
+          "base_lot": 10000,
+          "base_reserve_text": "2 BTC",
+          "block": 40,
+          "debt_base": 500,
+          "debt_quote": 500,
+          "funding_paused": false,
+          "id": 8,
+          "k": "260000000000000000",
+          "lending_base": 1000,
+          "lending_quote": 1000,
+          "lp_supply": 1000000,
+          "margin_enabled": true,
+          "mark": "",
+          "maturity": 1795000000,
+          "maturity_text": "2026-11-18",
+          "min_size": "0.0001",
+          "mode": "Margin enabled",
+          "no_credit": "",
+          "pair": "BTC/USD",
+          "price": "65,000",
+          "price_precision": 14,
+          "price_step": "100",
+          "price_ticks": 650,
+          "quote": {
+            "firm": true,
+            "id": 3,
+            "issuer": "usd-issuer",
+            "precision": 4,
+            "proxied": false,
+            "refused": "",
+            "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
+            "symbol": "USD",
+            "terms_url": "usd-issuer /token/usd/terms"
+          },
+          "quote_liquidity": "130,000",
+          "quote_reserve_text": "130,000 USD",
+          "quote_tick": 100,
+          "rules_text": "Min 0.0001 BTC · price step 100 USD",
+          "spread": "200",
+          "spread_percent": "0.3076%",
+          "spread_text": "200 USD · 0.3076%",
+          "vault_base": 1500,
+          "vault_base_text": "0.000015 BTC",
+          "vault_quote": 1500,
+          "vault_quote_text": "0.15 USD",
+          "x": 200000000,
+          "y": 1300000000,
+          "yours": false
+        }
+      ],
+      "name": "refused: as with no grant",
+      "says": [
+        "BTC",
+        "USD",
+        "BTC",
+        "USD"
+      ]
+    }
+  ],
   "market": {
     "base": {
-      "firm": true,
+      "firm": false,
       "id": 2,
       "issuer": "btc-issuer",
       "precision": 8,
+      "proxied": true,
       "refused": "",
-      "symbol": "BTC"
+      "say": "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
+      "symbol": "BTC",
+      "terms_url": "btc-issuer /token/btc/terms"
     },
     "base_liquidity": "2",
     "base_lot": 10000,
@@ -2923,6 +4013,7 @@
     "lending_quote": 1000,
     "lp_supply": 1000000,
     "margin_enabled": true,
+    "mark": "",
     "maturity": 1795000000,
     "maturity_text": "2026-11-18",
     "min_size": "0.0001",
@@ -2938,8 +4029,11 @@
       "id": 3,
       "issuer": "usd-issuer",
       "precision": 4,
+      "proxied": false,
       "refused": "",
-      "symbol": "USD"
+      "say": "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
+      "symbol": "USD",
+      "terms_url": "usd-issuer /token/usd/terms"
     },
     "quote_liquidity": "130,000",
     "quote_reserve_text": "130,000 USD",
@@ -2953,7 +4047,8 @@
     "vault_quote": 1500,
     "vault_quote_text": "0.15 USD",
     "x": 200000000,
-    "y": 1300000000
+    "y": 1300000000,
+    "yours": false
   },
   "market_says": [
     "BTC/USD",
@@ -2962,7 +4057,11 @@
     "200 USD · 0.3076%",
     "Min 0.0001 BTC · price step 100 USD",
     "2 BTC",
-    "130,000 USD"
+    "130,000 USD",
+    "BTC: its issuer btc-issuer can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it",
+    "btc-issuer /token/btc/terms",
+    "USD: its issuer usd-issuer has given up taking, freezing and cancelling",
+    "usd-issuer /token/usd/terms"
   ],
   "rows": [
     {

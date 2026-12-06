@@ -16,8 +16,8 @@
 //!   first transfer, which states its terms; nothing is offered for kind 17.
 //!   Only the exchange moves it.
 use psibase::services::tokens2::{
-    Address, TokenRow, BENEFICIARY_WITHDRAWS, KEEP_ZERO, PROXY_READ, PROXY_SET_UP, PROXY_TRANSFER, TOKEN_UNCANCELLABLE,
-    TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE, TRUSTEE_WITHDRAWS,
+    Address, TokenRow, BENEFICIARY_WITHDRAWS, KEEP_ZERO, PROXY_TRANSFER, TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE,
+    TOKEN_UNRECALLABLE, TRUSTEE_WITHDRAWS,
 };
 use psibase::AccountNumber;
 
@@ -52,47 +52,50 @@ pub fn book_of(market: u64) -> Address {
     }
 }
 
-// ---- which tokens the exchange holds ----
+// ---- which tokens the exchange holds, and what it keeps of each ----
 
-/// The token's transfers, its set-up or its reads are, or may come to be,
-/// answered by its issuer's service.
-pub const REFUSED_PROXIES: u8 = PROXY_TRANSFER | PROXY_SET_UP | PROXY_READ;
 /// The three rights an issuer gives up for good.
 pub const FIRM_SETTINGS: u8 = TOKEN_UNRECALLABLE | TOKEN_UNFREEZABLE | TOKEN_UNCANCELLABLE;
 
 pub const NOT_HELD_CANCELLED: &str = "the exchange does not hold a cancelled token";
-pub const NOT_HELD_PROXIED: &str =
-    "the exchange does not hold a token whose issuer's service may answer for its transfers, set-up or balances";
-pub const MARGIN_NEEDS_FIRM: &str =
-    "margin requires tokens whose issuer gave up taking, freezing, cancelling and every proxy right";
 
-/// Why the exchange does not hold this token at all, or `None`.
-///
-/// NOT HELD: a cancelled token (every action of it is refused), and a
-/// token that routes, or may still come to route, its transfers, its
-/// set-up or its reads to its issuer's service: such a token promises only
-/// its interface. The exchange could not know what a book holds (the
-/// issuer answers the read) nor rely on a movement between two of its own
-/// addresses, and the issuer's code would run inside the exchange's
-/// actions. A token that only keeps its issuer's say over WHO HOLDS it
-/// (`PROXY_ACCEPT`) is held: its ledger is the built-in one.
+/// Why the exchange does not take up this token, or `None`. Only a
+/// cancelled token: every action of it is refused by the ledger, for
+/// good. Everything else is held: what its issuer may do to it is the
+/// risk of those who trade it, which the exchange states (the client
+/// says it of every market) and does not judge.
 pub fn not_held(token: &TokenRow) -> Option<&'static str> {
-    if token.cancelled != 0 {
-        Some(NOT_HELD_CANCELLED)
-    } else if token.may_proxy & REFUSED_PROXIES != 0 {
-        Some(NOT_HELD_PROXIED)
-    } else {
-        None
-    }
+    (token.cancelled != 0).then_some(NOT_HELD_CANCELLED)
 }
 
 /// FIRM: nobody but the parties of an address can ever change what is at
 /// it. The issuer gave up taking from any address, freezing and
 /// cancelling, and the token may proxy nothing. Each of the four is for
-/// good in `tokens2`, so a token found firm stays firm. Margin and lending
-/// take firm tokens only.
+/// good in `tokens2`, so a token found firm stays firm.
 pub fn is_firm(token: &TokenRow) -> bool {
     token.cancelled == 0 && token.may_proxy == 0 && token.flags & FIRM_SETTINGS == FIRM_SETTINGS
+}
+
+/// What a book keeps of each of its tokens (`Escrow::state`), so that
+/// the ledger asks the token service nothing it need not.
+/// Firm: nothing can happen to the row; a user's trading balance is not
+/// asked whether it is frozen.
+pub const STATE_FIRM: u8 = 1;
+/// The token's transfers are, or may come to be, answered by its issuer's
+/// service: a payment of it is not made in an action that moves anything
+/// else (the service could refuse and fail the whole action).
+pub const STATE_PROXIED: u8 = 2;
+/// The token is cancelled: nothing of it can be moved, ever.
+pub const STATE_CANCELLED: u8 = 4;
+
+/// A token's state from its record; a record that is gone is that of a
+/// cancelled token that was swept.
+pub fn state_of(token: Option<&TokenRow>) -> u8 {
+    match token {
+        None => STATE_CANCELLED,
+        Some(t) if t.cancelled != 0 => STATE_CANCELLED,
+        Some(t) => (if is_firm(t) { STATE_FIRM } else { 0 }) | (if t.may_proxy & PROXY_TRANSFER != 0 { STATE_PROXIED } else { 0 }),
+    }
 }
 
 #[cfg(test)]
@@ -127,26 +130,29 @@ mod tests {
     }
 
     #[test]
-    fn which_tokens_are_held_and_which_are_firm() {
+    fn which_tokens_are_held_and_what_is_kept_of_each() {
+        use psibase::services::tokens2::{PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, TOKEN_ISSUER_SEES_ALL};
         // A plain token: held, not firm until all three rights are given up.
         assert_eq!(not_held(&token(0, 0, 0)), None);
-        assert!(!is_firm(&token(0, 0, 0)));
+        assert_eq!(state_of(Some(&token(0, 0, 0))), 0);
         for missing in [TOKEN_UNRECALLABLE, TOKEN_UNFREEZABLE, TOKEN_UNCANCELLABLE] {
             assert!(!is_firm(&token(FIRM_SETTINGS & !missing, 0, 0)));
         }
-        assert!(is_firm(&token(FIRM_SETTINGS, 0, 0)));
+        assert_eq!(state_of(Some(&token(FIRM_SETTINGS, 0, 0))), STATE_FIRM);
         // (The issuer reading everything changes nothing the exchange holds.)
-        assert!(is_firm(&token(FIRM_SETTINGS | psibase::services::tokens2::TOKEN_ISSUER_SEES_ALL, 0, 0)));
-        // The issuer's say over who holds it: held, never firm.
-        assert_eq!(not_held(&token(0, psibase::services::tokens2::PROXY_ACCEPT, 0)), None);
-        assert!(!is_firm(&token(0, psibase::services::tokens2::PROXY_ACCEPT, 0)));
-        // Transfers, set-up or reads that the issuer may answer: not held.
-        for group in [PROXY_TRANSFER, PROXY_SET_UP, PROXY_READ] {
-            assert_eq!(not_held(&token(0, group, 0)), Some(NOT_HELD_PROXIED));
+        assert!(is_firm(&token(FIRM_SETTINGS | TOKEN_ISSUER_SEES_ALL, 0, 0)));
+        // A token its issuer's service answers for, or may come to: held.
+        // Only the right over TRANSFERS changes how it is paid.
+        for group in [PROXY_ACCEPT, PROXY_SET_UP, PROXY_READ] {
+            assert_eq!(not_held(&token(0, group, 0)), None);
+            assert_eq!(state_of(Some(&token(0, group, 0))), 0);
         }
-        // Cancelled: not held, whatever else it is.
+        assert_eq!(not_held(&token(0, PROXY_TRANSFER, 0)), None);
+        assert_eq!(state_of(Some(&token(0, PROXY_TRANSFER | PROXY_READ, 0))), STATE_PROXIED);
+        // Cancelled, or swept: not taken up, and nothing else is said of it.
         assert_eq!(not_held(&token(FIRM_SETTINGS, 0, 1)), Some(NOT_HELD_CANCELLED));
-        assert!(!is_firm(&token(FIRM_SETTINGS, 0, 1)));
+        assert_eq!(state_of(Some(&token(FIRM_SETTINGS, PROXY_TRANSFER, 1))), STATE_CANCELLED);
+        assert_eq!(state_of(None), STATE_CANCELLED);
     }
 
     #[test]

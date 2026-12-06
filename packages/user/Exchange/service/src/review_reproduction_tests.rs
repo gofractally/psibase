@@ -90,7 +90,7 @@ fn pagination_native_funded_101st_market_is_accessible(chain: Chain) -> Result<(
 }
 
 /// From origin/exchange-solvent-routing (John Williamson): an issuer's
-/// recall of one token of a book pauses what would be paid in that token
+/// recall of one token of a book touches what would be paid in that token
 /// and nothing else. An order whose funds are the other token still cancels.
 #[psibase::test_case(packages("Exchange"))]
 fn review_reproduction_recalled_quote_still_cancels_base_order(chain: Chain) -> Result<(), Error> {
@@ -115,13 +115,14 @@ fn review_reproduction_recalled_quote_still_cancels_base_order(chain: Chain) -> 
         base_cash - 1_000
     );
     assert_eq!(native_market_balance(&chain, f.market, f.quote), 0);
+    // (It was: Bob's bid, which is quote alone, could not be cancelled and
+    // stayed open. By the recourse rule it leaves: all the quote was taken,
+    // so nothing is paid and his 9,000 are written down for him, a claim
+    // against the issuer.)
+    assert_eq!(Wrapper::push_from(&chain, account!("bob")).cancel(f.market, true, 90).get()?, (9_000, 0));
+    assert_eq!(owed(&chain, account!("bob"), f.market, f.quote), (0, 9_000));
+    assert_eq!(native_market_balance(&chain, f.market, f.quote), 0);
     let before = state(&chain);
-    assert!(Wrapper::push_from(&chain, account!("bob"))
-        .cancel(f.market, true, 90)
-        .trace
-        .error
-        .is_some());
-    assert_eq!(state(&chain), before, "insolvent quote order stays open");
     // Nothing new is committed to a book either of whose tokens is short.
     assert!(Wrapper::push_from(&chain, account!("alice"))
         .limit(f.market, false, 110, 1_000)

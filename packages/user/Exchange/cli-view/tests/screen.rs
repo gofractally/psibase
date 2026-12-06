@@ -120,9 +120,53 @@ fn start_on(user: &str, cols: u16, rows: u16) -> String {
     client::request(view, HOST, 0, "resize", psio::to_pssz(&(cols, rows)));
     let (_, asked) = sent();
     let (_, asked) = reply(one(&asked, "summary"), &api::Summary { user: user.to_string(), ..api::Summary::default() });
-    let (frame, asked) = reply(one(&asked, "markets"), &page(vec![market(7, "BTC/USD"), market(9, "ETH/USD")], false, false));
+    let (_, asked) = reply(one(&asked, "markets"), &page(vec![market(7, "BTC/USD"), market(9, "ETH/USD")], false, false));
+    // (Last, it asks whether the exchange reads the user's balances: here
+    // the wallet does not offer it, and nothing is said.)
+    let (frame, asked) = reply(one(&asked, "access"), &api::Access { state: "off".to_string(), ..api::Access::default() });
     assert!(asked.is_empty(), "{asked:?}");
     frame.unwrap().0
+}
+
+/// The list of markets and the line that asks to read the user's
+/// balances: the plugin's order, marks and words, in every state.
+#[test]
+fn the_markets_are_in_the_plugins_order_with_its_marks_and_the_line_that_asks_is_the_plugins() {
+    let cases = cases();
+    start_on("alice", 300, 40);
+    // The plugin says what the user lets it read changed: the view asks it
+    // again for the line and for the list, and draws both as answered.
+    let changed = |access: &api::Access, markets: Vec<api::Market>| -> (String, Frame) {
+        client::request(view, PLUGIN, 0, "access_changed", psio::to_pssz(&()));
+        let (_, asked) = sent();
+        let (_, asked) = reply(one(&asked, "access"), access);
+        reply(one(&asked, "markets"), &page(markets, false, false)).0.unwrap()
+    };
+    let off = api::Access { state: "off".to_string(), ..api::Access::default() };
+    for case in cases["lists"].as_array().unwrap() {
+        let markets: Vec<api::Market> = case["markets"].as_array().unwrap().iter().map(of).collect();
+        let (screen, _) = changed(&off, markets.clone());
+        shows(&screen, case);
+        // In the order given: the first of the list is the first row.
+        let rows: Vec<usize> = markets.iter().map(|m| screen.find(&format!(" {:<6} {}", m.id, m.pair)).unwrap_or_else(|| panic!("no row of #{}\n{screen}", m.id))).collect();
+        assert!(rows.windows(2).all(|w| w[0] < w[1]), "{}: {rows:?}", case["name"]);
+    }
+    for case in cases["accesses"].as_array().unwrap() {
+        let access: api::Access = of(&case["access"]);
+        let (screen, frame) = changed(&access, vec![market(7, "BTC/USD")]);
+        shows(&screen, case);
+        // Its button is a key and a region where there is one; pressed, the
+        // plugin is asked (the wallet asks the user) and the list is read again.
+        assert_eq!(keys_of(&frame).contains(&"g".to_string()), !access.button.is_empty(), "{}", case["state"]);
+        let (_, asked) = key("g");
+        if access.button.is_empty() {
+            assert!(asked.is_empty(), "{asked:?}");
+        } else {
+            let (frame, asked) = reply(one(&asked, "grant"), &api::Access { state: "granted".to_string(), ..api::Access::default() });
+            assert!(!frame.unwrap().0.contains(&access.button), "granted: the line is gone");
+            reply(one(&asked, "markets"), &page(vec![market(7, "BTC/USD")], false, false));
+        }
+    }
 }
 
 /// Opens the first market: the book screen, with its book and executions.
@@ -263,7 +307,7 @@ fn draft_of(request: &Envelope) -> api::Draft {
 }
 
 fn receipt(text: &str) -> api::Receipt {
-    api::Receipt { id: "ab".repeat(32), block: 77, text: text.to_string() }
+    api::Receipt { id: "ab".repeat(32), block: 77, text: text.to_string(), note: String::new() }
 }
 
 fn refuse(request: &Envelope, words: &str) -> (Option<(String, Frame)>, Vec<Envelope>) {
@@ -548,7 +592,7 @@ fn funds_are_shown_from_the_plugin_and_everything_else_is_asked_for_there() {
     open();
     let (_, asked) = key("5");
     assert_eq!(psio::from_pssz::<(Vec<u32>,)>(&one(&asked, "funds").body).unwrap().0, [2, 3]);
-    let held = |id: u32, symbol: &str, text: &str| api::Funds { token: api::Token { id, symbol: symbol.to_string(), precision: 4, ..Default::default() }, held: 5, held_text: text.to_string(), block: 41, opened: true, frozen: false };
+    let held = |id: u32, symbol: &str, text: &str| api::Funds { token: api::Token { id, symbol: symbol.to_string(), precision: 4, ..Default::default() }, held: 5, held_text: text.to_string(), block: 41, opened: true, frozen: false, owed: 0, short: 0 };
     let (frame, _) = reply(one(&asked, "funds"), &vec![held(2, "BTC", "4.9995 BTC"), held(3, "USD", "0 USD")]);
     let (screen, frame) = frame.unwrap();
     assert!(screen.contains("what @exchange holds for @alice") && screen.contains("4.9995 BTC") && screen.contains("0 USD") && screen.contains("as of block 41"), "{screen}");

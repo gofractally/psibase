@@ -77,6 +77,9 @@ fn action_key(kind: &str) -> &'static str {
 
 #[derive(Default)]
 struct Desk {
+    /// Whether the exchange reads the user's balances on this device,
+    /// and the line that asks where it does not: the plugin's.
+    access: api::Access,
     screen: Option<Screen>,
     tab: Tab,
     user: String,
@@ -308,8 +311,16 @@ fn markets(d: &Desk, out: &mut Drawing) {
         out.row(
             Line::styled(
                 format!(
-                    "{mark} {:<6} {:<16} {:>16} {:>20} {:>20}  {}",
-                    market.id, market.pair, market.price, market.base_liquidity, market.quote_liquidity, market.mode
+                    "{mark} {:<6} {:<16} {:>16} {:>20} {:>20}  {}{}",
+                    market.id,
+                    market.pair,
+                    market.price,
+                    market.base_liquidity,
+                    market.quote_liquidity,
+                    market.mode,
+                    // (The plugin's, worked out on this device: the user's
+                    // markets lead the list.)
+                    if market.mark.is_empty() { String::new() } else { format!("  · {}", market.mark) }
                 ),
                 style,
             ),
@@ -318,6 +329,15 @@ fn markets(d: &Desk, out: &mut Drawing) {
     }
     if d.more_markets {
         out.row(Line::styled("  and more (m)", dim()), "m");
+    }
+    // The one line that asks to read the user's balances, where the
+    // plugin says it is to be asked: never in the way.
+    if !d.access.text.is_empty() {
+        out.line(Line::from(""));
+        out.pieces(vec![
+            (format!("  {}  ", d.access.text), dim(), ""),
+            (format!(" g  {} ", d.access.button), Style::new().add_modifier(Modifier::REVERSED), "g"),
+        ]);
     }
     if let Some(typed) = &d.typing {
         out.line(Line::from(""));
@@ -336,6 +356,13 @@ fn book(d: &Desk, height: usize, out: &mut Drawing) {
         Span::raw(format!("  Relay reserves {}   {}   {}   ", market.base_reserve_text, market.quote_reserve_text, market.rules_text)),
         Span::styled(market.mode.clone(), if market.funding_paused { Style::new().fg(RED) } else { dim() }),
     ]));
+    // What each token's issuer has a say over, and where its terms are:
+    // stated for whoever trades here.
+    for token in [&market.base, &market.quote] {
+        if !token.say.is_empty() {
+            out.line(Line::styled(format!("  {}. Terms: {}", token.say, token.terms_url), dim()));
+        }
+    }
     out.line(Line::from(""));
     // The book on the left, the last executions on the right, line by line.
     let side = (height.saturating_sub(9) / 2).clamp(3, 20);
@@ -591,6 +618,23 @@ fn say(result: Result<String>) {
             d.failed = true;
         }
     });
+    redraw();
+}
+
+/// Whether the exchange reads the user's balances, and the line that asks.
+async fn read_access() {
+    if let Ok(access) = plugin().access().await {
+        with(|d| d.access = access);
+        redraw();
+    }
+}
+
+/// The user pressed the button: asked in the wallet's own view.
+async fn grant() {
+    match plugin().grant().await {
+        Ok(access) => with(|d| d.access = access),
+        Err(error) => say(Err(error)),
+    }
     redraw();
 }
 
@@ -1008,6 +1052,8 @@ impl ViewHandler for View {
                 Err(error) => say(Err(error)),
             }
             load(Tab::Markets).await;
+            // (Last: nothing waits on it.)
+            read_access().await;
         }
         Ok(())
     }
@@ -1018,6 +1064,15 @@ impl ViewHandler for View {
 
     async fn key(&self, key: Key) -> Result<()> {
         let code = key.code.as_str();
+        // A ticket that offers to let the exchange read the user's
+        // balances: asked in the wallet, then laid out again.
+        if code == "grant" {
+            if let Some(asked) = with(|d| d.ticket.as_ref().filter(|t| !t.form.ask.is_empty()).map(|t| t.form.draft.clone())) {
+                grant().await;
+                lay_out(asked).await;
+                return Ok(());
+            }
+        }
         // A ticket takes every key while it is open.
         if let Some(did) = with(|d| d.ticket.as_mut().map(|ticket| ticket.key(code))) {
             match did {
@@ -1116,6 +1171,12 @@ impl ViewHandler for View {
                 "Down" | "j" => with(|d| d.selected = (d.selected + 1).min(d.markets.len().saturating_sub(1))),
                 "/" => with(|d| d.typing = Some(String::new())),
                 "n" => return Ok(open_ticket(draft("create_market", 0, false)).await),
+                "g" if with(|d| !d.access.button.is_empty()) => {
+                    grant().await;
+                    if let Err(error) = load_markets(false).await {
+                        say(Err(error));
+                    }
+                }
                 "m" => {
                     if let Err(error) = load_markets(true).await {
                         say(Err(error));
@@ -1274,6 +1335,19 @@ impl ViewHandler for View {
 }
 
 impl EventsHandler for View {
+    async fn access_changed(&self) -> Result<()> {
+        // What the user lets the exchange read changed: the list is the
+        // plugin's to order and mark again.
+        read_access().await;
+        if with(|d| d.tab == Tab::Markets && d.ticket.is_none()) {
+            if let Err(error) = load_markets(false).await {
+                say(Err(error));
+            }
+            redraw();
+        }
+        Ok(())
+    }
+
     async fn market_changed(&self, market: u64) -> Result<()> {
         // What the plugin holds of the open market changed: shown from it.
         // A ticket's estimate is of the market as it now is.

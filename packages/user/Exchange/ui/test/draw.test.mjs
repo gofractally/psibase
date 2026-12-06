@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { AVAILABLE, actionsHtml, estimateParts, fieldValues, formDraft, formHtml, historyHtml, livenessLine, loansHtml, marketRowHtml, ordersHtml, positionHtml, sentHtml, shareHtml, typedValues } from '../src/draw.js';
+import { AVAILABLE, accessHtml, actionsHtml, estimateParts, fieldValues, formDraft, formHtml, historyHtml, linkHtml, livenessLine, loansHtml, marketRowHtml, ordersHtml, positionHtml, sentHtml, shareHtml, typedValues } from '../src/draw.js';
 
 const cases = JSON.parse(await readFile(new URL('../../client-plugin/tests/view-cases.json', import.meta.url), 'utf8'));
 // What a person reads of markup: the text between the tags and what stands in the fields.
@@ -27,6 +27,30 @@ test('every row of the user\'s own says what the plugin says of it, in the open 
   // a filled order offers no cancel
   const filled = cases.rows.find(c => c.name.startsWith('a filled ask'));
   assert.ok(!ordersHtml([filled.row], []).includes('data-row-action="cancel"'));
+});
+
+test('the list of markets is in the plugin\'s order with its marks, and the line that asks is the plugin\'s', () => {
+  for (const c of cases.lists) {
+    const html = c.markets.map(m => marketRowHtml(m)).join('');
+    shows(read(html), c);
+    // a market of the user's is marked as one, a rejected token's as that
+    assert.equal((html.match(/market-mark yours/g) || []).length, c.markets.filter(m => m.yours).length, c.name);
+    assert.equal((html.match(/market-mark rejected/g) || []).length, c.markets.filter(m => m.mark && !m.yours).length, c.name);
+  }
+  for (const c of cases.accesses) {
+    const html = accessHtml(c.access);
+    for (const said of c.says) assert.ok(read(html).includes(said), `${c.state}: ${said}`);
+    // a button only where the plugin gives one; nothing at all otherwise
+    assert.equal(/data-grant/.test(html), Boolean(c.access.button), c.state);
+    if (!c.access.text) assert.equal(html, '', c.state);
+  }
+});
+
+test('a link the plugin answered is a link only where it is an address of a site, and says where it leads', () => {
+  assert.match(linkHtml('BTC\'s terms', 'https://btc-issuer.example/token/btc/terms'), /<a class="terms-link" href="https:\/\/btc-issuer\.example\/token\/btc\/terms" target="_blank" rel="noopener">BTC&#39;s terms ↗<\/a> <small class="link-address">https:\/\/btc-issuer\.example\/token\/btc\/terms<\/small>/);
+  assert.ok(!/<a /.test(linkHtml('Terms', 'btc-issuer /token/btc/terms')));
+  assert.ok(!/<a /.test(linkHtml('Terms', 'javascript:alert(1)')));
+  assert.equal(linkHtml('Terms', ''), '');
 });
 
 test('every ticket says what the plugin lays out and estimates', () => {

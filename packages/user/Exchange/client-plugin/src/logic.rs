@@ -83,9 +83,9 @@ pub fn held_text(value: u128, token: &Token) -> String {
 /// Why a market takes no new credit (a margin loan, lending); empty: it does.
 pub fn no_credit(margin_enabled: bool, paused: bool) -> &'static str {
     if paused {
-        "New funding is paused: this market's token backing is not what it should be. What is open can still be closed."
+        "This market takes nothing new: the issuer of one of its tokens took from, froze or cancelled what the market holds. What is open can be closed; the other token is paid whole."
     } else if !margin_enabled {
-        "This book is spot only: margin and lending need a market of tokens whose issuers gave up taking, freezing and cancelling them."
+        "This market takes no credit."
     } else {
         ""
     }
@@ -94,33 +94,111 @@ pub fn no_credit(margin_enabled: bool, paused: bool) -> &'static str {
 /// The token ledger's words where an account that has not accepted a
 /// token would be paid it into its own balance.
 pub const NOT_ACCEPTED: &str = "the account has not accepted this token";
-/// What a withdrawal that the ledger refused for that reason says.
-pub const ACCEPT_FIRST: &str = "Accept this token in your wallet first (its issuer's terms), then withdraw. Nothing was moved: it is still in your trading balance.";
+/// The token ledger's words for a token its issuer cancelled.
+pub const CANCELLED: &str = "this token is cancelled";
 
-/// Why a ticket in a token the exchange does not hold cannot be sent.
-pub fn not_held_text(token: &Token) -> String {
-    format!("The exchange does not hold {}: {}.", token.symbol, token.refused.trim_start_matches("the exchange does not hold ").trim_end_matches('.'))
+thread_local! {
+    /// The address of this app's own site, where a view said it (`at`).
+    static ORIGIN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
-/// What a ticket says where it would pay the user a token they have no
-/// trading balance of yet.
-pub fn new_token_text(token: &Token) -> String {
-    format!(
-        "{0} is new to your trading balance. The exchange holds it for you; to take it to your wallet, accept {0} there first (the terms of its issuer{1}).",
-        token.symbol,
-        if token.issuer.is_empty() { String::new() } else { format!(", {}", token.issuer) }
-    )
+/// A view says where it is: `https://exchange.<network>[:port]`.
+pub fn set_origin(origin: &str) {
+    let fine = origin.split_once("//").is_some_and(|(scheme, rest)| (scheme == "https:" || scheme == "http:") && rest.contains('.') && !rest.contains('/'));
+    ORIGIN.with(|o| *o.borrow_mut() = if fine { origin.to_string() } else { String::new() });
 }
 
-/// Whether margin can be had in a market of these two tokens, as the
-/// ticket that makes one says it.
-pub fn margin_text(base: &Token, quote: &Token) -> String {
-    match (base.firm, quote.firm) {
-        (true, true) => "available: neither token's issuer can take, freeze or cancel it".to_string(),
-        (false, true) => format!("not available: the issuer of {} can still take, freeze or cancel it. Spot only, for good.", base.symbol),
-        (true, false) => format!("not available: the issuer of {} can still take, freeze or cancel it. Spot only, for good.", quote.symbol),
-        (false, false) => "not available: the issuers of both tokens can still take, freeze or cancel them. Spot only, for good.".to_string(),
+/// THE ONE PLACE A TOKEN'S TERMS ADDRESS IS MADE: every issuer serves its
+/// token's terms at `https://<issuer>.<network>/token/<symbol|number>/terms`
+/// (the contract in words, with Accept and Reject). The network is this
+/// app's own, taken from the address a view gave (`at`): the issuer's name
+/// in place of this app's. Where no view said, the site and the path
+/// (`btc-issuer /token/btc/terms`). Empty where the issuer is not known.
+pub fn terms_url(issuer: &str, symbol: &str, id: u32) -> String {
+    if issuer.is_empty() {
+        return String::new();
     }
+    let name = if symbol.is_empty() || symbol.starts_with('#') { id.to_string() } else { symbol.to_ascii_lowercase() };
+    let path = format!("/token/{name}/terms");
+    ORIGIN.with(|o| match o.borrow().split_once("//").and_then(|(scheme, rest)| rest.split_once('.').map(|(_, network)| (scheme.to_string(), network.to_string()))) {
+        Some((scheme, network)) => format!("{scheme}//{issuer}.{network}{path}"),
+        None => format!("{issuer} {path}"),
+    })
+}
+
+/// WHAT A TOKEN'S ISSUER HAS A SAY OVER, as a market says it of each of
+/// its tokens: from the token ledger's record (`settings`: 1 it gave up
+/// taking, 2 freezing, 4 cancelling, 16 it reads everything; `proxies` and
+/// `may_proxy`: 1 transfers, 2 who holds it, 4 set-up, 8 reads). Stated,
+/// not judged.
+pub fn issuer_say(symbol: &str, issuer: &str, settings: u8, proxies: u8, may_proxy: u8) -> String {
+    let mut can = Vec::new();
+    for (bit, what) in [(1, "take it from any address"), (2, "freeze addresses"), (4, "cancel the token")] {
+        if settings & bit == 0 {
+            can.push(what);
+        }
+    }
+    if settings & 16 != 0 {
+        can.push("read every balance");
+    }
+    let groups = |mask: u8| -> Vec<&'static str> {
+        [(1, "transfers"), (2, "who may hold it"), (4, "set-up"), (8, "balances")].into_iter().filter(|(bit, _)| mask & bit != 0).map(|(_, what)| what).collect()
+    };
+    let (now, later) = (groups(proxies), groups(may_proxy & !proxies));
+    let who = if issuer.is_empty() { "its issuer".to_string() } else { format!("its issuer {issuer}") };
+    let mut said = if can.is_empty() { format!("{symbol}: {who} has given up taking, freezing and cancelling") } else { format!("{symbol}: {who} can {}", list(&can)) };
+    if !now.is_empty() {
+        said.push_str(&format!("; its contract answers for {}", list(&now)));
+    }
+    if !later.is_empty() {
+        said.push_str(&format!("; its contract may come to answer for {}", list(&later)));
+    }
+    said
+}
+
+fn list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    }
+}
+
+/// What a ticket says where the user has not accepted a token's terms, and
+/// what its link says. `rejected`: the user rejected them.
+pub fn accept_to_trade(token: &Token, rejected: bool) -> (String, String) {
+    if rejected {
+        (format!("You rejected {0}'s terms. A market of {0} is traded only by accounts that accepted them.", token.symbol), format!("{}'s terms", token.symbol))
+    } else {
+        (format!("Accept {0}'s terms to trade it.", token.symbol), format!("Read and accept {}'s terms", token.symbol))
+    }
+}
+
+/// What a withdrawal says that the token ledger refused because the user
+/// has not accepted the token: where its terms are. Nothing was moved.
+pub fn accept_to_withdraw(token: &Token) -> String {
+    format!("{0} goes to your wallet once you have accepted its terms: {1}. Nothing was moved: it is still in your trading balance.", token.symbol, token.terms_url)
+}
+
+/// Why a ticket in a token the exchange does not take up cannot be sent.
+pub fn not_held_text(token: &Token) -> String {
+    format!("{} was cancelled by its issuer: the exchange does not take it up.", token.symbol)
+}
+
+/// What a trading balance says beside its figure where something is not
+/// as usual: frozen, owed, written down.
+pub fn held_note(token: &Token, frozen: bool, owed: u64, short: u64) -> String {
+    let mut said = String::new();
+    if frozen {
+        said.push_str(" · frozen by the token's issuer");
+    }
+    if owed > 0 {
+        said.push_str(&format!(" · {} kept for you by a market (Collect proceeds)", with_symbol(owed as u128, token)));
+    }
+    if short > 0 {
+        said.push_str(&format!(" · {} taken from a market by the token's issuer: owed to you if it is paid back", with_symbol(short as u128, token)));
+    }
+    said
 }
 
 /// The spread as a view shows it, and its two parts.
@@ -791,18 +869,21 @@ pub fn history_row(market: &Market, raw: &RawActivity) -> crate::api::HistoryRow
         kind::LIQUIDITY_REMOVED => ("Liquidity removed".into(), String::new(), String::new(), both(b(amount), q(other)), String::new(), ""),
         kind::MARKET_CREATED => ("Market created".into(), String::new(), both(b(amount), q(other)), String::new(), String::new(), ""),
         // `side`: the token is the market's base.
+        // `side`: the token is the market's base. `amount` kept to be
+        // paid, `other` written down.
         kind::PAYOUT_HELD => (
-            "Payout held back".into(),
+            if amount > 0 { "Payout kept".into() } else { "Payout written down".into() },
             String::new(),
             String::new(),
             String::new(),
-            format!(
-                "{} could not be paid: its issuer took from or froze the funds, or cancelled the token. It is owed to you; Collect proceeds pays it once it can be",
-                if raw.side { b(amount) } else { q(amount) }
-            ),
+            match (amount, other) {
+                (kept, 0) => format!("{} is kept for you: Collect proceeds pays it (its issuer froze it, or its contract is paid in a transaction of its own)", if raw.side { b(kept) } else { q(kept) }),
+                (0, short) => format!("{} was taken from this market by the token's issuer: it is owed to you if the issuer pays it back", if raw.side { b(short) } else { q(short) }),
+                (kept, short) => format!("{} kept for you; {} taken by the token's issuer", if raw.side { b(kept) } else { q(kept) }, if raw.side { b(short) } else { q(short) }),
+            },
             "",
         ),
-        kind::PAYOUT_COLLECTED => ("Held payout collected".into(), String::new(), String::new(), if raw.side { b(other) } else { q(other) }, String::new(), ""),
+        kind::PAYOUT_COLLECTED => ("Kept payout collected".into(), String::new(), String::new(), if raw.side { b(other) } else { q(other) }, String::new(), ""),
         other => (format!("Activity of kind {other}"), limit, String::new(), String::new(), String::new(), ""),
     };
     row.title = title;

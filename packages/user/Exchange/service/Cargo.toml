@@ -41,3 +41,6 @@ tokens2 = { path = "../../Tokens2/service" }
 # The envelope of an emitted event (its audience and body), to read what
 # the test chain's blocks carry.
 event-wire = { path = "../../EventWire" }
+# An issuer's service that refuses its token's transfers, for the test of a
+# proxied token's refusal (the package T2Issuers, in the test chain).
+t2-hostile = { path = "../../Tokens2/test-issuers/hostile" }

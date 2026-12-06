@@ -88,9 +88,10 @@ fn recall(chain: &Chain, token: u32, from: Address, n: u64) -> Result<(), Error>
         .transfer(token, from, retired, n.into(), "issuer recall".into(), vec![], 0, 0)
         .get()
 }
-/// What a book owes `user` in a token it could not pay (OwedTable).
-fn owed(chain: &Chain, user: AccountNumber, market: u64, token: u32) -> u64 {
-    chain.open::<_, OwedTable>().get_index_pk().get(&(user, market, token)).map_or(0, |o| o.amount)
+/// What a book owes `user` in a token and did not pay (OwedTable): (kept
+/// to be paid, written down).
+fn owed(chain: &Chain, user: AccountNumber, market: u64, token: u32) -> (u64, u64) {
+    chain.open::<_, OwedTable>().get_index_pk().get(&(user, market, token)).map_or((0, 0), |o| (o.amount, o.short))
 }
 /// The user's trading balance, as the ledger tells the user.
 fn held(chain: &Chain, user: AccountNumber, token: u32) -> u64 {
@@ -459,9 +460,15 @@ fn audit_with_deficits(chain: &Chain, deficits: &[(u64, u32, u64)]) {
         }
     }
     // What a book owes in a token it could not pay stays in the book.
+    let mut written_down: BTreeMap<(u64, u32), u64> = BTreeMap::new();
     for o in chain.open::<_, OwedTable>().get_index_pk().iter() {
-        assert!(o.amount > 0);
-        *cash.entry((o.market, o.token)).or_default() += o.amount as u128;
+        assert!(o.amount > 0 || o.short > 0);
+        *cash.entry((o.market, o.token)).or_default() += o.amount as u128 + o.short as u128;
+        *written_down.entry((o.market, o.token)).or_default() += o.short;
+    }
+    // What is written down for a book's token is the sum of its claims.
+    for e in chain.open::<_, EscrowTable>().get_index_pk().iter() {
+        assert_eq!(e.short, written_down.get(&(e.market, e.token)).copied().unwrap_or(0), "written down in market {} token {}", e.market, e.token);
     }
     let mut own: BTreeMap<u32, u64> = BTreeMap::new();
     for ((market, token), expected) in cash {
@@ -683,20 +690,6 @@ fn cascade_checkpoints_and_both_directions(chain: Chain) -> Result<(), Error> {
             .unwrap()
             .debt_base,
         0
-    );
-    Ok(())
-}
-
-#[psibase::test_case(packages("Exchange"))]
-fn mutable_token_admin_blocks_margin(chain: Chain) -> Result<(), Error> {
-    let f = setup(&chain, false)?;
-    rejects!(
-        chain,
-        Wrapper::push_from(&chain, account!("lender")).lend(f.market, false, 100_000_000)
-    );
-    rejects!(
-        chain,
-        Wrapper::push_from(&chain, account!("alice")).borrow(f.market, true, 80, 100)
     );
     Ok(())
 }
@@ -1001,146 +994,6 @@ fn independent_books_same_assets_cannot_capture_each_other(chain: Chain) -> Resu
             .get_index_pk()
             .range((f.market, false, 0)..=(f.market, true, u64::MAX))
             .count(),
-        0
-    );
-    Ok(())
-}
-
-#[psibase::test_case(packages("Exchange"))]
-fn recalled_old_spot_book_cannot_drain_new_guaranteed_market(chain: Chain) -> Result<(), Error> {
-    let f = setup_tokens(&chain, false, false)?;
-    let issuer = account!("issuer");
-    let t = Tokens::push_from(&chain, issuer);
-    assert_eq!(
-        chain
-            .open::<_, MarketTable>()
-            .get_index_pk()
-            .get(&f.market)
-            .unwrap()
-            .margin_enabled,
-        Some(false)
-    );
-    recall(&chain, f.quote, book_of(f.market), 100_000_000)?;
-    let deficits = [(f.market, f.quote, 100_000_000)];
-    audit_with_deficits(&chain, &deficits);
-    // Making these tokens firm cannot retrospectively certify old books.
-    for token in [f.base, f.quote] {
-        for right in 0..3 {
-            t.setTokenConf(token, right, true).get()?;
-        }
-    }
-    let lender = Wrapper::push_from(&chain, account!("lender"));
-    let before = state(&chain);
-    assert!(lender
-        .lend(f.market, false, 1_000_000)
-        .trace
-        .error
-        .is_some());
-    assert_eq!(
-        state(&chain),
-        before,
-        "old mutable book must stay margin-ineligible"
-    );
-    let fresh = Wrapper::push_from(&chain, account!("alice"))
-        .create(f.base, f.quote, 1_000_000, 100_000_000, 100, 100)
-        .get()?;
-    assert_eq!(
-        chain
-            .open::<_, MarketTable>()
-            .get_index_pk()
-            .get(&fresh)
-            .unwrap()
-            .margin_enabled,
-        Some(true)
-    );
-    lender.lend(fresh, false, 100_000_000).get()?;
-    Wrapper::push_from(&chain, account!("alice"))
-        .borrow(fresh, true, 80, 100)
-        .get()?;
-    audit_with_deficits(&chain, &deficits);
-    let safe_record = serde_json::to_value(
-        chain
-            .open::<_, MarketTable>()
-            .get_index_pk()
-            .get(&fresh)
-            .unwrap(),
-    )
-    .unwrap();
-    let safe_base = native_market_balance(&chain, fresh, f.base);
-    let safe_quote = native_market_balance(&chain, fresh, f.quote);
-    let owned = chain
-        .open::<_, LiquidityTable>()
-        .get_index_pk()
-        .get(&(account!("lp"), f.market))
-        .unwrap()
-        .shares;
-    // The spot exit (origin/exchange-solvent-routing): the old book never
-    // had margin and exactly one of its tokens is short, so its liquidity
-    // provider burns shares and takes its part of the intact token only.
-    let old_base = native_market_balance(&chain, f.market, f.base);
-    let old_quote = native_market_balance(&chain, f.market, f.quote);
-    let (base_out, quote_out) = Wrapper::push_from(&chain, account!("lp"))
-        .remliq(f.market, owned)
-        .get()?;
-    assert!(base_out > 0 && quote_out == 0);
-    assert_eq!(
-        native_market_balance(&chain, f.market, f.base),
-        old_base - base_out
-    );
-    assert_eq!(native_market_balance(&chain, f.market, f.quote), old_quote);
-    let old = chain
-        .open::<_, MarketTable>()
-        .get_index_pk()
-        .get(&f.market)
-        .unwrap();
-    assert_eq!(old.y, 100_000_000);
-    assert!(old.x < 1_000_000 && old.x > 0);
-    assert_eq!(old.x as u128 * old.y as u128, old.k.get());
-    audit_with_deficits(&chain, &deficits);
-    assert_eq!(native_market_balance(&chain, fresh, f.base), safe_base);
-    assert_eq!(native_market_balance(&chain, fresh, f.quote), safe_quote);
-    assert_eq!(
-        serde_json::to_value(
-            chain
-                .open::<_, MarketTable>()
-                .get_index_pk()
-                .get(&fresh)
-                .unwrap()
-        )
-        .unwrap(),
-        safe_record
-    );
-    // Even new spot funding cannot recapitalize an underfunded historical row
-    // silently; both native assets are checked before moving incoming tokens.
-    let before = state(&chain);
-    assert!(Wrapper::push_from(&chain, account!("bob"))
-        .trade(f.market, false, 1000, 0, 16)
-        .trace
-        .error
-        .is_some());
-    assert_eq!(state(&chain), before);
-    let before = state(&chain);
-    assert!(Wrapper::push_from(&chain, account!("bob"))
-        .limit(f.market, false, 110, 1000)
-        .trace
-        .error
-        .is_some());
-    assert_eq!(
-        state(&chain),
-        before,
-        "even unaffected-asset passive funding must pause an insolvent old book"
-    );
-    Wrapper::push_from(&chain, account!("trader"))
-        .trade(fresh, true, 500_000, 0, 64)
-        .get()?;
-    audit_with_deficits(&chain, &deficits);
-    assert_eq!(
-        chain
-            .open::<_, MarketTable>()
-            .get_index_pk()
-            .get(&fresh)
-            .unwrap()
-            .debt_quote,
         0
     );
     Ok(())

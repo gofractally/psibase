@@ -33,7 +33,7 @@ use async_graphql::connection::{Connection, Edge};
 use async_graphql::{Object, OutputType, SimpleObject};
 use core::ops::Bound;
 use exchange_core::claims;
-use exchange::custody::{book_of, funds_of};
+use exchange::custody::{book_of, funds_of, STATE_CANCELLED, STATE_FIRM};
 use exchange::tables::tables::*;
 use psibase::services::tokens2::{Wrapper as Tokens, FROZEN};
 use psibase::{AccountNumber, ServiceWrapper, Table};
@@ -57,10 +57,19 @@ pub struct Token {
     pub issuer: String,
     /// Nobody but the parties of an address can ever change what is at
     /// it: the issuer gave up taking, freezing and cancelling, and the
-    /// token may proxy nothing. Margin and lending take such tokens only.
+    /// token may proxy nothing.
     pub firm: bool,
-    /// Why the exchange does not hold this token at all (cancelled, or
-    /// answered for by its issuer's service); empty where it does.
+    /// What its issuer may do, as the token ledger records it: the
+    /// settings byte (1 it gave up taking, 2 freezing, 4 cancelling; 16 it
+    /// reads everything), and the groups of actions its service answers
+    /// for now and may come to (1 transfers, 2 who holds it, 4 set-up, 8
+    /// reads). A client says it of every market; the exchange does not
+    /// judge it.
+    pub settings: u8,
+    pub proxies: u8,
+    pub may_proxy: u8,
+    /// Why the exchange does not take this token up (it is cancelled);
+    /// empty where it does.
     pub refused: String,
     /// The issuer cancelled the token: every action of it is refused.
     pub cancelled: bool,
@@ -79,6 +88,14 @@ pub struct Funds {
     pub opened: bool,
     /// The token's issuer has frozen it: nothing goes in or comes out.
     pub frozen: bool,
+    /// What books owe the account in this token and have not paid, over
+    /// its first hundred such rows: `owed`, kept to be paid by `collect`
+    /// (the token was frozen, or is paid in a transaction of its own);
+    /// `short`, written down because a book's row held less than the book
+    /// owed: a claim against the token's issuer, paid when the row is
+    /// whole again.
+    pub owed: String,
+    pub short: String,
 }
 
 /// Something of an account's that an action of the exchange would pay
@@ -284,6 +301,9 @@ fn token_lookup(id: u32) -> Option<Token> {
         symbol: if t.symbol.value == 0 { String::new() } else { t.symbol.to_string() },
         issuer: t.issuer.to_string(),
         firm: exchange::custody::is_firm(&t),
+        settings: t.flags,
+        proxies: t.proxies,
+        may_proxy: t.may_proxy,
         refused: exchange::custody::not_held(&t).unwrap_or("").to_string(),
         cancelled: t.cancelled != 0,
     });
@@ -295,26 +315,40 @@ fn token_details(id: u32) -> Token {
     token_lookup(id).unwrap_or(Token { id, ..Token::default() })
 }
 
-/// Whether the book's funds of one of its tokens are whole (the service's
-/// rule, `ledger::token_intact`): the ledger holds what the book's accounts
-/// say and the row is not frozen (the book's cached total, a point read,
-/// and the ledger's `getEscrow`, a call), and the token is not cancelled
-/// (its details, asked once a request).
-fn funded(market: u64, token: u32) -> bool {
-    let expected = EscrowTable::with_service(exchange::SERVICE)
-        .get_index_pk()
-        .get(&(market, token))
-        .map_or(0, |e| e.balance);
+/// A book's token as the service's `ledger::look` finds it: (what the
+/// book owes, what of it is written down, its state, what the ledger's
+/// row holds, whether the row is frozen). The book's own row (a point
+/// read) and the ledger's `getEscrow` (a call).
+fn looked(market: u64, token: u32) -> (u64, u64, u8, u64, bool) {
+    let e = EscrowTable::with_service(exchange::SERVICE).get_index_pk().get(&(market, token));
+    let (owed, short, state) = e.map_or((0, 0, 0), |e| (e.balance, e.short, e.state));
     let row = Tokens::call().getEscrow(token, book_of(market));
-    row.amount.value == expected && row.orders & FROZEN == 0 && token_lookup(token).is_some_and(|t| !t.cancelled)
+    (owed, short, state, row.amount.value, row.orders & FROZEN != 0)
 }
 
-/// Whether `collect` would pay `user` what a book owes it in a token now
-/// (the service's rule, `ledger::payable`): the book's funds of it are
-/// whole, and, where the token is not firm, it is not cancelled and the
-/// user's trading balance of it is not frozen.
-fn collectable(user: AccountNumber, m: &exchange::tables::tables::Market, token: u32) -> bool {
-    funded(m.id, token) && (m.margin_enabled == Some(true) || Tokens::call().getEscrow(token, funds_of(user)).orders & FROZEN == 0)
+/// Whether the book's funds of one of its tokens are whole (the service's
+/// rule): the row is not frozen and holds at least what the book owes, and
+/// the token is not cancelled (as the book has it noted, or as the token's
+/// details, asked once a request, say now).
+fn funded(market: u64, token: u32) -> bool {
+    let (owed, _, state, actual, frozen) = looked(market, token);
+    state & STATE_CANCELLED == 0 && !frozen && actual >= owed && token_lookup(token).is_some_and(|t| !t.cancelled)
+}
+
+/// What `collect` would pay `o`'s owner now (the service's
+/// `ledger::collect`): nothing while the token is cancelled or the row or
+/// the owner's trading balance is frozen; else what was kept, as any claim
+/// is paid, and what was written down once the row holds everything.
+fn collect_now(o: &Owed) -> u64 {
+    let (owed, short, state, actual, frozen) = looked(o.market, o.token);
+    if state & STATE_CANCELLED != 0 || frozen || token_lookup(o.token).map_or(true, |t| t.cancelled) {
+        return 0;
+    }
+    if state & STATE_FIRM == 0 && Tokens::call().getEscrow(o.token, funds_of(o.owner)).orders & FROZEN != 0 {
+        return 0;
+    }
+    let (now, _) = claims::part(o.amount, actual, owed, short);
+    now + if claims::written_down_is_due(actual, owed) { o.short } else { 0 }
 }
 
 /// One market with its two tokens. THE READS OF ONE NODE: the market's
@@ -532,6 +566,18 @@ fn upper<K>(before: Option<K>, end: K) -> Bound<K> {
     before.map_or(Bound::Included(end), Bound::Excluded)
 }
 
+/// What books owe `user` in a token: (kept to be paid, written down),
+/// over the first hundred of the user's rows.
+fn owed_in(user: AccountNumber, token: u32) -> (u64, u64) {
+    let table = OwedTable::with_service(exchange::SERVICE);
+    table
+        .get_index_pk()
+        .range((user, 0, 0)..=(user, u64::MAX, u32::MAX))
+        .take(MAX_ROWS)
+        .filter(|o| o.token == token)
+        .fold((0, 0), |(owed, short), o| (owed.saturating_add(o.amount), short.saturating_add(o.short)))
+}
+
 /// The most tokens one `funds` query names: each is a call.
 pub const MAX_FUNDS: usize = 16;
 
@@ -628,7 +674,7 @@ impl ClaimRow {
                 let m = market(o.market)?;
                 // Nothing where `collect` would be refused now: a client
                 // that collects everything leaves the row for later.
-                let paid = if collectable(o.owner, &m, o.token) { o.amount } else { 0 };
+                let paid = collect_now(o);
                 let (base, quote) = if o.token == m.base { (paid, 0) } else { (0, paid) };
                 Some(made("collect", &m, o.token == m.base, 0, o.token as u64, base, quote))
             }
@@ -925,7 +971,15 @@ impl Query {
             .into_iter()
             .map(|token| {
                 let row = Tokens::call().getEscrow(token, funds_of(user));
-                Funds { token, held: row.amount.value.to_string(), opened: row.exists, frozen: row.orders & FROZEN != 0 }
+                let (owed, short) = owed_in(user, token);
+                Funds {
+                    token,
+                    held: row.amount.value.to_string(),
+                    opened: row.exists,
+                    frozen: row.orders & FROZEN != 0,
+                    owed: owed.to_string(),
+                    short: short.to_string(),
+                }
             })
             .collect())
     }

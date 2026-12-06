@@ -168,12 +168,13 @@ the stream ended and is being asked for again.
   transfer the WALLET's plugin adds (`deposit_into` / `withdraw_from`): it
   crosses apps, so the user is asked by their client. A first deposit of a
   token also carries the exchange's `offer` (the exchange accepts the token
-  and offers trading balances in it); a token the exchange does not hold
-  (cancelled, or run by its issuer's contract) is refused before the wallet
-  is asked. A token the user was PAID here and never held must be accepted
-  in the wallet before it can be withdrawn: the ticket of the order says so
-  ("New token"), and a withdrawal the ledger refuses for it is answered in
-  those words. What the exchange pays
+  and offers trading balances in it); a cancelled token is refused before
+  the wallet is asked. A withdrawal the ledger refuses because the user has
+  not accepted the token is answered in words, with its terms' address.
+  A token whose issuer's contract answers for its transfers is paid by the
+  exchange in a transaction of its own (`collect`), which the plugin sends
+  right after the action: the receipt's `note` says whether it was applied
+  or refused and kept. What the exchange pays
   (proceeds, refunds, claims) is in the trading balance, `funds(tokens)`,
   not in the wallet's balance: the wallet shows it as held by the exchange,
   to withdraw. `wallet_balance` asks the wallet's plugin, which asks the
@@ -211,9 +212,10 @@ the stream ended and is being asked for again.
 | whether news of the chain is arriving: the head block heard of, the block what is held is as of, how long ago the node was heard from, `fresh` / `behind` / `stalled` / `off` | `liveness()`; the event `head_changed(head, stalled)` | the footer's line, on every screen | native tests, X10, page.mjs |
 | who, which market, as of which block | `summary()`, `card()` | the tabs' line; the landing page's card | X1 |
 | what the user's orders, stops and loans of a market keep committed, per token | `reserved(market)` (the first hundred rows of each list; `more` where a list has more) | (the web page's Assets) | `logic.rs`, the page's browser test |
-| a token: its issuer, whether it is firm (margin), why the exchange does not hold it | `token(id)` (`issuer`, `firm`, `refused`) | the Create market and Deposit tickets say it | native tests; `token_safety_tests.rs` |
+| a token: what its issuer has a say over, in words; where its terms are | `token(id)` (`say`, `terms_url`, `issuer`, `firm`, `proxied`, `refused`); `at(origin)` gives the plugin the network for the address | the open market's header, the Create market ticket | native tests; `token_safety_tests.rs` |
+| what the user lets the exchange read of their wallet, on the device: the line that asks, the grant; then the user's markets first and marked, the acceptance gate, the wallet's balance in a deposit | `access()`, `grant()`, event `access_changed`; `Market.yours` / `mark`; `Form.problem` + `link`, `Form.notice` + `ask`; all of `src/grant.rs` | Markets: the line and `g`; a ticket's link and button | native tests (the rule: nothing of it is sent anywhere) |
 | a trading balance: whether there is one, whether its token's issuer froze it | `funds(tokens)` (`opened`, `frozen`; a frozen one says so in `held_text`) | Funds | native tests; `token_safety_tests.rs` |
-| a payout a book could not make and owes | listed by `settle_all` (the service's `collect`); the history rows "Payout held back", "Held payout collected" | Mine or Funds: `e` | native test; `token_safety_tests.rs` |
+| a payout a book kept or wrote down (the recourse rule) | `funds(tokens)` says it beside the figure (`owed`, `short`); `settle_all` collects what can be paid, each in a transaction of its own; the history rows "Payout kept", "Payout written down", "Kept payout collected" | Funds; Mine or Funds: `e` | native tests; `token_safety_tests.rs` |
 | whether the exchange takes deposits of a token; having it take them | `offered(token)`, `offer(token)` | (a deposit made by this plugin offers by itself; the web page asks before it links to the wallet) | the page's browser test; the service's `offer` tests |
 
 Events to views: `market_changed(market)`, `book_changed(market)`,

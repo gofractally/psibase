@@ -35,3 +35,11 @@ a.network-badge{text-decoration:none;color:inherit}
 #history-rows td small{display:block;color:var(--muted)}#history-rows tr.fresh-row{animation:fresh-row 2.4s ease-out}@keyframes fresh-row{from{background:rgba(197,244,107,.18)}to{background:transparent}}
 #history-rows .role{font-size:10px;text-transform:uppercase;letter-spacing:.06em;border:1px solid var(--line);border-radius:4px;padding:0 4px;margin-left:6px;color:var(--muted)}
 #account-balances tr.asked-for{outline:1px solid var(--accent)}
+
+/* What a token's issuer has a say over, its terms, the user's markets, and the line that asks to read the wallet. */
+.pair-issuers,.issuer-say{display:block;color:var(--muted);font-size:.72rem;line-height:1.35;max-width:46rem}
+.link-address{color:var(--muted);word-break:break-all}
+.market-mark{font-size:.68rem;padding:.1rem .4rem;border-radius:.6rem;border:1px solid currentColor}
+.market-mark.yours{color:var(--green,#2e9e6b)}.market-mark.rejected{color:var(--red,#c44)}
+.access-line{color:var(--muted);font-size:.8rem}
+.form-notice,.form-link{font-size:.8rem;color:var(--muted)}

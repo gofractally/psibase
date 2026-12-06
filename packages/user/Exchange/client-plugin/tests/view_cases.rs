@@ -8,14 +8,35 @@
 //! show the same words for the same state.
 
 use exchange_client_api::{Draft, Estimate, Form, Market, Shown, Token};
+use exchange_client_plugin::grant::Seen;
 use exchange_client_plugin::{logic, ticket};
 use serde_json::{json, Value};
 
 fn market(margin: bool) -> Market {
     let mut market = logic::finish(Market {
         id: 7,
-        base: Token { id: 2, symbol: "BTC".to_string(), precision: 8, issuer: "btc-issuer".to_string(), firm: true, ..Default::default() },
-        quote: Token { id: 3, symbol: "USD".to_string(), precision: 4, issuer: "usd-issuer".to_string(), firm: true, ..Default::default() },
+        // BTC: a token its issuer kept every right over, whose contract
+        // answers for transfers. USD: one whose issuer gave everything up.
+        base: Token {
+            id: 2,
+            symbol: "BTC".to_string(),
+            precision: 8,
+            issuer: "btc-issuer".to_string(),
+            say: logic::issuer_say("BTC", "btc-issuer", 16, 1, 3),
+            terms_url: logic::terms_url("btc-issuer", "btc", 2),
+            proxied: true,
+            ..Default::default()
+        },
+        quote: Token {
+            id: 3,
+            symbol: "USD".to_string(),
+            precision: 4,
+            issuer: "usd-issuer".to_string(),
+            firm: true,
+            say: logic::issuer_say("USD", "usd-issuer", 7, 0, 0),
+            terms_url: logic::terms_url("usd-issuer", "usd", 3),
+            ..Default::default()
+        },
         base_lot: 10_000, // 0.0001 BTC
         quote_tick: 100,  // 0.01 USD a lot: a price step of 100 USD
         x: 200_000_000,   // 2 BTC
@@ -58,8 +79,10 @@ fn form_says(form: &Form, estimate: &Estimate) -> Vec<String> {
     let mut says = vec![form.title.clone()];
     if !form.problem.is_empty() {
         says.push(form.problem.clone());
+        says.extend(texts(&[&form.link_text, &form.link]));
         return says;
     }
+    says.extend(texts(&[&form.notice, &form.link_text, &form.link, &form.ask]));
     says.extend(form.sides.iter().cloned());
     says.extend(form.kinds.iter().map(|c| c.label.clone()));
     for field in &form.fields {
@@ -121,7 +144,16 @@ fn cases() -> Value {
             token: if funds { Some(&quote) } else if asked.kind == "create_market" { Some(&base) } else { None },
             other: if asked.kind == "create_market" { Some(&quote) } else { None },
             joins_a_stop: false,
-            new_token: name.contains("new to the trading balance"),
+            gate: if name.contains("cannot see") {
+                Some((&base, Seen::CannotSee))
+            } else if name.contains("not accepted") {
+                Some((&base, Seen::NotAccepted))
+            } else if name.contains("rejected") {
+                Some((&quote, Seen::Rejected))
+            } else {
+                None
+            },
+            wallet: if name.contains("the wallet's balance is read") { Some(25_000) } else { None },
         };
         let form = ticket::form(&asked, &context, signed_in);
         // The draft a view sends back: the form's, with what is in its fields.
@@ -146,7 +178,11 @@ fn cases() -> Value {
         forms.push(json!({ "name": name, "asked": record(&asked), "typed": typed.iter().map(|(n, t)| json!([n, t])).collect::<Vec<_>>(), "form": record(&form), "estimate": record(&estimate), "says": form_says(&form, &estimate) }));
     };
     ticket("a market buy, nothing typed", Some(&m), draft("market", true), &[], true);
-    ticket("a market buy of a token new to the trading balance: what holding it there means", Some(&m), draft("market", true), &[("amount", "100")], true);
+    ticket("a market buy where BTC's terms are not accepted: the terms' link in place of the fields", Some(&m), draft("market", true), &[], true);
+    ticket("lending where USD's terms were rejected: said so, with the same link", Some(&m), draft("lend", false), &[], true);
+    ticket("a withdrawal where a token's terms are not accepted: not held back (it takes a position out)", Some(&m), draft("withdraw", false), &[("amount", "1")], true);
+    ticket("a limit buy where the exchange cannot see the acceptance (no grant): said, with the terms and a way to let it; nothing held back", Some(&m), draft("limit", true), &[("amount", "0.001")], true);
+    ticket("a deposit where the wallet's balance is read: half of it, and what it is", Some(&m), draft("deposit", false), &[("amount", "50%")], true);
     ticket("a market sell of .1 (no zero before the point)", Some(&m), draft("market", false), &[("amount", ".1")], true);
     ticket("a market sell of 0.1: the same", Some(&m), draft("market", false), &[("amount", "0.1")], true);
     ticket("a limit buy at its default, 5% under the relay, rounded down to a step", Some(&m), draft("limit", true), &[("amount", "0.001")], true);
@@ -159,7 +195,7 @@ fn cases() -> Value {
     ticket("a buy stop at its default, 5% over", Some(&m), draft("stop", true), &[("amount", "70")], true);
     ticket("a long at its defaults: 80% of the relay, one unit of collateral", Some(&m), draft("borrow", true), &[], true);
     ticket("a short at its defaults: 120%, one unit", Some(&m), draft("borrow", false), &[], true);
-    ticket("a margin loan in a spot-only market", Some(&spot_only), draft("borrow", true), &[], true);
+    ticket("a margin loan in a market that takes no credit", Some(&spot_only), draft("borrow", true), &[], true);
     ticket("a repayment of a long of 2 units: all of it written out", Some(&m), Draft { ticks: 500, owned: 2, ..draft("repay", true) }, &[], true);
     ticket("lending to the base vault", Some(&m), draft("lend", true), &[("amount", "50%")], true);
     ticket("lending to the quote vault", Some(&m), draft("lend", false), &[("amount", "1,000")], true);
@@ -183,10 +219,26 @@ fn cases() -> Value {
     for (state, head, block, live) in [("fresh", 120, 120, true), ("behind", 120, 110, true), ("stalled", 120, 120, true), ("stalled", 120, 120, false), ("off", 0, 0, false)] {
         say("liveness", json!({ "state": state, "head": head, "block": block, "heard": "10:00:01", "live": live }), logic::liveness_text(state, head, block, "10:00:01", live));
     }
+    // ---- the list of markets, as the plugin answers it: with no grant
+    // (as the node gave it), with the grant (the user's markets first and
+    // marked, one of a token whose terms they rejected marked so), and the
+    // line that asks, in each state of the asking.
+    let listed = |id: u64, yours: bool, mark: &str| Market { id, yours, mark: mark.to_string(), ..m.clone() };
+    let list = |name: &str, markets: Vec<Market>| json!({ "name": name, "markets": markets.iter().map(record).collect::<Vec<_>>(), "says": markets.iter().flat_map(|m| texts(&[&m.base.symbol, &m.quote.symbol, &m.mark])).collect::<Vec<_>>() });
+    let lists = vec![
+        list("no grant: as the node listed them, nothing marked", vec![listed(7, false, ""), listed(8, false, ""), listed(9, false, "")]),
+        list("granted: the user's markets lead, a rejected token's market says so", vec![listed(9, true, "Your market"), listed(7, false, ""), listed(8, false, "You rejected USD's terms")]),
+        list("refused: as with no grant", vec![listed(7, false, ""), listed(8, false, "")]),
+    ];
+    let asking = |state: &str, text: &String, button: &String| json!({ "state": state, "access": { "state": state, "text": text, "button": button }, "says": texts(&[text, button]) });
+    let asked_of = exchange_client_plugin::grant::described_as;
+    let accesses: Vec<Value> = ["none", "granted", "refused", "off"].iter().map(|state| { let a = asked_of(state); asking(state, &a.text, &a.button) }).collect();
     json!({
+        "lists": lists,
+        "accesses": accesses,
         "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Both views draw every case and must show every text of its `says`.",
         "market": record(&m),
-        "market_says": [m.pair, m.price, m.mode, m.spread_text, m.rules_text, m.base_reserve_text, m.quote_reserve_text],
+        "market_says": [m.pair, m.price, m.mode, m.spread_text, m.rules_text, m.base_reserve_text, m.quote_reserve_text, m.base.say, m.base.terms_url, m.quote.say, m.quote.terms_url],
         "rows": rows,
         "forms": forms,
         "said": said,
@@ -250,7 +302,7 @@ fn every_divergence_of_the_two_views_has_one_answer() {
     // What is owed, written out; an empty field means the same.
     assert_eq!(field(form_of(&cases, "a repayment"), "amount"), "10");
     // No credit, and nobody signed in: said in place of the fields.
-    assert!(form_of(&cases, "a margin loan in a spot-only market")["form"]["problem"].as_str().unwrap().starts_with("This book is spot only"));
+    assert!(form_of(&cases, "a margin loan in a market that takes no credit")["form"]["problem"].as_str().unwrap().starts_with("This market takes no credit"));
     assert_eq!(form_of(&cases, "a ticket with nobody signed in")["form"]["problem"], "Sign in to trade: a ticket is sent as your account.");
     // Rows: a filled order offers no cancel; statuses are words.
     let rows = cases["rows"].as_array().unwrap();

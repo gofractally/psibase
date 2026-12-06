@@ -12,7 +12,7 @@ use psibase_client_plugin::{Connection, Page};
 
 const VIEW: &str = "exchange/view";
 
-const MARKET: &str = r#"{"id":"7","baseLot":"10000","quoteTick":"1","x":"100000000","y":"650000000","k":"65000000000000000","lpSupply":"1000","vaultBase":"0","vaultQuote":"0","debtBase":"0","debtQuote":"0","lendingBase":"0","lendingQuote":"0","maturity":"1800000000","marginEnabled":false,"legacyUnsupported":false,"baseFunded":true,"quoteFunded":true,"baseToken":{"id":2,"precision":8,"symbol":"btc"},"quoteToken":{"id":3,"precision":4,"symbol":"usd"}}"#;
+const MARKET: &str = r#"{"id":"7","baseLot":"10000","quoteTick":"1","x":"100000000","y":"650000000","k":"65000000000000000","lpSupply":"1000","vaultBase":"0","vaultQuote":"0","debtBase":"0","debtQuote":"0","lendingBase":"0","lendingQuote":"0","maturity":"1800000000","marginEnabled":false,"legacyUnsupported":false,"baseFunded":true,"quoteFunded":true,"baseToken":{"id":2,"precision":8,"symbol":"btc","issuer":"btc-issuer"},"quoteToken":{"id":3,"precision":4,"symbol":"usd","issuer":"usd-issuer"}}"#;
 
 fn side(levels: &[(u64, u64)], more: bool) -> String {
     let edges: Vec<String> = levels
@@ -22,15 +22,97 @@ fn side(levels: &[(u64, u64)], more: bool) -> String {
     format!(r#"{{"edges":[{}],"pageInfo":{{"hasNextPage":{more},"hasPreviousPage":false}}}}"#, edges.join(","))
 }
 
+/// THE STAND-IN FOR THE WALLET'S PLUGIN: what it answers this plugin
+/// about the signed-in user. `grant`: `off` (it does not know the
+/// questions: every test that says nothing), `none` (no grant: "not
+/// granted"), `granted`. `on_request`: what `request_read` answers.
+#[derive(Clone, Default)]
+struct Wallet {
+    grant: &'static str,
+    on_request: &'static str,
+    /// Token -> the user's balance in units.
+    balances: Vec<(u32, u64)>,
+    /// Token -> `accepted` or `rejected`.
+    tokens: Vec<(u32, &'static str)>,
+    /// The questions it was asked, in order.
+    asked: Vec<String>,
+}
+
+thread_local! {
+    static WALLET: std::cell::RefCell<Wallet> = std::cell::RefCell::new(Wallet::default());
+}
+
+fn wallet(set: impl FnOnce(&mut Wallet)) {
+    WALLET.with(|w| set(&mut w.borrow_mut()));
+}
+
+fn wallet_answers(e: &Envelope) {
+    use exchange_client_plugin::grant::{OwnBalance, TokenState};
+    use psibase_client_plugin::envelope::ERROR;
+    let w = WALLET.with(|w| {
+        w.borrow_mut().asked.push(e.method.clone());
+        w.borrow().clone()
+    });
+    let fail = |words: &str| broker::reply(plugin, e.request, ERROR, psio::to_pssz(&words.to_string()));
+    match (w.grant, e.method.as_str()) {
+        ("" | "off", _) => fail("no such method"),
+        (_, "request_read") => {
+            if w.on_request == "granted" {
+                wallet(|w| w.grant = "granted");
+            }
+            broker::reply(plugin, e.request, OK, psio::to_pssz(&w.on_request.to_string()))
+        }
+        ("none", _) => fail("not granted"),
+        (_, "balances") => broker::reply(
+            plugin,
+            e.request,
+            OK,
+            psio::to_pssz(&w.balances.iter().map(|(token, amount)| OwnBalance { token: *token, symbol: format!("t{token}"), precision: 4, amount: *amount }).collect::<Vec<_>>()),
+        ),
+        (_, "acceptances") => broker::reply(plugin, e.request, OK, psio::to_pssz(&w.tokens.iter().map(|(token, state)| TokenState { token: *token, state: state.to_string() }).collect::<Vec<_>>())),
+        (_, "acceptance") => {
+            let token = psio::from_pssz::<(u32,)>(&e.body).unwrap().0;
+            let state = w.tokens.iter().find(|(t, _)| *t == token).map_or("none", |(_, s)| s);
+            broker::reply(plugin, e.request, OK, psio::to_pssz(&state.to_string()))
+        }
+        (_, other) => fail(&format!("the wallet's stand-in is not asked {other}")),
+    }
+}
+
+thread_local! {
+    /// Every message the plugin sent to anybody but the wallet's plugin
+    /// and its own views, since the last `start`: what leaves for the
+    /// host (and through it the node).
+    static LEFT: std::cell::RefCell<Vec<Envelope>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// What the plugin sent, without the runtime's own word to the host that
-/// the plugin's state changed.
+/// the plugin's state changed; the wallet's stand-in has answered what it
+/// was asked.
 fn sent() -> Vec<Envelope> {
     // (Nor the subscription an opened market starts: the tests of following
     // a market look for it themselves.)
     // (Nor the wait for a silence and the word of a new head block: the
     // test of the news looks for those itself.)
-    broker::sent()
-        .into_iter()
+    let mut all = Vec::new();
+    loop {
+        let mut asked = false;
+        for e in broker::sent() {
+            if e.to == "tokens2" && e.in_reply_to.is_none() {
+                wallet_answers(&e);
+                asked = true;
+            } else {
+                if e.to != VIEWS && e.in_reply_to.is_none() {
+                    LEFT.with(|l| l.borrow_mut().push(e.clone()));
+                }
+                all.push(e);
+            }
+        }
+        if !asked {
+            break;
+        }
+    }
+    all.into_iter()
         .filter(|e| !(e.to == HOST && (e.method == "card_changed" || e.method == "subscribe" || e.method == "sleep")))
         .filter(|e| !(e.to == VIEWS && e.method == "head_changed"))
         .collect()
@@ -68,6 +150,7 @@ fn events_of(sent: &[Envelope]) -> Vec<&str> {
 
 fn start(user: &str) {
     broker::reset();
+    wallet(|w| *w = Wallet::default());
     broker::login(plugin, user, "exchange", "c0ffee");
     assert!(sent().is_empty(), "nothing is asked of anybody until a view asks");
 }
@@ -573,24 +656,16 @@ fn a_ticket_is_laid_out_by_the_plugin_and_a_number_as_typed_is_read_by_it() {
     let opened: api::Market = reply_to(&ask(3, "market", psio::to_pssz(&(7u64,))), 3).unwrap();
     let default = form.fields[0].value.clone();
     let out = ask(4, "estimate", psio::to_pssz(&(api::Draft { price: default, amount: opened.min_size.clone(), ..form.draft.clone() },)));
-    // (What it would spend from and what it would pay her are read once,
-    // together: her trading balances of the market's two tokens.)
+    // (What it would spend from is read once: her trading balance.)
     let (request, query) = the_read(&out);
-    assert!(query.contains("tokenIds:[3,2]") && query.contains("opened frozen"), "{query}");
+    assert!(query.contains("tokenIds:[3]") && query.contains("opened frozen owed short"), "{query}");
     let out = answer(
         request,
-        r#"{"funds":[{"token":2,"held":"0","opened":false,"frozen":false},{"token":3,"held":"1000000000","opened":true,"frozen":false}],"t2":{"id":2,"precision":8,"symbol":"BTC","issuer":"btc-issuer","firm":true,"refused":""},"t3":{"id":3,"precision":4,"symbol":"USD","issuer":"usd-issuer","firm":true,"refused":""}}"#.to_string(),
+        r#"{"funds":[{"token":3,"held":"1000000000","opened":true,"frozen":false,"owed":"0","short":"0"}],"t3":{"id":3,"precision":4,"symbol":"USD","issuer":"usd-issuer","firm":true,"settings":7,"proxies":0,"mayProxy":0,"refused":""}}"#.to_string(),
         40,
     );
     let estimate: api::Estimate = reply_to(&out, 4).unwrap();
     assert_eq!(estimate.problem, "", "the default price is one the market takes");
-    // She has never held BTC at the exchange: the ticket says what holding
-    // it there means, and where it is accepted, before she sends it.
-    let new_token = estimate.lines.iter().find(|l| l.label == "New token").unwrap_or_else(|| panic!("{:?}", estimate.lines));
-    assert!(new_token.text.starts_with("BTC is new to your trading balance") && new_token.text.contains("accept BTC there first"), "{}", new_token.text);
-    // Selling it, she is paid USD, of which she has a trading balance: nothing is said.
-    let sell: api::Estimate = reply_to(&ask(40, "estimate", psio::to_pssz(&(api::Draft { side: false, price: "70000".to_string(), amount: opened.min_size.clone(), ..form.draft.clone() },))), 40).unwrap();
-    assert!(sell.lines.iter().all(|l| l.label != "New token"), "{:?}", sell.lines);
     // A level pointed at: the ticket on the side that trades against it.
     let pointed = api::Draft { kind: "level".to_string(), market: 7, side: false, ticks: 65_010, ..api::Draft::default() };
     let form: api::Form = reply_to(&ask(5, "form", psio::to_pssz(&(pointed,))), 5).unwrap();
@@ -639,38 +714,281 @@ fn what_was_sent_is_the_plugins_own_record_kept_by_the_host_and_only_the_users_o
 }
 
 #[test]
-fn a_deposit_of_a_token_the_exchange_does_not_hold_is_refused_before_the_wallet_is_asked() {
+fn a_deposit_of_a_cancelled_token_is_refused_before_the_wallet_is_asked() {
     start("alice");
-    // A token run by its issuer's contract: the exchange would refuse to
-    // hold it, so nothing is opened and the wallet is asked nothing.
     let out = ask(1, "deposit", psio::to_pssz(&(9u32, 5u64, String::new())));
     let (request, query) = the_read(&out);
     assert!(query.contains("tokenOffered(id:9)") && query.contains("refused"), "{query}");
-    let refused = "the exchange does not hold a token whose issuer's service may answer for its transfers, set-up or balances";
-    let out = answer(request, format!(r#"{{"tokenOffered":false,"token":{{"id":9,"precision":4,"symbol":"own","issuer":"bank","firm":false,"refused":"{refused}"}}}}"#), 40);
-    let said = reply_to::<api::Receipt>(&out, 1).unwrap_err();
-    assert_eq!(said, "The exchange does not hold OWN: a token whose issuer's service may answer for its transfers, set-up or balances.");
+    let out = answer(request, r#"{"tokenOffered":false,"token":{"id":9,"precision":4,"symbol":"old","issuer":"bank","firm":false,"settings":0,"proxies":0,"mayProxy":0,"refused":"the exchange does not hold a cancelled token"}}"#.to_string(), 40);
+    assert_eq!(reply_to::<api::Receipt>(&out, 1).unwrap_err(), "OLD was cancelled by its issuer: the exchange does not take it up.");
     assert!(out.iter().all(|e| e.to != HOST), "nothing more is asked of the host: {out:?}");
-    // One it holds, not offered yet: a transaction is opened (the offer
-    // and the wallet's transfer go into it).
+    // A token its issuer's contract answers for is taken like any other:
+    // a transaction is opened (the offer and the wallet's transfer go into it).
     let out = ask(2, "deposit", psio::to_pssz(&(8u32, 5u64, String::new())));
     let (request, _) = the_read(&out);
-    let out = answer(request, r#"{"tokenOffered":false,"token":{"id":8,"precision":4,"symbol":"ok","issuer":"mint","firm":true,"refused":""}}"#.to_string(), 40);
+    let out = answer(request, r#"{"tokenOffered":false,"token":{"id":8,"precision":4,"symbol":"own","issuer":"mint","firm":false,"settings":16,"proxies":1,"mayProxy":9,"refused":""}}"#.to_string(), 40);
     assert!(out.iter().any(|e| e.to == HOST && e.method == "tx_open"), "{out:?}");
-    // The ticket says the same before it is sent.
-    let draft = api::Draft { kind: "create_market".to_string(), token: 9, other: 8, amount: "1".to_string(), second: "1".to_string(), lot: "0.01".to_string(), price: "1".to_string(), ..api::Draft::default() };
-    let mut out = ask(3, "estimate", psio::to_pssz(&(draft,)));
-    while let Some(read) = out.iter().find(|e| e.to == HOST && e.method == "read").cloned() {
-        let query = String::from_utf8(psio::from_pssz::<args::read>(&read.body).unwrap().request.body).unwrap();
-        let token = if query.contains("token(id:9)") {
-            format!(r#"{{"id":9,"precision":4,"symbol":"own","issuer":"bank","firm":false,"refused":"{refused}"}}"#)
-        } else {
-            r#"{"id":8,"precision":4,"symbol":"ok","issuer":"mint","firm":true,"refused":""}"#.to_string()
-        };
-        out = answer(read.request, format!(r#"{{"token":{token}}}"#), 40);
+}
+
+/// A token as the node answers it, with what its issuer has a say over.
+fn token_json(id: u32, symbol: &str, issuer: &str, settings: u8, proxies: u8, may_proxy: u8) -> String {
+    format!(r#"{{"id":{id},"precision":4,"symbol":"{symbol}","issuer":"{issuer}","firm":{},"settings":{settings},"proxies":{proxies},"mayProxy":{may_proxy},"refused":""}}"#, settings & 7 == 7 && may_proxy == 0)
+}
+
+#[test]
+fn a_token_says_what_its_issuer_has_a_say_over_and_where_its_terms_are() {
+    start("alice");
+    let read = |request: u64, id: u32, token: String| -> api::Token {
+        let out = ask(request, "token", psio::to_pssz(&(id,)));
+        let (asked, _) = the_read(&out);
+        reply_to::<Option<api::Token>>(&answer(asked, format!(r#"{{"token":{token}}}"#), 40), request).unwrap().unwrap()
+    };
+    // No view said where it is: the site and the path.
+    let plain = read(1, 5, token_json(5, "abc", "bank", 0, 0, 0));
+    assert_eq!(plain.say, "ABC: its issuer bank can take it from any address, freeze addresses and cancel the token");
+    assert_eq!((plain.terms_url.as_str(), plain.proxied), ("bank /token/abc/terms", false));
+    // A page says its own address: the links are whole, on the issuer's site.
+    assert!(ask(2, "at", psio::to_pssz(&("https://exchange.psibase.example:8443".to_string(),))).iter().any(|e| e.in_reply_to == Some(2) && e.method == OK));
+    let firm = read(3, 6, token_json(6, "", "genesis", 7, 0, 0));
+    assert_eq!(firm.say, "#6: its issuer genesis has given up taking, freezing and cancelling");
+    assert_eq!(firm.terms_url, "https://genesis.psibase.example:8443/token/6/terms", "a token with no symbol is named by its number");
+    let run = read(4, 7, token_json(7, "own", "mint", 16, 1, 15));
+    assert_eq!(
+        run.say,
+        "OWN: its issuer mint can take it from any address, freeze addresses, cancel the token and read every balance; its contract answers for transfers; its contract may come to answer for who may hold it, set-up and balances"
+    );
+    assert_eq!((run.terms_url.as_str(), run.proxied), ("https://mint.psibase.example:8443/token/own/terms", true));
+    // What is not an address of a site is not taken for one.
+    assert!(ask(5, "at", psio::to_pssz(&("javascript:alert(1)//x.y".to_string(),))).iter().any(|e| e.in_reply_to == Some(5)));
+    assert_eq!(read(6, 8, token_json(8, "abc", "bank", 0, 0, 0)).terms_url, "bank /token/abc/terms");
+}
+
+/// THE EXCHANGE'S VIEWS TRADE A TOKEN ONLY FOR A USER WHO ACCEPTED ITS
+/// TERMS, where the user lets the exchange see it: a ticket that would put
+/// the user into a token they have not accepted is the terms' link and
+/// nothing else. Without the grant nothing is held back: the ticket says
+/// what the exchange cannot see.
+#[test]
+fn a_ticket_of_a_token_whose_terms_are_not_accepted_is_its_terms_link() {
+    let buy = api::Draft { kind: "market".to_string(), market: 7, side: true, amount: "100".to_string(), ..api::Draft::default() };
+    let form = |request: u64, draft: &api::Draft| -> api::Form { reply_to(&ask(request, "form", psio::to_pssz(&(draft.clone(),))), request).unwrap() };
+    // Both accepted: the ticket; and an acceptance, being for good, is
+    // read once with the grant and not asked again.
+    start("alice");
+    wallet(|w| *w = Wallet { grant: "granted", tokens: vec![(2, "accepted"), (3, "accepted")], ..Wallet::default() });
+    open(&[(64_990, 194_970)], &[(65_010, 20_000)], false, 40);
+    let fine = form(2, &buy);
+    assert_eq!((fine.problem.as_str(), fine.link.as_str(), fine.notice.as_str()), ("", "", ""));
+    form(3, &buy);
+    assert!(WALLET.with(|w| w.borrow().asked.iter().all(|m| m != "acceptance")), "{:?}", WALLET.with(|w| w.borrow().asked.clone()));
+
+    // Bob has not accepted BTC (token 2).
+    start("bob");
+    wallet(|w| *w = Wallet { grant: "granted", tokens: vec![(3, "accepted")], ..Wallet::default() });
+    open(&[(64_990, 194_970)], &[(65_010, 20_000)], false, 40);
+    let held_back = form(2, &buy);
+    assert_eq!(held_back.problem, "Accept BTC's terms to trade it.");
+    assert_eq!(held_back.link_text, "Read and accept BTC's terms");
+    assert_eq!(held_back.link, "btc-issuer /token/btc/terms");
+    // The estimate says the same and nothing is sent.
+    let estimate: api::Estimate = reply_to(&ask(3, "estimate", psio::to_pssz(&(buy.clone(),))), 3).unwrap();
+    assert_eq!(estimate.problem, "Accept BTC's terms to trade it.");
+    let out = ask(4, "place", psio::to_pssz(&(buy.clone(),)));
+    assert_eq!(reply_to::<api::Receipt>(&out, 4).unwrap_err(), "Accept BTC's terms to trade it.");
+    assert!(out.iter().all(|e| e.method != "submit" && e.method != "tx_open"), "{out:?}");
+    // Every ticket that puts him into the market; none that takes him out.
+    for kind in ["limit", "stop", "borrow", "lend", "add_liquidity"] {
+        assert_eq!(form(5, &api::Draft { kind: kind.to_string(), ..buy.clone() }).problem, "Accept BTC's terms to trade it.", "{kind}");
     }
-    let estimate: api::Estimate = reply_to(&out, 3).unwrap();
-    assert!(estimate.problem.starts_with("The exchange does not hold OWN"), "{estimate:?}");
+    for kind in ["repay", "unlend", "remove_liquidity"] {
+        assert_ne!(form(6, &api::Draft { kind: kind.to_string(), ..buy.clone() }).problem, "Accept BTC's terms to trade it.", "{kind}");
+    }
+    // He accepts on the issuer's site and comes back: asked again, and let in.
+    wallet(|w| w.tokens.push((2, "accepted")));
+    assert_eq!(form(7, &buy).problem, "");
+    // A token he REJECTED is said so, with the same link.
+    start("erin");
+    wallet(|w| *w = Wallet { grant: "granted", tokens: vec![(2, "accepted"), (3, "rejected")], ..Wallet::default() });
+    open(&[(64_990, 194_970)], &[(65_010, 20_000)], false, 40);
+    let rejected = form(8, &buy);
+    assert_eq!(rejected.problem, "You rejected USD's terms. A market of USD is traded only by accounts that accepted them.");
+    assert_eq!((rejected.link_text.as_str(), rejected.link.as_str()), ("USD's terms", "usd-issuer /token/usd/terms"));
+
+    // NO GRANT: nothing is held back; the ticket says what the exchange
+    // cannot see, with the terms and a way to let it.
+    start("carol");
+    wallet(|w| *w = Wallet { grant: "none", on_request: "refused", ..Wallet::default() });
+    open(&[(64_990, 194_970)], &[(65_010, 20_000)], false, 40);
+    let unseen = form(2, &buy);
+    assert_eq!(unseen.problem, "");
+    assert_eq!(unseen.notice, "The exchange cannot see whether you accepted BTC's terms.");
+    assert_eq!((unseen.link.as_str(), unseen.ask.as_str()), ("btc-issuer /token/btc/terms", "Let the exchange read your balances"));
+    assert!(!unseen.fields.is_empty());
+    // The line that asks, once; she says no: remembered for the visit, and
+    // everything still works.
+    let access: api::Access = reply_to(&ask(3, "access", psio::to_pssz(&())), 3).unwrap();
+    assert_eq!((access.state.as_str(), access.button.as_str()), ("none", "Let the exchange read your balances to show your markets"));
+    let out = ask(4, "grant", psio::to_pssz(&()));
+    assert!(events_of(&out).contains(&"access_changed"));
+    assert_eq!(reply_to::<api::Access>(&out, 4).unwrap(), api::Access { state: "refused".to_string(), ..api::Access::default() });
+    assert_eq!(reply_to::<api::Access>(&ask(5, "access", psio::to_pssz(&())), 5).unwrap().state, "refused");
+    assert_eq!(form(6, &buy).problem, "");
+    // She presses the ticket's button later and grants: the gate reads through it.
+    wallet(|w| w.on_request = "granted");
+    assert_eq!(reply_to::<api::Access>(&ask(7, "grant", psio::to_pssz(&())), 7).unwrap().state, "granted");
+    assert_eq!(form(8, &buy).problem, "Accept BTC's terms to trade it.");
+    // A wallet that does not know the questions: nothing asked, nothing held back.
+    start("dave");
+    wallet(|w| *w = Wallet::default());
+    open(&[(64_990, 194_970)], &[(65_010, 20_000)], false, 40);
+    let off = form(2, &buy);
+    assert_eq!((off.problem.as_str(), off.notice.as_str()), ("", ""));
+    assert_eq!(reply_to::<api::Access>(&ask(3, "access", psio::to_pssz(&())), 3).unwrap().state, "off");
+}
+
+/// Markets 7 (BTC/USD, tokens 2 and 3), 8 (tokens 4 and 5), 9 (tokens 6 and 4242) as the node lists them.
+fn three_markets() -> String {
+    let market = |id: u64, base: u32, quote: u32| {
+        MARKET
+            .replace(r#""id":"7""#, &format!(r#""id":"{id}""#))
+            .replace(r#""baseToken":{"id":2,"precision":8,"symbol":"btc","issuer":"btc-issuer"}"#, &format!(r#""baseToken":{}"#, token_json(base, &format!("b{base}"), "bank", 0, 0, 0)))
+            .replace(r#""quoteToken":{"id":3,"precision":4,"symbol":"usd","issuer":"usd-issuer"}"#, &format!(r#""quoteToken":{}"#, token_json(quote, &format!("q{quote}"), "bank", 7, 0, 0)))
+    };
+    let edges: Vec<String> = [(7, 2, 3), (8, 4, 5), (9, 6, 4242)].iter().map(|(id, b, q)| format!(r#"{{"cursor":"{id}","node":{}}}"#, market(*id, *b, *q))).collect();
+    format!(r#"{{"markets":{{"edges":[{}],"pageInfo":{{"hasNextPage":false,"hasPreviousPage":false}}}}}}"#, edges.join(","))
+}
+
+/// WITH THE GRANT: the user's markets lead the list and are marked, one of
+/// a token whose terms they rejected says so; a deposit offers the
+/// wallet's balance. AND THE RULE THAT MAKES THE SHARING SAFE: nothing
+/// learned through the grant leaves the device. Every request the plugin
+/// makes in the session is recorded; none carries a balance, a token known
+/// only through the grant, or an acceptance.
+#[test]
+fn what_the_grant_gives_is_used_on_the_device_and_never_sent_anywhere() {
+    start("alice");
+    LEFT.with(|l| l.borrow_mut().clear());
+    // What only the wallet knows: she holds 777,123 units of token 4242
+    // (a number and a token nothing else in the session names first), she
+    // accepted token 6, and she rejected token 5.
+    wallet(|w| *w = Wallet { grant: "granted", balances: vec![(4242, 777_123), (3, 555_444)], tokens: vec![(6, "accepted"), (4242, "accepted"), (3, "accepted"), (2, "accepted"), (5, "rejected")], ..Wallet::default() });
+    assert_eq!(reply_to::<api::Access>(&ask(1, "access", psio::to_pssz(&())), 1).unwrap().state, "granted");
+    // The list of markets: read as for anybody, ordered and marked here.
+    let out = ask(2, "markets", psio::to_pssz(&(Page::first(100),)));
+    let (request, query) = the_read(&out);
+    assert!(query.starts_with("query{markets(first:100)"), "the same query as with no grant: {query}");
+    let listed: Connection<api::Market> = reply_to(&answer(request, three_markets(), 40), 2).unwrap();
+    let rows: Vec<(u64, bool, &str)> = listed.nodes().map(|m| (m.id, m.yours, m.mark.as_str())).collect();
+    assert_eq!(rows, [(7, true, "Your market"), (9, true, "Your market"), (8, false, "You rejected Q5's terms")], "hers first, in the node's order; the rejected one marked");
+    assert_eq!(listed.edges.iter().map(|e| e.cursor.as_str()).collect::<Vec<_>>(), ["7", "9", "8"], "each row keeps its cursor");
+    // A deposit: the wallet's balance is its maximum, and said.
+    open(&[(64_990, 194_970)], &[(65_010, 20_000)], false, 41);
+    let deposit = api::Draft { kind: "deposit".to_string(), market: 7, token: 3, amount: "50%".to_string(), ..api::Draft::default() };
+    let mut out = ask(4, "form", psio::to_pssz(&(deposit.clone(),)));
+    while let Some(read) = out.iter().find(|e| e.to == HOST && e.method == "read").cloned() {
+        out = answer(read.request, format!(r#"{{"token":{}}}"#, token_json(3, "usd", "usd-issuer", 7, 0, 0)), 41);
+    }
+    let form: api::Form = reply_to(&out, 4).unwrap();
+    assert_eq!(form.parts, [25, 50, 75, 100], "percent of what the wallet holds");
+    let estimate: api::Estimate = reply_to(&ask(5, "estimate", psio::to_pssz(&(deposit.clone(),))), 5).unwrap();
+    assert_eq!(estimate.problem, "");
+    assert_eq!(estimate.amount, "27.7722", "half of 55.5444");
+    assert!(estimate.lines.iter().any(|l| l.label == "Your wallet has" && l.text == "55.5444 USD"), "{:?}", estimate.lines);
+    let too_much: api::Estimate = reply_to(&ask(6, "estimate", psio::to_pssz(&(api::Draft { amount: "60".to_string(), ..deposit.clone() },))), 6).unwrap();
+    assert_eq!(too_much.problem, "Your wallet has 55.5444 USD.");
+    // An order, an estimate, the user's lists, a claim scan: the rest of a session.
+    let buy = api::Draft { kind: "limit".to_string(), market: 7, side: true, price: "64000".to_string(), amount: "0.001".to_string(), ..api::Draft::default() };
+    let mut out = ask(7, "estimate", psio::to_pssz(&(buy,)));
+    while let Some(read) = out.iter().find(|e| e.to == HOST && e.method == "read").cloned() {
+        out = answer(read.request, format!(r#"{{"funds":[{{"token":3,"held":"0","opened":true,"frozen":false,"owed":"0","short":"0"}}],"t3":{}}}"#, token_json(3, "usd", "usd-issuer", 7, 0, 0)), 41);
+    }
+    reply_to::<api::Estimate>(&out, 7).unwrap();
+    let out = ask(8, "settle_all", psio::to_pssz(&(String::new(),)));
+    let (request, _) = the_read(&out);
+    answer(request, r#"{"claims":{"edges":[],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false}}}"#.to_string(), 41);
+
+    // THE RULE. Everything that left the plugin for the host:
+    let left = LEFT.with(|l| l.borrow().clone());
+    assert!(left.iter().filter(|e| e.method == "read").count() >= 4, "the session read the node: {}", left.len());
+    let digits = |n: u64| n.to_string();
+    for e in &left {
+        let text = String::from_utf8_lossy(&e.body).to_string();
+        let said = |needle: &[u8]| e.body.windows(needle.len()).any(|w| w == needle);
+        // No balance: not as text, not as a packed number.
+        for balance in [777_123u64, 555_444] {
+            assert!(!text.contains(&digits(balance)) && !said(&balance.to_le_bytes()), "{} to {} carries a balance: {text}", e.method, e.to);
+        }
+        // No token known only through the grant (4242: no market on the
+        // screen was opened, deposited or traded in it).
+        assert!(!text.contains("4242") && !said(&4242u32.to_le_bytes()), "{} to {} names a token known through the grant: {text}", e.method, e.to);
+        // No acceptance.
+        for word in ["accepted", "rejected", "acceptance", "Your market"] {
+            assert!(!text.contains(word), "{} to {} says {word}: {text}", e.method, e.to);
+        }
+        // And nothing of it is stored: the plugin keeps it in memory.
+        assert!(!e.method.starts_with("table_") || !(text.contains("777123") || text.contains("rejected")), "{}", e.method);
+    }
+    // Nothing went anywhere but the host and the wallet's plugin.
+    assert!(left.iter().all(|e| e.to == HOST), "{:?}", left.iter().map(|e| e.to.clone()).collect::<Vec<_>>());
+}
+
+/// A token whose issuer's contract answers for its transfers is paid by
+/// the exchange in a transaction of its own, which the plugin sends right
+/// after the action: applied, or refused and said so, the action stands.
+#[test]
+fn what_is_kept_of_a_proxied_token_is_collected_in_a_transaction_of_its_own() {
+    use psibase_client_plugin::host::Applied;
+    start("alice");
+    // Market 7 with BTC (token 2) proxied.
+    let out = ask(1, "open", psio::to_pssz(&(7u64,)));
+    let (request, _) = the_read(&out);
+    let proxied = MARKET.replace(r#""baseToken":{"id":2,"precision":8,"symbol":"btc","issuer":"btc-issuer"}"#, &format!(r#""baseToken":{}"#, token_json(2, "btc", "mint", 16, 1, 1)));
+    answer(request, format!(r#"{{"market":{proxied},"bids":{},"asks":{}}}"#, side(&[], false), side(&[], false)), 40);
+    let applied = |block: u32| psio::to_pssz(&Applied { id: "ab".repeat(32), block: Some(Stamp { number: block, id: format!("id{block}") }), ..Default::default() });
+    let run = |request: u64, refuse: bool| -> api::Receipt {
+        let mut out = ask(request, "trade", psio::to_pssz(&(7u64, false, 1_000u64, 0u64, 16u32)));
+        let mut submits = 0;
+        for _ in 0..8 {
+            if let Some(reply) = out.iter().find(|e| e.in_reply_to == Some(request)) {
+                assert_eq!(reply.method, OK, "{:?}", String::from_utf8_lossy(&reply.body));
+                break;
+            }
+            let asked = out.iter().find(|e| e.to == HOST && e.request != 0).unwrap_or_else(|| panic!("waits for nothing: {out:?}")).clone();
+            out = match asked.method.as_str() {
+                "submit" => {
+                    submits += 1;
+                    let text = String::from_utf8_lossy(&asked.body).to_string();
+                    if submits == 1 {
+                        assert!(text.contains("trade") && !text.contains("collect"), "the trade alone: {text:?}");
+                        broker::reply(plugin, asked.request, OK, applied(50));
+                    } else {
+                        assert!(text.contains("collect") && !text.contains("trade"), "the collect alone: {text:?}");
+                        if refuse {
+                            broker::reply(plugin, asked.request, psibase_client_plugin::envelope::ERROR, psio::to_pssz(&"mint: refused".to_string()));
+                        } else {
+                            broker::reply(plugin, asked.request, OK, applied(51));
+                        }
+                    }
+                    sent()
+                }
+                // What is kept for her in BTC after the trade.
+                "read" | "read_at" => answer(asked.request, format!(r#"{{"funds":[{{"token":2,"held":"0","opened":false,"frozen":false,"owed":"1500","short":"0"}}],"t2":{}}}"#, token_json(2, "btc", "mint", 16, 1, 1)), 50),
+                "table_get" | "table_put" | "table_range" | "table_erase" => {
+                    broker::reply(plugin, asked.request, OK, psio::to_pssz(&None::<Vec<u8>>));
+                    sent()
+                }
+                other => panic!("asked the host for {other}: {asked:?}"),
+            };
+        }
+        assert_eq!(submits, 2, "two transactions");
+        reply_to(&out, request).unwrap()
+    };
+    let paid = run(2, false);
+    assert_eq!(paid.note, " · BTC paid in a transaction of its own (block 51)");
+    assert!(paid.text.ends_with(&paid.note) && paid.block == 50);
+    let kept = run(3, true);
+    assert_eq!(kept.note, " · BTC is kept for you: its payment was refused (mint: refused). Collect proceeds tries again.");
+    assert_eq!(kept.block, 50, "the trade was applied all the same");
 }
 
 #[test]
@@ -692,6 +1010,8 @@ fn collecting_takes_what_a_book_owes_once_it_can_be_paid() {
         ),
         40,
     );
+    // It goes in a transaction of its own (the token's issuer's contract
+    // may refuse it, and must not fail the user's other claims with it).
     let submit = out.iter().find(|e| e.to == HOST && e.method == "submit").unwrap_or_else(|| panic!("nothing was sent: {out:?}"));
     let body = String::from_utf8_lossy(&submit.body).to_string();
     assert_eq!(body.matches("collect").count(), 1, "one action, of the payout that can be made: {body:?}");

@@ -2,8 +2,8 @@
 
 How the exchange holds funds in `tokens2` (gofractally/psibase#2404, the model of
 `packages/user/Tokens2/ONE-TRANSFER-DESIGN.md`): which address holds what, who may take
-from it, which tokens the exchange holds, and what it does when a token's issuer acts on
-funds it holds. "Row", "terms", "offer", "trustee", "beneficiary", "kind" and "tag" are
+from it, which tokens the exchange holds, and THE RECOURSE RULE: what everybody in a market gets when a
+token's issuer acts on funds the exchange holds. "Row", "terms", "offer", "trustee", "beneficiary", "kind" and "tag" are
 tokens2's words. The code is `service/src/custody.rs` (addresses, token rules) and
 `service/src/ledger.rs` (every transfer). The choices the owner must look at are in
 `DECISIONS-FOR-REVIEW.md`; what tokens2 made hard is section 9.
@@ -29,7 +29,7 @@ it at zero.
 relay's reserve; what resting limit orders still offer and the unclaimed proceeds of their
 fills; the collateral of open loans and the surplus of liquidated ones; the lending
 vault's cash; the principal of armed stops and the unclaimed refunds and outputs of
-triggered ones; payouts written down as owed (section 6). Liquidity shares, lenders'
+triggered ones; payouts kept or written down for their owners (section 5). Liquidity shares, lenders'
 shares, loans, orders and stops are rows of the exchange's own tables and are not tokens:
 no address holds them.
 
@@ -63,7 +63,7 @@ action of the exchange, and neither needs the exchange's code to run: what is no
 committed to a book is the user's to take whatever state the exchange is in.
 
 `offer(token)` (anybody may send it; `create` does the same for its two tokens) is how the
-exchange comes to hold a token: it checks the token (section 4), accepts it as the
+exchange comes to hold a token: it refuses a cancelled one (section 4), accepts it as the
 exchange (a trustee holds only a token whose issuer's terms it accepted; where the issuer
 chooses its holders this fails until it approved the exchange) and publishes the offer.
 It is done once per token; a second call reads one row of the exchange's own and asks the
@@ -71,7 +71,7 @@ ledger nothing.
 
 **Chosen over the Escrow demo's pattern** (the user sets funds aside at `{user, exchange,
 16}`, calls an action of the exchange, the exchange pulls them): see
-`DECISIONS-FOR-REVIEW.md` 1. In short: a trading balance is one long-lived row per user and
+`DECISIONS-FOR-REVIEW.md` 2. In short: a trading balance is one long-lived row per user and
 token, not a row per deal, which is the case tokens2's design names for a standing offer
 ("the long-lived escrow"; a beneficiary's deposit under the trustee's offer); it is one
 transfer instead of two and an action; it is the transfer the wallet already builds for
@@ -86,164 +86,206 @@ offer is the trustee's prior act, and kind 17 is not offered at all.
 
 ## 3. Acceptance
 
+**owner:** "Someone else can hold something for you as beneficiary without you accepting
+it yourself; only the trustee has to accept it." And: "it is fair for an exchange to
+require the user accept the token's terms before offering to buy the tokens on the user's
+behalf... it is practical enough for the UI to do the enforcement."
+
 - **The exchange** accepts every token it holds, in `offer` / `create`.
-- **A user who deposits a token has accepted it**: the deposit leaves the user's own
-  balance, which only an account that accepted the token has. Nothing is asked again.
-- **A user who is PAID a token it never held** (it bought it, or was advanced it) holds it
-  as the beneficiary of the exchange's row, which tokens2 allows without the user's
-  acceptance: the exchange, which accepted the token, is the holder bound by the issuer's
-  terms. tokens2 refuses the withdrawal into the user's balance until the user accepts
-  the token ("the account has not accepted this token"); nothing is lost meanwhile.
-- **Where it is asked: in the wallet**, on the token's screen ("Accept this token", with
-  what its issuer may still do). **Where it is said: in the ticket.** The client plugin's
-  estimate of any order that would pay the user a token it has no trading balance of adds
-  the line "New token": that the exchange holds it for the user and that it must be
-  accepted in the wallet before it can be withdrawn (`ticket::receives`,
-  `logic::new_token_text`). The Withdraw ticket says the same, and a withdrawal the ledger
-  refuses for that reason is answered in those words (`logic::ACCEPT_FIRST`).
-- **Not enforced by the service, because it cannot be**: section 9, finding 1.
+- **The service checks nothing about a user's acceptance**, by design. A user is the
+  beneficiary of the exchange's row; tokens2 asks for the user's acceptance at one point
+  only, when the user takes the token into its own balance (a withdrawal of a token never
+  accepted is refused: "the account has not accepted this token"). A deposit is itself
+  evidence of acceptance: it leaves the user's own balance, and kind 16 takes no
+  third-party deposits.
+- **The exchange's VIEWS trade a token only for a user who accepted its terms**, on the
+  client. The client plugin asks the wallet's client plugin, through the user's grant
+  (section 8), whether the signed-in user accepted each token of a ticket; where they have
+  not, the ticket is not laid out: its form is the reason ("Accept BTC's terms to trade
+  it.") and one link, to the token's terms on its issuer's site. A token the user rejected
+  is said so, with the same link. Held back: every ticket that puts the user into a
+  market's tokens or a token into the exchange (market, limit, stop, borrow, lend, add
+  liquidity, create market, deposit). Not held back: what takes a position out (cancel,
+  settle, repay, unlend, remove liquidity, withdraw, collect). Without the grant nothing is
+  held back; the ticket says "The exchange cannot see whether you accepted BTC's terms.",
+  with the terms' link and a button to give the grant. A user with a client of their own
+  can hold a token as beneficiary without having accepted it: their risk, and they cannot
+  withdraw it until they accept.
+- **A withdrawal the ledger refuses for want of acceptance** is answered by the plugin in
+  words, with the terms' address.
+- **The terms' address** is made in one function, `logic::terms_url`:
+  `https://<issuer>.<network>/token/<symbol|number>/terms` (every issuer serves its
+  token's terms there; that page is not the exchange's). The network is taken from the
+  address a view gives the plugin (`at(origin)`: the page gives `location.origin`); a view
+  that knows none (the terminal: section 9, finding 4) is answered the site and the path.
 
 ## 4. Which tokens the exchange holds
 
-Read from `tokens2.getToken` (never proxied) when the exchange first meets a token
-(`offer`, `create`); `custody::not_held` and `custody::is_firm`.
+**owner:** "The exchange can accept proxied tokens; those who trade that proxied token
+take the risk. Why should the exchange care if the participants know the issuer has some
+say." And: "Margin need not be so strict; those trading that token on margin know the
+risk; the exchange should function assuming the issuer is in good faith."
 
-| the token | the exchange | why |
-|---|---|---|
-| **cancelled** | does not hold it: `offer` and `create` refuse | every action of it is refused by the ledger, for good |
-| **may route its transfers, its set-up or its reads to its issuer's service** (`may_proxy` has TRANSFER, SET_UP or READ; whether it does so yet or not) | does not hold it: `offer` and `create` refuse | such a token promises only its interface. The exchange could not know what a book holds (the issuer answers the read), could not rely on a movement between two of its own addresses, and the issuer's code would run inside every action. A refusal by the issuer's service cannot be seen before the call and cannot be caught, so section 6's remedy does not reach it. Once the issuer gives those rights up (`giveUpProxy`) the token is held |
-| keeps only its issuer's say over WHO HOLDS it (`may_proxy` = ACCEPT) | holds it, once the issuer lets the exchange accept it; never firm | its ledger is the built-in one. The issuer's service is called once, when the exchange accepts the token in `offer` / `create`, and never while trading |
-| **firm**: `may_proxy` 0 and unrecallable, unfreezable and uncancellable | holds it; its markets have **margin and lending** | nobody but the parties of an address can ever change what is at it. All four are for good in tokens2, so a token found firm stays firm |
-| anything else (its issuer can still take from any address, freeze, or cancel) | holds it; **spot only**, for good for that market | section 5 and 6 |
+- **Every token that is not cancelled is held** (`custody::not_held`), and **every market
+  has margin and lending**. `offer` and `create` refuse a cancelled token only.
+- **What an issuer has a say over is stated, not judged.** The query service answers a
+  token's settings and proxy bits from `tokens2.getToken`; the client plugin says them in
+  words of every market, for each token, with its terms' link (`Token.say`,
+  `logic::issuer_say`): "BTC: its issuer btc-issuer can take it from any address, freeze
+  addresses, cancel the token and read every balance; its contract answers for transfers".
+- **What a book keeps of each token** (`Escrow::state`, written at `create`, read again by
+  `assess(market)`, which anybody may send): FIRM (the issuer gave up taking, freezing and
+  cancelling and the token may proxy nothing: nothing can happen to the row), PROXIED (its
+  transfers are or may come to be answered by its issuer's service), CANCELLED. It is what
+  lets the ledger settle an action without asking the token service what the token is.
 
-**Margin requires firm tokens.** This restates v5's "margin requires unrecallable tokens
-and a burned administration NFT (no future control)". An issuer is an account for good
-now, so "nobody controls the token" is restated as the issuer having given up every right
-over funds others hold: taking, freezing, cancelling, and the right to proxy. A market's
-`margin_enabled` is decided when it is made (both tokens firm) and never changes: making
-the tokens firm later does not certify an old book (it may already be short); a new
-market of the same pair has margin. What is NOT required: that the token is fully issued
-(`DECISIONS-FOR-REVIEW.md` 3).
+## 5. The recourse rule (PROPOSED: `DECISIONS-FOR-REVIEW.md` 1)
 
-## 5. What an issuer can do to funds the exchange holds, and what then happens
+What the exchange guarantees whatever an issuer does: **what happens to one token of a
+market never takes or locks the other.** `service/src/ledger.rs`; the arithmetic is
+`exchange_core::claims::part`.
 
-Only to a token that is not firm, and only its issuer.
+For each token of a book the exchange keeps its own total of what the book owes
+(`EscrowTable.balance`) and, once per token and action, reads the ledger's row (one
+`getEscrow`: amount and frozen bit). The token is WHOLE when it is not cancelled, the row
+is not frozen and it holds at least what the book owes.
 
-| the issuer | the ledger then | the exchange |
-|---|---|---|
-| takes from a book's row (v5's "recall") | the row holds less than the book's accounts say | `token_intact` fails for that market and token: nothing new is committed to that book (every trade, order, loan is refused: "market escrow changed externally; deposits and withdrawals paused"); what pays the OTHER token still pays; section 6. If the issuer pays it back (it may pay into any address of its token by its right) the book is whole again |
-| freezes a book's row | nothing enters or leaves it | the same, until it is unfrozen (the issuer can always unfreeze) |
-| takes from a user's trading balance | that user has less | nobody else is touched; the exchange keeps no number for a trading balance, so nothing of its own is wrong |
-| freezes a user's trading balance | nothing enters or leaves that row | nobody else is touched. The user's own actions that would commit that token fail in the ledger's words ("this address is frozen"); what an exit would pay the user in that token is written down as owed (section 6) and the other token is paid |
-| cancels the token | every action of it is refused, for good; its rows are swept | its markets stop. Trading balances and book funds of the OTHER token still leave: withdrawals, unfilled orders, liquidity (the spot exit), the other half of an exit that pays both. What was held in the cancelled token is gone, as for every holder of it |
+**An action that commits anything** (an order, a trade, a stop, a loan, lending, liquidity,
+a liquidation, the processing of stops) needs both tokens of its book whole, or it is
+refused. Nothing new enters an impaired market, and nothing in it is liquidated: positions
+stand as they were at the last price before it. **A repayment is the one commitment still
+taken**: it closes a position.
 
-The check (`ledger::token_intact`, once per token and action) reads the book's row with
-`getEscrow` (amount and the frozen bit) and compares the amount with the exchange's own
-running total (EscrowTable); in a market that is not of firm tokens it also reads the
-token's record for the cancelled mark. In a market of firm tokens none of the above can
-happen; the amount check is kept there as the one cheap call it is.
+**A payout** is settled by its token's state; the other token's payout is made in every
+case:
+
+| the token | a payout of it |
+|---|---|
+| **TAKEN**: the row holds less than the book owes | every claim is paid THE SAME PART of itself: what the row holds over what is still to be paid its part. The rest is written down for the claim's owner (`Owed.short`): a claim against the token's issuer, shown to the user, paid in full by `collect` when the row holds everything the book owes again (the issuer may pay into any address of its token). The part does not depend on who comes first: after a claim of n is paid n·a/u, a − n·a/u is held for u − n still to be paid, the same ratio (tests in `core/src/claims.rs`). |
+| **CANCELLED** | as taken with nothing left: all of it is written down. Nothing of a cancelled token is ever paid. A cancellation is seen once somebody sends `assess(market)` (the client does when the ledger refuses with "this token is cancelled"); until then an action that would move the token is refused by the ledger |
+| **FROZEN**: the book's row, or the user's trading balance | nothing is lost, so nothing is written down: the payout is kept for the user (`Owed.amount`) and `collect` pays it when it is unfrozen |
+| **PROXIED** (its issuer's service answers for its transfers, or may come to) | the service could refuse the payment, and a refused call fails the whole action. So the payment is never made in an action that moves anything else: it is kept (`Owed.amount`) and paid by `collect`, a transaction of its own, which the client sends right after. A refusal fails that `collect` alone; the row stays. Where the payout is the action's only movement it is made in the action |
+| otherwise | paid |
+
+**What each participant of an impaired market has:**
+
+- **A trading balance** is not in the book: its owner withdraws it (unless the issuer
+  froze that row itself).
+- **A maker**: cancels; the unfilled remainder and the proceeds are each paid as their
+  token is (whole, in part, or kept).
+- **A stop's owner**: cancels or claims, likewise.
+- **A liquidity provider**: removes liquidity; each token of its share likewise. (v5's
+  "spot exit", which left the short token's share behind, is gone: the share is paid its
+  part and the rest written down like any claim.)
+- **A lender**: takes back from the vault what the vault has in cash, likewise.
+- **A borrower**: repays (the debt, in full, to the vault) and is returned its collateral
+  as its token is: whole, or its part with the rest written down. Nothing is liquidated
+  while the market is impaired, so a borrower is not sold out at a price the taking made.
+- **A taker** has nothing in the book.
+- **The loss stays in its token.** A claim in the token that was taken is short; no claim
+  in the other token is. The one place the two meet is a loan: who lent token B against
+  collateral in token A is exposed to A by having lent against it (if A is cancelled, the
+  borrower will not repay B to get nothing back). That is the lender's risk in that
+  market, not the exchange's to move elsewhere.
+- **Coming back**: when the row holds everything again (paid back, unfrozen) the market
+  takes commitments again by itself; nothing is to be reset.
+
+**What it costs per action.** A healthy market: exactly what it cost before the rule: one
+`getEscrow` per token the action touches and one `transfer` per token with a net
+movement. What a token is (firm, proxied, cancelled) is read from the exchange's own row,
+which the action reads anyway; no `getToken` is made by any action but `offer`, `create`
+and `assess`. One call more only for an action that commits nothing and pays a token that
+is not firm: `getEscrow` of the user's trading balance, for the frozen bit. A proxied
+token's payout costs a second transaction (`collect`: one `getEscrow`, the trading
+balance's, one `transfer`).
 
 What the check cannot see is said in `ledger.rs` and the README: an error of the
-exchange's own accounts. The chain tests' `audit` adds them up.
+exchange's own accounts. The chain tests' `audit` adds them up, with what is kept and
+written down.
 
-## 6. A payout the ledger cannot make is kept, not lost with the other one
+## 6. Nesting
 
-v5's first review, item 1: an exit that pays BOTH tokens (cancelling a partly filled
-order, claiming or cancelling a stop) was refused whole when ONE token of the book was
-short, so one unit recalled of token A locked every such user's token B for good.
-
-Now (`ledger::settle`): an action that commits nothing and only pays out is settled
-payout by payout. A payout is made if `payable`: the book's funds of the token are whole
-and, where the token is not firm, the user's trading balance of it is not frozen. One
-that is not payable, **while another payout of the same action is**, is written down in
-`OwedTable (owner, market, token) -> amount` and the action succeeds: the other token is
-paid. An action none of whose payouts can be made fails as before.
-
-- What is owed stays in the book's row and in the book's total (the audit counts it).
-- `collect(market, token)` pays it, to its owner only, once the token is payable again,
-  and removes the row. The query `claims` lists it (action `collect`) with what it would
-  pay NOW, which is nothing while the token is short, frozen or cancelled, so the client's
-  "Collect proceeds" takes it by itself when it can and leaves it otherwise.
-- The history says both: "Payout held back", "Held payout collected" (activity kinds 16
-  and 17).
-- A cancelled token's owed amount is never paid; the row stays as the record.
-- Not covered: an action that also COMMITS funds (a trade, a repayment) still needs the
-  whole book and fails whole. That is not an exit, and nothing is locked by its failing.
-
-## 7. Calls, reads and nesting
-
-Per action of the exchange, into tokens2: one `getEscrow` per token the action touches
-(two for a trade), one `transfer` per token with a net movement (at most two); in a
-market that is not of firm tokens one `getToken` per token more, and for an action that
-only pays out one `getEscrow` of the user's trading balance per token paid. `offer`:
-`getToken`, `accept`, `setOffer`, once per token.
-
-Nesting: the user's action of the exchange (1) calls `tokens2.transfer` (2), whose writes
-are billed (3 more): five levels. `offer` / `create` call `tokens2.accept` (2), which for a
-token whose issuer chooses its holders calls the issuer's `onAccept` (3). The exchange
-calls nothing else, and nothing calls back into it (the service is not recursive: a
-re-entry is refused by the chain).
+The user's action of the exchange (1) calls `tokens2.transfer` (2), whose writes are
+billed (3 more): five levels. For a proxied token `tokens2` calls the issuer's
+`onTransfer` (3), which may call back into `tokens2` (4) with its billed writes: that is
+the issuer's depth to keep, and it runs in the user's `collect` or deposit, never in an
+action that settles the other token. `offer` / `create` call `tokens2.accept` (2), which
+for a token whose issuer chooses its holders calls the issuer's `onAccept` (3). Nothing
+calls back into the exchange: the service is not recursive.
 
 The query service (`exchange+1`) reads rows with `tokens2.getEscrow` itself: tokens2
-answers a trustee's own sub-account as the trustee. v5's two read actions of the service
-(`heldFor`, `bookFunds`), which existed only because the trustee alone was answered, are
-gone.
+answers a trustee's own sub-account as the trustee.
 
-## 8. What changed from v5, in one place
+## 7. `offer(token)` costs the exchange nothing
 
-| v5 (earlier tokens2) | now |
-|---|---|
-| `exchange.<user>.16` under offer 26 (auto-deposit, keep at zero, partial) | `{exchange, user, 16}` under offer `0x23` |
-| `exchange.exchange.17.<market>` under offer 25 (one-way, keep at zero, partial) | `{exchange, exchange, 17, market}` opened by the exchange's own transfer stating `0x21`; no offer for kind 17 |
-| `offer(token)`: two offers | `offer(token)`: the token's check, `accept`, one offer |
-| margin: unrecallable and the control NFT burned | margin: firm (section 4) |
-| any token could be listed | cancelled and issuer-run tokens are refused |
-| `getEscrow(..).value` against the running total | `.amount`, the frozen bit, and the cancelled mark where it can be set |
-| an exit paying both tokens refused when one was short | the other token is paid, the short one owed; `collect` |
-| a recalled unit could never be put back | the issuer can pay it back (tokens2: the issuer deposits into any address by its right) |
-| `heldFor`, `bookFunds` actions for the query service | the query service calls `getEscrow` as the trustee's sub-account |
-| `recall` in tests | the issuer's transfer from the address to its retired address |
+Anybody may send it, and it makes the exchange accept an issuer's terms on a stranger's
+word. Since the exchange holds any token and guarantees only section 5, that binds it to
+nothing it would not take on anyway. It writes three rows, once (the exchange's empty
+balance and its offer in the token ledger, one row of its own), in the caller's
+transaction; an empty balance gives an issuer nothing to take or freeze; and no later
+action reads or pays anything for a token nobody trades. Who is billed for those rows'
+storage is the chain's billing rule for the transaction (being changed on another branch;
+not measured here).
+
+## 8. What the user lets the exchange read, on the device
+
+**owner:** "The sharing is safe because it is entirely client side and is never given to
+the server." `client-plugin/src/grant.rs`, whose head states the rule.
+
+The exchange's client plugin asks the wallet's client plugin for the user's own balances
+and which tokens' terms they accepted; the user consents once, in the wallet's view
+(`request_read`). The exchange never blocks on it: with no grant one line asks ("Let the
+exchange read your balances to show your markets"); a refusal is remembered for the visit
+and everything works without it.
+
+With the grant, all worked out in the plugin from what the client already has:
+- the list of markets leads with the user's (they own or accepted one of its tokens, or
+  have a trading balance of one), each marked "Your market"; a market of a token whose
+  terms they rejected is marked so;
+- the acceptance gate of section 3;
+- a deposit's amount takes the wallet's balance as its maximum (the percent buttons are of
+  it) and says it;
+- an order that asks for more than the trading balance has says what the wallet holds
+  besides.
+
+**Nothing learned through the grant leaves the device.** No query and no action is made
+from it or carries it (the market list is the same query as for anybody, ordered here;
+never "the markets of these tokens"); it is in no address; it is kept in the plugin's
+memory for the session and in no table. A native test records every request the plugin
+makes in a session with the grant and finds no balance, no token known only through the
+grant and no acceptance in any of them.
+
+The wallet's side of it (`request_read`, `balances`, `acceptances`, `acceptance`) is
+being built on another branch; `grant.rs` is the one place its names are written, and a
+wallet that does not know them changes nothing (nothing asked, nothing held back).
 
 ## 9. Findings: tokens2 as the ledger of an exchange
 
 What worked without friction: one transfer opening a row on stated terms; `getEscrow`
-answering the row with its orders (the frozen bit is what makes section 6 possible); the
+answering the row with its orders (the frozen bit is what the recourse rule reads); the
 trustee's sub-account read; the issuer being able to pay back into a row; a trustee that
-is also the beneficiary (`{exchange, exchange, 17, tag}`); the wallet's custodian
-surfaces fitting the trading balance as they are.
+is also the beneficiary; the wallet's custodian surfaces fitting the trading balance as
+they are; a beneficiary holding without having accepted.
 
-1. **A trustee cannot learn whether an account has accepted a token, and cannot ask for it
-   in its own transaction.** The exchange needs: "before I credit token K to user U, U has
-   accepted K" (the owner's rule that holding a token means having accepted its issuer).
-   In the way: `getEscrow` / `getBalance` answer an own balance to its account only, so
-   the exchange cannot read whether `{U, U}` exists; and the wallet's client plugin offers
-   other apps `deposit_into`, `withdraw_from` and `request_payment` but nothing that puts
-   `accept(token)` into a transaction another app opened. The only proof available is a
-   deposit of that token, which a first-time BUYER of a token cannot make. What would do:
-   a public `hasAccepted(token, account)` (the fact is not private: the issuer of a
-   sees-all token and every payer learn it), or `accept_in(tx, token)` in the wallet's
-   plugin for other apps. Until then: section 3.
-2. **A token that proxies transfers cannot be held by a service that pays two tokens in
-   one action.** The exchange needs either a transfer whose refusal comes back as an
-   answer and not as the failure of the whole action, or a promise that a movement
-   between two addresses of one trustee is the built-in rule. In the way: "a proxied
-   token promises only its interface", and a failed call cannot be caught. The owner's
-   purpose for proxies names the exchange ("custom tokens to interact with the standard
-   wallet and exchange apps"); as built, the exchange refuses exactly those tokens.
-3. **Detecting a cancelled token costs a second call.** `getEscrow` still answers for a
-   cancelled token (by design), without the mark; the exchange calls `getToken` as well,
-   per token per action, in markets that are not firm. The cancelled mark (or the token's
-   settings byte) in `getEscrow`'s answer would make it one call.
-4. **No "mints no more".** `max_issued` is fixed at creation and an issuer cannot lower
-   it or give minting up, so "nobody can change this token's supply" cannot be required
-   of a margin token unless it is already fully issued (tokens2's own design notes this).
-5. **The exchange is not told of deposits and withdrawals** (they are the user's
-   transfers; there is no notice to a trustee). The trading balance is therefore read
-   again by the client after its own deposit, and the exchange's history has no rows for
-   them. tokens2's query service now answers a trustee's own query service the stored
-   transfers of its addresses (`eventsOf`), which is how the exchange's `history` could
-   list them; that is not built here.
-6. **The wallet's `deposit_into` states no terms** (`terms` 0). Should the owner decide
-   that a transfer into another trustee's escrow MUST state terms (tokens2's open
-   question), every app's deposit through the wallet fails until the wallet states the
-   terms it showed. The exchange's own tests deposit both ways.
+1. **A refused call cannot be caught.** It is why a proxied token's payout has to be a
+   transaction of its own and costs its buyer a second one. A transfer whose refusal
+   comes back as an answer would let it be paid in the action where it can be.
+2. **A cancellation is not in `getEscrow`'s answer.** The row of a cancelled token still
+   answers as before, so an action cannot see the cancellation without a second call
+   (`getToken`); the exchange does not make it on every action and relies on `assess`
+   being sent. The cancelled mark in `getEscrow`'s answer would make `assess` unnecessary
+   for it.
+3. **The exchange is not told of deposits and withdrawals** (they are the user's
+   transfers). The trading balance is read again by the client after its own deposit, and
+   the exchange's history has no rows for them. tokens2's query service now answers a
+   trustee's own query service the stored transfers of its addresses (`eventsOf`), which
+   is how `history` could list them; not built here.
+4. **A client plugin is not told its network's address.** A link to another app's site
+   (a token's terms on its issuer's) can be made whole only where a view says where it
+   is; the terminal view has no such word from its host, so there the plugin answers the
+   site and the path.
+5. **The wallet's `deposit_into` states no terms** (`terms` 0). Should a transfer into
+   another trustee's escrow come to have to state them (tokens2's open question), every
+   app's deposit through the wallet fails until the wallet states the terms it showed.
+6. **No "mints no more"**: an issuer cannot give up minting what is authorized and not
+   issued. Stated to participants like the rest would be, if tokens2 recorded it.

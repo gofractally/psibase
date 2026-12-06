@@ -1,13 +1,12 @@
-//! Which tokens the exchange holds, what a token's issuer can do to a
-//! book, and a deposit and a withdrawal from end to end, on a chain.
-//! The rules are `custody.rs` and `ledger.rs`; the reasons,
-//! `DESIGN-TOKENS2.md`.
+//! A deposit and a withdrawal from end to end, which tokens the exchange
+//! holds, and THE RECOURSE RULE on a chain: what everybody in a market
+//! gets when a token's issuer takes from, freezes or cancels what the
+//! exchange holds, or its service refuses a payment. The rules are
+//! `custody.rs` and `ledger.rs`; the reasons, `DESIGN-TOKENS2.md`.
 use super::*;
-use crate::custody::{BOOK_TERMS, KIND_BOOK, KIND_FUNDS, MARGIN_NEEDS_FIRM, NOT_HELD_CANCELLED, NOT_HELD_PROXIED};
+use crate::custody::{BOOK_TERMS, KIND_BOOK, KIND_FUNDS, NOT_HELD_CANCELLED, STATE_CANCELLED, STATE_FIRM, STATE_PROXIED};
 use crate::ledger::PAUSED;
-use psibase::services::tokens2::{
-    FROZEN, PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL,
-};
+use psibase::services::tokens2::{FROZEN, PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL};
 
 trait Outcome {
     fn trace(&self) -> &psibase::TransactionTrace;
@@ -124,15 +123,16 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
     }
 
     // PROCEEDS IN A TOKEN THE USER NEVER ACCEPTED. Carol deposits quote and
-    // buys base: the exchange (which accepted base) holds it for her.
+    // buys base: the exchange (which accepted base) holds it for her. That
+    // is the token ledger's design: only the trustee has to have accepted.
     transfer(carol, quote, Address::own(carol), funds_of(carol), 1_000_000, 0).get()?;
     let (spent, got, _) = Wrapper::push_from(&chain, carol).trade(market, false, 100_000, 0, 16).get()?;
     assert!(spent > 0 && got > 0);
     assert_eq!(held(&chain, carol, base), got);
     let hers = row(carol, base, funds_of(carol));
     assert_eq!((hers.terms, hers.exists), (FUNDS_TERMS, true), "opened under the exchange's offer, on its terms");
-    // She cannot take it to her wallet until she accepts the token there:
-    // the ledger's rule, in its words. Nothing is lost meanwhile.
+    // The ledger asks for her acceptance when she takes it to her own
+    // balance, in its words. Nothing is lost meanwhile.
     assert!(said(&transfer(carol, base, funds_of(carol), Address::own(carol), got, 0), "the account has not accepted this token"));
     assert_eq!(held(&chain, carol, base), got);
     t(carol).accept(base).get()?;
@@ -158,56 +158,56 @@ fn a_deposit_and_a_withdrawal_end_to_end(chain: Chain) -> Result<(), Error> {
     Ok(())
 }
 
-// ------------------------------------------------- tokens that are not held
+// ------------------------------------------------- which tokens are held
 
-/// The exchange does not hold a token whose issuer's service answers, or
-/// may come to answer, for its transfers, its set-up or its balances; nor
-/// a cancelled one. `offer` and `create` refuse, so no trading balance and
-/// no book of such a token can ever open.
+/// THE EXCHANGE HOLDS ANY TOKEN THAT IS NOT CANCELLED: one whose issuer can
+/// take, freeze and cancel, one its issuer's service answers for. What the
+/// issuer may do is the risk of those who trade it. The book keeps what
+/// each of its tokens is, and every market has margin.
 #[psibase::test_case(packages("Exchange"))]
-fn tokens_the_exchange_does_not_hold_are_refused_by_offer_and_create(chain: Chain) -> Result<(), Error> {
+fn any_token_that_is_not_cancelled_is_held_and_its_markets_have_margin(chain: Chain) -> Result<(), Error> {
     people(&chain)?;
     let alice = account!("alice");
-    let good = issue_token(&chain, 1_000_000_000, false, false)?;
-    fund(&chain, alice, good, 10_000_000)?;
-    let before = state(&chain);
-    for group in [PROXY_TRANSFER, PROXY_SET_UP, PROXY_READ, PROXY_TRANSFER | PROXY_ACCEPT | PROXY_SET_UP | PROXY_READ] {
+    let state_in = |market: u64, token: u32| chain.open::<_, EscrowTable>().get_index_pk().get(&(market, token)).unwrap().state;
+    let firm = issue_token(&chain, 1_000_000_000, true, true)?;
+    let plain = issue_token(&chain, 1_000_000_000, false, false)?;
+    fund(&chain, alice, firm, 100_000_000)?;
+    fund(&chain, alice, plain, 100_000_000)?;
+    // Tokens that MAY come to be answered for by their issuer's service
+    // (none is yet: this issuer has no service).
+    for group in [PROXY_TRANSFER, PROXY_SET_UP, PROXY_READ, PROXY_ACCEPT, PROXY_TRANSFER | PROXY_ACCEPT | PROXY_SET_UP | PROXY_READ] {
         let token = proxied_token(&chain, group)?;
-        pay(&chain, alice, token, 1_000_000)?;
-        let before = state(&chain);
-        // (It need not proxy anything YET: that it may is enough.)
-        assert_eq!(Tokens::push(&chain).getToken(token).get()?.unwrap().proxies, 0);
-        assert!(said(&Wrapper::push_from(&chain, alice).offer(token), NOT_HELD_PROXIED), "group {group}");
-        for (base, quote) in [(token, good), (good, token)] {
-            assert!(said(&Wrapper::push_from(&chain, alice).create(base, quote, 100_000, 100_000, 100, 100), NOT_HELD_PROXIED));
-        }
-        // No offer was made, so no deposit can open a trading balance.
-        assert_eq!(Tokens::push(&chain).getOffer(token, crate::SERVICE, KIND_FUNDS).get()?, None);
-        assert!(Tokens::push_from(&chain, alice)
-            .transfer(token, Address::own(alice), funds_of(alice), 1_u64.into(), "".into(), vec![], 0, 0)
-            .trace
-            .error
-            .is_some());
-        assert_eq!(state(&chain), before);
+        fund(&chain, alice, token, 1_000_000)?;
+        assert_eq!(Tokens::push(&chain).getOffer(token, crate::SERVICE, KIND_FUNDS).get()?, Some(FUNDS_TERMS));
+        let market = Wrapper::push_from(&chain, alice).create(token, firm, 100_000, 100_000, 100, 100).get()?;
+        assert_eq!(market_row(&chain, market).margin_enabled, Some(true));
+        assert_eq!(state_in(market, token), if group & PROXY_TRANSFER != 0 { STATE_PROXIED } else { 0 }, "group {group}");
+        assert_eq!(state_in(market, firm), STATE_FIRM);
+        Wrapper::push_from(&chain, alice).lend(market, false, 10_000).get()?;
     }
-    let _ = before;
-    // A token whose issuer gives the right up for good is then held.
-    let token = proxied_token(&chain, PROXY_TRANSFER)?;
-    assert!(said(&Wrapper::push_from(&chain, alice).offer(token), NOT_HELD_PROXIED));
-    Tokens::push_from(&chain, account!("issuer")).giveUpProxy(token, PROXY_TRANSFER).get()?;
-    Wrapper::push_from(&chain, alice).offer(token).get()?;
-
-    // A cancelled token.
+    // A plain token, whose issuer kept every right: margin all the same.
+    let market = Wrapper::push_from(&chain, alice).create(plain, firm, 1_000_000, 1_000_000, 100, 100).get()?;
+    assert_eq!((state_in(market, plain), market_row(&chain, market).margin_enabled), (0, Some(true)));
+    Wrapper::push_from(&chain, alice).lend(market, false, 100_000).get()?;
+    Wrapper::push_from(&chain, alice).lend(market, true, 100_000).get()?;
+    // The issuer gives its rights up: `assess`, by anybody, notes it.
+    for right in 0..3 {
+        Tokens::push_from(&chain, account!("issuer")).setTokenConf(plain, right, true).get()?;
+    }
+    assert_eq!(state_in(market, plain), 0);
+    Wrapper::push_from(&chain, account!("bob")).assess(market).get()?;
+    assert_eq!(state_in(market, plain), STATE_FIRM);
+    // A cancelled token is not taken up.
     let gone = issue_token(&chain, 1_000_000, false, false)?;
     Tokens::push_from(&chain, account!("issuer")).cancel(gone, 30).get()?;
     assert!(said(&Wrapper::push_from(&chain, alice).offer(gone), NOT_HELD_CANCELLED));
-    assert!(said(&Wrapper::push_from(&chain, alice).create(gone, good, 100_000, 100_000, 100, 100), NOT_HELD_CANCELLED));
+    assert!(said(&Wrapper::push_from(&chain, alice).create(gone, firm, 100_000, 100_000, 100, 100), NOT_HELD_CANCELLED));
+    audit(&chain);
     Ok(())
 }
 
-/// A token that only keeps its issuer's say over WHO HOLDS it is held (its
-/// ledger is the built-in one), once the issuer lets the exchange hold it;
-/// it is never firm, so its markets are spot only.
+/// A token whose issuer chooses its holders is held once the issuer lets
+/// the exchange hold it; until then the refusal is the issuer's.
 #[psibase::test_case(packages("Exchange"))]
 fn a_token_whose_issuer_chooses_its_holders_is_held_once_the_exchange_is_approved(chain: Chain) -> Result<(), Error> {
     people(&chain)?;
@@ -216,74 +216,21 @@ fn a_token_whose_issuer_chooses_its_holders_is_held_once_the_exchange_is_approve
     let t = Tokens::push_from(&chain, issuer);
     // The issuer chooses its holders (an allow-list: it has no service).
     t.setProxies(listed, PROXY_ACCEPT).get()?;
-    // The exchange is not approved: it cannot accept the token, so it
-    // cannot come to hold it. The refusal is the issuer's.
     let refused = Wrapper::push_from(&chain, alice).offer(listed);
     assert!(refused.trace.error.is_some(), "the exchange accepted a token it was not approved for");
     assert_eq!(Tokens::push(&chain).getOffer(listed, crate::SERVICE, KIND_FUNDS).get()?, None);
-    // Approved, it holds it.
     t.setHolder(listed, crate::SERVICE, 1).get()?;
     t.setHolder(listed, alice, 1).get()?;
     Wrapper::push_from(&chain, alice).offer(listed).get()?;
     let quote = issue_token(&chain, 1_000_000_000, true, true)?;
     fund(&chain, alice, listed, 10_000_000)?;
     fund(&chain, alice, quote, 10_000_000)?;
-    let market = Wrapper::push_from(&chain, alice).create(listed, quote, 1_000_000, 1_000_000, 100, 100).get()?;
-    assert_eq!(market_row(&chain, market).margin_enabled, Some(false));
-    assert!(said(&Wrapper::push_from(&chain, alice).lend(market, false, 100_000), "market was not immutable at creation"));
+    Wrapper::push_from(&chain, alice).create(listed, quote, 1_000_000, 1_000_000, 100, 100).get()?;
     audit(&chain);
     Ok(())
 }
 
-// ------------------------------------------------------------- margin
-
-/// MARGIN AND LENDING NEED FIRM TOKENS: the issuer of each gave up taking,
-/// freezing AND cancelling, and the token may proxy nothing. One right
-/// kept, on either token, and the market is spot only, for good.
-#[psibase::test_case(packages("Exchange"))]
-fn margin_needs_both_tokens_firm(chain: Chain) -> Result<(), Error> {
-    people(&chain)?;
-    let (alice, issuer) = (account!("alice"), account!("issuer"));
-    let t = Tokens::push_from(&chain, issuer);
-    let firm = issue_token(&chain, 1_000_000_000, true, true)?;
-    fund(&chain, alice, firm, 100_000_000)?;
-    // Each token here keeps exactly one of the issuer's rights.
-    for kept in 0..3_u8 {
-        let token = issue_token(&chain, 1_000_000_000, false, false)?;
-        for right in (0..3_u8).filter(|r| *r != kept) {
-            t.setTokenConf(token, right, true).get()?;
-        }
-        fund(&chain, alice, token, 10_000_000)?;
-        for (base, quote) in [(token, firm), (firm, token)] {
-            let market = Wrapper::push_from(&chain, alice).create(base, quote, 1_000_000, 1_000_000, 100, 100).get()?;
-            assert_eq!(market_row(&chain, market).margin_enabled, Some(false), "right {kept} kept");
-            for lend_base in [true, false] {
-                assert!(said(&Wrapper::push_from(&chain, alice).lend(market, lend_base, 100_000), "market was not immutable at creation"));
-            }
-            assert!(Wrapper::push_from(&chain, alice).borrow(market, true, 80, 100).trace.error.is_some());
-            // Spot works.
-            Wrapper::push_from(&chain, alice).trade(market, true, 1_000, 0, 16).get()?;
-        }
-        // The issuer gives the last right up: NEW markets of it have
-        // margin; the old ones stay as they were made.
-        t.setTokenConf(token, kept, true).get()?;
-        let market = Wrapper::push_from(&chain, alice).create(token, firm, 1_000_000, 1_000_000, 100, 100).get()?;
-        assert_eq!(market_row(&chain, market).margin_enabled, Some(true));
-        Wrapper::push_from(&chain, alice).lend(market, false, 100_000).get()?;
-    }
-    // A token whose issuer chooses its holders may proxy, so it is not firm
-    // and cannot be made so until that right is given up (the ledger's rule).
-    let listed = proxied_token(&chain, PROXY_ACCEPT)?;
-    assert!(t.setTokenConf(listed, 0, true).trace.error.is_some());
-    // What the service says where margin is asked of a token that is not
-    // firm (`immutable`, reached when the market's record says margin).
-    assert!(MARGIN_NEEDS_FIRM.contains("gave up taking, freezing, cancelling"));
-    audit(&chain);
-    Ok(())
-}
-
-/// What makes a firm token's book safe, tried: its issuer can no longer
-/// take from the book, freeze it, freeze a trading balance, or cancel.
+/// What a firm token's issuer can still do to a book: nothing.
 #[psibase::test_case(packages("Exchange"))]
 fn a_firm_tokens_issuer_can_do_nothing_to_a_book(chain: Chain) -> Result<(), Error> {
     let f = setup(&chain, true)?;
@@ -301,7 +248,7 @@ fn a_firm_tokens_issuer_can_do_nothing_to_a_book(chain: Chain) -> Result<(), Err
     Ok(())
 }
 
-// ------------------------------- what an issuer does to a book that is not firm
+// ------------------------------------------------------- the recourse rule
 
 /// A partly filled bid of Alice's at 99 in a market whose tokens their
 /// issuer kept its rights over: her order owns quote (what it still
@@ -319,63 +266,170 @@ fn partly_filled_bid(chain: &Chain, f: &Fixture) -> Result<(u64, u64), Error> {
     audit(chain);
     Ok((level.incoming, level.outgoing))
 }
+/// The issuer pays `n` of its token back into a book's row, by its right
+/// to pay into any address of its token.
+fn pay_back(chain: &Chain, token: u32, market: u64, n: u64) -> Result<(), Error> {
+    let issuer = account!("issuer");
+    Tokens::push_from(chain, issuer).transfer(token, Address::own(issuer), book_of(market), n.into(), "paid back".into(), vec![], 0, 0).get()
+}
+/// Every commitment to a market is refused, and nothing changes.
+fn commitments_are_refused(chain: &Chain, f: &Fixture) {
+    let before = state(chain);
+    let t = Wrapper::push_from(chain, account!("trader"));
+    for sell in [true, false] {
+        assert!(said(&t.trade(f.market, sell, if sell { 1_000 } else { 100_000 }, 0, 16), PAUSED));
+    }
+    for (bid, price, amount) in [(true, 95, 9_500), (false, 110, 100)] {
+        assert!(said(&t.limit(f.market, bid, price, amount), PAUSED));
+    }
+    assert!(said(&Wrapper::push_from(chain, account!("lp")).addliq(f.market, 10), PAUSED));
+    assert!(said(&Wrapper::push_from(chain, account!("lender")).lend(f.market, false, 1_000), PAUSED));
+    assert!(said(&t.stop(f.market, true, 80, 1_000), PAUSED));
+    assert!(said(&t.process(f.market), PAUSED));
+    assert!(said(&t.liquidate(f.market, 4), PAUSED));
+    assert_eq!(state(chain), before, "a refused action changed something");
+}
 
-/// THE ISSUER FREEZES A BOOK'S ROW of one token. Nothing new is committed
-/// to the book; what pays the other token alone still pays; an exit that
-/// pays both pays the other token and writes the frozen one down as owed;
-/// unfrozen, the owed amount is collected and the market trades again.
+/// TAKEN IN PART. The issuer takes half of what a book holds in base.
+/// Nothing new enters the market. Every claim in base is paid THE SAME
+/// PART of itself, whoever comes first, and the rest is written down for
+/// its owner; every claim in quote is paid whole. When the issuer pays
+/// the amount back, what was written down is collected in full and the
+/// market trades again.
 #[psibase::test_case(packages("Exchange"))]
-fn a_frozen_book_row_pauses_the_market_and_does_not_lock_the_other_token(chain: Chain) -> Result<(), Error> {
+fn taken_in_part_every_claim_in_that_token_is_paid_the_same_part_and_the_other_token_whole(chain: Chain) -> Result<(), Error> {
+    let f = setup_tokens(&chain, false, false)?;
+    let (alice, bob, trader, lp) = (account!("alice"), account!("bob"), account!("trader"), account!("lp"));
+    Wrapper::push_from(&chain, bob).limit(f.market, true, 90, 9_000).get()?;
+    let (_, offered_quote) = partly_filled_bid(&chain, &f)?;
+    let owed_before = native_market_balance(&chain, f.market, f.base);
+    let taken = owed_before / 2;
+    recall(&chain, f.base, book_of(f.market), taken)?;
+    let left = owed_before - taken;
+    let deficits = [(f.market, f.base, taken)];
+    audit_with_deficits(&chain, &deficits);
+    commitments_are_refused(&chain, &f);
+    // The part every claim is paid: what is left over what is owed.
+    let part_of = |n: u64| (n as u128 * left as u128 / owed_before as u128) as u64;
+    let close = |paid: u64, n: u64| paid <= n && paid.abs_diff(part_of(n)) <= 1;
+
+    // Alice collects her bid's proceeds (base alone): her part of them.
+    let a = Wrapper::push_from(&chain, alice);
+    let base_before = held(&chain, alice, f.base);
+    let earned = a.settle(f.market, true, 99).get()?;
+    let paid_alice = held(&chain, alice, f.base) - base_before;
+    assert!(earned > 0 && close(paid_alice, earned), "{paid_alice} of {earned}");
+    assert_eq!(owed(&chain, alice, f.market, f.base), (0, earned - paid_alice));
+    // A liquidity provider leaves: quote whole, base its part.
+    let m = market_row(&chain, f.market);
+    let (lp_base, lp_quote) = (held(&chain, lp, f.base), held(&chain, lp, f.quote));
+    let (out_base, out_quote) = Wrapper::push_from(&chain, lp).remliq(f.market, 100_000).get()?;
+    assert_eq!((out_base as u128, out_quote as u128), (100_000 * m.x as u128 / m.lp_supply as u128, 100_000 * m.y as u128 / m.lp_supply as u128));
+    assert_eq!(held(&chain, lp, f.quote), lp_quote + out_quote, "the other token is paid whole");
+    let paid_lp = held(&chain, lp, f.base) - lp_base;
+    assert!(close(paid_lp, out_base), "{paid_lp} of {out_base}: the same part, whoever came first");
+    assert_eq!(owed(&chain, lp, f.market, f.base), (0, out_base - paid_lp));
+    // Orders in quote leave whole: Alice's remainder, Bob's unfilled bid.
+    let quote_before = held(&chain, alice, f.quote);
+    assert_eq!(a.cancel(f.market, true, 99).get()?, (offered_quote, 0));
+    assert_eq!(held(&chain, alice, f.quote), quote_before + offered_quote);
+    assert_eq!(Wrapper::push_from(&chain, bob).cancel(f.market, true, 90).get()?, (9_000, 0));
+    // What was written down is counted (the book's row says how much in all).
+    let row = chain.open::<_, EscrowTable>().get_index_pk().get(&(f.market, f.base)).unwrap();
+    assert_eq!(row.short, (earned - paid_alice) + (out_base - paid_lp));
+    audit_with_deficits(&chain, &deficits);
+    // It is not collected while the row is short, and trading balances are
+    // their owners' throughout.
+    assert!(said(&a.collect(f.market, f.base), PAUSED));
+    withdraw(&chain, alice, f.base, paid_alice)?;
+    commitments_are_refused(&chain, &f);
+
+    // The issuer pays back what it took: the claims are paid in full.
+    pay_back(&chain, f.base, f.market, taken)?;
+    audit(&chain);
+    assert!(Wrapper::push_from(&chain, bob).collect(f.market, f.base).trace.error.is_some(), "nothing is owed to bob");
+    assert_eq!(a.collect(f.market, f.base).get()?, earned - paid_alice);
+    assert_eq!(Wrapper::push_from(&chain, lp).collect(f.market, f.base).get()?, out_base - paid_lp);
+    assert_eq!(held(&chain, lp, f.base), lp_base + out_base);
+    assert_eq!((owed(&chain, alice, f.market, f.base), owed(&chain, lp, f.market, f.base)), ((0, 0), (0, 0)));
+    assert!(a.collect(f.market, f.base).trace.error.is_some(), "collected twice");
+    Wrapper::push_from(&chain, trader).trade(f.market, true, 1_000, 0, 16).get()?;
+    audit(&chain);
+    Ok(())
+}
+
+/// TAKEN WHOLE. The issuer takes everything a book holds in base. Every
+/// claim in base is written down whole; every claim in quote is paid
+/// whole; another market of the same two tokens is not touched.
+#[psibase::test_case(packages("Exchange"))]
+fn taken_whole_the_other_token_leaves_and_another_market_of_the_pair_is_untouched(chain: Chain) -> Result<(), Error> {
+    let f = setup_tokens(&chain, false, false)?;
+    let (alice, bob, trader, lp) = (account!("alice"), account!("bob"), account!("trader"), account!("lp"));
+    let other = Wrapper::push_from(&chain, bob).create(f.base, f.quote, 1_000_000, 100_000_000, 100, 100).get()?;
+    let (earned_base, offered_quote) = partly_filled_bid(&chain, &f)?;
+    let all = native_market_balance(&chain, f.market, f.base);
+    recall(&chain, f.base, book_of(f.market), all)?;
+    let deficits = [(f.market, f.base, all)];
+    commitments_are_refused(&chain, &f);
+    let a = Wrapper::push_from(&chain, alice);
+    let (base_before, quote_before) = (held(&chain, alice, f.base), held(&chain, alice, f.quote));
+    let (refund, earned) = a.cancel(f.market, true, 99).get()?;
+    assert_eq!(refund, offered_quote);
+    assert!(earned > 0 && earned <= earned_base);
+    assert_eq!((held(&chain, alice, f.base), held(&chain, alice, f.quote)), (base_before, quote_before + offered_quote));
+    assert_eq!(owed(&chain, alice, f.market, f.base), (0, earned));
+    let lp_quote = held(&chain, lp, f.quote);
+    let (out_base, out_quote) = Wrapper::push_from(&chain, lp).remliq(f.market, 100_000).get()?;
+    assert_eq!(held(&chain, lp, f.quote), lp_quote + out_quote);
+    assert_eq!(owed(&chain, lp, f.market, f.base), (0, out_base));
+    assert!(said(&a.collect(f.market, f.base), PAUSED));
+    audit_with_deficits(&chain, &deficits);
+    // The other market of the pair holds what it held and trades on.
+    Wrapper::push_from(&chain, trader).trade(other, true, 5_000, 0, 16).get()?;
+    Wrapper::push_from(&chain, trader).trade(other, false, 500_000, 0, 16).get()?;
+    audit_with_deficits(&chain, &deficits);
+    Ok(())
+}
+
+/// FROZEN, THEN UNFROZEN: the book's row. Nothing is lost, so nothing is
+/// written down: a payout in that token is kept and collected when the
+/// row is unfrozen; the market takes nothing new meanwhile; the other
+/// token's payouts are made.
+#[psibase::test_case(packages("Exchange"))]
+fn a_frozen_book_row_suspends_the_market_and_keeps_its_payouts_until_it_is_unfrozen(chain: Chain) -> Result<(), Error> {
     let f = setup_tokens(&chain, false, false)?;
     let (alice, bob, trader) = (account!("alice"), account!("bob"), account!("trader"));
     Wrapper::push_from(&chain, bob).limit(f.market, true, 90, 9_000).get()?;
     let (earned_base, offered_quote) = partly_filled_bid(&chain, &f)?;
     freeze(&chain, f.base, book_of(f.market), true)?;
-    assert_ne!(
-        Tokens::push_from(&chain, crate::SERVICE).getEscrow(f.base, book_of(f.market)).get()?.orders & FROZEN,
-        0
-    );
-    let frozen = state(&chain);
-    let t = Wrapper::push_from(&chain, trader);
-    for sell in [true, false] {
-        assert!(said(&t.trade(f.market, sell, if sell { 1_000 } else { 100_000 }, 0, 16), PAUSED));
-    }
-    assert!(said(&t.limit(f.market, false, 110, 100), PAUSED));
-    let a = Wrapper::push_from(&chain, alice);
-    assert!(said(&a.settle(f.market, true, 99), PAUSED), "what pays the frozen token alone waits");
-    assert_eq!(state(&chain), frozen);
-    // Bob's unfilled bid is quote alone: it comes out.
+    assert_ne!(Tokens::push_from(&chain, crate::SERVICE).getEscrow(f.base, book_of(f.market)).get()?.orders & FROZEN, 0);
+    commitments_are_refused(&chain, &f);
     assert_eq!(Wrapper::push_from(&chain, bob).cancel(f.market, true, 90).get()?, (9_000, 0));
-    // Alice's exit: her quote comes out, her base is owed.
+    let a = Wrapper::push_from(&chain, alice);
     let (quote_before, base_before) = (held(&chain, alice, f.quote), held(&chain, alice, f.base));
     let (refund, earned) = a.cancel(f.market, true, 99).get()?;
     assert_eq!(refund, offered_quote);
-    // (What her fills earned, less the level's rounding dust.)
-    assert!(earned > 0 && earned <= earned_base && earned_base - earned <= 1, "{earned} of {earned_base}");
-    let earned_base = earned;
-    assert_eq!(held(&chain, alice, f.quote), quote_before + offered_quote);
-    assert_eq!(held(&chain, alice, f.base), base_before);
-    assert_eq!(owed(&chain, alice, f.market, f.base), earned_base);
+    assert!(earned > 0 && earned <= earned_base);
+    assert_eq!((held(&chain, alice, f.quote), held(&chain, alice, f.base)), (quote_before + offered_quote, base_before));
+    assert_eq!(owed(&chain, alice, f.market, f.base), (earned, 0), "kept, nothing written down");
     audit(&chain);
     assert!(said(&a.collect(f.market, f.base), PAUSED));
-    // Unfrozen (an issuer can always unfreeze): collected, and trading again.
     freeze(&chain, f.base, book_of(f.market), false)?;
-    assert_eq!(a.collect(f.market, f.base).get()?, earned_base);
-    assert_eq!(held(&chain, alice, f.base), base_before + earned_base);
-    assert_eq!(owed(&chain, alice, f.market, f.base), 0);
-    t.trade(f.market, true, 1_000, 0, 16).get()?;
+    assert_eq!(a.collect(f.market, f.base).get()?, earned);
+    assert_eq!(held(&chain, alice, f.base), base_before + earned);
+    assert_eq!(owed(&chain, alice, f.market, f.base), (0, 0));
+    Wrapper::push_from(&chain, trader).trade(f.market, true, 1_000, 0, 16).get()?;
     audit(&chain);
     Ok(())
 }
 
-/// THE ISSUER FREEZES ONE USER'S TRADING BALANCE of one token. Nobody else
-/// is touched; that user's exit still pays the other token, and what it
-/// cannot be paid is owed until the balance is unfrozen.
+/// FROZEN: one user's trading balance. Nobody else is touched; that
+/// user's exit pays the other token and keeps this one until unfrozen.
 #[psibase::test_case(packages("Exchange"))]
 fn a_frozen_trading_balance_stops_its_owner_alone_and_not_its_other_token(chain: Chain) -> Result<(), Error> {
     let f = setup_tokens(&chain, false, false)?;
     let (alice, bob, trader) = (account!("alice"), account!("bob"), account!("trader"));
-    let (earned_base, offered_quote) = partly_filled_bid(&chain, &f)?;
+    partly_filled_bid(&chain, &f)?;
     freeze(&chain, f.base, funds_of(alice), true)?;
     // Everybody else trades on, in both tokens.
     Wrapper::push_from(&chain, trader).trade(f.market, true, 1_000, 0, 16).get()?;
@@ -387,28 +441,13 @@ fn a_frozen_trading_balance_stops_its_owner_alone_and_not_its_other_token(chain:
         "this address is frozen"
     ));
     assert!(said(&a.limit(f.market, false, 200, 100), "this address is frozen"));
-    // Her quote is free: she commits it, and what an action would pay her
-    // in base alone waits.
-    assert!(said(&a.settle(f.market, true, 99), PAUSED));
-    let level = chain
-        .open::<_, BookTable>()
-        .get_index_pk()
-        .get(&(f.market, true, crate::math::MAX_PRICE - 99));
-    let (earned_base, offered_quote) = match level {
-        Some(row) => {
-            let p = chain.open::<_, PoolTable>().get_index_pk().get(&row.generation).unwrap();
-            (p.incoming, p.outgoing)
-        }
-        None => (earned_base, offered_quote),
-    };
     let (quote_before, base_before) = (held(&chain, alice, f.quote), held(&chain, alice, f.base));
     let (refund, paid) = a.cancel(f.market, true, 99).get()?;
-    assert_eq!(refund, offered_quote);
-    assert!(paid > 0 && paid <= earned_base && earned_base - paid <= 1, "{paid} of {earned_base}");
-    assert_eq!(held(&chain, alice, f.quote), quote_before + refund);
-    assert_eq!(held(&chain, alice, f.base), base_before);
-    assert_eq!(owed(&chain, alice, f.market, f.base), paid);
+    assert!(paid > 0);
+    assert_eq!((held(&chain, alice, f.quote), held(&chain, alice, f.base)), (quote_before + refund, base_before));
+    assert_eq!(owed(&chain, alice, f.market, f.base), (paid, 0));
     audit(&chain);
+    assert!(said(&a.collect(f.market, f.base), PAUSED));
     freeze(&chain, f.base, funds_of(alice), false)?;
     assert_eq!(a.collect(f.market, f.base).get()?, paid);
     assert_eq!(held(&chain, alice, f.base), base_before + paid);
@@ -416,88 +455,222 @@ fn a_frozen_trading_balance_stops_its_owner_alone_and_not_its_other_token(chain:
     Ok(())
 }
 
-/// THE ISSUER CANCELS ONE TOKEN OF A BOOK. Every action of that token is
-/// refused by the ledger from then on, for good. The market stops; what is
-/// held in the OTHER token still leaves: trading balances by withdrawal,
-/// unfilled orders, liquidity, and the other half of an exit that pays both.
+/// CANCELLED: as taken, with nothing left. Once somebody has the market
+/// take note of it (`assess`), what is owed in the cancelled token is
+/// written down and the other token leaves; until then the ledger refuses
+/// whatever would move the cancelled token.
 #[psibase::test_case(packages("Exchange"))]
-fn a_cancelled_token_stops_its_markets_and_does_not_lock_the_other_token(chain: Chain) -> Result<(), Error> {
+fn a_cancelled_token_is_as_taken_whole_once_the_market_is_assessed(chain: Chain) -> Result<(), Error> {
     let f = setup_tokens(&chain, false, false)?;
-    let (alice, bob, trader, lp) = (account!("alice"), account!("bob"), account!("trader"), account!("lp"));
+    let (alice, bob, lp) = (account!("alice"), account!("bob"), account!("lp"));
     Wrapper::push_from(&chain, bob).limit(f.market, true, 90, 9_000).get()?;
-    let (earned_base, offered_quote) = partly_filled_bid(&chain, &f)?;
+    let (_, offered_quote) = partly_filled_bid(&chain, &f)?;
     Tokens::push_from(&chain, account!("issuer")).cancel(f.base, 30).get()?;
-    let stopped = state(&chain);
-    let t = Wrapper::push_from(&chain, trader);
-    for sell in [true, false] {
-        assert!(said(&t.trade(f.market, sell, if sell { 1_000 } else { 100_000 }, 0, 16), PAUSED));
-    }
     let a = Wrapper::push_from(&chain, alice);
-    assert!(said(&a.settle(f.market, true, 99), PAUSED));
-    assert_eq!(state(&chain), stopped);
-    // The other token leaves.
+    // Not yet noted: the ledger refuses, in its words; quote alone leaves.
+    assert!(said(&a.cancel(f.market, true, 99), "this token is cancelled"));
     assert_eq!(Wrapper::push_from(&chain, bob).cancel(f.market, true, 90).get()?, (9_000, 0));
+    // Anybody has it noted.
+    Wrapper::push_from(&chain, bob).assess(f.market).get()?;
+    assert_eq!(chain.open::<_, EscrowTable>().get_index_pk().get(&(f.market, f.base)).unwrap().state, STATE_CANCELLED);
+    commitments_are_refused(&chain, &f);
     let quote_before = held(&chain, alice, f.quote);
     let (refund, earned) = a.cancel(f.market, true, 99).get()?;
     assert_eq!(refund, offered_quote);
-    // (What her fills earned, less the level's rounding dust.)
-    assert!(earned > 0 && earned <= earned_base && earned_base - earned <= 1, "{earned} of {earned_base}");
-    let earned_base = earned;
     assert_eq!(held(&chain, alice, f.quote), quote_before + offered_quote);
-    assert_eq!(owed(&chain, alice, f.market, f.base), earned_base);
-    let m = market_row(&chain, f.market);
+    assert_eq!(owed(&chain, alice, f.market, f.base), (0, earned));
+    let lp_quote = held(&chain, lp, f.quote);
     let (out_base, out_quote) = Wrapper::push_from(&chain, lp).remliq(f.market, 1_000).get()?;
-    assert_eq!((out_base, out_quote as u128), (0, 1_000 * m.y as u128 / m.lp_supply as u128));
+    assert_eq!(held(&chain, lp, f.quote), lp_quote + out_quote);
+    assert_eq!(owed(&chain, lp, f.market, f.base), (0, out_base));
     withdraw(&chain, alice, f.quote, quote_before + offered_quote)?;
     // The query service says the market is short of the cancelled token.
     let told: Value = chain.graphql_auth(crate::SERVICE, &format!("{{market(id:{}){{baseFunded quoteFunded}} token(id:{}){{cancelled refused}}}}", f.market, f.base), "").expect("a GraphQL reply");
     assert_eq!(told["data"]["market"], json!({"baseFunded":false,"quoteFunded":true}), "{told}");
     assert_eq!(told["data"]["token"], json!({"cancelled":true,"refused":NOT_HELD_CANCELLED}));
-    // What is owed in the cancelled token is never paid: the token is gone.
+    // What is written down in a cancelled token is never paid.
     assert!(said(&a.collect(f.market, f.base), PAUSED));
-    // And no new market or trading balance of it is made.
     assert!(said(&Wrapper::push_from(&chain, alice).create(f.base, f.quote, 100_000, 100_000, 100, 100), NOT_HELD_CANCELLED));
+    Ok(())
+}
+
+/// A TOKEN WHOSE ISSUER'S SERVICE ANSWERS FOR ITS TRANSFERS, and refuses.
+/// A payout of it is never made in an action that moves anything else: it
+/// is kept, and `collect` pays it in a transaction of its own. So when the
+/// issuer's service refuses, that `collect` fails and nothing else: the
+/// trade was made, the other token was paid, the row stays.
+#[psibase::test_case(packages("Exchange", "T2Issuers"))]
+fn a_proxied_tokens_refusal_fails_its_own_collect_and_leaves_the_other_token_paid(chain: Chain) -> Result<(), Error> {
+    people(&chain)?;
+    let (alice, bob, hostile) = (account!("alice"), account!("bob"), account!("t2-hostile"));
+    let issuer_service = t2_hostile::Wrapper::push_from(&chain, hostile);
+    let mode = |m: u8| issuer_service.setMode(m, 0, alice).get().unwrap();
+    // The issuer's token (no decimals, 1,000 minted, transfers proxied) and
+    // a firm quote token.
+    let base = issuer_service.newToken().get()?;
+    let quote = issue_token(&chain, 1_000_000_000, true, true)?;
+    Wrapper::push_from(&chain, alice).offer(base).get()?;
+    for who in [alice, bob] {
+        Tokens::push_from(&chain, who).accept(base).get()?;
+        Tokens::push_from(&chain, who).setState(base, 1).get()?;
+        fund(&chain, who, quote, 10_000_000)?;
+    }
+    Tokens::push_from(&chain, hostile).transfer(base, Address::own(hostile), Address::own(alice), 600_u64.into(), "".into(), vec![], 0, 0).get()?;
+    // A deposit is the user's own transfer: it needs nothing of the exchange.
+    deposit(&chain, alice, base, 600)?;
+    let market = Wrapper::push_from(&chain, alice).create(base, quote, 400, 4_000_000, 1, 100).get()?;
+    assert_eq!(chain.open::<_, EscrowTable>().get_index_pk().get(&(market, base)).unwrap().state, STATE_PROXIED);
+
+    // BOB BUYS: his quote is taken and the base he bought is KEPT for him,
+    // not paid in the trade.
+    let b = Wrapper::push_from(&chain, bob);
+    let quote_before = held(&chain, bob, quote);
+    let (spent, bought, _) = b.trade(market, false, 200_000, 0, 16).get()?;
+    assert!(spent > 0 && bought > 0);
+    assert_eq!((held(&chain, bob, quote), held(&chain, bob, base)), (quote_before - spent, 0));
+    assert_eq!(owed(&chain, bob, market, base), (bought, 0));
+    audit(&chain);
+    // THE ISSUER'S SERVICE REFUSES every transfer of its token. His
+    // collect fails in the issuer's words, alone; what is his stays his.
+    mode(6);
+    assert!(said(&b.collect(market, base), "t2-hostile: refused"));
+    assert_eq!(owed(&chain, bob, market, base), (bought, 0));
+    // The market goes on for everything that does not move the token by
+    // itself: he buys more (kept again); he sells nothing he was not paid.
+    let (_, more, _) = b.trade(market, false, 100_000, 0, 16).get()?;
+    assert_eq!(owed(&chain, bob, market, base), (bought + more, 0));
+    // AN EXIT THAT PAYS BOTH TOKENS under a refusing issuer. Alice has an
+    // ask resting (placed while the issuer let transfers through); Bob
+    // takes part of it; she cancels: her quote proceeds are PAID, her
+    // unsold base is kept.
+    mode(0);
+    let a = Wrapper::push_from(&chain, alice);
+    let price = 2 * market_row(&chain, market).y / market_row(&chain, market).x / 100;
+    a.limit(market, false, price, 100).get()?;
+    b.trade(market, false, 3_000_000, 0, 64).get()?;
+    mode(6);
+    let (a_quote, a_base) = (held(&chain, alice, quote), held(&chain, alice, base));
+    let (unsold, proceeds) = a.cancel(market, false, price).get()?;
+    assert!(proceeds > 0, "her ask was reached: {unsold} unsold");
+    assert_eq!((held(&chain, alice, quote), held(&chain, alice, base)), (a_quote + proceeds, a_base));
+    assert_eq!(owed(&chain, alice, market, base), (unsold, 0));
+    audit(&chain);
+    // The issuer lets transfers through again: each collects, apart.
+    mode(0);
+    let owed_bob = owed(&chain, bob, market, base).0;
+    assert_eq!(b.collect(market, base).get()?, owed_bob);
+    assert_eq!(held(&chain, bob, base), owed_bob);
+    if unsold > 0 {
+        assert_eq!(a.collect(market, base).get()?, unsold);
+    }
+    // A payout of the token ALONE is made in its action (nothing else
+    // could be lost with it): Bob's bid, filled by Alice, pays him base.
+    let bid = market_row(&chain, market).y / market_row(&chain, market).x / 100 - 1;
+    b.limit(market, true, bid, bid * 100 * 5).get()?;
+    a.trade(market, true, 50, 0, 64).get()?;
+    let before = held(&chain, bob, base);
+    let earned = b.settle(market, true, bid).get()?;
+    assert_eq!(held(&chain, bob, base), before + earned);
+    audit(&chain);
+    Ok(())
+}
+
+/// MARGIN ON A TOKEN ITS ISSUER KEPT ITS RIGHTS OVER, THROUGH A TAKING. A
+/// long pledges base and is advanced quote. The issuer takes half of the
+/// book's base. Nothing is liquidated and nothing new is lent or borrowed.
+/// The borrower repays: the debt in quote, in full, to the vault; the
+/// collateral in base comes back as any claim in base does: its part now,
+/// the rest written down. The lender of quote leaves whole.
+#[psibase::test_case(packages("Exchange"))]
+fn margin_on_a_token_its_issuer_can_take_through_a_taking(chain: Chain) -> Result<(), Error> {
+    let f = setup_tokens(&chain, false, false)?;
+    let (alice, lender) = (account!("alice"), account!("lender"));
+    assert_eq!(market_row(&chain, f.market).margin_enabled, Some(true));
+    let l = Wrapper::push_from(&chain, lender);
+    let shares = l.lend(f.market, false, 100_000_000).get()?;
+    let a = Wrapper::push_from(&chain, alice);
+    let (base_start, quote_start) = (held(&chain, alice, f.base), held(&chain, alice, f.quote));
+    a.borrow(f.market, true, 80, 100).get()?;
+    let collateral = base_start - held(&chain, alice, f.base);
+    let advanced = held(&chain, alice, f.quote) - quote_start;
+    assert!(collateral > 0 && advanced > 0);
+    audit(&chain);
+    // The issuer takes half of the book's base, where her collateral is.
+    let owed_before = native_market_balance(&chain, f.market, f.base);
+    let taken = owed_before / 2;
+    recall(&chain, f.base, book_of(f.market), taken)?;
+    let deficits = [(f.market, f.base, taken)];
+    commitments_are_refused(&chain, &f);
+    assert!(said(&a.borrow(f.market, true, 80, 1), PAUSED));
+    // She repays: quote leaves her balance (the whole debt), base returns
+    // in part.
+    let (base_before, quote_before) = (held(&chain, alice, f.base), held(&chain, alice, f.quote));
+    let returned = a.repay(f.market, true, 80, 100).get()?;
+    assert_eq!(returned, collateral);
+    let debt = quote_before - held(&chain, alice, f.quote);
+    assert!(debt >= advanced, "the debt is paid in full: {debt}");
+    let paid = held(&chain, alice, f.base) - base_before;
+    let part = (collateral as u128 * (owed_before - taken) as u128 / owed_before as u128) as u64;
+    assert!(paid.abs_diff(part) <= 1, "{paid} of {collateral}");
+    assert_eq!(owed(&chain, alice, f.market, f.base), (0, collateral - paid));
+    assert_eq!(market_row(&chain, f.market).debt_quote, 0);
+    audit_with_deficits(&chain, &deficits);
+    // The lender of the other token leaves whole, with the loan's fee.
+    let lender_before = held(&chain, lender, f.quote);
+    let back = l.unlend(f.market, false, shares).get()?;
+    assert!(back >= 100_000_000);
+    assert_eq!(held(&chain, lender, f.quote), lender_before + back);
+    audit_with_deficits(&chain, &deficits);
+    // Paid back by the issuer: her collateral's other part is collected.
+    pay_back(&chain, f.base, f.market, taken)?;
+    assert_eq!(a.collect(f.market, f.base).get()?, collateral - paid);
+    assert_eq!(held(&chain, alice, f.base), base_start);
+    audit(&chain);
     Ok(())
 }
 
 // ------------------------------------------------------ what a client is told
 
-/// The query service says of a token what a client must know before it
-/// offers a ticket (who issues it, whether it is firm, whether the exchange
-/// holds it at all), of a trading balance whether there is one and whether
-/// it is frozen, and lists what a book owes with what `collect` would pay
-/// NOW: nothing while the token is short, the amount once it is whole.
+/// The query service says of a token what its issuer may do, of a trading
+/// balance whether there is one, whether it is frozen and what books owe
+/// its owner, and lists what is owed with what `collect` would pay NOW.
 #[psibase::test_case(packages("Exchange"))]
 fn graphql_says_what_a_token_is_whether_a_balance_is_open_and_what_is_owed(chain: Chain) -> Result<(), Error> {
     let f = setup_tokens(&chain, false, false)?;
     let (alice, carol) = (account!("alice"), account!("carol"));
     chain.new_account(carol)?;
     let ask = |token: Option<&str>, query: &str| -> Value { chain.graphql_auth(crate::SERVICE, query, token.unwrap_or("")).expect("a GraphQL reply") };
-    // Tokens: a plain one, a firm one, one run by its issuer's contract.
+    // Tokens: a plain one, a firm one, one its issuer's service may answer for.
     let firm = issue_token(&chain, 1_000_000, true, true)?;
-    let run_by_issuer = proxied_token(&chain, PROXY_TRANSFER)?;
-    let reply = ask(None, &format!("{{a:token(id:{}){{issuer firm refused}} b:token(id:{firm}){{issuer firm refused}} c:token(id:{run_by_issuer}){{firm refused}}}}", f.base));
-    assert_eq!(reply["data"]["a"], json!({"issuer":"issuer","firm":false,"refused":""}), "{reply}");
-    assert_eq!(reply["data"]["b"], json!({"issuer":"issuer","firm":true,"refused":""}));
-    assert_eq!(reply["data"]["c"], json!({"firm":false,"refused":NOT_HELD_PROXIED}));
+    let run_by_issuer = proxied_token(&chain, PROXY_TRANSFER | PROXY_READ)?;
+    let fields = "issuer firm settings proxies mayProxy refused cancelled";
+    let reply = ask(None, &format!("{{a:token(id:{}){{{fields}}} b:token(id:{firm}){{{fields}}} c:token(id:{run_by_issuer}){{{fields}}}}}", f.base));
+    assert_eq!(reply["data"]["a"], json!({"issuer":"issuer","firm":false,"settings":0,"proxies":0,"mayProxy":0,"refused":"","cancelled":false}), "{reply}");
+    assert_eq!(reply["data"]["b"], json!({"issuer":"issuer","firm":true,"settings":7,"proxies":0,"mayProxy":0,"refused":"","cancelled":false}));
+    assert_eq!(reply["data"]["c"], json!({"issuer":"issuer","firm":false,"settings":16,"proxies":0,"mayProxy":9,"refused":"","cancelled":false}));
 
     // A trading balance: none, then opened by what the exchange paid, then frozen.
     let hers = chain.login(carol, crate::SERVICE)?;
-    let funds = format!("{{funds(user:\"carol\",tokenIds:[{}]){{held opened frozen}}}}", f.base);
-    assert_eq!(ask(Some(&hers), &funds)["data"]["funds"][0], json!({"held":"0","opened":false,"frozen":false}));
+    let funds = format!("{{funds(user:\"carol\",tokenIds:[{}]){{held opened frozen owed short}}}}", f.base);
+    assert_eq!(ask(Some(&hers), &funds)["data"]["funds"][0], json!({"held":"0","opened":false,"frozen":false,"owed":"0","short":"0"}));
     fund(&chain, carol, f.quote, 1_000_000)?;
     let (_, got, _) = Wrapper::push_from(&chain, carol).trade(f.market, false, 100_000, 0, 16).get()?;
-    assert_eq!(ask(Some(&hers), &funds)["data"]["funds"][0], json!({"held":got.to_string(),"opened":true,"frozen":false}));
+    assert_eq!(ask(Some(&hers), &funds)["data"]["funds"][0]["opened"], true);
     freeze(&chain, f.base, funds_of(carol), true)?;
-    assert_eq!(ask(Some(&hers), &funds)["data"]["funds"][0], json!({"held":got.to_string(),"opened":true,"frozen":true}));
+    assert_eq!(ask(Some(&hers), &funds)["data"]["funds"][0], json!({"held":got.to_string(),"opened":true,"frozen":true,"owed":"0","short":"0"}));
     freeze(&chain, f.base, funds_of(carol), false)?;
 
-    // What is owed: Alice's exit while the book is short of base.
-    let (_, _) = partly_filled_bid(&chain, &f)?;
-    recall(&chain, f.base, book_of(f.market), 1)?;
+    // What is owed: Alice's exit while the book is short of half its base.
+    partly_filled_bid(&chain, &f)?;
+    let all = native_market_balance(&chain, f.market, f.base);
+    recall(&chain, f.base, book_of(f.market), all / 2)?;
+    let before = held(&chain, alice, f.base);
     let (_, earned) = Wrapper::push_from(&chain, alice).cancel(f.market, true, 99).get()?;
-    assert!(earned > 0);
+    let short = earned - (held(&chain, alice, f.base) - before);
+    assert!(short > 0);
     let session = chain.login(alice, crate::SERVICE)?;
+    let her_funds = format!("{{funds(user:\"alice\",tokenIds:[{}]){{owed short}}}}", f.base);
+    assert_eq!(ask(Some(&session), &her_funds)["data"]["funds"][0], json!({"owed":"0","short":short.to_string()}));
     let claims = "{claims(user:\"alice\",first:10){edges{cursor node{action market side price generation base baseAmount quote quoteAmount}}}}";
     let owed_row = |reply: &Value| {
         reply["data"]["claims"]["edges"].as_array().unwrap().iter().find(|e| e["node"]["action"] == "collect").cloned().unwrap_or_else(|| panic!("no collect row in {reply}"))
@@ -509,14 +682,10 @@ fn graphql_says_what_a_token_is_whether_a_balance_is_open_and_what_is_owed(chain
         json!({"action":"collect","market":f.market.to_string(),"side":true,"price":"0","generation":f.base.to_string(),"base":f.base,"baseAmount":"0","quote":f.quote,"quoteAmount":"0"}),
         "nothing while the book is short"
     );
-    // The market says which token is short.
     assert_eq!(ask(None, &format!("{{market(id:{}){{baseFunded quoteFunded}}}}", f.market))["data"]["market"], json!({"baseFunded":false,"quoteFunded":true}));
-    // The issuer puts it back: the row says what `collect` pays.
-    Tokens::push_from(&chain, account!("issuer"))
-        .transfer(f.base, Address::own(account!("issuer")), book_of(f.market), 1_u64.into(), "".into(), vec![], 0, 0)
-        .get()?;
-    let row = owed_row(&ask(Some(&session), claims));
-    assert_eq!(row["node"]["baseAmount"], earned.to_string());
+    // The issuer pays it back: the row says what `collect` pays.
+    pay_back(&chain, f.base, f.market, all / 2)?;
+    assert_eq!(owed_row(&ask(Some(&session), claims))["node"]["baseAmount"], short.to_string());
     // A frozen book row is "not funded" too, and the row answers nothing again.
     freeze(&chain, f.base, book_of(f.market), true)?;
     assert_eq!(ask(None, &format!("{{market(id:{}){{baseFunded}}}}", f.market))["data"]["market"]["baseFunded"], false);
@@ -526,7 +695,7 @@ fn graphql_says_what_a_token_is_whether_a_balance_is_open_and_what_is_owed(chain
     let after = ask(Some(&session), &format!("{{claims(user:\"alice\",first:10,after:\"w:{}/{}\"){{edges{{cursor}}}}}}", f.market, f.base));
     assert_eq!(after["data"]["claims"]["edges"], json!([]), "{after}");
     assert!(ask(Some(&hers), claims)["errors"].as_array().is_some_and(|e| !e.is_empty()));
-    assert_eq!(Wrapper::push_from(&chain, alice).collect(f.market, f.base).get()?, earned);
+    assert_eq!(Wrapper::push_from(&chain, alice).collect(f.market, f.base).get()?, short);
     assert!(ask(Some(&session), claims)["data"]["claims"]["edges"].as_array().unwrap().iter().all(|e| e["node"]["action"] != "collect"));
     audit(&chain);
     Ok(())

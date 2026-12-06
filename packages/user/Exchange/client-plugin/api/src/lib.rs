@@ -45,11 +45,22 @@ pub struct Token {
     pub issuer: String,
     /// Its issuer gave up taking from any address, freezing and
     /// cancelling, and it may proxy nothing: nobody but the parties of an
-    /// address can change what is at it. Margin and lending take such
-    /// tokens only.
+    /// address can change what is at it.
     pub firm: bool,
-    /// Why the exchange does not hold this token at all; empty: it does.
+    /// Why the exchange does not take this token up (it is cancelled);
+    /// empty: it does.
     pub refused: String,
+    /// WHAT ITS ISSUER HAS A SAY OVER, in words, for whoever trades it:
+    /// taking, freezing, cancelling, reading, and what its contract
+    /// answers for. The exchange states it and does not judge it.
+    pub say: String,
+    /// The address of the token's terms on its issuer's site
+    /// (`https://<issuer>.<network>/token/<symbol|number>/terms`); where
+    /// the plugin was not told the network (`at`), the site and the path.
+    pub terms_url: String,
+    /// The issuer's contract answers for its transfers, or may come to:
+    /// what the exchange pays of it is paid in a transaction of its own.
+    pub proxied: bool,
 }
 
 /// One book.
@@ -116,6 +127,27 @@ pub struct Market {
     pub quote_reserve_text: String,
     /// Why the market takes no new margin loan or lending; empty: it does.
     pub no_credit: String,
+    /// Worked out on the device from what the user let the exchange read
+    /// of their wallet, and never sent anywhere: the user owns or accepted
+    /// one of the market's tokens, or has a trading balance of one (such
+    /// markets lead a list); and what a row says of it: `Your market`,
+    /// `You rejected USD's terms`, or nothing.
+    pub yours: bool,
+    pub mark: String,
+}
+
+/// Whether the exchange reads the user's wallet balances and acceptances
+/// ON THIS DEVICE (the wallet's plugin answers them once the user
+/// consented there; nothing of it is ever sent to a server).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Access {
+    /// `none`: not asked yet; `granted`; `refused` (for this visit); `off`:
+    /// the wallet does not offer it, or nobody is signed in.
+    pub state: String,
+    /// With `none`: one line a view shows, unobtrusively, with a button
+    /// that says `button` and calls `grant`. Empty otherwise.
+    pub text: String,
+    pub button: String,
 }
 
 /// One price of one side of a book: what all its makers offer together.
@@ -334,6 +366,12 @@ pub struct Funds {
     /// The token's issuer has frozen it: nothing goes in or comes out
     /// until the issuer unfreezes it.
     pub frozen: bool,
+    /// What markets owe the user in this token and have not paid: `owed`,
+    /// kept until it can be paid (Collect proceeds); `short`, a claim
+    /// against the token's issuer, which took it from a market's funds.
+    /// Both are said in `held_text`.
+    pub owed: u64,
+    pub short: u64,
 }
 
 /// A transaction that was applied: its id and the block it is in.
@@ -343,8 +381,13 @@ pub struct Receipt {
     /// 0 where the node did not say.
     pub block: u32,
     /// What a view says of it: `Buy BTC · applied in block 12` (what was
-    /// done, where a ticket was placed).
+    /// done, where a ticket was placed), with `note` after it.
     pub text: String,
+    /// What else is to be known of it; empty for nothing. A token whose
+    /// issuer's contract answers for its transfers is paid by the exchange
+    /// in a transaction of its own, sent right after: whether that was
+    /// applied, or refused and the amount kept for the user.
+    pub note: String,
 }
 
 /// What one call of `settle_all` did.
@@ -494,6 +537,18 @@ pub struct Form {
     /// The draft the fields are typed into: what was asked, completed
     /// (`ticks` where a row or a level gave the price).
     pub draft: Draft,
+    /// With a `problem` that the user ends somewhere else (a token's terms
+    /// are to be accepted on its issuer's site): where, and what the link
+    /// says. Both empty otherwise. With a `problem` it is the ticket's
+    /// only action.
+    pub link: String,
+    pub link_text: String,
+    /// Something to know that holds nothing back (the exchange cannot see
+    /// whether the user accepted a token's terms: the `link` is to them);
+    /// shown above the fields. With it `ask` may name a button that calls
+    /// `grant` (the form is then asked for again).
+    pub notice: String,
+    pub ask: String,
 }
 
 /// One row of the user's history at the exchange: one thing they did
@@ -600,6 +655,17 @@ pub struct Liveness {
 interface! {
     pub trait Api = "exchange" {
         fn login(user: String, service: String, chain: String);
+        /// A view that knows its own address says it (a page: its
+        /// origin, `https://exchange.<network>`), so that the links the
+        /// plugin answers (a token's terms on its issuer's site) are whole
+        /// addresses. A view that does not is answered the site and path.
+        fn at(origin: String);
+        /// Whether the exchange reads the user's balances on this device,
+        /// and the line that asks where it does not; `grant`: the user
+        /// pressed its button (asked in the wallet's own view). Both for
+        /// this app's own view only.
+        fn access() -> Access;
+        fn grant() -> Access;
         /// What the app says of itself on the landing page: for this
         /// app's own view and the landing page's plugin.
         fn card() -> psibase_client_plugin::card::Card;
@@ -754,6 +820,9 @@ pub mod events {
         pub trait Api = "exchange.events" {
             /// What the plugin holds of this market changed.
             fn market_changed(market: u64);
+            /// What the user lets the exchange read changed: lists and
+            /// tickets are to be asked for again.
+            fn access_changed();
             /// What the plugin holds of this market's book changed.
             fn book_changed(market: u64);
             /// Something executed in this market: its executions and bars
