@@ -117,5 +117,38 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(XAdmin(a).get_config()['http_timeout'], 7000000)
         self.assertEqual(read_config(a), after)
 
+    # A pipe logger set through PUT /config. Its command is run by
+    # /bin/sh as the node's user.
+    #
+    # The C++ node: it takes the document and runs the command. This is
+    # what it has always done; the test records it, it does not say it is
+    # right (gofractally/psibase#2389: "may pipe loggers and file-logger
+    # paths ever be set over HTTP?" is the owner's to decide).
+    # The Rust node: refused (403), nothing runs; a pipe logger is set in
+    # the config file or on the command line.
+    @testutil.psinode_test
+    def test_pipe_logger_set_over_http(self, cluster):
+        a = cluster.make_node()
+        marker = os.path.join(a.dir, 'pipe-logger-ran')
+        admin = XAdmin(a)
+        config = admin.get_config()
+        config['loggers']['shell'] = {'type': 'pipe', 'filter': 'Severity >= info', 'format': '{Message}',
+                                      'command': 'touch %s; cat > /dev/null' % marker}
+        rust = 'psinode-rs' in os.path.basename(a.executable)
+        with admin.put('/config', json=config) as reply:
+            if rust:
+                self.assertEqual(reply.status_code, 403)
+                self.assertIn('logger "shell"', reply.text)
+            else:
+                self.assertEqual(reply.status_code, 200)
+        if rust:
+            time.sleep(2)
+            self.assertFalse(os.path.exists(marker))
+            self.assertNotIn('shell', admin.get_config()['loggers'])
+            self.assertNotIn('[logger.shell]', read_config(a))
+        else:
+            wait_for('the command of the pipe logger to run', lambda: os.path.exists(marker))
+            self.assertIn('[logger.shell]', read_config(a))
+
 if __name__ == '__main__':
     testutil.main()

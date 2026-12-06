@@ -66,6 +66,8 @@ both libraries/psibase/common/tests/rust-twins.json
 none libraries/psibase/native/src/UiEvents.cpp
 none libraries/psibase/native/src/EventIndexer.cpp
 none libraries/psibase/native/src/Mount.cpp
+none libraries/psibase/native/src/ConfigFile.cpp
+none libraries/psibase/native/include/psibase/ConfigFile.hpp
 none libraries/psibase/native/src/FileStore.cpp
 none libraries/psibase/native/src/UsageMeter.cpp
 none libraries/psibase/native/src/Health

@@ -4,7 +4,8 @@ running `psinode-rs` (rust/node/psinode/ADMIN-CONFIG.md; gofractally/psibase#238
 
 One node, no chain: x-admin serves `/config` and `/shutdown` on a node that
 has not booted. The node listens on a unix socket in its scratch directory
-(the socket is the administrator: no password, no port).
+(the socket is the administrator) and on a loopback port, where nobody is
+the administrator without a passkey session.
 
   admin_config_live.py --build <C++ build tree> --psinode-rs <binary>
                        --work <scratch directory> --out <report directory>
@@ -25,6 +26,22 @@ What it does, and checks after each step:
          (a debug record) is not in the log before the change and is after;
        - the new listener is NOT open (listeners change at a restart) and
          the log says so.
+  2a. (A1) PUT /config with a new pipe logger, a changed command of the
+     pipe logger the node runs, a new file logger, a changed filename: each
+     refused with 403 and words that name the logger and the rule; the
+     marker file the commands would make never appears; nothing changes.
+     (The pipe and file loggers of the config file itself are repeated
+     unchanged by the PUT of step 2, which is taken.)
+  2b. (A2) Over loopback TCP with no credential (the node has a TCP
+     listener and is administered by passkey: the enrolment password is
+     set): GET /config, PUT /config, POST /shutdown with and without
+     restart are answered 401 and nothing changes; before and after the
+     restart. Before anything: the same node WITHOUT the enrolment
+     password does not start at all, so "loopback TCP on a node without a
+     passkey" is not a state a node of these packages can be in.
+  2c. PUT /config with a Host header that is not one of the node's names
+     (DNS rebinding), over the unix socket so that only the name decides:
+     not served as x-admin (a redirect), nothing changes.
   3. PUT /config with a document the node must refuse (a logger filter that
      does not parse): the reply is not 200, the file and GET /config are unchanged.
   4. POST /shutdown {"restart": true}.
@@ -66,6 +83,18 @@ http-timeout = 4s
 type   = console
 filter = Severity >= info
 format = [{Severity}]: {Message}{?RequestMethod:: {RequestMethod} {RequestTarget}{?: {ResponseStatus}}}
+
+[logger.sink]
+type    = pipe
+filter  = Severity >= error
+format  = {Message}
+command = cat > /dev/null
+
+[logger.file]
+type     = file
+filter   = Severity >= error
+format   = {Message}
+filename = node-file.log
 '''
 
 # Lines that no step may change.
@@ -92,11 +121,12 @@ class UnixHTTPConnection(http.client.HTTPConnection):
         self.sock.connect(self.path)
 
 
-def request(sock, method, target, body=None):
-    """(status, body text) of a request to x-admin over a unix socket."""
-    conn = UnixHTTPConnection(sock)
+def request(sock, method, target, body=None, host=HOST, tcp=None):
+    """(status, body text) of a request to x-admin over a unix socket, or
+    (tcp: a port) over loopback TCP, with no credential of any kind."""
+    conn = http.client.HTTPConnection('127.0.0.1', tcp, timeout=10) if tcp else UnixHTTPConnection(sock)
     try:
-        headers = {'Host': HOST}
+        headers = {'Host': host}
         if body is not None:
             headers['Content-Type'] = 'application/json'
         conn.request(method, target, body=body, headers=headers)
@@ -104,6 +134,17 @@ def request(sock, method, target, body=None):
         return reply.status, reply.read().decode('utf-8', 'replace')
     finally:
         conn.close()
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(('127.0.0.1', 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+ENROLL_PASSWORD = 'admin-config-live-one-time-password'
 
 
 class Test:
@@ -116,6 +157,8 @@ class Test:
         self.config_path = os.path.join(self.dir, 'config')
         self.child = None
         self.checks = []
+        self.port = free_port()
+        self.marker = os.path.join(args.work, 'pipe-logger-ran')
         # --old-x-admin: the packages of --build are older than the fix
         # that lets a node start on a key nobody knows (x-admin stops it).
         self.unknown = 'no-such-option = kept # a key nobody knows'
@@ -169,10 +212,12 @@ class Test:
             f.write(self.config_text)
         env = dict(os.environ)
         env['PSINODE_RS_PREFIX'] = self.args.build
-        # (a unix socket only: the node needs no enrolment password)
-        env.pop('PSIBASE_ADMIN_ENROLL_PASSWORD', None)
+        # A TCP listener: the node is administered by passkey (x-admin does
+        # not start it without the means to enrol one). The unix socket
+        # stays the administrator; over TCP nobody is, without a session.
+        env['PSIBASE_ADMIN_ENROLL_PASSWORD'] = ENROLL_PASSWORD
         with open(self.log_path, 'w') as log:
-            argv = [self.args.psinode_rs, self.dir, '-l', self.sock]
+            argv = [self.args.psinode_rs, self.dir, '-l', self.sock, '-l', '127.0.0.1:%d' % self.port]
             if self.args.artifacts:
                 # An option of the command line that no rewrite puts into
                 # the file: the restart must keep it.
@@ -192,7 +237,53 @@ class Test:
             os.kill(child.pid, signal.SIGKILL)
             child.wait()
 
+    def unentitled(self, when):
+        """A2: a caller with no credential, over loopback TCP, on a node
+        administered by passkey: refused, and nothing changes."""
+        port = self.port
+        text, config = self.config(), self.get_config()
+        answers = [
+            ('GET /config', request(None, 'GET', '/config', tcp=port)),
+            ('PUT /config', request(None, 'PUT', '/config', json.dumps(dict(config, http_timeout=1000000)), tcp=port)),
+            ('POST /shutdown', request(None, 'POST', '/shutdown', '{}', tcp=port)),
+            ('POST /shutdown {"restart": true}', request(None, 'POST', '/shutdown', '{"restart":true}', tcp=port)),
+            # (the node has no such route; what it answers is on record)
+            ('POST /restart', request(None, 'POST', '/restart', '{}', tcp=port)),
+        ]
+        for what, (status, body) in answers:
+            wanted = (401, 403, 404) if what == 'POST /restart' else (401, 403)
+            self.check(status in wanted, '%s: over loopback TCP with no credential, %s is refused (%s)' % (when, what, status))
+        time.sleep(1)
+        self.check(self.child.poll() is None and self.config() == text and self.get_config() == config
+                   and ']: Shutdown requested' not in self.log()[self.log_mark:],
+                   '%s: and nothing changed: the node runs, the file and the configuration are as they were' % when)
+
+    def no_passkey_start(self):
+        """A2, the other case: a node that listens on TCP with no passkey
+        and no means to enrol one. Today: it does not start, so "loopback
+        TCP without a passkey" is not a state a node can be in."""
+        directory = os.path.join(self.args.work, 'no-passkey')
+        os.makedirs(directory)
+        with open(os.path.join(directory, 'config'), 'w') as f:
+            f.write(self.config_text)
+        env = dict(os.environ)
+        env['PSINODE_RS_PREFIX'] = self.args.build
+        env.pop('PSIBASE_ADMIN_ENROLL_PASSWORD', None)
+        argv = [self.args.psinode_rs, directory, '-l', os.path.join(self.args.work, 's3'), '-l', '127.0.0.1:%d' % free_port()]
+        if self.args.artifacts:
+            argv += ['--artifacts', self.args.artifacts]
+        try:
+            done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120)
+            output, code = done.stdout + done.stderr, done.returncode
+        except subprocess.TimeoutExpired as e:
+            output, code = str(e.stdout) + str(e.stderr), None
+        self.check(code == 1 and 'This node has no admin passkey and cannot enrol one' in output,
+                   'a node with a TCP listener, no passkey and no enrolment password does not start (status %s): '
+                   'loopback TCP without a passkey is not a state a node of these packages can be in' % code)
+
     def run(self):
+        self.log_mark = 0
+        self.no_passkey_start()
         self.start()
         # 1.
         self.wait('the node to answer', lambda: self.ready(self.sock), 300)
@@ -214,7 +305,7 @@ class Test:
         self.check(status == 200, 'PUT /config: 200 (%s %s)' % (status, body[:200]))
         after = self.get_config()
         self.check(after['http_timeout'] == 7000000 and after['loggers']['stderr']['filter'] == 'Severity >= debug'
-                   and len(after['listen']) == 2,
+                   and len(after['listen']) == len(before['listen']) + 1,
                    'GET /config gives the changed values back')
         want = ['http-timeout = 7 s', 'filter = Severity >= debug', 'listen = ' + self.sock2]
         text = self.wait('the config file to be rewritten',
@@ -233,6 +324,44 @@ class Test:
         self.check('Loggers reloaded' in self.log(), 'the log says the loggers were reloaded')
         self.check(not os.path.exists(self.sock2), 'the added listener is not open before a restart')
         self.check('the listeners change when the node restarts' in self.log(), 'and the log says so')
+
+        # A1: what may not be set over HTTP. A pipe logger runs its command
+        # with /bin/sh as the node's user; a file logger writes where it is
+        # told. Both are the operator's, in the config file or on the
+        # command line; a document that adds or changes one is refused.
+        def refused(what, change, words):
+            doc = json.loads(json.dumps(changed))
+            change(doc['loggers'])
+            status, body = request(self.sock, 'PUT', '/config', json.dumps(doc))
+            self.check(400 <= status < 500 and all(w in body for w in words),
+                       '%s is refused with a 4xx that names the logger and the rule (%s %s)' % (what, status, body[:200]))
+        refused('a new pipe logger', lambda l: l.update(evil={'type': 'pipe', 'command': 'touch ' + self.marker}),
+                ['evil', 'pipe', 'config file'])
+        refused('a changed command of the pipe logger the node runs',
+                lambda l: l['sink'].update(command='touch ' + self.marker), ['sink', 'pipe', 'config file'])
+        refused('a new file logger', lambda l: l.update(drop={'type': 'file', 'filename': self.marker}),
+                ['drop', 'file', 'config file'])
+        refused('a changed filename of the file logger the node has',
+                lambda l: l['file'].update(filename=self.marker), ['file', 'config file'])
+        time.sleep(2)
+        self.check(not os.path.exists(self.marker), 'and no command ran, no file was made: %s does not exist' % self.marker)
+        self.check(self.get_config() == after and self.config() == text,
+                   'and neither the configuration nor the file changed')
+        self.check(sorted(after['loggers']) == ['file', 'sink', 'stderr'],
+                   '(the pipe and the file logger of the config file were repeated unchanged by the PUT of step 2, which was taken)')
+
+        # A2.
+        self.unentitled('before the restart')
+
+        # The Host header (DNS rebinding: a page of another origin whose
+        # name resolves to 127.0.0.1 sends its own name as Host). Asked
+        # over the unix socket, which is the administrator, so that only
+        # the name decides.
+        for name in ['x-admin.attacker.example', 'attacker.example', '127.0.0.1:%d' % self.port]:
+            status, body = request(self.sock, 'PUT', '/config', json.dumps(dict(after, http_timeout=1000000)), host=name)
+            got = self.get_config()
+            self.check(status != 200 and got == after,
+                       'PUT /config with Host: %s is not served as x-admin (%s) and changes nothing' % (name, status))
 
         # 3.
         bad = json.loads(json.dumps(changed))
@@ -256,6 +385,8 @@ class Test:
         self.wait('the second socket', lambda: self.ready(self.sock2), 30)
         self.check(self.get_config(self.sock2)['http_timeout'] == 7000000,
                    'the added listener answers after the restart')
+        self.log_mark = len(self.log())
+        self.unentitled('after the restart')
         marker = len(self.log())
         self.wait('a debug record after the restart',
                   lambda: request(self.sock, 'GET', '/config')[0] == 200 and 'Handled HTTP request' in self.log()[marker:], 20)
@@ -270,6 +401,7 @@ class Test:
             code = None
         self.check(code == 0, 'the node exits with status 0 (%s)' % code)
         self.check(self.log().rstrip().endswith(']: Shutdown'), 'and its last word is "Shutdown"')
+        self.check(not os.path.exists(self.marker), 'the marker of the refused loggers never appeared')
 
 
 def main():

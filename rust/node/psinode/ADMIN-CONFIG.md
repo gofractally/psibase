@@ -54,7 +54,49 @@ and the service's write fails with the reason, which x-admin answers the
 both and then fails (plan table: "`http_timeout: -1` and a huge
 `service_threads` take the node down").
 
+**Rust: what a document may not set.** A `pipe` logger runs its command
+with `/bin/sh -c` as the node's user, and a `file` logger writes where it
+is told. In `psinode-rs` both are the operator's, set in the config file
+or on the command line. A document written by a service is refused
+(`admin_config::refuse_over_http`) if it has a pipe logger the node does
+not run under that name or with another command, or a file logger the
+node does not have under that name or with another `filename` or `target`.
+A logger of either kind repeated as it runs is taken (its filter, format
+and rotation may change), and so is its removal. The refusal is a **403**
+whose text names the logger and the rule (`host config refused: logger
+"x": ...`); nothing is stored, written or reloaded. (Every other refusal
+of a document is the 500 of a failed service call, as in the C++.)
+
+The C++ node has no such rule: `PUT /config` with a pipe logger runs the
+command (`test_config.py`, `test_pipe_logger_set_over_http`, records it).
+Whether pipe loggers and file paths may ever be set over HTTP is an open
+question for the owner.
+
+The document is given out without the commands of pipe loggers (C++
+`to_json`), so what the admin page sends back has none. The C++ node then
+fails every `PUT /config` on a node with a pipe logger ("Missing
+command"). **Rust:** a pipe logger without a command gets the running
+one's (`admin_config::with_running_commands`), so other edits work.
+
+**Who may ask.** x-admin's `checkAuth`: the unix socket; over TCP, a
+passkey session (or a chain admin account). A node with a TCP listener
+does not start without a passkey or the password to enrol one, so
+"loopback TCP on a node without a passkey" does not exist with these
+packages. With no credential over loopback TCP, `GET /config`, `PUT
+/config` and `POST /shutdown` are answered 401. A request whose `Host` is
+not one of the node's names is not routed to x-admin at all (x-http
+answers 302). The live phase asserts all of this.
+
 ## What a change does
+
+**Where it runs (Rust).** The check runs on the thread that executes
+x-admin's write (it reads the document, touches no file). The apply (the
+file with its flushes, the loggers) runs on a thread of its own,
+`psinode-rs-config`, not on the node thread that applies blocks; a restart
+waits for it. The producer name is taken by the node thread from a flag.
+One thing is still paid by whoever logs: `logging::configure` drops the
+replaced loggers while it holds the log's lock, and stopping a replaced
+pipe logger can take up to a second (`logging.rs`, not changed here).
 
 | Option | C++ | Rust |
 |---|---|---|
