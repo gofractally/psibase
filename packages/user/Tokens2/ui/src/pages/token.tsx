@@ -31,7 +31,7 @@ import { useWallet } from "@/hooks/use-wallet";
 import { type AddressArg, commands } from "@/lib/commands";
 import { isZero } from "@/lib/decimal";
 import { rowsOf } from "@/lib/groups";
-import { CANCELLED, balancesKeptByIssuer, cancellation } from "@/lib/issuer";
+import { balancesKeptByIssuer, cancellation } from "@/lib/issuer";
 import { type TokenInfo } from "@/lib/schemas";
 import { acceptedIn, stateOf, tokenName, tokenOf } from "@/lib/wallet";
 
@@ -97,12 +97,9 @@ const CancelledToken = ({
             data-testid="token-cancelled"
             data-can-remove={state.canRemove}
         >
-            <div className="text-sm font-semibold">
-                {tokenName(token.id)} is {CANCELLED}
-            </div>
             {/* That it is cancelled, by whom, and what that means: the
                 plugin's sentence, the same in the terminal view. */}
-            <div className="text-muted-foreground text-sm">{children}</div>
+            <div className="text-sm font-semibold">{children}</div>
             <p className="text-muted-foreground text-sm">
                 {state.canRemove
                     ? "You can remove what is stored of it here; the storage freed is refunded to you."

@@ -152,9 +152,11 @@ const zTokenFigures = z.object({
 });
 export type TokenFigures = z.infer<typeof zTokenFigures>;
 
+// (A connection's own members are written in camel case, as GraphQL
+// writes them; the records in it as the plugin's are.)
 const zFiguresPage = z.object({
     edges: z.array(z.object({ node: zTokenFigures })),
-    page_info: z.object({ has_next_page: z.boolean() }).passthrough(),
+    pageInfo: z.object({ hasNextPage: z.boolean() }).passthrough(),
 });
 
 /** What the plugin answered `figures`: the rows, and whether there are more. */
@@ -162,7 +164,7 @@ export const figuresOf = (answer: unknown) => {
     const page = zFiguresPage.parse(answer);
     return {
         rows: page.edges.map((edge) => edge.node),
-        more: page.page_info.has_next_page,
+        more: page.pageInfo.hasNextPage,
     };
 };
 

@@ -608,7 +608,9 @@ await step("5.3", "B sees it under A's name with A's standing order on it, and w
     await rowFigureIs(row, "10.0000");
     await hasMark(row, `You and @${A} may withdraw`);
     await hasMark(row, `@${A}'s standing order`);
-    await act(page, row, "Withdraw", { amount: "4", memo: "part of it", submit: "Withdraw", says: [`Into your balance, out of what @${A} holds for you.`] });
+    // ("Withdraw" takes all of it at once; a part is asked for in a form.)
+    await rowButton(row, "Withdraw").waitFor({ timeout: T });
+    await act(page, row, "Withdraw part", { amount: "4", memo: "part of it", submit: "Withdraw", says: [`Into your balance, out of what @${A} holds for you.`] });
     await toast(page, "It is in your balance");
     await rowFigureIs(row, "6.0000");
     await ownBalanceIs(page, "29.5000");
