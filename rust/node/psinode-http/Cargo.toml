@@ -13,6 +13,12 @@ license = "MIT"
 # execution layer (psinode-native), which needs the node's wasmtime. See
 # NOTES.md, "Where this crate is".
 
+[features]
+# Test only: a run on a worker of the run queue can be made to fail its
+# context or to panic (`run_pool::fault`). `psinode`'s `crash-points` turns
+# it on.
+test-faults = []
+
 [dependencies]
 psibase = { path = "../../psibase" }
 psio = { path = "../../../external/psio/rust/psio" }

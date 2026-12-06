@@ -208,6 +208,12 @@ on 4 HTTP threads and posted runs on `--service-threads`, each with a
    mutex and condition variable; `Node::run`'s polling goes away;
 4. `HttpConfig`'s status and callbacks become `Sync`.
 
+(Since then: queries run on service threads and query workers, "Phase 2 as
+built"; and the action of a posted speculative or verify run executes on a
+worker of the run queue, `src/run_pool.rs`, with the queue's cursor and its
+running ids still the node thread's and no mutex: `../psinode/NOTES.md`,
+"The run queue's workers".)
+
 Until then a node that also applies blocks gives the block work to the same
 queue: queries run between blocks. **A service that never returns from a
 query stops the node** (the C++ loses one of four HTTP threads to it): there
@@ -2015,7 +2021,9 @@ PSINODE_RS_EXTRA="--service-threads 4" ... --phase kill
   runs, with local execution off and the machine at load 35:
   `clients_that_hang_up_leave_nothing_behind` got `ECONNREFUSED` from the
   unix socket (200 connects in a row against a listen backlog of 128
-  while nine tests ran at once); alone it passed twice.
+  while nine tests ran at once); alone it passed twice. (Seen again in a
+  full run on 2026-12-05. The test node's `connect` now tries again for a
+  moment when the backlog is full: the pace was the test's.)
 * Live phases (`sync_live.py`, release build, the final binary):
 
   | phase | 1 thread | 4 threads | 16 threads |

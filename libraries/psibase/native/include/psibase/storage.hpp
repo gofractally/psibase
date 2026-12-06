@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -88,25 +89,42 @@ namespace psibase::storage
       std::uint32_t control_block_zones        = 0;
       std::uint64_t compactor_heartbeat_age_ms = 0;
       std::uint64_t bytes_written              = 0;
+      std::uint64_t compactor_bytes_copied     = 0;
       std::uint64_t mlock_failures             = 0;
       std::uint64_t cache_difficulty           = 0;
       // Operations by kind, in the order of the store's session_ops.bin
       std::array<std::uint64_t, 25> operations{};
    };
-   // The store's fixed sizes for the node's health page
+   // The store's sizes for the node's health page
    // (gofractally/psibase#2396, GET /native/admin/health/info), in bytes,
-   // as the engine holds them.
+   // as the engine reports them in its health figures.
    struct store_sizes
    {
-      // The size of a segment (sal::segment_size)
+      // The size of a segment (sal::store_health::segment_bytes)
       std::uint64_t segment_size = 0;
       // Freed space from which the compactor takes a segment that is not
-      // pinned (sal::runtime_config::compact_unpinned_unused_threshold_mb)
+      // pinned (sal::store_health::compact_unpinned_threshold_bytes)
       std::uint64_t compact_threshold = 0;
       // The same for a pinned segment
-      // (sal::runtime_config::compact_pinned_unused_threshold_mb)
+      // (sal::store_health::compact_pinned_threshold_bytes)
       std::uint64_t compact_threshold_pinned = 0;
    };
+   // The address space of the store's segment file at this open, in bytes
+   // (sal::store_health: address_space_asked_bytes,
+   // address_space_granted_bytes, max_database_size_bytes).
+   struct address_space_info
+   {
+      std::uint64_t asked      = 0;  // what the store asked of the system
+      std::uint64_t granted    = 0;  // what the system gave: the file cannot grow past it
+      std::uint64_t configured = 0;  // the limit configured (database-max-size), 32 TiB if none
+   };
+   // The warning for a store that is capped below its configured size
+   // (gofractally/psibase#2400): the system refused the address space asked
+   // for (granted < asked) and what it gave is less than the configured
+   // limit (granted < configured). Empty otherwise. The node says it once
+   // at open and starts all the same. The Rust node has the same text
+   // (psinode-storage, capped_store_warning).
+   std::optional<std::string> capped_store_warning(const address_space_info&);
    // One segment of the segment map: its meta as the store keeps it
    struct health_segment
    {
@@ -345,10 +363,12 @@ namespace psibase::storage
       // into `out`. Returns how many were written. Takes no lock either; it
       // allocates a buffer of `capacity` entries for the call.
       std::uint32_t health_segments(health_segment* out, std::uint32_t capacity) const;
-      // The segment size and the compactor's thresholds as the open store
-      // holds them (its runtime configuration, which this node sets at
-      // open and never changes).
+      // The segment size and the compactor's thresholds in force, from the
+      // store's health figures (what the compactor's next pass goes by).
       store_sizes sizes() const;
+      // What the store asked for and was given at this open (health
+      // figures: no lock). capped_store_warning() makes the node's warning.
+      address_space_info address_space() const noexcept;
       // Called, on the thread that made the write, each time a write is
       // refused for lack of room. Set once, before the database is shared.
       void on_full(std::function<void(const full_info&)>);

@@ -78,6 +78,7 @@ fn full_sample() -> Sample {
             control_block_zones: 1,
             cache_difficulty: 0,
             bytes_written: 1 << 33,
+            compactor_bytes_copied: 1 << 34,
             mlock_failures: 0,
             operations,
         }),
@@ -104,6 +105,7 @@ fn a_record_is_the_gauges_and_the_differences_of_the_totals() {
     assert_eq!((first.blocks_applied, first.transactions_applied, first.requests, first.request_time_us), (0, 0, 0, 0));
     assert_eq!((first.cpu_user_us, first.cpu_system_us, first.major_page_faults), (0, 0, 0));
     assert_eq!((first.read_bytes, first.written_bytes, first.store_written, first.mlock_failures), (0, 0, 0, 0));
+    assert_eq!(first.store_compacted, 0);
     assert_eq!((first.worst_block_us, first.worst_block_number, first.largest_block_bytes), (0, 0, 0));
     assert!((0..25).all(|kind| first.operation(kind) == 0));
 
@@ -122,6 +124,7 @@ fn a_record_is_the_gauges_and_the_differences_of_the_totals() {
     b.process.io = Some(((1 << 40) + 8192, (2 << 40) + 4096));
     let store = b.store.as_mut().unwrap();
     store.bytes_written += 65_536;
+    store.compactor_bytes_copied += 40_000;
     store.mlock_failures += 2;
     store.operations[0] += 11;
     store.operations[16] += 5;
@@ -134,6 +137,9 @@ fn a_record_is_the_gauges_and_the_differences_of_the_totals() {
     assert_eq!((second.cpu_user_us, second.cpu_system_us, second.major_page_faults), (400_000, 20_000, 3));
     assert_eq!((second.read_bytes, second.written_bytes), (8192, 4096));
     assert_eq!((second.store_written, second.mlock_failures), (65_536, 2));
+    // the compactor's bytes: the difference of its total, at offset 252
+    assert_eq!(second.store_compacted, 40_000);
+    assert_eq!(psinode_native::health::record::read(&second.encode(), 252, 4), 40_000);
     assert_eq!((second.op_cursor_get, second.op_txn_upsert, second.op_tree_remove_range_counted), (11, 5, 1));
     assert_eq!((0..25).map(|kind| second.operation(kind) as u64).sum::<u64>(), 17);
 
@@ -143,6 +149,8 @@ fn a_record_is_the_gauges_and_the_differences_of_the_totals() {
     c.http.request_time_us += 1 << 33;
     c.process.io = Some((u64::MAX, u64::MAX));
     c.store.as_mut().unwrap().mlock_failures += 70_000;
+    c.store.as_mut().unwrap().bytes_written += 1 << 32;
+    c.store.as_mut().unwrap().compactor_bytes_copied += 1 << 32;
     c.store.as_mut().unwrap().compactor_heartbeat_age_ms = 1 << 40;
     c.store.as_mut().unwrap().cache_difficulty = (7 << 32) + 5;
     c.node.peers = 100_000;
@@ -150,6 +158,8 @@ fn a_record_is_the_gauges_and_the_differences_of_the_totals() {
     let third = recorder.record(1_800_000_102, &c, false);
     assert_eq!((third.blocks_applied, third.request_time_us), (u32::MAX, u32::MAX));
     assert_eq!((third.read_bytes, third.written_bytes, third.mlock_failures), (u32::MAX, u32::MAX, u16::MAX));
+    assert_eq!((third.store_written, third.store_compacted), (u32::MAX, u32::MAX));
+    assert_eq!(third.encode()[252..256], [0xff; 4]);
     assert_eq!((third.compactor_heartbeat_age_ms, third.cache_difficulty), (u32::MAX, 7), "the high half of the 64 bits");
     assert_eq!((third.peers, third.http_connections), (u16::MAX, u16::MAX));
     assert_eq!(recorder.seq(), 3);
@@ -181,11 +191,14 @@ fn flags_say_what_is_missing_and_what_happened_to_the_clock() {
     let r = recorder.record(101, &s2, false);
     assert_eq!(r.flags, 0);
     assert_eq!((r.store_size, r.store_written, r.read_bytes, r.op_cursor_get), (64 << 20, 0, 0, 0));
+    assert_eq!(r.store_compacted, 0, "a store that appeared: nothing to take a difference from");
     let mut s3 = s2;
     s3.process.io = Some((700, 600));
     s3.store.as_mut().unwrap().operations[0] += 9;
+    s3.store.as_mut().unwrap().compactor_bytes_copied += 77;
     let r = recorder.record(102, &s3, false);
     assert_eq!((r.read_bytes, r.written_bytes, r.op_cursor_get), (200, 0, 9));
+    assert_eq!(r.store_compacted, 77);
 
     // the same second again, an earlier second, and a step back that the sampler saw
     assert_eq!(recorder.record(102, &s3, false).flags, flags::CLOCK_BACK);

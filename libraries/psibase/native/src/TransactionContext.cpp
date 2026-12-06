@@ -16,6 +16,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <ctime>
+#include <boost/container/flat_set.hpp>
 #include <map>
 
 // Optional call profile: with PSIBASE_CALL_PROFILE set, the time spent in each
@@ -174,6 +175,18 @@ namespace psibase
       // may be reset when not currently executing.
       bool                                      altMode         = false;
       std::map<AccountNumber, ExecutionContext> altExecContexts = {};
+
+      // doc/consensus/service-count.md: the names this execution has
+      // called, and those called inside calls in another run mode (which
+      // a node applying a block does not make as the producer did: theirs
+      // is the producer's own bound and never a consensus outcome). How
+      // many each may hold is set where the execution starts.
+      boost::container::flat_set<AccountNumber> calledServices;
+      boost::container::flat_set<AccountNumber> altCalledServices;
+      std::uint32_t                             serviceLimit    = 0;
+      std::uint32_t                             altServiceLimit = 0;
+      // The limit is the chain's, on a transaction: its message names it.
+      bool serviceLimitIsChains = false;
       std::optional<Watchdog>                   watchdog;
    };
 
@@ -216,6 +229,22 @@ namespace psibase
    static void execGenesisAction(TransactionContext& self, const Action& action);
    static void execProcessTransaction(TransactionContext& self);
 
+   // The node's own transaction at the start of a block
+   // (BlockContext::callStartBlock), known by its form, so that the node
+   // that produces a block and every node that applies it know the same
+   // transaction: exactly one action, from no account, to the transaction
+   // service's `startBlock`. (The transaction service lets one such
+   // transaction run in a block and no account send one.)
+   static bool isStartOfBlock(const SignedTransaction& signedTransaction)
+   {
+      auto actions = (*signedTransaction.transaction).actions();
+      if (actions.size() != 1)
+         return false;
+      auto action = actions[0];
+      return action.sender() == AccountNumber{} && action.service() == transactionServiceNum &&
+             action.method() == MethodNumber{"startBlock"};
+   }
+
    void TransactionContext::execTransaction()
    try
    {
@@ -227,7 +256,9 @@ namespace psibase
       config           = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key());
       impl->wasmConfig = db.kvGetOrDefault<WasmConfigRow>(
           WasmConfigRow::db, WasmConfigRow::key(transactionWasmConfigTable));
-      blockContext.systemContext.setNumMemories(impl->wasmConfig.numExecutionMemories);
+      startServiceCount(!blockContext.needGenesisAction && isStartOfBlock(signedTransaction)
+                            ? ServiceCount::startOfBlock
+                            : ServiceCount::transaction);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
       if (blockContext.needGenesisAction)
@@ -246,11 +277,11 @@ namespace psibase
          execProcessTransaction(*this);
       }
 
-      // If the transaction adjusted numExecutionMemories too big for this node, then attempt
-      // to reject the transaction. It is possible for the node to go down in flames instead.
-      impl->wasmConfig = db.kvGetOrDefault<WasmConfigRow>(
-          WasmConfigRow::db, WasmConfigRow::key(transactionWasmConfigTable));
-      blockContext.systemContext.setNumMemories(impl->wasmConfig.numExecutionMemories);
+      // (Nothing is done here for a transaction that changed the limits:
+      // they were read when it started and it was held to those; the rows
+      // it wrote were checked when it wrote them, so the next execution
+      // reads values this node can honour, and the pool has room for the
+      // largest of them from the start.)
    }
    catch (const accounting::Cancelled&)
    {
@@ -321,6 +352,7 @@ namespace psibase
       ActionContext ac = {self, action, self.transactionTrace.actionTraces.back()};
       try
       {
+         self.countCall(transactionServiceNum);
          auto& ec = self.getExecutionContext(transactionServiceNum);
          ec.execProcessTransaction(ac);
          // The root returned although a service below it aborted
@@ -364,7 +396,7 @@ namespace psibase
       config           = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key());
       impl->wasmConfig = db.kvGetOrDefault<WasmConfigRow>(WasmConfigRow::db,
                                                           WasmConfigRow::key(proofWasmConfigTable));
-      blockContext.systemContext.setNumMemories(impl->wasmConfig.numExecutionMemories);
+      startServiceCount(ServiceCount::verify);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
       VerifyArgs data{
@@ -383,6 +415,7 @@ namespace psibase
       ActionContext ac = {*this, action, atrace};
       try
       {
+         countCall(action.service);
          auto& ec = getExecutionContext(action.service);
          ec.execCalled(0, ac);
          failIfAborting();
@@ -412,7 +445,10 @@ namespace psibase
       auto wasmConfigTable = dbMode.verifyOnly ? proofWasmConfigTable : transactionWasmConfigTable;
       impl->wasmConfig =
           db.kvGetOrDefault<WasmConfigRow>(WasmConfigRow::db, WasmConfigRow::key(wasmConfigTable));
-      blockContext.systemContext.setNumMemories(impl->wasmConfig.numExecutionMemories);
+      // A trial run of a transaction is counted as the transaction is.
+      startServiceCount(dbMode.verifyOnly     ? ServiceCount::verify
+                        : dbMode.isSubjective ? ServiceCount::node
+                                              : ServiceCount::transaction);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
       if (tracing) atrace.action = action;
@@ -422,6 +458,7 @@ namespace psibase
          CallProfile::Scope profile{action.service};
          auto               before = impl->executionContexts.size() + impl->altExecContexts.size();
          auto               t0     = profile.on ? CallProfile::now() : 0;
+         countCall(action.service);
          auto&              ec     = getExecutionContext(action.service);
          if (profile.on)
          {
@@ -457,6 +494,7 @@ namespace psibase
          CallProfile::Scope profile{action.service};
          auto               before = impl->executionContexts.size() + impl->altExecContexts.size();
          auto               t0     = profile.on ? CallProfile::now() : 0;
+         countCall(action.service);
          auto&              ec     = getExecutionContext(action.service);
          if (profile.on)
          {
@@ -553,13 +591,14 @@ namespace psibase
       config           = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key());
       impl->wasmConfig = db.kvGetOrDefault<WasmConfigRow>(
           WasmConfigRow::db, WasmConfigRow::key(transactionWasmConfigTable));
-      blockContext.systemContext.setNumMemories(impl->wasmConfig.numExecutionMemories);
+      startServiceCount(ServiceCount::node);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
       if (tracing) atrace.action = action;
       ActionContext ac = {*this, action, atrace};
       try
       {
+         countCall(action.service);
          auto& ec = getExecutionContext(action.service);
          ec.execServe(ac);
          failIfAborting();
@@ -588,13 +627,14 @@ namespace psibase
       config           = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key());
       impl->wasmConfig = db.kvGetOrDefault<WasmConfigRow>(
           WasmConfigRow::db, WasmConfigRow::key(transactionWasmConfigTable));
-      blockContext.systemContext.setNumMemories(impl->wasmConfig.numExecutionMemories);
+      startServiceCount(ServiceCount::node);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
       if (tracing) atrace.action = action;
       ActionContext ac = {*this, action, atrace};
       try
       {
+         countCall(action.service);
          auto& ec = getExecutionContext(action.service);
          ec.exec(ac, fn);
          failIfAborting();
@@ -609,6 +649,67 @@ namespace psibase
    catch (const accounting::Cancelled&)
    {
       throw TimeoutException{};
+   }
+
+   void TransactionContext::startServiceCount(ServiceCount kind)
+   {
+      impl->calledServices.clear();
+      impl->altCalledServices.clear();
+      impl->serviceLimitIsChains = false;
+      // Calls in another run mode inside a transaction, and executions
+      // that are the node's own (queries, callbacks to node-local
+      // services, its run queue): the node's bound.
+      //
+      // No limit is above what the row checks accept
+      // (verifyConfigRow, verifyWasmConfigRow): the pool has
+      // WasmConfigRow::executionMemorySlots slots, which is room for the
+      // execution's own services and those of the other run modes
+      // whatever the rows say.
+      auto nodeBound =
+          std::min(impl->wasmConfig.numExecutionMemories, WasmConfigRow::maxExecutionMemories);
+      impl->altServiceLimit = nodeBound;
+      switch (kind)
+      {
+         case ServiceCount::transaction:
+            impl->serviceLimit =
+                std::min(config.servicesLimit(), ConfigRow::servicesPerTransactionCeiling);
+            impl->serviceLimitIsChains = true;
+            break;
+         case ServiceCount::startOfBlock:
+            // The node's own transaction at the start of a block is not
+            // held to a number the producers set: no setting may stop it.
+            impl->serviceLimit = ConfigRow::servicesPerTransactionCeiling;
+            break;
+         case ServiceCount::verify:
+            // The chain's limit for proofs (the proof wasm configuration)
+            impl->serviceLimit = nodeBound;
+            break;
+         case ServiceCount::node:
+            impl->serviceLimit = nodeBound;
+            break;
+      }
+   }
+
+   void TransactionContext::countCall(AccountNumber service)
+   {
+      auto& called = impl->altMode ? impl->altCalledServices : impl->calledServices;
+      if (called.contains(service))
+         return;
+      auto limit = impl->altMode ? impl->altServiceLimit : impl->serviceLimit;
+      if (called.size() >= limit)
+      {
+         if (!impl->altMode && impl->serviceLimitIsChains)
+            throw std::runtime_error("service limit exceeded: at most " + std::to_string(limit) +
+                                     " services in one transaction");
+         throw std::runtime_error("exceeded maximum number of running services");
+      }
+      called.insert(service);
+   }
+
+   void TransactionContext::callDepthExceeded() const
+   {
+      throw std::runtime_error("call depth exceeded: at most " +
+                               std::to_string(config.callDepthLimit()) + " nested calls");
    }
 
    ExecutionContext& TransactionContext::getExecutionContext(AccountNumber service)
@@ -626,6 +727,14 @@ namespace psibase
       // compiling the service: the context pauses the budget around that
       // itself (BillingPause). Pausing here was paid for every service a
       // transaction calls, compiled or not.
+      //
+      // How many services an execution calls is counted at the call
+      // (countCall), not here. The pool has room for the largest limits
+      // a chain can have (WasmConfigRow::executionMemorySlots), so
+      // neither check below is one an execution can fail. They stay
+      // because the count starts again with each execution and a context
+      // is not forbidden to run more than one (the tests of the storage
+      // timeouts do): instances would then outnumber the names counted.
       check(impl->executionContexts.size() < blockContext.systemContext.executionMemories.size(),
             "exceeded maximum number of running services");
       if (impl->executionContexts.size() + impl->altExecContexts.size() >=

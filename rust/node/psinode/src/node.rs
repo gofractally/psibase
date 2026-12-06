@@ -61,6 +61,17 @@ pub struct Node {
     pub actions: VecDeque<Action>,
     /// The peers the link has told us about and that we have not closed.
     pub(crate) connected: Vec<PeerId>,
+    /// Catch-up (`blocknet::recv_block`): since when blocks of the past
+    /// have been taken in without being executed, and how many. `None`:
+    /// nothing waits.
+    pub(crate) catch_up_waiting: Option<(std::time::Instant, u32)>,
+    /// Catch-up: the fork database's `blocks_executed` and `execute_time`
+    /// before the last run, from which the pace of that run is taken.
+    pub(crate) catch_up_pace: (u64, std::time::Duration),
+    /// Catch-up: blocks that were inserted on their hash links, in order;
+    /// their signatures are settled before they are executed
+    /// (`blocknet::execute_what_waits`).
+    pub(crate) catch_up_unsettled: Vec<psibase::Checksum256>,
 
     // shortest_path_routing
     pub routing: RoutingState,
@@ -152,6 +163,9 @@ impl Node {
             chain,
             actions: VecDeque::new(),
             connected: Vec::new(),
+            catch_up_waiting: None,
+            catch_up_pace: (0, std::time::Duration::ZERO),
+            catch_up_unsettled: Vec::new(),
             routing: RoutingState::new(),
             self_: AccountNumber::default(),
             active_producers: [None, None],
@@ -283,6 +297,25 @@ impl Node {
     }
 
     fn dispatch(&mut self, peer: PeerId, message: Message) -> ForkResult<()> {
+        // Catch-up (`blocknet::recv_block`): blocks wait only for more
+        // blocks. Whatever else comes is handled after them, as it would
+        // have been had each been executed when it came (a signature of a
+        // block's state needs that state; a routing envelope is unwrapped
+        // into this function, so what it carries is covered too).
+        // (All of them: a run is executed a slice at a time, and what
+        // this message is about may be in its last slice.)
+        // Executed, not committed: the commits of a run can be owed for a
+        // while yet (`ForkDb::commit_what_the_run_asked_for`), and the
+        // commit point this message then sees is an older one, which is a
+        // true one.
+        if !matches!(message, Message::Block(_)) && (self.catch_up_waiting.is_some() || !self.catch_up_unsettled.is_empty()) {
+            loop {
+                self.execute_what_waits()?;
+                if !self.chain.more_to_execute {
+                    break;
+                }
+            }
+        }
         match message {
             // routing_base (the link consumes it; a mock link may pass it on)
             Message::Init(init) => {

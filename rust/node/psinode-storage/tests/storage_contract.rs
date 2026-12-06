@@ -1087,6 +1087,61 @@ fn durability_levels() {
 }
 
 #[test]
+fn a_store_capped_below_its_configured_size_is_told_apart_and_named_in_one_warning() {
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = MIB << 10;
+    let base = Scratch::new("capped");
+    let path = base.join("db");
+    let mut cfg = config();
+    cfg.max_bytes = GIB; // database-max-size: the store asks for 64 GiB
+    {
+        let db = Database::open(&path, &cfg, OpenMode::CreateNew).unwrap();
+        let a = db.address_space().unwrap();
+        assert_eq!((a.asked, a.granted, a.configured), (64 * GIB, 64 * GIB, GIB));
+        assert_eq!(capped_store_warning(&a), None);
+    }
+    {
+        // The system refuses anything above 20 GiB (the engine's seam, for
+        // stores opened on this thread): the store halves what it asks for.
+        // 16 GiB still hold the 1 GiB limit, so this is not the condition.
+        sal::testing_refuse_address_space_above(20 * GIB);
+        let db = Database::open(&path, &cfg, OpenMode::ReadWrite);
+        sal::testing_refuse_address_space_above(0);
+        let a = db.unwrap().address_space().unwrap();
+        assert_eq!((a.asked, a.granted), (64 * GIB, 16 * GIB));
+        assert_eq!(capped_store_warning(&a), None);
+    }
+    {
+        // Granted less than was asked and less than the configured size
+        sal::testing_refuse_address_space_above(512 * MIB);
+        let db = Database::open(&path, &cfg, OpenMode::ReadWrite);
+        sal::testing_refuse_address_space_above(0);
+        let db = db.unwrap();
+        let a = db.address_space().unwrap();
+        assert_eq!((a.asked, a.granted, a.configured), (64 * GIB, 512 * MIB, GIB));
+        // The text is the C++ node's (PsitriDatabaseTests.cpp, the case of the same name)
+        assert_eq!(
+            capped_store_warning(&a).as_deref(),
+            Some(
+                "The database is capped below its configured size: the system granted 512 MiB of \
+                 address space where 65536 MiB were asked for, and database-max-size is 1024 MiB. \
+                 It cannot grow past 512 MiB while this node runs"
+            )
+        );
+        // and the store works
+        let w = db.start_write_session();
+        let mut root = SharedRoot::null();
+        w.upsert(&mut root, b"key", b"capped").unwrap();
+        assert!(w.get(&root, b"key").unwrap().unwrap() == b"capped");
+    }
+    // Each half of the condition alone is not it
+    let info = |asked, granted, configured| AddressSpaceInfo { asked, granted, configured };
+    assert_eq!(capped_store_warning(&info(8 * GIB, 8 * GIB, 32 * GIB)), None);
+    assert_eq!(capped_store_warning(&info(8 * GIB, 4 * GIB, 4 * GIB)), None);
+    assert!(capped_store_warning(&info(8 * GIB, 4 * GIB, 4 * GIB + 1)).is_some());
+}
+
+#[test]
 fn a_full_store_refuses_the_write_tells_the_node_and_changes_nothing() {
     use std::sync::{Arc, Mutex};
     let base = Scratch::new("full");

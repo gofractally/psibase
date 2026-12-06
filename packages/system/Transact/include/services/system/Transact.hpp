@@ -303,6 +303,50 @@ namespace SystemService
       /// Sets the most history events a block may emit. As setMaxUiEvents.
       void setMaxHistoryEvents(uint32_t count);
 
+      /// Sets how deep calls between services may nest
+      ///
+      /// The depth is that of the chain of calls open at once below the
+      /// action the node started (this service's, for a transaction): a
+      /// service calling a service, itself included, and the calls the
+      /// node makes for a service. It is not the number of calls. A write
+      /// is such a call (`kvNotify`), one level below the service that
+      /// writes; and on a chain that meters storage a write that changes
+      /// how much the account stores goes two levels further (`kvNotify`
+      /// calls the resource service, whose own write is a `kvNotify`
+      /// again): a service that writes uses up to three levels below
+      /// itself. The call that would be one deeper fails, and with it
+      /// the transaction: "call depth exceeded: at most N nested calls".
+      /// The same limit holds for everything else a node runs: callbacks,
+      /// signature verification, queries.
+      ///
+      /// From `ConfigRow::callDepthFloor` to `ConfigRow::callDepthCeiling`
+      /// (14): deeper than that a trace has no encoding, and lower than
+      /// the floor the producers' own transaction that sets it could not
+      /// run again. The node refuses a row outside the range whoever
+      /// writes it. This is a consensus rule; the new limit applies from
+      /// the next transaction.
+      void setMaxCallDepth(uint32_t depth);
+
+      /// Sets how many distinct services one transaction may call
+      ///
+      /// A transaction's service count is the number of distinct service
+      /// names that receive a call while it executes: this service, the
+      /// services that authorize, meter and record the transaction, and
+      /// every service an action reaches; each once, at its first call,
+      /// whatever becomes of the call (doc/consensus/service-count.md is
+      /// the definition). A call to a service not yet counted, when the
+      /// count is at the limit, fails and with it the transaction:
+      /// "service limit exceeded: at most N services in one transaction".
+      /// Calls in RPC or callback mode are not counted.
+      ///
+      /// From `ConfigRow::servicesPerTransactionFloor` (16) to
+      /// `ConfigRow::servicesPerTransactionCeiling` (64), and no lower
+      /// than the floor plus the number of distinct services the
+      /// objective callbacks name: those are counted in every
+      /// transaction, also in the one that calls this again. This is a
+      /// consensus rule; the new limit applies from the next transaction.
+      void setMaxServicesPerTransaction(uint32_t count);
+
       /// Adds a callback that will be run whenever the trigger happens.
       /// - onTransaction is run at the end of every transaction
       /// - onBlock runs at the end of every block
@@ -317,6 +361,13 @@ namespace SystemService
       /// identical callback is already registered.
       ///
       /// The order in which callbacks are executed is unspecified.
+      ///
+      /// An objective callback runs in every transaction and the service
+      /// it names counts towards every transaction's service limit. It is
+      /// refused if the limit would then be below
+      /// `ConfigRow::servicesPerTransactionFloor` plus the number of
+      /// distinct services the objective callbacks name: raise
+      /// `maxServicesPerTransaction` first.
       void addCallback(CallbackType type, bool objective, psibase::Action action);
       /// Removes an existing callback
       void removeCallback(CallbackType type, bool objective, psibase::Action action);
@@ -430,6 +481,8 @@ namespace SystemService
                 method(setMaxBlockSize, bytes),
                 method(setMaxUiEvents, count),
                 method(setMaxHistoryEvents, count),
+                method(setMaxCallDepth, depth),
+                method(setMaxServicesPerTransaction, count),
                 method(addCallback, type, objective, action),
                 method(removeCallback, type, objective, action),
                 method(regEvIdx, service),

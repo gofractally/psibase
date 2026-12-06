@@ -236,6 +236,11 @@ namespace psibase
          // block of more than 65536 events is indexed with 32 bits.)
          check(std::uint64_t{row.maxUiEvents} + row.maxHistoryEvents <= (1u << 20),
                "maxUiEvents and maxHistoryEvents too big");
+         // The limits on calls (gofractally/psibase#2409): no deeper than
+         // a trace can be encoded, and no lower than the transaction that
+         // sets them again needs, whoever writes the row.
+         if (auto error = row.callLimitsError())
+            abortMessage(error);
       }
 
       void verifyWasmConfigRow(NativeTableNum     table,
@@ -250,6 +255,12 @@ namespace psibase
          check(key.size() == expected_key.size() &&
                    !memcmp(key.data(), expected_key.data(), key.size()),
                "WasmConfigRow has incorrect key");
+         // How many services an execution other than a transaction may
+         // call, and calls in another run mode inside a transaction: at
+         // least one, and no more than every node can give memory to
+         // (WasmConfigRow::executionMemorySlots), whoever writes the row.
+         if (auto error = row.executionMemoriesError())
+            abortMessage(error);
          // Reject an unusable execution policy while the privileged write can
          // still fail, rather than accepting a row that prevents its repair.
          // No member above the lowest absolute limit of any supported
@@ -638,6 +649,7 @@ namespace psibase
          check(remainingStack >= VMOptions::stack_usage_for_call, "stack overflow");
          remainingStack -= VMOptions::stack_usage_for_call;
          self.currentActContext->transactionContext.remainingStack = remainingStack;
+         auto callOpen = self.currentActContext->transactionContext.enterCall();
 
          Action act{
              .service = transactionServiceNum,
@@ -779,6 +791,7 @@ namespace psibase
       check(remainingStack >= VMOptions::stack_usage_for_call, "stack overflow");
       remainingStack -= VMOptions::stack_usage_for_call;
       currentActContext->transactionContext.remainingStack = remainingStack;
+      auto callOpen = currentActContext->transactionContext.enterCall();
 
       // TODO: don't unpack rawData
       check(psio::validate_strict<Action>(psio::pssz{}, data).ok(), "call: invalid data format");

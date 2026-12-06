@@ -294,7 +294,11 @@ namespace psibase
       // being executed; a rejected one is in no block.
       reportingInBlock = trace.error ? 0 : current.header.blockNum;
 
-      Action action{.sender = AccountNumber{}, .rawData = psio::to_pssz(std::tuple(id, trace))};
+      // A trace without an encoding goes to the callbacks cut: they are
+      // told the outcome whatever the trace is (psibase/trace.hpp).
+      Action action{.sender  = AccountNumber{},
+                    .rawData = packWithTrace(trace, [&](const TransactionTrace& t)
+                                             { return std::tuple(id, std::cref(t)); })};
 
       for (const auto& a : actions)
       {
@@ -549,7 +553,7 @@ namespace psibase
          speculativeCompileHook(run, time);
    }
 
-   void BlockContext::callRun(psio::pssz_view<RunRow> row,
+   bool BlockContext::callRun(psio::pssz_view<RunRow> row,
                               std::optional<std::chrono::microseconds> proofTimeout)
    {
       auto action = row.action().unpack();
@@ -641,41 +645,83 @@ namespace psibase
             usage->add(UsageField::callbackNs, time);
       }
 
+      // The continuation is what tells the service that posted the run how
+      // it ended, and what takes the row out of the queue. If it fails the
+      // row would be met again when the queue comes round and the action
+      // run again, for as long as the row is there: for a transaction's
+      // trial run, until the transaction expires, with nobody told why
+      // (gofractally/psibase#2409). So a continuation is given a second
+      // chance with the outcome alone (the token is of the outcome; a
+      // trace it could not take is cut), and if it fails again the node
+      // removes the row itself: nothing is remembered, and whoever posted
+      // the run finds no row (x-run's cancel takes that as cancelled).
+      auto continuation = [&](const TransactionTrace& result) -> std::optional<std::string>
+      {
+         TransactionTrace trace;
+         try
+         {
+            auto session = db.startWrite(writer);
+            auto token   = sha256(VerifyTokenData{
+                !result.error, row.mode(), action,
+                row.mode() == RunMode::verify ? getVerifyContextId() : Checksum256{}});
+            // Run the continuation
+            Action action{
+                .sender  = {},
+                .service = row.continuation().service(),
+                .method  = row.continuation().method(),
+                // The continuation is told the outcome whatever the trace
+                // is: one that has no encoding is cut.
+                .rawData = packWithTrace(
+                    result, [&](const TransactionTrace& t)
+                    {
+                       return std::tuple(row.id(), std::cref(t),
+                                         std::optional{std::span(token.data(), token.size())});
+                    })};
+            TransactionContext tc{*this, trx, trace, DbMode::rpc()};
+            auto&              atrace = trace.actionTraces.emplace_back();
+            auto chargeContinuation = psibase::finally{
+                [&]
+                {
+                   if (usage)
+                      usage->add(UsageField::callbackNs, tc.getBillableTime());
+                }};
+            tc.execNonTrxAction(0, action, atrace);
+            BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
+            PSIBASE_LOG(trxLogger, debug) << "async continuation " << action.service.str()
+                                          << "::" << action.method.str() << " succeeded";
+            return std::nullopt;
+         }
+         catch (std::exception& e)
+         {
+            trace.error = e.what();
+            BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
+            PSIBASE_LOG(trxLogger, warning)
+                << "async continuation " << row.continuation().service().unpack().str()
+                << "::" << row.continuation().method().unpack().str() << " failed: " << e.what();
+            return std::string{e.what()};
+         }
+      };
+      auto failed = continuation(trace);
+      if (!failed)
+         return true;
+      failed = continuation(cutTrace(trace, "was refused by the continuation of its run (" + *failed + ")"));
+      if (!failed)
+         return true;
+      PSIBASE_LOG(trxLogger, error)
+          << "async continuation " << row.continuation().service().unpack().str()
+          << "::" << row.continuation().method().unpack().str() << " of run "
+          << std::uint64_t{row.id()} << " failed with the outcome alone: the run is removed";
       try
       {
-         auto session = db.startWrite(writer);
-         auto token   = sha256(
-             VerifyTokenData{!trace.error, row.mode(), action,
-                             row.mode() == RunMode::verify ? getVerifyContextId() : Checksum256{}});
-         // Run the continuation
-         Action action{
-             .sender  = {},
-             .service = row.continuation().service(),
-             .method  = row.continuation().method(),
-             .rawData = psio::to_pssz(std::tuple(
-                 row.id(), trace, std::optional{std::span(token.data(), token.size())}))};
-         TransactionTrace   trace;
-         TransactionContext tc{*this, trx, trace, DbMode::rpc()};
-         auto&              atrace = trace.actionTraces.emplace_back();
-         auto chargeContinuation = psibase::finally{
-             [&]
-             {
-                if (usage)
-                   usage->add(UsageField::callbackNs, tc.getBillableTime());
-             }};
-         tc.execNonTrxAction(0, action, atrace);
-         BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
-         PSIBASE_LOG(trxLogger, debug) << "async continuation " << action.service.str()
-                                       << "::" << action.method.str() << " succeeded";
+         systemContext.sharedDatabase.kvRemoveSubjective(
+             *writer, RunRow::db, psio::encode(psio::key{}, runKey(row.id())));
       }
       catch (std::exception& e)
       {
-         trace.error = e.what();
-         BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
-         PSIBASE_LOG(trxLogger, warning)
-             << "async continuation " << row.continuation().service().unpack().str()
-             << "::" << row.continuation().method().unpack().str() << " failed: " << e.what();
+         PSIBASE_LOG(trxLogger, error) << "run " << std::uint64_t{row.id()}
+                                       << " could not be removed: " << e.what();
       }
+      return false;
    }
 
    void BlockContext::callTimer(psio::pssz_view<TimerRow> row)

@@ -72,6 +72,13 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
       }
       catch (const psizam::exception& e)
       {
+         // The system refused a memory its mapping or a change of
+         // protection: the node's failure, not the service's
+         // (vm::memoryReservationFailed). What a service asks for beyond
+         // its limits is refused in other words.
+         if (dynamic_cast<const psizam::wasm_bad_alloc*>(&e) &&
+             vm::isReservationFailure(e.detail()))
+            vm::memoryReservationFailed(e.detail());
          throw std::runtime_error(std::string(e.what()) + ": " + e.detail());
       }
    }
@@ -393,6 +400,7 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
       WasmCacheImpl&                                wasmCache;
       NativeVMOptions                               vmOptions;
       psizam::wasm_allocator&                       wa;
+      vm::Memory&                                   memory;
       BackendEntry                                  backend;
       std::shared_ptr<dwarf::debugger_registration> dbg;
       std::atomic<bool>                             timedOut    = false;
@@ -407,7 +415,8 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
                             transactionContext.dbMode},
             wasmCache{wasmCache},
             vmOptions{vmOptions, wasmCache.nativeArtifacts},
-            wa{memory.wa}
+            wa{memory.wa},
+            memory{memory}
       {
          auto [ca, db] = getCode(service);
 
@@ -543,6 +552,11 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
              {
                 // auto startTime = std::chrono::steady_clock::now();
                 backend.backend->set_wasm_allocator(&wa);
+                // (Initializing may map the memory anew, for a service
+                // with a 16-bit memory or after one: what other threads
+                // are shown of the slot is brought up to date whether or
+                // not it succeeds.)
+                auto shown = psibase::finally{[&] { memory.spanChanged(); }};
                 backend.backend->initialize(getAltStack(), this);
                 enter(backend.entryPoints.start, "start",
                       currentActContext->action.service.value);

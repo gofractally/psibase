@@ -26,6 +26,8 @@
 #include <tuple>
 #include <utility>
 
+#include <unistd.h>
+
 #if defined(__APPLE__)
 #include <pthread.h>
 #include <sys/qos.h>
@@ -796,16 +798,77 @@ namespace psibase
 
    // A memory slot is created before anything says which engine will use it,
    // so each engine's part is made the first time that engine needs it.
+   void vm::memoryReservationFailed(std::string_view what) noexcept
+   {
+      // Written without the allocator and without the logger: neither may
+      // be usable when the address space has run out.
+      static constexpr std::string_view head =
+          "psibase: out of address space for a service's memory (";
+      static constexpr std::string_view tail =
+          "). Every limit this node accepts into chain state is one it must be able to "
+          "honour, so this is the node's failure and not an outcome of what it was "
+          "running: the process ends. Check the address space limit (ulimit -v) and the "
+          "number of memory mappings the system allows.\n";
+      for (auto text : {head, what.substr(0, 512), tail})
+         if (::write(STDERR_FILENO, text.data(), text.size()) < 0)
+            break;
+      std::abort();
+   }
+
    struct ExecutionMemoryImpl
    {
-      std::vector<std::pair<const vm::Engine*, std::unique_ptr<vm::Memory>>> parts;
+      struct Part
+      {
+         const vm::Engine*           owner;
+         std::unique_ptr<vm::Memory> memory;
+         // What the memory had reserved when the executing thread last
+         // said (publish). Written under `mutex`, by that thread only.
+         std::span<const char> shown;
+      };
+      // By the executing thread: read freely, changed under `mutex`. By
+      // any other thread: read under `mutex`.
+      std::vector<Part> parts;
+      mutable std::mutex mutex;
 
       vm::Memory& get(const vm::Engine& engine)
       {
-         for (auto& [owner, memory] : parts)
-            if (owner == &engine)
-               return *memory;
-         return *parts.emplace_back(&engine, engine.makeMemory()).second;
+         for (auto& part : parts)
+            if (part.owner == &engine)
+               return *part.memory;
+         std::unique_ptr<vm::Memory> memory;
+         try
+         {
+            memory = engine.makeMemory();
+         }
+         catch (const std::exception& e)
+         {
+            vm::memoryReservationFailed(e.what());
+         }
+         catch (...)
+         {
+            vm::memoryReservationFailed("unknown failure");
+         }
+         memory->slot          = this;
+         memory->onSpanChanged = [](void* self)
+         { static_cast<ExecutionMemoryImpl*>(self)->publish(); };
+         auto shown = memory->span();
+         std::lock_guard lock{mutex};
+         return *parts.emplace_back(&engine, std::move(memory), shown).memory;
+      }
+
+      // The executing thread: what other threads are shown is brought up
+      // to date. The lock is taken only if a reservation changed.
+      void publish()
+      {
+         for (auto& part : parts)
+         {
+            auto now = part.memory->span();
+            if (now.data() != part.shown.data() || now.size() != part.shown.size())
+            {
+               std::lock_guard lock{mutex};
+               part.shown = now;
+            }
+         }
       }
    };
 
@@ -819,12 +882,24 @@ namespace psibase
    }
    ExecutionMemory::~ExecutionMemory() {}
 
-   std::span<const char> ExecutionMemory::span() const
+   void ExecutionMemory::appendSpans(std::vector<std::span<const char>>& out) const
    {
-      for (auto& [owner, memory] : impl->parts)
-         if (auto bytes = memory->span(); !bytes.empty())
-            return bytes;
-      return {};
+      std::lock_guard lock{impl->mutex};
+      for (const auto& part : impl->parts)
+         if (!part.shown.empty())
+            out.push_back(part.shown);
+   }
+
+   ExecutionMemories::ExecutionMemories()
+       : slots{std::make_unique<ExecutionMemory[]>(WasmConfigRow::executionMemorySlots)}
+   {
+   }
+   ExecutionMemories::ExecutionMemories(ExecutionMemories&&) noexcept            = default;
+   ExecutionMemories& ExecutionMemories::operator=(ExecutionMemories&&) noexcept = default;
+   ExecutionMemories::~ExecutionMemories()                                       = default;
+   std::size_t ExecutionMemories::size() const
+   {
+      return slots ? WasmConfigRow::executionMemorySlots : 0;
    }
 
    struct ExecutionContextImpl
@@ -842,6 +917,9 @@ namespace psibase
       impl->context = cache.engine->makeContext(transactionContext, vmOptions,
                                                 memory.impl->get(*cache.engine), *cache.cache,
                                                 service);
+      // (An engine that replaces a reservation later says so itself:
+      // vm::Memory::spanChanged.)
+      memory.impl->publish();
       impl->context->rebind(this);
    }
 

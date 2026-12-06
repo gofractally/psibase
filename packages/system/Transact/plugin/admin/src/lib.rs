@@ -112,7 +112,12 @@ impl Admin for TransactAdmin {
             .map_err(ConnectionChanged)?;
         let body = signed_tx.publish()?;
         let trace = match body {
-            BodyTypes::Json(t) => from_str::<TransactionTrace>(&t).unwrap(),
+            // A reply that is not a trace this code can read (one nested
+            // deeper than the reader allows, a newer shape) is an error to
+            // report, not a reason to trap the plugin.
+            BodyTypes::Json(t) => from_str::<TransactionTrace>(&t).map_err(|e| {
+                TransactionError(format!("The transaction's trace could not be read: {e}"))
+            })?,
             _ => {
                 return Err(TransactionError("Invalid response body".to_string()).into());
             }

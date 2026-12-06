@@ -228,7 +228,7 @@ impl Http {
                 // The first members are the node thread's own (as before
                 // phase 2); `server` is every other thread's.
                 format!(
-                    "{{\"requests\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"publicationsTaken\":{},\"headVersion\":{},\"server\":{}}}",
+                    "{{\"requests\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"publicationsTaken\":{},\"headVersion\":{},\"server\":{},\"runPool\":{}}}",
                     node.requests.get(),
                     stats.sections,
                     stats.locked_sections,
@@ -236,7 +236,8 @@ impl Http {
                     stats.direct_writes,
                     stats.publications,
                     node.system.shared_database.head_version(),
-                    thread_status.borrow().as_ref().map_or("null".to_string(), |s| s.json())
+                    thread_status.borrow().as_ref().map_or("null".to_string(), |s| s.json()),
+                    node.run_pool_json()
                 )
                 .into_bytes()
             })
@@ -269,6 +270,15 @@ impl Http {
                 None
             }
         };
+        // Test only (`crash-points`): PSINODE_RS_RUN_FAULT.
+        #[cfg(feature = "crash-points")]
+        psinode_http::run_pool::fault::arm_from_env();
+        if options.service_threads == 0 {
+            // The C++ node with 0 makes no thread for the run queue and
+            // never runs a posted run (no pushed transaction is ever
+            // tried). This node takes it as 1.
+            log::info!(target: "psinode", "service-threads = 0: one run thread is used");
+        }
         let t = &settings.threads;
         let threads = psinode_http::threads::ThreadsConfig {
             service_threads: settings.service_threads,
@@ -344,6 +354,13 @@ impl Http {
             "HTTP: {} service thread(s), {} query thread(s), inline budget {} us, clock tick {} us, queues {} (query) and {} (node), connection buffers: idle {} B, SO_SNDBUF {} B, SO_RCVBUF {} B",
             t.service_threads, t.query_workers, t.inline_budget.as_micros(), t.clock_tick().as_micros(),
             t.worker_queue, t.node_queue, t.idle_buffer, t.send_buffer, t.recv_buffer);
+        // C++ `tpool.setNumThreads(service_threads)`; here at most
+        // `MAX_RUN_WORKERS` (one thread produces blocks: `run_pool.rs`).
+        if let Some((workers, _, _)) = self.node.run_pool_counts() {
+            log::info!(target: "psinode",
+                "Run queue: {workers} worker thread(s) (service-threads = {}, at most {}) execute posted speculative and verify runs; their continuations run on the node thread",
+                t.service_threads, psinode_http::run_pool::MAX_RUN_WORKERS);
+        }
         for bound in &server.bound {
             log::info!(target: "psinode", "Listening on {bound:?}");
         }

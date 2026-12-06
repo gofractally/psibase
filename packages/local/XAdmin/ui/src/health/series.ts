@@ -119,6 +119,7 @@ export const DISK: Metric[] = [
     plain("disk-read", "Read", "bytes/s", "read_bytes", FLAG.noDiskIo),
     plain("disk-written", "Written", "bytes/s", "written_bytes", FLAG.noDiskIo),
     plain("store-written", "Synced by the store", "bytes/s", "store_written", FLAG.noStore),
+    plain("store-compacted", "Copied by the compactor", "bytes/s", "store_compacted", FLAG.noStore),
 ];
 
 export const PAGE_FAULTS = plain("page-faults", "Major page faults", "/s", "major_page_faults");
@@ -211,6 +212,20 @@ export const operationRates = (points: Point[]): KindRate[] => {
         rate: seconds ? usable.reduce((sum, p) => sum + p.mean[kind] * p.count, 0) / seconds : 0,
         peak: usable.reduce((most, p) => Math.max(most, p.max[kind]), 0),
     })).sort((a, b) => b.rate - a.rate || OPERATION_KINDS.indexOf(a.kind) - OPERATION_KINDS.indexOf(b.kind));
+};
+
+/**
+ * Write amplification over the points: bytes the store synced for each of
+ * those bytes that was not a copy by the compactor. The compactor's copies
+ * are a part of the bytes synced, but are counted when copied, not when
+ * synced, so one record can have more copied than synced: the figure is of
+ * the whole time, and there is none where nothing is left after the copies.
+ */
+export const writeAmplification = (points: Point[]): number | undefined => {
+    const usable = points.filter((p) => !(p.mean.flags & FLAG.noStore));
+    const written = usable.reduce((sum, p) => sum + p.mean.store_written * p.count, 0);
+    const compacted = usable.reduce((sum, p) => sum + p.mean.store_compacted * p.count, 0);
+    return written - compacted > 0 ? written / (written - compacted) : undefined;
 };
 
 /**

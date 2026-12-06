@@ -11,7 +11,7 @@ syncs, follows, is stopped and restarted, and is compared with them.
 
   sync_live.py --build <C++ build tree> --phase single|bad|cluster|through|kill|http|snapshot|snapshot-cluster|
                                                 peers|produce|produce-dev|produce-cft|produce-bft|
-                                                produce-peers|produce-cft-mesh|produce-bft-mesh [options]
+                                                produce-peers|produce-cft-mesh|produce-bft-mesh|run-pool [options]
 
 Phases (one chain each; run them one at a time, each under a time limit):
 
@@ -19,7 +19,11 @@ Phases (one chain each; run them one at a time, each under a time limit):
            every second, a few hundred blocks of activity. Then:
            1. catch-up: a Rust node with an empty database syncs to the head;
            2. kill and restart mid-sync: a second Rust node gets SIGTERM
-              part of the way, is restarted and resumes;
+              while it executes a block a third of the way (by its log: a
+              node that catches up publishes its head at the end of a run
+              of blocks), is restarted and resumes; a third gets SIGKILL at
+              the same point, starts again from the head it had published
+              and executes again what it had executed past it;
            3. live follow: transactions for --follow-seconds, the lag is
               sampled every second; SIGTERM and restart mid-follow;
            4. the end: everything stops at one block; the state of each
@@ -124,6 +128,14 @@ Phases (one chain each; run them one at a time, each under a time limit):
            transaction pushed to every producer that is not the leader
            (all four pairings); no connection of a Rust node may go
            silent.
+
+  run-pool The run queue's workers (`service-threads`): transfers pushed
+           at once to a Rust producer with 2 workers (service-threads = 4:
+           the run queue has at most 2), and the same ones
+           one at a time to one with 1 worker (the same answers; each in
+           exactly one block); results that arrive after the head moved;
+           an endless loop cut off on a worker while the node goes on;
+           SIGTERM with a run in flight.
 
 Every child is killed by PID however the script ends; at the end the script
 lists any process whose command line names the scratch directory and fails
@@ -477,6 +489,21 @@ class RustNode:
             time.sleep(0.25)
         raise TimeoutError('%s did not reach block %d (at %s)' % (self.name, num, last and last['head']))
 
+    def wait_accepted(self, num, timeout=300):
+        """Waits until the node has logged that it executed block `num` or
+        a later one ("Accepted block"), whether or not it has published it
+        as its head: a node that catches up executes a run of blocks before
+        its head moves. Returns the highest block executed so far."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not self.alive():
+                raise Exception('%s exited with %s' % (self.name, self.child.returncode))
+            executed = self.accepted()
+            if executed and max(executed) >= num:
+                return max(executed)
+            time.sleep(0.005)
+        raise TimeoutError('%s did not execute block %d' % (self.name, num))
+
     def stop(self, sig=signal.SIGTERM, timeout=60):
         """Sends a signal and waits. Returns the exit status."""
         if self.child is None:
@@ -722,16 +749,26 @@ class Live(cc.Capture):
                    % (s['head']['blockNum'] - 1, t_catch, s['head']['blockNum']))
         self.report['catch_up'] = {'blocks': s['head']['blockNum'] - 1, 'seconds': round(t_catch, 1)}
 
-        # ---- 4a. SIGTERM mid-sync ----
-        rs2 = RustNode(self, scenario, 'rs2', [a.socketpath]).start()
+        # ---- 4a. SIGTERM and SIGKILL mid-sync ----
+        # A node that catches up executes the blocks it is sent in runs and
+        # publishes its head at the end of a run (fork_db, "Catch-up"), so
+        # its head says nothing about where it is in a run: the signal is
+        # sent when its log shows it executing a block a third of the way
+        # to the C++ head.
         mid = max(20, target // 3)
-        s = rs2.wait_head(mid, timeout=300)
+        rs2 = RustNode(self, scenario, 'rs2', [a.socketpath]).start()
+        executing = rs2.wait_accepted(mid, timeout=300)
         code = rs2.stop(signal.SIGTERM)
         with open(rs2.outpath) as f:
             last_line = [line for line in f.read().splitlines() if line.startswith('status ')][-1]
         stopped_at = int(re.search(r'head=(\d+)', last_line).group(1))
+        executed = max(rs2.accepted())
         self.check(code == 0, 'SIGTERM mid-sync: rs2 exited with status %s at block %d (the C++ head was %d)' % (code, stopped_at, target))
-        self.check(stopped_at < target, 'the SIGTERM came mid-sync (block %d of %d)' % (stopped_at, target))
+        self.check(executing < target and stopped_at < target,
+                   'the SIGTERM came mid-sync (rs2 was executing block %d and stopped at block %d of %d)' % (executing, stopped_at, target))
+        # Stopped in good order, a node finishes the run it is in and
+        # stores where it got to: nothing it executed is lost.
+        self.check(stopped_at == executed, 'rs2 stored the last block it executed before it stopped (head %d, executed %d)' % (stopped_at, executed))
         rs2.start()
         s = rs2.wait_head(self.head(a)['blockNum'], timeout=600)
         resumed = rs2.read_heads()
@@ -739,6 +776,49 @@ class Live(cc.Capture):
                    'rs2 restarted from its stored head %s (not from genesis) and reached the C++ head %d' % (resumed[1:], s['head']['blockNum']))
         reexecuted = [n for n in rs2.accepted(rs2.log_text().split('==== start 1')[1]) if n <= stopped_at]
         self.check(not reexecuted, 'no block at or below the stored head was executed again after the restart')
+
+        # Killed, the same node loses the run it was in: it starts again from
+        # the head it last published, executes again what it had executed
+        # past that, and ends where the producer is.
+        rs2k = RustNode(self, scenario, 'rs2k', [a.socketpath]).start()
+        rs2k.wait_accepted(mid, timeout=300)
+        rs2k.stop(signal.SIGKILL)
+        executed = rs2k.accepted()
+        reached = max(executed)
+        rs2k.start()
+        s = rs2k.wait_head(self.head(a)['blockNum'], timeout=600)
+        resumed = rs2k.read_heads()
+        stored = int(resumed[1]) if len(resumed) == 2 else None
+        self.check(stored is not None and stored <= reached,
+                   'SIGKILL mid-sync: rs2k had executed up to block %d of %d; it restarted from a head it had published, block %s'
+                   % (reached, target, stored))
+        self.check(stored is not None and stored < target, 'the SIGKILL came mid-sync (the stored head is %s of %d)' % (stored, target))
+        if stored is not None:
+            again = rs2k.accepted(rs2k.log_text().split('==== start 1')[1])
+            self.check(not [n for n in again if n <= stored], 'rs2k: no block at or below the stored head was executed again after the restart')
+            lost = [n for n in executed if n > stored]
+            self.check(len(lost) > 0, 'the SIGKILL came inside a run (%d blocks executed and not yet published)' % len(lost))
+            self.check(all(n in again and again[n] == executed[n] for n in lost),
+                       'rs2k: the %d blocks it had executed past its stored head were executed again, the same blocks' % len(lost))
+        ids_a = self.cpp_ids(a)
+        self.check(s['head']['id'].upper() == ids_a.get(s['head']['blockNum']),
+                   'rs2k reached the C++ head %d with the id the C++ node logged' % s['head']['blockNum'])
+        mine = rs2k.accepted()
+        common = sorted(set(mine) & set(ids_a))
+        differ = [n for n in common if mine[n] != ids_a[n]]
+        self.check(len(common) > 0 and not differ,
+                   'rs2k: %d block ids, before and after the kill, equal to the ids the C++ producer logged at the same heights%s'
+                   % (len(common), '' if not differ else '; first difference at block %d' % differ[0]))
+        # The state: the checksums of the blocks with a scheduled snapshot
+        # are computed again after the restart and compared with the ones
+        # the C++ producer signed (a mismatch is a consensus failure).
+        st = rs2k.status()
+        self.check(st is not None and st['lastRejected'] is None and st['peersDisconnectedForError'] == 0
+                   and st['checksumsComputed'] > 0,
+                   'rs2k after the kill: rejected no block and disconnected no peer; %s state checksums computed, %s signed checksums of the C++ producer verified, no mismatch'
+                   % (st and st['checksumsComputed'], st and st['stateSignaturesVerified']))
+        code = rs2k.stop(signal.SIGTERM)
+        self.check(code == 0, 'rs2k stopped on SIGTERM with status %s' % code)
 
         # A C++ node that does not produce, for reference.
         b = self.cpp_node(cluster)
@@ -971,6 +1051,15 @@ class Live(cc.Capture):
         for n in (a, b) + ((x,) if x else ()):
             lines = complaints_before_stop[n.hostname]
             p2p = [line for line in lines if '[p2p]' in line or '[peer ' in line or '[consensus]' in line]
+            # rs2k was killed with its connection to the producer open: a
+            # write of the producer to it can end in a broken pipe, which
+            # the producer logs as a warning about that peer. One peer, and
+            # only that.
+            if n is a:
+                of_the_kill = [line for line in p2p if re.search(r'\]: (Broken pipe|Connection reset by peer)\s*$', line)]
+                if 0 < len(of_the_kill) <= 2:
+                    self.note('a: %d warning(s) about the peer that was killed (rs2k): %s' % (len(of_the_kill), of_the_kill[0].strip()[-60:]))
+                    p2p = [line for line in p2p if line not in of_the_kill]
             self.check(not p2p, 'C++ node %s logged nothing above info about a peer or consensus (%d lines above info in all)' % (n.hostname, len(lines)))
             for line in lines[:8]:
                 self.note('%s: %s' % (n.hostname, line[:260]))
@@ -1132,7 +1221,7 @@ class Live(cc.Capture):
         self.workload(a, suffix='b')
         return key1, key2
 
-    def compare_pushes(self, rs_traces, cpp_traces, rs_keys, cpp_keys, out):
+    def compare_pushes(self, rs_traces, cpp_traces, rs_keys, cpp_keys, out, sides=('the Rust producer', 'the C++ producer')):
         """Acceptance 2: the same steps pushed to the Rust producer and to
         a C++ producer (two chains booted the same way). For every step the
         last answer of each is compared: HTTP status, and the trace without
@@ -1222,7 +1311,7 @@ class Live(cc.Capture):
         if rs_order != cpp_order:
             self.note('steps only on the Rust side: %s; only on the C++ side: %s'
                       % ([n for n in rs_order if n not in cpp_steps][:6], [n for n in cpp_order if n not in rs_steps][:6]))
-        self.check(rs_order == cpp_order, 'the same %d steps pushed transactions to the Rust producer and to the C++ producer, in the same order' % len(rs_order))
+        self.check(rs_order == cpp_order, 'the same %d steps pushed transactions to %s and to %s, in the same order' % (len(rs_order), sides[0], sides[1]))
         equal, different, retries = 0, [], []
         lines = []
         row_sizes = {'rust': [], 'cpp': []}
@@ -1258,8 +1347,8 @@ class Live(cc.Capture):
             f.write('steps with a different number of attempts (retries): %s\n' % retries)
             f.write('\n'.join(lines) + '\n')
         self.check(not different and equal > 0,
-                   'the last answer of each of %d steps is the same from the Rust producer and from the C++ producer (status and trace; %d of them refused or failed transactions)%s'
-                   % (equal + len(different), failing, '' if not different else '; different: %s' % different[:6]))
+                   'the last answer of each of %d steps is the same from %s and from %s (status and trace; %d of them refused or failed transactions)%s'
+                   % (equal + len(different), sides[0], sides[1], failing, '' if not different else '; different: %s' % different[:6]))
         if retries:
             self.note('steps that were retried a different number of times (timing): %s' % retries[:8])
         # The status row's size as the pushes saw it, in push order, as
@@ -1503,8 +1592,16 @@ class Live(cc.Capture):
             # the C++). Told apart from a defect by the producer's own log:
             # it verified the checkpoint before the kill and has no
             # "Sending message: state checksum" for it.
+            # The same goes for the first block it produces after the
+            # restart: it produces at once and signs that block's
+            # checkpoint when it is irreversible, which can be before the
+            # C++ node has connected to it again (seen: signed 1 ms before
+            # the connection), and a signature is broadcast once, to
+            # whoever is connected then. So: the block of the kill and the
+            # one after it, and only where the producer's log has no
+            # sending of that signature at all.
             lost = [h for h in unverified
-                    if any(k['last_produced'] <= h + 1 <= k['read_head'] + 1 for k in kills)
+                    if any(k['last_produced'] <= h + 1 <= k['read_head'] + 2 for k in kills)
                     and not re.search(r'Sending message: state checksum: id=%08X' % h, rs_log)]
             if lost:
                 self.note('checkpoint of block %s: signed and stored by the producer, which was killed before it sent the signature (never sent, as in the C++)' % lost)
@@ -1620,6 +1717,704 @@ class Live(cc.Capture):
         except Exception as e:
             self.check(False, 'where the transactions are in the C++ producer\'s chain: %s' % str(e)[:300])
         self.save(scenario + '-ref', ref, [])
+        with open(os.path.join(out, 'report.json'), 'w') as f:
+            json.dump({'checks': self.checks, 'report': self.report}, f, indent=1, sort_keys=True, default=str)
+
+    # ---- phase: run-pool (the run queue's workers) ----------------------------
+
+    def run_pool_phase(self):
+        """The run queue's workers (`psinode-http`, `run_pool.rs`): the
+        action of a posted speculative or verify run executes on one of
+        `service-threads` worker threads, its continuation on the node
+        thread.
+
+        Chain 1, a Rust producer with service-threads = 4, which is 2
+        workers (the most the run queue has): transfers pushed all at
+        once (their runs overlap on different workers); rounds of them
+        while blocks are produced (results arrive after the head moved); an
+        endless loop pushed as a transaction (cut off on a worker at its
+        limit while the node goes on producing and answers other pushes,
+        its result delivered after the head moved);
+        SIGTERM with a run in flight, and a restart. Chain 2, a Rust
+        producer with 1 worker, booted the same way: the same transfers one
+        at a time. The answers of the two are compared, and on each chain
+        every applied transfer is in exactly one block. On chain 2 also
+        (PSINODE_RS_RUN_FAULT, a node built with `crash-points`): the
+        worker cannot start a run while rows wait behind it (all run); a
+        run panics on the worker (the node says so and stops)."""
+        import threading
+        import psibase
+        scenario = 'run-pool'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        sys.path.insert(0, os.path.join(NODE, 'psinode-http', 'live'))
+        count = 48
+
+        def pool(node):
+            return unix_get(node.socketpath, '/native/admin/rs/threads')['runPool']
+
+        def total(p, field):
+            return sum(w[field] for w in p['workers'])
+
+        def transfer(node, i, tag):
+            """(step, packed): a credit between alice and bob with a memo of its own."""
+            sender, receiver = ('alice', 'bob') if i % 2 == 0 else ('bob', 'alice')
+            trx = psibase.Transaction(node.get_tapos(), [psibase.Action(sender, 'tokens', 'credit', {
+                'token_id': 1, 'debitor': receiver, 'amount': {'value': 100 + i}, 'memo': 'pool %s %d' % (tag, i)})], [])
+            return 'transfer %d' % i, node.pack_signed_transaction(trx, [])
+
+        def push(node, step, packed, into, timeout=60):
+            """One push on a connection of its own; the entry is what
+            `record_pushes` keeps."""
+            entry = {'node': node.hostname, 'step': step, 'packed': packed.hex(), 'started': time.time()}
+            try:
+                status, _, body = http_request(node.socketpath, 'POST', '/push_transaction?wait_for=applied',
+                                               host='transact.psibase.localhost', body=packed,
+                                               content_type='application/octet-stream', timeout=timeout)
+                entry['status'] = status
+                try:
+                    entry['trace'] = json.loads(body)
+                except Exception:
+                    entry['text'] = body[:4000].decode(errors='replace')
+            except Exception as e:
+                entry['status'] = None
+                entry['text'] = 'no answer: %r' % (e,)
+            entry['answered'] = time.time()
+            into.append(entry)
+            return entry
+
+        def applied(entry):
+            return entry.get('trace') is not None and entry['trace'].get('error') is None
+
+        def at_once(node, batch):
+            entries = []
+            threads = [threading.Thread(target=push, args=(node, step, packed, entries)) for step, packed in batch]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(120)
+            return sorted(entries, key=lambda e: int(e['step'].split()[-1]))
+
+        def start(name, workers):
+            cluster = self.cluster(name)
+            node = self.rs_producer(cluster, 'a', extra=['--service-threads', str(workers)])
+            self.step('boot %s' % self.args.packages, lambda: node.boot(packages=self.args.packages), required=True)
+            self.step('root uses auth-any',
+                      lambda: node.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+            # A key and checkpoints, so that the block log can be read at
+            # the end (`create-snapshot` ends at a signed checkpoint).
+            key = self.new_key(node)
+            self.step('producer a gets a key (cft)',
+                      lambda: node.set_producers([{'name': 'a', 'auth': key}], algorithm='cft'), required=True)
+            self.step('setSnapTime 1',
+                      lambda: node.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
+            for account in ('alice', 'bob'):
+                self.step('%s takes faucet tokens' % account,
+                          lambda account=account: node.push_action(account, 'tokens', 'debit',
+                                                                   {'token_id': 1, 'creditor': 'faucet-tok',
+                                                                    'amount': {'value': 1000000000}, 'memo': ''}), required=True)
+            self.wait_blocks(node, 3)
+            # The first credit between two accounts does more than a later
+            # one (it makes their rows). One each way first, so that every
+            # transfer compared below does the same whichever of them is
+            # applied first: pushed at once, they are applied in the order
+            # their runs finish.
+            for sender, receiver in (('alice', 'bob'), ('bob', 'alice')):
+                self.step('first transfer %s to %s' % (sender, receiver),
+                          lambda sender=sender, receiver=receiver: node.push_action(
+                              sender, 'tokens', 'credit', {'token_id': 1, 'debitor': receiver,
+                                                           'amount': {'value': 10000}, 'memo': 'first'}), required=True)
+                self.wait_blocks(node, 2)
+            return cluster, node
+
+        def stop(node):
+            """Lets the last transfers get behind a signed checkpoint,
+            then SIGTERM."""
+            self.wait_blocks(node, 5)
+            code, took = self.sigterm(node)
+            node.session.close()
+            return code, took
+
+        def in_blocks(what, node, entries):
+            """Every applied transfer is in exactly one block of the
+            stopped node's chain, and no other is in any."""
+            import psio
+            snap = os.path.join(out, node.hostname + '-%s.blocks.snapshot' % what.split()[0])
+            try:
+                self.create_snapshot(node, node.dir, snap, blocks=True)
+                blocks = [value for db, key, value in read_dump(snap) if db == 3]
+                os.remove(snap)
+            except Exception as e:
+                self.check(False, '%s: its block log: %s' % (what, str(e)[:300]))
+                return
+            wrong = []
+            holding = set()
+            for entry in entries:
+                body = bytes(psio.from_pssz(psibase.SignedTransaction, bytes.fromhex(entry['packed'])).transaction)
+                found = [n for n, value in enumerate(blocks) if body in value]
+                holding.update(found)
+                if len(found) != (1 if applied(entry) else 0):
+                    wrong.append((entry['step'], len(found)))
+            self.check(not wrong and len(blocks) > 0,
+                       '%s: each of %d applied transfers is in exactly one block (they are in %d blocks of %d), and none that was not applied is in one%s'
+                       % (what, sum(1 for e in entries if applied(e)), len(holding), len(blocks), '' if not wrong else ' (not: %s)' % wrong[:6]))
+
+        # ---- chain 1: four workers ----
+        self.say('run-pool: a Rust producer with service-threads = 4 (2 workers)')
+        cluster, a = start(scenario, 4)
+        self.loop_service(a)
+        p0 = pool(a)
+        self.check(p0 is not None and p0['threads'] == 2 and len(p0['workers']) == 2,
+                   'service-threads = 4: the run queue has 2 workers, its most (%s)' % (p0 and p0['threads']))
+        self.check(p0['dispatched'] > 0 and p0['refused'] == 0,
+                   'the boot and the first transactions: %d runs executed on workers, %d failed for trying what only the node thread can do'
+                   % (p0['dispatched'], p0['refused']))
+
+        self.say('run-pool: %d transfers pushed at once' % count)
+        batch = [transfer(a, i, 'at once') for i in range(count)]
+        concurrent = at_once(a, batch)
+        p1 = pool(a)
+        ok = [e for e in concurrent if applied(e)]
+        self.check(len(concurrent) == count and len(ok) == count,
+                   '%d transfers pushed at once were all applied (%d answers, %d applied)%s'
+                   % (count, len(concurrent), len(ok),
+                      '' if len(ok) == count else ': ' + str([(e['step'], e.get('status'), (e.get('trace') or {}).get('error') or e.get('text', ''))
+                                                              for e in concurrent if not applied(e)][:3])[:500]))
+        busy = [w['executed'] - w0['executed'] for w, w0 in zip(p1['workers'], p0['workers'])]
+        self.check(all(n > 0 for n in busy) and p1['maxInFlight'] >= 2,
+                   'their runs overlapped on different workers: runs per worker %s, at most %d in flight at once' % (busy, p1['maxInFlight']))
+        self.check(p1['refused'] == 0 and total(p1, 'lockedSections') == 0 and total(p1, 'publishedSections') == 0 and total(p1, 'directWrites') == 0,
+                   'no run tried what only the node thread can do, and no worker took the write lock of the node-local databases, published them or wrote a row (%d, %d, %d, %d)'
+                   % (p1['refused'], total(p1, 'lockedSections'), total(p1, 'publishedSections'), total(p1, 'directWrites')))
+
+        self.say('run-pool: rounds of transfers while blocks are produced')
+        rounds = []
+        deadline = time.time() + 12
+        i = count
+        while time.time() < deadline:
+            rounds += at_once(a, [transfer(a, i + k, 'round') for k in range(8)])
+            i += 8
+        p2 = pool(a)
+        self.check(len(rounds) > 0 and all(applied(e) for e in rounds),
+                   '%d transfers in rounds over 12 s, while 12 blocks were produced, were all applied (%d of their results reached the node thread after the head they were started under had been replaced)'
+                   % (len(rounds), p2['headMoved'] - p1['headMoved']))
+
+        # ---- the time limit on a worker ----
+        self.say('run-pool: an endless loop on a worker')
+        looped = []
+        head0 = self.head(a)['blockNum']
+        trx = psibase.Transaction(a.get_tapos(), [psibase.Action('loopercap', 'loopercap', 'run', rawData=b'')], [])
+        loop = threading.Thread(target=push, args=(a, 'endless loop', a.pack_signed_transaction(trx, []), looped))
+        loop.start()
+        time.sleep(0.15)
+        during = []
+        mid = pool(a)
+        for k in range(3):
+            step, packed = transfer(a, i, 'during the loop')
+            i += 1
+            push(a, step, packed, during)
+        loop.join(60)
+        head1 = self.head(a)['blockNum']
+        p3 = pool(a)
+        entry = looped[0] if looped else {}
+        error = (entry.get('trace') or {}).get('error') or entry.get('text', '')
+        took = entry.get('answered', 0) - entry.get('started', 0)
+        self.check('timed out' in str(error) and total(p3, 'timeouts') == total(p2, 'timeouts') + 1 and total(p3, 'cutOff') == total(p2, 'cutOff') + 1,
+                   'an endless loop pushed as a transaction was cut off on a worker at its limit: answered after %.2f s with %r (workers: %d timeouts, %d runs cut off by the budget clock)'
+                   % (took, str(error)[:60], total(p3, 'timeouts') - total(p2, 'timeouts'), total(p3, 'cutOff') - total(p2, 'cutOff')))
+        early = [e for e in during if applied(e) and e['answered'] < entry.get('answered', 0)]
+        self.check(mid['inFlight'] >= 1 and len(early) >= 1 and head1 > head0,
+                   'while it ran (%d run in flight) the node thread was free: %d of 3 transfers pushed meanwhile were applied and answered before the loop was, and the head moved from %d to %d'
+                   % (mid['inFlight'], len(early), head0, head1))
+        self.check(p3['headMoved'] > p2['headMoved'],
+                   'the run was still executing when the head moved: it finished on the head it started under and its result was delivered on the new one (%d such results)'
+                   % (p3['headMoved'] - p2['headMoved']))
+        self.step('blocks after the endless loop', lambda: self.wait_blocks(a, 3, timeout=30), required=True)
+
+        # ---- SIGTERM with a run in flight ----
+        self.say('run-pool: SIGTERM with a run in flight')
+        stopped = []
+        trx = psibase.Transaction(a.get_tapos(), [psibase.Action('loopercap', 'loopercap', 'run', rawData=b'')], [])
+        loop = threading.Thread(target=push, args=(a, 'endless loop at the stop', a.pack_signed_transaction(trx, []), stopped, 20))
+        loop.start()
+        time.sleep(0.3)
+        flying = pool(a)['inFlight']
+        code, took = self.sigterm(a)
+        a.session.close()
+        loop.join(30)
+        self.check(flying >= 1 and code == 0 and took < 5,
+                   'SIGTERM with %d run in flight on a worker: the node exited with status %s in %.2f s' % (flying, code, took))
+        log_len = len(self.node_log(a))
+        a.start()
+        self.step('blocks after the restart', lambda: self.wait_blocks(a, 3, timeout=60), required=True)
+        after = []
+        step, packed = transfer(a, i, 'after the restart')
+        push(a, step, packed, after)
+        p4 = pool(a)
+        self.check(applied(after[0]) and p4['threads'] == 2 and p4['refused'] == 0,
+                   'after the restart the node produces and a transfer is applied through its workers (%d runs on workers, %d refused)'
+                   % (p4['dispatched'], p4['refused']))
+        code, took = stop(a)
+        self.check(code == 0, 'the node with 2 workers stops on SIGTERM (status %s, %.2f s)' % (code, took))
+        complaints = [line for line in self.rs_complaints(a) if 'run queue' in line or 'worker' in line]
+        self.check(not complaints, 'the node logged nothing above info about the run queue or a worker (%d lines)' % len(complaints))
+        for line in complaints[:5]:
+            self.note('a: ' + line[:260])
+        in_blocks('2 workers', a, concurrent + rounds + during + after)
+        shutil.copyfile(a.logpath, os.path.join(out, 'logs', 'node-2-workers.log'))
+        self.report['run_pool'] = {'after_at_once': p1, 'after_rounds': p2, 'after_loop': p3, 'after_restart': p4}
+        self.steps = []
+
+        # ---- chain 2: one worker, one push at a time ----
+        self.say('run-pool: a Rust producer with 1 worker, the same transfers one at a time')
+        cluster1, b = start(scenario + '-serial', 1)
+        q0 = pool(b)
+        self.check(q0 is not None and q0['threads'] == 1, 'service-threads = 1: the run queue has 1 worker (%s)' % (q0 and q0['threads']))
+        serial = []
+        for k in range(count):
+            step, packed = transfer(b, k, 'at once')
+            push(b, step, packed, serial)
+        q1 = pool(b)
+        self.check(all(applied(e) for e in serial) and q1['maxInFlight'] == 1 and q1['refused'] == 0
+                   and q1['workers'][0]['executed'] > q0['workers'][0]['executed'],
+                   'with one worker %d transfers pushed one at a time were all applied; the worker executed %d runs, never more than one in flight, none refused'
+                   % (len(serial), q1['workers'][0]['executed'] - q0['workers'][0]['executed']))
+        # ---- a worker that cannot start a run; a run that panics ----
+        # (PSINODE_RS_RUN_FAULT: test only, in a node built with the
+        # feature `crash-points`, as the CI's is.)
+        def restart(fault):
+            if self.running(b):
+                self.sigterm(b)
+                b.session.close()
+            b.env['PSINODE_RS_RUN_FAULT'] = fault
+            offset = len(self.node_log(b))
+            b.start()
+            self.wait_blocks(b, 3, timeout=60)
+            return offset
+        self.say('run-pool: the only worker cannot start its first run, with rows waiting behind it')
+        offset = restart('context:1')
+        held = at_once(b, [transfer(b, count + k, 'held') for k in range(6)])
+        text = self.node_log(b)[offset:]
+        refusals = re.findall(r'run queue: run \d+ on a worker: test fault: no context for this run', text)
+        q2 = pool(b)
+        self.check(len(refusals) == 1 and len(held) == 6 and all(applied(e) for e in held) and q2['inFlight'] == 0,
+                   'a worker that could not start a run (reported once: %d) left no row behind: the 6 transfers pushed at once, 5 of them waiting for the one worker, were all applied (%d), the slowest answered after %.1f s'
+                   % (len(refusals), sum(1 for e in held if applied(e)), max(e['answered'] - e['started'] for e in held)))
+        self.say('run-pool: a run panics on a worker')
+        offset = restart('panic:1')
+        lost = []
+        step, packed = transfer(b, count + 6, 'panic')
+        doomed = threading.Thread(target=push, args=(b, step, packed, lost, 30))
+        doomed.start()
+        try:
+            b.child.wait(timeout=30)
+            code = b.child.returncode
+        except subprocess.TimeoutExpired:
+            code = None
+        doomed.join(40)
+        b.session.close()
+        text = self.node_log(b)[offset:]
+        named = re.search(r'\[critical\][^\n]*run queue: worker run-0 panicked in run \d+ \([^)]*\): test fault: a panic in a run; the node stops', text)
+        self.check(code is not None and code > 0 and named is not None,
+                   'a panic in a run on a worker stops the node: exit status %s, and a critical line names the thread, the run and the panic (%s)'
+                   % (code, named.group(0)[-110:] if named else 'no such line'))
+        restart(None)
+        again = []
+        step, packed = transfer(b, count + 7, 'after the panic')
+        push(b, step, packed, again)
+        q3 = pool(b)
+        self.check(applied(again[0]) and q3['threads'] == 1 and q3['refused'] == 0,
+                   'started again, the node produces and a transfer is applied through its worker')
+        serial_all = serial + held + again
+        code, took = stop(b)
+        self.check(code == 0, 'the node with 1 worker stops on SIGTERM (status %s, %.2f s)' % (code, took))
+        in_blocks('1 worker', b, serial_all)
+        shutil.copyfile(b.logpath, os.path.join(out, 'logs', 'node-1-worker.log'))
+        self.compare_pushes(concurrent, serial, [], [], out,
+                            sides=('the node with 2 workers (%d pushes at once)' % count, 'the node with 1 worker (one push at a time)'))
+        with open(os.path.join(out, 'report.json'), 'w') as f:
+            json.dump({'checks': self.checks, 'report': self.report}, f, indent=1, sort_keys=True, default=str)
+
+    # ---- phase: call-limits (gofractally/psibase#2409) -----------------------
+
+    def call_limits_phase(self):
+        """The two limits on calls between services, on a chain a Rust node
+        produces and a C++ node follows.
+
+        A service that calls itself until it is stopped (TestService::Nest,
+        the test package `Nest`: one service under eleven names) is pushed
+        over HTTP to the Rust producer and to the C++ follower: the answer
+        is a failed transaction that names the limit, the transaction is in
+        no block, and the transactions pushed after it are applied and
+        answered. The deepest transaction the chain allows is applied with
+        its whole trace. The producers lower each limit and what was within
+        it fails. The producer is stopped and started in between. At the
+        end both nodes have the same chain and the same count of applied
+        calls."""
+        scenario = 'call-limits'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        ceiling = 14
+        depth_text = 'call depth exceeded: at most %d nested calls'
+        width_text = 'service limit exceeded: at most %d services in one transaction'
+        peers = 10
+        cluster = self.cluster(scenario)
+        b = self.cpp_node(cluster)
+        a = self.rs_producer(cluster, 'a', peers=[b.socketpath])
+        self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
+        self.step('root uses auth-any',
+                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+        self.step('install Nest',
+                  lambda: a.install(sources=[os.path.join(self.build, 'test-packages')], packages=['Nest']), required=True)
+        self.wait_blocks(a, 2)
+
+        def action_depth(trace):
+            def of(action):
+                return 1 + max((of(i['inner']['ActionTrace']) for i in action['innerTraces']
+                                if 'ActionTrace' in i['inner']), default=0)
+            return max((of(t) for t in trace['actionTraces']), default=0)
+
+        def nest(node, n, width=0, console=False):
+            """(trace, error): the answer to nest(n) pushed to `node`; a
+            push that is not answered with a trace raises."""
+            self.wait_blocks(node, 1)
+            try:
+                return node.push_action('alice', 'nest', 'nest',
+                                        {'n': n, 'print': console, 'abortAtBottom': False, 'width': width}), None
+            except psinode.TransactionError as e:
+                return e.trace, e.trace['error']
+
+        def refused(node, text, n, width=0):
+            try:
+                trace, error = nest(node, n, width)
+            except Exception as e:
+                return 'no trace: %r' % (e,)
+            if error is None:
+                return 'applied'
+            if text not in error:
+                return 'failed with %r' % error[:200]
+            if action_depth(trace) > ceiling + 1:
+                return 'a trace %d deep' % action_depth(trace)
+            return None
+
+        def runs(node, expected):
+            self.wait_blocks(node, 1)
+            try:
+                node.push_action('alice', 'nest', 'requireRuns', {'expected': expected})
+                return True
+            except Exception as e:
+                self.note('requireRuns(%d) on %s: %s' % (expected, node.hostname, str(e)[:200]))
+                return False
+
+        self.say('call-limits: the deepest transaction, and one deeper')
+        most = 0
+        while most < 20:
+            trace, error = nest(a, most + 1)
+            if error is not None:
+                break
+            most += 1
+        applied = most
+        self.check(most == 12 and depth_text % ceiling in (error or ''),
+                   'nest(%d) is the deepest applied on the Rust producer; nest(%d) fails with %r' % (most, most + 1, (error or '')[:80]))
+        trace, error = nest(a, most, console=True)
+        applied += error is None
+        self.check(error is None and action_depth(trace) == ceiling + 1,
+                   'the deepest transaction is applied and answered with its whole trace (%d action traces deep, error %r)'
+                   % (action_depth(trace), error))
+
+        self.say('call-limits: a service that recurses until stopped, on both nodes')
+        for node, name in ((a, 'the Rust producer'), (b, 'the C++ follower')):
+            bad = [(n, r) for n in (most + 1, 100, 100000) for r in [refused(node, depth_text % ceiling, n)] if r]
+            self.check(not bad, 'pushed to %s, nest(%d), nest(100) and nest(100000) are each answered with a failed transaction that names the limit%s'
+                       % (name, most + 1, '' if not bad else ': %r' % bad))
+            trace, error = nest(a, 1)
+            applied += error is None
+            self.check(error is None, 'the transaction pushed to the producer after them is applied and answered (error %r)' % (error,))
+        self.check(runs(a, applied), 'none of the refused transactions is in a block: %d calls were applied' % applied)
+
+        self.say('call-limits: the producer is stopped and started')
+        code, took = self.sigterm(a)
+        a.session.close()
+        a.start()
+        self.wait_blocks(a, 3, timeout=90)
+        r = refused(a, depth_text % ceiling, 100)
+        trace, error = nest(a, most)
+        applied += error is None
+        self.check(code == 0 and r is None and error is None,
+                   'after a restart (status %s) the node refuses nest(100) (%s) and applies nest(%d) (error %r)' % (code, r or 'refused', most, error))
+
+        self.say('call-limits: the producers lower the limits')
+        def setter(method, args, fails=False):
+            try:
+                a.push_action('transact', 'transact', method, args)
+                ok = True
+            except Exception:
+                ok = False
+            self.wait_blocks(a, 1)
+            return ok != fails
+        out_of_range = all(setter('setMaxCallDepth', {'depth': d}, fails=True) for d in (0, 7, ceiling + 1, 1000))
+        self.check(out_of_range, 'setMaxCallDepth refuses 0, 7, %d and 1000' % (ceiling + 1))
+        self.check(setter('setMaxCallDepth', {'depth': 9}), 'setMaxCallDepth(9) is applied')
+        r = [refused(node, depth_text % 9, most) for node in (a, b)]
+        trace, error = nest(a, most - 5)
+        applied += error is None
+        self.check(r == [None, None] and error is None,
+                   'with the limit at 9, nest(%d) fails on both nodes (%r) and nest(%d) is applied (error %r)' % (most, r, most - 5, error))
+        self.check(setter('setMaxCallDepth', {'depth': ceiling}), 'setMaxCallDepth(%d) is applied' % ceiling)
+        trace, error = nest(a, most)
+        applied += error is None
+        self.check(error is None, 'and nest(%d) is applied again (error %r)' % (most, error))
+
+        # (Spread over the copies, nest(0) runs in a copy and counts there:
+        # these two do not add to what `nest` itself has applied.)
+        trace, error = nest(a, peers, peers)
+        self.check(error is None, 'a transaction over %d copies of the service is applied by default (error %r)' % (peers, error))
+        out_of_range = all(setter('setMaxServicesPerTransaction', {'count': c}, fails=True) for c in (0, 15, 65, 1025))
+        self.check(out_of_range, 'setMaxServicesPerTransaction refuses 0, 15, 65 and 1025')
+        self.check(setter('setMaxServicesPerTransaction', {'count': 16}), 'setMaxServicesPerTransaction(16) is applied')
+        r = [refused(node, width_text % 16, peers, peers) for node in (a, b)]
+        trace, error = nest(a, 2, peers)
+        self.check(r == [None, None] and error is None,
+                   'with the limit at 16 it fails on both nodes (%r), and one over 2 copies is applied (error %r)' % (r, error))
+
+        self.say('call-limits: the nodes are in step')
+        self.wait_blocks(a, 4)
+        def follower_counts():
+            # (A refusal is answered by the follower itself: it says what it counts.)
+            self.wait_blocks(b, 1)
+            try:
+                b.push_action('alice', 'nest', 'requireRuns', {'expected': applied + 1})
+                return 'accepted %d' % (applied + 1)
+            except psinode.TransactionError as e:
+                return e.trace['error']
+        counted = follower_counts()
+        self.check(runs(a, applied) and 'runs=%d' % applied in counted,
+                   'both nodes count %d applied calls (the follower: %s)' % (applied, counted[-40:]))
+        num = min(self.head(a)['blockNum'], self.head(b)['blockNum'])
+        ids = [node.get_block_header(num)['previous'] for node in (a, b)]
+        self.check(ids[0] == ids[1], 'both nodes have the same chain at block %d' % num)
+        faults = ['out of bounds', 'max depth exceeded', 'panicked']
+        found = [(name, f) for name, text in (('a', self.node_log(a)), ('b', self.cpp_log(b))) for f in faults if f in text]
+        self.check(not found, 'neither log has a fault%s' % ('' if not found else ': %r' % found))
+        for node, name in ((a, 'node-a.log'), (b, 'node-b.log')):
+            shutil.copyfile(node.logpath, os.path.join(out, 'logs', name))
+        with open(os.path.join(out, 'report.json'), 'w') as f:
+            json.dump({'checks': self.checks, 'report': self.report}, f, indent=1, sort_keys=True, default=str)
+
+    # ---- phase: service-count (doc/consensus/service-count.md) ---------------
+
+    def service_count_phase(self):
+        """The service count of a transaction across the two nodes: a chain
+        a C++ node produces is executed from its first block by a Rust node,
+        and a chain a Rust node produces by a C++ node.
+
+        The same transactions are pushed to each producer (TestService::
+        Calls, the test package `Calls`: one service under 37 names that
+        makes the calls a tree describes): the widest transaction the limit
+        allows and one wider, which is refused; the widest with calls in RPC
+        mode and in callback mode inside it; and in each of those modes as
+        many services as the other modes' bound allows and one more, which
+        is refused. What each producer allowed and refused, and with which
+        words, must be equal. Then a node of the other kind, started on an
+        empty database, executes every block of the chain: it must end on
+        the producer's block, reject none, refuse the same transactions
+        itself with the same words, and have the same rows."""
+        scenario = 'service-count'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        width_text = 'service limit exceeded: at most %d services in one transaction'
+        modes_text = 'exceeded maximum number of running services'
+        limit = 20
+        names = ['calls' + c for c in 'abcdefghijklmnopqrstuvwxyz'] + ['callsa' + c for c in 'abcdefghij']
+        roots = ['callsa', 'callsb', 'callsc']
+
+        def tree(root, own, mode=None, inside=0, write=True):
+            """`root` calls own - 1 others; and, in `mode`, one that calls
+            inside - 1 more: `inside` names in that mode."""
+            def node(service, calls=(), mode='', write=False):
+                return {'service': service, 'mode': mode, 'write': write, 'abort': False, 'calls': list(calls)}
+            others = [n for n in names if n != root]
+            calls = [node(n) for n in others[:own - 1]]
+            if mode:
+                rest = list(reversed(others))
+                calls.append(node(rest[0], [node(n) for n in rest[1:inside]], mode=mode))
+            return node(root, calls, write=write)
+
+        def push(node, t):
+            """None if applied, else the error."""
+            self.wait_blocks(node, 1)
+            try:
+                node.push_action('alice', t['service'], 'run', {'node': t, 'rpc': False})
+                return None
+            except psinode.TransactionError as e:
+                return e.trace['error']
+
+        def writes(node, service):
+            self.wait_blocks(node, 1)
+            try:
+                node.push_action('alice', service, 'requireWrites', {'expected': 0xffffffff})
+                return 'accepted'
+            except psinode.TransactionError as e:
+                m = re.search(r'writes=\d+', e.trace['error'])
+                return m.group(0) if m else e.trace['error'][-80:]
+
+        def workload(a, who):
+            """What the producer allowed and refused."""
+            seen = {}
+            self.step('%s: setMaxServicesPerTransaction(%d)' % (who, limit),
+                      lambda: a.push_action('transact', 'transact', 'setMaxServicesPerTransaction', {'count': limit}), required=True)
+            self.wait_blocks(a, 1)
+            # The widest transaction the limit allows, and one wider
+            most = 0
+            error = None
+            while most < len(names):
+                error = push(a, tree(roots[0], most + 1))
+                if error is not None:
+                    break
+                most += 1
+            seen['most'] = most
+            seen['one over'] = error and (width_text % limit in error)
+            self.check(0 < most < limit and seen['one over'],
+                       '%s: with the limit at %d a transaction may call %d of the test services; one more is refused: %r'
+                       % (who, limit, most, (error or '')[-70:]))
+            for mode in ('rpc', 'callback'):
+                # At its limit, with five services in the other mode inside
+                error = push(a, tree(roots[1], most, mode, 5))
+                seen['at the limit with %s' % mode] = error
+                self.check(error is None, '%s: at the limit, with a call in %s mode to 5 more services, it is applied (error %r)' % (who, mode, error))
+                error = push(a, tree(roots[1], most + 1, mode, 5))
+                seen['over the limit with %s' % mode] = error and (width_text % limit in error)
+                self.check(seen['over the limit with %s' % mode], '%s: one over the limit, with the same call in %s mode, is refused by the limit' % (who, mode))
+                # The other modes' bound: the most services in that mode
+                inside = 0
+                error = None
+                while inside < len(names) - 2:
+                    error = push(a, tree(roots[2], 1, mode, inside + 1, write=(mode == 'rpc')))
+                    if error is not None:
+                        break
+                    inside += 1
+                seen['most in %s' % mode] = inside
+                seen['one over in %s' % mode] = error and (modes_text in error) and ('service limit exceeded' not in error)
+                self.check(0 < inside < len(names) - 2 and seen['one over in %s' % mode],
+                           '%s: a call in %s mode may reach %d services; one more is refused by the other modes\' bound: %r'
+                           % (who, mode, inside, (error or '')[-60:]))
+                # At that bound with the transaction at its limit
+                error = push(a, tree(roots[1], most, mode, inside))
+                seen['both at once in %s' % mode] = error
+                self.check(error is None, '%s: at the limit and at the bound of %s mode at once, it is applied (error %r)' % (who, mode, error))
+            self.wait_blocks(a, 3)
+            seen['writes'] = [writes(a, r) for r in roots]
+            return seen
+
+        def replayed(producer, follower, who, seen, follower_log):
+            """`follower`, of the other kind, has executed the producer's chain."""
+            self.wait_blocks(producer, 2)
+            target = self.head(producer)['blockNum']
+            deadline = time.time() + 300
+            while time.time() < deadline and (self.head(follower) or {'blockNum': 0})['blockNum'] < target:
+                time.sleep(0.5)
+            at = (self.head(follower) or {'blockNum': 0})['blockNum']
+            self.check(at >= target, '%s executed the chain from its first block to block %d (the producer was at %d)' % (who, at, target))
+            ids = [n.get_block_header(target)['previous'] for n in (producer, follower)]
+            self.check(ids[0] == ids[1], '%s has the producer\'s chain at block %d' % (who, target))
+            most = seen['most']
+            # The follower answers a refusal itself
+            error = push(follower, tree(roots[0], most + 1))
+            self.check(error is not None and width_text % limit in error,
+                       '%s itself refuses the transaction one over the limit with the same words: %r' % (who, (error or '')[-70:]))
+            for mode in ('rpc', 'callback'):
+                error = push(follower, tree(roots[2], 1, mode, seen['most in %s' % mode] + 1, write=False))
+                self.check(error is not None and modes_text in error,
+                           '%s itself refuses one over the bound of %s mode with the same words' % (who, mode))
+            theirs = [writes(follower, r) for r in roots]
+            self.check(theirs == seen['writes'] and all(w.startswith('writes=') for w in theirs),
+                       '%s has the rows the producer has (%s; the producer: %s)' % (who, theirs, seen['writes']))
+            text = follower_log()
+            bad = [line for line in text.splitlines()
+                   if 'Consensus failure' in line or 'does not match' in line or 'panicked' in line
+                   or re.search(r'\] \[(error|critical|fatal)\].*\[block\]', line)]
+            self.check(not bad, '%s rejected no block%s' % (who, '' if not bad else ': %r' % bad[:3]))
+
+        def start_of_block(producer, follower, who):
+            """An objective callback that calls 26 services, with the limit
+            at 17: the node's own transaction at the start of a block runs
+            it and is not held to the limit, so blocks go on, on the
+            producer and on the node that executes them; an ordinary
+            transaction is held to it. (Last: nothing can be pushed
+            afterwards.)"""
+            others = [n for n in names if n != roots[0]][:25]
+            node = {'service': roots[0], 'mode': '', 'write': False, 'abort': False,
+                    'calls': [{'service': n, 'mode': '', 'write': False, 'abort': False, 'calls': []} for n in others]}
+            import psibase
+            raw = psinode.ChainPackContext(producer).pack_action_data(roots[0], psibase.MethodNumber.parse('run'), {'node': node, 'rpc': False})
+            raw = raw.hex() if isinstance(raw, (bytes, bytearray)) else raw
+            callback = {'type': 0, 'objective': True,
+                        'action': {'sender': 'transact', 'service': roots[0], 'method': 'run', 'rawData': raw}}
+            for method, args in (('setMaxServicesPerTransaction', {'count': 64}), ('addCallback', callback),
+                                 ('setMaxServicesPerTransaction', {'count': 17})):
+                self.wait_blocks(producer, 1)
+                self.step('%s: %s' % (who, method), lambda: producer.push_action('transact', 'transact', method, args), required=True)
+            self.wait_blocks(producer, 2)
+            before = [self.head(n)['blockNum'] for n in (producer, follower)]
+            errors = []
+            for n in (producer, follower):
+                try:
+                    n.push_action('alice', roots[1], 'run', {'node': tree(roots[1], 1, write=False), 'rpc': False})
+                    errors.append(None)
+                except psinode.TransactionError as e:
+                    errors.append(e.trace['error'])
+            self.check(all(e is not None and width_text % 17 in e for e in errors),
+                       '%s: with an objective callback that calls 26 services and the limit at 17, an ordinary transaction is refused by the limit on both nodes (%r)'
+                       % (who, [(e or 'applied')[-60:] for e in errors]))
+            self.wait_blocks(producer, 5)
+            time.sleep(2)
+            after = [self.head(n)['blockNum'] for n in (producer, follower)]
+            self.check(all(y >= x + 4 for x, y in zip(before, after)),
+                       '%s: blocks go on, each started by the node\'s own transaction, which runs the callback above the limit: the producer %d -> %d, the node that executes them %d -> %d'
+                       % (who, before[0], after[0], before[1], after[1]))
+            num = min(after)
+            ids = [n.get_block_header(num)['previous'] for n in (producer, follower)]
+            self.check(ids[0] == ids[1], '%s: both nodes have the same chain at block %d' % (who, num))
+
+        def boot(a):
+            self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
+            self.step('root uses auth-any',
+                      lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+            self.step('install Calls',
+                      lambda: a.install(sources=[os.path.join(self.build, 'test-packages')], packages=['Calls']), required=True)
+            self.wait_blocks(a, 2)
+
+        self.say('service-count: a C++ producer; a Rust node executes its chain')
+        cluster = self.cluster(scenario + '-cpp')
+        a = self.cpp_node(cluster, 'a')
+        boot(a)
+        seen_cpp = workload(a, 'the C++ producer')
+        b = self.rs_producer(cluster, 'b', peers=[a.socketpath], producer=False)
+        replayed(a, b, 'the Rust node', seen_cpp, lambda: self.node_log(b))
+        start_of_block(a, b, 'the C++ producer')
+        for node, name in ((a, 'cpp-producer.log'), (b, 'rs-follower.log')):
+            shutil.copyfile(node.logpath, os.path.join(out, 'logs', name))
+        code, took = self.sigterm(b)
+        code, took = self.sigterm(a)
+
+        self.say('service-count: a Rust producer; a C++ node executes its chain')
+        cluster = self.cluster(scenario + '-rs')
+        d = self.cpp_node(cluster, start=False)
+        c = self.rs_producer(cluster, 'c', peers=[d.socketpath])
+        boot(c)
+        seen_rs = workload(c, 'the Rust producer')
+        d.start()
+        replayed(c, d, 'the C++ node', seen_rs, lambda: self.cpp_log(d))
+        start_of_block(c, d, 'the Rust producer')
+        for node, name in ((c, 'rs-producer.log'), (d, 'cpp-follower.log')):
+            shutil.copyfile(node.logpath, os.path.join(out, 'logs', name))
+
+        self.say('service-count: the two producers')
+        differ = sorted(k for k in set(seen_cpp) | set(seen_rs) if seen_cpp.get(k) != seen_rs.get(k))
+        self.check(not differ, 'the C++ producer and the Rust producer allowed and refused the same (%s)%s'
+                   % (', '.join('%s: %s' % (k, seen_cpp[k]) for k in ('most', 'most in rpc', 'most in callback')),
+                      '' if not differ else '; they differ in %r: %r' % (differ, [(seen_cpp.get(k), seen_rs.get(k)) for k in differ])))
+        self.report['service_count'] = {'cpp': seen_cpp, 'rs': seen_rs}
         with open(os.path.join(out, 'report.json'), 'w') as f:
             json.dump({'checks': self.checks, 'report': self.report}, f, indent=1, sort_keys=True, default=str)
 
@@ -5523,7 +6318,7 @@ def main():
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, psitest, rust/release/psibase, share/)')
     parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill', 'http', 'snapshot', 'snapshot-cluster',
                                                            'peers', 'produce', 'produce-dev', 'produce-cft', 'produce-bft',
-                                                           'produce-peers', 'produce-cft-mesh', 'produce-bft-mesh'])
+                                                           'produce-peers', 'produce-cft-mesh', 'produce-bft-mesh', 'run-pool', 'call-limits', 'service-count'])
     parser.add_argument('--psinode-rs', default=os.path.join(NODE, 'target', 'debug', 'psinode-rs'))
     parser.add_argument('--tools', default=os.path.join(NODE, 'target', 'debug'),
                         help='where ws-relay is (cargo build -p psinode-difftest --bins)')
@@ -5587,7 +6382,10 @@ def main():
          'produce-bft': live.produce_bft_phase,
          'produce-peers': live.produce_peers_phase,
          'produce-cft-mesh': live.produce_cft_mesh_phase,
-         'produce-bft-mesh': live.produce_bft_mesh_phase}[args.phase]()
+         'produce-bft-mesh': live.produce_bft_mesh_phase,
+         'run-pool': live.run_pool_phase,
+         'call-limits': live.call_limits_phase,
+         'service-count': live.service_count_phase}[args.phase]()
     except BaseException as e:
         status = 1
         print('FAILED: %r' % (e,), flush=True)

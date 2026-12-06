@@ -241,6 +241,40 @@ mod service {
         unimplemented!()
     }
 
+    /// Sets how deep calls between services may nest.
+    ///
+    /// The depth of the chain of calls open at once below the action the
+    /// node started, not the number of calls. The call that would be one
+    /// deeper fails, and with it the transaction: "call depth exceeded: at
+    /// most N nested calls". A write is a call too, and one that changes how
+    /// much the account stores uses up to three levels below the service
+    /// that writes. From `ConfigRow::CALL_DEPTH_FLOOR` (8, which the
+    /// producers' own transaction that sets it needs) to
+    /// `ConfigRow::CALL_DEPTH_CEILING` (14, deeper than which a trace has no
+    /// encoding); the node refuses a row outside that whoever writes it.
+    /// This is a consensus rule and applies from the next transaction.
+    #[action]
+    fn setMaxCallDepth(depth: u32) {
+        unimplemented!()
+    }
+
+    /// Sets how many distinct services one transaction may call.
+    ///
+    /// The count is of the distinct service names that receive a call while
+    /// the transaction executes, each once at its first call
+    /// (doc/consensus/service-count.md). A call to a service not yet
+    /// counted, at the limit, fails and with it the transaction: "service
+    /// limit exceeded: at most N services in one transaction". From
+    /// `ConfigRow::SERVICES_PER_TRANSACTION_FLOOR` (16) to
+    /// `ConfigRow::SERVICES_PER_TRANSACTION_CEILING` (64), and no lower than
+    /// the floor plus the number of distinct services the objective
+    /// callbacks name. This is a consensus rule and applies from the next
+    /// transaction.
+    #[action]
+    fn setMaxServicesPerTransaction(count: u32) {
+        unimplemented!()
+    }
+
     /// Adds a callback that will be run whenever the trigger happens.
     /// - onTransaction is run at the end of every transaction
     /// - onBlock runs at the end of every block

@@ -80,12 +80,16 @@ namespace psibase
       {
          auto prefix     = psio::encode(psio::key{}, runPrefix());
          auto search_key = psio::encode(psio::key{}, runKey(next));
+         // The queue goes round once: a row that is passed over (it is not
+         // a run row) must not be met for ever.
+         bool wrapped = false;
          while (true)
          {
             auto kv = db.kvGreaterEqualRaw(RunRow::db, search_key, prefix.size());
-            if (!kv)
+            if (!kv && !wrapped)
             {
-               kv = db.kvGreaterEqualRaw(RunRow::db, prefix, prefix.size());
+               wrapped = true;
+               kv      = db.kvGreaterEqualRaw(RunRow::db, prefix, prefix.size());
             }
             if (!kv)
             {

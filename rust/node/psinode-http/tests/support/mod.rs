@@ -364,7 +364,21 @@ impl TestNode {
     }
 
     pub fn connect(&self) -> UnixStream {
-        let stream = UnixStream::connect(&self.sock).unwrap();
+        // A unix listener's backlog is 128 here, and a test that connects
+        // faster than the node accepts (200 connects in a row while other
+        // tests load the machine) is refused when it is full: that is the
+        // test's pace, not the node's fault. Tried again for a moment.
+        let mut tries = 0;
+        let stream = loop {
+            match UnixStream::connect(&self.sock) {
+                Ok(stream) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused && tries < 500 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+                Err(e) => panic!("connect to {}: {e}", self.sock.display()),
+            }
+        };
         stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         stream.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
         stream

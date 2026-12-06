@@ -17,7 +17,11 @@ namespace psibase
    {
       SharedDatabase                   sharedDatabase;
       WasmCache                        wasmCache;
-      std::vector<ExecutionMemory>     executionMemories;
+      // The slots service instances are given: as many as an execution
+      // can ever need (WasmConfigRow::executionMemorySlots), from the
+      // start. Nothing resizes it: the node's memory statistics read it
+      // from other threads (SharedState::linearMemorySpan).
+      ExecutionMemories                executionMemories;
       std::shared_ptr<WatchdogManager> watchdogManager;
       std::shared_ptr<Sockets>         sockets;
       std::shared_ptr<Mount>           mountpoints;
@@ -52,14 +56,6 @@ namespace psibase
       // the node-local service running in it is indexing
       EventIndexer* indexerPort = nullptr;
 
-      void setNumMemories(size_t n)
-      {
-         if (n < executionMemories.size())
-            executionMemories.resize(n);
-         executionMemories.reserve(n);
-         while (n > executionMemories.size())
-            executionMemories.push_back({});
-      }
    };  // SystemContext
 
    struct SharedStateImpl;

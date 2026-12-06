@@ -1521,6 +1521,7 @@ namespace psibase::storage
       result.control_block_zones        = h.control_block_zones;
       result.compactor_heartbeat_age_ms = h.compactor_heartbeat_age_ms;
       result.bytes_written              = h.bytes_written;
+      result.compactor_bytes_copied     = h.compactor_bytes_copied;
       result.mlock_failures             = h.mlock_failures;
       result.cache_difficulty           = h.cache_difficulty;
       for (std::size_t i = 0; i < result.operations.size(); ++i)
@@ -1541,13 +1542,33 @@ namespace psibase::storage
    }
    store_sizes database::sizes() const
    {
-      // Nothing here calls set_runtime_config after the open, so the copy
-      // needs no serializing with it.
-      const auto          cfg = view->state->engine->underlying_allocator().get_runtime_config();
-      constexpr std::uint64_t mib = 1024 * 1024;
-      return {.segment_size             = sal::segment_size,
-              .compact_threshold        = cfg.compact_unpinned_unused_threshold_mb * mib,
-              .compact_threshold_pinned = cfg.compact_pinned_unused_threshold_mb * mib};
+      // The engine's health figures hold the segment size and the thresholds
+      // in force (psitri 5fa82ca0): the same passive read as health().
+      const auto h = view->state->engine->health();
+      return {.segment_size             = h.segment_bytes,
+              .compact_threshold        = h.compact_unpinned_threshold_bytes,
+              .compact_threshold_pinned = h.compact_pinned_threshold_bytes};
+   }
+   address_space_info database::address_space() const noexcept
+   {
+      const auto h = view->state->engine->health();
+      return {.asked      = h.address_space_asked_bytes,
+              .granted    = h.address_space_granted_bytes,
+              .configured = h.max_database_size_bytes};
+   }
+   std::optional<std::string> capped_store_warning(const address_space_info& a)
+   {
+      // sal/health.hpp: capped below the configured size exactly when both
+      // hold. The first alone is not that (the store asks for four times its
+      // limit), nor the second (with no limit it asks for the filesystem's
+      // capacity).
+      if (!(a.granted < a.asked && a.granted < a.configured))
+         return std::nullopt;
+      const auto mib = [](std::uint64_t bytes) { return std::to_string(bytes >> 20); };
+      return "The database is capped below its configured size: the system granted " +
+             mib(a.granted) + " MiB of address space where " + mib(a.asked) +
+             " MiB were asked for, and database-max-size is " + mib(a.configured) +
+             " MiB. It cannot grow past " + mib(a.granted) + " MiB while this node runs";
    }
    void database::on_full(std::function<void(const full_info&)> f)
    {

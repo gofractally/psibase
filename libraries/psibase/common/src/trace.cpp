@@ -330,6 +330,36 @@ namespace psibase
       return result;
    }
 
+   namespace
+   {
+      constexpr std::string_view cutTraceEnd = "its action traces are omitted.";
+   }
+
+   TransactionTrace cutTrace(const TransactionTrace& trace, std::string_view why)
+   {
+      TransactionTrace result;
+      auto&            note = result.actionTraces.emplace_back();
+      note.innerTraces.push_back(
+          {ConsoleTrace{"The trace of this transaction " + std::string{why} + ": " +
+                        std::string{cutTraceEnd}}});
+      result.error = trace.error;
+      return result;
+   }
+
+   bool isCutTrace(const TransactionTrace& trace)
+   {
+      if (trace.actionTraces.size() != 1 || trace.actionTraces[0].innerTraces.size() != 1)
+         return false;
+      auto* console = std::get_if<ConsoleTrace>(&trace.actionTraces[0].innerTraces[0].inner);
+      return console && console->console.ends_with(cutTraceEnd);
+   }
+
+   std::vector<char> packTrace(const TransactionTrace& trace)
+   {
+      return packWithTrace(trace, [](const TransactionTrace& t) -> const TransactionTrace&
+                           { return t; });
+   }
+
    void trimRawData(ActionTrace& t, size_t max)
    {
       if (t.action.rawData.size() > max)

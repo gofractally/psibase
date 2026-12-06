@@ -1,0 +1,3517 @@
+{
+ "description": "Call sequences for the service count of a transaction (doc/consensus/service-count.md). A case sets maxServicesPerTransaction and pushes its transactions in one block, in order. The test's services are the accounts callsa .. callsz (one program under 26 names) and callsnone, which has no code. Every transaction also calls services of the chain's own: some before and during its actions (the transaction service, those that authorize and meter), some after them (those that settle and record). Which those are, by name, and how many of them are counted is pinned in `chain` (before, after: the names a transaction's trace shows up to the end of its first action and those first called after its actions, in order; otherModeOnly: those of them a chain service only calls in another run mode, which are not counted; pre, post: how many are counted before and during the actions and how many more after; otherModes: how many names the chain's own services call in another run mode in every transaction, which share the other modes' bound). The test measures them with the node under test and holds the result to `chain`, so that both nodes count the same names; so that a write's are among them whatever a case does, the test puts one action of its own, which writes, before the actions of every transaction (a call to the account calls, which is not one of the test's services below). room says what the chain's limit is: 'actions': the chain's services called before and during the actions plus `limit`, so that the test's services have exactly `limit` and nothing is left for what the chain calls after; 'transaction': that plus the services the chain calls after the actions, so that a transaction with at most `limit` of the test's services is applied; 'absolute': `limit` itself. An action is a call to its service, which then makes its calls in order (mode rpc: in RPC mode, mode callback: in callback mode, each with everything inside it; a call that names a mode asks the node for it wherever it is made), then writes a row if write (the node then calls transact::kvNotify, which calls the resource service: services of the chain's own), then aborts if abort. expect.count: how many of the test's services the transaction has counted when it ends or fails (k: as many as the limit leaves them). expect.fails: the transaction fails; call is the service whose call fails (#k+1: the first of the test's services, in the order they are first called, that the limit has no room for; #post: the first service the chain calls after the actions that was not called before); why is limit, abort (the service's own abort), no code (the account has none), run mode (a call inside another run mode asked for a run mode) or other modes (the bound of the other run modes). `texts` pins the messages (%N, %C: numbers); the test cases beside the vectors (the setter, the trial run, numExecutionMemories and its range, proofs, the start of a block, objective callbacks) take their numbers and messages from `chain` and `texts` too.",
+ "chain": {
+  "before": [
+   "transact",
+   "db",
+   "vserver",
+   "accounts",
+   "cpu-limit",
+   "auth-any",
+   "diff-adj",
+   "calls"
+  ],
+  "after": [
+   "events"
+  ],
+  "otherModeOnly": [
+   "db"
+  ],
+  "pre": 7,
+  "post": 1,
+  "otherModes": 1
+ },
+ "texts": {
+  "limit": "service limit exceeded: at most %N services in one transaction",
+  "otherModes": "exceeded maximum number of running services",
+  "noCode": "unknown service account: callsnone",
+  "runMode": "Can only change run mode in a transaction",
+  "memoriesTooSmall": "numExecutionMemories too small for a service to run",
+  "memoriesTooBig": "numExecutionMemories too big",
+  "setterNeeds": "maxServicesPerTransaction must be at least %N while objective callbacks name %C services",
+  "callbackNeeds": "objective callbacks naming %C services need maxServicesPerTransaction of at least %N"
+ },
+ "cases": [
+  {
+   "name": "a service called many times counts once",
+   "room": "transaction",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "2",
+      "fails": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "a service entered again from inside its own call counts once",
+   "room": "transaction",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsa",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": [
+            {
+             "service": "callsb",
+             "mode": "",
+             "write": false,
+             "abort": false,
+             "calls": []
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "2",
+      "fails": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "the limit reached exactly",
+   "room": "transaction",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "the services the chain calls after the actions are counted too",
+   "room": "actions",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": {
+       "call": "#post",
+       "why": "limit"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "one service more than the limit",
+   "room": "actions",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsk",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": {
+       "call": "callsk",
+       "why": "limit"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "at the limit, services already counted are still called",
+   "room": "actions",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsa",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsj",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": [
+            {
+             "service": "callsc",
+             "mode": "",
+             "write": false,
+             "abort": false,
+             "calls": []
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "service": "callsa",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      },
+      {
+       "service": "callsj",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsa",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": {
+       "call": "#post",
+       "why": "limit"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "the limit counts over all the actions of a transaction",
+   "room": "actions",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      },
+      {
+       "service": "callsf",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      },
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      },
+      {
+       "service": "callsk",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": {
+       "call": "callsk",
+       "why": "limit"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "a call that fails has been counted, and ends the transaction",
+   "room": "transaction",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": true,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "2",
+      "fails": {
+       "call": "callsb",
+       "why": "abort"
+      }
+     }
+    },
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "a call to an account without code counts its name",
+   "room": "actions",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsnone",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": {
+       "call": "callsnone",
+       "why": "no code"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "a call to an account without code is refused by the limit first",
+   "room": "actions",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsnone",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": {
+       "call": "callsnone",
+       "why": "limit"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "writes: the node's calls for them name services already counted",
+   "room": "transaction",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": true,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsd",
+           "mode": "",
+           "write": true,
+           "abort": false,
+           "calls": []
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "4",
+      "fails": null
+     }
+    },
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": true,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "writes: one service more than the limit",
+   "room": "actions",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": true,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsk",
+         "mode": "",
+         "write": true,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": {
+       "call": "callsk",
+       "why": "limit"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "calls in RPC mode inside a transaction do not count",
+   "room": "transaction",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsm",
+         "mode": "rpc",
+         "write": false,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsn",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callso",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsp",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsq",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsr",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callss",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callst",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsu",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsv",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsw",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsx",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsy",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          }
+         ]
+        },
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsz",
+         "mode": "rpc",
+         "write": false,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsn",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callso",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsp",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsq",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsr",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callss",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callst",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsu",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsv",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsw",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsx",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsy",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsb",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsc",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "calls in RPC mode inside a transaction at its limit do not change where it fails",
+   "room": "actions",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsm",
+         "mode": "rpc",
+         "write": false,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsn",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callso",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsp",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsq",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsr",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callss",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callst",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsu",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsv",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsw",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsx",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsy",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          }
+         ]
+        },
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsz",
+         "mode": "rpc",
+         "write": false,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsn",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callso",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsp",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsq",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsr",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callss",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callst",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsu",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsv",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsw",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsx",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsy",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsb",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsc",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": {
+       "call": "#post",
+       "why": "limit"
+      }
+     }
+    },
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsm",
+         "mode": "rpc",
+         "write": false,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsn",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callso",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsp",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsq",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsr",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callss",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callst",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsu",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsv",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsw",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsx",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsy",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          }
+         ]
+        },
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsz",
+         "mode": "rpc",
+         "write": false,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsn",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callso",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsp",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsq",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsr",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callss",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callst",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsu",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsv",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsw",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsx",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsy",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsb",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsc",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          }
+         ]
+        },
+        {
+         "service": "callsk",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": {
+       "call": "callsk",
+       "why": "limit"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "a service called only in RPC mode is not counted",
+   "room": "transaction",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "rpc",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsk",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": null
+     }
+    },
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsk",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsk",
+         "mode": "rpc",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsl",
+         "mode": "rpc",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "a service called in RPC mode counts when it is called",
+   "room": "actions",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "rpc",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsk",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": {
+       "call": "callsb",
+       "why": "limit"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "two transactions in one block: each has its own count",
+   "room": "transaction",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": null
+     }
+    },
+    {
+     "actions": [
+      {
+       "service": "callsk",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsl",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsm",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsn",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callso",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsp",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsq",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsr",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callss",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callst",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": null
+     }
+    },
+    {
+     "actions": [
+      {
+       "service": "callsu",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsv",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsw",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsx",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsy",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsz",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsa",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "two transactions in one block: each is refused at its own limit",
+   "room": "actions",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsc",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsd",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callse",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsf",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsg",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsh",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsi",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsj",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsk",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": {
+       "call": "callsk",
+       "why": "limit"
+      }
+     }
+    },
+    {
+     "actions": [
+      {
+       "service": "callsl",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsm",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsn",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callso",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsp",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsq",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsr",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callss",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callst",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsu",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        },
+        {
+         "service": "callsv",
+         "mode": "",
+         "write": false,
+         "abort": false,
+         "calls": []
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": {
+       "call": "callsv",
+       "why": "limit"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "limit 24: one action for each of 26 services",
+   "room": "absolute",
+   "limit": 24,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsb",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsc",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsd",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callse",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsf",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsg",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsh",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsi",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsj",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsk",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsl",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsm",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsn",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callso",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsp",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsq",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsr",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callss",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callst",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsu",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsv",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsw",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsx",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsy",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsz",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      }
+     ],
+     "expect": {
+      "count": "k",
+      "fails": {
+       "call": "#k+1",
+       "why": "limit"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "limit 32, the default, with calls in RPC mode before them (the pool's message, before)",
+   "room": "absolute",
+   "limit": 32,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsz",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsa",
+         "mode": "rpc",
+         "write": false,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsb",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsc",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsd",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callse",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsf",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsg",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsh",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsi",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsj",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsk",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsl",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsm",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsn",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callso",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsp",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsq",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsr",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callss",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callst",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsb",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsc",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsd",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callse",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsf",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsg",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsh",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsi",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsj",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsk",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsl",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsm",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsn",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callso",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsp",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsq",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsr",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callss",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callst",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsu",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsv",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsw",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsx",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsy",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsz",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      }
+     ],
+     "expect": {
+      "count": "k",
+      "fails": {
+       "call": "#k+1",
+       "why": "limit"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "calls in callback mode inside a transaction do not count",
+   "room": "transaction",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsk",
+         "mode": "callback",
+         "write": false,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsl",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          },
+          {
+           "service": "callsm",
+           "mode": "",
+           "write": false,
+           "abort": false,
+           "calls": []
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "service": "callsb",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsc",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsd",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callse",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsf",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsg",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsh",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsi",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      },
+      {
+       "service": "callsj",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": []
+      }
+     ],
+     "expect": {
+      "count": "10",
+      "fails": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "a call in callback mode that asks for a run mode is refused, and its name is not counted",
+   "room": "transaction",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "callback",
+         "write": false,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsc",
+           "mode": "rpc",
+           "write": false,
+           "abort": false,
+           "calls": []
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "1",
+      "fails": {
+       "call": "callsb",
+       "why": "run mode"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "a call in RPC mode that asks for a run mode is refused, and its name is not counted",
+   "room": "transaction",
+   "limit": 10,
+   "transactions": [
+    {
+     "actions": [
+      {
+       "service": "callsa",
+       "mode": "",
+       "write": false,
+       "abort": false,
+       "calls": [
+        {
+         "service": "callsb",
+         "mode": "rpc",
+         "write": false,
+         "abort": false,
+         "calls": [
+          {
+           "service": "callsc",
+           "mode": "callback",
+           "write": false,
+           "abort": false,
+           "calls": []
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "expect": {
+      "count": "1",
+      "fails": {
+       "call": "callsb",
+       "why": "run mode"
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

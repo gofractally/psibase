@@ -77,7 +77,56 @@ pub struct TransactionTrace {
     pub error: Option<psio::pssz::RawString>,
 }
 
+/// How the note of a trace that is not all there ends: here, and in the
+/// note of a trace too large to keep (RTransact).
+const CUT_TRACE_END: &str = "its action traces are omitted.";
+
 impl TransactionTrace {
+    /// What stands for a trace that cannot be packed
+    /// (gofractally/psibase#2409): its outcome (the error, or none) and one
+    /// action trace, in nobody's name, whose console output says why the
+    /// rest is not there ("The trace of this transaction <why>: its action
+    /// traces are omitted"). C++ `cutTrace`.
+    pub fn cut(&self, why: &str) -> TransactionTrace {
+        TransactionTrace {
+            action_traces: vec![ActionTrace {
+                action: Action::default(),
+                raw_retval: Vec::new(),
+                inner_traces: vec![InnerTrace {
+                    inner: InnerTraceEnum::ConsoleTrace(ConsoleTrace {
+                        console: format!("The trace of this transaction {why}: {CUT_TRACE_END}")
+                        .into(),
+                    }),
+                }],
+                total_time: psio::time::Duration::from_ticks(0),
+                error: None,
+            }],
+            error: self.error.clone(),
+        }
+    }
+
+    /// True if this is what [`TransactionTrace::cut`] makes.
+    pub fn is_cut(&self) -> bool {
+        match self.action_traces.as_slice() {
+            [only] => match only.inner_traces.as_slice() {
+                [InnerTrace { inner: InnerTraceEnum::ConsoleTrace(c) }] => {
+                    c.console.ends_with(CUT_TRACE_END.as_bytes())
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The packed trace, or the packed [`TransactionTrace::cut`] if it has
+    /// no encoding. Cannot fail. C++ `packTrace`.
+    pub fn pack(&self) -> Vec<u8> {
+        match psio::try_to_pssz(self) {
+            Ok(bytes) => bytes,
+            Err(e) => pack_with_trace(&self.cut(&no_encoding(&e.to_string())), |t| t),
+        }
+    }
+
     /// The error as text. It is whatever the failing service passed to
     /// abort: bytes that are not UTF-8 are replaced.
     pub fn error_text(&self) -> Option<String> {
@@ -149,6 +198,36 @@ impl TransactionTrace {
             },
         )
     }
+}
+
+/// Why a trace without an encoding is cut, for [`TransactionTrace::cut`].
+fn no_encoding(error: &str) -> String {
+    format!("could not be encoded ({error})")
+}
+
+/// Packs `make(trace)` and cannot fail or panic: whether a transaction's
+/// trace has an encoding does not decide what becomes of the transaction,
+/// or of the process. A trace that has none (it nests deeper than the
+/// encoding allows, which the limit on call depth,
+/// `ConfigRow::maxCallDepth`, keeps execution from producing) is packed as
+/// [`TransactionTrace::cut`]; the outcome is kept. C++ `packWithTrace`.
+pub fn pack_with_trace<T: psio::pssz::PsszPack<psio::pssz::Pssz>>(
+    trace: &TransactionTrace,
+    make: impl Fn(TransactionTrace) -> T,
+) -> Vec<u8> {
+    let why = match psio::try_to_pssz(&make(trace.clone())) {
+        Ok(bytes) => return bytes,
+        Err(e) => e.to_string(),
+    };
+    let mut cut = trace.cut(&no_encoding(&why));
+    if let Ok(bytes) = psio::try_to_pssz(&make(cut.clone())) {
+        return bytes;
+    }
+    // The error itself has no encoding: only that there was one is left.
+    if cut.error.is_some() {
+        cut.error = Some("The transaction failed; its error cannot be encoded".to_string().into());
+    }
+    psio::try_to_pssz(&make(cut)).unwrap_or_default()
 }
 
 impl fmt::Display for TransactionTrace {

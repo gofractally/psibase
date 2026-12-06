@@ -361,7 +361,9 @@ metering").
 | `maxKeySize`, `maxValueSize` | `TransactionContext::config`, read when the context starts an entry; `kvPut`, `kvOpen`, `kvOpenAt` |
 | `maxBlockSize` | `BlockContext::start`, `check_block_size` |
 | `maxUiEvents`, `maxHistoryEvents` | `BlockContext::start`, `emit_event`; counted whether or not events are kept; rolled back when a transaction context ends failed |
-| `numExecutionMemories` | `SystemContext::execution_memories`, a counter; `get_execution_context` |
+| `numExecutionMemories` (1..64, checked when the row is written) | the limit of an execution other than a transaction and of the other run modes (`start_service_count`); `SystemContext::execution_memories` is a constant, 128 |
+| `maxCallDepth` (`ConfigRow`, optional; absent 14; 8..14) | `TransactionContext::enter_call`, from `call` and `kvNotify` before the call has a trace; "call depth exceeded: at most N nested calls" (gofractally/psibase#2409) |
+| `maxServicesPerTransaction` (`ConfigRow`, optional; absent 32; 16..64) | `TransactionContext::count_call`, at every call, before `get_execution_context`: the names called, as doc/consensus/service-count.md defines; "service limit exceeded: at most N services in one transaction" |
 | `VMOptions` | admission of stored code, instance limits, `max_stack_bytes`; `max_stack_bytes × 16 ≤ 256 MiB` when a context is made |
 | 64 handles, 4,096 bytes for a call | constants |
 | CPU time | none: only a producer applies one |
@@ -826,11 +828,34 @@ trace, token)`, the token being the hash the C++ computes
 The continuation removes the row; a row that stays is run again when the
 queue comes round (as in C++).
 
-There are no service threads: whoever owns the execution thread calls
-`run_one` between other work (`psinode-http`'s `Node::run`, told by the
-database's `run_queue` callback that a section wrote a row). `running`
-(ids being executed elsewhere) has therefore nothing in it. With
-thread-capable storage: N callers, the cursor and `running` behind a mutex.
+Whoever owns the execution thread calls `run_one` between other work
+(`psinode-http`'s `Node::run`, told by the database's `run_queue` callback
+that a section wrote a row): everything on that thread.
+
+**With workers (2026-12-05)** the queue is still the node thread's (the
+cursor and `running` need no mutex: one thread takes rows), and a row is
+run in two halves. `RunQueue::take` gives out the timer or the next row
+and marks the row running (a running row is not taken again; a row for a
+worker is left in the queue while the caller says no worker is free);
+`run_action` is the row's action and may run on another thread for a
+`speculative` or `verify` row (`runs_on_a_worker`), on that thread's own
+system context, under its time budget instead of a watchdog; its result
+(`ActionResult`: the trace and the token, made with the verify context of
+the state the action ran on) is plain data. `RunQueue::finish` runs the
+continuation with it on the node thread and reports both traces;
+`run_taken` runs a taken row or the timer whole. A run on a worker that
+tries what only the node thread can do fails with a text naming the call
+(`NOT_ON_A_WORKER`; `db.rs`, `set_needs_node_for` and `needs_node_what`);
+the list, and why no speculative or verify row can get there, is at the
+head of `run_queue.rs`. `call_run` and `run_one`
+are the two halves in a row, unchanged in what they do. The pool itself is
+`psinode-http`'s (`run_pool.rs`); the account of what a worker can touch
+and why no lock was added is in `../psinode/NOTES.md`, "The run queue's
+workers". `budget.rs`: `ThreadBudget::expire` (the node stops: the run in
+progress is cut off), the clock parks again after a timeout with nothing
+to watch instead of ticking for a while, and `resume` wakes a parked clock
+as `begin` does (a run that went on after a long compile could otherwise
+pass its limit by the rest of the clock's park, up to 500 ms).
 
 ## The watchdog and CPU limits
 

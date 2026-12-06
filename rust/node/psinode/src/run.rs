@@ -166,6 +166,16 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
     if !usage.blocks_reserved {
         log::warn!(target: "psinode", "This filesystem does not reserve blocks for the database: a full disk can end the node abruptly instead of stopping it");
     }
+    // The system refused the address space the store asked for and what it
+    // gave is less than database-max-size: said once, and the node starts
+    // (gofractally/psibase#2400).
+    if let Some(capped) = shared
+        .storage_address_space()
+        .as_ref()
+        .and_then(psinode_storage::capped_store_warning)
+    {
+        log::warn!(target: "psinode", "{capped}");
+    }
     log::info!(target: "psinode",
         "Storage engine=psitri.big sync={} read-cache=false pinned-cache-MiB=0 cache-policy=disabled (performance qualification pending)",
         settings.sync_name);
@@ -190,7 +200,6 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
                 if let Some(node) = node_context.upgrade() {
                     *context.watchdog_manager.borrow_mut() = node.watchdog_manager.borrow().clone();
                     *context.sockets.borrow_mut() = node.sockets.borrow().clone();
-                    context.set_num_memories(node.execution_memories.get());
                 }
                 Ok(context)
             })),

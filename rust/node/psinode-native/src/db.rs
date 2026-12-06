@@ -374,6 +374,8 @@ struct Local {
     /// node thread (it wrote a node-local row, named a socket of another
     /// thread, opened a connection). See [`SharedDatabase::needs_node`].
     needs_node: Cell<bool>,
+    /// What it was (the first thing since the flag was cleared).
+    needs_node_what: Cell<&'static str>,
     /// On a thread that is not the writer: the rows of `nativeSession` that
     /// are this thread's own (the rows of the sockets of the requests it is
     /// serving). Read merged over what is published, on this thread only.
@@ -394,6 +396,7 @@ impl Local {
             writer,
             stats: Cell::new(SubjectiveStats::default()),
             needs_node: Cell::new(false),
+            needs_node_what: Cell::new(""),
             thread_rows: RefCell::new(Delta::new()),
             thread_row_count: Cell::new(0),
         })
@@ -602,10 +605,23 @@ impl SharedDatabase {
     }
     pub fn clear_needs_node(&self) {
         self.local.needs_node.set(false);
+        self.local.needs_node_what.set("");
+    }
+    /// What needed the node thread, in words, if anything did since
+    /// [`SharedDatabase::clear_needs_node`]: the first such thing.
+    pub fn needs_node_what(&self) -> Option<&'static str> {
+        self.local.needs_node.get().then(|| self.local.needs_node_what.get())
     }
     /// Says that what is running needs the node thread, and gives the
     /// error to fail it with.
     pub fn set_needs_node(&self) -> Error {
+        self.set_needs_node_for("an operation of the node thread")
+    }
+    /// [`SharedDatabase::set_needs_node`], naming what it is.
+    pub fn set_needs_node_for(&self, what: &'static str) -> Error {
+        if !self.local.needs_node.get() {
+            self.local.needs_node_what.set(what);
+        }
         self.local.needs_node.set(true);
         Error::Message(NEEDS_NODE_THREAD.to_string())
     }
@@ -731,6 +747,12 @@ impl SharedDatabase {
     pub fn set_head(&self, writer: &Writer, revision: ConstRevisionPtr) -> Result<()> {
         self.imp.set_head(writer, revision)
     }
+    /// Stores `revision` under `block_id`, as the session that made it
+    /// would have (`Session::write_revision`): for a revision that was
+    /// finished without being stored (`OwnedSession::finish_revision`).
+    pub fn write_revision(&self, writer: &Writer, block_id: &Checksum256, revision: &Revision) -> Result<()> {
+        self.imp.write_revision(writer, block_id, revision)
+    }
     /// The revision stored for `block_id`, if there is one.
     pub fn get_revision(
         &self,
@@ -750,6 +772,20 @@ impl SharedDatabase {
     /// Relies on block ids sorting by height (their first four bytes are the
     /// block number, big-endian).
     pub fn remove_revisions(&self, writer: &Writer, irreversible: &Checksum256) -> Result<()> {
+        self.remove_revisions_keeping(writer, irreversible, &|_| false)
+    }
+
+    /// Rust only: [`Self::remove_revisions`], but a revision above
+    /// `irreversible` that `keep` names stays though the revision it builds
+    /// on is not stored. That rule finds the forks that died; after a
+    /// catch-up (`fork_db`), a block of the one chain also builds on a block
+    /// whose state was never stored, and the caller knows which those are.
+    pub fn remove_revisions_keeping(
+        &self,
+        writer: &Writer,
+        irreversible: &Checksum256,
+        keep: &dyn Fn(&Checksum256) -> bool,
+    ) -> Result<()> {
         let imp = &self.imp;
         imp.owns(writer)?;
         let native_subjective = self.get_native_subjective(DbId::NativeSubjective);
@@ -815,12 +851,15 @@ impl SharedDatabase {
                 let Some(head) = &status.head else {
                     return fail("Status row is missing head information in fork");
                 };
-                if !writer.get_into(
-                    &proposed,
-                    &revision_by_id(&head.header.previous),
-                    None,
-                    None,
-                )? {
+                let id: Checksum256 = key[1..].try_into().expect("checked");
+                if !keep(&id)
+                    && !writer.get_into(
+                        &proposed,
+                        &revision_by_id(&head.header.previous),
+                        None,
+                        None,
+                    )?
+                {
                     writer.remove(&mut proposed, &key)?;
                 }
                 key.push(0);
@@ -899,7 +938,7 @@ impl SharedDatabase {
             // stay in the thread; anything else is the node thread's.
             let socket_prefix = psio::to_key(&psibase::socket_prefix());
             if db != DbId::NativeSession || writes.iter().any(|w| !w.key.starts_with(&socket_prefix)) {
-                return Err(self.set_needs_node());
+                return Err(self.set_needs_node_for("a write of a native node-local row"));
             }
             let mut rows = self.local.thread_rows.borrow_mut();
             let mut count = self.local.thread_row_count.get();
@@ -1011,6 +1050,11 @@ impl SharedDatabase {
     pub fn store_sizes(&self) -> Option<storage::StoreSizes> {
         self.imp.trie.store_sizes()
     }
+    /// What the store asked for and was given at this open
+    /// (`storage::Database::address_space`). C++ `storageAddressSpace`.
+    pub fn storage_address_space(&self) -> Option<storage::AddressSpaceInfo> {
+        self.imp.trie.address_space()
+    }
     /// The sync level the store was opened with (`database-sync`).
     pub fn sync(&self) -> storage::Durability {
         self.imp.trie.sync()
@@ -1063,6 +1107,10 @@ struct DatabaseImpl {
     frames: Vec<Frame>,
 
     temporary_db: DbPtr,
+    // The most bytes of changes one chain database may hold in this
+    // session before a write fails (`Database::set_change_limit`): a
+    // speculative run's bound, the same on every thread.
+    change_limit: Option<u64>,
     // On a thread that is not the writer (`detached`) nothing can be written
     // to the store, not even a tree no root refers to. There `temporary`
     // is these changes over an empty tree, with a mark per section level
@@ -1094,6 +1142,15 @@ struct DatabaseImpl {
 /// The changes of one database are folded into its tree early once they hold
 /// this much.
 const FOLD_BYTES: u64 = 256 << 20;
+
+/// The most bytes of changes to one chain database a speculative run may
+/// hold (`Database::set_change_limit`): what the early fold bounded on the
+/// node thread before speculative runs had a limit of their own. Far more
+/// than a transaction that fits a block writes.
+pub const SPECULATIVE_CHANGE_LIMIT: u64 = FOLD_BYTES;
+
+/// How a write fails that goes over [`Database::set_change_limit`].
+pub const CHANGE_LIMIT_EXCEEDED: &str = "the run changed more of the chain's state than a speculative run may hold";
 
 /// Chain databases keep their changes aside; node-local ones are edited as
 /// trees.
@@ -1204,7 +1261,7 @@ impl DatabaseImpl {
     fn fold(&mut self, all: bool) -> Result<()> {
         if self.detached && self.pending.iter().any(|changes| !changes.empty()) {
             // Trees are made by the writer: the node thread's.
-            return Err(self.shared.set_needs_node());
+            return Err(self.shared.set_needs_node_for("making trees of changes to the chain's state"));
         }
         let session = self.write_session()?.clone();
         for i in 0..NUM_CHAIN_DATABASES {
@@ -1322,6 +1379,18 @@ impl DatabaseImpl {
             .imp
             .write_revision(self.write_session()?, block_id, &rev)?;
         self.base_revision = rev;
+        self.end_write();
+        Ok(self.base_revision.clone())
+    }
+    /// Rust only: `write_revision` without storing the revision under a
+    /// block id (catch-up, `fork_db`: the block is already irreversible and
+    /// the state moves on; `SharedDatabase::write_revision` stores it later
+    /// if it is to be kept).
+    fn finish_revision(&mut self) -> Result<ConstRevisionPtr> {
+        check(self.write_session.is_some(), "writeSession is missing")?;
+        check(self.writing && self.frames.is_empty(), "not final commit")?;
+        self.fold(true)?;
+        self.base_revision = Arc::new(self.work.clone_revision());
         self.end_write();
         Ok(self.base_revision.clone())
     }
@@ -1536,7 +1605,7 @@ impl DatabaseImpl {
     fn socket_enable_p2p(&mut self, socket: i32, sockets: &Sockets) -> Result<i32> {
         if self.detached {
             // A peer connection is the node thread's.
-            return Err(self.shared.set_needs_node());
+            return Err(self.shared.set_needs_node_for("socketEnableP2P"));
         }
         let callbacks = self.shared.get_callbacks();
         let Some(connect) = callbacks.as_ref().and_then(|c| c.socket_p2p.as_deref()) else {
@@ -1670,6 +1739,15 @@ impl OwnedSession {
         self.db = None;
         Ok(result)
     }
+    /// See `DatabaseImpl::finish_revision`.
+    pub fn finish_revision(mut self) -> Result<ConstRevisionPtr> {
+        let Some(db) = self.db.clone() else {
+            return fail("Session ended; can not create revision");
+        };
+        let result = db.imp.borrow_mut().finish_revision()?;
+        self.db = None;
+        Ok(result)
+    }
 }
 impl Drop for OwnedSession {
     fn drop(&mut self) {
@@ -1684,6 +1762,7 @@ impl Database {
         Database {
             imp: RefCell::new(DatabaseImpl {
                 detached: !shared.is_writer(),
+                change_limit: None,
                 temp_pending: Delta::new(),
                 shared,
                 base_revision: revision,
@@ -1904,16 +1983,24 @@ impl Database {
             // No store work happens here, but every storage call is a point
             // where an exhausted budget stops the caller.
             accounting::check()?;
+            let limit = imp.change_limit;
             let changes = &mut imp.pending[db as usize];
             changes.put(key, value)?;
-            if changes.bytes() > FOLD_BYTES {
+            if limit.is_some_and(|limit| changes.bytes() > limit) {
+                return fail(CHANGE_LIMIT_EXCEEDED);
+            }
+            // (Folding early only bounds memory. A thread that is not the
+            // writer makes no trees and drops its changes with the
+            // session, so there they stay aside whatever their size: a
+            // run on such a thread never fails for having written much.)
+            if changes.bytes() > FOLD_BYTES && !imp.detached {
                 imp.fold(false)?;
             }
         } else if imp.detached {
             if db == DbId::Temporary {
                 imp.temp_pending.put(key, value)?;
             } else {
-                return Err(imp.shared.set_needs_node());
+                return Err(imp.shared.set_needs_node_for("kvPut to a node-local database"));
             }
         } else {
             session.upsert(imp.db_root_mut(db), key, value)?;
@@ -1937,7 +2024,7 @@ impl Database {
             if db == DbId::Temporary {
                 imp.temp_pending.erase(key);
             } else {
-                return Err(imp.shared.set_needs_node());
+                return Err(imp.shared.set_needs_node_for("kvRemove from a node-local database"));
             }
         } else {
             session.remove(imp.db_root_mut(db), key)?;
@@ -2067,6 +2154,17 @@ impl Database {
             + Default,
     {
         Ok(self.kv_get(db, key)?.unwrap_or_default())
+    }
+
+    /// From now on a write that leaves one chain database with more than
+    /// `limit` bytes of changes kept aside in this session fails
+    /// ([`CHANGE_LIMIT_EXCEEDED`]). `None`: no limit (a block). What a
+    /// speculative run is given ([`SPECULATIVE_CHANGE_LIMIT`]): its changes
+    /// are never written, so nothing else bounds what it holds in memory
+    /// but its time limit; the bound and the failure are the same on the
+    /// node thread and on a worker.
+    pub fn set_change_limit(&self, limit: Option<u64>) {
+        self.imp.borrow_mut().change_limit = limit;
     }
 
     pub fn set_callback_flags(&self, flags: CallbackFlags) {

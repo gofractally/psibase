@@ -24,6 +24,8 @@
 #include <psibase/db.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psio/key.hpp>
+// The engine's test seam for a system that refuses address space
+#include <sal/block_allocator.hpp>
 #include <thread>
 using namespace psibase;
 namespace
@@ -1280,6 +1282,59 @@ TEST_CASE("psitri node files remain outside the identified native store", "[stor
    };
    CHECK(read(path / "config") == "database-cache-policy = disabled\n");
    CHECK(read(path / "node.log") == "existing node log\n");
+}
+
+TEST_CASE("a store capped below its configured size is told apart and named in one warning",
+          "[storage][psitri]")
+{
+   constexpr std::uint64_t MiB = std::uint64_t{1} << 20, GiB = MiB << 10;
+   using psibase::storage::capped_store_warning;
+   auto path        = directory("capped");
+   auto bounded     = config;
+   bounded.max_bytes = GiB;  // database-max-size: the store asks for 64 GiB
+   {
+      SharedDatabase db(path, bounded, psibase::storage::open_mode::create);
+      const auto     a = db.storageAddressSpace();
+      CHECK(a.asked == 64 * GiB);
+      CHECK(a.granted == 64 * GiB);
+      CHECK(a.configured == GiB);
+      CHECK_FALSE(capped_store_warning(a));
+   }
+   {
+      // The system refuses anything above 20 GiB (the engine's seam, for
+      // stores opened on this thread): the store halves what it asks for.
+      // 16 GiB still hold the 1 GiB limit, so this is not the condition.
+      sal::block_allocator::testing_refuse_address_space_above(20 * GiB);
+      SharedDatabase db(path, bounded, psibase::storage::open_mode::read_write);
+      sal::block_allocator::testing_refuse_address_space_above(0);
+      const auto a = db.storageAddressSpace();
+      CHECK(a.asked == 64 * GiB);
+      CHECK(a.granted == 16 * GiB);
+      CHECK_FALSE(capped_store_warning(a));
+   }
+   {
+      // Granted less than was asked and less than the configured size
+      sal::block_allocator::testing_refuse_address_space_above(512 * MiB);
+      SharedDatabase db(path, bounded, psibase::storage::open_mode::read_write);
+      sal::block_allocator::testing_refuse_address_space_above(0);
+      const auto a = db.storageAddressSpace();
+      CHECK(a.asked == 64 * GiB);
+      CHECK(a.granted == 512 * MiB);
+      CHECK(a.configured == GiB);
+      const auto warning = capped_store_warning(a);
+      REQUIRE(warning);
+      CHECK(*warning ==
+            "The database is capped below its configured size: the system granted 512 MiB of "
+            "address space where 65536 MiB were asked for, and database-max-size is 1024 MiB. "
+            "It cannot grow past 512 MiB while this node runs");
+      // and the store works
+      auto writer = db.createWriter();
+      CHECK(revision(db, writer, blockId(1), Checksum256{}, "capped"));
+   }
+   // Each half of the condition alone is not it
+   CHECK_FALSE(capped_store_warning({.asked = 8 * GiB, .granted = 8 * GiB, .configured = 32 * GiB}));
+   CHECK_FALSE(capped_store_warning({.asked = 8 * GiB, .granted = 4 * GiB, .configured = 4 * GiB}));
+   CHECK(capped_store_warning({.asked = 8 * GiB, .granted = 4 * GiB, .configured = 4 * GiB + 1}));
 }
 
 TEST_CASE("psitri refuses prior root-level storage layouts before creating state",

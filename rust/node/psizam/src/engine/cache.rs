@@ -443,10 +443,11 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
             return Err(CallError::Engine("vmVersion is not supported".into()));
         };
         if compiled.poolless {
-            return self
-                .runtimes
-                .unpooled(profile)
-                .instantiate(&compiled.module, host(), limits);
+            return node_failure(
+                self.runtimes
+                    .unpooled(profile)
+                    .instantiate(&compiled.module, host(), limits),
+            );
         }
         match self
             .runtimes
@@ -457,13 +458,45 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
                 let Some(module) = self.unpooled(key, profile, &compiled.module) else {
                     return Err(CallError::Instantiation(message));
                 };
-                self.runtimes
-                    .unpooled(profile)
-                    .instantiate(&module, host(), limits)
+                node_failure(
+                    self.runtimes
+                        .unpooled(profile)
+                        .instantiate(&module, host(), limits),
+                )
             }
             other => other,
         }
     }
+}
+
+/// Whether an engine's message says that the system refused it address
+/// space or a change of protection (C++ `vm::isReservationFailure`). What a
+/// module asks for beyond the chain's limits is refused in other words and
+/// is the module's failure.
+pub fn is_reservation_failure(message: &str) -> bool {
+    message.contains("mmap failed") || message.contains("mprotect failed")
+}
+
+/// The engine without a pool maps a memory for each instance. If the system
+/// refuses the mapping the node has failed, not the service, and it is never
+/// an outcome of what was running: every limit a node accepts into chain
+/// state is one it must be able to honour
+/// (`WasmConfigRow::EXECUTION_MEMORY_SLOTS`). The process ends (C++
+/// `vm::memoryReservationFailed`).
+fn node_failure<I>(outcome: Result<I, CallError>) -> Result<I, CallError> {
+    if let Err(CallError::Instantiation(message)) = &outcome {
+        if is_reservation_failure(message) {
+            eprintln!(
+                "psibase: out of address space for a service's memory ({message}). Every limit \
+                 this node accepts into chain state is one it must be able to honour, so this \
+                 is the node's failure and not an outcome of what it was running: the process \
+                 ends. Check the address space limit (ulimit -v) and the number of memory \
+                 mappings the system allows."
+            );
+            std::process::abort();
+        }
+    }
+    outcome
 }
 
 /// The key of a stored artifact: everything that determines the compiled

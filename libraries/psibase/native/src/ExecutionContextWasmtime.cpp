@@ -639,8 +639,25 @@ namespace psibase::vm_wasmtime
              .max_memory_bytes   = std::uint64_t(vmOptions.max_pages) * 65536,
              .max_table_elements = vmOptions.max_table_elements,
          };
+         // The engine without a pool maps a memory for each instance. If
+         // the system refuses the mapping, the node has failed, not the
+         // service (vm::memoryReservationFailed).
+         auto unpooled = [&]
+         {
+            try
+            {
+               instance.emplace(runtimes(cache.debug).unpooled(floatProfile), *module, *this,
+                                limits);
+            }
+            catch (const wt::instantiation_error& e)
+            {
+               if (vm::isReservationFailure(e.what()))
+                  vm::memoryReservationFailed(e.what());
+               throw;
+            }
+         };
          if (poolless)
-            instance.emplace(runtimes(cache.debug).unpooled(floatProfile), *module, *this, limits);
+            unpooled();
          else
             try
             {
@@ -655,8 +672,7 @@ namespace psibase::vm_wasmtime
             // reports why none can be created.
             module = cache.unpooled(code.codeHash, vmOptions, code.vmVersion, floatProfile,
                                     *module);
-            instance.emplace(runtimes(cache.debug).unpooled(floatProfile), *module, *this,
-                             limits);
+            unpooled();
          }
          {
             std::lock_guard lock{interruptMutex};

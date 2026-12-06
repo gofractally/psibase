@@ -25,13 +25,63 @@
 //! # Threads
 //!
 //! The C++ runs these on `--service-threads` threads (`WasmThreadPool`),
-//! each with its own system context, woken through a condition variable.
-//! Here there is one execution thread: [`RunQueue::run_one`] runs at most
-//! one item and says when to look again, and the node's executor calls it
-//! between other work. `running` (the ids being executed on other threads)
-//! has therefore nothing in it. With thread-capable storage the pool comes
-//! back as N executors each calling `run_one` with a shared `next` and
-//! `running` behind the mutex the C++ has.
+//! each with its own system context, woken through a condition variable;
+//! the row's action and its continuation run on the same thread, and what
+//! they do to the node-local databases is serialized by those databases'
+//! mutex.
+//!
+//! Here the node-local databases have one writer, the node thread, and the
+//! queue is the node thread's: it takes the rows ([`RunQueue::take`]), so
+//! the cursor and the set of running ids need no lock. A row is run in two
+//! halves:
+//!
+//! * [`run_action`]: the row's action. For a `speculative` or a `verify`
+//!   row it writes nothing that outlives it (a speculative run is on empty
+//!   node-local databases that are thrown away, a proof reads no database)
+//!   and so it can run on any thread that has a system context of its own,
+//!   on the head that thread reads when it starts. The node gives such rows
+//!   to a pool of at most two workers (`psinode-http`,
+//!   `run_pool.rs`); the result ([`ActionResult`]: the trace and the token)
+//!   is plain data and comes back to the node thread.
+//! * [`run_continuation`]: the row's continuation with that result, in
+//!   `rpc` mode. It writes node-local rows (it removes the run's row, and
+//!   `r-transact`'s records) and answers sockets, so it runs on the node
+//!   thread, on the head the node has then ([`RunQueue::finish`]).
+//!
+//! # What a run on a worker cannot do
+//!
+//! Which thread runs a row's action is decided by the row's mode before
+//! the run starts, never by how the run goes: no run starts on a worker
+//! and finishes on the node thread. What a thread that is not the node
+//! thread cannot do (`db.rs`, `set_needs_node_for`) is, in full:
+//!
+//! * `kvPut` / `kvRemove` to a node-local database (`subjective`,
+//!   `nativeSubjective`, `session`, `nativeSession`), and a direct write
+//!   of a native node-local row;
+//! * `socketSend` / `socketSetFlags` on a socket that is not the thread's
+//!   own, `socketOpen`, `socketEnableP2P`;
+//! * making trees of changes to the chain's state (writing a revision).
+//!
+//! Each needs a **node-local service**: a node-local database is opened
+//! only by one (`check_open`: "service may not open this db"), the socket
+//! functions are refused to any other (`check_sockets`), and revisions are
+//! written by the node, not by a run. A `verify` action runs chain
+//! services only (its mode is not subjective, so `get_code` does not look
+//! at the node-local code table). A `speculative` action runs on empty
+//! node-local databases (`checkout_empty_subjective`), in which there is
+//! no node-local service to find, also inside a subjective call of the
+//! transaction; and an on-chain service cannot reach one that way in any
+//! case ("on-chain service cannot sudo when calling a node-local
+//! service"). `rpc` rows, which do run node-local services, are the node
+//! thread's by their mode. So nothing a row that goes to a worker can
+//! legitimately do is on the list. If a run does it all the same, the call
+//! fails where it is made and the run fails with a text that names it
+//! ([`NOT_ON_A_WORKER`]); its continuation gets that failure like any
+//! other.
+//!
+//! `rpc` rows and the timer run whole on the node thread
+//! ([`RunQueue::run_taken`]), as does everything where there is no pool
+//! ([`RunQueue::run_one`]: a tool, a test, a thread's node view).
 //!
 //! [`DatabaseCallbacks::run_queue`]: crate::db::DatabaseCallbacks
 
@@ -48,7 +98,7 @@ use psibase::{
     AccountNumber, Action, Checksum256, RunMode, RunRow, SignedTransaction, TimerRow,
     TransactionTrace,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -60,6 +110,44 @@ struct VerifyTokenData {
     mode: RunMode,
     action: Action,
     context: Checksum256,
+}
+
+/// How a run fails that tried, on a worker, what only the node thread can
+/// do: the text after the name of what it tried.
+pub const NOT_ON_A_WORKER: &str =
+    "not possible in a run that executes on a worker of the run queue (a speculative or verify run)";
+
+/// What the action of a row ended with ([`run_action`]): everything its
+/// continuation is given. Plain data: it crosses threads.
+#[derive(Debug, Clone)]
+pub struct ActionResult {
+    pub trace: TransactionTrace,
+    /// The run token (`VerifyTokenData`), made with the verify context of
+    /// the state the action ran on. An error here is the continuation's
+    /// failure, as when the C++ makes the token inside the continuation's
+    /// `try`.
+    pub token: Result<Checksum256>,
+}
+
+/// What [`RunQueue::take`] took.
+pub enum Taken {
+    /// Nothing to run. Look again when the queue is notified, or at the
+    /// timer's expiration if there is one.
+    Idle { timer_at_micros: Option<i64> },
+    /// The next row is one for a worker and the caller said none is free
+    /// (C++: every thread of the pool is busy). It was not taken. Look
+    /// again when a worker is free.
+    Held { timer_at_micros: Option<i64> },
+    Timer(TimerRow),
+    /// The row is marked running until [`RunQueue::finish`] or
+    /// [`RunQueue::run_taken`] has run its continuation.
+    Run(RunRow),
+}
+
+/// Whether a row's action may run on a thread that is not the node thread:
+/// see the module documentation.
+pub fn runs_on_a_worker(row: &RunRow) -> bool {
+    row.mode == RunMode::SPECULATIVE || row.mode == RunMode::VERIFY
 }
 
 /// What [`RunQueue::run_one`] did.
@@ -82,6 +170,9 @@ pub struct RunReport {
 
 pub struct RunQueue {
     next: Cell<u64>,
+    /// C++ `Impl::running`: the rows that were taken and whose continuation
+    /// has not run. Only the node thread takes rows, so no lock.
+    running: RefCell<Vec<u64>>,
     timer_running: Cell<bool>,
     /// Operator policy for asynchronous context-free proof admission only.
     proof_timeout: Option<Duration>,
@@ -89,23 +180,26 @@ pub struct RunQueue {
     pub report: Option<Box<dyn Fn(RunReport)>>,
 }
 
-enum Item {
+enum Popped {
+    None,
+    Held,
     Run(RunRow),
-    Timer(TimerRow),
 }
 
 impl RunQueue {
     pub fn new(proof_timeout: Option<Duration>) -> RunQueue {
         RunQueue {
             next: Cell::new(0),
+            running: RefCell::new(Vec::new()),
             timer_running: Cell::new(false),
             proof_timeout,
             report: None,
         }
     }
 
-    /// C++ `Impl::pop_impl`.
-    fn pop_run(&self, db: &Database) -> Result<Option<RunRow>> {
+    /// C++ `Impl::pop_impl`. `hold`: whether a row is left in the queue
+    /// for now (it is for a worker and none is free).
+    fn pop_run(&self, db: &Database, hold: &dyn Fn(&RunRow) -> bool) -> Result<Popped> {
         let prefix = psio::to_key(&nt::run_prefix());
         let mut search_key = psio::to_key(&nt::run_key(self.next.get()));
         let mut wrapped = false;
@@ -117,7 +211,7 @@ impl RunQueue {
             }
             let Some(kv) = kv else {
                 self.next.set(0);
-                return Ok(None);
+                return Ok(Popped::None);
             };
             let skip = |key: &[u8]| {
                 let mut next = key.to_vec();
@@ -133,8 +227,18 @@ impl RunQueue {
                 search_key = skip(&kv.key);
                 continue;
             }
+            if self.running.borrow().contains(&row.id) {
+                // (C++: "TODO: Don't ignore available rows in the middle
+                // of the running set.") The queue is looked at again when
+                // a running row has finished.
+                return Ok(Popped::None);
+            }
+            if hold(&row) {
+                return Ok(Popped::Held);
+            }
             self.next.set(row.id.wrapping_add(1));
-            return Ok(Some(row));
+            self.running.borrow_mut().push(row.id);
+            return Ok(Popped::Run(row));
         }
     }
 
@@ -159,45 +263,165 @@ impl RunQueue {
         }
     }
 
-    fn pop(&self, system: &SystemContext, writer: &WriterPtr) -> Result<(Option<Item>, Option<i64>)> {
+    /// C++ `Impl::pop`, without its wait: the timer if it is due, else the
+    /// next row. `hold`: see [`Taken::Held`].
+    pub fn take(
+        &self,
+        system: &SystemContext,
+        writer: &WriterPtr,
+        hold: &dyn Fn(&RunRow) -> bool,
+    ) -> Result<Taken> {
         let db = Database::new(
             system.shared_database.clone(),
             system.shared_database.empty_revision(),
         );
         let _session = db.start_write(writer.clone())?;
-        let mut next_expiration = None;
-        if let Some(timer) = self.pop_timer(&db, &mut next_expiration)? {
-            return Ok((Some(Item::Timer(timer)), None));
+        let mut timer_at_micros = None;
+        if let Some(timer) = self.pop_timer(&db, &mut timer_at_micros)? {
+            return Ok(Taken::Timer(timer));
         }
-        Ok((self.pop_run(&db)?.map(Item::Run), next_expiration))
+        Ok(match self.pop_run(&db, hold)? {
+            Popped::Run(row) => Taken::Run(row),
+            Popped::Held => Taken::Held { timer_at_micros },
+            Popped::None => Taken::Idle { timer_at_micros },
+        })
     }
 
-    /// Runs at most one item (C++ `WasmThreadPool::Impl::run`, one turn of
-    /// its loop).
-    pub fn run_one(&self, system: &Rc<SystemContext>, writer: &WriterPtr) -> Result<Polled> {
-        let (item, timer_at_micros) = self.pop(system, writer)?;
-        let Some(item) = item else {
-            return Ok(Polled::Idle { timer_at_micros });
-        };
+    fn report(&self, what: String, trace: TransactionTrace) {
+        if let Some(report) = &self.report {
+            report(RunReport { what, trace });
+        }
+    }
+
+    fn head_context(system: &Rc<SystemContext>, writer: &WriterPtr) -> Result<Rc<BlockContext>> {
         let revision = system.shared_database.get_head();
         let bc = BlockContext::new(system, revision, writer.clone(), true)?;
         bc.start(None, AccountNumber::default(), 0, 0)?;
-        let report = |what: String, trace: TransactionTrace| {
-            if let Some(report) = &self.report {
-                report(RunReport { what, trace });
+        Ok(bc)
+    }
+
+    /// A row that [`RunQueue::take`] gave out is not going to be run now:
+    /// it is no longer marked running and is met again when the queue
+    /// comes round.
+    pub fn release(&self, id: u64) {
+        self.running.borrow_mut().retain(|running| *running != id);
+    }
+
+    pub fn proof_timeout(&self) -> Option<Duration> {
+        self.proof_timeout
+    }
+
+    /// How many taken rows are marked running (for tests and the status).
+    pub fn running(&self) -> usize {
+        self.running.borrow().len()
+    }
+
+    /// Runs what [`RunQueue::take`] took, whole, on this thread (C++
+    /// `WasmThreadPool::Impl::run`, the body of its loop).
+    pub fn run_taken(&self, system: &Rc<SystemContext>, writer: &WriterPtr, taken: Taken) -> Result<Polled> {
+        match taken {
+            Taken::Idle { timer_at_micros } | Taken::Held { timer_at_micros } => {
+                Ok(Polled::Idle { timer_at_micros })
             }
-        };
-        match item {
-            Item::Run(row) => call_run(&bc, &row, self.proof_timeout, &report),
-            Item::Timer(row) => {
+            Taken::Run(row) => {
+                let result = self.finish(system, writer, &row, None);
+                result.map(|()| Polled::Ran)
+            }
+            Taken::Timer(row) => {
+                let bc = Self::head_context(system, writer)?;
                 self.timer_running.set(true);
                 let trace = call_timer(&bc, &row);
                 self.timer_running.set(false);
-                report(format!("timer callback {}::{}", row.service, row.method), trace);
+                self.report(format!("timer callback {}::{}", row.service, row.method), trace);
+                Ok(Polled::Ran)
             }
         }
-        Ok(Polled::Ran)
     }
+
+    /// The end of a row that [`RunQueue::take`] gave out, on the node
+    /// thread, on the head it has now. `done`: what the row's action ended
+    /// with where it ran ([`run_action`] on a worker); `None`: the action
+    /// runs here first. Then the continuation; the row is no longer marked
+    /// running, whatever happened.
+    pub fn finish(
+        &self,
+        system: &Rc<SystemContext>,
+        writer: &WriterPtr,
+        row: &RunRow,
+        done: Option<ActionResult>,
+    ) -> Result<()> {
+        let result = (|| -> Result<()> {
+            let bc = Self::head_context(system, writer)?;
+            let usage = run_usage(&bc, row, done.is_none());
+            // Counted here, once, wherever the action ran (a row a worker
+            // gave back runs here and is still one run).
+            count_run(usage.as_ref(), row);
+            let done = match done {
+                Some(done) => done,
+                None => run_action(&bc, row, self.proof_timeout, usage.as_ref()),
+            };
+            self.report(action_report(row, &done), done.trace.clone());
+            deliver(&bc, row, done, usage.as_ref(), &|what, trace| self.report(what, trace));
+            Ok(())
+        })();
+        self.running.borrow_mut().retain(|id| *id != row.id);
+        result
+    }
+
+    /// Runs at most one item, whole, on this thread.
+    pub fn run_one(&self, system: &Rc<SystemContext>, writer: &WriterPtr) -> Result<Polled> {
+        let taken = self.take(system, writer, &|_| false)?;
+        self.run_taken(system, writer, taken)
+    }
+}
+
+/// The identity a run is charged to (usage metering): the one that posted
+/// it. Set as the block context's, so that what the context posts in turn
+/// inherits it. `begins`: the run begins here, so the meter's quota is
+/// enforced (once per run: [`origin`] has done it for a row that was given
+/// to a worker).
+pub fn run_usage(bc: &Rc<BlockContext>, row: &RunRow, begins: bool) -> Option<crate::usage_meter::UsageHandle> {
+    let usage = bc.system_context.usage_meter().and_then(|meter| {
+        let usage = meter.run_origin(row.id);
+        if begins {
+            meter.enforce_quota(usage.as_ref());
+        }
+        usage
+    });
+    if let Some(usage) = &usage {
+        *bc.usage.borrow_mut() = Some(usage.clone());
+    }
+    usage
+}
+
+/// A row is about to be given to a worker: the identity it is charged to,
+/// with the quota enforced. On the node thread (the meter's map of origins
+/// is behind a mutex; the workers do not take it).
+pub fn origin(system: &SystemContext, row: &RunRow) -> Option<crate::usage_meter::UsageHandle> {
+    let meter = system.usage_meter()?;
+    let usage = meter.run_origin(row.id);
+    meter.enforce_quota(usage.as_ref());
+    usage
+}
+
+/// Counts the run itself, once, where it begins.
+pub fn count_run(usage: Option<&crate::usage_meter::UsageHandle>, row: &RunRow) {
+    if let Some(usage) = usage {
+        if row.mode == RunMode::SPECULATIVE {
+            usage.add(UsageField::TrxPushed, 1);
+        } else if row.mode == RunMode::VERIFY {
+            usage.add(UsageField::VerifyRuns, 1);
+        }
+    }
+}
+
+fn action_report(row: &RunRow, done: &ActionResult) -> String {
+    format!(
+        "async {}::{}{}",
+        row.action.service,
+        row.action.method,
+        if done.trace.error.is_some() { " failed" } else { " succeeded" }
+    )
 }
 
 fn finish_trace(tc: &TransactionContext, result: &Result<()>) -> TransactionTrace {
@@ -215,15 +439,20 @@ fn finish_trace(tc: &TransactionContext, result: &Result<()>) -> TransactionTrac
     trace
 }
 
-/// C++ `BlockContext::callRun`: the row's action in the row's mode, then
-/// its continuation with the trace and a token. Nothing is returned: what
-/// happened reaches the service through the continuation.
-pub fn call_run(
+/// C++ `BlockContext::callRun`, its first half: the row's action in the
+/// row's mode, under the row's time limit. `usage`: whom its time is
+/// charged to. On a thread with a time budget (`budget.rs`: a worker) the
+/// budget is the limit; elsewhere the context's watchdog.
+///
+/// A `speculative` or `verify` action leaves nothing behind but the
+/// result, so this half may run on a thread that is not the node thread
+/// (the module documentation).
+pub fn run_action(
     bc: &Rc<BlockContext>,
     row: &RunRow,
     proof_timeout: Option<Duration>,
-    report: &dyn Fn(String, TransactionTrace),
-) {
+    usage: Option<&crate::usage_meter::UsageHandle>,
+) -> ActionResult {
     let action = row.action.clone();
     let mode = match row.mode {
         RunMode::VERIFY => DbMode::verify(),
@@ -232,25 +461,41 @@ pub fn call_run(
         _ => DbMode::rpc(),
     };
     let Some(writer) = bc.writer.clone() else {
-        return;
+        return ActionResult {
+            trace: TransactionTrace { action_traces: vec![empty_action_trace()], error: None },
+            token: Err(Error::msg("block context has no writer")),
+        };
     };
-    // Usage metering: the run, and its continuation, are charged to the
-    // identity that posted the run; whatever they post in turn inherits it.
-    let usage = bc.system_context.usage_meter().and_then(|meter| {
-        let usage = meter.run_origin(row.id);
-        meter.enforce_quota(usage.as_ref());
-        usage
-    });
-    if let Some(usage) = &usage {
-        *bc.usage.borrow_mut() = Some(usage.clone());
-        if row.mode == RunMode::SPECULATIVE {
-            usage.add(UsageField::TrxPushed, 1);
-        } else if row.mode == RunMode::VERIFY {
-            usage.add(UsageField::VerifyRuns, 1);
+    let token_of = |failed: bool| -> Result<Checksum256> {
+        let _session = bc.db.start_write(writer.clone())?;
+        let context = if row.mode == RunMode::VERIFY {
+            bc.get_verify_context_id()?
+        } else {
+            [0u8; 32]
+        };
+        Ok(psibase::sha256(&psio::to_pssz(&VerifyTokenData {
+            success: !failed,
+            mode: row.mode,
+            action: action.clone(),
+            context,
+        })))
+    };
+    if let Some(usage) = usage {
+        if bc.usage.borrow().is_none() {
+            *bc.usage.borrow_mut() = Some(usage.clone());
         }
     }
+    let budget = bc.system_context.thread_budget.borrow().clone();
+    // On a thread that is not the node thread (a worker): what such a
+    // thread cannot do fails where it is tried and is noted in its
+    // database handle.
+    let shared = &bc.system_context.shared_database;
+    let on_worker = !shared.is_writer();
+    if on_worker {
+        shared.clear_needs_node();
+    }
 
-    let trace = {
+    let mut trace = {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), mode);
         let result = (|| -> Result<()> {
             let _session = bc.db.start_write(writer.clone())?;
@@ -261,24 +506,41 @@ pub fn call_run(
                 }
             }
             tc.set_watchdog(max_time);
+            if let Some(budget) = &budget {
+                budget.begin(Some(max_time));
+            }
             if row.mode == RunMode::SPECULATIVE {
                 // The limit measures the transaction's own execution:
                 // compiling what it needs is outside it.
                 bc.db.checkout_empty_subjective()?;
+                // What it changes is never written and is held in memory:
+                // bounded, the same on whichever thread this is.
+                bc.db.set_change_limit(Some(crate::db::SPECULATIVE_CHANGE_LIMIT));
                 let result = tc.exec_non_trx_action(0, action.clone());
+                bc.db.set_change_limit(None);
                 let _ = bc.db.abort_subjective();
                 result
             } else {
                 tc.exec_non_trx_action(0, action.clone())
             }
         })();
-        if let Some(usage) = &usage {
+        if let Some(budget) = &budget {
+            // The flag is down for whatever this thread runs next. (The
+            // failure, if the run was cut off, is `Error::Timeout`
+            // already.)
+            budget.end();
+        }
+        if let Some(usage) = usage {
             // The time the action ran: elapsed time, so that a stall on
             // cold data is charged (gofractally/psibase#2253), with loading
             // and compiling services taken out. For a pushed transaction
             // that part is charged too, as its own counter (C++
             // `reportSpeculativeCompile`, gofractally/psibase#2256).
-            let time = tc.get_billable_time();
+            let mut time = tc.get_billable_time();
+            if budget.is_some() {
+                // (No watchdog was paused for it.)
+                time = time.saturating_sub(tc.unbilled_time());
+            }
             if row.mode == RunMode::SPECULATIVE {
                 usage.add(if result.is_err() { UsageField::TrialFailed } else { UsageField::TrialOk }, 1);
                 usage.add_time(UsageField::TrialNs, time);
@@ -291,55 +553,135 @@ pub fn call_run(
         }
         finish_trace(&tc, &result)
     };
-    let failed = trace.error.is_some();
-    report(
-        format!(
-            "async {}::{}{}",
-            action.service,
-            action.method,
-            if failed { " failed" } else { " succeeded" }
-        ),
-        trace.clone(),
-    );
+    if let (true, Some(what)) = (on_worker, shared.needs_node_what()) {
+        // The run tried something only the node thread can do. No service
+        // a speculative or verify row can reach is able to (the module
+        // documentation, "What a run on a worker cannot do"), so this is a
+        // failure of the run, said in so many words; the run is not run
+        // again anywhere. (`needs_node` stays set for whoever counts.)
+        trace.error = Some(format!("{what}: {NOT_ON_A_WORKER}").into());
+    }
+    let token = token_of(trace.error.is_some());
+    ActionResult { trace, token }
+}
 
-    let continuation = {
-        let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
-        let result = (|| -> Result<()> {
-            let _session = bc.db.start_write(writer.clone())?;
-            let context = if row.mode == RunMode::VERIFY {
-                bc.get_verify_context_id()?
-            } else {
-                [0u8; 32]
-            };
-            let token = psibase::sha256(&psio::to_pssz(&VerifyTokenData {
-                success: !failed,
-                mode: row.mode,
-                action: action.clone(),
-                context,
-            }));
-            // Run the continuation
-            let action = Action {
-                sender: AccountNumber::default(),
-                service: row.continuation.service,
-                method: row.continuation.method,
-                rawData: psio::to_pssz(&(row.id, trace, Some(token.to_vec()))),
-            };
-            tc.exec_non_trx_action(0, action)
-        })();
-        if let Some(usage) = &usage {
-            usage.add_time(UsageField::CallbackNs, tc.get_billable_time());
-        }
-        finish_trace(&tc, &result)
+/// C++ `BlockContext::callRun`, its second half: the row's continuation in
+/// `rpc` mode with `(id, trace, token)`. On the node thread. Its trace is
+/// returned; what happened reaches the service through the call.
+pub fn run_continuation(
+    bc: &Rc<BlockContext>,
+    row: &RunRow,
+    done: ActionResult,
+    usage: Option<&crate::usage_meter::UsageHandle>,
+) -> TransactionTrace {
+    let Some(writer) = bc.writer.clone() else {
+        return TransactionTrace { action_traces: vec![empty_action_trace()], error: None };
     };
-    report(
-        format!(
-            "async continuation {}::{}{}",
-            row.continuation.service,
-            row.continuation.method,
-            if continuation.error.is_some() { " failed" } else { " succeeded" }
-        ),
-        continuation,
-    );
+    let ActionResult { trace, token } = done;
+    let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
+    let result = (|| -> Result<()> {
+        let _session = bc.db.start_write(writer.clone())?;
+        let token = token?;
+        // Run the continuation
+        let action = Action {
+            sender: AccountNumber::default(),
+            service: row.continuation.service,
+            method: row.continuation.method,
+            // The continuation is told the outcome whatever the trace is:
+            // one it could not be given whole is cut.
+            rawData: psibase::pack_with_trace(&trace, |t| (row.id, t, Some(token.to_vec()))),
+        };
+        tc.exec_non_trx_action(0, action)
+    })();
+    if let Some(usage) = usage {
+        usage.add_time(UsageField::CallbackNs, tc.get_billable_time());
+    }
+    finish_trace(&tc, &result)
+}
+
+/// C++ `BlockContext::callRun`: the row's action in the row's mode, then
+/// its continuation with the trace and a token, both on this thread.
+/// Nothing is returned: what happened reaches the service through the
+/// continuation.
+pub fn call_run(
+    bc: &Rc<BlockContext>,
+    row: &RunRow,
+    proof_timeout: Option<Duration>,
+    report: &dyn Fn(String, TransactionTrace),
+) {
+    if bc.writer.is_none() {
+        return;
+    }
+    let usage = run_usage(bc, row, true);
+    count_run(usage.as_ref(), row);
+    let done = run_action(bc, row, proof_timeout, usage.as_ref());
+    report(action_report(row, &done), done.trace.clone());
+    deliver(bc, row, done, usage.as_ref(), report);
+}
+
+/// The continuation, and what follows if it fails (C++ `callRun`). The
+/// continuation is what tells the service that posted the run how it ended,
+/// and what takes the row out of the queue. If it fails the row would be
+/// met again when the queue comes round and the action run again, for as
+/// long as the row is there: for a transaction's trial run, until the
+/// transaction expires, with nobody told why (gofractally/psibase#2409). So
+/// a continuation is given a second chance with the outcome alone (the
+/// token is of the outcome; a trace it could not take is cut). False if it
+/// fails again: the node then removes the row itself. Nothing is remembered,
+/// and whoever posted the run finds no row (x-run's cancel takes that as
+/// cancelled).
+pub fn deliver(
+    bc: &Rc<BlockContext>,
+    row: &RunRow,
+    done: ActionResult,
+    usage: Option<&crate::usage_meter::UsageHandle>,
+    report: &dyn Fn(String, TransactionTrace),
+) -> bool {
+    let attempt = |done: ActionResult| {
+        let continuation = run_continuation(bc, row, done, usage);
+        let failed = continuation.error.as_ref().map(|e| e.to_string());
+        report(
+            format!(
+                "async continuation {}::{}{}",
+                row.continuation.service,
+                row.continuation.method,
+                if failed.is_some() { " failed" } else { " succeeded" }
+            ),
+            continuation,
+        );
+        failed
+    };
+    // (A token that could not be made is the node's failure, not the
+    // continuation's: there is no outcome to give. As before, the row
+    // stays.)
+    let Ok(token) = &done.token else {
+        attempt(done);
+        return true;
+    };
+    let token = *token;
+    let outcome = done.trace.clone();
+    let Some(failed) = attempt(done) else {
+        return true;
+    };
+    let cut = outcome.cut(&format!("was refused by the continuation of its run ({failed})"));
+    if attempt(ActionResult { trace: cut, token: Ok(token) }).is_none() {
+        return true;
+    }
+    // "... failed with the outcome alone: the run is removed"
+    if let Some(writer) = &bc.writer {
+        let removed = bc.system_context.shared_database.kv_remove_subjective(
+            writer,
+            RunRow::DB,
+            &psio::to_key(&nt::run_key(row.id)),
+        );
+        if let Err(e) = removed {
+            report(
+                format!("run {} could not be removed: {e}", row.id),
+                TransactionTrace { action_traces: vec![empty_action_trace()], error: Some(e.to_string().into()) },
+            );
+        }
+    }
+    false
 }
 
 /// C++ `BlockContext::callTimer`.

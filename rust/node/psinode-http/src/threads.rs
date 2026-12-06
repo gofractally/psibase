@@ -161,6 +161,43 @@ impl ThreadsConfig {
     }
 }
 
+/// Store sessions and reader slots kept for the node itself beside the
+/// node thread's own handle: its write session, the writers of its own
+/// that edit one database (the history index), a read session of a
+/// read-only context, the health sampler's reader.
+pub const RESERVED_SLOTS: usize = 4;
+
+/// How many threads of a node hold a database handle of their own with
+/// `service_threads` and `query_workers`: the node thread, the service
+/// threads, the query workers, and the run queue's workers
+/// (`run_pool::run_workers`: as many as service threads, at most 2).
+pub fn executing_threads(service_threads: usize, query_workers: usize) -> usize {
+    1 + service_threads + crate::run_pool::run_workers(service_threads) + query_workers
+}
+
+/// Whether the store has a session and each published value a reader slot
+/// (`psinode_native::published::MAX_READERS`: 64, the store's session
+/// slots) for every thread of such a node. `Err`: the message a node that
+/// cannot start with these settings gives. Nothing falls back to another
+/// thread when the slots run out: the settings are refused.
+pub fn check_slots(service_threads: usize, query_workers: usize) -> Result<(), String> {
+    let limit = psinode_native::published::MAX_READERS - RESERVED_SLOTS;
+    let needed = executing_threads(service_threads, query_workers);
+    if needed <= limit {
+        return Ok(());
+    }
+    let run = crate::run_pool::run_workers(service_threads);
+    // The largest number of service threads that fits with these query
+    // threads (0: none does).
+    let most = (1..service_threads)
+        .rev()
+        .find(|n| executing_threads(*n, query_workers) <= limit)
+        .unwrap_or(0);
+    Err(format!(
+        "service-threads = {service_threads} with query-threads = {query_workers} needs {needed} database sessions (the node thread, {service_threads} HTTP threads, {run} run threads, {query_workers} query threads) and the store has {limit} for them: service-threads may be at most {most} with query-threads = {query_workers}"
+    ))
+}
+
 /// One thread's counters. Written by its owner only; read by anyone.
 #[repr(align(128))]
 #[derive(Default)]
@@ -251,7 +288,7 @@ impl ThreadStats {
         bump(&self.times[bucket], 1);
     }
 
-    fn json(&self, kind: &str, index: usize, cut: u64) -> String {
+    pub(crate) fn json(&self, kind: &str, index: usize, cut: u64) -> String {
         let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
         format!(
             "{{\"kind\":\"{kind}\",\"index\":{index},\"accepted\":{},\"open\":{},\"requests\":{},\"executed\":{},\"execNs\":{},\"maxAwayNs\":{},\"toWorker\":{},\"toNode\":{},\"needsNode\":{},\"restarts\":{},\"timeouts\":{},\"busy\":{},\"dropped\":{},\"overruns\":{},\"moduleMisses\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"cutOff\":{cut},\"timesFloorUs\":{TIME_FLOOR_US},\"times\":[{}]}}",
@@ -323,6 +360,8 @@ impl WorkerShared {
 pub struct ThreadsStatus {
     pub service: Vec<Arc<ThreadShared>>,
     pub workers: Vec<Arc<WorkerShared>>,
+    /// The run queue's workers (`run_pool.rs`), once they have started.
+    pub run: OnceLock<Vec<Arc<crate::run_pool::RunnerShared>>>,
     pub config: ThreadsConfig,
 }
 
@@ -346,10 +385,15 @@ impl ThreadsStatus {
         (self.sum(|s| &s.answered), self.sum(|s| &s.answered_5xx))
     }
 
+    /// The sum of one counter over the service threads and the run
+    /// queue's workers (each thread's own block; relaxed loads).
     pub fn sum(&self, field: impl Fn(&ThreadStats) -> &AtomicU64) -> u64 {
+        let run = self.run.get().map(|r| r.as_slice()).unwrap_or(&[]);
         self.service
             .iter()
-            .map(|t| field(&t.stats).load(Ordering::Relaxed))
+            .map(|t| &t.stats)
+            .chain(run.iter().map(|r| &r.stats))
+            .map(|stats| field(stats).load(Ordering::Relaxed))
             .fold(0u64, u64::wrapping_add)
     }
 
@@ -361,6 +405,9 @@ impl ThreadsStatus {
             .map(|t| t.stats.json("service", t.index, cut(&t.budget)))
             .collect();
         threads.extend(self.workers.iter().map(|w| w.stats.json("worker", w.index, cut(&w.budget))));
+        if let Some(run) = self.run.get() {
+            threads.extend(run.iter().map(|r| r.stats.json("run", r.index, r.cut())));
+        }
         let c = &self.config;
         format!(
             "{{\"serviceThreads\":{},\"queryThreads\":{},\"inlineBudgetUs\":{},\"clockTickUs\":{},\"queryQueueSize\":{},\"nodeQueueSize\":{},\"local\":{},\"threads\":[{}]}}",
@@ -524,6 +571,26 @@ impl LocalExec {
         }
         logs.clear();
         ran
+    }
+
+    /// The thread is about to run something that is not a request (a row
+    /// of the run queue): it holds published values again ([`idle`]).
+    ///
+    /// [`idle`]: LocalExec::idle
+    pub(crate) fn mark_active(&self) {
+        self.active.set(2);
+    }
+
+    /// The records the log socket of this thread took since the last call:
+    /// written (`write`), or dropped with a run whose result is not used.
+    pub(crate) fn finish_logs(&self, write: bool) {
+        let mut logs = self.logs.borrow_mut();
+        if write {
+            for (level, message) in logs.iter() {
+                (self.logger)(*level, message);
+            }
+        }
+        logs.clear();
     }
 
     /// Copies what the thread's database handle counted into the thread's
@@ -745,5 +812,24 @@ impl WorkerShared {
             thread: OnceLock::new(),
             budget: OnceLock::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+    use crate::run_pool::{run_workers, MAX_RUN_WORKERS};
+
+    #[test]
+    fn the_run_queue_has_at_most_two_workers_and_the_slots_follow() {
+        assert_eq!(MAX_RUN_WORKERS, 2);
+        assert_eq!([0, 1, 2, 3, 4, 60].map(run_workers), [1, 1, 2, 2, 2, 2]);
+        assert_eq!(executing_threads(1, 2), 1 + 1 + 1 + 2);
+        assert_eq!(executing_threads(4, 2), 1 + 4 + 2 + 2);
+        assert_eq!(executing_threads(55, 2), 60);
+        assert!(check_slots(55, 2).is_ok());
+        assert!(check_slots(56, 2).is_err());
+        assert!(check_slots(57, 0).is_ok());
+        assert!(check_slots(58, 0).is_err());
     }
 }

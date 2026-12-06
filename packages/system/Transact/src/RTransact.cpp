@@ -288,6 +288,52 @@ namespace
       return psio::bytes(trace).size() <= maxFullTraceSize;
    }
 
+   // A trace is taken apart and packed again, one function inside another
+   // for every call the transaction nested (PruneTrace, the writers of the
+   // packed and the JSON reply), on this service's stack, which is first in
+   // its memory: running out of it is a trap, a trap cannot be caught, and
+   // a trap in the block callback is the same trap at the next block, for
+   // the row that caused it is still there (gofractally/psibase#2409). So
+   // how deep a trace nests is measured before any of that, by a function
+   // that goes no deeper than the limit: a trace that nests deeper than
+   // the chain allows any transaction to (ConfigRow::callDepthCeiling; the
+   // node does not produce one, and Transact-test.cpp runs the deepest it
+   // does through every path here) is neither kept nor sent, like one that
+   // is too large.
+   constexpr std::uint32_t maxTraceCalls = ConfigRow::callDepthCeiling + 1;
+
+   struct NestsWithin
+   {
+      // True if the chain of action traces from here is at most `left` long
+      bool operator()(psio::pssz_view<ConsoleTrace>, std::uint32_t) const { return true; }
+      bool operator()(psio::pssz_view<ActionTrace> at, std::uint32_t left) const
+      {
+         if (left == 0)
+            return false;
+         for (const auto& inner : at.innerTraces())
+         {
+            if (!inner.inner().visit([&](const auto& trace) { return (*this)(trace, left - 1); }))
+               return false;
+         }
+         return true;
+      }
+      bool operator()(psio::pssz_view<TransactionTrace> trace) const
+      {
+         for (const auto& at : trace.actionTraces())
+         {
+            if (!(*this)(at, maxTraceCalls))
+               return false;
+         }
+         return true;
+      }
+   };
+
+   // Whether the trace is kept and sent as it is
+   bool isWhole(psio::pssz_view<TransactionTrace> trace)
+   {
+      return isFullSize(trace) && NestsWithin{}(trace);
+   }
+
    // What is kept and sent in place of a trace that is too large: its
    // outcome (the error, or none), and one action trace, in the name of
    // this service, whose console output says where the rest went. A client
@@ -298,10 +344,16 @@ namespace
       auto&            note = result.actionTraces.emplace_back();
       note.action.sender    = RTransact::service;
       note.action.service   = RTransact::service;
-      note.innerTraces.push_back({ConsoleTrace{
-          std::format("The trace of this transaction is {} bytes packed, more than the {} that {} "
-                      "keeps and sends: its action traces are omitted.",
-                      psio::bytes(trace).size(), maxFullTraceSize, RTransact::service.str())}});
+      if (isFullSize(trace))
+         note.innerTraces.push_back({ConsoleTrace{
+             std::format("The trace of this transaction nests calls deeper than the {} that {} "
+                         "keeps and sends: its action traces are omitted.",
+                         maxTraceCalls, RTransact::service.str())}});
+      else
+         note.innerTraces.push_back({ConsoleTrace{std::format(
+             "The trace of this transaction is {} bytes packed, more than the {} that {} "
+             "keeps and sends: its action traces are omitted.",
+             psio::bytes(trace).size(), maxFullTraceSize, RTransact::service.str())}});
       if (auto error = trace.error())
          result.error = std::string{static_cast<std::string_view>(*error)};
       return result;
@@ -312,7 +364,7 @@ namespace
                   psio::pssz_view<TransactionTrace> trace)
    {
       auto table = RTransact::Subjective{}.open<TxFailedTable>();
-      if (isFullSize(trace))
+      if (isWhole(trace))
          table.put(TxFailedView{.id = id, .expiration = expiration, .trace = trace});
       else
          table.put(
@@ -527,7 +579,9 @@ namespace
       if (jsonClients.empty() && binClients.empty())  // failsafe
          return;
 
-      if (!isFullSize(trace))
+      // Also for a trace read from a row: whatever was stored, what
+      // cannot be packed again here is answered reduced and never retried.
+      if (!isWhole(trace))
       {
          auto reduced = psio::to_pssz(reducedTrace(trace));
          return sendReply(clients, psio::pssz_view<TransactionTrace>{reduced});
@@ -1001,7 +1055,7 @@ void RTransact::onTrx(const Checksum256& id, psio::pssz_view<TransactionTrace> t
       {
          auto table    = WriteOnly{}.open<TxSuccessTable>();
          auto blockNum = to<Transact>().currentBlock().blockNum;
-         if (isFullSize(trace))
+         if (isWhole(trace))
             table.put(TxSuccessView{.id = id, .blockNum = blockNum, .trace = trace});
          else
             table.put(

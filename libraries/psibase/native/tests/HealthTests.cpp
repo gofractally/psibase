@@ -182,6 +182,10 @@ namespace
       store.controlBlockZones       = 1;
       store.cacheDifficulty         = 0xffc0'0000'0000'0000u;
       store.bytesWritten            = (std::uint64_t{5} << 30) + step * 300'000;
+      // the compactor copies in every other second, and between steps 11
+      // and 12 more than a u32 holds (that record saturates)
+      store.compactorBytesCopied = (std::uint64_t{3} << 30) + (step / 2) * 1'500'000 +
+                                   (step / 12) * (std::uint64_t{5} << 32);
       store.mlockFailures           = 0;
       for (std::uint64_t kind = 0; kind < operations; ++kind)
          store.operationCounts[kind] = 1'000'000 + step * (kind * 3 + 1) + (step * step) % (kind + 2);
@@ -1081,6 +1085,11 @@ TEST_CASE("health recorder: the first record, the clock, the recorder off, group
    CHECK(b.flags == 0);
    CHECK(b.seq == 1);
    CHECK(b.blocks_applied == 1);
+   // the store's totals: their differences, the compactor's at offset 252
+   CHECK(b.store_written == 300'000);
+   CHECK(b.store_compacted == 1'500'000);
+   CHECK(readLe(b.encode(), 240, 4) == 300'000);
+   CHECK(readLe(b.encode(), 252, 4) == 1'500'000);
    CHECK(b.worst_block_us == sample(4).node.worstBlockUs);
    // the same second again: the clock did not move forward
    auto c = recorder.record(101, sample(5), false);
@@ -1098,6 +1107,7 @@ TEST_CASE("health recorder: the first record, the clock, the recorder off, group
    auto e = recorder.record(103, sample(7), false);
    CHECK(e.flags == 0);
    CHECK(e.store_written == 0);
+   CHECK(e.store_compacted == 0);
    CHECK(e.op_cursor_get == 0);
    CHECK(e.read_bytes == 0);
    CHECK(e.store_size != 0);
@@ -1114,8 +1124,13 @@ TEST_CASE("health recorder: the first record, the clock, the recorder off, group
    big.node.peers        = 70'000;
    big.http.connections  = 70'000;
    big.process.threads   = 70'000;
+   big.store->bytesWritten += std::uint64_t{1} << 32;
+   big.store->compactorBytesCopied += std::uint64_t{1} << 32;
    auto g                = recorder.record(111, big, false);
    CHECK(g.blocks_applied == 0xffffffffu);
+   CHECK(g.store_written == 0xffffffffu);
+   CHECK(g.store_compacted == 0xffffffffu);
+   CHECK(readLe(g.encode(), 252, 4) == 0xffffffffu);
    CHECK(g.peers == 0xffff);
    CHECK(g.http_connections == 0xffff);
    CHECK(g.threads == 0xffff);
@@ -1496,6 +1511,7 @@ namespace
       store.compactor    = true;
       store.segments     = 2;
       store.bytesWritten = std::uint64_t{1} << 33;
+      store.compactorBytesCopied = std::uint64_t{1} << 34;
       s.store            = store;
       return s;
    }

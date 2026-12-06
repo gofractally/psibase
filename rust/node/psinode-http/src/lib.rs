@@ -27,6 +27,7 @@ pub mod node;
 pub mod parser;
 pub mod perf;
 pub mod ring;
+pub mod run_pool;
 pub mod send_request;
 pub mod server;
 pub mod threads;
@@ -177,6 +178,7 @@ pub fn start(
     threads: threads::ThreadsConfig,
 ) -> Result<Serving, String> {
     start_session(&node)?;
+    let pool_threads = threads.clone();
     let (executor, queue) = job_queue();
     let mut server = Server::start(
         ServerConfig {
@@ -189,6 +191,7 @@ pub fn start(
     )?;
     node.set_reply_ports(server.take_node_ports());
     node.set_client(server.client());
+    start_run_pool(&node, &pool_threads, server.clock(), Arc::new(executor.clone()), server.status.clone())?;
     if let Some(health) = &node.config.health {
         health.attach(server.status.clone(), Arc::new(executor.clone()));
     }
@@ -213,6 +216,7 @@ pub fn start_on(
     threads: threads::ThreadsConfig,
 ) -> Result<Server, String> {
     start_session(node)?;
+    let pool_threads = threads.clone();
     let mut server = Server::start(
         ServerConfig {
             listen,
@@ -224,11 +228,41 @@ pub fn start_on(
     )?;
     node.set_reply_ports(server.take_node_ports());
     node.set_client(server.client());
+    start_run_pool(node, &pool_threads, server.clock(), executor.clone(), server.status.clone())?;
     if let Some(health) = &node.config.health {
         health.attach(server.status.clone(), executor);
     }
     node.config.status.borrow_mut().startup = false;
     Ok(server)
+}
+
+/// The run queue's workers (`run_pool.rs`): as many as `service-threads`,
+/// at most `run_pool::MAX_RUN_WORKERS` (the C++ `WasmThreadPool` has
+/// `service-threads` of them). A caller that gave no shareable database
+/// (`ThreadsConfig::local`) has no thread but the node thread executing
+/// anything, as before. A pool that cannot start is the start's failure.
+fn start_run_pool(
+    node: &Rc<Node>,
+    threads: &threads::ThreadsConfig,
+    clock: Option<Arc<psinode_native::budget::BudgetClock>>,
+    executor: Arc<dyn node::Executor>,
+    status: Arc<threads::ThreadsStatus>,
+) -> Result<(), String> {
+    let (Some(local), Some(clock)) = (&threads.local, clock) else {
+        return Ok(());
+    };
+    let service_threads = threads.service_threads.max(1);
+    node.start_run_pool(run_pool::RunPoolConfig {
+        threads: run_pool::run_workers(service_threads),
+        local: local.clone(),
+        usage: threads.usage.clone(),
+        limits: node.config.limits.clone(),
+        clock,
+        executor,
+        status: Some(status),
+        // After the service threads' and the query workers' numbers.
+        first_number: (service_threads + threads.query_workers + 1) as u32,
+    })
 }
 
 /// [`prepare`], then [`start`]: given a system context (the shared

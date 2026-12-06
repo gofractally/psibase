@@ -80,10 +80,65 @@ pub struct ConfigRow {
     /// The most history events a block may emit.
     #[psio(default = 57344)]
     pub maxHistoryEvents: u32,
+    /// How many calls may be open below the action the node started, one
+    /// inside another (gofractally/psibase#2409): the depth of the chain,
+    /// not the number of calls. Counted in one top-level execution: a
+    /// transaction, and equally a callback, a verification, a query or a
+    /// trial run. At most [`ConfigRow::CALL_DEPTH_CEILING`].
+    ///
+    /// This and the next are optional members at the end of the row, which
+    /// is how the encoding takes a member a stored row may not have: absent
+    /// means the default, and a row that sets neither is the bytes it
+    /// always was. Read them through [`ConfigRow::call_depth_limit`] and
+    /// [`ConfigRow::services_limit`].
+    pub maxCallDepth: Option<u32>,
+    /// How many distinct services a transaction may call: the count is
+    /// defined in doc/consensus/service-count.md.
+    pub maxServicesPerTransaction: Option<u32>,
 }
 
 impl ConfigRow {
     pub const DB: DbId = DbId::Native;
+    /// The deepest `maxCallDepth` whose trace still has an encoding: a
+    /// trace nests one ActionTrace for each open call, four levels of the
+    /// encoding each, and the encoding has 64 levels (psio `MAX_DEPTH`).
+    /// With the action the node started that is 15 ActionTraces; the test
+    /// `deepest_trace_packs` builds it.
+    pub const CALL_DEPTH_CEILING: u32 = 14;
+    /// The least it may be: what the transaction that sets it again needs.
+    pub const CALL_DEPTH_FLOOR: u32 = 8;
+    pub const SERVICES_PER_TRANSACTION_FLOOR: u32 = 16;
+    /// The most it may be: what every node can give memory to
+    /// ([`WasmConfigRow::EXECUTION_MEMORY_SLOTS`]). Also the limit of the
+    /// node's own transaction at the start of a block.
+    pub const SERVICES_PER_TRANSACTION_CEILING: u32 = 64;
+    pub const DEFAULT_SERVICES_PER_TRANSACTION: u32 = 32;
+
+    /// Why the two limits on calls are not ones a chain may have: checked
+    /// by the node whenever the row is written, whoever writes it. C++
+    /// `ConfigRow::callLimitsError`.
+    pub fn call_limits_error(&self) -> Option<&'static str> {
+        if self.call_depth_limit() < Self::CALL_DEPTH_FLOOR {
+            Some("maxCallDepth too small for the transaction that sets it")
+        } else if self.call_depth_limit() > Self::CALL_DEPTH_CEILING {
+            Some("maxCallDepth too big for a trace to be encoded")
+        } else if self.services_limit() < Self::SERVICES_PER_TRANSACTION_FLOOR {
+            Some("maxServicesPerTransaction too small for the transaction that sets it")
+        } else if self.services_limit() > Self::SERVICES_PER_TRANSACTION_CEILING {
+            Some("maxServicesPerTransaction too big")
+        } else {
+            None
+        }
+    }
+
+    pub fn call_depth_limit(&self) -> u32 {
+        self.maxCallDepth.unwrap_or(Self::CALL_DEPTH_CEILING)
+    }
+
+    pub fn services_limit(&self) -> u32 {
+        self.maxServicesPerTransaction
+            .unwrap_or(Self::DEFAULT_SERVICES_PER_TRANSACTION)
+    }
 
     pub fn key(&self) -> (NativeTable, NativeIndex) {
         (CONFIG_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
@@ -181,6 +236,27 @@ pub struct WasmConfigRow {
 
 impl WasmConfigRow {
     pub const DB: DbId = DbId::Native;
+    /// The range `numExecutionMemories` may have, checked by the node
+    /// whenever the row is written, whoever writes it (C++
+    /// `WasmConfigRow::executionMemoriesError`).
+    pub const MIN_EXECUTION_MEMORIES: u32 = 1;
+    pub const MAX_EXECUTION_MEMORIES: u32 = 64;
+    /// The services one execution context can have running at once: an
+    /// execution's own and those of calls in another run mode inside it,
+    /// each at its largest (C++ `WasmConfigRow::executionMemorySlots`,
+    /// which has the arithmetic of the address space).
+    pub const EXECUTION_MEMORY_SLOTS: u32 =
+        ConfigRow::SERVICES_PER_TRANSACTION_CEILING + Self::MAX_EXECUTION_MEMORIES;
+
+    pub fn execution_memories_error(&self) -> Option<&'static str> {
+        if self.numExecutionMemories < Self::MIN_EXECUTION_MEMORIES {
+            Some("numExecutionMemories too small for a service to run")
+        } else if self.numExecutionMemories > Self::MAX_EXECUTION_MEMORIES {
+            Some("numExecutionMemories too big")
+        } else {
+            None
+        }
+    }
     pub fn key(table: NativeTable) -> (NativeTable, NativeIndex) {
         (table, NATIVE_TABLE_PRIMARY_INDEX)
     }
@@ -928,6 +1004,8 @@ impl Default for ConfigRow {
             maxBlockSize: 4 << 20,
             maxUiEvents: 8192,
             maxHistoryEvents: 57344,
+            maxCallDepth: None,
+            maxServicesPerTransaction: None,
         }
     }
 }

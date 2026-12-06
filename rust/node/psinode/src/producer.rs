@@ -709,6 +709,12 @@ impl Node {
         // TODO (C++): if we are the current leader, finish the
         // current block and try to hand off leadership before
         // shutting down.
+        // Rust only (catch-up): what a node that stops in the middle of a
+        // run leaves undone (`ForkDb::checkpoints_owed`).
+        let owed = self.chain.checkpoints_owed();
+        if owed != 0 {
+            log::warn!(target: "chain", "Stopping with the commits of {owed} block(s) that have a scheduled snapshot not made: their state checksums are not computed or compared by this node");
+        }
         self.stop_leader("Stopping block production");
         self.drop_deferred_transactions();
         self.state = ProducerState::Shutdown;
@@ -849,11 +855,17 @@ impl Node {
         take(self.cft.election_timer.deadline());
         take(self.bft_next_deadline());
         take(self.record_next_deadline());
+        // Catch-up (`blocknet::recv_block`): blocks of the past that wait
+        // for more of them, or for the rest of their run.
+        take(self.catch_up_deadline());
         next
     }
 
     /// Runs every timer that is due.
     pub fn on_deadline(&mut self) -> ForkResult<()> {
+        if self.catch_up_deadline().is_some_and(|at| at <= Instant::now()) {
+            self.execute_what_waits()?;
+        }
         if self
             .production
             .block_timer

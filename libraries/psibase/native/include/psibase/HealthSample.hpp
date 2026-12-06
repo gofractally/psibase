@@ -98,6 +98,9 @@ namespace psibase::health
       std::uint64_t cacheDifficulty         = 0;
       // Totals
       std::uint64_t                         bytesWritten  = 0;
+      // Bytes the store's compactor has copied (the store's
+      // compactor_bytes_copied)
+      std::uint64_t                         compactorBytesCopied = 0;
       std::uint64_t                         mlockFailures = 0;
       std::array<std::uint64_t, operations> operationCounts{};
    };

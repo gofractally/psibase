@@ -357,7 +357,7 @@ namespace
                          {SnapshotRow{}, SnapshotRow{digest, stateItem, {stateItem, SnapshotStateItem{}}}});
 
       // Rows whose Rust declaration had fallen behind this one.
-      f.add<ConfigRow>("ConfigRow", {ConfigRow{}, ConfigRow{1, 2, 3}});
+      f.add<ConfigRow>("ConfigRow", {ConfigRow{}, ConfigRow{1, 2, 3}, ConfigRow{1, 2, 3, 4, 5, 9, 17}, ConfigRow{1, 2, 3, 4, 5, {}, 17}});
       f.add<LogMessage>("LogMessage",
                         {LogMessage{}, LogMessage{.message  = "started",
                                                   .severity = LogMessage::Severity::warning,

@@ -32,6 +32,10 @@
 //! * the run queue's `next` / `running` go behind a mutex and
 //!   [`Node::run`]'s polling becomes the C++ condition variable.
 //!
+//! Done differently for posted runs (`run_pool.rs`): the queue stays this
+//! thread's, the action of a `speculative` or `verify` run executes on a
+//! worker, and its continuation is a job here.
+//!
 //! The order of events on one connection does not depend on it: a
 //! connection gives one request at a time and waits for its reply.
 
@@ -39,7 +43,7 @@ use crate::handle_request::HttpConfig;
 use psibase::{HostConfigRow, PendingShutdownRow};
 use psinode_native::db::{DatabaseCallbacks, WriterPtr};
 use psinode_native::log_socket::make_log_socket;
-use psinode_native::run_queue::{Polled, RunQueue};
+use psinode_native::run_queue::{runs_on_a_worker, Polled, RunQueue, Taken};
 use psinode_native::socket::Sockets;
 use psinode_native::system_context::SystemContext;
 use psinode_native::transaction_context::monotonic_nanos;
@@ -119,6 +123,10 @@ pub struct Node {
     pub writer: WriterPtr,
     pub config: HttpConfig,
     pub run_queue: RunQueue,
+    /// The run queue's workers (`run_pool.rs`), once the server has
+    /// started. `None`: every posted run executes on this thread (a
+    /// thread's node view; a caller that gave no shareable database).
+    run_pool: RefCell<Option<Rc<crate::run_pool::RunPool>>>,
     posted: RefCell<VecDeque<LocalJob>>,
     run_queue_notified: Rc<Cell<bool>>,
     host_config_changed: Rc<Cell<bool>>,
@@ -148,6 +156,10 @@ pub struct Node {
     pub closing: Cell<bool>,
     /// When the run queue's timer is due, for [`Node::turn`].
     next_timer: Cell<Option<std::time::Instant>>,
+    /// When the run queue is looked at again after a worker could not
+    /// start a run (its row, and rows that were held behind it, are still
+    /// in the queue).
+    run_retry: Cell<Option<std::time::Instant>>,
     pub(crate) websockets: RefCell<HashMap<u64, Rc<crate::websocket::WebSocket>>>,
     /// The outgoing requests that have not been answered (`send_request`).
     pub(crate) clients: RefCell<HashMap<u64, Rc<crate::send_request::HttpClientSocket>>>,
@@ -251,6 +263,7 @@ impl Node {
             writer,
             config,
             run_queue: RunQueue::new(None),
+            run_pool: RefCell::new(None),
             posted: RefCell::new(VecDeque::new()),
             run_queue_notified,
             host_config_changed,
@@ -262,6 +275,7 @@ impl Node {
             request_usage: Cell::new(None),
             closing: Cell::new(false),
             next_timer: Cell::new(Some(std::time::Instant::now())),
+            run_retry: Cell::new(None),
             websockets: RefCell::new(HashMap::new()),
             clients: RefCell::new(HashMap::new()),
             next_websocket: Cell::new(1),
@@ -344,6 +358,7 @@ impl Node {
             writer,
             config,
             run_queue: RunQueue::new(None),
+            run_pool: RefCell::new(None),
             posted: RefCell::new(VecDeque::new()),
             run_queue_notified: Rc::new(Cell::new(false)),
             host_config_changed: Rc::new(Cell::new(false)),
@@ -355,6 +370,7 @@ impl Node {
             request_usage: Cell::new(None),
             closing: Cell::new(false),
             next_timer: Cell::new(None),
+            run_retry: Cell::new(None),
             websockets: RefCell::new(HashMap::new()),
             clients: RefCell::new(HashMap::new()),
             next_websocket: Cell::new(1),
@@ -373,7 +389,7 @@ impl Node {
         shared.set_callbacks(Some(Rc::new(DatabaseCallbacks {
             socket_open: Some(Box::new({
                 let shared = shared.clone();
-                move |_, _| Err(shared.set_needs_node().into())
+                move |_, _| Err(shared.set_needs_node_for("socketOpen").into())
             })),
             ..DatabaseCallbacks::default()
         })));
@@ -623,11 +639,114 @@ impl Node {
         }
     }
 
+    /// Starts the run queue's workers. From then on the action of a
+    /// posted `speculative` or `verify` run executes on one of them and
+    /// only its continuation here. An error: they could not start, and the
+    /// caller does not serve.
+    pub fn start_run_pool(&self, config: crate::run_pool::RunPoolConfig) -> Result<(), String> {
+        let pool = crate::run_pool::RunPool::start(config)?;
+        *self.run_pool.borrow_mut() = Some(Rc::new(pool));
+        // Rows that waited for it.
+        self.run_queue_notified.set(true);
+        Ok(())
+    }
+
+    /// The run queue's workers: how many, how many rows are with them, how
+    /// many rows they gave back, and each worker's counters. `null`
+    /// without workers.
+    pub fn run_pool_json(&self) -> String {
+        self.run_pool.borrow().as_ref().map_or("null".to_string(), |pool| pool.json())
+    }
+
+    /// Rust only, for tests: (workers, rows with a worker, runs that
+    /// failed on a worker because they needed the node thread).
+    pub fn run_pool_counts(&self) -> Option<(usize, usize, u64)> {
+        self.run_pool
+            .borrow()
+            .as_ref()
+            .map(|pool| (pool.threads(), pool.in_flight(), pool.refused()))
+    }
+
+    /// A worker's result (posted to this thread by the worker): the row's
+    /// continuation runs here, on the head this thread has now. Nothing
+    /// of the row's action ever runs here: a worker that could not even
+    /// make the run's context says so, the row stays in the queue and is
+    /// given to a worker again when the queue comes round.
+    pub(crate) fn run_done(&self, done: crate::run_pool::RunDone) {
+        let pool = self.run_pool.borrow().clone();
+        let Some(pool) = pool else {
+            // The pool has stopped: the row stays in the queue.
+            return;
+        };
+        pool.returned(&done, self.system.shared_database.head_version());
+        match done.result {
+            Ok(result) => {
+                if let Err(e) = self.run_queue.finish(&self.system, &self.writer, &done.row, Some(result)) {
+                    self.log(Level::Warning, &format!("run queue: {e}"));
+                }
+                // A worker is free and the row is no longer running: look
+                // again.
+                self.run_queue_notified.set(true);
+            }
+            Err(e) => {
+                // (As when the node thread cannot make the context of a
+                // run: logged, and the row stays.) The queue is looked at
+                // again in a second: at once would spin while the store
+                // refuses, and never would leave this row, and the rows
+                // that were held while no worker was free, waiting for a
+                // notification that has nothing to do with them.
+                self.log(Level::Warning, &format!("run queue: run {} on a worker: {e}", done.row.id));
+                self.run_queue.release(done.row.id);
+                self.run_retry
+                    .set(Some(std::time::Instant::now() + Duration::from_secs(1)));
+            }
+        }
+    }
+
+    /// One turn of the run queue: the timer or a row that is this thread's
+    /// runs here; a row for a worker is given to one (or left in the queue
+    /// while none is free).
+    fn run_queue_turn(&self) -> psinode_native::Result<Polled> {
+        let pool = self.run_pool.borrow().clone();
+        let Some(pool) = pool else {
+            return self.run_queue.run_one(&self.system, &self.writer);
+        };
+        let taken = self
+            .run_queue
+            .take(&self.system, &self.writer, &|row| runs_on_a_worker(row) && !pool.has_idle())?;
+        match taken {
+            Taken::Run(row) if runs_on_a_worker(&row) => {
+                let usage = psinode_native::run_queue::origin(&self.system, &row);
+                let id = row.id;
+                if !pool.dispatch(row, usage, self.run_queue.proof_timeout(), self.system.shared_database.head_version()) {
+                    // The pool has stopped (the node is ending): the row
+                    // stays in the queue for the next start.
+                    self.run_queue.release(id);
+                    return Ok(Polled::Idle { timer_at_micros: None });
+                }
+                Ok(Polled::Ran)
+            }
+            other => self.run_queue.run_taken(&self.system, &self.writer, other),
+        }
+    }
+
+    /// Whether the look at the run queue that follows a worker's failure
+    /// to start a run is due (it is then no longer pending).
+    fn run_retry_due(&self) -> bool {
+        match self.run_retry.get() {
+            Some(at) if at <= std::time::Instant::now() => {
+                self.run_retry.set(None);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// One turn of the run queue. The wait before the next look, if
     /// nothing is ready now.
     fn poll_run_queue(&self) -> Option<Duration> {
         // A run can post a run; look again until the queue says idle.
-        match self.run_queue.run_one(&self.system, &self.writer) {
+        match self.run_queue_turn() {
             Ok(Polled::Ran) => {
                 self.run_queue_notified.set(true);
                 Some(Duration::ZERO)
@@ -656,6 +775,9 @@ impl Node {
         while !self.stop.get() {
             self.drain_local();
             self.handle_changes();
+            if self.run_retry_due() {
+                self.run_queue_notified.set(true);
+            }
             if self.run_queue_notified.get() || timer_wait == Some(Duration::ZERO) {
                 timer_wait = self.poll_run_queue();
                 self.drain_local();
@@ -708,6 +830,9 @@ impl Node {
         self.drain_local();
         self.handle_changes();
         let now = std::time::Instant::now();
+        if self.run_retry_due() {
+            self.run_queue_notified.set(true);
+        }
         if self.run_queue_notified.get() || self.next_timer.get().is_some_and(|at| at <= now) {
             let wait = self.poll_run_queue();
             self.next_timer.set(wait.map(|w| std::time::Instant::now() + w));
@@ -717,13 +842,23 @@ impl Node {
         if self.run_queue_notified.get() {
             Some(std::time::Instant::now())
         } else {
-            self.next_timer.get()
+            match (self.next_timer.get(), self.run_retry.get()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
         }
     }
 
     /// Everything a single job leaves behind, run to the end: what sockets
     /// posted, and posted runs until the queue is idle. For callers
     /// without [`Node::run`] (tests, tools).
+    ///
+    /// With workers (after the server has started) "idle" means that
+    /// every row is run or with a worker: this does not wait for the
+    /// workers, whose results are jobs of the caller's own queue and are
+    /// run when the caller runs its jobs. A caller that needs the results
+    /// before it goes on runs its jobs until [`Node::run_pool_counts`]
+    /// says that no row is in flight.
     pub fn settle(&self) {
         for _ in 0..10_000 {
             self.drain_local();
@@ -738,6 +873,12 @@ impl Node {
 
     /// C++ `Sockets::shutdown` and the end of the session rows.
     pub fn shutdown_sockets(&self) {
+        // The run queue's workers first: a run in progress is cut off and
+        // its result dropped (its row stays in the queue).
+        let pool = self.run_pool.borrow_mut().take();
+        if let Some(pool) = pool {
+            pool.stop();
+        }
         self.websockets.borrow_mut().clear();
         self.clients.borrow_mut().clear();
         self.pending_clients.borrow_mut().clear();

@@ -310,7 +310,7 @@ if(DEFINED WASI_SDK_PREFIX)
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
         XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIndex XSocketListService WSEcho XDelay ServerId
-        UiEmitter VerifyMirror)
+        UiEmitter VerifyMirror Nest Calls)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
         list(APPEND WASM_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
@@ -624,6 +624,8 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Accounts.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Accounts-schema.json
         SERVER accounts+1
+        # Starts the service and creates the `guest` account, which uses
+        # auth-none (gofractally/psibase#2307; doc/src/default-apps/accounts.md)
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Accounts/postinstall.json
     SERVICE accounts+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RAccounts.wasm
@@ -983,8 +985,6 @@ psibase_package(
     SERVICE auth-sig+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RAuthSig.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RAuthSig-schema.json
-    # Creates the `guest` account: packages/system/AuthSig/include/services/system/GuestAccount.hpp
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/postinstall.json
     DEPENDS wasm
     PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "VerifyK1(^${PSIBASE_VERSION}.0)" "VerifyR1(^${PSIBASE_VERSION}.0)" "VerifyBr1(^${PSIBASE_VERSION}.0)"
 )
@@ -2162,6 +2162,24 @@ psibase_package(
     DEPENDS wasm
 )
 
+# One service under eleven names: calls nested within one service and
+# spread over several (gofractally/psibase#2409, test_call_limits.py).
+set(NEST_SERVICES)
+foreach(name nest nesta nestb nestc nestd neste nestf nestg nesth nesti nestj)
+    list(APPEND NEST_SERVICES
+        SERVICE ${name}
+            WASM ${CMAKE_CURRENT_BINARY_DIR}/Nest.wasm
+            SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Nest-schema.json)
+endforeach()
+psibase_package(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/Nest.psi
+    NAME Nest
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Calls itself and its copies, as deep and as wide as asked, for tests"
+    ${NEST_SERVICES}
+    DEPENDS wasm
+)
+
 psibase_package(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/WSEcho.psi
     NAME WSEcho
@@ -2221,7 +2239,29 @@ psibase_package(
     DEPENDS wasm
 )
 
-write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter VerifyMirror)
+# One service under 37 names, which makes the calls a tree describes: the
+# service count of a transaction on live nodes (doc/consensus/service-count.md,
+# the phase service-count of rust/node/psinode/live/sync_live.py).
+set(CALLS_SERVICES)
+foreach(name calls callsa callsb callsc callsd callse callsf callsg callsh callsi callsj callsk
+             callsl callsm callsn callso callsp callsq callsr callss callst callsu callsv callsw
+             callsx callsy callsz callsaa callsab callsac callsad callsae callsaf callsag callsah
+             callsai callsaj)
+    list(APPEND CALLS_SERVICES
+        SERVICE ${name}
+            WASM ${CMAKE_CURRENT_BINARY_DIR}/Calls.wasm
+            SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Calls-schema.json)
+endforeach()
+psibase_package(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/Calls.psi
+    NAME Calls
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Makes the calls a tree describes, in any run mode, for tests"
+    ${CALLS_SERVICES}
+    DEPENDS wasm
+)
+
+write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter VerifyMirror Nest Calls)
 
 ExternalProject_Add(
     reserved-names

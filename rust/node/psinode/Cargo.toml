@@ -24,7 +24,7 @@ path = "src/main.rs"
 [features]
 # The test-only crash points of consensus_record.rs in a release build
 # (live/sync_live.py kills a producer right after it signed).
-crash-points = []
+crash-points = ["psinode-http/test-faults"]
 # For a program that links the node as a library (`run::run_embedded`,
 # `run::Embedding`): a follower for one user that may take the producers'
 # word for transaction proofs and hands the transactions it is given to its

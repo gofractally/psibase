@@ -157,7 +157,9 @@ fn set_trace(state: &mut State, trace: &TransactionTrace) -> HostResult<u32> {
             wasi::write_stderr(format!("psitest native trace error: {error}\n").as_bytes());
         }
     }
-    state.result_value = psio::to_pssz(trace);
+    // Whatever a service did, the test is given a trace: one that has no
+    // encoding is cut, the process goes on.
+    state.result_value = trace.pack();
     state.result_key.clear();
     if state.result_value.len() > 0xffff_ffff {
         return std_fail("Transaction trace too large");

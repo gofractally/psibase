@@ -237,6 +237,7 @@ for (const theme of ["light", "dark"]) {
                 "Free (1)",
                 "Lighter, from the top: the part that is freed",
                 "Outlined: freed down to the compactor's line (0 segments)",
+                "Bar at the top: pinned in memory (none pinned)",
                 "Tick: the compactor's line",
             ],
             "the legend: every colour and mark on the map",
@@ -256,7 +257,7 @@ for (const theme of ["light", "dark"]) {
         });
         expect(Math.abs(tick - 0.5) < 0.03, `the tick is at ${tick} of the block's height`);
         same(await map.locator(".viz-block").nth(21).getAttribute("title"), "Segment 21: free", "a free segment's words (the stand-in's still says 32 MiB freed, 54 s old)");
-        expect(/^Segment 13: prepared; 0 B freed$/.test(await map.locator(".viz-block").nth(13).getAttribute("title")), `a prepared segment's words: ${await map.locator(".viz-block").nth(13).getAttribute("title")}`);
+        same(await map.locator(".viz-block").nth(13).getAttribute("title"), "Segment 13: prepared", "a prepared segment's words: nothing about freed space, as for a free one");
         same(
             await text("segment-map-rule"),
             "The compactor takes a read-only segment only once at least 16 MiB of its 32 MiB are freed; below that line it leaves the segment alone on purpose. 0 of the 9 read-only segments are over it.",
@@ -500,6 +501,21 @@ for (const theme of ["light", "dark"]) {
             expect(/^Wasm memory\n[12]\.\d\d MiB$/.test(await text("memory-split-memory-wasm-memory")), `wasm memory: ${await text("memory-split-memory-wasm-memory")}`);
             same(await page.locator('[data-testid="segment-map"] ul li').allInnerTexts().then((all) => all.slice(0, 3)), ["Read-only (5)", "Being written (2)", "Free (1)"], "the states present");
             expect((await page.locator('[data-testid="kind-bars"] tbody tr td:first-child').allInnerTexts()).includes("Cursor seek"), "cursor seek, which the Rust engine performs");
+        });
+
+        await step("a store with segments pinned in memory: a bar on each, counted in the legend, and their own line", async () => {
+            await page.goto(`${ORIGIN}/?scenario=pinned#/health`);
+            const map = page.locator('[data-testid="segment-map"]');
+            await map.waitFor({ timeout: T });
+            same(node.scenario(), "pinned", "the stand-in's scenario");
+            same(await text("segment-map-legend-pinned"), "Bar at the top: pinned in memory (2 segments)", "the legend's line");
+            same(await map.locator(".viz-block.viz-pinned").count(), 2, "blocks with the bar");
+            same(await map.locator('.viz-block[data-pinned="1"]').count(), 2, "blocks that say they hold one pinned segment");
+            expect((await map.locator(".viz-block.viz-pinned").first().getAttribute("title")).includes("pinned in memory"), "a pinned block's words");
+            // The bar is drawn: the block's ::before has a height.
+            const bar = await map.locator(".viz-block.viz-pinned").first().evaluate((e) => getComputedStyle(e, "::before").height);
+            same(bar, "3px", "the bar's height");
+            expect((await text("segment-map-rule")).includes("for one pinned in memory"), await text("segment-map-rule"));
         });
 
         await step("a node with no chain: \"no chain yet\", not block 1", async () => {

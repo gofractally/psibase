@@ -360,11 +360,30 @@ Details and the capture that shows each are in `rust/psinode/NOTES.md` and
     | `connection-send-buffer` | 65536 | `SO_SNDBUF` of accepted connections (0: the system's) |
     | `connection-recv-buffer` | 16384 | `SO_RCVBUF` of accepted connections (0: the system's) |
 
-  - **`service-threads` means something else here.** In the C++ it is the
-    number of threads that run actions posted by services (HTTP has four
-    threads of its own, fixed). Here it is the number of threads that hold
-    HTTP connections and run queries; posted runs stay on the node thread.
-    Default 1, as the option's.
+  - **`service-threads` means more here.** In the C++ it is the number of
+    threads that run actions posted by services (HTTP has four threads of
+    its own, fixed). Here it is the number of threads that hold HTTP
+    connections and run queries, and (since 2026-12-05) also the number of
+    workers of the run queue. Default 1, as the option's. A value of 0 is
+    taken as 1 (logged); the C++ node with 0 makes no thread and never runs
+    a posted run. A value whose threads do not fit the store's 64 sessions
+    (more than 55 with two query threads) is refused at start. The run
+    queue has at most 2 workers whatever `service-threads` is (one thread
+    produces blocks; `run_pool.rs`, `MAX_RUN_WORKERS`): Rust only for now,
+    the C++ pool still has `service-threads` threads.
+  - **Posted runs (2026-12-05, branch `claude/rust-spec-threads`).** The
+    C++ pool thread runs a row's action and its continuation, and
+    serializes the continuation's section with the node-local databases'
+    mutex. Here a worker runs only the action of a speculative or verify
+    row and the node thread runs every continuation, every `rpc` row and
+    the timer: the node-local databases keep one writer and no lock was
+    added. A row's time limit on a worker is the thread's budget
+    (`budget.rs`), not a watchdog; the failure is the same text. What a
+    worker cannot do (node-local writes, sockets that are not its own)
+    needs a node-local service, which a speculative or verify run cannot
+    reach; a run that tried would fail with a text naming the call, and
+    is never run again on the node thread. `rust/node/psinode/NOTES.md`,
+    "The run queue's workers".
   - **The inline budget's default is 4 ms, not the 2 ms of the brief.**
     A query that exceeds the budget is thrown away and run again on a
     worker. Measured on the dev chain with four service threads busy:

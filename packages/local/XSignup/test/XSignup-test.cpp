@@ -11,8 +11,8 @@
 #include <services/local/XAdmin.hpp>
 #include <services/local/XTimer.hpp>
 #include <services/system/Accounts.hpp>
+#include <services/system/AuthNone.hpp>
 #include <services/system/AuthSig.hpp>
-#include <services/system/GuestAccount.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
 #include "Guest.hpp"
@@ -658,7 +658,7 @@ TEST_CASE("x-signup: signing up cannot produce the guest account")
    Fixture f;
    auto    visitor = TestGuest::login(f.t);
    Key     owner, active;
-   auto    name = AuthSig::guest::account;
+   AccountNumber name{"guest"};
    f.link(visitor);
    auto reply = f.as(visitor).post<HttpReply>(
        "/create", CreateRequest{name.str(), {owner.bytes(), 1}, {active.bytes(), 2}});
@@ -670,12 +670,10 @@ TEST_CASE("x-signup: signing up cannot produce the guest account")
    CHECK(!status.link->account);
    CHECK(!status.link->pending);
 
-   // The account is as boot made it: not the visitor's keys, and the
-   // sponsor is not its recovery partner.
-   auto record = f.record(name);
-   CHECK(std::ranges::equal(record.owner.key.data, AuthSig::guest::keySpki));
-   CHECK(record.active == record.owner);
-   CHECK(!record.partner);
+   // The account is as boot made it: it uses auth-none, so it has no
+   // keys, the visitor's or anybody's.
+   CHECK(f.t.to<Accounts>().getAuthOf(name).returnVal() ==
+         AuthNone::service);
 
    // The visitor can still sign up under another name.
    f.create(visitor, "newcomer2", owner, active);

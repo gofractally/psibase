@@ -182,7 +182,11 @@ fn run_clock(shared: &ClockShared) {
                 std::thread::park_timeout(Duration::from_millis(500));
             }
             shared.parked.store(false, Ordering::SeqCst);
-            quiet = 0;
+            // Woken by a thread that set a deadline, the next look finds
+            // it and the ticks begin; woken by the timeout, the next look
+            // finds nothing and the clock parks again (it does not tick
+            // while no thread runs anything with a limit).
+            quiet = QUIET_TICKS - 1;
         } else {
             std::thread::sleep(shared.tick);
         }
@@ -300,11 +304,75 @@ impl ThreadBudget {
                 .line
                 .deadline
                 .compare_exchange(IDLE, deadline, Ordering::SeqCst, Ordering::SeqCst);
+            // The clock may have parked while the run was off it (a long
+            // compile): woken as in `begin`, or the run could go on past
+            // its limit until the clock's park ends.
+            if self.clock.parked.load(Ordering::SeqCst) {
+                if let Some(thread) = &*self.clock.thread.lock().unwrap_or_else(|e| e.into_inner()) {
+                    thread.unpark();
+                }
+            }
+        }
+    }
+
+    /// From any thread: the run in progress, if it has a limit, is cut off
+    /// at the clock's next look (the node is stopping). Nothing if the
+    /// thread runs nothing with a limit just now, or has its run off the
+    /// clock (`pause`): call it again.
+    pub fn expire(&self) {
+        let deadline = self.line.deadline.load(Ordering::SeqCst);
+        if deadline == IDLE || deadline == FIRED {
+            return;
+        }
+        // 1: a time that has passed (`now_ns` is never below it). Only if
+        // the owner has not ended or paused the run meanwhile.
+        let _ = self
+            .line
+            .deadline
+            .compare_exchange(deadline, 1, Ordering::SeqCst, Ordering::SeqCst);
+        if self.clock.parked.load(Ordering::SeqCst) {
+            if let Some(thread) = &*self.clock.thread.lock().unwrap_or_else(|e| e.into_inner()) {
+                thread.unpark();
+            }
         }
     }
 
     /// How many runs of this thread the clock cut off.
     pub fn cut(&self) -> u64 {
         self.cut.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// A run that was off the clock for long enough for the clock to park
+    /// (a first-use compile) is still cut off at its limit when it goes
+    /// on: within a few ticks, not when the clock's park ends.
+    #[test]
+    fn a_run_that_resumes_after_a_long_pause_is_cut_off_at_its_limit() {
+        let clock = BudgetClock::new(Duration::from_millis(1));
+        let budget = clock.register();
+        for round in 0..6 {
+            budget.begin(Some(Duration::from_millis(30)));
+            let remaining = budget.pause();
+            assert!(remaining.is_some());
+            // Long enough for the clock to see nothing armed and park,
+            // and a different point of its park each round.
+            std::thread::sleep(Duration::from_millis(300 + 70 * round));
+            let resumed = Instant::now();
+            budget.resume(remaining);
+            while !budget.fired() {
+                assert!(
+                    resumed.elapsed() < Duration::from_millis(150),
+                    "round {round}: not cut off {:?} after it resumed with at most 30 ms left",
+                    resumed.elapsed()
+                );
+                std::hint::spin_loop();
+            }
+            assert!(budget.end());
+        }
     }
 }

@@ -727,6 +727,7 @@ namespace psibase::health
       s.controlBlockZones       = h.control_block_zones;
       s.cacheDifficulty         = h.cache_difficulty;
       s.bytesWritten            = h.bytes_written;
+      s.compactorBytesCopied    = h.compactor_bytes_copied;
       s.mlockFailures           = h.mlock_failures;
       static_assert(std::tuple_size<decltype(h.operations)>::value == operations);
       s.operationCounts = h.operations;

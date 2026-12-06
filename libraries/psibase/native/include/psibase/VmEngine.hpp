@@ -155,8 +155,37 @@ namespace psibase::vm
    struct Memory
    {
       virtual ~Memory() = default;
+      // The address range it has reserved. For the thread that executes
+      // in it: an engine may replace the reservation while it runs.
       virtual std::span<const char> span() const = 0;
+      // An engine that replaces the reservation after the memory was made
+      // says so here, on the thread that executes, so that what other
+      // threads are shown of it (ExecutionMemory::appendSpans) is brought
+      // up to date.
+      void spanChanged()
+      {
+         if (onSpanChanged)
+            onSpanChanged(slot);
+      }
+      void (*onSpanChanged)(void*) = nullptr;
+      void* slot                   = nullptr;
    };
+
+   // A reservation of address space for a service's memory failed. That
+   // is the node's failure, never an outcome of what was running: every
+   // limit a node accepts into chain state is one it must be able to
+   // honour (WasmConfigRow::executionMemorySlots), so the process ends.
+   [[noreturn]] void memoryReservationFailed(std::string_view what) noexcept;
+   // Whether an engine's message says that the system refused it address
+   // space or a change of protection ("mmap failed ...", "mprotect
+   // failed": the texts of wasmtime and of psizam's allocator). What a
+   // module asks for beyond the chain's limits is refused in other words
+   // and is the module's failure.
+   inline bool isReservationFailure(std::string_view message)
+   {
+      return message.find("mmap failed") != std::string_view::npos ||
+             message.find("mprotect failed") != std::string_view::npos;
+   }
 
    // One service executing within one transaction.
    struct Context

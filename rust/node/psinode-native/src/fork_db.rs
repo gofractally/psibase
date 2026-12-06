@@ -24,6 +24,7 @@ use psibase::{
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 // Snapshots (plan T26): `LightHeaderState`, `SnapshotLoader`,
@@ -613,6 +614,47 @@ pub fn validate_transaction_signatures(
     Ok(traces)
 }
 
+/// How long a run of blocks is executed before the block in hand is
+/// published and the thread is given back.
+pub const CATCH_UP_SLICE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How old a block is for the node to take it on its hash link (catch-up).
+pub const LINK_AGE_MICROS: i64 = 10_000_000;
+
+fn of_the_past(info: &BlockInfo) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as i64);
+    old_enough(info.header.time.ticks(), now)
+}
+
+/// A block made at `block_micros` is of the past at `now_micros`. (The
+/// time is the header's own, not yet verified: it only selects which
+/// blocks wait for the end of their run to be settled, never whether a
+/// block is verified at all.)
+pub fn old_enough(block_micros: i64, now_micros: i64) -> bool {
+    now_micros.saturating_sub(block_micros) >= LINK_AGE_MICROS
+}
+
+/// Whether the block after `prev` leaves the consensus as `prev` left it:
+/// the same hash of the consensus state (the producers, their keys, the
+/// services that verify them, and no change under way), under CFT, where a
+/// block of any producer speaks for the blocks it builds on. Then whoever
+/// may sign the block after this one is whoever may sign this one, and a
+/// verified signature on a block that builds on this one stands for this
+/// one's: what a light client checks (`LightHeaderState::push`) is the
+/// changes of the producers, not every header.
+fn link_suffices(prev: &BlockHeaderState, info: &BlockInfo) -> bool {
+    prev.producers.algorithm == ConsensusAlgorithm::Cft
+        && prev.next_producers.is_none()
+        && info.header.newConsensus.is_none()
+        && info.header.consensusState == prev.info.header.consensusState
+}
+
+/// Catch-up ([`ForkDb::execute_fork`]) is for a path with at least this
+/// many blocks that its last header says are irreversible.
+pub const CATCH_UP_MIN: usize = 4;
+
 /// What executing a block produced.
 pub struct ExecutedBlock {
     /// The state of the block, its revision set.
@@ -655,7 +697,7 @@ pub fn execute_block(
         BlockHeaderState::next(system_context, writer, prev, info, None)
     })();
     match state {
-        Ok(state) => execute_block_state(system_context, writer, prev, state, block),
+        Ok(state) => execute_block_state(system_context, writer, prev, state, block, true, true),
         Err(error) => Err(BlockFailure {
             error,
             traces: Vec::new(),
@@ -689,6 +731,13 @@ pub fn execute_block_state(
     prev: &BlockHeaderState,
     mut state: BlockHeaderState,
     block: &SignedBlock,
+    // Rust only: whether the block's state is stored under its id (not in
+    // catch-up: see [`ForkDb::execute_fork`]).
+    store_revision: bool,
+    // Rust only: false if the caller has verified the producer's signature
+    // of this very block already, or has what stands for it
+    // ([`ForkDb::verify_path`]).
+    verify_signature: bool,
 ) -> std::result::Result<ExecutedBlock, BlockFailure> {
     let mut traces = Vec::new();
     let result = (|| -> Result<ExecutedBlock> {
@@ -696,9 +745,15 @@ pub fn execute_block_state(
             return Err(Error::msg("the block before has not been executed"));
         };
         let ctx = BlockContext::new(system_context, prev_revision.clone(), writer.clone(), false)?;
+        ctx.store_revision.set(store_revision);
         // C++ `ctx.keepUiEvents = true`
         ctx.keep_ui_events.set(true);
-        let claim = validate_block_signature(system_context, prev, &state.info, &block.signature)?;
+        let claim = if verify_signature {
+            validate_block_signature(system_context, prev, &state.info, &block.signature)?
+        } else {
+            prev.get_next_producer_claim(state.info.header.producer)
+                .ok_or_else(|| Error::msg("Invalid producer for block"))?
+        };
         ctx.start_block(block.block.clone())?;
         let current = ctx.current.borrow().clone();
         let proof_traces =
@@ -884,6 +939,65 @@ pub struct ForkDb {
     pub last_rejected: Option<(Checksum256, String)>,
     /// Counters for whoever reports on the node.
     pub blocks_executed: u64,
+    /// Rust only: catch-up (see [`ForkDb::execute_fork`]). On unless a
+    /// test compares with the node that stores every block.
+    pub catch_up: bool,
+    /// Executed blocks whose state is not stored under their id and was
+    /// not published as the head: they are below the irreversible point,
+    /// and their state is this process's memory only.
+    unstored: BTreeSet<Checksum256>,
+    /// Blocks whose producer's signature this process has verified
+    /// (`insert`, [`ForkDb::verify_path`]) or that a verified block stands
+    /// for: execution does not verify it again.
+    signature_settled: BTreeSet<Checksum256>,
+    /// Set by the node while it only follows (it is no producer): a block
+    /// of the past may then be inserted without its signature being
+    /// verified, for [`ForkDb::verify_path`] to settle before it is
+    /// executed.
+    pub follows: bool,
+    /// Counters, for the status report and the tests.
+    pub signatures_verified: u64,
+    pub signatures_by_link: u64,
+    /// Blocks executed without their state being stored, for the status
+    /// report and the tests.
+    pub blocks_not_stored: u64,
+    /// The time `blocks_executed` blocks took to execute and to commit,
+    /// for the node to size its runs by.
+    pub execute_time: std::time::Duration,
+    /// Where `execute_fork` stopped if it executed a slice of its path.
+    slice_end: Option<Checksum256>,
+    /// Set when a slice ended with blocks of the path left to execute; the
+    /// node takes it and switches forks again as soon as it has looked at
+    /// what else waits for its thread.
+    pub more_waits: bool,
+    /// Whether the last fork switch left blocks of its path unexecuted (a
+    /// slice ended), as against commits only.
+    pub more_to_execute: bool,
+    /// How many times the commits of a run were cut and left for the next
+    /// call.
+    pub commits_deferred: u64,
+    /// Set by a caller around a fork switch whose rest it will come back
+    /// for (psinode `blocknet::execute_what_waits`). Every other caller
+    /// has the whole path executed, as before there were slices.
+    pub may_slice: bool,
+    /// How long a slice is ([`CATCH_UP_SLICE`]; zero in tests: a slice per
+    /// block).
+    pub slice_time: std::time::Duration,
+    /// How long the commits of a run are paid in one call (the same; a
+    /// test sets one and not the other).
+    pub commit_time: std::time::Duration,
+    /// State signatures of blocks whose state was not kept.
+    pub state_signatures_not_taken: u64,
+    /// The number of the block `execute_fork` is executing, when the path
+    /// has more than one block (catch-up only), and the highest block that
+    /// was asked to be committed meanwhile: see [`ForkDb::commit`].
+    executing: Option<Checksum256>,
+    /// (block to commit, the block that asked)
+    commit_wanted: Vec<(BlockNum, Checksum256)>,
+    /// Set by the node (psinode `blocknet::recv_block`) while it does what
+    /// the header of a block it has inserted asks for: that block's number.
+    /// See [`ForkDb::commit`].
+    pub inserting: Option<Checksum256>,
     pub checksums_computed: u64,
     pub checksums_verified: u64,
     pub state_signatures: u64,
@@ -924,6 +1038,25 @@ impl ForkDb {
             block_id_cache: RefCell::new(BTreeMap::new()),
             last_rejected: None,
             blocks_executed: 0,
+            catch_up: true,
+            unstored: BTreeSet::new(),
+            signature_settled: BTreeSet::new(),
+            follows: false,
+            signatures_verified: 0,
+            signatures_by_link: 0,
+            blocks_not_stored: 0,
+            execute_time: std::time::Duration::ZERO,
+            slice_end: None,
+            more_waits: false,
+            more_to_execute: false,
+            commits_deferred: 0,
+            may_slice: false,
+            slice_time: CATCH_UP_SLICE,
+            commit_time: CATCH_UP_SLICE,
+            state_signatures_not_taken: 0,
+            executing: None,
+            commit_wanted: Vec::new(),
+            inserting: None,
             checksums_computed: 0,
             checksums_verified: 0,
             state_signatures: 0,
@@ -1089,7 +1222,17 @@ impl ForkDb {
             return Ok((None, false));
         };
         if self.test_executor.is_none() {
-            validate_block_signature(&self.system_context, prev, &info, &block.signature)?;
+            // Catch-up: a block of the past whose header changes nothing of
+            // the consensus (the producers and their keys) is taken on its
+            // hash link for now. Before it is executed, `verify_path`
+            // verifies it or a block that builds on it.
+            if self.catch_up && self.follows && link_suffices(prev, &info) && of_the_past(&info) {
+                // not settled
+            } else {
+                validate_block_signature(&self.system_context, prev, &info, &block.signature)?;
+                self.signatures_verified += 1;
+                self.signature_settled.insert(id);
+            }
         }
         // (C++: the block is in `blocks` from here on, also if making the
         // state throws. See NOTES.md, "In the C++".)
@@ -1124,6 +1267,34 @@ impl ForkDb {
             self.by_order_index.remove(&state.order());
         }
         self.blocks.remove(id);
+        self.signature_settled.remove(id);
+    }
+
+    /// Rust only (catch-up): [`ForkDb::erase`] for a block that other
+    /// blocks may already build on (a block that waited in the node's
+    /// queue while later ones were inserted behind it): they go with it.
+    /// A block left without the block it builds on would be chosen as a
+    /// head that cannot be reached. Returns how many blocks went.
+    pub fn erase_with_descendants(&mut self, id: &Checksum256) -> usize {
+        // (Ids sort by block number: one pass finds every descendant.)
+        let mut gone: BTreeSet<Checksum256> = BTreeSet::new();
+        gone.insert(*id);
+        let ids: Vec<Checksum256> = self
+            .states
+            .iter()
+            .filter_map(|(other, state)| {
+                (other == id || gone.contains(&state.info.header.previous)).then(|| {
+                    gone.insert(*other);
+                    *other
+                })
+            })
+            .collect();
+        for other in ids.iter().rev() {
+            self.erase(other);
+        }
+        // (A block that has no state yet only has its bytes.)
+        self.erase(id);
+        gone.len()
     }
 
     /// \pre A fork switch is not required
@@ -1372,6 +1543,10 @@ impl ForkDb {
 
     fn try_set_head(&mut self, new_head: Checksum256, on_accept_block: OnAcceptBlock<'_>) -> ForkResult<bool> {
         if self.head == new_head {
+            // (Commits of a run that are still owed: `commit_what_the_run_asked_for`.)
+            if !self.commit_wanted.is_empty() {
+                self.commit_what_the_run_asked_for()?;
+            }
             return Ok(true);
         }
         let new_num = self.states[&new_head].block_num();
@@ -1401,11 +1576,21 @@ impl ForkDb {
                 return Err(Error::msg("no common block with the current chain").into());
             };
             if current == id {
-                return if self.execute_fork(num, on_accept_block)? {
-                    self.head = new_head;
+                let executed = self.execute_fork(num, on_accept_block);
+                if executed.is_err() {
+                    self.executing = None;
+                    self.slice_end = None;
+                    self.commit_wanted.clear();
+                }
+                return if executed? {
+                    // (The end of a slice of the path, if it was not all
+                    // executed: `execute_fork`.)
+                    self.head = self.slice_end.take().unwrap_or(new_head);
                     debug_assert!(self.head_state().revision.is_some());
+                    self.commit_what_the_run_asked_for()?;
                     Ok(true)
                 } else {
+                    self.commit_what_the_run_asked_for()?;
                     Ok(false)
                 };
             }
@@ -1418,12 +1603,108 @@ impl ForkDb {
         }
     }
 
+    /// The blocks with a scheduled snapshot that are executed and whose
+    /// commit is owed (a catch-up run's commits are paid over several
+    /// calls): a node that stops now leaves their state checksums
+    /// uncomputed. For the line the node logs when it stops, and the tests.
+    pub fn checkpoints_owed(&self) -> u64 {
+        let owed = self
+            .commit_wanted
+            .iter()
+            .filter(|(_, asker)| self.in_best_chain_id(asker))
+            .map(|(num, _)| *num)
+            .max()
+            .unwrap_or(0)
+            .min(self.head_state().block_num());
+        (self.commit_index..owed)
+            .filter_map(|num| self.by_blocknum_index.get(&num))
+            .filter_map(|id| self.states.get(id))
+            .filter(|state| self.should_make_snapshot(state).unwrap_or(false))
+            .count() as u64
+    }
+
+    /// See [`ForkDb::commit`]: the head is now the last block of the run
+    /// that was executed.
+    fn commit_what_the_run_asked_for(&mut self) -> ForkResult<()> {
+        self.executing = None;
+        // Only what a block of the chain that won asked for: a commit is
+        // by number, and a request of a block on another fork is about
+        // that fork's block of the number.
+        // (A request of a block that has not been executed yet is kept
+        // for when it has: a slice of a run ends before such blocks, and
+        // their headers asked when they were inserted.)
+        let all = std::mem::take(&mut self.commit_wanted);
+        let wanted = all
+            .iter()
+            .filter(|(_, asker)| self.in_best_chain_id(asker))
+            .map(|(num, _)| *num)
+            .max();
+        self.commit_wanted = all
+            .into_iter()
+            .filter(|(_, asker)| self.states.get(asker).is_some_and(|state| state.revision.is_none() && !state.invalid))
+            .collect();
+        let Some(wanted) = wanted else { return Ok(()) };
+        let wanted = wanted.min(self.head_state().block_num());
+        if !self.may_slice {
+            if wanted > self.commit_index {
+                self.commit(wanted)?;
+            }
+            return Ok(());
+        }
+        // For the caller that comes back for the rest, committing has a
+        // budget of its own: a block with a scheduled snapshot has its
+        // state checksum computed when it is committed, which can cost
+        // many times what executing it did, and a slice that executed
+        // half a second of blocks would otherwise commit them all before
+        // it returned. One block at a time, the clock looked at between
+        // them: past `slice_time`, what is left is asked for again by the
+        // head (a block of this chain, executed) and `more_waits` is set.
+        // So a call returns at most one block's execution and one block's
+        // commit past two budgets. (A path with a block that fails is
+        // tried again by `async_switch_fork` and can pay another budget of
+        // commits in the same call: once per block that fails.)
+        //
+        // What is owed is one request, of the head. If the node then
+        // follows another fork that leaves this head, the request goes
+        // with it (the filter above): what that fork commits, its own
+        // blocks ask for.
+        //
+        // What it costs to owe: the blocks that are executed and not yet
+        // committed keep their state alive (each state holds its revision
+        // until gc drops it behind the commit point). That is bounded by
+        // how the node sizes its runs, about a second of execution and
+        // commit at the pace of the run before, not by anything here: a
+        // call executes up to `slice_time` of blocks before it pays
+        // `slice_time` of commits.
+        //
+        // A node that is stopped with commits owed does not pay them: it
+        // starts again from the head it published, and the blocks between
+        // the old commit point and that head are behind the new one
+        // without `on_commit` having run for them. For a block with a
+        // scheduled snapshot that means its state checksum is not computed
+        // or compared by this node (`checkpoints_owed` says how many when
+        // the node stops; see NOTES.md). Paying them at a stop would hold
+        // the stop for as long as they take.
+        let started = std::time::Instant::now();
+        while self.commit_index < wanted {
+            self.commit(self.commit_index + 1)?;
+            if self.commit_index < wanted && started.elapsed() >= self.commit_time {
+                self.commit_wanted.push((wanted, self.head));
+                self.more_waits = true;
+                self.commits_deferred += 1;
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// \pre the state of prev has been set
     fn execute_block(
         &mut self,
         prev: &Checksum256,
         id: &Checksum256,
         on_accept_block: OnAcceptBlock<'_>,
+        store_revision: bool,
     ) -> ForkResult<bool> {
         let state = self.states[id].clone();
         if state.revision.is_some() {
@@ -1447,6 +1728,10 @@ impl ForkDb {
                 &prev_state,
                 state,
                 &stored.block,
+                store_revision,
+                // (Not in catch-up mode: as the C++, which verifies when
+                // it inserts and again here.)
+                !(self.catch_up && self.signature_settled.contains(id)),
             )
             .map(|executed| {
                 // For execute_fork, which makes the block the head
@@ -1463,6 +1748,24 @@ impl ForkDb {
                 }
                 self.states.get_mut(id).expect("state").revision = executed.revision.clone();
                 self.blocks_executed += 1;
+                self.execute_time += started.elapsed();
+                if !store_revision && self.test_executor.is_none() {
+                    // A block with a scheduled snapshot is kept after
+                    // all: its state is read by id from when a signature
+                    // of it comes (`on_state_signature`), which can be
+                    // before this node commits the block.
+                    let state = &self.states[id];
+                    if self.should_make_snapshot(state).unwrap_or(true) {
+                        let revision = state.revision.clone().expect("executed");
+                        if let Err(e) = self.system_context.shared_database.write_revision(&self.writer, id, &revision) {
+                            log::error!(target: "chain", "{}: storing the state failed: {e}", id_text(id));
+                            self.unstored.insert(*id);
+                        }
+                    } else {
+                        self.unstored.insert(*id);
+                        self.blocks_not_stored += 1;
+                    }
+                }
                 // Node-local: the health sampler's counters (this thread's
                 // own block of them; no lock, nothing shared is written).
                 crate::health::counters::node().block_applied(
@@ -1489,7 +1792,173 @@ impl ForkDb {
         }
     }
 
+    /// Stores the state of an executed block that was left unstored
+    /// (catch-up) under its id and publishes it as the head, and gives the
+    /// node's hub the events that waited for that.
+    fn publish_unstored(&mut self, id: &Checksum256, events: &mut Vec<(Checksum256, Vec<crate::block_context::EmittedEvent>)>) -> ForkResult<()> {
+        let revision = self.states[id].revision.clone().expect("executed");
+        if self.unstored.remove(id) {
+            self.system_context
+                .shared_database
+                .write_revision(&self.writer, id, &revision)?;
+        }
+        self.system_context
+            .shared_database
+            .set_head(&self.writer, revision)?;
+        for (id, events) in events.drain(..) {
+            self.executed_ui_events = Some((id, events));
+            self.publish_ui_events(&id);
+        }
+        Ok(())
+    }
+
+    /// Catch-up: settles the producers' signatures of a path whose blocks
+    /// were inserted on their hash links. Verified are the last block, and
+    /// every block at which the consensus state changes or that comes
+    /// just before such a block; a block between is stood for by the
+    /// settled block that builds on it ([`link_suffices`]). Returns the first block
+    /// found with a signature that does not verify: nothing of the path
+    /// has been executed then, and the caller rejects it and what builds
+    /// on it (the path that is left is settled when it is executed).
+    fn verify_path(&mut self, from: &Checksum256, path: &[(BlockNum, Checksum256)]) -> Option<(BlockNum, Checksum256)> {
+        if self.test_executor.is_some() || !self.catch_up {
+            return None;
+        }
+        // From the end: the last block is verified; a block is stood for
+        // if the block after it is settled and left the consensus as this
+        // one left it.
+        let mut next_stands_for_this = false;
+        let mut stood_for = Vec::new();
+        for i in (0..path.len()).rev() {
+            let (num, id) = path[i];
+            let prev_id = if i == 0 { *from } else { path[i - 1].1 };
+            let state = &self.states[&id];
+            let prev = &self.states[&prev_id];
+            let quiet = link_suffices(prev, &state.info);
+            if !self.signature_settled.contains(&id) {
+                if next_stands_for_this && quiet {
+                    stood_for.push(id);
+                } else {
+                    let signature = &self.blocks[&id].block.signature;
+                    if let Err(e) = validate_block_signature(&self.system_context, prev, &state.info, signature) {
+                        log::warn!(target: "block", "{}: {e}", block_text(&state.info.header, &id));
+                        self.last_rejected = Some((id, e.to_string()));
+                        // What was to be stood for by this block or what
+                        // follows it is not settled.
+                        return Some((num, id));
+                    }
+                    self.signatures_verified += 1;
+                    self.signature_settled.insert(id);
+                }
+            }
+            // This block stands for the one before it if this one changed
+            // nothing: then the one before it was signed under the same
+            // consensus as this one.
+            next_stands_for_this = quiet;
+        }
+        self.signatures_by_link += stood_for.len() as u64;
+        self.signature_settled.extend(stood_for);
+        None
+    }
+
+    /// Whether the producer's signature of a block is settled: verified,
+    /// or stood for by a verified block that builds on it. Until it is,
+    /// the node does nothing that the block's header asks for.
+    pub fn signature_settled(&self, id: &Checksum256) -> bool {
+        self.test_executor.is_some() || self.signature_settled.contains(id)
+    }
+
+    /// Catch-up: settles the signatures of blocks that were inserted on
+    /// their hash links, `ids` in the order they were inserted (a block
+    /// after the block it builds on). The rule is that of
+    /// [`ForkDb::verify_path`], over whatever tree the blocks are: a block
+    /// is stood for by a settled block that builds on it if neither
+    /// changes the consensus; every other block is verified. A block whose
+    /// signature does not verify is erased with the blocks of `ids` that
+    /// build on it. Returns the blocks that are settled, in order.
+    pub fn settle_signatures(&mut self, ids: &[Checksum256]) -> Vec<Checksum256> {
+        // Blocks that a settled block builds on without changing anything.
+        let mut stood_for_by_a_child: BTreeSet<Checksum256> = BTreeSet::new();
+        let mut bad: BTreeSet<Checksum256> = BTreeSet::new();
+        for id in ids.iter().rev() {
+            let Some(state) = self.states.get(id) else { continue };
+            let previous = state.info.header.previous;
+            let Some(prev) = self.states.get(&previous) else { continue };
+            let quiet = link_suffices(prev, &state.info);
+            if !self.signature_settled.contains(id) {
+                if quiet && stood_for_by_a_child.contains(id) {
+                    self.signatures_by_link += 1;
+                } else {
+                    let signature = &self.blocks[id].block.signature;
+                    if let Err(e) = validate_block_signature(&self.system_context, prev, &state.info, signature) {
+                        log::warn!(target: "block", "{}: {e}", block_text(&state.info.header, id));
+                        self.last_rejected = Some((*id, e.to_string()));
+                        bad.insert(*id);
+                        continue;
+                    }
+                    self.signatures_verified += 1;
+                }
+                self.signature_settled.insert(*id);
+            }
+            if quiet {
+                stood_for_by_a_child.insert(previous);
+            }
+        }
+        // What builds on a block that is refused goes with it, whether
+        // or not it is one of `ids`: a block that came later and was
+        // verified when it came (it is young, or it changes the
+        // consensus) would otherwise stay without the block it builds on,
+        // and be chosen as a head that cannot be reached. (Ids sort by
+        // block number, so one pass finds every descendant. None of them
+        // stood for a block that stays: a block stands for what it builds
+        // on, and what a refused block builds on was verified itself.)
+        if !bad.is_empty() {
+            let descendants: Vec<Checksum256> = self
+                .states
+                .iter()
+                .filter_map(|(id, state)| {
+                    (bad.contains(id) || bad.contains(&state.info.header.previous)).then(|| {
+                        bad.insert(*id);
+                        *id
+                    })
+                })
+                .collect();
+            for id in descendants.iter().rev() {
+                self.erase(id);
+            }
+        }
+        let settled: Vec<Checksum256> = ids.iter().filter(|id| !bad.contains(*id) && self.states.contains_key(*id)).copied().collect();
+        settled
+    }
+
     // TODO (C++): run this in a separate thread and make it interruptable
+    //
+    // # Catch-up (Rust only)
+    //
+    // The headers of the path were validated when the blocks were inserted
+    // (hash link and producer's signature), and the last of them says which
+    // block was irreversible when it was made (`commitNum`). A block of the
+    // path at or below that number cannot be forked away from: nothing will
+    // ever ask for the state before it. So for such blocks the node keeps
+    // no revision per block and does not publish each as the head: the
+    // state moves on in memory, and it is stored under its id and published
+    // as the head
+    //
+    // (That is under CFT. Under BFT, and while the producers change, every
+    // block is stored as before.)
+    //
+    // * at the last such block of the path (after which every block is
+    //   executed as it always was: a revision each, the head after each);
+    // * at a block that has a scheduled snapshot (when it is committed:
+    //   `on_commit`);
+    // * at the block before one that fails.
+    //
+    // What a reader of the database sees meanwhile is the head that was
+    // last published: a whole block's state, an older one. A node that is
+    // stopped in the middle starts again from that block and is sent the
+    // rest again. The blocks' events reach the hub when their state is
+    // published, in order, so that state read after an event is at least
+    // as new as the event.
     fn execute_fork(&mut self, from: BlockNum, on_accept_block: OnAcceptBlock<'_>) -> ForkResult<bool> {
         let Some(mut prev) = self.by_blocknum_index.get(&from).copied() else {
             return Ok(true);
@@ -1500,19 +1969,94 @@ impl ForkDb {
             .range(from + 1..)
             .map(|(num, id)| (*num, *id))
             .collect();
-        for (num, id) in path {
-            if !self.execute_block(&prev, &id, on_accept_block)? {
+        // The last block of the path that is irreversible by the path's own
+        // last header. Catch-up is for a run of them, not for the one block
+        // a node at the head executes.
+        //
+        // Only under CFT, where the leader's header is what commits (psinode
+        // `bft::on_accept_block`): a BFT header's commitNum is one
+        // producer's word that nothing here checks, and a node that left
+        // states unstored on it could be left, after a restart and a view
+        // change, without the states the real chain builds on. And never
+        // past the last block of the path (a single producer names its own
+        // block; a number beyond it would leave the new head unpublished).
+        let irreversible = match path.last() {
+            Some((num, last)) if self.catch_up && self.test_executor.is_none() => {
+                let state = &self.states[last];
+                if state.producers.algorithm == ConsensusAlgorithm::Cft && state.next_producers.is_none() {
+                    state.info.header.commitNum.min(*num)
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
+        let moving = path.iter().filter(|(num, _)| *num <= irreversible).count();
+        let last_moving = if moving >= CATCH_UP_MIN { irreversible } else { 0 };
+        // Signatures (catch-up): settled for the whole path before any of
+        // it is executed.
+        if let Some((num, id)) = self.verify_path(&prev, &path) {
+            self.by_blocknum_index.split_off(&num);
+            self.blacklist_subtree(&id);
+            return Ok(false);
+        }
+        let mut events: Vec<(Checksum256, Vec<crate::block_context::EmittedEvent>)> = Vec::new();
+        let run = self.catch_up && self.test_executor.is_none() && path.len() > 1;
+        let mut prev_published = true;
+        let started = std::time::Instant::now();
+        let blocks = path.len();
+        for (i, (num, id)) in path.into_iter().enumerate() {
+            if run {
+                self.executing = Some(id);
+            }
+            // A caller that can come back for the rest (`may_slice`) has
+            // a run executed a slice at a time: after `slice_time` the
+            // block in hand is stored and published and the call returns,
+            // with `more_waits` saying that there is more to execute. What
+            // that buys is narrow: the node's loop looks at its signals
+            // (a node told to stop is not kept for a run of heavy blocks)
+            // and readers get a newer head; the rest of the run is due at
+            // once and goes before everything else the loop has.
+            let slice_ends = run && self.may_slice && i + 1 < blocks && started.elapsed() >= self.slice_time;
+            // Below the last irreversible block of the path: not stored.
+            let store = num >= last_moving || slice_ends;
+            if !self.execute_block(&prev, &id, on_accept_block, store)? {
+                // The head is the block before: published now if it was
+                // not (whether or not its state was stored: a block with a
+                // scheduled snapshot is, without being published).
+                if !prev_published {
+                    self.publish_unstored(&prev, &mut events)?;
+                }
                 self.by_blocknum_index.split_off(&num);
                 self.blacklist_subtree(&id);
                 self.head = prev;
                 return Ok(false);
             }
-            let revision = self.states[&id].revision.clone().expect("executed");
-            self.system_context
-                .shared_database
-                .set_head(&self.writer, revision)?;
-            self.publish_ui_events(&id);
+            if store {
+                let revision = self.states[&id].revision.clone().expect("executed");
+                self.system_context
+                    .shared_database
+                    .set_head(&self.writer, revision)?;
+                // The events of the blocks before it that waited, then its own.
+                let own = self.executed_ui_events.take();
+                for (id, events) in events.drain(..) {
+                    self.executed_ui_events = Some((id, events));
+                    self.publish_ui_events(&id);
+                }
+                self.executed_ui_events = own;
+                self.publish_ui_events(&id);
+            } else if let Some((event_id, block_events)) = self.executed_ui_events.take() {
+                events.push((event_id, block_events));
+            }
+            if slice_ends {
+                self.by_blocknum_index.split_off(&(num + 1));
+                self.slice_end = Some(id);
+                self.more_waits = true;
+                self.more_to_execute = true;
+                return Ok(true);
+            }
             prev = id;
+            prev_published = store;
         }
         Ok(true)
     }
@@ -1572,6 +2116,30 @@ impl ForkDb {
     /// C++ `ForkDb::commit`. For each block passed, the commit callback of
     /// `blocknet::load_producers` runs here (see [`ForkDb::on_commit`]).
     pub fn commit(&mut self, num: BlockNum) -> ForkResult<bool> {
+        // Rust only (catch-up). What is asked for is clamped to the head.
+        // For a block that comes alone that loses nothing: the head is the
+        // block before it. In a run of blocks the head is still the block
+        // the run started from, both when their headers are inserted (they
+        // wait to be executed: `inserting`) and when each is executed (the
+        // accept callback: `executing`), and every request would be lost.
+        // So the highest is kept and applied when the head is the end of
+        // the run (`try_set_head`), each clamped as it would have been had
+        // the blocks come one at a time: to the block before the one that
+        // asks. (A single producer's block names itself as committed; it
+        // is not until the next block is here.)
+        //
+        // One request is still lost in a run: a BFT block that a later
+        // header proves committed is committed by that header when it is
+        // already executed, and otherwise when it is executed (psinode
+        // `bft::on_accept_block`), where the clamp leaves the block before
+        // it. The commit point is then one block behind until the next
+        // block comes.
+        if let Some(asking) = self.executing.or(self.inserting) {
+            let num = num.min(get_block_num(&asking).saturating_sub(1));
+            if num > self.commit_index {
+                self.commit_wanted.push((num, asking));
+            }
+        }
         let head_num = self.head_state().block_num();
         let new_commit_index = num.min(head_num).max(self.commit_index);
         let result = new_commit_index != self.commit_index;
@@ -1592,7 +2160,12 @@ impl ForkDb {
                     }
                 }
             }
+            // (What committing costs is part of what a block costs: a
+            // block with a scheduled snapshot has its state checksum
+            // computed here. The node sizes its runs by this.)
+            let started = std::time::Instant::now();
             self.on_commit(&state)?;
+            self.execute_time += started.elapsed();
         }
         // ensure that only descendants of the committed block
         // are considered when searching for the best block.
@@ -1622,6 +2195,13 @@ impl ForkDb {
         if self.should_make_snapshot(state)? {
             log::info!(target: "chain", "{}: Calculating state checksum", block_text(&state.info.header, state.block_id()));
             let revision = state.revision.clone().ok_or_else(|| Error::msg("no state"))?;
+            // A block of a catch-up: its state is kept after all (the
+            // checksum's signatures and a snapshot are read from it by id).
+            if self.unstored.remove(state.block_id()) {
+                self.system_context
+                    .shared_database
+                    .write_revision(&self.writer, state.block_id(), &revision)?;
+            }
             let checksum = build_state_checksum(&self.system_context, &revision)?;
             self.checksums_computed += 1;
             if let Some(sig) = self.on_state_checksum(state.block_id(), &checksum)? {
@@ -1681,6 +2261,8 @@ impl ForkDb {
             if let Some(msg) = msg {
                 log::debug!(target: "block", "block {} {}: GC {msg}", block_num, id_text(&id));
                 removed.push(id);
+                self.unstored.remove(&id);
+                self.signature_settled.remove(&id);
                 if let Some(state) = self.states.remove(&id) {
                     // TODO (C++): is removal from byOrderIndex still needed
                     // here now that commit updates byOrderIndex?
@@ -1693,9 +2275,12 @@ impl ForkDb {
         let kept = self.by_blocknum_index.split_off(&self.commit_index);
         self.by_blocknum_index = kept;
         if let Some(irreversible) = self.by_blocknum_index.get(&self.commit_index) {
+            // What is left in `states` is the committed block and what
+            // builds on it: none of it is a fork that died, whether or not
+            // the state before it was stored (catch-up).
             self.system_context
                 .shared_database
-                .remove_revisions(&self.writer, irreversible)?;
+                .remove_revisions_keeping(&self.writer, irreversible, &|id| self.states.contains_key(id))?;
         }
         Ok(removed)
     }
@@ -1921,6 +2506,16 @@ impl ForkDb {
             .system_context
             .shared_database
             .get_revision(&self.writer, id)?;
+        // Rust only (catch-up): a block that this node is past and whose
+        // state it did not keep (it was executed without being stored, or
+        // the node started again after it: `execute_fork`). Whoever
+        // relays a signature of it did nothing wrong, and there is
+        // nothing to verify it against: it is not taken.
+        if revision.is_none() && self.test_executor.is_none() && get_block_num(id) <= self.commit_index {
+            log::debug!(target: "chain", "block {} {}: state signature not taken, the state of the block was not kept", get_block_num(id), id_text(id));
+            self.state_signatures_not_taken += 1;
+            return Ok(false);
+        }
         let status = self.get_status(revision.clone())?;
         let revision = revision.expect("checked by get_status");
         let producers = ProducerSet::new(&status.consensus.current.data);
