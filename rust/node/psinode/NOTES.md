@@ -1346,6 +1346,14 @@ A run on an HTTP thread or query worker still keeps what it takes to the
 end of the run (`begin_deferred`), now the memory databases as well as the
 root: that is the 12.8 ms above, and it goes with the rest of step A.
 
+**Flood** (`live/tps_bench.py run --impl rust --connections 64 --seconds 20`,
+a single Rust producer of a dev chain, one run each, another session's
+suite running on the machine): 24ffa3b6c 1,110 pushes answered per second
+(load average 7.5 at the start; latency p50 47 ms, p99 242 ms), block
+interval min 0.884 s, median 1.002 s, max 1.088 s; 817984973 1,052 per
+second (load 8.9; p50 50 ms, p99 234 ms), block interval 0.839 / 1.001 /
+1.133 s. Within what one run each can tell apart.
+
 **What the persistent node-local databases hold** (for the owner's
 decision which node-local commits may skip the flush at `database-sync =
 flush / full`; today every one of them is the engine's ordinary commit with
