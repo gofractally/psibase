@@ -22,10 +22,13 @@
 //! [`height_prefix`], and what is below a height is the range from
 //! [`BLOCKS_BEGIN`] to that height's prefix.
 
-/// The top roots of a node's store. A top root exists only for a tree that
-/// several writers read, change and write, or that must be found again after
-/// a restart; a tree with one writer is built aside and stored whole as a
-/// value. No number of a root is written anywhere else in the node.
+/// The top roots of a node's store. A top root is for a tree that must
+/// survive a restart of the node (and that several writers read, change and
+/// write). Everything else is a tree handle held in memory: a tree with one
+/// writer is built aside and stored whole as a value, and what need not
+/// outlive the process (transactions waiting for a block, the tree of a
+/// trial run) is never given a root. No number of a root is written anywhere
+/// else in the node.
 ///
 /// TODO: a node-local service that wants a top root of its own is not to
 /// name a number. Roots from [`FIRST_DYNAMIC_ROOT`] up are to be handed out
@@ -43,9 +46,6 @@ pub enum TopRoot {
     /// The objective state of the head block, for a reader that wants it in
     /// one lookup. A copy: the fork database is what holds it.
     HeadCache = 3,
-    /// Reserved: transactions that are waiting for a block
-    /// (gofractally/psibase#2276).
-    PendingTransactions = 4,
 }
 
 impl TopRoot {
@@ -56,7 +56,7 @@ impl TopRoot {
 }
 
 /// The first root that is handed out rather than named (see [`TopRoot`]).
-/// Roots 5 to 7 are not assigned.
+/// Roots 4 to 7 are not assigned.
 pub const FIRST_DYNAMIC_ROOT: u32 = 8;
 
 /// The parts of a block's entry in the fork database. In key order within a
@@ -234,7 +234,6 @@ mod tests {
         assert_eq!(TopRoot::NodeLocal.index(), 1);
         assert_eq!(TopRoot::ModuleCache.index(), 2);
         assert_eq!(TopRoot::HeadCache.index(), 3);
-        assert_eq!(TopRoot::PendingTransactions.index(), 4);
         assert_eq!(FIRST_DYNAMIC_ROOT, 8);
     }
 
