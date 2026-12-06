@@ -233,3 +233,59 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
         .is_some_and(|e| e.contains("only a sign-up sponsor funds new accounts")));
     Ok(())
 }
+
+// The issuer of the network's token serves its terms at the address every
+// issuer does (gofractally/psibase#2404, decision 33):
+// `/token/psi/terms` and `/token/<number>/terms` on the genesis host. The
+// page says what this service actually set: every power given up, never
+// proxied, all of it minted.
+#[psibase::test_case(packages("Genesis", "StagedTx"))]
+fn the_network_tokens_terms_are_served_on_the_issuers_host(chain: Chain) -> Result<(), Error> {
+    start(&chain)?;
+    let token = Wrapper::push_from(&chain, PRODUCER_ACCOUNT).get_token().get()?.expect("no default token");
+    let mut pages = Vec::new();
+    for target in ["/token/psi/terms".to_string(), "/token/PSI/terms".to_string(), format!("/token/{token}/terms")] {
+        let reply = chain.get(Wrapper::SERVICE, &target)?;
+        let page = String::from_utf8(reply.body.to_vec())?;
+        assert_eq!((reply.status, reply.contentType.as_str()), (200, "text/html"), "{target}: {page}");
+        assert!(page.contains("<h1 data-testid=\"terms-title\">PSI</h1>"), "{target}: {page}");
+        assert!(page.contains(&format!("Token #{token}, issued by <b>genesis</b>")));
+        // Every right of an issuer: given up, for good.
+        for key in ["proxies", "take", "freeze", "cancel", "holders", "sees"] {
+            assert!(page.contains(&format!("<li data-right=\"{key}\" data-held=\"false\">")), "{key}: {page}");
+        }
+        assert!(page.contains("its issuer&#39;s contract is never asked"));
+        assert!(page.contains("it can never take this token from any address"));
+        assert!(page.contains("it can never freeze an address of this token"));
+        assert!(page.contains("it can never cancel this token"));
+        // All of it issued at boot.
+        assert!(page.contains("<dt>Ever minted</dt><dd>1,000,000,000.0000</dd>"));
+        assert!(page.contains("<dt>Most that can ever be minted</dt><dd>1,000,000,000.0000</dd>"));
+        assert!(page.contains("All that can ever be minted has been minted."));
+        // This service's own text, from its site.
+        assert!(page.contains("<div data-testid=\"terms-text\"><p>PSI is the token of this network."), "{page}");
+        assert!(page.contains("adds no promise of its own"));
+        // The two buttons, and the page's one script.
+        assert!(page.contains("id=\"accept\"") && page.contains("id=\"reject\""));
+        assert_eq!(page.matches("<script").count(), 1);
+        let policy = reply.headers.iter().find(|h| h.matches("Content-Security-Policy")).expect("a content policy");
+        assert!(policy.value.to_string_lossy().starts_with("default-src 'none';script-src 'self';"));
+        pages.push(page);
+    }
+    // One page, by whichever name.
+    assert!(pages.windows(2).all(|pair| pair[0] == pair[1]));
+
+    // The page's script and style are served here too.
+    for path in ["/token/terms.js", "/token/terms-logic.js", "/token/terms.css"] {
+        assert_eq!(chain.get(Wrapper::SERVICE, path)?.status, 200, "{path}");
+    }
+    // A number that is no token, and a symbol that is on none.
+    for target in ["/token/9999/terms", "/token/nosuch/terms"] {
+        let reply = chain.get(Wrapper::SERVICE, target)?;
+        assert_eq!(reply.status, 404, "{target}");
+        assert!(String::from_utf8(reply.body.to_vec())?.contains("No such token"));
+    }
+    // Serving the page is a read: the service's actions are as they were.
+    assert_eq!(Wrapper::push_from(&chain, PRODUCER_ACCOUNT).get_token().get()?, Some(token));
+    Ok(())
+}

@@ -30,7 +30,7 @@ import {
     balancesKeptByIssuer,
     cancellation,
     issuerRights,
-    issuerSite,
+    termsUrl,
     PROXY,
     proxyWords,
 } from "./issuer";
@@ -730,13 +730,31 @@ describe("the wallet a plugin answers with", () => {
         expect(rights(gone).cancel.text).toContain("has cancelled this token");
     });
 
-    it("links to the issuer's own site on this network, keeping the port", () => {
+    it("builds a token's terms address on its issuer's host, by symbol or number, keeping the port", () => {
+        // genesis.network/token/psi/terms: the convention.
         expect(
-            issuerSite("carol", "https://tokens2.psibase.localhost:8080/token/3"),
-        ).toBe("https://carol.psibase.localhost:8080/");
-        expect(issuerSite("carol", "https://tokens2.example.org/")).toBe(
-            "https://carol.example.org/",
-        );
+            termsUrl(
+                "genesis",
+                { id: 1, symbol: "psi" },
+                "https://tokens2.psibase.localhost:8080/token/1",
+            ),
+        ).toBe("https://genesis.psibase.localhost:8080/token/psi/terms");
+        // A token without a symbol is named by its number.
+        expect(
+            termsUrl("carol", { id: 3, symbol: "" }, "https://tokens2.example.org/"),
+        ).toBe("https://carol.example.org/token/3/terms");
+        expect(
+            termsUrl("carol", { id: 3 }, "https://tokens2.example.org/send?to=x#y"),
+        ).toBe("https://carol.example.org/token/3/terms");
+        // A symbol is written in small letters, whatever case it came in.
+        expect(
+            termsUrl("fee-issuer", { id: 9, symbol: "CFE" }, "https://tokens2.net.test/"),
+        ).toBe("https://fee-issuer.net.test/token/cfe/terms");
+        // Nothing of the page it is built on is carried along, and
+        // nothing a name could hold changes the path.
+        expect(
+            termsUrl("carol", { id: 3, symbol: "a/b?c" }, "https://tokens2.net.test/"),
+        ).toBe("https://carol.net.test/token/a%2Fb%3Fc/terms");
     });
 
     it("names a token by its symbol where it has one, by its number where not", () => {

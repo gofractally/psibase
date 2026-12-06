@@ -420,6 +420,36 @@ pub mod standing {
     pub const REJECTED: &str = "rejected";
 }
 
+/// What another app's plugin is told of the user and a token it names
+/// (`acceptance`).
+pub mod accepted {
+    /// The user has not accepted the token.
+    pub const NONE: &str = "none";
+    /// The user has accepted it: agreed to its issuer's terms.
+    pub const ACCEPTED: &str = "accepted";
+    /// The user accepted it and now refuses it: nobody can send it to them.
+    pub const REJECTED: &str = "rejected";
+}
+
+/// One token the user has accepted, as an app with the read grant is
+/// told it (`acceptances`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AcceptanceOf {
+    pub token_id: u32,
+    /// `accepted::ACCEPTED` or `accepted::REJECTED`.
+    pub state: String,
+}
+
+/// The read grant's answers.
+pub mod read {
+    /// `request_read`: the user let the app read.
+    pub const GRANTED: &str = "granted";
+    /// `request_read`: the user said no.
+    pub const REFUSED: &str = "refused";
+    /// The kind of the failure of a read made without the grant.
+    pub const NOT_GRANTED: &str = "not-granted";
+}
+
 /// Where the user stands with one token.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Acceptance {
@@ -593,7 +623,8 @@ pub struct Asking {
 pub mod what {
     /// A standing permission to take payments.
     pub const PERMISSION: &str = "permission";
-    /// To read which tokens the user holds and how much of each.
+    /// THE READ GRANT: to read the user's balances and which tokens the
+    /// user has accepted or rejected.
     pub const BALANCES: &str = "balances";
     /// A reserved name: a deposit into an app's custody (none is recorded
     /// under it: a deposit is asked for as a payment).
@@ -1311,8 +1342,10 @@ interface! {
         /// never changes), by number.
         fn issued_tokens(page: Page) -> Connection<TokenInfo>;
         /// Where the user stands with a token: accepted or not, and what
-        /// its issuer recorded for them.
-        fn acceptance(token: u32) -> Acceptance;
+        /// its issuer recorded for them. For the wallet's own views. (It
+        /// was `acceptance`, which is now the one fact other apps' plugins
+        /// are told, below.)
+        fn acceptance_state(token: u32) -> Acceptance;
         /// The user's history, newest first (`first` + `after` only), of one
         /// token or (0) of all. `block` is the block it was read at: never
         /// older than what `summary` says.
@@ -1582,15 +1615,41 @@ interface! {
         fn forget_reader(app: String);
 
         // ---- for other apps' plugins (the sender is not this app) ----
-        /// The user's balances. Whether an app may read them is the
-        /// user's to decide, once per app, in the wallet's own view: until
-        /// then the answer is the failure `needs-user` (the client brings
-        /// the wallet's view forward and delivers the call again when the
-        /// decision is made). The answer is kept on this device.
+        //
+        // THE READ GRANT (`../../APP-READ-GRANT.md`): the user lets an app
+        // read, on this device, their balances and which tokens they have
+        // accepted or rejected. One grant for a user and an app, asked
+        // for with `request_read`, decided once in the wallet's own view,
+        // kept on this device, taken back in the wallet. The four reads
+        // below answer only under it; without it each fails with the kind
+        // `read::NOT_GRANTED` ("not-granted"), whether the user was never
+        // asked or said no, and nobody is asked.
+
+        /// Asks the user to let the calling app read their balances and
+        /// which tokens they have accepted or rejected. `read::GRANTED`
+        /// or `read::REFUSED` once the user has decided (and from then
+        /// on, without asking again, until the wallet forgets the
+        /// answer). Until then: the failure `needs-user`; the wallet's
+        /// own view is brought forward with the question, and the call is
+        /// delivered again when it is answered. Only the app the user is
+        /// in asks.
+        fn request_read() -> String;
+        /// Whether the user has accepted `token`: `accepted::NONE`,
+        /// `ACCEPTED` or `REJECTED` ("none", "accepted", "rejected"). Read
+        /// as the account reads its own state (its own balance's row).
+        /// What the token's issuer recorded for the user is not said.
+        /// Under the grant, since token numbers can be tried one by one.
+        fn acceptance(token: u32) -> String;
+        /// The tokens the user has accepted, by number, each `ACCEPTED`
+        /// or `REJECTED`: from the wallet's tables, so as far as the
+        /// user's first hundred lines go (`summary().more_balances`).
+        fn acceptances(page: Page) -> Connection<AcceptanceOf>;
+        /// The user's OWN balances (what each can spend), by token
+        /// number; what others hold for the user is not in them (each
+        /// trustee knows its own). Under the read grant.
         fn balances_of_user(page: Page) -> Connection<UserBalance>;
-        /// One of the user's balances, by its token: the same permission
-        /// and the same decision as `balances_of_user` (the app that asks
-        /// is the caller). `units` is the amount in the smallest unit,
+        /// One of the user's balances, by its token, under the read
+        /// grant. `units` is the amount in the smallest unit,
         /// `text` the same with the token's precision.
         fn balance_of_user(token: u32) -> OneBalance;
         /// A payment to the calling app's own account under the standing

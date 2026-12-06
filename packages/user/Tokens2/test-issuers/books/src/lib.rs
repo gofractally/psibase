@@ -93,6 +93,17 @@ pub mod service {
         address.trustee
     }
 
+    /// THE TERMS PAGE of each token this service issues, at
+    /// `/token/<symbol or number>/terms` on this service's host: the one
+    /// every issuer serves (`tokens2-terms`; gofractally/psibase#2404,
+    /// decision 33). This service's own text is its site's file
+    /// `/token/terms.txt`. Every other request goes to the site.
+    #[action]
+    #[allow(non_snake_case, unused_variables)]
+    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+        tokens2_terms::serve(&request)
+    }
+
     /// Creates a token whose books are here, with 1,000,000 units in
     /// this service's balance, and gives its number.
     #[action]

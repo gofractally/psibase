@@ -725,40 +725,6 @@ fn an_app_withdraws_into_its_transaction_only_from_what_it_holds_for_the_user_it
     }
 }
 
-#[test]
-fn an_app_reads_one_balance_of_the_users_only_after_the_user_let_it_see_them() {
-    let subscription = start();
-    answer(subscription, 40);
-    // Not decided: the request goes to the user (the wallet's own record
-    // and view), and the caller gets no figure.
-    broker::request(plugin, "shop", 41, "balance_of_user", psio::to_pssz(&(1u32,)));
-    let mut reply = None;
-    for _ in 0..8 {
-        let out = sent();
-        if let Some(found) = out.iter().find(|e| e.in_reply_to == Some(41)) {
-            reply = Some(found.clone());
-            break;
-        }
-        // The host's storage (the wallet's persistent tables) and its
-        // presenting of the wallet's view: answered as an empty device would.
-        for asked in out.iter().filter(|e| e.to == HOST && e.in_reply_to.is_none() && e.request != 0) {
-            match asked.method.as_str() {
-                "table_range" => broker::reply(plugin, asked.request, OK, psio::to_pssz(&Connection::<Vec<u8>>::default())),
-                "table_get" => broker::reply(plugin, asked.request, OK, psio::to_pssz(&None::<Vec<u8>>)),
-                _ => broker::reply(plugin, asked.request, OK, psio::to_pssz(&())),
-            }
-        }
-    }
-    let reply = reply.expect("an answer to the app");
-    assert_eq!(reply.method, ERROR);
-    let said = psio::from_pssz::<String>(&reply.body).unwrap();
-    // The request is shown to the user; the app gets that, and no figure.
-    assert!(said.starts_with("needs-user: tokens2 ") && said.contains("whether it may see your balances"), "{said}");
-    // The wallet's own view is no app: it has the balances already.
-    broker::request(plugin, VIEW, 42, "balance_of_user", psio::to_pssz(&(1u32,)));
-    assert_eq!(sent().iter().find(|e| e.in_reply_to == Some(42)).unwrap().method, ERROR);
-}
-
 // ---------------------------------------------------------------------
 // Other apps' requests that the user decides: the request table's rules.
 
@@ -858,6 +824,162 @@ fn wallet_of_alice() -> Store {
     let subscription = start();
     answer(subscription, 40);
     Store::new()
+}
+
+// ---------------------------------------------------------------------
+// The read grant: an app reads the user's balances and accepted tokens
+// only once the user has let it, and only that user's, and only that app.
+
+const NOT_GRANTED: &str = "not-granted: ";
+
+/// The four reads, as `app`'s plugin makes them, where none is granted:
+/// each fails the same way, and nothing is asked of the node or the user.
+fn reads_are_not_granted(store: &mut Store, app: &str) {
+    for (method, body) in [
+        ("balances_of_user", psio::to_pssz(&(Page::first(10),))),
+        ("balance_of_user", psio::to_pssz(&(1u32,))),
+        ("acceptances", psio::to_pssz(&(Page::first(10),))),
+        ("acceptance", psio::to_pssz(&(1u32,))),
+    ] {
+        let (reply, out) = asks(store, app, method, body);
+        let said = reply.unwrap_err();
+        assert!(said.starts_with(NOT_GRANTED) && said.contains(app), "{method} for {app}: {said}");
+        assert!(!out.iter().any(|e| e.method == "query" || e.method == "present"), "{method}: nothing is read and nobody is asked");
+    }
+}
+
+/// `app` asks for the grant: the answer once decided, or the id of the
+/// request the user is shown.
+fn asks_to_read(store: &mut Store, app: &str) -> Result<String, String> {
+    let (reply, out) = asks(store, app, "request_read", psio::to_pssz(&()));
+    match reply {
+        Ok(body) => Ok(psio::from_pssz::<String>(&body).unwrap()),
+        Err(said) => {
+            assert!(said.starts_with("needs-user: tokens2 "), "{said}");
+            // The question names the app and what would be shared, in words.
+            assert!(said.contains(&format!("{app} asks to read, on this device: your balances; which tokens you have accepted or rejected")), "{said}");
+            assert!(out.iter().any(|e| e.method == "present"), "the wallet's own view is brought forward");
+            Err(said.split(':').nth(1).unwrap().trim().strip_prefix("tokens2 ").unwrap().to_string())
+        }
+    }
+}
+
+/// Whether alice has accepted token 7, as `app` is told under its grant:
+/// the node is asked for her own row, and answers `row`.
+fn acceptance_told(store: &mut Store, app: &str, row: &str) -> Result<String, String> {
+    broker::request(plugin, app, 710, "acceptance", psio::to_pssz(&(7u32,)));
+    let mut out = host_serves(store);
+    if let Some(asked) = out.iter().find(|e| e.method == "query").cloned() {
+        let query = query_of(&asked);
+        // Her own row, by its key, and nothing else of hers.
+        assert!(query.contains(r#"address(tokenId: 7, trustee: "alice", beneficiary: "alice", kind: 0, tag: "")"#), "{query}");
+        assert!(!query.contains("mine(") && !query.contains("heldByMe("), "{query}");
+        broker::reply(plugin, asked.request, OK, psio::to_pssz(&format!(r#"{{"data":{{"address":{row},"holder":0,{CAT}}}}}"#).into_bytes()));
+        out.extend(host_serves(store));
+    }
+    let reply = out.into_iter().find(|e| e.in_reply_to == Some(710)).expect("an answer");
+    if reply.method == OK {
+        Ok(psio::from_pssz::<String>(&reply.body).unwrap())
+    } else {
+        Err(psio::from_pssz::<String>(&reply.body).unwrap())
+    }
+}
+
+fn readers(store: &mut Store) -> Vec<(String, bool)> {
+    let list: Connection<api::BalanceReader> = psio::from_pssz(&asks(store, VIEW, "readers", psio::to_pssz(&(Page::first(10),))).0.unwrap()).unwrap();
+    list.edges.into_iter().map(|e| (e.node.app, e.node.allowed)).collect()
+}
+
+#[test]
+fn an_app_reads_the_users_balances_and_accepted_tokens_only_under_the_users_grant() {
+    let mut store = wallet_of_alice();
+    assert_eq!(
+        (api::read::GRANTED, api::read::REFUSED, api::read::NOT_GRANTED, api::accepted::NONE, api::accepted::ACCEPTED, api::accepted::REJECTED),
+        ("granted", "refused", "not-granted", "none", "accepted", "rejected")
+    );
+
+    // NOT GRANTED: nothing was asked, nothing is told.
+    reads_are_not_granted(&mut store, "shop");
+    assert!(readers(&mut store).is_empty());
+
+    // The app asks; the user is shown the question in the wallet's own
+    // view and has not decided: still nothing is told.
+    let id = asks_to_read(&mut store, "shop").unwrap_err();
+    let asking = the_request(&mut store, &id).expect("the request");
+    assert_eq!((asking.app.as_str(), asking.what.as_str(), asking.status.as_str()), ("shop", api::what::BALANCES, api::decision::WAITING));
+    reads_are_not_granted(&mut store, "shop");
+    // Asked again while it waits: the same request, not a second one.
+    assert_eq!(asks_to_read(&mut store, "shop").unwrap_err(), id);
+    // Only the app the user is in asks, and only the wallet's own view decides.
+    assert!(asks(&mut store, VIEW, "request_read", psio::to_pssz(&())).0.is_err());
+    assert!(asks(&mut store, "shop", "decide", psio::to_pssz(&(id.clone(), true))).0.is_err());
+
+    // GRANTED: the user allows it, in the wallet's own view.
+    asks(&mut store, VIEW, "decide", psio::to_pssz(&(id.clone(), true))).0.unwrap();
+    assert_eq!(asks_to_read(&mut store, "shop").as_deref(), Ok(api::read::GRANTED));
+    assert_eq!(readers(&mut store), [("shop".to_string(), true)]);
+    // Her own balances: token 1, which she holds 100.0000 of.
+    let list: Connection<api::UserBalance> =
+        psio::from_pssz(&asks(&mut store, "shop", "balances_of_user", psio::to_pssz(&(Page::first(10),))).0.unwrap()).unwrap();
+    let rows: Vec<_> = list.edges.iter().map(|e| (e.node.token_id, e.node.symbol.as_str(), e.node.precision, e.node.balance.as_str())).collect();
+    assert_eq!(rows, [(1, "psi", 4, "100.0000")]);
+    let one: api::OneBalance = psio::from_pssz(&asks(&mut store, "shop", "balance_of_user", psio::to_pssz(&(1u32,))).0.unwrap()).unwrap();
+    assert_eq!((one.units, one.text.as_str()), (1_000_000, "100.0000"));
+    // The tokens she has accepted, and one token by its number: the three answers.
+    let list: Connection<api::AcceptanceOf> =
+        psio::from_pssz(&asks(&mut store, "shop", "acceptances", psio::to_pssz(&(Page::first(10),))).0.unwrap()).unwrap();
+    assert_eq!(list.edges.iter().map(|e| (e.node.token_id, e.node.state.as_str())).collect::<Vec<_>>(), [(1, api::accepted::ACCEPTED)]);
+    assert_eq!(acceptance_told(&mut store, "shop", "null").as_deref(), Ok(api::accepted::NONE));
+    assert_eq!(acceptance_told(&mut store, "shop", r#"{"amount":"0","terms":3}"#).as_deref(), Ok(api::accepted::ACCEPTED));
+    assert_eq!(acceptance_told(&mut store, "shop", r#"{"amount":"250","terms":7}"#).as_deref(), Ok(api::accepted::ACCEPTED));
+    assert_eq!(acceptance_told(&mut store, "shop", r#"{"amount":"250","terms":19}"#).as_deref(), Ok(api::accepted::REJECTED));
+
+    // A SECOND APP is not covered by the first app's grant: it is told
+    // nothing, and when it asks, the user is asked about it.
+    reads_are_not_granted(&mut store, "bazaar");
+    assert!(acceptance_told(&mut store, "bazaar", "null").unwrap_err().starts_with(NOT_GRANTED));
+    let other = asks_to_read(&mut store, "bazaar").unwrap_err();
+    assert_ne!(other, id);
+    // ... and is REFUSED: it is told so, is not put before the user
+    // again, and reads nothing.
+    asks(&mut store, VIEW, "decide", psio::to_pssz(&(other, false))).0.unwrap();
+    assert_eq!(asks_to_read(&mut store, "bazaar").as_deref(), Ok(api::read::REFUSED));
+    reads_are_not_granted(&mut store, "bazaar");
+    assert_eq!(readers(&mut store), [("bazaar".to_string(), false), ("shop".to_string(), true)]);
+    // The first app's grant stands.
+    assert!(asks(&mut store, "shop", "balance_of_user", psio::to_pssz(&(1u32,))).0.is_ok());
+
+    // REVOKED: the user has the wallet forget the app (only the wallet's
+    // own view can). It reads nothing again, and asking asks the user anew.
+    assert!(asks(&mut store, "shop", "forget_reader", psio::to_pssz(&("shop".to_string(),))).0.is_err());
+    asks(&mut store, VIEW, "forget_reader", psio::to_pssz(&("shop".to_string(),))).0.unwrap();
+    reads_are_not_granted(&mut store, "shop");
+    assert_eq!(readers(&mut store), [("bazaar".to_string(), false)]);
+    assert!(asks_to_read(&mut store, "shop").is_err(), "the user is asked again");
+}
+
+#[test]
+fn one_users_grant_says_nothing_for_another_user_of_the_same_device() {
+    let mut store = wallet_of_alice();
+    let id = asks_to_read(&mut store, "shop").unwrap_err();
+    asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true))).0.unwrap();
+    assert_eq!(asks_to_read(&mut store, "shop").as_deref(), Ok(api::read::GRANTED));
+
+    // The wallet is entered as bob, on a host that keeps one storage for
+    // the device: alice's row is there, and is not bob's.
+    broker::reset();
+    broker::login(plugin, "bob", "tokens2", "c0ffee");
+    host_serves(&mut store);
+    assert!(store.keys().any(|(table, _)| table == "Reader"), "the device still holds alice's grant");
+    reads_are_not_granted(&mut store, "shop");
+    // Bob's wallet does not list it, and cannot take it away for alice.
+    assert!(readers(&mut store).is_empty());
+    asks(&mut store, VIEW, "forget_reader", psio::to_pssz(&("shop".to_string(),))).0.unwrap();
+    assert!(store.keys().any(|(table, _)| table == "Reader"));
+    // Bob is asked for himself.
+    let (reply, out) = asks(&mut store, "shop", "request_read", psio::to_pssz(&()));
+    assert!(reply.unwrap_err().starts_with("needs-user: tokens2 "));
+    assert!(out.iter().any(|e| e.method == "present"));
 }
 
 #[test]

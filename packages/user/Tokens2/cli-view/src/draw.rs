@@ -519,7 +519,8 @@ fn asking(frame: &mut Frame, area: Rect, approval: &crate::Approval, w: &Wallet)
         api::what::BALANCES => {
             lines.push(Line::from(vec![name(app), Span::styled(" asks to see your balances", HEAD)]));
             lines.push(Line::from(""));
-            lines.push(says!["  The app ", name(app), " asks the wallet which tokens you hold and how much of each."]);
+            lines.push(says!["  The app ", name(app), " wants to read, on this device: your balances;"]);
+            lines.push(Line::from("  which tokens you have accepted or rejected."));
             lines.push(Line::from("  It can read them whenever you use it; it cannot move anything."));
             lines.push(says!["  It asked while you were in the app ", name(asker), "."]);
             lines.push(Line::from(""));

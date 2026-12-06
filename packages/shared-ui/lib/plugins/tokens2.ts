@@ -61,6 +61,9 @@ export type IssuedTokenList = {
 /** What a token's issuer recorded for an account before it accepts the token. */
 export type HolderStanding = "none" | "approved" | "rejected";
 
+/** What an app is told of the user and a token: `helpers.acceptance`. */
+export type TokenAcceptance = "none" | "accepted" | "rejected";
+
 /** Where the signed-in user stands with one token. */
 export type AcceptanceState = {
     token: TokenInfo;
@@ -752,6 +755,15 @@ class Queries extends PluginInterface {
 /** For other apps: the user's balances, and amounts as decimals. */
 class Helpers extends PluginInterface {
     protected override readonly _intf = "helpers" as const;
+
+    /**
+     * Whether the signed-in user has accepted a token: one fact about the
+     * one token named, for an app that will not act for a user who has
+     * not. On "none", show the token's terms address.
+     */
+    get acceptance() {
+        return this._call<[tokenId: TID], TokenAcceptance>("acceptance");
+    }
 
     /** What the signed-in user can spend, a line per token they hold. */
     get getUserBalances() {

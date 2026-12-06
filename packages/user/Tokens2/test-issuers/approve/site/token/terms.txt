@@ -1,0 +1,7 @@
+These are example tokens for trying out a token whose issuer chooses who may hold it.
+
+When an account asks to accept one of them, the t2-approve contract is asked. One kind of its tokens is held only by accounts on the issuer's own list; any other account's acceptance is refused with the issuer's message. The other kind approves every account. The issuer can also approve or reject an account in advance.
+
+Transfers follow the network's own rules. t2-approve keeps every right an issuer can have: it can take these tokens from any address, freeze any address, cancel a token, and see every balance and transfer. The contract and the list can be changed by whoever controls the t2-approve account.
+
+They are test tokens and stand for nothing.

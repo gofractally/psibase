@@ -432,9 +432,11 @@ await step("1.3", "the accept panel names the issuer, says each right the issuer
     await right(panel, "proxies", false, "The network's own rules run this token, for good");
     await right(panel, "cancel", true, "The issuer can cancel this token; balances are then gone.");
     await right(panel, "sees", false, "The issuer cannot see your balance and transfers of this token");
-    const link = panel.locator('[data-testid="issuer-site"]');
+    const link = panel.locator('[data-testid="issuer-terms-link"]');
     const href = await link.getAttribute("href");
-    if (href !== `https://${A}.${root}/`) throw new Error(`the link to the issuer's site is ${href}`);
+    // The token's terms address on its issuer's host (TERMS-PAGE.md): the token has no symbol, so by its number.
+    const termsOf = Number(await panel.getAttribute("data-token"));
+    if (href !== `https://${A}.${root}/token/${termsOf}/terms`) throw new Error(`the link to the token's terms is ${href}`);
     if ((await link.getAttribute("target")) !== "_blank") throw new Error("the issuer's site would replace the wallet");
     if (await panel.locator("iframe, embed, object").count()) throw new Error("the panel embeds the issuer's page");
     await panel.getByRole("button", { name: "Accept this token", exact: true }).waitFor({ timeout: T });

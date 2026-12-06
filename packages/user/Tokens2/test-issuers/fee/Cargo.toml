@@ -6,7 +6,14 @@ rust-version.workspace = true
 edition.workspace = true
 publish = false
 
+[package.metadata.psibase]
+# This service answers its own host: the terms page of each of its tokens
+# (`/token/<number>/terms`). Its own text for them is the site's file.
+server = "fee-issuer"
+data = [{ src = "site", dst = "/" }]
+
 [dependencies]
+tokens2-terms = { path = "../../terms", version = "0.29.0" }
 psio.workspace = true
 psibase.workspace = true
 psibase_service.workspace = true

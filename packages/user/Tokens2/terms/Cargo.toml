@@ -1,0 +1,16 @@
+[package]
+name = "tokens2-terms"
+description = "The terms page every token issuer serves: /token/<symbol or number>/terms (gofractally/psibase#2404, decision 33)"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+psibase.workspace = true
+psibase-user-workspace-hack.workspace = true

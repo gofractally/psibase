@@ -1,7 +1,7 @@
 import type { TokenInfo } from "@/lib/schemas";
 
 import { formatAmount, fromUnits, toUnits } from "@/lib/decimal";
-import { issuerRights } from "@/lib/issuer";
+import { issuerRights, termsUrl } from "@/lib/issuer";
 
 const Fact = ({ label, value }: { label: string; value: string }) => (
     <div className="flex justify-between gap-4 py-1.5 text-sm">
@@ -49,6 +49,15 @@ export const TokenFacts = ({ token }: { token: TokenInfo }) => {
                 <Fact label="Decimal places" value={String(token.precision)} />
                 <Fact label="Issuer" value={token.issuer} />
             </dl>
+            <a
+                href={termsUrl(token.issuer, token)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block break-all text-sm underline underline-offset-2"
+                data-testid="token-terms-link"
+            >
+                The issuer's terms for this token
+            </a>
             <ul className="list-disc space-y-1 pl-5 text-sm">
                 {tokenRules(token).map((rule) => (
                     <li key={rule}>{rule}</li>

@@ -39,6 +39,9 @@ pub struct Balance {
     pub held_for_others: String,
     pub state: String,
     pub frozen: bool,
+    /// The user has accepted the token: this is a balance, not only a
+    /// line for something that waits or is held.
+    pub accepted: bool,
 }
 table!(Balance, transient, u32, |row| row.token_id);
 
@@ -134,13 +137,17 @@ pub struct StandingRow {
 }
 table!(StandingRow as "Standing", persistent, (String, u32), |row| (row.app.clone(), row.token_id));
 
-/// An app the user was asked about reading their balances, and the answer.
+/// THE READ GRANT (`../APP-READ-GRANT.md`): an app one user was asked about
+/// reading their balances and which tokens they have accepted or
+/// rejected, and the answer. One row for a user and an app: what one
+/// account of this device allowed says nothing for another.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Reader {
+    pub user: String,
     pub app: String,
     pub allowed: bool,
 }
-table!(Reader, persistent, String, |row| row.app.clone());
+table!(Reader, persistent, (String, String), |row| (row.user.clone(), row.app.clone()));
 
 /// What this device recorded of a sub-account when it was made or named
 /// here, by its tag: its type (the chain forgets an emptied one), and its
@@ -453,6 +460,7 @@ fn balance_row(line: &logic::BalanceLine) -> Balance {
         held_for_others: line.held_for_others.clone(),
         state: state_name(line.state).to_string(),
         frozen: line.frozen,
+        accepted: line.accepted,
     }
 }
 

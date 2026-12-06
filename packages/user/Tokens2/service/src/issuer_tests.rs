@@ -1082,3 +1082,132 @@ fn a_trustee_opens_an_escrow_on_stated_terms_and_reads_back_the_row(chain: psiba
     assert_eq!(Wrapper::push_from(&chain, bob).getBalance(books, bob).get()?.value, 7);
     Ok(())
 }
+
+/// EVERY ISSUER SERVES ITS TOKEN'S TERMS AT ONE ADDRESS
+/// (gofractally/psibase#2404, decision 33; `../../TERMS-PAGE.md`):
+/// `/token/<number>/terms` on the issuer's own host, the same page from
+/// every issuer (`tokens2-terms`), with the token's settings in words as
+/// the token service has them, the issuer's own text from its site, and
+/// the two buttons. A token of another issuer is answered with that
+/// issuer's address. Asked as a browser asks: an HTTP request to the
+/// issuer's host.
+#[psibase::test_case(packages("Tokens2", "T2Issuers"))]
+fn example_issuers_serve_their_tokens_terms_at_the_one_address(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (fee_issuer, books, approver) = (account!("fee-issuer"), account!("bk-issuer"), account!("t2-approve"));
+    let fee = fee_issuer::Wrapper::push_from(&chain, fee_issuer).newToken().get()?;
+    let own_books = bk_issuer::Wrapper::push_from(&chain, books).newToken().get()?;
+    let listed = t2_approve::Wrapper::push_from(&chain, approver).newToken(0).get()?;
+
+    let page = |host: AccountNumber, token: u32| -> Result<(u16, String, HttpReply), psibase::Error> {
+        let reply = chain.get(host, &format!("/token/{token}/terms"))?;
+        Ok((reply.status, String::from_utf8(reply.body.to_vec())?, reply))
+    };
+    let right = |page: &str, key: &str, held: bool| {
+        assert!(page.contains(&format!("<li data-right=\"{key}\" data-held=\"{held}\">")), "{key} held {held} in {page}");
+    };
+
+    // A FEE TOKEN (transfers run by the issuer's contract): every right
+    // held, said so, with the issuer's own text from its site.
+    let (status, text, reply) = page(fee_issuer, fee)?;
+    assert_eq!((status, reply.contentType.as_str()), (200, "text/html"), "{text}");
+    assert!(text.contains(&format!("<h1 data-testid=\"terms-title\">Token #{fee}</h1>")));
+    assert!(text.contains(&format!("Token #{fee}, issued by <b>fee-issuer</b>")));
+    for key in ["proxies", "take", "freeze", "cancel", "sees"] {
+        right(&text, key, true);
+    }
+    assert!(text.contains("Asked now about: transfers."), "{text}");
+    assert!(text.contains("The issuer can see your balance and transfers of this token."));
+    assert!(text.contains("<div data-testid=\"terms-text\"><p>This is an example token for trying out a token whose transfers are run by its issuer&#39;s contract.</p>"), "{text}");
+    assert!(text.contains("pays a fee of 1% of the amount"));
+    assert!(text.contains("id=\"accept\"") && text.contains("id=\"reject\"") && text.contains("<script type=\"module\" src=\"/token/terms.js\"></script>"));
+    // Under the page's own strict policy, and never kept.
+    let header = |name: &str| reply.headers.iter().find(|h| h.matches(name)).map(|h| h.value.to_string_lossy().into_owned()).unwrap_or_default();
+    let policy = header("Content-Security-Policy");
+    assert!(policy.starts_with("default-src 'none';script-src 'self';") && policy.contains("frame-ancestors 'none';") && policy.contains("frame-src supervisor.psibase.io vault.psibase.io;"), "{policy}");
+    assert_eq!(header("Cache-Control"), "no-store");
+
+    // A TOKEN THAT KEEPS ITS OWN BOOKS: all four groups asked.
+    let (status, text, _) = page(books, own_books)?;
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("Asked now about: transfers, who may hold it, setting up escrows and offers, balances."), "{text}");
+    assert!(text.contains("The balances are rows of that contract&#39;s own table"));
+    assert!(text.contains("data-approves=\"true\""));
+
+    // AN ISSUER THAT CHOOSES ITS HOLDERS, and sees all.
+    let (status, text, _) = page(approver, listed)?;
+    assert_eq!(status, 200, "{text}");
+    right(&text, "holders", true);
+    right(&text, "sees", true);
+    assert!(text.contains("The issuer chooses who may hold it"));
+    assert!(text.contains("Asked now about: who may hold it."));
+    assert!(text.contains("held only by accounts on the issuer&#39;s own list"));
+
+    // The supply is the token's own, read as the page is made.
+    let record = Wrapper::push(&chain).getToken(fee).get()?.unwrap();
+    assert!(text.contains("<dt>Decimal places</dt><dd>4</dd>"));
+    let (_, text, _) = page(fee_issuer, fee)?;
+    assert!(text.contains(&format!("<dt>Ever minted</dt><dd>{}</dd>", tokens2_terms::amount(record.issued, record.precision))), "{text}");
+
+    // NOT THIS ISSUER'S TOKEN: the answer names the issuer and links to
+    // the token's terms on that issuer's host. No buttons there.
+    let (status, text, _) = page(fee_issuer, own_books)?;
+    assert_eq!(status, 404);
+    assert!(text.contains(&format!("Token #{own_books} (token #{own_books}) is issued by <b>bk-issuer</b>, not by <b>fee-issuer</b>.")), "{text}");
+    assert!(text.contains(&format!("<a data-testid=\"terms-right-issuer\" href=\"//bk-issuer.psibase.io/token/{own_books}/terms\">")), "{text}");
+    assert!(!text.contains("<button") && !text.contains("<script"));
+    // No such token; and a symbol that is on no token (this chain has no
+    // symbol service at all).
+    let (status, text, _) = page(fee_issuer, 9_999)?;
+    assert!(status == 404 && text.contains("There is no token with that number."), "{text}");
+    let reply = chain.get(fee_issuer, "/token/nosuch/terms")?;
+    assert_eq!(reply.status, 404);
+    assert!(String::from_utf8(reply.body.to_vec())?.contains("That symbol is on no token."));
+
+    // The page's files, from every issuer the same.
+    let file = |host: AccountNumber, path: &str| -> Result<Vec<u8>, psibase::Error> {
+        let reply = chain.get(host, path)?;
+        assert_eq!(reply.status, 200, "{path} on {host}");
+        Ok(reply.body.to_vec())
+    };
+    for path in [tokens2_terms::SCRIPT_PATH, tokens2_terms::LOGIC_PATH, tokens2_terms::STYLE_PATH] {
+        let from_fee = file(fee_issuer, path)?;
+        assert!(!from_fee.is_empty());
+        assert_eq!(from_fee, file(books, path)?, "{path}");
+        assert_eq!(from_fee, file(approver, path)?, "{path}");
+    }
+    // What is not the page's goes on to the issuer's site: its text file
+    // is served there, as the site serves any file.
+    assert_eq!(chain.get(fee_issuer, tokens2_terms::TEXT_PATH)?.status, 200);
+
+    // AN ISSUER THAT IS A PLAIN ACCOUNT has no code to answer with: it
+    // names `t2-terms` the server of its host, once, and its host
+    // answers the terms of its tokens (and of no other's).
+    let [carol] = accounts(&chain, &["carol"])[..] else { unreachable!() };
+    let plain = Wrapper::push_from(&chain, carol).create(Precision::new(2).unwrap(), 1_000_000.into()).get()?;
+    Wrapper::push_from(&chain, carol).setTokenConf(plain, 0, true).get()?;
+    // (Before: nothing answers there but the account's empty site.)
+    assert_ne!(chain.get(carol, &format!("/token/{plain}/terms"))?.status, 200);
+    psibase::services::http_server::Wrapper::push_from(&chain, carol).registerServer(account!("t2-terms")).get()?;
+    let (status, text, _) = page(carol, plain)?;
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains(&format!("Token #{plain}, issued by <b>carol</b>")));
+    right(&text, "take", false);
+    right(&text, "freeze", true);
+    right(&text, "proxies", false);
+    assert!(text.contains("carol has published no text of its own for this token."));
+    let (status, text, _) = page(carol, fee)?;
+    assert!(status == 404 && text.contains("is issued by <b>fee-issuer</b>, not by <b>carol</b>"), "{text}");
+    // The service's own host is no issuer's.
+    assert_eq!(chain.get(account!("t2-terms"), &format!("/token/{plain}/terms"))?.status, 404);
+
+    // The handlers still answer: adding the page changed nothing of the
+    // contract's (a transfer of the fee token still pays its fee).
+    let [alice, bob] = accounts(&chain, &["alice", "bob"])[..] else { unreachable!() };
+    for who in [alice, bob] {
+        open(&chain, fee, who);
+    }
+    fee_issuer::Wrapper::push_from(&chain, fee_issuer).fund(alice, Quantity::new(100_0000)).get()?;
+    assert_eq!(pay(&chain, fee, alice, bob, 10_0000), None);
+    assert_eq!((balance(&chain, fee, alice), balance(&chain, fee, bob)), (89_9000, 10_0000));
+    Ok(())
+}

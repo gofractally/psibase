@@ -156,6 +156,15 @@ export function screenFor(
     nowSeconds: number,
 ): Screen {
     if (!ask || !openAs || ask.user !== openAs) return { kind: "unknown" };
+    // THE READ GRANT (APP-READ-GRANT.md): an app asks to read the user's
+    // balances and accepted tokens. It is decided here like a payment;
+    // once decided the plugin keeps the answer and not the request.
+    if (isReadAsk(ask))
+        return ask.state !== "pending"
+            ? { kind: "unknown" }
+            : ask.expires && nowSeconds >= ask.expires
+              ? { kind: "over", ask, how: "expired" }
+              : { kind: "decide", ask };
     // A kind this page does not know is never shown as a payment.
     if (ask.what !== "payment" || !ask.amount || !ask.to || !ask.from)
         return { kind: "unsupported", app: asker(ask) };
@@ -166,6 +175,31 @@ export function screenFor(
     if (ask.state === "approved" || ask.state === "declined")
         return { kind: "over", ask, how: ask.state };
     return { kind: "unknown" };
+}
+
+/** A request for the read grant: no token, no amount, nothing moves. */
+export const isReadAsk = (ask: Requested): boolean => ask.what === "balances";
+
+/**
+ * What a read grant shares, in plain words: what is shared and with
+ * whom. It does not say the data stays on the device: the wallet cannot
+ * hold the app to that.
+ */
+export const READ_SCOPE =
+    "your balances; which tokens you have accepted or rejected";
+
+/** What the page says once the user has decided about a read grant. */
+export function readDecidedWords(ask: Requested, allowed: boolean): Words {
+    const who = name(asker(ask));
+    return allowed
+        ? [
+              who,
+              ` can now read, on this device: ${READ_SCOPE}. You take this back in the wallet's Settings, under "Apps that can read your balances".`,
+          ]
+        : [
+              who,
+              " reads nothing of yours. It is not asked about again until you have the wallet forget your answer, in Settings.",
+          ];
 }
 
 /**
@@ -237,6 +271,11 @@ export const amountText = (ask: Asking): string =>
 
 /** What is asked, in one sentence. */
 export function askWords(ask: Asking, me: string): Words {
+    if (isReadAsk(ask))
+        return [
+            name(asker(ask)),
+            ` wants to read, on this device: ${READ_SCOPE}.`,
+        ];
     if (!ask.from || !ask.to) return [];
     return [
         `Move ${amountText(ask)} from `,
@@ -252,6 +291,10 @@ export function askWords(ask: Asking, me: string): Words {
  * the possessive: the sentence is turned so that the name stands whole.
  */
 export function meaningWords(ask: Requested, me: string): Words {
+    if (isReadAsk(ask))
+        return [
+            "Nothing is moved, and it cannot move anything. It is told your own balances, not what others hold for you. It reads them without asking again until you take this back in the wallet's Settings.",
+        ];
     if (!ask.to) return [];
     if (staysMine(ask, me)) {
         return ask.to.trustee === me
@@ -267,7 +310,9 @@ export function meaningWords(ask: Requested, me: string): Words {
 
 /** The button that approves: who and what, so that it cannot be pressed unread. */
 export const approveLabel = (ask: Asking): string =>
-    `Approve ${amountText(ask)} for @${asker(ask)}`;
+    isReadAsk(ask)
+        ? `Let @${asker(ask)} read these`
+        : `Approve ${amountText(ask)} for @${asker(ask)}`;
 
 /** The quiet line about earlier approvals, from the plugin's record alone. */
 export function historyWords(ask: Requested, locale?: string): Words {

@@ -1018,6 +1018,20 @@ impl Queries for Tokens2Plugin {
 }
 
 impl Helpers for Tokens2Plugin {
+    // One fact, about one token the app names, for the signed-in user:
+    // an app may hold its own pages back until the user has accepted a
+    // token, and asks here. Token numbers can be tried one after another,
+    // so this is the user's to allow, once per app, as every read of
+    // what is the user's own.
+    #[psibase_plugin::authorized(High)]
+    fn acceptance(token_id: u32) -> Result<types::TokenAcceptance, Error> {
+        Ok(match acceptance_of(token_id)?.answer() {
+            logic::Accepted::None => types::TokenAcceptance::None,
+            logic::Accepted::Accepted => types::TokenAcceptance::Accepted,
+            logic::Accepted::Rejected => types::TokenAcceptance::Rejected,
+        })
+    }
+
     // The resource service's plugin reads the user's balance of the token
     // fuel is bought in before every transaction, to refill their fuel
     // from it: it is not a question to put to the user each time.

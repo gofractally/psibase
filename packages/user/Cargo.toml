@@ -93,6 +93,8 @@ members = [
     "Tokens2/client-plugin/api",
     "Tokens2/cli-view",
     "Tokens2/client-plugin/error-enum-shim",
+    "Tokens2/terms",
+    "Tokens2/terms-service",
     "Tokens2/test-issuers",
     "Tokens2/test-issuers/approve",
     "Tokens2/test-issuers/fee",

@@ -8,6 +8,8 @@ import { formatAmount } from "@/lib/decimal";
 import { daysText } from "@/lib/request-link";
 import { tokenName } from "@/lib/wallet";
 
+import { ReadersCard } from "@/components/readers-card";
+
 import { PageContainer } from "@shared/components/page-container";
 import { Button } from "@shared/shadcn/ui/button";
 import {
@@ -198,6 +200,7 @@ export const SettingsPage = () => {
                 </CardContent>
             </Card>
             <StandingCard user={user} />
+            <ReadersCard user={user} />
         </PageContainer>
     );
 };

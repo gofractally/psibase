@@ -534,3 +534,22 @@ The page's own unit tests (verified from `ui/package.json`: `"test": "vitest run
 export PATH="$(brew --prefix node@22)/bin:$PATH"   # UI builds need node 22
 cd packages/user/Tokens2/ui && yarn test
 ```
+
+## The terms page and the read grant (branch `claude/token-terms-page-2404`)
+
+What is tested, where, and how it was run on 5 December on this Mac (arm64): `TERMS-PAGE.md`
+and `APP-READ-GRANT.md`, each under "Tests". The chain suites were run with the tools and
+the unchanged packages of the build tree of the base (`~/psibase-t2-build/cmake`, at the
+commit this branch starts from) and this branch's own target directory:
+
+```sh
+~/psibase-t2-build/cmake/rust/release/cargo-psibase test \
+  --manifest-path packages/user/Tokens2/service/Cargo.toml \
+  --target-dir ~/psibase-terms-build/user-target --psitest=$HOME/psibase-t2-build/cmake/psitest
+# the same with packages/user/Genesis/service/Cargo.toml
+cd packages/user && cargo test --release --target <host> --target-dir ~/psibase-terms-build/target \
+  -p tokens2-terms -p tokens2-plugin -p tokens2-client-plugin -p tokens2-cli-view
+cd packages/user/Tokens2/ui && yarn vitest run
+```
+
+`ui/e2e/terms.mjs` (the page in a browser) needs a running chain and has not been run.

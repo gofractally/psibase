@@ -520,7 +520,7 @@ impl Standing {
 pub fn acceptance_query(user: &str, token: u32) -> Result<String> {
     let user = account(user)?;
     Ok(format!(
-        "query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"\") {{ amount }} \
+        "query {{ address(tokenId: {token}, trustee: \"{user}\", beneficiary: \"{user}\", kind: 0, tag: \"\") {{ amount terms }} \
          holder(tokenId: {token}, account: \"{user}\") token(tokenId: {token}) {{ {TOKEN_FIELDS} }} }}"
     ))
 }
@@ -536,6 +536,32 @@ pub struct Acceptance {
     /// What the issuer recorded for the account in advance. It binds only
     /// an account that has not accepted yet.
     pub standing: Standing,
+    /// What the account does with others' deposits into its balance
+    /// (`setState`); ask, for an account that has not accepted.
+    pub state: State,
+}
+
+/// The one fact another app is told of the signed-in user and a token it
+/// names (`helpers.acceptance`; the client plugin's `acceptance`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accepted {
+    /// The account has not accepted the token: it holds no balance of it.
+    None,
+    /// It has accepted the token (agreed to its issuer's terms).
+    Accepted,
+    /// It accepted the token and now refuses it: nobody can send it.
+    Rejected,
+}
+
+impl Accepted {
+    /// The answer as text: "none", "accepted", "rejected".
+    pub fn name(self) -> &'static str {
+        match self {
+            Accepted::None => "none",
+            Accepted::Accepted => "accepted",
+            Accepted::Rejected => "rejected",
+        }
+    }
 }
 
 impl Acceptance {
@@ -544,12 +570,27 @@ impl Acceptance {
     pub fn refused(&self) -> bool {
         !self.accepted && self.standing == Standing::Rejected && self.info.may_proxy & proxy::ACCEPT != 0
     }
+
+    /// The one fact another app is told. What the issuer recorded for the
+    /// account is not part of it: an account the issuer rejected has not
+    /// accepted, and that is what is said.
+    pub fn answer(&self) -> Accepted {
+        match (self.accepted, self.state) {
+            (false, _) => Accepted::None,
+            (true, State::Reject) => Accepted::Rejected,
+            (true, _) => Accepted::Accepted,
+        }
+    }
 }
 
 #[derive(Deserialize)]
 struct AmountJson {
     #[allow(dead_code)]
     amount: String,
+    /// The row's terms; a row read through its issuer's contract may say
+    /// none.
+    #[serde(default)]
+    terms: u8,
 }
 
 #[derive(Deserialize)]
@@ -562,7 +603,13 @@ struct AcceptanceData {
 pub fn acceptance_from_json(json: &str) -> Result<Acceptance> {
     let data: AcceptanceData = data(json)?;
     let (token_id, info) = data.token.ok_or_else(|| query_error("no such token"))?.info()?;
-    Ok(Acceptance { token_id, info, accepted: data.address.is_some(), standing: Standing::of(data.holder)? })
+    Ok(Acceptance {
+        token_id,
+        info,
+        accepted: data.address.is_some(),
+        standing: Standing::of(data.holder)?,
+        state: data.address.as_ref().map_or(State::Ask, |row| State::of(row.terms)),
+    })
 }
 
 /// What the issuer of a token has recorded for `account`. The node tells
