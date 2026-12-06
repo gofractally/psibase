@@ -395,6 +395,7 @@ file(GLOB_RECURSE doc-cpp CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/doc/src/
 file(GLOB_RECURSE doc-cmake CONFIGURE_DEPENDS doc/src/development/services/cpp-service/*/CMakeLists.txt)
 file(GLOB doc-headers CONFIGURE_DEPENDS libraries/psibase/common/include/psibase/*.hpp)
 file(GLOB doc-service-headers CONFIGURE_DEPENDS packages/*/*/include/services/*/*.hpp)
+list(FILTER doc-service-headers EXCLUDE REGEX "/packages/deprecated/")
 add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/book/html/index.html
     BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/book/html
@@ -568,10 +569,7 @@ add_rs_component_workspace(packages/:Plugins
     transact
     transact-admin
     workshop
-    fractal-core
     config
-    homepage
-    homepage-explorer
     producers
 )
 
@@ -788,23 +786,10 @@ cargo_psibase_package(
 )
 
 cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/TokenStream.psi
-    PATH packages/user/TokenStream
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${TokenStream_js_DEP}
-)
-
-cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Favor.psi
     PATH packages/user/Favor
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${Favor_js_DEP}
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/TokenSwap.psi
-    PATH packages/user/TokenSwap
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
 cargo_psibase_package(
@@ -838,21 +823,6 @@ cargo_psibase_package(
     PATH packages/user/Nft
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ClientPlugins
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Tokens.psi
-    PATH packages/user/Tokens
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Tokens_js_DEP}
-)
-
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Fractals.psi
-    PATH packages/user/Fractals
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Fractals_js_DEP}
 )
 
 cargo_psibase_package(
@@ -895,12 +865,6 @@ add_dependencies(Exchange_ext ExchangeClientPlugin)
 
 
 cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/FractalGen.psi
-    PATH packages/user/FractalGen
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Genesis.psi
     PATH packages/user/Genesis
     TARGET_DIR ${USER_WORKSPACE_TARGET}
@@ -913,18 +877,6 @@ cargo_psibase_package(
 )
 
 cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Guilds.psi
-    PATH packages/user/Guilds
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/FractalTester.psi
-    PATH packages/user/FractalTester
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Branding.psi
     PATH packages/user/Branding
     TARGET_DIR ${USER_WORKSPACE_TARGET}
@@ -933,12 +885,6 @@ cargo_psibase_package(
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/BrotliSvc.psi
     PATH packages/user/BrotliSvc
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/FaucetTok.psi
-    PATH packages/user/FaucetTok
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
@@ -1198,21 +1144,6 @@ psibase_package(
     DEPENDS wasm
 )
 
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/Homepage.psi
-    NAME Homepage
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Network homepage"
-    SERVICE homepage
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Homepage/ui/dist/*  /
-        DATA ${Plugins_OUTPUT_FILE_homepage} /plugin.wasm
-        DATA ${Plugins_OUTPUT_FILE_homepage_explorer} /explorer.wasm
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Homepage/postinstall.json
-    PACKAGE_DEPENDS "DynLd(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Profiles(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "NameMarket(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Chainmail(^${PSIBASE_VERSION}.0)" "Invite(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)" "TokenSwap(^${PSIBASE_VERSION}.0)"
-    DEPENDS ${Homepage_js_DEP}
-    DEPENDS ${Plugins_DEP}
-)
-
 # The network's home, served at www.<root>: static files only (no
 # service, no plugin). `www` is one of the reserved names; installing this
 # package takes the account over from ReservedNames (same installer). The
@@ -1264,12 +1195,6 @@ cargo_psibase_package(
     PATH packages/user/Identity
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${Identity_js_DEP}
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/NameMarket.psi
-    PATH packages/user/NameMarket
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
 psibase_package(
@@ -1524,39 +1449,6 @@ psibase_package(
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/postinstall.json
 )
 
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/FractalCore.psi
-    NAME FractalCore
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Vanilla fractal instance deployment"
-    PACKAGE_DEPENDS 
-        "Guilds(^${PSIBASE_VERSION})"
-        "Host(^${PSIBASE_VERSION})"
-        "HttpServer(^${PSIBASE_VERSION})" 
-        "Sites(^${PSIBASE_VERSION})" 
-        "Accounts(^${PSIBASE_VERSION})" 
-        "CommonApi(^${PSIBASE_VERSION})" 
-        "Permissions(^${PSIBASE_VERSION})"
-        "StagedTx(^${PSIBASE_VERSION})" 
-        "Transact(^${PSIBASE_VERSION})"
-        "Fractals(^${PSIBASE_VERSION})"
-    SERVICE fractal-cr
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/FractalCore/ui/dist/* /
-        DATA ${Plugins_OUTPUT_FILE_fractal_core} /plugin.wasm
-    DEPENDS ${FractalCore_js_DEP}
-    DEPENDS ${Plugins_DEP}
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/FractalCore/postinstall.json
-)
-
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/TokenUsers.psi
-    NAME TokenUsers
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Creates accounts alice & bob, and gives each some system tokens. Not for production use."
-    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "FaucetTok(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" 
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Tokens/src/TokenUsers.json
-)
-
 # The funded test accounts on the token ledger: what a test boots when it
 # needs accounts that hold something (gofractally/psibase#2428).
 psibase_package(
@@ -1566,15 +1458,6 @@ psibase_package(
     DESCRIPTION "Creates accounts alice & bob, and a token of alice's that both hold. Not for production use."
     PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Tokens2(^${PSIBASE_VERSION}.0)"
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Tokens2/src/TestUsers.json
-)
-
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/DevNameMarkets.psi
-    NAME DevNameMarkets
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Creates the default name markets. Not for production use."
-    PACKAGE_DEPENDS "NameMarket(^${PSIBASE_VERSION}.0)" "FaucetTok(^${PSIBASE_VERSION}.0)"
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/NameMarket/src/DevNameMarkets.json
 )
 
 psibase_package(
@@ -1840,8 +1723,8 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with development-only apps, insecure authentication, and no governance."
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config CpuLimit Credentials Db
-                    Docs DiffAdjust Evaluations Events Fractals FractalCore Guilds Explorer Homepage Host HostLoginPrompt HttpServer Identity Invite Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens NameMarket TokenStream TokenSwap Transact VirtualServer WebCrypto Workshop WsAuth Www Genesis
+                    Docs DiffAdjust Evaluations Events Explorer Host HostLoginPrompt HttpServer Identity Invite Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens2 Transact VirtualServer WebCrypto Workshop WsAuth Www Genesis
 )
 
 psibase_package(
@@ -1850,16 +1733,8 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with production-ready apps, secure authentication, and no governance."
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config CpuLimit Credentials Db
-                    Docs DiffAdjust Evaluations Events Explorer Fractals FractalCore Guilds Homepage Host HostLoginPrompt HttpServer Invite Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens NameMarket TokenStream TokenSwap Transact VirtualServer WebCrypto Workshop WsAuth Www Genesis
-)
-
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/ProdWithFG.psi
-    NAME ProdWithFG
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Network initializes with production-ready apps, secure authentication, and \"fractal\" network governance."
-    PACKAGE_DEPENDS ProdDefault FractalGen
+                    Docs DiffAdjust Evaluations Events Explorer Host HostLoginPrompt HttpServer Invite Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens2 Transact VirtualServer WebCrypto Workshop WsAuth Www Genesis
 )
 
 psibase_package(
@@ -1868,8 +1743,8 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with production-ready apps and a single-provider private system token."
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config CpuLimit Credentials Db
-                    Docs DiffAdjust Events Explorer Homepage Host HostLoginPrompt HttpServer Invite Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Symbol Tokens NameMarket TokenSwap Transact VirtualServer WebCrypto Workshop WsAuth Www SingleProd
+                    Docs DiffAdjust Events Explorer Host HostLoginPrompt HttpServer Invite Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Sites SetCode StagedTx Supervisor Vault Symbol Tokens2 Transact VirtualServer WebCrypto Workshop WsAuth Www SingleProd
 )
 
 psibase_package(
@@ -1886,7 +1761,7 @@ psibase_package(
     NAME TestDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Packages used in the tester"
-    PACKAGE_DEPENDS AuthSig BrotliCodec BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Symbol Tokens
+    PACKAGE_DEPENDS AuthSig BrotliCodec BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Symbol Tokens2
 )
 
 psibase_package(
@@ -1937,9 +1812,9 @@ function(write_package_index target dir reserve)
 endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
-    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault ProdWithFG PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange FaucetTok Favor Fractals FractalCore FractalGen FractalTester Genesis Guilds Explorer Host HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers TokenUsers Tokens Tokens2 T2Issuers Escrow TokenStream TokenSwap NameMarket Transact TransactService Homepage VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Vault BtcWallet Config
+    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
+    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens2 T2Issuers Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -1966,7 +1841,6 @@ install(
           ${SERVICE_DIR}/DevDefault.psi
           ${SERVICE_DIR}/DiffAdjust.psi
           ${SERVICE_DIR}/ProdDefault.psi
-          ${SERVICE_DIR}/ProdWithFG.psi
           ${SERVICE_DIR}/PrivDefault.psi
           ${SERVICE_DIR}/CpuLimit.psi
           ${SERVICE_DIR}/Db.psi
@@ -1977,18 +1851,11 @@ install(
           ${SERVICE_DIR}/Evaluations.psi
           ${SERVICE_DIR}/Exchange.psi
           ${SERVICE_DIR}/Explorer.psi
-          ${SERVICE_DIR}/FaucetTok.psi
           ${SERVICE_DIR}/Tokens2.psi
           ${SERVICE_DIR}/Escrow.psi
-          ${SERVICE_DIR}/Fractals.psi
-          ${SERVICE_DIR}/Guilds.psi
-          ${SERVICE_DIR}/FractalCore.psi
-          ${SERVICE_DIR}/FractalGen.psi
-          ${SERVICE_DIR}/FractalTester.psi
           ${SERVICE_DIR}/Host.psi
           ${SERVICE_DIR}/HostLoginPrompt.psi
           ${SERVICE_DIR}/HttpServer.psi
-          ${SERVICE_DIR}/Homepage.psi
           ${SERVICE_DIR}/Www.psi
           ${SERVICE_DIR}/Vault.psi
           ${SERVICE_DIR}/BtcWallet.psi
@@ -2002,8 +1869,6 @@ install(
           ${SERVICE_DIR}/Nop.psi
           ${SERVICE_DIR}/Packages.psi
           ${SERVICE_DIR}/Permissions.psi
-          ${SERVICE_DIR}/NameMarket.psi
-          ${SERVICE_DIR}/DevNameMarkets.psi
           ${SERVICE_DIR}/Producers.psi
           ${SERVICE_DIR}/Profiles.psi
           ${SERVICE_DIR}/Registry.psi
@@ -2017,12 +1882,8 @@ install(
           ${SERVICE_DIR}/Supervisor.psi
           ${SERVICE_DIR}/Symbol.psi
           ${SERVICE_DIR}/TestDefault.psi
-          ${SERVICE_DIR}/Tokens.psi
-          ${SERVICE_DIR}/TokenStream.psi
-          ${SERVICE_DIR}/TokenSwap.psi
           ${SERVICE_DIR}/Favor.psi
           ${SERVICE_DIR}/TestUsers.psi
-          ${SERVICE_DIR}/TokenUsers.psi
           ${SERVICE_DIR}/Transact.psi
           ${SERVICE_DIR}/TransactService.psi
           ${SERVICE_DIR}/VerifyBls.psi

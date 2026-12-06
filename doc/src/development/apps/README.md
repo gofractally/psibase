@@ -367,7 +367,7 @@ const { mutate: create } = usePluginFunctionMutation(myapp.api.create, {
 ```
 
 - **A write resolves when the transaction is final.** Then invalidate the queries it affects. There is no notification from the node; see [Known limits](call-flows.md#known-limits).
-- **Do not `fetch` another service.** The site's content-security policy allows only the app's own address (plus `profiles` and `tokens` for images and public metadata), and such a request would carry no user anyway.
+- **Do not `fetch` another service.** The site's content-security policy allows only the app's own address (plus `profiles` and `tokens2` for images and public metadata), and such a request would carry no user anyway.
 - **No secrets in the UI.** Keys and session tokens live in the supervisor. The page never sees them.
 
 ## Using another app's data

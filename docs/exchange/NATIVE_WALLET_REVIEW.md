@@ -148,7 +148,7 @@ fixture creates 101 funded books, verifies native escrow on the last one, and
 confirms that both public and owner-authorized snapshots contain only 100 and
 omit that last book. All three review reproductions passed together; fixture
 startup/funding and full audits took 176.96 seconds total. That total is not a
-per-transaction CPU measurement. See `demo/review-native-tests.json`.
+per-transaction CPU measurement. See `packages/deprecated/ExchangeDemo/review-native-tests.json`.
 
 ### Admission capacity can be occupied economically
 

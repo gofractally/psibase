@@ -49,9 +49,6 @@ ExternalProject_Add(CommonApiCommonLib_js
 set(UI_PROJECTS
     user/Host/LoginPrompt/ui:HostLoginPrompt_js
     user/Evaluations/ui:Evaluations_js
-    user/Fractals/ui:Fractals_js
-    user/FractalCore/ui:FractalCore_js
-    user/TokenStream/ui:TokenStream_js
     user/Tokens2/ui:Tokens2_js
     user/Escrow/ui:Escrow_js
     user/Profiles/ui:Profiles_js
@@ -60,7 +57,6 @@ set(UI_PROJECTS
     user/BtcWallet/ui:BtcWallet_js
     user/CommonApi/common/packages/plugin-tester/ui:PluginTester_js
     user/Explorer/ui:Explorer_js
-    user/Homepage/ui:Homepage_js
     user/Identity/ui:Identity_js
     user/Permissions/ui:Permissions_js
     user/Supervisor/ui:Supervisor_js
@@ -111,14 +107,3 @@ ExternalProject_Add(Exchange_js
 )
 set(Exchange_js_DEP Exchange_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange/ui/dist/index.html)
 
-# The Tokens transfer confirmation: plain files and the built common-lib.
-ExternalProject_Add(Tokens_js
-    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Tokens/ui
-    CONFIGURE_COMMAND ""
-    BUILD_COMMAND node ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Tokens/ui/build.mjs
-    BUILD_BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Tokens/ui/dist/plugin/web/prompt/transfer/index.html
-    DEPENDS CommonApiCommonLib_js
-    INSTALL_COMMAND ""
-    BUILD_ALWAYS 1
-)
-set(Tokens_js_DEP Tokens_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Tokens/ui/dist/plugin/web/prompt/transfer/index.html)

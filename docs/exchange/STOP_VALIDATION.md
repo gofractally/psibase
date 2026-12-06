@@ -30,8 +30,8 @@ fixture construction and audits; they are **not transaction CPU costs**.
 [additional-run provenance](../../demo/stop-additional-native-source.json)
 record source, tester and packager hashes. Only `stop_benchmark_tests.rs` changed
 between these runs; production financial/query source was identical. Generated
-local logs are `demo/stop-final-native-tests.log` and
-`demo/stop-additional-native-tests.log`; the versioned JSON retains their
+local logs are `packages/deprecated/ExchangeDemo/stop-final-native-tests.log` and
+`packages/deprecated/ExchangeDemo/stop-additional-native-tests.log`; the versioned JSON retains their
 fingerprints, results and raw timing samples.
 
 Every native fixture uses real Tokens funding and checks native subaccount
@@ -129,7 +129,7 @@ The seed's `max_events` does not cap total automatic stop/margin work.
 
 ## Host coverage, mutation checks and independent models
 
-[stop-host-tests.json](../../demo/stop-host-tests.json) records 25 passing host
+[stop-host-tests.json](../../packages/deprecated/ExchangeDemo/stop-host-tests.json) records 25 passing host
 Rust tests, source/runner fingerprints and four detected mutations in actual
 Rust code: missing minimum output, an incorrect inclusive trigger boundary,
 a wrong common-claim denominator and a missing refund-backing decrement.

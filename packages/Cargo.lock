@@ -1090,18 +1090,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fractal-core"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-plugin-workspace-hack",
- "psio",
- "serde",
- "serde_json",
- "wit-bindgen-rt",
-]
-
-[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1375,22 +1363,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest",
-]
-
-[[package]]
-name = "homepage"
-version = "0.29.0"
-dependencies = [
- "psibase-plugin-workspace-hack",
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "homepage-explorer"
-version = "0.29.0"
-dependencies = [
- "psibase-plugin-workspace-hack",
- "wit-bindgen-rt",
 ]
 
 [[package]]

@@ -78,7 +78,6 @@ function(add_libs suffix)
         @ROOT_SOURCE_DIR@/packages/user/Packages/include
         @ROOT_SOURCE_DIR@/packages/user/Sites/include
         @ROOT_SOURCE_DIR@/packages/user/Symbol/include
-        @ROOT_SOURCE_DIR@/packages/user/Tokens/include
     )
     target_link_libraries(psibase${suffix} INTERFACE
         -L@ROOT_BINARY_DIR@/wasm/libraries/psibase

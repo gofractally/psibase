@@ -64,7 +64,7 @@ packages/user/target/aarch64-apple-darwin/debug/signing-daemon watch CONFIG.json
 ```
 
 `generate` creates three disposable secrets and a public deployment ID. The
-`demo/btcbridge/run.py` helper writes the matching configurations without printing
+`packages/deprecated/BtcBridge/demo/run.py` helper writes the matching configurations without printing
 secrets. Configuration contains the trusted node URL/Host, Psibase CLI path,
 provider account, custody-secret path, Psibase authentication-key path (`auth_key_path`), deployment identity and journal path. Publication is signed with that provider’s separate Psibase account key. It
 contains no Bitcoin network, transaction, fee or UTXO settings. Replace the

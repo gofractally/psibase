@@ -178,7 +178,7 @@ namespace SystemService
       /// The CSP string may include the keyword `{{root}}`, which is replaced
       /// with the root domain (including port when present),
       /// e.g. `psibase.localhost:8080` or `example.com`. Use this for
-      /// subdomain-scoped sources such as `connect-src 'self' {{root}} tokens.{{root}}`
+      /// subdomain-scoped sources such as `connect-src 'self' {{root}} tokens2.{{root}}`
       /// so the same policy works wherever the app is served, without
       /// hardcoding hosts.
       void setCsp(std::string path, std::string csp);

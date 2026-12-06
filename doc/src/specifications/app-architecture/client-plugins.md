@@ -1122,7 +1122,7 @@ On `bytemaster/head` as of 2 December 2026:
   an app's verify services, the key verifiers refused, the app's own transaction only) with
   tests; `clpsi` reads the list from `packages` and `auth-delg`, puts the claims after
   the key's claim and the proofs after the signature, and says what a transaction carried;
-  `rust/clpsi/tests/evidence_test.py` publishes an ETH bridge deposit with its proof from a
+  `packages/deprecated/EthBridge/tests/evidence_test.py` (out of the build with the bridge) publishes an ETH bridge deposit with its proof from a
   client plugin against a node. *The browser host's side (a candidate):* `supervisor.wasm`
   exports `host_lists_verifiers` and `set_verifiers` and hands the host call `verifiers`
   (`{"app"}`) and a submit's `evidence` to the host as JSON; the host reads the list from

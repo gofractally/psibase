@@ -11,7 +11,7 @@ the integer execution lot without capturing an exclusive token-pair namespace.
 answers GraphQL (`/graphql`) and pql (`/pql`) and nothing else: every list a
 connection, an account's own lists to that account only. `ui/` is the web
 page, a view of the client plugin ([ui/README.md](ui/README.md)); `e2e/` is
-its browser test. The repository's `demo/` scripts boot and seed a local
+its browser test. The repository's `packages/deprecated/ExchangeDemo/` scripts (the legacy demo harness, no longer maintained) boot and seed a local
 development chain (they are of the service before its move to tokens2: see
 the hand-off).
 
@@ -91,7 +91,7 @@ Known and pinned by tests in `review1_tests.rs`, each as it is today:
 - the limits on a market's price levels, stop prices and loan prices are
   shared by all accounts and cheap for one to fill.
 
-`demo/prepare_packages.py`. The demo is not a production deployment or a
+`packages/deprecated/ExchangeDemo/prepare_packages.py`. The demo is not a production deployment or a
 completed external audit. See `docs/exchange/SECURITY.md` for the independent
 implementation review, assumptions and remaining deployment work.
 

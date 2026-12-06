@@ -14,18 +14,6 @@ namespace UserService
 {
    using SID = psibase::AccountNumber;
 
-   struct Mapping
-   {
-      TID                         tokenId;
-      SID                         symbolId;
-      friend std::strong_ordering operator<=>(const Mapping&, const Mapping&) = default;
-   };
-   PSIO_REFLECT(Mapping, tokenId, symbolId);
-   using MappingByTokenTable = psibase::Table<Mapping, &Mapping::tokenId>;
-   PSIO_REFLECT_TYPENAME(MappingByTokenTable)
-   using MappingBySymbolTable = psibase::Table<Mapping, &Mapping::symbolId>;
-   PSIO_REFLECT_TYPENAME(MappingBySymbolTable)
-
    struct SymbolLengthRecord
    {
       uint8_t symbolLength;

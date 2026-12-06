@@ -1,7 +1,7 @@
 # Exchange on tokens2: what the pass on a live chain must walk
 
 Nothing here was run on a node: the port was tested in the tester and natively only.
-`rust/clpsi/tests/exchange_test.py`, `e2e/page.mjs`, `e2e/upload.sh` and `demo/seed.py`
+`rust/clpsi/tests/exchange_test.py`, `e2e/page.mjs`, `e2e/upload.sh` and `packages/deprecated/ExchangeDemo/seed.py`
 were PORTED to the new actions (accept, `transfer` with `flags` and `terms`, the three
 rights given up by `setTokenConf` 0, 1, 2; no NFT) and NOT RUN; expect small faults in
 them first. The wallet's side of the grant (`request_read`, `balances_of_user`,

@@ -3,7 +3,7 @@
 The demo is running at <http://exchange.psibase.localhost:8089/>. Native Host,
 Supervisor, Tokens and Exchange components handle account connection, transfer
 review and native transactions. The development HTTP wallet on 8090 is stopped
-and is no longer started by `demo/run.py`. The off-browser market bot remains
+and is no longer started by `packages/deprecated/ExchangeDemo/run.py`. The off-browser market bot remains
 running independently.
 
 ## Browser transactions completed
@@ -84,8 +84,8 @@ Sites conditional-policy checks and new prompt scope checks also pass. These
 counts describe their respective scopes; they are not a whole-system coverage
 percentage or a production financial certification.
 
-Deployment/source fingerprints are in `demo/native-wallet-deployment.json`,
-`demo/native-candles-deployment.json` and the CommonApi/HttpServer/Sites build
-reports. Native results are in `demo/native-wallet-and-candles-tests.json` and
-`demo/native-private-owner-tests.json`. Final live asset, framing, CORS, owner
-and candle checks are recorded in `demo/native-wallet-final-http.json`.
+Deployment/source fingerprints are in `packages/deprecated/ExchangeDemo/native-wallet-deployment.json`,
+`packages/deprecated/ExchangeDemo/native-candles-deployment.json` and the CommonApi/HttpServer/Sites build
+reports. Native results are in `packages/deprecated/ExchangeDemo/native-wallet-and-candles-tests.json` and
+`packages/deprecated/ExchangeDemo/native-private-owner-tests.json`. Final live asset, framing, CORS, owner
+and candle checks are recorded in `packages/deprecated/ExchangeDemo/native-wallet-final-http.json`.

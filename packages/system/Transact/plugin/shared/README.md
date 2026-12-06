@@ -30,15 +30,15 @@ During callbacks, new action scheduling and hook registration are rejected.
 There is no API to remove another plugin's guard.
 
 Publication guards may commit only their own state deliberately. In particular,
-Tokens uses this boundary to permanently spend exact approvals before attempting
-the RPC. An unknown or rejected transaction cannot revive one-shot permission.
+A guard can use this boundary to permanently spend exact approvals before the
+RPC is attempted (the old token app's transfer prompt did). An unknown or rejected transaction cannot revive one-shot permission.
 Other transactional Host stores keep their normal success/rollback behavior;
 Transact does not flush all client data before publishing.
 
 The trusted browser Supervisor serializes complete native entries with an
 origin-wide exclusive Web Lock. This covers asynchronous loading, start/function/
 finish, proofs and publication, and releases on a prompt or error. Combined with
-Tokens' shared persistent nonce/spent store, duplicated session-storage tabs
+a guard's shared persistent nonce/spent store, duplicated session-storage tabs
 cannot spend the same one-time authorization twice. Unsupported browsers fail
 closed rather than fall back to an unsafe per-tab mutex. The connection pin is
 still checked independently of this browser coordination.

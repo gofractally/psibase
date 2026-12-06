@@ -11,15 +11,11 @@ pub mod tables {
     use async_graphql::{ComplexObject, SimpleObject};
     use psibase::services::diff_adjust::Wrapper as DiffAdjust;
     use psibase::services::nft::{notify, Nft as NftRecord, Wrapper as Nft, NID};
-    use psibase::services::tokens::Wrapper as Tokens;
-    use psibase::services::token_types::{Decimal, Quantity, TID};
-    // The old ledger's record of a token: only the old permanent mapping
-    // (`mapSymbol`) reads it, and it leaves with it.
-    use psibase::services::tokens::TokenRecord;
+    use psibase::services::token_types::{Decimal, Quantity};
     use psibase::{
         get_sender, get_service, AccountNumber, ServiceWrapper, Table, };
 
-    use crate::service::{CREATED, MAPPED};
+    use crate::service::CREATED;
 
     #[table(name = "InitTable", index = 0)]
     #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -234,36 +230,6 @@ pub mod tables {
             new_instance
         }
 
-        fn check_is_owner_of_nft(nft_id: NID, user: AccountNumber) {
-            assert_eq!(
-                Nft::call().getNft(nft_id).expect("NFT was burned").owner,
-                user,
-                "Missing required authority",
-            );
-        }
-
-        pub fn map_symbol(&mut self, token_id: TID) {
-            let token_owner_nft = Tokens::call().getToken(token_id).nft_id;
-            let symbol_owner_nft = self.ownerNft;
-            let sender = get_sender();
-
-            Self::check_is_owner_of_nft(token_owner_nft, sender);
-            Self::check_is_owner_of_nft(symbol_owner_nft, sender);
-
-            Nft::call().debit(symbol_owner_nft, "mapping symbol to token".into());
-            Held::moved(self, notify::TAKEN, sender, get_service());
-            Nft::call().burn(symbol_owner_nft);
-            Mapping::add(token_id, self.symbolId);
-            crate::events::emit(&crate::events::Event::Mapped {
-                symbol: self.symbolId.value,
-                token: token_id,
-            });
-
-            crate::Wrapper::emit()
-                .history()
-                .symEvent(self.symbolId, get_sender(), MAPPED);
-        }
-
         fn save(&self) {
             SymbolTable::read_write().put(&self).unwrap();
         }
@@ -274,70 +240,10 @@ pub mod tables {
         pub async fn owner_nft(&self) -> Option<NftRecord> {
             Nft::call().getNft(self.ownerNft)
         }
-
-        pub async fn mapping(&self) -> Option<Mapping> {
-            Mapping::get_by_symbol(self.symbolId)
-        }
-    }
-
-    #[table(name = "MappingTable", index = 3)]
-    #[derive(Default, Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    #[graphql(complex)]
-    pub struct Mapping {
-        #[primary_key]
-        pub tokenId: TID,
-        #[graphql(skip)]
-        pub symbolId: AccountNumber,
-    }
-
-    impl Mapping {
-        #[secondary_key(1)]
-        fn by_symbol(&self) -> AccountNumber {
-            self.symbolId
-        }
-
-        fn new(tokenId: TID, symbolId: AccountNumber) -> Self {
-            Self { tokenId, symbolId }
-        }
-
-        pub fn get(tokenId: TID) -> Option<Self> {
-            MappingTable::read().get_index_pk().get(&tokenId)
-        }
-
-        pub fn get_assert(tokenId: TID) -> Self {
-            Self::get(tokenId).expect("mapping does not exist")
-        }
-
-        pub fn get_by_symbol(symbol: AccountNumber) -> Option<Self> {
-            MappingTable::read().get_index_by_symbol().get(&symbol)
-        }
-
-        pub fn add(tokenId: TID, symbol: AccountNumber) {
-            assert!(
-                Self::get_by_symbol(symbol).is_none(),
-                "Symbol is already mapped to a token"
-            );
-            Self::new(tokenId, symbol).save();
-        }
-
-        fn save(&self) {
-            MappingTable::read_write().put(&self).unwrap();
-        }
-    }
-
-    #[ComplexObject]
-    impl Mapping {
-        pub async fn symbol(&self) -> Symbol {
-            Symbol::get_assert(self.symbolId)
-        }
-
-        pub async fn token(&self) -> TokenRecord {
-            Tokens::call().getToken(self.tokenId)
-        }
     }
 
     /// The token of the `tokens2` service that symbols are sold for.
-    #[table(name = "SaleTable", index = 5)]
+    #[table(name = "SaleTable", index = 4)]
     #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct SaleRow {
         pub token: u32,
@@ -365,7 +271,7 @@ pub mod tables {
     /// account are in the order owned, then offered, so that what anybody
     /// is told (owned) and what the account alone is told (offered too)
     /// are each one range.
-    #[table(name = "HeldTable", index = 6)]
+    #[table(name = "HeldTable", index = 5)]
     #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Held {
         #[graphql(skip)]
@@ -434,7 +340,7 @@ pub mod tables {
 
     /// Present when `HeldTable` has been kept since this service was first
     /// started: written by `init` where it asks `nft` to be told.
-    #[table(name = "HeldSinceTable", index = 7)]
+    #[table(name = "HeldSinceTable", index = 6)]
     #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct HeldSince {}
     impl HeldSince {
@@ -446,7 +352,7 @@ pub mod tables {
     /// this service holds the symbol's NFT; taking the symbol off the
     /// token offers the NFT back. One symbol per token, one token per
     /// symbol.
-    #[table(name = "AssignedTable", index = 4)]
+    #[table(name = "AssignedTable", index = 3)]
     #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Assigned {
         #[primary_key]
@@ -579,11 +485,11 @@ pub mod tables {
 #[psibase::service(name = "symbol", tables = "tables", recursive = true)]
 pub mod service {
     use crate::tables::{
-        Assigned, Held, HeldSince, HeldSinceTable, InitRow, InitTable, Mapping, SaleRow, SaleTable, Symbol, SymbolLength,
+        Assigned, Held, HeldSince, HeldSinceTable, InitRow, InitTable, SaleRow, SaleTable, Symbol, SymbolLength,
         SymbolLengthTable,
     };
     use psibase::services::symbol::SID;
-    use psibase::services::token_types::{Precision, Quantity, TID};
+    use psibase::services::token_types::{Precision, Quantity};
     use psibase::*;
 
     use psibase::services::events;
@@ -763,31 +669,8 @@ pub mod service {
     }
 
     #[action]
-    #[allow(non_snake_case)]
-    fn getTokenSym(token_id: TID) -> SID {
-        Mapping::get_assert(token_id).symbolId
-    }
-
-    #[action]
-    #[allow(non_snake_case)]
-    fn getByToken(token_id: TID) -> Option<Mapping> {
-        Mapping::get(token_id)
-    }
-
-    #[action]
-    fn getMapBySym(symbol: AccountNumber) -> Option<Mapping> {
-        Mapping::get_by_symbol(symbol)
-    }
-
-    #[action]
     fn exists(symbol: AccountNumber) -> bool {
         Symbol::get(symbol).is_some()
-    }
-
-    #[action]
-    #[allow(non_snake_case)]
-    fn mapSymbol(token_id: TID, symbol: AccountNumber) {
-        Symbol::get_assert(symbol).map_symbol(token_id);
     }
 
     /// Puts a symbol the sender owns on a `tokens2` token the sender
@@ -857,7 +740,7 @@ pub mod service {
         }
     }
 
-    #[pre_action(exclude(init, getByToken))]
+    #[pre_action(exclude(init))]
     fn check_init() {
         InitTable::read()
             .get_index_pk()
@@ -866,7 +749,6 @@ pub mod service {
     }
 
     pub const CREATED: u8 = 0;
-    pub const MAPPED: u8 = 1;
     pub const ASSIGNED: u8 = 2;
     pub const UNASSIGNED: u8 = 3;
     #[event(history)]

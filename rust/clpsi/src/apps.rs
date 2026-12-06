@@ -142,7 +142,7 @@ impl Apps {
     /// list of apps with a terminal view yet: each candidate's site is
     /// asked for the file.)
     pub fn candidates(&self) -> Vec<String> {
-        let mut names: Vec<String> = ["www", "tokens2", "profiles", "symbol", "vserver", "nft", "sites", "exchange", "ethbridge"].iter().map(|s| s.to_string()).collect();
+        let mut names: Vec<String> = ["www", "tokens2", "profiles", "symbol", "vserver", "nft", "sites", "exchange"].iter().map(|s| s.to_string()).collect();
         for name in self.dev.keys() {
             if !names.contains(name) {
                 names.push(name.clone());

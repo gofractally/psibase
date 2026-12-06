@@ -141,5 +141,5 @@ python3 -m unittest discover -s demo -p 'test_*.py' -v  # 57 passed
 npm test --prefix packages/user/Exchange/ui          # 16 passed
 npm run build --prefix packages/user/Exchange/ui
 node --check packages/user/Exchange/ui/src/app.js
-python3 -m py_compile demo/bridge.py demo/test_stop_pagination.py
+python3 -m py_compile packages/deprecated/ExchangeDemo/bridge.py packages/deprecated/ExchangeDemo/test_stop_pagination.py
 ```

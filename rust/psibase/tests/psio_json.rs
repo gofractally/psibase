@@ -11,7 +11,7 @@
 
 use psibase::services::accounts::NewAccountMode;
 use psibase::services::auth_sig::SubjectPublicKeyInfo;
-use psibase::services::{setcode, sites, tokens};
+use psibase::services::{setcode, sites, tokens2};
 use psibase::{
     AccountNumber, Action, ActionTrace, DbId, MethodNumber, TimePointSec, TimePointUSec,
     TransactionTrace,
@@ -139,13 +139,13 @@ fn a_missing_optional_argument_is_none() {
 
 #[test]
 fn text_forms_in_arguments() {
-    // An account, a quantity, a memo: `tokens::credit`.
-    type Args = tokens::action_structs::credit;
-    let text = r#"{"token_id":1,"debitor":"bob","amount":{"value":"12345678901234567890"},"memo":"thanks"}"#;
+    // A quantity, a memo: `tokens2::mint`.
+    type Args = tokens2::action_structs::mint;
+    let text = r#"{"token_id":1,"amount":{"value":"12345678901234567890"},"memo":"thanks"}"#;
     assert_eq!(reread::<Args>(text), text);
     // The memo is at most 80 bytes of UTF-8.
     let long = format!(
-        r#"{{"token_id":1,"debitor":"bob","amount":{{"value":5}},"memo":"{}"}}"#,
+        r#"{{"token_id":1,"amount":{{"value":5}},"memo":"{}"}}"#,
         "m".repeat(81)
     );
     assert!(reread::<Args>(&long).starts_with("error: "));

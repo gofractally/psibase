@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { z } from "zod";
 
-import { EVALUATIONS_SERVICE } from "@shared/domains/fractal/lib/constants";
+import { EVALUATIONS_SERVICE } from "@/lib/constants";
 import { supervisor } from "@shared/lib/supervisor";
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars

@@ -2,10 +2,10 @@
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::{connection::Connection, *};
-    use psibase::{services::token_types::TID, *};
+    use psibase::*;
     use serde::Deserialize;
     use serde_aux::prelude::*;
-    use symbol::tables::{Assigned, Held, HeldTable, Mapping, Symbol, SymbolLength};
+    use symbol::tables::{Assigned, Held, HeldTable, Symbol, SymbolLength};
 
     /// The most symbols one page of a list holds.
     const MAX_LIST: i32 = 100;
@@ -75,7 +75,6 @@ mod service {
         pub async fn action(&self) -> String {
             match self.action {
                 symbol::service::CREATED => "created".to_string(),
-                symbol::service::MAPPED => "mapped".to_string(),
                 _ => "unknown".to_string(),
             }
         }
@@ -97,11 +96,6 @@ mod service {
         /// Fetch symbol information, returns null if it does not exist
         async fn symbol(&self, symbol: String) -> Option<Symbol> {
             Symbol::get(symbol.parse().unwrap())
-        }
-
-        /// Fetch a mapping of a symbol by token ID
-        async fn mapping(&self, token_id: TID) -> Option<Mapping> {
-            Mapping::get(token_id)
         }
 
         /// The symbols `user` could put on a token of the `tokens2`

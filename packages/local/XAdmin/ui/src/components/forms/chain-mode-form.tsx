@@ -47,7 +47,7 @@ const specRows = [
         icon: Landmark,
         label: "Governance",
         dev: "None",
-        prod: "Fractal network",
+        prod: "None",
         priv: "Single provider",
     },
     {

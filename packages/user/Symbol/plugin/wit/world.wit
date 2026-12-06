@@ -33,13 +33,6 @@ interface api {
     ///   service, to withdraw.
     create: func(symbol: string, deposit: string) -> result<_, error>;
 
-    /// Maps a symbol to a token ID. This mapping is permanent (The ownership NFT will be burned).
-    ///
-    /// Parameters:
-    /// * `token-id` - The token ID to map the symbol to
-    /// * `symbol` - The symbol to map
-    map-symbol: func(token-id: u32, symbol: string) -> result<_, error>;
-
     /// The symbols `user` could put on a token of the `tokens2` service,
     /// that are on no token: those it owns, which anybody is told, and, for
     /// the token wallet's own page asking for the user signed in there,

@@ -36,7 +36,7 @@ An NFT is a number with an issuer (who minted it) and an owner. It carries nothi
 
 ## symbol
 
-A symbol is a short lowercase name (stored as an account-shaped number) that can be attached to one token, once, for good.
+A symbol is a short lowercase name (stored as an account-shaped number) that can be put on one token at a time, and taken off again.
 
 **Feature set**
 
@@ -44,22 +44,21 @@ A symbol is a short lowercase name (stored as an account-shaped number) that can
 |---|---|---|
 | Buy a symbol | `create(symbol)` | Lowercase letters only. The length must be for sale. The price is taken from what the buyer has paid in to `symbol` (their escrow there of type `PAYMENT`, in the `tokens2` token that `symbol` sells for); what is not spent stays theirs to withdraw. (It was billed in the old `tokens` service's system token until gofractally/psibase#2375.) The buyer is offered an NFT that carries ownership of the symbol. |
 | Create one without paying | `admin_create(symbol, recipient)` | The symbol service itself only. |
-| Attach to a token of the old `tokens` service | `mapSymbol(token_id, symbol)` | The sender must own both the token's NFT and the symbol's NFT. The symbol's NFT is burned: the mapping is permanent, one symbol per token, one token per symbol. |
 | Put on a `tokens2` token | `assign(token_id, symbol)` | The sender owns the token and has offered the symbol's NFT to `symbol` (`nft.credit`) in the same transaction. `symbol` holds the NFT while the symbol is in use. One symbol per token, one token per symbol. |
 | Take off a `tokens2` token | `unassign(token_id)` | The token's owner. The symbol's NFT is offered back. |
 | Create a `tokens2` token with a symbol | `newToken(symbol, precision, max_issued)` | One action, through `transact.runAs` with `tokens2.create`, `nft.debit` and `nft.credit` allowed. |
 | Reads for `tokens2` | `getAssigned(token_id)`, `getTokenOf(symbol)` | The token service's query service reads the table itself. |
 | Put a length up for sale | `sellLength(length, initial_price, target, floor_price)` | The symbol service only. Each length has its own price, which rises with demand and falls without it (see diff-adjust), and its own NFT whose owner controls that pricing. |
 | Withdraw a length | `delLength(length)` | The symbol service only. |
-| Reads for services | `getPrice`, `getSymbolType`, `getSymbol`, `getTokenSym`, `getByToken`, `getMapBySym`, `exists` | |
+| Reads for services | `getPrice`, `getSymbolType`, `getSymbol`, `exists` | |
 
-**Tables:** symbol lengths (length, its pricing NFT); symbols (name, owner NFT), also by owner NFT; mappings by token, also by symbol; symbols on `tokens2` tokens by token, also by symbol; who holds which symbol (account, owned or offered, symbol), kept as the NFTs move: by `symbol` where it moves one and from `nft`'s `nftMoved` where somebody else does.
+**Tables:** symbol lengths (length, its pricing NFT); symbols (name, owner NFT), also by owner NFT; symbols on `tokens2` tokens by token, also by symbol; who holds which symbol (account, owned or offered, symbol), kept as the NFTs move: by `symbol` where it moves one and from `nft`'s `nftMoved` where somebody else does.
 
-**Events:** one stored history event, `symEvent(symbol, actor, action)`, where `action` is created or mapped. It does not say which token a symbol was mapped to.
+**Events:** one stored history event, `symEvent(symbol, actor, action)`, where `action` is created, assigned or unassigned. It does not say which token.
 
-**Queries:** `symbolLength`, `symbol`, `mapping(tokenId)`, `symbolEvents`.
+**Queries:** `symbolLength`, `symbol`, `symbolEvents`.
 
-**Depends on:** `tokens` (the system token, `debit`, `reject`, `getToken(id).nft_id`, and it turns its own auto-debit off at install), `nft`, `diff-adjust`.
+**Depends on:** `tokens2` (`getToken`, `transfer` out of the buyer's `PAYMENT` escrow, `accept`, `setOffer`, `setSymbol`, and `create` as the sender in `newToken`), `nft`, `diff-adjust`.
 
 ## diff-adjust
 
@@ -138,14 +137,14 @@ Decided for this round:
 ```
 user signs:
   transact.runAs( tokens2.create(precision, max, "cfe") as user,
-                  allowed: [ nft.debit, nft.credit, symbol.mapSymbol ] )
+                  allowed: [ nft.debit, nft.credit, symbol.assign ] )
     tokens2.create
       ├─ N = nft.mint()                              tokens2 owns N
       ├─ T = the new token, owner NFT N
       ├─ nft.credit(N, user)                         offer ownership
       ├─ runAs( nft.debit(N) as user )               accepted for the caller
       ├─ runAs( nft.credit(S, symbol) as user )      the user offers the symbol's NFT S
-      └─ runAs( symbol.mapSymbol(T, "cfe") as user )
+      └─ runAs( symbol.assign(T, "cfe") as user )
             └─ nft.debit(S)                          symbol accepts S and holds it
 ```
 

@@ -11,15 +11,15 @@
 #include <services/system/AuthSig.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
-#include <services/user/Nft.hpp>
-#include <services/user/Tokens.hpp>
+#include <services/user/Tokens2.hpp>
 #include <services/user/tokenTypes.hpp>
 
 using namespace SystemService;
 using namespace psibase;
-using UserService::Nft;
 using UserService::Precision;
-using UserService::Tokens;
+using UserService::Quantity;
+using UserService::Tokens2;
+using UserService::Tokens2Address;
 
 namespace
 {
@@ -108,26 +108,33 @@ TEST_CASE("guest: the name cannot be created again")
    CHECK(f.authOf(guest) == AuthNone::service);
 }
 
-TEST_CASE("guest: it is credited tokens like any account, and cannot spend them")
+TEST_CASE("guest: it is sent tokens like any account, and cannot take or spend them")
 {
    Fixture f;
    auto    alice = f.t.from(f.alice);
-   auto    a     = alice.to<Tokens>();
-   auto    token = a.create(Precision{4}, 1'000'000e4).returnVal();
-   REQUIRE(alice.to<Nft>().debit(a.getToken(token).returnVal().nft_id, "").succeeded());
-   REQUIRE(a.mint(token, 1'000e4, "").succeeded());
+   auto    a     = alice.to<Tokens2>();
+   auto    token = a.create(Precision{4}, Quantity{std::uint64_t{1'000'000'0000u}}).returnVal();
+   REQUIRE(a.mint(token, Quantity{std::uint64_t{1'000'0000u}}, psibase::Memo{""}).succeeded());
 
-   // An account that has not asked for credits to be taken at once holds
-   // them as a pending balance until it debits them. That is every new
-   // account, and this one can never ask or debit.
-   REQUIRE(a.credit(token, guest, 100e4, "").succeeded());
-   CHECK(a.getSharedBal(token, f.alice, guest).returnVal().value == 100e4);
-   CHECK(a.getBalance(token, guest).returnVal().value == 0);
-   CHECK(a.getBalance(token, f.alice).returnVal().value == 900e4);
+   const auto transfer = [&](auto&& from, AccountNumber sender, AccountNumber receiver,
+                             std::uint64_t amount)
+   {
+      return from.transfer(token, Tokens2Address::own(sender), Tokens2Address::own(receiver),
+                           Quantity{amount}, psibase::Memo{""}, std::vector<std::uint8_t>{},
+                           std::uint8_t{0}, std::uint8_t{0});
+   };
 
-   transactor<Tokens> g{guest, Tokens::service};
-   for (auto action : {g.debit(token, f.alice, 100e4, ""), g.credit(token, f.alice, 1e4, ""),
-                       g.setUserConf(Tokens::autoDebit, true)})
+   // An account that has not accepted a token does not hold what it is
+   // sent: the payment waits until it accepts. That is every new account,
+   // and this one can never accept.
+   // (It has left the sender's balance; a balance is read by its own
+   // account, and this one can read nothing.)
+   REQUIRE(transfer(a, f.alice, guest, 100'0000u).succeeded());
+   CHECK(a.getBalance(token, f.alice).returnVal().value == 900'0000u);
+
+   transactor<Tokens2> g{guest, Tokens2::service};
+   for (auto action : {g.accept(token), g.setState(token, std::uint8_t{1}),
+                       transfer(g, guest, f.alice, 1'0000u)})
       CHECK(f.push({action}).failed(denied));
-   CHECK(a.getSharedBal(token, f.alice, guest).returnVal().value == 100e4);
+   CHECK(a.getBalance(token, f.alice).returnVal().value == 900'0000u);
 }

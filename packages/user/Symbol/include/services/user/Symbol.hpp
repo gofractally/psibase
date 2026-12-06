@@ -31,14 +31,10 @@ namespace UserService
       bool                   exists(SID symbol);
       Quantity               getPrice(uint8_t length);
       SymbolLengthRecord     getSymbolType(uint8_t length);
-      void                   mapSymbol(TID token_id, SID symbol);
       void                   sellLength(uint8_t  length,
                                         Quantity initial_price,
                                         uint32_t target,
                                         Quantity floor_price);
-      SID                    getTokenSym(TID token_id);
-      std::optional<Mapping> getByToken(TID token_id);
-      std::optional<Mapping> getMapBySym(psibase::AccountNumber symbol);
       void                   delLength(uint8_t length);
 
       // A symbol on a token of the `tokens2` service. The symbol service
@@ -91,15 +87,11 @@ namespace UserService
       method(init),
       method(create, symbol),
       method(admin_create, symbol, recipient),
-      method(mapSymbol, token_id, symbol),
       method(sellLength, length, initial_price, target, floor_price),
       method(getSymbol, symbol),
       method(exists, symbol),
       method(getPrice, length),
-      method(getTokenSym, token_id),
       method(getSymbolType, length),
-      method(getByToken, token_id),
-      method(getMapBySym, symbol),
       method(delLength, length),
       method(assign, token_id, symbol),
       method(unassign, token_id),
