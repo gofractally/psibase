@@ -17,7 +17,8 @@ HTTP request" record at debug). Checked:
 
   1. rotation by size: rotated files appear under their target names, no
      file is longer than rotationSize, the counters are consecutive, at
-     most maxFiles are kept and the oldest are the ones deleted, and the
+     most maxFiles are kept and the oldest are the ones deleted (a file put
+     there by someone else, named like a rotated file, is not), and the
      lines of the kept files and the file being written are whole and in
      order of time (the JSON logger, which is not rotated, is where every
      request is counted: the node writes query strings as `*`);
@@ -77,6 +78,9 @@ filename = http.json
 '''
 
 ROTATION_SIZE = 3000
+# A file in the target directory that is not the logger's
+FOREIGN = 'node-19990101-000.log'
+FOREIGN_TEXT = '[1999-01-01T00:00:00.000Z] [info]: not this node\'s\n'
 MAX_FILES = 3
 
 
@@ -155,7 +159,10 @@ class Node:
 
 
 def listing(directory):
-    return sorted(os.listdir(directory)) if os.path.isdir(directory) else []
+    """The log files of a directory (not the collector's manifest)."""
+    if not os.path.isdir(directory):
+        return []
+    return sorted(name for name in os.listdir(directory) if not name.startswith('.') and name != FOREIGN)
 
 
 def read(path):
@@ -179,8 +186,14 @@ def whole_lines(path):
 def run(args):
     node = Node(args)
     try:
-        node.start()
         old = node.path('logs', 'old')
+        # Not the logger's, though its pattern could have made the name:
+        # never collected.
+        os.makedirs(old, exist_ok=True)
+        foreign = os.path.join(old, FOREIGN)
+        with open(foreign, 'w') as f:
+            f.write(FOREIGN_TEXT)
+        node.start()
         # 1. By size. Each request is a record of about 110 bytes.
         sent = 0
         deadline = time.time() + args.time_limit
@@ -207,8 +220,11 @@ def run(args):
         counters = [int(ROTATED.match(name).group(2)) for name in names]
         check(counters == list(range(counters[0], counters[0] + len(counters))), 'the kept files have consecutive counters: %s' % counters)
         all_counters = sorted(int(ROTATED.match(name).group(2)) for name in seen)
-        check(all_counters[0] == 0 and all_counters == list(range(len(all_counters))), 'the counter started at 0 and never skipped')
+        check(all_counters == list(range(1, len(all_counters) + 1)),
+              'the counter started after the name that was taken (000) and never skipped')
         check(counters[-1] == all_counters[-1], 'the files deleted are the oldest')
+        manifest = read(os.path.join(old, '.node-%Y%m%d-%3N.log.rotated')).split()
+        check(manifest == names, 'the manifest names the rotated files that are kept, and nothing else')
         sizes = [os.path.getsize(os.path.join(old, name)) for name in names]
         check(all(0 < size <= ROTATION_SIZE for size in sizes), 'no rotated file is longer than rotationSize: %s' % sizes)
         lines = []
@@ -281,6 +297,7 @@ def run(args):
         counters = sorted(int(ROTATED.match(name).group(2)) for name in listing(old))
         check(counters[-1] == newest + 2, 'the next run counted on from the newest file: %s' % counters)
         check(len(counters) <= MAX_FILES, 'and kept at most %d' % MAX_FILES)
+        check(read(foreign) == FOREIGN_TEXT, 'the file in the target directory that the node did not rotate is as it was')
     finally:
         try:
             node.stop()

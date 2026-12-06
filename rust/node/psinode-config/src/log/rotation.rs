@@ -413,9 +413,21 @@ struct Stored {
 
 /// The rotated files of one logger, oldest first, and the limits on them
 /// (Boost's `file_collector`). The file being written is not one of them.
+///
+/// **What it may delete.** Only a file this logger rotated itself, and
+/// recorded: the names are kept in a manifest beside the files
+/// (`.<pattern>.rotated`, one name a line, rewritten at each rotation).
+/// Nothing is ever deleted because its name matches a pattern. A name of
+/// the manifest is deleted only if it has no directory part, is a name the
+/// pattern can make, and is at that moment a regular file (not a symbolic
+/// link) in the collector's own directory; anything else is forgotten and
+/// left alone. Boost deletes whatever a scan of the directory finds that
+/// matches the pattern.
 #[derive(Debug)]
 pub struct Collector {
     dir: PathBuf,
+    manifest: PathBuf,
+    pattern: Pattern,
     max_size: u64,
     max_files: u64,
     files: Vec<Stored>,
@@ -429,10 +441,29 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The file's own description (a symbolic link is not followed), if it is
+/// a regular file
+fn regular_file(path: &Path) -> Option<std::fs::Metadata> {
+    std::fs::symlink_metadata(path).ok().filter(|meta| meta.file_type().is_file())
+}
+
 impl Collector {
-    pub fn new(dir: &Path, max_size: u64, max_files: u64) -> Collector {
+    /// `pattern_name` is the pattern as it is written (it names the
+    /// manifest); `pattern` is what a rotated file of this logger is
+    /// called.
+    pub fn new(dir: &Path, pattern_name: &str, pattern: Pattern, max_size: u64, max_files: u64) -> Collector {
         let _ = std::fs::create_dir_all(dir);
-        Collector { dir: dir.to_path_buf(), max_size, max_files, files: Vec::new(), total: 0 }
+        let mut collector = Collector {
+            dir: dir.to_path_buf(),
+            manifest: dir.join(format!(".{pattern_name}.rotated")),
+            pattern,
+            max_size,
+            max_files,
+            files: Vec::new(),
+            total: 0,
+        };
+        collector.load();
+        collector
     }
 
     pub fn set_limits(&mut self, max_size: u64, max_files: u64) {
@@ -445,54 +476,96 @@ impl Collector {
         self.files.iter().map(|f| f.path.clone()).collect()
     }
 
-    /// Finds the files of `dir` that match the pattern (they are subject
-    /// to the limits from now on) and says the counter of the newest name.
-    pub fn scan(&mut self, dir: &Path, pattern: &Pattern) -> Option<u32> {
-        let mut last = None;
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return None;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() || self.files.iter().any(|f| f.path == path) {
+    /// The file of the manifest
+    pub fn manifest(&self) -> &Path {
+        &self.manifest
+    }
+
+    /// A name of the manifest that this logger could have rotated to: in
+    /// the directory itself, and a name the pattern makes.
+    fn own_name(&self, name: &str) -> bool {
+        !name.is_empty()
+            && !name.contains(['/', '\\', '\0'])
+            && name != "."
+            && name != ".."
+            && self.pattern.matches(name).is_some()
+    }
+
+    /// Reads the manifest: the files rotated by the runs before, those
+    /// that are still there.
+    fn load(&mut self) {
+        let Ok(text) = std::fs::read_to_string(&self.manifest) else { return };
+        for name in text.lines() {
+            let path = self.dir.join(name);
+            if !self.own_name(name) || self.files.iter().any(|f| f.path == path) {
                 continue;
             }
-            let Some(counter) = entry.file_name().to_str().and_then(|name| pattern.matches(name)) else {
-                continue;
-            };
+            let Some(meta) = regular_file(&path) else { continue };
             self.total += meta.len();
             self.files.push(Stored {
                 path,
                 size: meta.len(),
                 modified: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
             });
-            // The newest counter, allowing for its wrap (as the C++ does)
-            if let Some(n) = counter {
+        }
+        self.files.sort_by(|a, b| (a.modified, &a.path).cmp(&(b.modified, &b.path)));
+    }
+
+    /// Writes the manifest (a new file, renamed into place). A manifest
+    /// that cannot be written costs the collection of those files by a
+    /// later run, never a file.
+    fn save(&self) {
+        let mut text = String::new();
+        for name in self.files.iter().filter_map(|f| f.path.file_name().and_then(|n| n.to_str())) {
+            text.push_str(name);
+            text.push('\n');
+        }
+        let mut temporary = self.manifest.clone().into_os_string();
+        temporary.push(".new");
+        let temporary = PathBuf::from(temporary);
+        if std::fs::write(&temporary, text).is_ok() {
+            let _ = std::fs::rename(&temporary, &self.manifest);
+        }
+    }
+
+    /// The counter of the newest name in `dir` that the pattern could have
+    /// made, whoever made it. Only names are read: this is so that the
+    /// next name is one that is not taken, and nothing else.
+    pub fn newest_counter(dir: &Path, pattern: &Pattern) -> Option<u32> {
+        let mut last = None;
+        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+            let counter = entry.file_name().to_str().and_then(|name| pattern.matches(name));
+            // Allowing for the counter's wrap (as the C++ does)
+            if let Some(Some(n)) = counter {
                 if last.map_or(true, |l: u32| n.wrapping_sub(l) < 0x8000_0000) {
                     last = Some(n);
                 }
             }
         }
-        self.files.sort_by(|a, b| (a.modified, &a.path).cmp(&(b.modified, &b.path)));
         last
     }
 
-    /// Whether `path` is a file in the collector's directory
+    /// Whether `path` is a file this logger rotated
+    pub fn owns(&self, path: &Path) -> bool {
+        self.files.iter().any(|f| f.path == path)
+    }
+
+    /// Whether `path` is a regular file in the collector's directory
     fn holds(&self, path: &Path) -> bool {
-        path.is_file() && path.parent().is_some_and(|dir| same_dir(dir, &self.dir))
+        regular_file(path).is_some() && path.parent().is_some_and(|dir| same_dir(dir, &self.dir))
     }
 
     /// Takes a file that has been rotated: makes room for it by deleting
-    /// the oldest files, and moves it into the directory if it is not
-    /// there.
+    /// the oldest files this logger rotated, and moves it into the
+    /// directory if it is not there.
     pub fn store(&mut self, path: &Path) {
-        let Ok(meta) = std::fs::metadata(path) else { return };
+        let Some(meta) = regular_file(path) else { return };
         let Some(name) = path.file_name() else { return };
         let inside = path.parent().is_some_and(|dir| same_dir(dir, &self.dir));
         let mut kept = self.dir.join(name);
         if inside {
-            // The file may be known from a scan already.
+            // The file may be known already (a file with no pattern in
+            // its name is rotated to itself).
             if let Some(i) = self.files.iter().position(|f| f.path == kept) {
                 self.total -= self.files[i].size;
                 self.files.remove(i);
@@ -500,7 +573,7 @@ impl Collector {
         } else {
             // A name that is taken gets a number after it.
             let mut n = 0u32;
-            while kept.exists() {
+            while std::fs::symlink_metadata(&kept).is_ok() {
                 kept = self.dir.join(format!("{}{n:05}", name.to_string_lossy()));
                 n += 1;
             }
@@ -511,7 +584,15 @@ impl Collector {
             && (self.total.saturating_add(meta.len()) > self.max_size || self.max_files <= self.files.len() as u64)
         {
             let old = &self.files[i];
-            if old.path.is_file() && std::fs::remove_file(&old.path).is_err() {
+            let own = old
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| self.own_name(n) && self.dir.join(n) == old.path);
+            // Deleted: a regular file, by its own recorded name, in this
+            // directory. Anything else (gone, replaced by a link or a
+            // directory) is forgotten and not touched.
+            if own && regular_file(&old.path).is_some() && std::fs::remove_file(&old.path).is_err() {
                 // It cannot be deleted now; the next one, then.
                 i += 1;
                 continue;
@@ -520,6 +601,7 @@ impl Collector {
             self.files.remove(i);
         }
         if !inside && move_file(path, &kept).is_err() {
+            self.save();
             return;
         }
         self.total += meta.len();
@@ -528,6 +610,7 @@ impl Collector {
             size: meta.len(),
             modified: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
         });
+        self.save();
     }
 }
 
@@ -604,9 +687,9 @@ impl FileSink {
         }
     }
 
-    /// Scans for the files rotated before (they count toward the limits,
-    /// and the counter goes on from the newest). The file itself is opened
-    /// by the first record.
+    /// Reads the manifest of the files this logger rotated before (they
+    /// count toward the limits) and takes the counter on from the newest
+    /// name there is. The file itself is opened by the first record.
     pub fn new(config: &FileSinkConfig, clock: Arc<dyn Clock>, files: Arc<dyn Files>) -> Result<FileSink, LogError> {
         Self::check(config)?;
         let (dir, name) = split(&config.filename, "filename")?;
@@ -614,11 +697,15 @@ impl FileSink {
             true => None,
             false => Some(split(&config.target, "target")?),
         };
-        let mut collector = Collector::new(&Self::collector_dir(config), config.max_size, config.max_files);
-        let scanned = match &target {
-            Some((target_dir, pattern)) => collector.scan(target_dir, pattern),
-            None => collector.scan(&dir, &name),
+        // What a rotated file of this logger is called, and where
+        let (scan_dir, pattern, written) = match &target {
+            Some((target_dir, pattern)) => (target_dir.clone(), pattern.clone(), &config.target),
+            None => (dir.clone(), name.clone(), &config.filename),
         };
+        let pattern_name = written.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let collector =
+            Collector::new(&Self::collector_dir(config), pattern_name, pattern.clone(), config.max_size, config.max_files);
+        let scanned = Collector::newest_counter(&scan_dir, &pattern);
         let rotation = match config.rotation_time.is_empty() {
             true => None,
             false => Some(TimeRotation::new(Schedule::parse(&config.rotation_time)?)),
@@ -763,12 +850,22 @@ impl FileSink {
         drop(open.out);
         self.written = 0;
         let mut path = open.path;
-        if !path.is_file() {
+        if regular_file(&path).is_none() {
             return;
         }
         if let Some((target_dir, pattern)) = &self.target {
-            let renamed = target_dir.join(pattern.generate(self.counter, now));
+            let mut renamed = target_dir.join(pattern.generate(self.counter, now));
             if renamed != path {
+                // A name that is taken by a file this logger did not
+                // rotate is not written over: a number goes after it. (Its
+                // own file of the same name is replaced, as in the C++: a
+                // target pattern should make names that differ.)
+                let name = renamed.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut n = 0u32;
+                while std::fs::symlink_metadata(&renamed).is_ok() && !self.collector.owns(&renamed) {
+                    renamed = target_dir.join(format!("{name}{n:05}"));
+                    n += 1;
+                }
                 let _ = std::fs::create_dir_all(target_dir);
                 if move_file(&path, &renamed).is_err() {
                     // It stays where it is and is appended to again.
@@ -893,6 +990,8 @@ pub(crate) mod tests {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
+            // (the collector's manifest is not a log file)
+            .filter(|name| !name.starts_with('.'))
             .collect();
         names.sort();
         names
@@ -1084,40 +1183,119 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn collection() {
+    fn collection_deletes_only_what_the_logger_rotated() {
         let dir = temp_dir("collect");
+        let outside = temp_dir("collect-outside");
         let clock = FakeClock::at("2026-12-06T10:00:00Z");
-        // Files from before: two of this logger's, two that are not
-        for (name, body) in [("node-1.log", "old one\n"), ("node-2.log", "old two\n"), ("other.log", "x"), ("node-x.log", "y")] {
+        // In the target directory before the logger ever ran: two files
+        // whose names its pattern could have made, two that only resemble
+        // it, and a symbolic link named like a log file, to a file
+        // elsewhere.
+        for (name, body) in [("node-1.log", "foreign one\n"), ("node-2.log", "foreign two\n"), ("other.log", "x"), ("node-x.log", "y")] {
             std::fs::write(dir.join(name), body).unwrap();
-            // (distinct modification times, in order)
-            std::thread::sleep(std::time::Duration::from_millis(15));
         }
+        std::fs::write(outside.join("victim.txt"), "not a log\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("victim.txt"), dir.join("node-9.log")).unwrap();
+        let foreign = ["node-1.log", "node-2.log", "node-9.log", "node-x.log", "other.log"];
+        let untouched = |dir: &Path| {
+            assert_eq!(std::fs::read_to_string(dir.join("node-1.log")).unwrap(), "foreign one\n");
+            assert_eq!(std::fs::read_to_string(dir.join("node-2.log")).unwrap(), "foreign two\n");
+            assert!(std::fs::symlink_metadata(dir.join("node-9.log")).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read_to_string(outside.join("victim.txt")).unwrap(), "not a log\n");
+        };
+        let with = |own: &[&str]| {
+            let mut all: Vec<String> = foreign.iter().chain(own).map(|n| n.to_string()).collect();
+            all.sort();
+            all
+        };
+
         let mut config = file_config(&dir, "node.log", "node-%N.log");
         config.rotation_size = 10;
         config.max_files = 3;
         let mut sink = sink(&config, &clock);
-        assert_eq!(sink.kept(), [dir.join("node-1.log"), dir.join("node-2.log")]);
-        for record in ["first 111", "second 22", "third 333", "fourth 44"] {
+        // None of them is the logger's: it rotated nothing yet
+        assert!(sink.kept().is_empty());
+        for record in ["first 111", "second 22", "third 333", "fourth 44", "fifth 555", "sixth 666"] {
             sink.consume(record.as_bytes()).unwrap();
+            // (distinct modification times, in order)
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
-        // Three rotations: 3, 4, 5; at most three rotated files are kept
-        // and the oldest go first. Files that are not the logger's stay.
-        assert_eq!(names(&dir), ["node-3.log", "node-4.log", "node-5.log", "node-x.log", "node.log", "other.log"]);
+        // Five rotations. The names go on after the newest name there is
+        // (9, the link's), so nothing is written over; at most three of
+        // the logger's own files are kept, the oldest deleted; every file
+        // that was there before is as it was.
+        assert_eq!(names(&dir), with(&["node-12.log", "node-13.log", "node-14.log", "node.log"]));
+        untouched(&dir);
+        assert_eq!(std::fs::read_to_string(dir.join(".node-%N.log.rotated")).unwrap(), "node-12.log\nnode-13.log\nnode-14.log\n");
+
         // By size: 30 bytes of rotated files are 10 too many for 25
         let mut smaller = config.clone();
         smaller.max_files = u64::MAX;
         smaller.max_size = 25;
         sink.reconfigure(&smaller);
-        sink.consume(b"fifth 555").unwrap();
-        assert_eq!(names(&dir), ["node-5.log", "node-6.log", "node-x.log", "node.log", "other.log"]);
-        // maxFiles = 0 keeps the one just rotated (as the C++)
+        sink.consume(b"seventh 7").unwrap();
+        assert_eq!(names(&dir), with(&["node-14.log", "node-15.log", "node.log"]));
+        untouched(&dir);
+        // (the end of the run rotates the open file: 16)
+        drop(sink);
+        assert_eq!(names(&dir), with(&["node-15.log", "node-16.log"]));
+
+        // The next run of the same logger knows the files of the run
+        // before from the manifest, and collects them
+        let mut sink = FileSink::new(&config, clock.clone(), Arc::new(RealFiles)).unwrap();
+        assert_eq!(sink.kept(), [dir.join("node-15.log"), dir.join("node-16.log")]);
+        for record in ["eighth 88", "ninth 999", "tenth 000", "eleventh "] {
+            sink.consume(record.as_bytes()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        assert_eq!(names(&dir), with(&["node-17.log", "node-18.log", "node-19.log", "node.log"]));
+        untouched(&dir);
+
+        // A manifest that names what is not the logger's to delete: paths
+        // out of the directory, names the pattern cannot make, and a
+        // recorded file that has since become a link.
+        drop(sink);
+        std::fs::write(outside.join("node-3.log"), "outside\n").unwrap();
+        std::fs::remove_file(dir.join("node-18.log")).unwrap();
+        std::os::unix::fs::symlink(outside.join("victim.txt"), dir.join("node-18.log")).unwrap();
+        let manifest = dir.join(".node-%N.log.rotated");
+        let recorded = std::fs::read_to_string(&manifest).unwrap();
+        let outside_path = outside.join("node-3.log");
+        std::fs::write(&manifest, format!("../{}/node-3.log\n{}\nother.log\nnode-x.log\n..\n{recorded}", outside.file_name().unwrap().to_str().unwrap(), outside_path.display())).unwrap();
         let mut none = config.clone();
         none.max_files = 0;
-        sink.reconfigure(&none);
-        sink.consume(b"sixth 666").unwrap();
-        assert_eq!(names(&dir), ["node-7.log", "node-x.log", "node.log", "other.log"]);
+        let mut sink = FileSink::new(&none, clock.clone(), Arc::new(RealFiles)).unwrap();
+        // (the link is not a file of the logger's any more)
+        assert!(!sink.kept().contains(&dir.join("node-18.log")));
+        assert!(sink.kept().iter().all(|path| path.parent() == Some(dir.as_path())));
+        sink.consume(b"twelfth 2").unwrap();
+        sink.consume(b"thirteen ").unwrap();
+        drop(sink);
+        // Everything of the logger's but the last is deleted (maxFiles =
+        // 0 keeps the one just rotated, as the C++); nothing else is
+        assert_eq!(std::fs::read_to_string(&outside_path).unwrap(), "outside\n");
+        assert!(std::fs::symlink_metadata(dir.join("node-18.log")).unwrap().file_type().is_symlink());
+        untouched(&dir);
+        let left = names(&dir);
+        assert_eq!(left.iter().filter(|n| !foreign.contains(&n.as_str()) && *n != "node-18.log").count(), 1, "{left:?}");
+        assert!(dir.join("other.log").exists() && dir.join("node-x.log").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_taken_target_name_is_not_written_over() {
+        let dir = temp_dir("taken");
+        let clock = FakeClock::at("2026-12-06T10:00:00Z");
+        // A target without a counter, and a foreign file of that name
+        std::fs::write(dir.join("node-20261206.log"), "foreign\n").unwrap();
+        let mut config = file_config(&dir, "node.log", "node-%Y%m%d.log");
+        config.rotation_size = 10;
+        let mut sink = sink(&config, &clock);
+        sink.consume(b"first 111").unwrap();
+        sink.consume(b"second 22").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("node-20261206.log")).unwrap(), "foreign\n");
+        assert_eq!(std::fs::read_to_string(dir.join("node-20261206.log00000")).unwrap(), "first 111\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
