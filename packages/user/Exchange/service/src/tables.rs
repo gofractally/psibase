@@ -165,7 +165,17 @@ pub mod tables {
     pub struct Escrow {
         pub market: u64,
         pub token: u32,
+        /// Everything the book owes in this token: what the ledger's row
+        /// holds while nobody but the exchange has moved it.
         pub balance: u64,
+        /// Of `balance`, what was written down when a claim was paid only
+        /// its part of a row that held less (the sum of `Owed::short`): a
+        /// claim against the token's issuer, paid when the row is whole.
+        pub short: u64,
+        /// What the token is, as last read (`custody::STATE_*`): firm,
+        /// may proxy transfers, cancelled. Read at `create`, again by
+        /// `assess`.
+        pub state: u8,
     }
     impl Escrow {
         #[primary_key]
@@ -276,6 +286,39 @@ pub mod tables {
         #[primary_key]
         pub fn pk(&self) -> (u64, u32) {
             (self.market, self.interval)
+        }
+    }
+    /// A token the exchange holds: it has accepted it (a trustee holds
+    /// only a token whose issuer's terms it accepted) and offers trading
+    /// balances in it (`offer`). Written once, so that listing it again
+    /// asks the ledger nothing.
+    #[table(name = "OfferedTable", index = 16)]
+    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Offered {
+        #[primary_key]
+        pub token: u32,
+    }
+    /// What a book owes an account in a token and did not pay when it fell
+    /// due (`ledger`, the recourse rule). `amount`: not paid yet for a
+    /// reason that takes nothing from it (the row is frozen, or the token's
+    /// issuer's service answers for its transfers and the payment is made
+    /// apart); `collect` pays it. `short`: the part of a claim that a row
+    /// holding less than the book owes could not pay; a claim against the
+    /// token's issuer, which `collect` pays when the row is whole again.
+    /// Both stay counted in the book's total.
+    #[table(name = "OwedTable", index = 17)]
+    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Owed {
+        pub owner: AccountNumber,
+        pub market: u64,
+        pub token: u32,
+        pub amount: u64,
+        pub short: u64,
+    }
+    impl Owed {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u64, u32) {
+            (self.owner, self.market, self.token)
         }
     }
 }
