@@ -40,11 +40,6 @@ function pendingPayment() {
     }
 }
 const initialPayment = pendingPayment();
-const contactsUrl = new URL(location.href);
-contactsUrl.hostname = ["homepage", ...location.hostname.split(".").slice(1)].join(".");
-contactsUrl.pathname = "/contacts";
-contactsUrl.search = "";
-contactsUrl.hash = "";
 const iconPaths: Record<string, React.ReactNode> = {
     home: (
         <>
@@ -1336,14 +1331,6 @@ function App() {
                                                 ? "Refresh Contacts"
                                                 : "Connect Contacts"}
                                         </button>
-                                        <a
-                                            className="text-button contacts-link"
-                                            href={contactsUrl.toString()}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                        >
-                                            Open Contacts
-                                        </a>
                                         <h3>Credit is always your choice</h3>
                                         <p>
                                             Adding a contact does not grant credit. Edit a person’s

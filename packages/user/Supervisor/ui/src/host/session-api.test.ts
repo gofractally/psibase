@@ -76,7 +76,7 @@ describe("the addresses of the sign-in pages", () => {
         expect(account.links.signIn()).toBe(`${SIGN_IN}?app=tokens2&path=${back}`);
         expect(account.links.signOut()).toBe(`${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`);
         expect(account.links.manage()).toBe(`${SIGN_IN}?step=manage&app=tokens2&path=${back}`);
-        expect(account.links.profile()).toBe("https://homepage.psibase.example:8443/?account=profile");
+        expect(account.links.profile()).toBe("https://profiles.psibase.example:8443/");
         expect(Object.keys(account.links).sort()).toEqual(["manage", "profile", "signIn", "signOut", "switchTo"]);
     });
     it("come back to the path given, and logging out always to the app's first page", () => {

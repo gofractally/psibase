@@ -256,7 +256,7 @@ fn get_invite_cost(num_accounts: u16) -> Result<String, Error> {
 }
 
 impl Inviter for InvitePlugin {
-    #[psibase_plugin::authorized(Medium, whitelist = ["homepage"])]
+    #[psibase_plugin::authorized(Medium)]
     fn generate_invite() -> Result<String, Error> {
         const NUM_ACCOUNTS: u16 = 1;
         let i = prepare_new_invite_impl(NUM_ACCOUNTS, Invite::SERVICE.to_string())?;

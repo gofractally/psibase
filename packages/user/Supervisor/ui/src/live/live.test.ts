@@ -231,7 +231,7 @@ const setUp = () => {
         if (app && !world.plugins[app]) throw new Error("Plugin download failed.");
         // The page's app, as the supervisor reads its origin.
         const first = new URL(origin).hostname.split(".")[0];
-        const caller = first === "net" ? "homepage" : first;
+        const caller = first === "net" ? "www" : first;
         return run({
             caller,
             // Where the fake keeps who is signed in.
@@ -390,9 +390,7 @@ describe("who may use it", () => {
         for (const origin of [
             WALLET,
             "https://supervisor.psibase.localhost",
-            // The older homepage app, under its own name and the network's.
-            "https://homepage.psibase.localhost",
-            "https://net.psibase.localhost",
+            "https://mail.psibase.localhost",
         ])
             for (const action of ["subscribe", "list", "install", "remove", "granted", "revoke"])
                 expect(await once(t, origin, action, "chat")).toEqual({ kind: "not-granted" });

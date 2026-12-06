@@ -368,7 +368,7 @@ export const tokenOf = (bytes: Uint8Array, user: string, utf8: Store["utf8"]): {
  *   hostIdentity                                   here
  *   the app is the service of the page's origin    the caller passes that app (the frame reads it from the origin
  *     (`serviceFromOrigin`); the network's own       of the window that posted). The alias is not applied: no
- *     name stands for "homepage"                     record is ever written under the network's name, so such a
+ *     name stands for "www"                          record is ever written under the network's name, so such a
  *                                                    page finds none and gets no answer here
  *   user = host:accounts get-current-user          the record `logged_in_user`[app], opened and read as UTF-8
  *     = `logged_in_user`[app]                        (malformed: no answer; legacy traps)

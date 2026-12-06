@@ -215,7 +215,7 @@ export interface Account {
         switchTo(name?: string, path?: string): string;
         signOut(): string;
         manage(path?: string): string;
-        /** The profile editor, which lives in the home app. */
+        /** The Profiles app's own page. */
         profile(): string;
     };
 }
@@ -273,8 +273,8 @@ const links: Account["links"] = {
     signOut: () => signInPage({ step: "account", intent: "guest" }, "/"),
     // `/sign-in.html?step=manage&app=<this app>&path=<path>`
     manage: (path) => signInPage({ step: "manage" }, path),
-    // `https://homepage.<root>/?account=profile`
-    profile: () => `${originOf("homepage")}/?account=profile`,
+    // `https://profiles.<root>/`: the Profiles app's own page
+    profile: () => `${originOf("profiles")}/`,
 };
 
 // ---------------------------------------------------------------------

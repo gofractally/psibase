@@ -152,13 +152,13 @@ describe("Supervisor.asPage", () => {
                 return turn.caller;
             });
         expect(await as("https://mail.psibase.localhost")).toBe("mail");
-        // The older homepage app, under the network's name: not `www`.
-        expect(await as("https://net.psibase.localhost")).toBe("homepage");
+        // The host named after the network serves `www`.
+        expect(await as("https://net.psibase.localhost")).toBe("www");
         expect(await as(HOME)).toBe("www");
         // Each plugin was asked as that app: its authorization decides.
         expect(t.calls.filter((c) => c.plugin === "tokens2:plugin").map((c) => c.stack[0])).toEqual([
             "mail",
-            "homepage",
+            "www",
             "www",
         ]);
     });

@@ -68,14 +68,14 @@ impl KeyVault for AuthRecoverPlugin {
         HostCrypto::sign(&hashed_message, &public_key)
     }
 
-    #[authorized(Low, whitelist = ["accounts", "x-admin", "invite", "namemarket", "homepage"])]
+    #[authorized(Low, whitelist = ["accounts", "x-admin", "invite"])]
     fn import_key(private_key: HostTypes::Pem) -> Result<HostTypes::Pem, HostTypes::Error> {
         HostCrypto::import_key(&private_key)
     }
 }
 
 impl Actions for AuthRecoverPlugin {
-    #[authorized(High, whitelist = ["accounts", "namemarket", "homepage"])]
+    #[authorized(High, whitelist = ["accounts"])]
     fn set_key(public_key: HostTypes::Pem) -> Result<(), HostTypes::Error> {
         let pubkey = HostCrypto::to_der(&public_key)?;
         Transact::add_signature(&to_claim(pubkey.clone()))?;
@@ -85,7 +85,7 @@ impl Actions for AuthRecoverPlugin {
         Ok(())
     }
 
-    #[authorized(High, whitelist = ["homepage"])]
+    #[authorized(High)]
     fn set_recovery(account: String) -> Result<(), HostTypes::Error> {
         let name = psibase::AccountNumber::from_exact(&account)
             .map_err(|_| ErrorType::InvalidAccountName(&account))?;

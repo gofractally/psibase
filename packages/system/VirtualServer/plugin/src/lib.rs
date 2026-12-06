@@ -192,7 +192,7 @@ impl Billing for VirtualServerPlugin {
         // An account's fuel is its own: told to the pages that show an
         // account what it has, not to any app.
         assert_caller(
-            &["homepage", "config", "explorer", "tokens2", &host::client::get_receiver()],
+            &["config", "explorer", "tokens2", &host::client::get_receiver()],
             "fuel",
         );
         let Some(user) = HostAccounts::api::get_current_user() else {
@@ -213,7 +213,7 @@ impl Billing for VirtualServerPlugin {
 
     fn set_billing_events(events: u8) -> Result<(), Error> {
         assert_caller(
-            &["homepage", "config", "tokens2", &host::client::get_receiver()],
+            &["config", "tokens2", &host::client::get_receiver()],
             "set_billing_events",
         );
         VirtualServer::add_to_tx().set_billing_events(events);
@@ -222,7 +222,7 @@ impl Billing for VirtualServerPlugin {
 
     fn fill_gas_tank() -> Result<(), Error> {
         assert_caller(
-            &["homepage", "config", &host::client::get_receiver()],
+            &["config", &host::client::get_receiver()],
             "fill_gas_tank",
         );
 
@@ -231,7 +231,7 @@ impl Billing for VirtualServerPlugin {
 
     fn resize_and_fill_gas_tank(new_capacity: String) -> Result<(), Error> {
         assert_caller(
-            &["homepage", &host::client::get_receiver()],
+            &[&host::client::get_receiver()],
             "resize_and_fill_gas_tank",
         );
 
@@ -291,7 +291,7 @@ impl Billing for VirtualServerPlugin {
 
     fn donate_gas(user: String, amount: String) -> Result<(), Error> {
         assert_caller(
-            &["homepage", &host::client::get_receiver()],
+            &[&host::client::get_receiver()],
             "fill_gas_tank_for",
         );
 
@@ -312,7 +312,7 @@ impl Billing for VirtualServerPlugin {
 impl VirtualServerPlugin {
     // The pages on which an account creates another: the sign-in page calls
     // auth-sig's plugin, which calls this.
-    const ACCOUNT_CREATORS: [&'static str; 4] = ["auth-sig", "accounts", "supervisor", "homepage"];
+    const ACCOUNT_CREATORS: [&'static str; 3] = ["auth-sig", "accounts", "supervisor"];
 }
 
 impl TransactInterface for VirtualServerPlugin {
@@ -336,7 +336,7 @@ impl TransactInterface for VirtualServerPlugin {
 impl Authorized for VirtualServerPlugin {
     fn graphql(query: String) -> Result<String, Error> {
         assert_caller(
-            &["homepage", "config", "explorer", &virtual_server::SERVICE.to_string()],
+            &["config", "explorer", &virtual_server::SERVICE.to_string()],
             "authorized::graphql",
         );
 
@@ -345,7 +345,7 @@ impl Authorized for VirtualServerPlugin {
 
     fn get_billing_config() -> Result<Exports::types::BillingConfig, Error> {
         assert_caller(
-            &["homepage", "config", &virtual_server::SERVICE.to_string()],
+            &["config", &virtual_server::SERVICE.to_string()],
             "authorized::get_billing_config",
         );
 

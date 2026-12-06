@@ -106,7 +106,7 @@ cargo psibase --manifest-path packages/user/Favor/Cargo.toml package
 ```
 
 Install the resulting `Favor.psi` through the normal psibase package installer.
-Its dependencies include Homepage, Profiles, Host, WebCrypto and native account,
+Its dependencies include Profiles, Host, WebCrypto and native account,
 permission, transaction and hosting services. The service account name `favor`
 must be authorized under the network's short-name policy. A root-authorized
 installation can preapprove the name; an application installer cannot bypass

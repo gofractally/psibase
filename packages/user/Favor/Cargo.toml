@@ -13,7 +13,6 @@ services = ["favor"]
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
 Host = "0.29.0"
-Homepage = "0.29.0"
 HttpServer = "0.29.0"
 Sites = "0.29.0"
 Profiles = "0.29.0"

@@ -242,7 +242,7 @@ test("the addresses of the rounds, for this page's own app", async () => {
     assert.equal(account.links.switchTo("bob"), `${SIGN_IN}?step=account&switch=bob&app=tokens2&path=${back}`);
     assert.equal(account.links.signOut(), `${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`);
     assert.equal(account.links.manage(), `${SIGN_IN}?step=manage&app=tokens2&path=${back}`);
-    assert.equal(account.links.profile(), "https://homepage.psibase.example:8443/?account=profile");
+    assert.equal(account.links.profile(), "https://profiles.psibase.example:8443/");
     assert.equal(new URL(account.links.signIn("/a?b=c")).searchParams.get("path"), "/a?b=c");
     assert.equal(account.links.signOut.length, 0, "signing out takes no path");
     // No argument can name another app: what is given is one parameter's value.

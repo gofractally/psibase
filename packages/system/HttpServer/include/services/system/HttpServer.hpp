@@ -75,7 +75,7 @@ namespace SystemService
       static constexpr auto service          = psibase::AccountNumber("http");
       static constexpr auto commonApiService = psibase::AccountNumber("common-api");
       static constexpr auto commonApiPrefix  = "/common/";
-      static constexpr auto homepageService  = psibase::AccountNumber("homepage");
+      static constexpr auto frontPageDefault = psibase::AccountNumber("www");
       using Tables                           = psibase::ServiceTables<RegServTable, RedirectTable, PublicTable, FrontPageTable>;
 
       using Session = psibase::SessionTables<PendingRequestTable>;
@@ -182,7 +182,8 @@ namespace SystemService
       bool isPublic(psibase::AccountNumber app);
 
       /// Sets the app that the network's bare name (the root host, with no
-      /// subdomain) leads to. Until it is set, that is `homepage`.
+      /// subdomain) leads to. Until it is set, that is `www`,
+      /// the network's home.
       ///
       /// This is the network's choice, not an app's: only this service may
       /// set it (a boot package does, as this service). It moves the bare

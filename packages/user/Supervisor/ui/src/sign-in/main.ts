@@ -778,11 +778,11 @@ const sessionAccepted = async (session: GuestSession): Promise<boolean> => {
 
 /**
  * The name the supervisor's plugins know the destination by. For them the
- * app served at the host named after the network is `homepage` (supervisor.ts
+ * app served at the host named after the network is `www` (supervisor.ts
  * setParentOrigination), so an account is signed in to it under that name.
  * The network's name is asked of the node, as the supervisor asks it, which
  * needs a session; where the bare name redirects says nothing about it (the
- * front page may be another app, such as `www`). Until it is known the
+ * network may have chosen another front page). Until it is known the
  * destination stands as the host that serves it.
  */
 const nameForPlugins = async (session: GuestSession) => {
@@ -799,7 +799,7 @@ const nameForPlugins = async (session: GuestSession) => {
         if (!res.ok) return;
         const network = ((await res.json()) as { data?: { networkName?: string } }).data
             ?.networkName;
-        if (network) destination.app = servedAt === network ? "homepage" : servedAt;
+        if (network) destination.app = servedAt === network ? "www" : servedAt;
     } catch {
         // Not known; the destination stays as it is.
     }
