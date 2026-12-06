@@ -1,6 +1,6 @@
 //! Plan T32, phase 2: where a request runs, the time budget, and that a
-//! run which is abandoned (it needs the node thread, or it was cut off)
-//! leaves nothing behind.
+//! run which is given up (it was cut off at the inline budget before
+//! anything of it had left its thread) leaves nothing behind.
 //!
 //! The node of these tests has no chain: the queries are those of the
 //! node-local services (`x-admin`'s `/common/rootdomain` is answered
@@ -74,14 +74,14 @@ fn a_query_runs_on_the_thread_that_owns_its_connection() {
         assert_eq!(reply.header("keep-alive"), Some("timeout=4"));
     }
     assert_eq!(service(status, |s| &s.executed) - executed, 200);
-    assert_eq!(service(status, |s| &s.needs_node), 0);
+    assert_eq!(service(status, |s| &s.effects), 0);
     assert_eq!(service(status, |s| &s.to_node), 0);
     assert_eq!(service(status, |s| &s.to_worker), 0);
     assert_eq!(service(status, |s| &s.restarts) + service(status, |s| &s.timeouts), 0);
     // The service threads opened sections (x-http does, for every
-    // request) and none took the write lock, published or wrote the store.
+    // request); none published or wrote the store. (Each was the
+    // node-local root's writer while it was open.)
     assert!(service(status, |s| &s.sections) >= 200);
-    assert_eq!(service(status, |s| &s.locked_sections), 0);
     assert_eq!(service(status, |s| &s.published_sections), 0);
     assert_eq!(service(status, |s| &s.direct_writes), 0);
     // And the node thread did nothing at all for them: no request, no
@@ -97,18 +97,33 @@ fn a_query_runs_on_the_thread_that_owns_its_connection() {
     assert_eq!(node_thread(&node).0, before.0 + 1);
     assert_eq!(service(status, |s| &s.executed) - executed, 200);
 
-    // A request that writes node-local state is tried here, found to need
-    // the node thread, and answered by it as if it had gone there at once.
+    // A request that writes node-local state is served here too
+    // (gofractally/psibase#2277): this thread is the writer of the
+    // node-local databases from the request's first write, and what it
+    // wrote is published before the reply leaves. The node thread runs
+    // nothing of the request; it is told that the host configuration
+    // changed and reads it.
     let changed = node.get("x-admin", "/config").unwrap().text();
     let put = format!(
         "PUT /config HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{changed}",
         host("x-admin"),
         changed.len()
     );
-    let needs = service(status, |s| &s.needs_node);
+    let effects = service(status, |s| &s.effects);
+    let to_node = service(status, |s| &s.to_node);
+    let node_requests = node_thread(&node).0;
+    let published = service(status, |s| &s.published_sections);
     let reply = node.exchange(put.as_bytes()).unwrap();
     assert_eq!(reply.status, 200, "{}", reply.text());
-    assert_eq!(service(status, |s| &s.needs_node), needs + 1);
+    // (the run changed something outside its thread, so it was one that
+    // is finished where it is)
+    assert_eq!(service(status, |s| &s.effects), effects + 1);
+    assert_eq!(service(status, |s| &s.to_node), to_node);
+    assert!(service(status, |s| &s.published_sections) > published);
+    assert!(service(status, |s| &s.locked_sections) > 0);
+    assert_eq!(node_thread(&node).0, node_requests);
+    // The next request reads what was written, on whatever thread.
+    assert_eq!(node.get("x-admin", "/config").unwrap().text(), changed);
     assert_eq!(query(&node).text(), ANSWER);
 }
 
@@ -162,7 +177,6 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
     // or socket row is left, and neither kind of thread wrote the store.
     assert_eq!(node_thread(&node), before);
     assert_eq!(node.sockets(), (1, 1));
-    assert_eq!(service(status, |s| &s.locked_sections) + workers(status, |s| &s.locked_sections), 0);
     assert_eq!(service(status, |s| &s.published_sections) + workers(status, |s| &s.published_sections), 0);
     assert_eq!(service(status, |s| &s.direct_writes) + workers(status, |s| &s.direct_writes), 0);
 

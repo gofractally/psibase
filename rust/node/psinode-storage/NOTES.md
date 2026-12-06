@@ -220,7 +220,7 @@ checks it, `lib.rs`). `ReadSession`, `WriteSession`, `OwnedWriter`: `Send`.
   own session, and not this crate's to remove.
 * **Mutexes that exist**: the view's two published roots (`top`, `local`:
   taken by `get_top_root` / `set_top_root` / `get_local_root` /
-  `set_local_root`, which only the writer calls) and `on_full`'s callback
+  `commit_local`) and `on_full`'s callback
   (taken when a write was refused for lack of room). `on_full` now needs a
   `Send + Sync` closure.
 * **A root's reference count is shared by its copies.** `SharedRoot` is an

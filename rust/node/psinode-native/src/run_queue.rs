@@ -30,58 +30,33 @@
 //! they do to the node-local databases is serialized by those databases'
 //! mutex.
 //!
-//! Here the node-local databases have one writer, the node thread, and the
-//! queue is the node thread's: it takes the rows ([`RunQueue::take`]), so
-//! the cursor and the set of running ids need no lock. A row is run in two
-//! halves:
+//! Here the queue is one thread's (the thread that owns the HTTP side's
+//! `Node`): it takes the rows ([`RunQueue::take`]), so the cursor and the
+//! set of running ids need no lock. A row is run in two halves, both on the
+//! thread the row was given to, as in the C++:
 //!
 //! * [`run_action`]: the row's action. For a `speculative` or a `verify`
 //!   row it writes nothing that outlives it (a speculative run is on empty
-//!   node-local databases that are thrown away, a proof reads no database)
-//!   and so it can run on any thread that has a system context of its own,
-//!   on the head that thread reads when it starts. The node gives such rows
-//!   to a pool of at most two workers (`psinode-http`,
-//!   `run_pool.rs`); the result ([`ActionResult`]: the trace and the token)
-//!   is plain data and comes back to the node thread.
-//! * [`run_continuation`]: the row's continuation with that result, in
-//!   `rpc` mode. It writes node-local rows (it removes the run's row, and
-//!   `r-transact`'s records) and answers sockets, so it runs on the node
-//!   thread, on the head the node has then ([`RunQueue::finish`]).
+//!   node-local databases that are thrown away, a proof reads no database).
+//! * [`run_continuation`]: the row's continuation with that result
+//!   ([`ActionResult`]), in `rpc` mode, on the head the thread reads then.
+//!   It writes node-local rows (it removes the run's row, and
+//!   `r-transact`'s records) in sections of its own, like any service code
+//!   on any thread, and answers sockets, which are other threads'
+//!   (`socket.rs`, `SocketRouter`).
 //!
-//! # What a run on a worker cannot do
+//! The node gives `speculative` and `verify` rows to a pool of at most two
+//! workers (`psinode-http`, `run_pool.rs`), each of which runs both halves
+//! ([`run_row`]) and tells the queue's thread that the row has ended
+//! ([`RunQueue::release`]). Which thread runs a row is decided by the row's
+//! mode before the run starts, never by how the run goes. `rpc` rows and the
+//! timer run whole on the queue's thread ([`RunQueue::run_taken`]), as does
+//! everything where there is no pool ([`RunQueue::run_one`]: a tool, a
+//! test).
 //!
-//! Which thread runs a row's action is decided by the row's mode before
-//! the run starts, never by how the run goes: no run starts on a worker
-//! and finishes on the node thread. What a thread that is not the node
-//! thread cannot do (`db.rs`, `set_needs_node_for`) is, in full:
-//!
-//! * `kvPut` / `kvRemove` to a node-local database (`subjective`,
-//!   `nativeSubjective`, `session`, `nativeSession`), and a direct write
-//!   of a native node-local row;
-//! * `socketSend` / `socketSetFlags` on a socket that is not the thread's
-//!   own, `socketOpen`, `socketEnableP2P`;
-//! * making trees of changes to the chain's state (writing a revision).
-//!
-//! Each needs a **node-local service**: a node-local database is opened
-//! only by one (`check_open`: "service may not open this db"), the socket
-//! functions are refused to any other (`check_sockets`), and revisions are
-//! written by the node, not by a run. A `verify` action runs chain
-//! services only (its mode is not subjective, so `get_code` does not look
-//! at the node-local code table). A `speculative` action runs on empty
-//! node-local databases (`checkout_empty_subjective`), in which there is
-//! no node-local service to find, also inside a subjective call of the
-//! transaction; and an on-chain service cannot reach one that way in any
-//! case ("on-chain service cannot sudo when calling a node-local
-//! service"). `rpc` rows, which do run node-local services, are the node
-//! thread's by their mode. So nothing a row that goes to a worker can
-//! legitimately do is on the list. If a run does it all the same, the call
-//! fails where it is made and the run fails with a text that names it
-//! ([`NOT_ON_A_WORKER`]); its continuation gets that failure like any
-//! other.
-//!
-//! `rpc` rows and the timer run whole on the node thread
-//! ([`RunQueue::run_taken`]), as does everything where there is no pool
-//! ([`RunQueue::run_one`]: a tool, a test, a thread's node view).
+//! The one thing no such thread can do is make trees of changes to the
+//! chain's state (`db.rs`, `NO_TREES_HERE`): revisions are written by the
+//! thread that executes blocks, and no run needs one.
 //!
 //! [`DatabaseCallbacks::run_queue`]: crate::db::DatabaseCallbacks
 
@@ -111,11 +86,6 @@ struct VerifyTokenData {
     action: Action,
     context: Checksum256,
 }
-
-/// How a run fails that tried, on a worker, what only the node thread can
-/// do: the text after the name of what it tried.
-pub const NOT_ON_A_WORKER: &str =
-    "not possible in a run that executes on a worker of the run queue (a speculative or verify run)";
 
 /// What the action of a row ended with ([`run_action`]): everything its
 /// continuation is given. Plain data: it crosses threads.
@@ -486,16 +456,8 @@ pub fn run_action(
         }
     }
     let budget = bc.system_context.thread_budget.borrow().clone();
-    // On a thread that is not the node thread (a worker): what such a
-    // thread cannot do fails where it is tried and is noted in its
-    // database handle.
-    let shared = &bc.system_context.shared_database;
-    let on_worker = !shared.is_writer();
-    if on_worker {
-        shared.clear_needs_node();
-    }
 
-    let mut trace = {
+    let trace = {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), mode);
         let result = (|| -> Result<()> {
             let _session = bc.db.start_write(writer.clone())?;
@@ -553,21 +515,14 @@ pub fn run_action(
         }
         finish_trace(&tc, &result)
     };
-    if let (true, Some(what)) = (on_worker, shared.needs_node_what()) {
-        // The run tried something only the node thread can do. No service
-        // a speculative or verify row can reach is able to (the module
-        // documentation, "What a run on a worker cannot do"), so this is a
-        // failure of the run, said in so many words; the run is not run
-        // again anywhere. (`needs_node` stays set for whoever counts.)
-        trace.error = Some(format!("{what}: {NOT_ON_A_WORKER}").into());
-    }
     let token = token_of(trace.error.is_some());
     ActionResult { trace, token }
 }
 
 /// C++ `BlockContext::callRun`, its second half: the row's continuation in
-/// `rpc` mode with `(id, trace, token)`. On the node thread. Its trace is
-/// returned; what happened reaches the service through the call.
+/// `rpc` mode with `(id, trace, token)`, on the thread that ran the action.
+/// Its trace is returned; what happened reaches the service through the
+/// call.
 pub fn run_continuation(
     bc: &Rc<BlockContext>,
     row: &RunRow,
@@ -597,6 +552,26 @@ pub fn run_continuation(
         usage.add_time(UsageField::CallbackNs, tc.get_billable_time());
     }
     finish_trace(&tc, &result)
+}
+
+/// A row on a worker of the run queue: its action, then its continuation,
+/// both in `bc` (the head the worker read when the row came). `usage`: whom
+/// the row is charged to (the queue's thread looked it up, [`origin`]). The
+/// two traces, for the caller's report.
+pub fn run_row(
+    bc: &Rc<BlockContext>,
+    row: &RunRow,
+    proof_timeout: Option<Duration>,
+    usage: Option<&crate::usage_meter::UsageHandle>,
+) -> (TransactionTrace, TransactionTrace) {
+    if let Some(usage) = usage {
+        *bc.usage.borrow_mut() = Some(usage.clone());
+    }
+    count_run(usage, row);
+    let done = run_action(bc, row, proof_timeout, usage);
+    let action = done.trace.clone();
+    let continuation = run_continuation(bc, row, done, usage);
+    (action, continuation)
 }
 
 /// C++ `BlockContext::callRun`: the row's action in the row's mode, then

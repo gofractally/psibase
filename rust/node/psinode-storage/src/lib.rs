@@ -22,16 +22,21 @@
 //! session is `Send`. What they keep of the C++ arrangement, and what they do
 //! not:
 //!
-//! * **one writer.** The thread that opens the store writes it, through
-//!   [`Database::start_write_session`]. The C++ gate around the writer
-//!   (`SerializedNativeAccess`) is not here: no second thread is given the
-//!   writer. A session made for another thread
-//!   ([`Database::start_thread_session`]) refuses every write;
-//! * **a reader per thread, and no lock of this crate on a read.** Each
-//!   session reads through an engine read session; a thread session has one
-//!   of its own. The published roots of a view (`get_top_root`,
-//!   `get_local_root`) are behind a mutex that only the writer takes, when
-//!   it publishes;
+//! * **a write session per thread.** The thread that opens the store
+//!   writes the chain (the top root), through
+//!   [`Database::start_write_session`]. Every other thread has an engine
+//!   write session of its own ([`Database::start_thread_session`]): it
+//!   edits trees and writes the node-local root, and does not publish the
+//!   top root. The C++ gate around one shared writer
+//!   (`SerializedNativeAccess`) is not here;
+//! * **the node-local root has one writer at a time, and the engine says
+//!   who** ([`WriteSession::begin_local`]: the engine's transaction on that
+//!   root; gofractally/psibase#2276). There is no lock of this crate around
+//!   it;
+//! * **no lock of this crate on a read.** Each session reads through an
+//!   engine session of its thread's own. The published roots of a view
+//!   (`get_top_root`, `get_local_root`) are behind a mutex taken when one
+//!   is published;
 //! * a root is immutable and may be read, copied and dropped on any thread.
 //!   A copy shares one reference count with the root it was copied from;
 //!   [`SharedRoot::unshared`] gives a thread a handle whose count is its own.
@@ -40,11 +45,12 @@
 //! not ported. See `NOTES.md`.
 
 pub mod accounting;
+pub mod memory;
 mod psitri_storage;
 
 pub use psitri_storage::{
-    capped_store_warning, needs_recovery, prefix_end, AddressSpaceInfo, CacheRoot, Database, DatabaseConfig, Delta, Durability, Error, FullInfo,
-    HealthLimitKind, HealthReader, Mark, PriorShutdown, SegmentHealth, StoreHealth,
+    capped_store_warning, local_root_of, needs_recovery, prefix_end, AddressSpaceInfo, CacheRoot, Database, DatabaseConfig, Delta, Durability, Error, FullInfo,
+    HealthLimitKind, HealthReader, LocalTransaction, Mark, PriorShutdown, SegmentHealth, StoreHealth,
     OpenMode, OwnedWriter, ReadSession, Result, SharedRoot, StoreSizes, UsageInfo, WriteSession,
     CACHE_ROOT_INDEX, COUNT_KEY, FORMAT_FILE, IDENTITY, IDENTITY_KEY, INIT_FILE, LOCAL_ROOT_INDEX,
     MAX_ROOT_LIST, OWNED_ROOT_INDEX, TOP_ROOT_INDEX,

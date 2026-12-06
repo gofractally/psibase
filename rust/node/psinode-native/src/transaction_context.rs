@@ -918,6 +918,35 @@ impl TransactionContext {
             .map_err(|refusal| Error::msg(refusal.to_string()))
     }
 
+    /// Rust only: compiles the module of code that is about to be stored
+    /// and executed by [`TransactionContext::exec_serve`], under the limits
+    /// that entry runs it with, so that its first execution finds it in the
+    /// cache. For a caller that is about to become the writer of the
+    /// node-local root (the installation of the node-local services):
+    /// nothing slow runs while the root is held. On a thread that does not
+    /// load modules it does nothing.
+    pub fn precompile_for_serve(&self, hash: &Checksum256, vm_version: u8, code: &[u8]) -> Result<()> {
+        // (as exec_serve prepares: the node's own bound, not a consensus count)
+        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Node)?;
+        let options = vm_options(&self.imp.wasm_config.borrow().vmOptions);
+        let key = psizam::engine::CodeKey::new(*hash, &options, vm_version);
+        let cache = &self.block_context.system_context.wasm_cache;
+        if cache.get(&key).is_some() || cache.defers() {
+            // (`defers` marks the run as one for another thread; this is
+            // not a run)
+            cache.take_deferred();
+            return Ok(());
+        }
+        let compiled = cache
+            .obtain(&key, &options, Scope::Local, || -> Result<Vec<u8>> { Ok(code.to_vec()) })
+            .map_err(|e| match e {
+                psizam::engine::ObtainError::Code(error) => error,
+                other => Error::msg(other.to_string()),
+            })?;
+        cache.add(&key, &compiled);
+        Ok(())
+    }
+
     /// For the engine adapter: this context is about to execute code the
     /// engine has not compiled, in memory or stored. If it returns, the
     /// adapter compiles it; if this run must not go on it fails. (C++

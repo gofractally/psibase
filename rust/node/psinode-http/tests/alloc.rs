@@ -372,8 +372,12 @@ fn an_idle_websocket_holds_a_small_fixed_amount() {
 }
 
 /// Measured, with a margin. (Before phase 2: about 133,000, of which
-/// 131,072 were the library's read buffer.)
-const IDLE_WEBSOCKET_BYTES: f64 = 3072.0;
+/// 131,072 were the library's read buffer.) 3,083 measured since `session`
+/// and `nativeSession` are in process memory (gofractally/psibase#2277):
+/// about 250 bytes of it are the socket's rows there (its `SocketRow` and
+/// x-http's row for it: keys, values and the map's nodes), which were
+/// pages of the store's file before and are counted here now.
+const IDLE_WEBSOCKET_BYTES: f64 = 3584.0;
 
 #[test]
 fn an_inline_query_allocates_a_bounded_number_of_times_and_nothing_accumulates() {
@@ -454,7 +458,7 @@ fn an_inline_query_allocates_a_bounded_number_of_times_and_nothing_accumulates()
     assert!(per(&second) < CEILING, "{} allocations per request", per(&second));
     // All of it inline, none through the node thread.
     let sum = |field: fn(&psinode_http::threads::ThreadStats) -> &AtomicU64| node.status.sum(field);
-    assert_eq!(sum(|s| &s.needs_node) + sum(|s| &s.to_node) + sum(|s| &s.to_worker), 0);
+    assert_eq!(sum(|s| &s.effects) + sum(|s| &s.to_node) + sum(|s| &s.to_worker), 0);
 
     // The sites.
     const TRACED: u64 = 30;

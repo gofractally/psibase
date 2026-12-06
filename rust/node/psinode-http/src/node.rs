@@ -7,34 +7,27 @@
 //! is a job given to an [`Executor`]. The I/O side never touches the
 //! database or a context; it sends plain data in and gets plain data back.
 //!
-//! # What is behind it today
+//! # What is behind it
 //!
-//! One thread ([`Node::run`]) that owns the [`Node`]: the system context,
-//! the socket set, the run queue. The storage handles under the database
-//! layer are not `Send` yet, so every job runs there, one at a time,
-//! between whatever else that thread does. A node that also applies blocks
-//! on that thread (the node binary) gives the block work to the same queue
-//! and queries run between blocks.
+//! One thread ([`Node::run`]) that owns the [`Node`] of the node: the run
+//! queue and its timer, the WebSockets (the peers' among them), the
+//! outgoing requests of services, the native endpoints. The requests
+//! themselves are served by the threads that own their connections and by
+//! the query workers (`threads.rs`), each with a `Node` of its own
+//! ([`Node::new_thread`]): a database handle, a system context and module
+//! cache, and a socket set that holds the sockets of the requests that
+//! thread is serving, also those a service keeps to answer later. Posted
+//! `speculative` and `verify` runs execute on the run queue's workers with
+//! their continuations (`run_pool.rs`).
 //!
-//! # What changes with thread-capable storage
-//!
-//! The C++ serves queries on HTTP threads and posted runs on service
-//! threads, each with a `SystemContext` of its own from a pool
-//! (`SharedState::getSystemContext`), reading the head revision while the
-//! chain thread executes blocks. To get there:
-//!
-//! * [`Executor::post`] gets a pool of threads behind it, each with its
-//!   own `Node` view (system context, writer); nothing on the I/O side
-//!   changes;
-//! * `Sockets` is shared by those threads (`Arc`, its mutex back) and a
-//!   socket's `on_close` / `on_lock` post to the pool instead of to the
-//!   local queue ([`Node::post_local`]);
-//! * the run queue's `next` / `running` go behind a mutex and
-//!   [`Node::run`]'s polling becomes the C++ condition variable.
-//!
-//! Done differently for posted runs (`run_pool.rs`): the queue stays this
-//! thread's, the action of a `speculative` or `verify` run executes on a
-//! worker, and its continuation is a job here.
+//! A service on one thread that names a socket of another (the reply to a
+//! request that waits, from a continuation, from a block's callbacks, from
+//! the reply of an outgoing request) does not touch it: the operation is a
+//! message to the thread that has the socket
+//! (`psinode_native::socket::SocketRouter`, [`Node::foreign`]). No request
+//! is given up on one thread and run again on another because of what it
+//! did; `socketOpen` on a thread that is not this one is a message to this
+//! one, whose answer the caller waits for ([`Node::open_for`]).
 //!
 //! The order of events on one connection does not depend on it: a
 //! connection gives one request at a time and waits for its reply.
@@ -92,6 +85,9 @@ pub fn job_queue() -> (NodeExecutor, JobQueue) {
     (NodeExecutor { tx }, JobQueue { rx })
 }
 
+/// How many jobs [`Node::run`] takes between two looks at the run queue.
+const JOBS_BETWEEN_RUNS: usize = 256;
+
 /// Severity of a log record (the levels of the C++ log).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -116,8 +112,197 @@ pub struct ShutdownArgs {
     pub soft: bool,
 }
 
+/// The kinds of work a [`Node`] executes on behalf of HTTP
+/// (gofractally/psibase#2277: none of it is to run on the thread that
+/// executes blocks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Work {
+    /// Requests (`handle_request`), by why they came: a pushed transaction,
+    Pushes,
+    /// a native endpoint (`/native/`),
+    Native,
+    /// a request that asks for an upgrade to a WebSocket,
+    Upgrades,
+    /// and any other: one a thread began and could not finish (it opened a
+    /// connection, its socket outlived its run), or one of a server without
+    /// threads of its own.
+    Other,
+    /// Continuations of posted runs (`run_done`).
+    Continuations,
+    /// Posted runs and timers executed whole.
+    Runs,
+    /// Messages of WebSockets given to a service.
+    SocketMessages,
+    /// Sockets whose close was run.
+    SocketCloses,
+    /// Replies to and failures of a service's outgoing requests.
+    ClientReplies,
+    /// Replies of services to requests, made into HTTP replies
+    /// (`HttpSocket::send`).
+    Replies,
+}
+
+const WORK_KINDS: usize = 10;
+const WORK_NAMES: [&str; WORK_KINDS] = [
+    "pushes",
+    "native",
+    "upgrades",
+    "other",
+    "continuations",
+    "runs",
+    "socketMessages",
+    "socketCloses",
+    "clientReplies",
+    "replies",
+];
+
+/// What the thread that executes blocks did that it would not have done
+/// without HTTP. One block of counters that only that thread writes (plain
+/// load and store) and anybody reads.
+#[repr(align(128))]
+pub struct BlockThreadWork {
+    /// Work of a [`Node`] that ran on the thread that executes blocks: all
+    /// of it must stay 0.
+    kinds: [std::sync::atomic::AtomicU64; WORK_KINDS],
+    /// `socketSend` of a service that ran in block execution (r-transact's
+    /// callbacks answering `wait_for`), given to the thread that owns the
+    /// socket, and `socketSetFlags` likewise.
+    pub forwarded_sends: std::sync::atomic::AtomicU64,
+    pub forwarded_flags: std::sync::atomic::AtomicU64,
+    /// Notifications that a row the HTTP side acts on was written in block
+    /// execution (the run queue's): a job of flag bits, no service code.
+    pub flag_posts: std::sync::atomic::AtomicU64,
+    /// Operations of the chain itself that a native endpoint asked for
+    /// (`push_boot`).
+    pub chain_calls: std::sync::atomic::AtomicU64,
+}
+
+static BLOCK_THREAD_WORK: BlockThreadWork = BlockThreadWork {
+    kinds: [const { std::sync::atomic::AtomicU64::new(0) }; WORK_KINDS],
+    forwarded_sends: std::sync::atomic::AtomicU64::new(0),
+    forwarded_flags: std::sync::atomic::AtomicU64::new(0),
+    flag_posts: std::sync::atomic::AtomicU64::new(0),
+    chain_calls: std::sync::atomic::AtomicU64::new(0),
+};
+
+thread_local! {
+    static IS_BLOCK_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The calling thread is the one that executes blocks, in a node whose
+/// HTTP side runs on other threads. From here on any work of a [`Node`]
+/// that runs on this thread is counted in [`block_thread_work`] (and a live
+/// test fails on it).
+pub fn mark_block_thread() {
+    IS_BLOCK_THREAD.with(|flag| flag.set(true));
+}
+
+pub fn on_block_thread() -> bool {
+    IS_BLOCK_THREAD.with(|flag| flag.get())
+}
+
+pub fn block_thread_work() -> &'static BlockThreadWork {
+    &BLOCK_THREAD_WORK
+}
+
+impl BlockThreadWork {
+    /// `counter += n`, by the thread that executes blocks.
+    pub fn bump(counter: &std::sync::atomic::AtomicU64, n: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        counter.store(counter.load(Relaxed).wrapping_add(n), Relaxed);
+    }
+    pub fn json(&self) -> String {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut out = String::from("{");
+        for (name, counter) in WORK_NAMES.iter().zip(&self.kinds) {
+            out.push_str(&format!("\"{name}\":{},", counter.load(Relaxed)));
+        }
+        out.push_str(&format!(
+            "\"forwardedSends\":{},\"forwardedFlags\":{},\"flagPosts\":{},\"chainCalls\":{}}}",
+            self.forwarded_sends.load(Relaxed),
+            self.forwarded_flags.load(Relaxed),
+            self.flag_posts.load(Relaxed),
+            self.chain_calls.load(Relaxed)
+        ));
+        out
+    }
+}
+
+/// What a [`Node`] executed on behalf of HTTP, by kind. Plain cells: only
+/// the node's own thread writes them, and it is asked for them (the status
+/// target). Work that runs on the thread that executes blocks
+/// ([`mark_block_thread`]) is counted there instead.
+#[derive(Default)]
+pub struct NodeWork {
+    kinds: [Cell<u64>; WORK_KINDS],
+}
+
+impl NodeWork {
+    pub(crate) fn count(&self, kind: Work) {
+        if on_block_thread() {
+            BlockThreadWork::bump(&BLOCK_THREAD_WORK.kinds[kind as usize], 1);
+        } else {
+            let counter = &self.kinds[kind as usize];
+            counter.set(counter.get() + 1);
+        }
+    }
+    pub fn get(&self, kind: Work) -> u64 {
+        self.kinds[kind as usize].get()
+    }
+    pub fn json(&self) -> String {
+        let fields: Vec<String> = WORK_NAMES
+            .iter()
+            .zip(&self.kinds)
+            .map(|(name, counter)| format!("\"{name}\":{}", counter.get()))
+            .collect();
+        format!("{{{}}}", fields.join(","))
+    }
+}
+
+/// Socket 0 in the set of a thread that is not the node thread: a message
+/// for the producers is given to the node thread, which sends it on its
+/// socket 0.
+struct ProducersElsewhere {
+    base: psinode_native::socket::SocketBase,
+    shared: psinode_native::db::SharedDatabase,
+    to_node: Arc<dyn Executor>,
+}
+
+impl psinode_native::socket::Socket for ProducersElsewhere {
+    fn base(&self) -> &psinode_native::socket::SocketBase {
+        &self.base
+    }
+    fn send(self: Rc<Self>, _writer: &psinode_native::db::Writer, data: &[u8], flags: u32) -> psinode_native::Result<()> {
+        // The message leaves this thread.
+        self.shared
+            .commit_run()
+            .map_err(|e| psinode_native::Error::msg(e.to_string()))?;
+        let data = data.to_vec();
+        let posted = self.to_node.post(Box::new(move |node| {
+            match node.sockets.send(&node.writer, psibase::SocketRow::PRODUCER_MULTICAST, &data, flags, None) {
+                Ok(0) => {}
+                Ok(errno) => node.log(Level::Warning, &format!("a message for the producers from another thread: errno {errno}")),
+                Err(e) => node.log(Level::Warning, &format!("a message for the producers from another thread: {e}")),
+            }
+        }));
+        if posted {
+            Ok(())
+        } else {
+            Err(psinode_native::Error::msg("Shutting down"))
+        }
+    }
+    fn info(&self) -> psibase::SocketInfo {
+        psibase::SocketInfo::ProducerMulticastSocketInfo(psibase::ProducerMulticastSocketInfo {})
+    }
+}
+
 /// The state of the execution thread.
 pub struct Node {
+    /// What this node executed on behalf of HTTP.
+    pub work: NodeWork,
+    /// The number of WebSockets last given to the health counters.
+    websockets_told: Cell<usize>,
     pub system: Rc<SystemContext>,
     pub sockets: Rc<Sockets>,
     pub writer: WriterPtr,
@@ -179,11 +364,27 @@ pub struct Node {
     next_deferred: Cell<u64>,
     logger: Logger,
     /// Plan T32: this is the view of a thread that is not the node thread
-    /// (a service thread or a query worker): its system context is attached
-    /// to the database without the writer, its socket set is its own, and
-    /// what it cannot do fails with "needs the node thread"
-    /// ([`Node::new_thread`]).
+    /// (a service thread, a query worker, a worker of the run queue): its
+    /// system context is attached to the database without the writer and
+    /// its socket set is its own ([`Node::new_thread`]).
     pub thread: bool,
+    /// On a thread's node: the socket of the request `handle_request` ran
+    /// last, for the caller, which decides what becomes of it
+    /// (`threads.rs`, `LocalExec::run`).
+    pub(crate) last_socket: RefCell<Option<Rc<dyn psinode_native::socket::Socket>>>,
+    /// The close locks this thread keeps for contexts of other threads on
+    /// sockets they opened here ([`Node::open_for`]), until the context
+    /// lets go ([`Node::foreign`]).
+    parked: RefCell<HashMap<i32, psinode_native::socket::SocketAutoCloseSet>>,
+    /// Operations of services of other threads on this node's sockets
+    /// ([`Node::foreign`]): how many were done, and how many named a socket
+    /// that had gone meanwhile.
+    pub foreign_done: Cell<u64>,
+    pub foreign_stale: Cell<u64>,
+    /// On a thread's node: the rows the node acts on that the run in hand
+    /// wrote (`DatabaseCallbacks` flags), until the run's writes are
+    /// published and the node thread is told ([`Node::apply_thread_flags`]).
+    thread_flags: Rc<Cell<psinode_native::db::CallbackFlags>>,
     this: Weak<Node>,
 }
 
@@ -240,7 +441,7 @@ impl Node {
                 socket_open: Some(Box::new({
                     let node = node.this.clone();
                     move |args, add| match node.upgrade() {
-                        Some(node) => crate::send_request::send_request(&node, args, add),
+                        Some(node) => crate::send_request::send_request(&node, args, add).map(|()| None),
                         None => Err(psinode_native::Error::msg("Shutting down")),
                     }
                 })),
@@ -258,6 +459,8 @@ impl Node {
             }
         };
         let node = Rc::new_cyclic(|this| Node {
+            work: NodeWork::default(),
+            websockets_told: Cell::new(usize::MAX),
             system,
             sockets,
             writer,
@@ -286,6 +489,11 @@ impl Node {
             next_deferred: Cell::new(0),
             logger,
             thread: false,
+            last_socket: RefCell::new(None),
+            parked: RefCell::new(HashMap::new()),
+            foreign_done: Cell::new(0),
+            foreign_stale: Cell::new(0),
+            thread_flags: Rc::new(Cell::new(0)),
             this: this.clone(),
         });
         node.system
@@ -319,23 +527,27 @@ impl Node {
         Ok(node)
     }
 
-    /// Plan T32: the view of a thread that serves requests and is not the
-    /// node thread. `system`: a context of this thread, whose database
-    /// handle was attached (`SharedDatabaseRef::attach`: it reads, and
-    /// keeps what it may write aside). `sockets_base`: the thread's block
-    /// of socket numbers (`psinode_native::socket::thread_socket_base`).
+    /// Plan T32: the view of a thread that serves requests (or executes
+    /// rows of the run queue) and is not the node thread. `system`: a
+    /// context of this thread, whose database handle was attached
+    /// (`SharedDatabaseRef::attach`). `sockets_base`: the thread's block of
+    /// socket numbers (`psinode_native::socket::thread_socket_base`).
+    /// `router`: the node's threads with sockets; `to_node`: the way onto
+    /// the node thread.
     ///
-    /// Such a node runs `handle_request` for a request that is answered
-    /// inside its own `serve` and changes nothing outside the thread.
-    /// Everything else fails where it would take effect and leaves
-    /// `system.shared_database.needs_node()` set: a write of a node-local
-    /// row, a socket that is not this request's, `socketOpen`, a peer
-    /// connection, an upgrade to a WebSocket. Its configuration has no
-    /// native endpoint (`/native/` is the node thread's).
+    /// Such a node runs `handle_request` whole, whatever the request does:
+    /// it writes node-local rows in its sections, its socket lives in this
+    /// thread's set for as long as the service keeps it, a socket of
+    /// another thread is reached by message, and `socketOpen` is asked of
+    /// the node thread, which has the outgoing connections. Its
+    /// configuration has no native endpoint (`/native/` is the node
+    /// thread's, as are upgrades to a WebSocket: `threads::is_node_request`).
     pub fn new_thread(
         system: Rc<SystemContext>,
         limits: Arc<crate::handle_request::Limits>,
         sockets_base: i32,
+        router: Arc<psinode_native::socket::SocketRouter>,
+        to_node: Arc<dyn Executor>,
         logger: Logger,
     ) -> Result<Rc<Node>, String> {
         let shared = system.shared_database.clone();
@@ -343,6 +555,8 @@ impl Node {
             return Err("a thread's node needs an attached database handle".into());
         }
         let sockets = Sockets::new_thread(shared.clone(), sockets_base);
+        sockets.attach_router(router);
+        let to_node_for_producers = to_node.clone();
         *system.sockets.borrow_mut() = Some(sockets.clone());
         let writer = shared.create_writer();
         let mut config = HttpConfig::new(0, None);
@@ -352,7 +566,10 @@ impl Node {
             status.startup = false;
             status.needgenesis = false;
         }
+        let thread_flags = Rc::new(Cell::new(0));
         let node = Rc::new_cyclic(|this| Node {
+            work: NodeWork::default(),
+            websockets_told: Cell::new(usize::MAX),
             system,
             sockets,
             writer,
@@ -381,15 +598,61 @@ impl Node {
             next_deferred: Cell::new(0),
             logger,
             thread: true,
+            last_socket: RefCell::new(None),
+            parked: RefCell::new(HashMap::new()),
+            foreign_done: Cell::new(0),
+            foreign_stale: Cell::new(0),
+            thread_flags: thread_flags.clone(),
             this: this.clone(),
         });
-        // An outgoing connection is the node thread's. (The handle in the
-        // closure makes a cycle with the handle's own callbacks;
-        // `shutdown_sockets` breaks it.)
+        // A row the node acts on, written by this thread: remembered, and
+        // the node thread told when the run has ended.
+        let flag = |bit: psinode_native::db::CallbackFlags| {
+            let flags = thread_flags.clone();
+            Some(Box::new(move || flags.set(flags.get() | bit)) as Box<dyn Fn()>)
+        };
         shared.set_callbacks(Some(Rc::new(DatabaseCallbacks {
+            next_transaction: flag(DatabaseCallbacks::NEXT_TRANSACTION_FLAG),
+            run_queue: flag(DatabaseCallbacks::RUN_QUEUE_FLAG),
+            host_config: flag(DatabaseCallbacks::HOST_CONFIG_FLAG),
+            shutdown: flag(DatabaseCallbacks::SHUTDOWN_FLAG),
+            // An outgoing connection is the node thread's: this thread asks
+            // for it and waits for the socket's number. (The handles in
+            // the closure make a cycle with the handle's own callbacks;
+            // `shutdown_sockets` breaks it.)
             socket_open: Some(Box::new({
                 let shared = shared.clone();
-                move |_, _| Err(shared.set_needs_node_for("socketOpen").into())
+                let sockets = node.sockets.clone();
+                move |args, _add| {
+                    // The node thread writes the socket's row, and would
+                    // wait for a section of this thread for ever (as it is
+                    // refused inside a section on the node thread).
+                    if shared.in_section() {
+                        return Err(psinode_native::Error::msg(
+                            "socketOpen inside a section of the node-local databases",
+                        ));
+                    }
+                    // The connection exists whatever becomes of this run.
+                    shared.commit_run().map_err(|e| psinode_native::Error::msg(e.to_string()))?;
+                    let (answer, opened) = mpsc::channel();
+                    let args = args.to_vec();
+                    let posted = to_node.post(Box::new(move |node| {
+                        let _ = answer.send(node.open_for(&args));
+                    }));
+                    if !posted {
+                        return Err(psinode_native::Error::msg("Shutting down"));
+                    }
+                    match opened.recv() {
+                        Ok(Ok((fd, serial))) => {
+                            // The node thread keeps the context's close
+                            // lock on the socket; it is let go from here.
+                            sockets.hold_foreign(fd, serial);
+                            Ok(Some(fd))
+                        }
+                        Ok(Err(e)) => Err(psinode_native::Error::msg(e)),
+                        Err(_) => Err(psinode_native::Error::msg("Shutting down")),
+                    }
+                }
             })),
             ..DatabaseCallbacks::default()
         })));
@@ -411,6 +674,18 @@ impl Node {
         }));
         node.sockets
             .set_in_place(psibase::SocketRow::LOG, &log)
+            .map_err(|e| e.to_string())?;
+        // Socket 0, the producers: what a service here sends to them (a
+        // pushed transaction on its way to the producer, from the request
+        // or from its run's continuation) is sent by the node thread,
+        // which has the socket (its row is the node's).
+        let producers: Rc<dyn psinode_native::socket::Socket> = Rc::new(ProducersElsewhere {
+            base: psinode_native::socket::SocketBase::new(),
+            shared: node.system.shared_database.clone(),
+            to_node: to_node_for_producers,
+        });
+        node.sockets
+            .set_in_place(psibase::SocketRow::PRODUCER_MULTICAST, &producers)
             .map_err(|e| e.to_string())?;
         Ok(node)
     }
@@ -437,6 +712,34 @@ impl Node {
             return Err(psinode_native::Error::msg("Failed to initialize database"));
         }
         Ok(())
+    }
+
+    /// On a thread's node: the flags of the rows written since the last
+    /// call.
+    pub(crate) fn take_thread_flags(&self) -> psinode_native::db::CallbackFlags {
+        self.thread_flags.replace(0)
+    }
+
+    /// On the node thread: another thread published rows the node acts on
+    /// (a job that thread posted). Nothing of the request that wrote them
+    /// runs here: the node looks at its run queue, reads the host
+    /// configuration or the shutdown request, tells the producer, as it
+    /// does when a service wrote them on this thread.
+    pub fn apply_thread_flags(&self, flags: psinode_native::db::CallbackFlags) {
+        if flags & DatabaseCallbacks::RUN_QUEUE_FLAG != 0 {
+            self.run_queue_notified.set(true);
+        }
+        if flags & DatabaseCallbacks::HOST_CONFIG_FLAG != 0 {
+            self.host_config_changed.set(true);
+        }
+        if flags & DatabaseCallbacks::SHUTDOWN_FLAG != 0 {
+            self.shutdown_changed.set(true);
+        }
+        if flags & DatabaseCallbacks::NEXT_TRANSACTION_FLAG != 0 {
+            if let Some(next_transaction) = &self.config.next_transaction {
+                next_transaction();
+            }
+        }
     }
 
     pub fn rc(&self) -> Rc<Node> {
@@ -658,19 +961,18 @@ impl Node {
         self.run_pool.borrow().as_ref().map_or("null".to_string(), |pool| pool.json())
     }
 
-    /// Rust only, for tests: (workers, rows with a worker, runs that
-    /// failed on a worker because they needed the node thread).
-    pub fn run_pool_counts(&self) -> Option<(usize, usize, u64)> {
+    /// Rust only, for tests: (workers, rows with a worker).
+    pub fn run_pool_counts(&self) -> Option<(usize, usize)> {
         self.run_pool
             .borrow()
             .as_ref()
-            .map(|pool| (pool.threads(), pool.in_flight(), pool.refused()))
+            .map(|pool| (pool.threads(), pool.in_flight()))
     }
 
-    /// A worker's result (posted to this thread by the worker): the row's
-    /// continuation runs here, on the head this thread has now. Nothing
-    /// of the row's action ever runs here: a worker that could not even
-    /// make the run's context says so, the row stays in the queue and is
+    /// A worker has ended a row (posted to this thread by the worker): its
+    /// action and its continuation ran there. Here the row is no longer
+    /// marked running and the worker is free. A worker that could not even
+    /// make the run's context says so; the row stays in the queue and is
     /// given to a worker again when the queue comes round.
     pub(crate) fn run_done(&self, done: crate::run_pool::RunDone) {
         let pool = self.run_pool.borrow().clone();
@@ -679,15 +981,13 @@ impl Node {
             return;
         };
         pool.returned(&done, self.system.shared_database.head_version());
+        self.run_queue.release(done.id);
+        // The rows the node acts on that the continuation wrote.
+        self.apply_thread_flags(done.flags);
         match done.result {
-            Ok(result) => {
-                if let Err(e) = self.run_queue.finish(&self.system, &self.writer, &done.row, Some(result)) {
-                    self.log(Level::Warning, &format!("run queue: {e}"));
-                }
-                // A worker is free and the row is no longer running: look
-                // again.
-                self.run_queue_notified.set(true);
-            }
+            // A worker is free and the row is no longer running: look
+            // again.
+            Ok(()) => self.run_queue_notified.set(true),
             Err(e) => {
                 // (As when the node thread cannot make the context of a
                 // run: logged, and the row stays.) The queue is looked at
@@ -695,8 +995,7 @@ impl Node {
                 // refuses, and never would leave this row, and the rows
                 // that were held while no worker was free, waiting for a
                 // notification that has nothing to do with them.
-                self.log(Level::Warning, &format!("run queue: run {} on a worker: {e}", done.row.id));
-                self.run_queue.release(done.row.id);
+                self.log(Level::Warning, &format!("run queue: run {} on a worker: {e}", done.id));
                 self.run_retry
                     .set(Some(std::time::Instant::now() + Duration::from_secs(1)));
             }
@@ -709,7 +1008,11 @@ impl Node {
     fn run_queue_turn(&self) -> psinode_native::Result<Polled> {
         let pool = self.run_pool.borrow().clone();
         let Some(pool) = pool else {
-            return self.run_queue.run_one(&self.system, &self.writer);
+            let polled = self.run_queue.run_one(&self.system, &self.writer);
+            if matches!(polled, Ok(Polled::Ran)) {
+                self.work.count(Work::Runs);
+            }
+            return polled;
         };
         let taken = self
             .run_queue
@@ -726,7 +1029,12 @@ impl Node {
                 }
                 Ok(Polled::Ran)
             }
-            other => self.run_queue.run_taken(&self.system, &self.writer, other),
+            other => {
+                if matches!(other, Taken::Run(_) | Taken::Timer(_)) {
+                    self.work.count(Work::Runs);
+                }
+                self.run_queue.run_taken(&self.system, &self.writer, other)
+            }
         }
     }
 
@@ -766,13 +1074,31 @@ impl Node {
         }
     }
 
+    /// For the health record: the number of WebSockets, written when it
+    /// changed.
+    fn tell_websockets(&self) {
+        let open = self.websockets.borrow().len();
+        if self.websockets_told.replace(open) != open {
+            psinode_native::health::counters::node().set_websockets(open);
+        }
+    }
+
     /// The execution thread's loop: jobs from the I/O side, what sockets
     /// posted, posted runs and the timer. Returns when [`Node::stop`] was
     /// called or every executor handle is gone.
     pub fn run(&self, queue: JobQueue) {
+        self.run_on(&queue);
+    }
+
+    /// [`Node::run`] for a caller that goes on using the queue afterwards
+    /// ([`Node::finish`]).
+    pub fn run_on(&self, queue: &JobQueue) {
         let node = self.rc();
         let mut timer_wait: Option<Duration> = Some(Duration::ZERO);
         while !self.stop.get() {
+            if !self.thread {
+                self.tell_websockets();
+            }
             self.drain_local();
             self.handle_changes();
             if self.run_retry_due() {
@@ -783,12 +1109,22 @@ impl Node {
                 self.drain_local();
                 self.handle_changes();
             }
-            // Other work goes between two posted runs.
-            let job = if self.run_queue_notified.get() {
-                match queue.rx.try_recv() {
-                    Ok(job) => Some(job),
-                    Err(mpsc::TryRecvError::Empty) => None,
-                    Err(mpsc::TryRecvError::Disconnected) => break,
+            // Other work goes between two posted runs: everything that is
+            // waiting (up to a bound, so that the run queue is looked at
+            // again under a flood of jobs).
+            if self.run_queue_notified.get() {
+                for _ in 0..JOBS_BETWEEN_RUNS {
+                    match queue.rx.try_recv() {
+                        Ok(job) => {
+                            job(&node);
+                            self.drain_local();
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => return self.drain_local(),
+                    }
+                    if self.stop.get() {
+                        break;
+                    }
                 }
             } else {
                 // Without a timer, wake now and then anyway: a job that
@@ -798,20 +1134,131 @@ impl Node {
                 match queue.rx.recv_timeout(wait.min(Duration::from_millis(200))) {
                     Ok(job) => {
                         timer_wait = timer_wait.map(|w| w.saturating_sub(started.elapsed()));
-                        Some(job)
+                        job(&node);
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         timer_wait = timer_wait.map(|w| w.saturating_sub(started.elapsed()));
-                        None
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-            };
-            if let Some(job) = job {
-                job(&node);
             }
         }
         self.drain_local();
+    }
+
+    /// After [`Node::run_on`] has returned because the node is stopping:
+    /// requests that are being answered get the jobs they still need (a
+    /// reply, a close), until none comes for a moment and `open` says that
+    /// every connection has ended, or `limit` has passed.
+    pub fn finish(&self, queue: &JobQueue, limit: Duration, open: &dyn Fn() -> u64) {
+        let node = self.rc();
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            self.turn();
+            let now = std::time::Instant::now();
+            let wait = Duration::from_millis(100).min(deadline.saturating_duration_since(now));
+            match queue.rx.recv_timeout(wait) {
+                Ok(job) => job(&node),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if open() == 0 || std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                }
+            }
+        }
+        self.drain_local();
+    }
+
+    /// This node's sockets become sockets of the node's threads
+    /// (`psinode_native::socket::SocketRouter`): a service of another
+    /// thread that names one has the operation posted to `executor`, this
+    /// thread's queue ([`Node::foreign`]), and a service here that names
+    /// one of another thread has it posted there. For the node thread's
+    /// `Node` (the block of the low socket numbers); a thread's node is
+    /// made with the router ([`Node::new_thread`]).
+    pub fn attach_router(
+        &self,
+        router: &Arc<psinode_native::socket::SocketRouter>,
+        executor: Arc<dyn Executor>,
+    ) -> Result<(), String> {
+        self.sockets.attach_router(router.clone());
+        router
+            .register(
+                self.sockets.thread_number(),
+                Box::new(move |op| executor.post(Box::new(move |node| node.foreign(op)))),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// `socketOpen` of a service that runs on another thread, done here,
+    /// where the outgoing connections live ([`crate::send_request`]): the
+    /// socket's number and serial, or why it could not be opened. The
+    /// context that asked has a close lock on the socket, as a context of
+    /// this thread would have (`Sockets::add` with an owner); it is kept
+    /// here until that context lets go, which arrives as a message
+    /// ([`Node::foreign`], `Foreign::Flags`).
+    pub fn open_for(&self, args: &[u8]) -> Result<(i32, u32), String> {
+        let node = self.rc();
+        let owner = psinode_native::socket::SocketAutoCloseSet::new();
+        let mut fd = -1;
+        let opened = crate::send_request::send_request(&node, args, &mut |socket| {
+            self.sockets.add(&self.writer, socket, Some(&owner), None)?;
+            fd = socket.base().id.get();
+            Ok(())
+        });
+        let release = |owner: psinode_native::socket::SocketAutoCloseSet, why: &str| {
+            owner.close(&self.writer, &self.sockets, Some(why));
+        };
+        if let Err(e) = opened {
+            let why = e.to_string();
+            release(owner, &why);
+            return Err(why);
+        }
+        let Some(serial) = self.sockets.serial_of(fd) else {
+            release(owner, "socketOpen failed to add a socket");
+            return Err("socketOpen failed to add a socket".into());
+        };
+        self.parked.borrow_mut().insert(fd, owner);
+        Ok((fd, serial))
+    }
+
+    /// An operation on a socket of this node's set by a service that ran
+    /// on another thread (`psinode_native::socket::SocketRouter`): done as
+    /// if the service had run here. A socket that has gone since the
+    /// operation was made (its number is free, or another socket's) gets
+    /// nothing: the service saw the socket, and it closed afterwards.
+    pub fn foreign(&self, op: psinode_native::socket::Foreign) {
+        use psinode_native::socket::Foreign;
+        if self.sockets.serial_of(op.fd()) != Some(op.serial()) {
+            self.foreign_stale.set(self.foreign_stale.get() + 1);
+            return;
+        }
+        self.foreign_done.set(self.foreign_done.get() + 1);
+        match op {
+            Foreign::Send { fd, data, flags, head, .. } => {
+                let head_of = move || head;
+                match self.sockets.send(&self.writer, fd, &data, flags, Some(&head_of)) {
+                    Ok(0) => {}
+                    Ok(errno) => self.log(Level::Debug, &format!("socket {fd}: a send from another thread: errno {errno}")),
+                    Err(e) => self.log(Level::Debug, &format!("socket {fd}: a send from another thread: {e}")),
+                }
+            }
+            Foreign::Flags { fd, mask, value, message, .. } => {
+                // As the context that made the change did it: under its
+                // lock, which is then released (with why it ended, if it
+                // failed): a socket that is to close closes now. The lock
+                // is the one this thread kept for the context if the
+                // context opened the socket here.
+                use psinode_native::socket::socket_flags::LOCK_CLOSE;
+                let owner = self.parked.borrow_mut().remove(&fd).unwrap_or_default();
+                let errno = self.sockets.set_flags(fd, mask | LOCK_CLOSE, value | LOCK_CLOSE, &owner, None);
+                owner.close(&self.writer, &self.sockets, message.as_deref());
+                if errno != 0 {
+                    self.log(Level::Debug, &format!("socket {fd}: flags from another thread: errno {errno}"));
+                }
+            }
+        }
     }
 
     /// What [`Node::run`] does between two jobs, for a caller that has a
@@ -823,9 +1270,7 @@ impl Node {
     /// work may go before it), at a time (the run queue's timer), or never.
     pub fn turn(&self) -> Option<std::time::Instant> {
         if !self.thread {
-            // For the health record: this thread's own counter, written
-            // when the number changed.
-            psinode_native::health::counters::node().set_websockets(self.websockets.borrow().len());
+            self.tell_websockets();
         }
         self.drain_local();
         self.handle_changes();
@@ -882,7 +1327,94 @@ impl Node {
         self.websockets.borrow_mut().clear();
         self.clients.borrow_mut().clear();
         self.pending_clients.borrow_mut().clear();
+        self.last_socket.borrow_mut().take();
+        // (The locks kept for contexts of other threads go with the
+        // sockets.)
+        for (_, owner) in self.parked.borrow_mut().drain() {
+            owner.sockets.borrow_mut().clear();
+        }
         self.sockets.shutdown();
         self.system.shared_database.set_callbacks(None);
     }
+}
+
+/// The thread that executes blocks, in a node whose HTTP side (the
+/// [`Node`]) runs on other threads (gofractally/psibase#2277: the thread
+/// that applies and produces blocks executes nothing for a request or its
+/// reply). `system` is the context blocks execute in. This gives it:
+///
+/// * a socket set of its own that holds the reserved sockets only; a
+///   service that runs in block execution and names any other socket
+///   (r-transact answering `wait_for` from its callbacks) has the operation
+///   sent to the thread that has the socket (`router`; [`Node::foreign`]
+///   there);
+/// * the database callbacks of its handle: a row the HTTP side acts on that
+///   is written in block execution (the run queue, the host configuration,
+///   a shutdown request) becomes a job of flag bits for the node's thread
+///   (`executor`); `next_transaction` is the caller's own;
+/// * the watchdog manager, if it has none;
+/// * the log socket (its row is the node's).
+///
+/// Call it before the [`Node`] is made (both socket sets look for a socket
+/// table that starts empty), on the thread that executes blocks.
+pub fn attach_block_thread(
+    system: &Rc<SystemContext>,
+    router: &Arc<psinode_native::socket::SocketRouter>,
+    executor: Arc<dyn Executor>,
+    next_transaction: Option<Box<dyn Fn()>>,
+    log: Box<dyn Fn(Level, &str)>,
+) -> Result<(), String> {
+    use psinode_native::socket::Foreign;
+    mark_block_thread();
+    let shared = &system.shared_database;
+    let sockets = Sockets::new(shared.clone()).map_err(|e| e.to_string())?;
+    sockets.attach_router(router.clone());
+    sockets.set_reserved_only();
+    sockets.observe_foreign(Some(Rc::new(|op: &Foreign| {
+        let work = block_thread_work();
+        BlockThreadWork::bump(
+            match op {
+                Foreign::Send { .. } => &work.forwarded_sends,
+                Foreign::Flags { .. } => &work.forwarded_flags,
+            },
+            1,
+        );
+    })));
+    *system.sockets.borrow_mut() = Some(sockets.clone());
+    if system.watchdog_manager.borrow().is_none() {
+        *system.watchdog_manager.borrow_mut() = Some(Arc::new(WatchdogManager::new()));
+    }
+    let flag = |bit: psinode_native::db::CallbackFlags| {
+        let executor = executor.clone();
+        Some(Box::new(move || {
+            BlockThreadWork::bump(&block_thread_work().flag_posts, 1);
+            let _ = executor.post(Box::new(move |node| node.apply_thread_flags(bit)));
+        }) as Box<dyn Fn()>)
+    };
+    shared.set_callbacks(Some(Rc::new(DatabaseCallbacks {
+        next_transaction,
+        run_queue: flag(DatabaseCallbacks::RUN_QUEUE_FLAG),
+        host_config: flag(DatabaseCallbacks::HOST_CONFIG_FLAG),
+        shutdown: flag(DatabaseCallbacks::SHUTDOWN_FLAG),
+        socket_open: Some(Box::new(|_, _| {
+            Err(psinode_native::Error::msg("socketOpen: not available in block execution"))
+        })),
+        ..DatabaseCallbacks::default()
+    })));
+    let log_socket = make_log_socket(Box::new(move |record| {
+        let level = match record.severity {
+            0 => Level::Debug,
+            1 => Level::Info,
+            2 => Level::Notice,
+            3 => Level::Warning,
+            4 => Level::Error,
+            _ => Level::Critical,
+        };
+        let service = record.service.map(|s| format!("[{s}] ")).unwrap_or_default();
+        log(level, &format!("{service}{}", record.message));
+    }));
+    sockets
+        .set_in_place(psibase::SocketRow::LOG, &log_socket)
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }

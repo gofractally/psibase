@@ -123,6 +123,7 @@ impl ExecutionContext {
                 // changed since the code was stored: it is admitted again
                 // before it is compiled.
                 // (C++ `BillingPause`)
+                let load_began = std::time::Instant::now();
                 let compiled = tc
                     .unbilled(|| cache.obtain(&key, &vm_options, Scope::Local, || -> Result<Vec<u8>> {
                         let row = database.kv_get::<CodeByHashRow, _>(db, &code_key)?;
@@ -140,6 +141,10 @@ impl ExecutionContext {
                         other => Error::msg(other.to_string()),
                     })?;
                 cache.add(&key, &compiled);
+                // (measured: a thread that is the writer of the node-local
+                // root while it loads a module keeps every section of the
+                // node waiting, `section_stats.rs`)
+                tc.block_context.system_context.shared_database.note_module_load(load_began.elapsed());
                 compiled
             }
         };
@@ -234,12 +239,14 @@ impl ExecutionContext {
                     // Nothing runs while the instance is made (the start
                     // function is held back), so the host object gets the
                     // action once the instance exists.
+                    let instantiate_began = std::time::Instant::now();
                     let created = cache.instantiate(
                         &self.key,
                         &self.compiled,
                         || self.host(),
                         InstanceLimits::of(&self.vm_options),
                     );
+                    tc.block_context.system_context.shared_database.note_instantiation(instantiate_began.elapsed());
                     match created {
                         Err(e) => (ac, Err(Error::from(e))),
                         Ok(mut instance) => {

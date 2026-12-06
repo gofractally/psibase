@@ -278,6 +278,39 @@ def http_request(where, method, target, host='x-peers.psibase.localhost', body=N
     return status, headers, rest
 
 
+def ws_binary_frames(s, pending=b'', timeout=10.0):
+    """The payloads of the frames a server sends on an open WebSocket, one
+    at a time (a generator): (opcode, payload). Ends when the connection
+    closes or nothing arrives for `timeout` seconds. Server frames are not
+    masked."""
+    data = pending
+    s.settimeout(timeout)
+    while True:
+        while True:
+            if len(data) >= 2:
+                n = data[1] & 0x7f
+                head = 2
+                if n == 126 and len(data) >= 4:
+                    n, head = int.from_bytes(data[2:4], 'big'), 4
+                elif n == 127 and len(data) >= 10:
+                    n, head = int.from_bytes(data[2:10], 'big'), 10
+                elif n >= 126:
+                    n = None
+                if n is not None and len(data) >= head + n:
+                    opcode, payload = data[0] & 0x0f, data[head:head + n]
+                    data = data[head + n:]
+                    yield opcode, payload
+                    continue
+            break
+        try:
+            chunk = s.recv(65536)
+        except socket.timeout:
+            return
+        if not chunk:
+            return
+        data += chunk
+
+
 def ws_upgrade(where, host='x-peers.psibase.localhost', target='/p2p', timeout=10):
     """Opens a WebSocket by hand. Returns (socket, status, what was read
     after the reply's head)."""
@@ -1725,8 +1758,13 @@ class Live(cc.Capture):
     def run_pool_phase(self):
         """The run queue's workers (`psinode-http`, `run_pool.rs`): the
         action of a posted speculative or verify run executes on one of
-        `service-threads` worker threads, its continuation on the node
-        thread.
+        `service-threads` worker threads, and its continuation with it.
+        Which thread serves what (gofractally/psibase#2277): the thread
+        that executes blocks nothing of HTTP; push requests the threads
+        that own their connections, more than one of them; a request a
+        service keeps (a push that waits for its block, x-signup's
+        `/finalise`) is answered on its thread by a message from the run
+        that has the answer. A TLS listener beside the unix socket.
 
         Chain 1, a Rust producer with service-threads = 4, which is 2
         workers (the most the run queue has): transfers pushed all at
@@ -1795,9 +1833,71 @@ class Live(cc.Capture):
                 t.join(120)
             return sorted(entries, key=lambda e: int(e['step'].split()[-1]))
 
-        def start(name, workers):
+        def certificate(directory):
+            """A self-signed certificate for the node's names, and its key."""
+            import datetime
+            import ipaddress
+            from cryptography import x509
+            from cryptography.x509.oid import NameOID
+            from cryptography.hazmat.primitives import hashes, serialization
+            from cryptography.hazmat.primitives.asymmetric import ec
+            key = ec.generate_private_key(ec.SECP256R1())
+            subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'psibase.localhost')])
+            now = datetime.datetime.now(datetime.timezone.utc)
+            cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key())
+                    .serial_number(x509.random_serial_number())
+                    .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=3))
+                    .add_extension(x509.SubjectAlternativeName([x509.DNSName('psibase.localhost'), x509.DNSName('*.psibase.localhost'),
+                                                                x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), critical=False)
+                    .sign(key, hashes.SHA256()))
+            os.makedirs(directory, exist_ok=True)
+            paths = os.path.join(directory, 'tls-cert.pem'), os.path.join(directory, 'tls-key.pem')
+            with open(paths[0], 'wb') as out_:
+                out_.write(cert.public_bytes(serialization.Encoding.PEM))
+            with open(paths[1], 'wb') as out_:
+                out_.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                             serialization.NoEncryption()))
+            return paths
+
+        def tls_request(port, method, target, host, body=None, content_type=None, timeout=15):
+            """`http_request` on a TLS connection of its own to 127.0.0.1:port."""
+            import ssl
+            context = ssl.create_default_context()
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            s = context.wrap_socket(socket.create_connection(('127.0.0.1', port), timeout=timeout), server_hostname=host)
+            try:
+                head = '%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n' % (method, target, host)
+                if content_type is not None:
+                    head += 'Content-Type: %s\r\n' % content_type
+                if body is not None:
+                    head += 'Content-Length: %d\r\n' % len(body)
+                s.sendall(head.encode() + b'\r\n' + (body or b''))
+                data = b''
+                while True:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+            finally:
+                s.close()
+            head, _, rest = data.partition(b'\r\n\r\n')
+            lines = head.decode('latin-1').split('\r\n')
+            status = int(lines[0].split(' ')[1]) if lines and len(lines[0].split(' ')) > 1 else 0
+            headers = {}
+            for line in lines[1:]:
+                field, _, value = line.partition(':')
+                headers[field.strip().lower()] = value.strip()
+            return status, headers, rest
+
+        def start(name, workers, tls_port=None):
             cluster = self.cluster(name)
-            node = self.rs_producer(cluster, 'a', extra=['--service-threads', str(workers)])
+            extra, listen = ['--service-threads', str(workers)], []
+            if tls_port is not None:
+                cert, key = certificate(cluster.dir)
+                extra += ['--tls-cert', cert, '--tls-key', key]
+                listen = ['https://127.0.0.1:%d' % tls_port]
+            node = self.rs_producer(cluster, 'a', extra=extra, listen=listen)
             self.step('boot %s' % self.args.packages, lambda: node.boot(packages=self.args.packages), required=True)
             self.step('root uses auth-any',
                       lambda: node.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
@@ -1861,14 +1961,41 @@ class Live(cc.Capture):
 
         # ---- chain 1: four workers ----
         self.say('run-pool: a Rust producer with service-threads = 4 (2 workers)')
-        cluster, a = start(scenario, 4)
+        tls_port = free_port()
+        cluster, a = start(scenario, 4, tls_port)
         self.loop_service(a)
         p0 = pool(a)
         self.check(p0 is not None and p0['threads'] == 2 and len(p0['workers']) == 2,
                    'service-threads = 4: the run queue has 2 workers, its most (%s)' % (p0 and p0['threads']))
-        self.check(p0['dispatched'] > 0 and p0['refused'] == 0,
-                   'the boot and the first transactions: %d runs executed on workers, %d failed for trying what only the node thread can do'
-                   % (p0['dispatched'], p0['refused']))
+        self.check(p0['dispatched'] > 0,
+                   'the boot and the first transactions: %d runs executed on workers' % p0['dispatched'])
+
+        # ---- a TLS listener and the unix socket, in one start ----
+        self.say('run-pool: a TLS listener beside the unix socket')
+        tapos_host = 'transact.psibase.localhost'
+        try:
+            over_tls = tls_request(tls_port, 'GET', '/common/tapos/head', tapos_host)
+        except Exception as e:
+            over_tls = (None, {}, repr(e).encode())
+        over_unix = http_request(a.socketpath, 'GET', '/common/tapos/head', host=tapos_host)
+        def tapos_ok(answer):
+            try:
+                return answer[0] == 200 and 'refBlockSuffix' in json.loads(answer[2])
+            except Exception:
+                return False
+        self.check(tapos_ok(over_tls) and tapos_ok(over_unix),
+                   'started with a TLS listener (127.0.0.1:%d) and the unix socket, the node answers a query on both (TLS: %s %s; unix: %s)'
+                   % (tls_port, over_tls[0], over_tls[2][:80], over_unix[0]))
+        step, packed = transfer(a, 900000, 'tls')
+        try:
+            status, headers, body = tls_request(tls_port, 'POST', '/push_transaction?wait_for=applied', tapos_host,
+                                                body=packed, content_type='application/octet-stream', timeout=60)
+            tls_push = status == 200 and json.loads(body).get('error') is None
+        except Exception as e:
+            status, headers, tls_push = repr(e), {}, False
+        self.check(tls_push and int(headers.get('content-length', '-1')) > 0,
+                   'a transfer pushed over TLS with wait_for=applied is applied, and its reply, sent when its block came, is whole (status %s, %s bytes)'
+                   % (status, headers.get('content-length')))
 
         self.say('run-pool: %d transfers pushed at once' % count)
         batch = [transfer(a, i, 'at once') for i in range(count)]
@@ -1883,9 +2010,10 @@ class Live(cc.Capture):
         busy = [w['executed'] - w0['executed'] for w, w0 in zip(p1['workers'], p0['workers'])]
         self.check(all(n > 0 for n in busy) and p1['maxInFlight'] >= 2,
                    'their runs overlapped on different workers: runs per worker %s, at most %d in flight at once' % (busy, p1['maxInFlight']))
-        self.check(p1['refused'] == 0 and total(p1, 'lockedSections') == 0 and total(p1, 'publishedSections') == 0 and total(p1, 'directWrites') == 0,
-                   'no run tried what only the node thread can do, and no worker took the write lock of the node-local databases, published them or wrote a row (%d, %d, %d, %d)'
-                   % (p1['refused'], total(p1, 'lockedSections'), total(p1, 'publishedSections'), total(p1, 'directWrites')))
+        continued = [w['continuations'] - w0['continuations'] for w, w0 in zip(p1['workers'], p0['workers'])]
+        self.check(sum(continued) >= count and all(n > 0 for n in continued),
+                   'the continuations of their runs ran on the workers that ran the actions, more than one thread: continuations per worker %s; the workers published %d sections of the node-local databases themselves'
+                   % (continued, total(p1, 'publishedSections') - total(p0, 'publishedSections')))
 
         self.say('run-pool: rounds of transfers while blocks are produced')
         rounds = []
@@ -1898,6 +2026,515 @@ class Live(cc.Capture):
         self.check(len(rounds) > 0 and all(applied(e) for e in rounds),
                    '%d transfers in rounds over 12 s, while 12 blocks were produced, were all applied (%d of their results reached the node thread after the head they were started under had been replaced)'
                    % (len(rounds), p2['headMoved'] - p1['headMoved']))
+
+        # ---- which thread serves what (gofractally/psibase#2277) ----
+        # While blocks are produced and transfers are pushed: queries, and
+        # requests that write the node-local databases, on several
+        # connections at once. The node thread's own count of what it
+        # executed for HTTP (`nodeThread` of the status target) must show
+        # none of them: a request of either kind that runs on the node
+        # thread again fails this. What has not left the node thread yet is
+        # counted by kind and compared with what was sent, so that nothing
+        # else hides behind it.
+        self.say('run-pool: which thread serves what, while blocks are produced')
+
+        def threads(node):
+            return unix_get(node.socketpath, '/native/admin/rs/threads')
+
+        def others(status, field):
+            return sum(t[field] for t in status['server']['threads'] if t['kind'] in ('service', 'worker'))
+
+        def block_of(headers):
+            return int(headers.get('psibase-block', '-1'))
+
+        status, _, config = http_request(a.socketpath, 'GET', '/config', host='x-admin.psibase.localhost')
+        self.check(status == 200, 'x-admin gives the configuration (%s)' % status)
+        t0 = threads(a)
+        answers = {'query': [], 'write': [], 'read-back': [], 'push': [], 'stamp': []}
+        wrong = []
+        stop_at = time.time() + 6
+
+        def querier():
+            last = -1
+            while time.time() < stop_at:
+                status, headers, _ = http_request(a.socketpath, 'GET', '/common/tapos/head', host='transact.psibase.localhost')
+                block = block_of(headers)
+                answers['query'].append(status == 200 and block >= last)
+                if not answers['query'][-1]:
+                    wrong.append((status, block, last))
+                last = max(last, block)
+
+        def writer_of_config():
+            while time.time() < stop_at:
+                status, _, body = http_request(a.socketpath, 'PUT', '/config', host='x-admin.psibase.localhost',
+                                               body=config, content_type='application/json')
+                answers['write'].append(status == 200)
+                # Read your write, on a connection of its own (so on
+                # whichever thread takes it).
+                status, _, back = http_request(a.socketpath, 'GET', '/config', host='x-admin.psibase.localhost')
+                answers['read-back'].append(status == 200 and back == config)
+
+        def pusher(base):
+            k = 0
+            while time.time() < stop_at:
+                step, packed = transfer(a, base + k, 'threads')
+                k += 1
+                status, headers, body = http_request(a.socketpath, 'POST', '/push_transaction?wait_for=applied',
+                                                     host='transact.psibase.localhost', body=packed,
+                                                     content_type='application/octet-stream', timeout=60)
+                try:
+                    ok = status == 200 and json.loads(body).get('error') is None
+                except Exception:
+                    ok = False
+                answers['push'].append(ok)
+                # The block the transaction is in, and at once a query on
+                # another connection: which block does it read?
+                pushed = int(headers.get('psibase-in-block', headers.get('psibase-block', '-1')))
+                _, headers, _ = http_request(a.socketpath, 'GET', '/common/tapos/head', host='transact.psibase.localhost')
+                answers['stamp'].append((pushed, block_of(headers)))
+
+        workers_ = ([threading.Thread(target=querier) for _ in range(4)]
+                    + [threading.Thread(target=writer_of_config) for _ in range(2)]
+                    + [threading.Thread(target=pusher, args=(100000 + 10000 * n,)) for n in range(2)])
+        for t in workers_:
+            t.start()
+        for t in workers_:
+            t.join(120)
+        native = unix_get(a.socketpath, '/native/admin/status')
+        t1 = threads(a)
+        n0, n1 = t0['nodeThread'], t1['nodeThread']
+        delta = {k: n1[k] - n0[k] for k in n1}
+        h0, h1 = t0['httpThread'], t1['httpThread']
+        http = {k: h1[k] - h0[k] for k in h1}
+        sent = {k: len(v) for k, v in answers.items()}
+        self.check(all(answers['query']) and sent['query'] > 0,
+                   '%d queries by 4 clients were answered, each at a block no older than the query before of the same client%s'
+                   % (sent['query'], '' if not wrong else ' (%d not; status, block, the block before: %s)' % (len(wrong), wrong[:6])))
+        self.check(all(answers['write']) and sent['write'] > 0 and all(answers['read-back']),
+                   '%d requests that write the node-local databases (PUT /config) were answered, and each was read back at once on another connection' % sent['write'])
+        self.check(all(answers['push']) and sent['push'] > 0,
+                   '%d transfers pushed meanwhile were applied' % sent['push'])
+        # The thread that executes blocks (gofractally/psibase#2277: "all
+        # http needs to be off the main thread"): it counts every piece of
+        # work of the HTTP side that runs on it, by kind, since the node
+        # started. All of it must be none: a request (a query, a writing
+        # request, a push, a native endpoint, an upgrade), the continuation
+        # of a run, a run or timer of the run queue, a message or the close
+        # of a socket, a reply of an outgoing request, a reply made for a
+        # request.
+        work = ('pushes', 'native', 'upgrades', 'other', 'continuations', 'runs',
+                'socketMessages', 'socketCloses', 'clientReplies', 'replies')
+        self.check(all(n1[k] == 0 for k in work),
+                   'the thread that executes blocks ran nothing for HTTP since the node started: %s (%d queries, %d writing requests and %d pushes were sent in this step alone)'
+                   % (', '.join('%s %d' % (k, n1[k]) for k in work), sent['query'], sent['write'] + sent['read-back'], sent['push']))
+        ids = t1['threadIds']
+        self.check(ids['block'] != ids['http'] and ids['answering'] == ids['http'] and ids['block'] != 0,
+                   'the thread that owns the sockets and answered this status request (system thread %d) is not the thread that executes blocks (%d)'
+                   % (ids['answering'], ids['block']))
+        # Where that work ran instead. Push requests: the threads that own
+        # their connections (or a query worker), more than one of them. The
+        # continuations of their runs: the run queue's workers. A push that
+        # waits for its block keeps its socket on the thread that served it
+        # and is answered there, by a message from the run that has the
+        # answer (r-transact's callbacks in block execution, or a
+        # continuation). The thread of the run queue and the WebSockets
+        # (`httpThread`) ran none of it: only the two native requests of
+        # this test (one here, and the one that reads the first count: the
+        # second count is read before it is counted).
+        def per_thread(status, kinds, field):
+            return [t[field] for t in status['server']['threads'] if t['kind'] in kinds]
+
+        def grown(kinds, field):
+            return [b - a_ for a_, b in zip(per_thread(t0, kinds, field), per_thread(t1, kinds, field))]
+        pushed_on = grown(('service', 'worker'), 'pushes')
+        continued_on = grown(('run',), 'continuations')
+        self.check(http['pushes'] == 0 and http['continuations'] == 0 and http['other'] == 0 and http['native'] == 2 and http['upgrades'] == 0,
+                   'the thread of the run queue and the WebSockets ran no push request (%d), no continuation (%d), no query or writing request (%d): only the native endpoints this test asked for (%d, expected 2; %d upgrades)'
+                   % (http['pushes'], http['continuations'], http['other'], http['native'], http['upgrades']))
+        self.check(sum(pushed_on) == sent['push'] and sum(1 for n in pushed_on if n > 0) > 1,
+                   'the %d push requests were served by the threads that own their connections, more than one of them: pushes per HTTP thread and query worker %s'
+                   % (sent['push'], pushed_on))
+        self.check(sum(continued_on) >= sent['push'] and sum(1 for n in per_thread(t1, ('run',), 'continuations') if n > 0) > 1,
+                   'the continuations of their runs ran on the run queue\'s workers (%s in this step; since the node started %s: more than one thread)'
+                   % (continued_on, per_thread(t1, ('run',), 'continuations')))
+        kept_on, answered_on = grown(('service', 'worker'), 'kept'), grown(('service', 'worker'), 'foreign')
+        stale = sum(grown(('service', 'worker'), 'foreignStale'))
+        self.check(sum(kept_on) >= sent['push'] and sum(answered_on) >= sent['push'] and sum(1 for n in answered_on if n > 0) > 1,
+                   'each push that waited for its block kept its socket on the thread that served it (%s) and was answered there by a message from the run that had the answer: operations of other threads done per thread %s (%d named a socket that had gone)'
+                   % (kept_on, answered_on, stale))
+        # (A section becomes the writer of the store's node-local root only
+        # if it touches a persistent node-local database; PUT /config writes
+        # session rows, so its sections publish without taking the root.)
+        self.check(others(t1, 'publishedSections') - others(t0, 'publishedSections') >= sent['write'],
+                   'the HTTP threads wrote the node-local databases themselves: of %d sections of theirs %d published and %d became the writer of the node-local root'
+                   % (others(t1, 'sections') - others(t0, 'sections'),
+                      others(t1, 'publishedSections') - others(t0, 'publishedSections'),
+                      others(t1, 'lockedSections') - others(t0, 'lockedSections')))
+        # What the thread that executes blocks still does because of HTTP,
+        # none of it a request's or a reply's work: r-transact's callbacks
+        # in block execution answer `wait_for=applied` with socketSend,
+        # which that thread gives to the HTTP thread as a message (the
+        # reply is made and written there); and it tells the HTTP thread
+        # that a run row was written (flag bits).
+        self.check(delta['forwardedSends'] >= sent['push'],
+                   'the answers to wait_for=applied left block execution as messages to the threads that have the sockets: %d sends and %d changes of flags forwarded for %d pushes (%d notifications of flag bits, %d operations of the chain itself)'
+                   % (delta['forwardedSends'], delta['forwardedFlags'], sent['push'], delta['flagPosts'], delta['chainCalls']))
+        behind = [(p, q) for p, q in answers['stamp'] if p >= 0 and q < p]
+        self.say('run-pool: a query sent at once after a push answered "applied" read a block older than the transaction\'s in %d of %d cases (gofractally/psibase#2357; the waiter is answered while its block is executed: not changed here)'
+                 % (len(behind), len(answers['stamp'])))
+
+        # ---- a one-use row presented by two connections at once ----
+        # x-http's `/unregister_server` looks a row up and erases it in one
+        # section, and answers 404 when it is not there: a row that can be
+        # taken once. Two connections ask for the same row at the same
+        # moment (both are connected before either sends), round after
+        # round; each is served by whichever HTTP thread or query worker
+        # has it, each section is the engine's transaction on the
+        # node-local root from that thread's own session. Exactly one of
+        # the two takes the row, every round.
+        self.say('run-pool: a one-use row presented by two connections at once')
+        gate_host = 'x-http.psibase.localhost'
+
+        def raw(method, target, body):
+            return ('%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n'
+                    % (method, target, gate_host, len(body))).encode() + body
+
+        def status_of(s):
+            data = b''
+            try:
+                while True:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+            finally:
+                s.close()
+            parts = data.split(b' ', 2)
+            return int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+
+        one_use_rounds = 80
+        outcomes = []
+        registered = 0
+        for r in range(one_use_rounds):
+            name = 'oneuse%d' % r
+            status, _, _ = http_request(a.socketpath, 'POST', '/register_server', host=gate_host,
+                                        body=json.dumps({'service': name, 'server': 'x-admin'}).encode(),
+                                        content_type='application/json')
+            registered += status == 200
+            conns = [open_stream(a.socketpath, 15) for _ in range(2)]
+            barrier = threading.Barrier(2)
+            got = [None, None]
+
+            def take(k, name=name, conns=conns, barrier=barrier, got=got):
+                request = raw('POST', '/unregister_server', json.dumps(name).encode())
+                barrier.wait(10)
+                conns[k].sendall(request)
+                got[k] = status_of(conns[k])
+            takers = [threading.Thread(target=take, args=(k,)) for k in range(2)]
+            for t in takers:
+                t.start()
+            for t in takers:
+                t.join(30)
+            outcomes.append(tuple(sorted(x or 0 for x in got)))
+        once = sum(1 for o in outcomes if o == (200, 404))
+        self.check(registered == one_use_rounds and once == one_use_rounds,
+                   'a row that can be taken once (x-http /unregister_server), asked for by two connections at the same moment, %d rounds: exactly one of the two took it in %d (%d rows registered; the other outcomes: %s)'
+                   % (one_use_rounds, once, registered, sorted(set(o for o in outcomes if o != (200, 404)))[:6]))
+
+        # ---- a public app's page, for a visitor with no session ----
+        # With the identity gate on, a visitor who is not signed in is sent
+        # to sign in (a page load) or refused (anything else), unless the
+        # app made itself public (`http::setPublic`): then its pages are
+        # served to whoever comes. Two sites with the same page, one public.
+        self.say('run-pool: a public app\'s page for a visitor with no session')
+
+        def visit(app, navigate):
+            s = open_stream(a.socketpath, 15)
+            try:
+                head = 'GET /index.html HTTP/1.1\r\nHost: %s.psibase.localhost\r\nConnection: close\r\n' % app
+                if navigate:
+                    head += 'Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nAccept: text/html\r\n'
+                s.sendall(head.encode() + b'\r\n')
+                data = b''
+                while True:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+            finally:
+                s.close()
+            head, _, rest = data.partition(b'\r\n\r\n')
+            lines = head.decode('latin-1').split('\r\n')
+            fields = {line.partition(':')[0].strip().lower(): line.partition(':')[2].strip() for line in lines[1:]}
+            return (int(lines[0].split(' ')[1]) if len(lines[0].split(' ')) > 1 else 0), fields, rest
+
+        def gate(required):
+            status, _, _ = http_request(a.socketpath, 'PUT', '/identity_gate', host=gate_host,
+                                        body=json.dumps({'required': required}).encode(), content_type='application/json')
+            return status
+        for account in ('alice', 'bob'):
+            self.step('%s stores a page' % account,
+                      lambda account=account: a.push_action(account, 'sites', 'storeSys',
+                                                            {'path': '/index.html', 'contentType': 'text/html', 'contentEncoding': None,
+                                                             'content': ('%s home' % account).encode().hex()}), required=True)
+        self.step('alice makes its app public',
+                  lambda: a.push_action('alice', 'http', 'setPublic', {'isPublic': True}), required=True)
+        self.wait_blocks(a, 2)
+        open_gate = [visit(app, True) for app in ('alice', 'bob')]
+        gated = gate(True)
+        try:
+            public_page, public_fetch = visit('alice', True), visit('alice', False)
+            private_page, private_fetch = visit('bob', True), visit('bob', False)
+        finally:
+            ungated = gate(False)
+        self.check([(r[0], r[2]) for r in open_gate] == [(200, b'alice home'), (200, b'bob home')] and gated == 200 and ungated == 200,
+                   'two sites with a page each; the identity gate is turned on (status %s) and off again (%s)' % (gated, ungated))
+        self.check((public_page[0], public_page[2]) == (200, b'alice home') and (public_fetch[0], public_fetch[2]) == (200, b'alice home'),
+                   'with the gate on, the public app\'s page is served to a visitor with no session: a page load %s %r, a fetch %s %r'
+                   % (public_page[0], public_page[2][:40], public_fetch[0], public_fetch[2][:40]))
+        self.check(private_page[0] == 302 and '/sign-in.html?app=bob' in private_page[1].get('location', '')
+                   and private_fetch[0] == 401 and b'sign-in required' in private_fetch[2],
+                   'the same page of an app that is not public: the visitor is sent to sign in (%s, to %s) and a fetch is refused (%s %r)'
+                   % (private_page[0], private_page[1].get('location', '')[:90], private_fetch[0], private_fetch[2][:40]))
+
+        # ---- a request that is held and answered in lines ----
+        # x-signup's `/finalise`: the service has the sponsor sign the
+        # transaction that creates the account, hands it to the node, keeps
+        # the request's socket, and answers `application/x-ndjson` when the
+        # account exists: a line of status, then the line that says what
+        # became of it. The request is served by the thread that owns its
+        # connection; the answer is sent by another run (r-transact's
+        # callback, the timer), as a message to that thread. The lines
+        # arrive in order, whole, and the connection is not closed before
+        # the last one. Then six requests for one ticket at once, on six
+        # connections: they wait together, on whichever threads have them,
+        # and are all answered.
+        self.say('run-pool: a request that is held and answered in lines (x-signup /finalise)')
+        import base64
+        from hashlib import sha256
+        waiting_line = {'status': 'Waiting for the network to confirm'}
+        signup = {}
+
+        def signup_setup():
+            with a.put('/config', 'x-signup', json={'open': True, 'sponsor': 'sponsor1', 'dev_provider': True, 'providers': []}) as reply:
+                reply.raise_for_status()
+            with a.get('/sponsor', 'x-signup') as reply:
+                reply.raise_for_status()
+                pem = reply.json()['key']
+            der = base64.b64decode(''.join(line for line in pem.splitlines() if not line.startswith('-----')))
+            spec = {'key': der, 'seq': 0, 'verifier': None}
+            a.push_action('root', 'auth-sig', 'newAccount', {'name': 'sponsor1', 'owner': spec, 'active': spec})
+            deadline = time.time() + 30
+            while True:
+                with a.get('/sponsor', 'x-signup') as reply:
+                    reply.raise_for_status()
+                    if reply.json()['ready']:
+                        return
+                if time.time() > deadline:
+                    raise RuntimeError('the sponsor account is not ready')
+                time.sleep(0.25)
+
+        def new_ticket():
+            """A guest with the development provider's link, its ticket and
+            the ticket's cookie."""
+            key = psinode.PrivateKey()
+            exp = int(time.time()) + 60
+            message = ('psibase guest login\n%s\n%d' % (a.hostname, exp)).encode()
+            proof = {'key': key.spki_der().hex(), 'exp': exp, 'sig': key.sign_prehashed(sha256(message).digest()).hex()}
+            with a.post('/guest-login', 'transact', json=proof) as reply:
+                reply.raise_for_status()
+                auth = {'Authorization': 'Bearer ' + reply.json()['access_token']}
+            with a.post('/oauth/start', 'x-signup', json={'provider': 'dev', 'browser': '', 'resume': ''}, headers=auth) as reply:
+                reply.raise_for_status()
+            with a.post('/ticket', 'x-signup', json={}, headers=auth) as reply:
+                reply.raise_for_status()
+                cookie = [c for c in reply.raw.headers.getlist('Set-Cookie') if c.startswith('__Host-SIGNUP-T-')][0].split(';')[0]
+                return reply.json()['ticket'], cookie
+
+        def finalise(ticket, cookie, name):
+            """(lines, whole): the lines of the answer, and whether it came
+            whole: 200, ndjson, as many bytes as it said, ending a line."""
+            body = {'ticket': ticket, 'name': name,
+                    'owner': {'key': psinode.PrivateKey().spki_der().hex(), 'seq': 1},
+                    'active': {'key': psinode.PrivateKey().spki_der().hex(), 'seq': 2}}
+            headers = {'Origin': 'https://vault.%s' % a.hostname, 'Cookie': cookie}
+            began = time.time()
+            with a.post('/finalise', 'x-signup', json=body, headers=headers, timeout=60) as reply:
+                raw_body = reply.content
+                whole = (reply.status_code == 200 and reply.headers.get('Content-Type') == 'application/x-ndjson'
+                         and int(reply.headers.get('Content-Length', '-1')) == len(raw_body) and raw_body.endswith(b'\n'))
+                try:
+                    lines = [json.loads(line) for line in raw_body.decode().splitlines()]
+                except Exception:
+                    lines = [raw_body[:200].decode(errors='replace')]
+                return lines, whole, time.time() - began
+
+        f0 = threads(a)
+        self.step('x-signup creates accounts (a sponsor with the key x-keys holds for it)', signup_setup, required=True)
+        try:
+            ticket, cookie = new_ticket()
+            lines, whole, took = finalise(ticket, cookie, 'arrival001')
+        except Exception as e:
+            lines, whole, took = [repr(e)[:300]], False, 0
+        self.check(whole and lines == [waiting_line, {'created': True, 'account': 'arrival001'}],
+                   'a request that is held until its account exists (%.1f s) is answered whole, its lines in order and the last one there: %s'
+                   % (took, lines))
+        together = [None] * 6
+        try:
+            ticket, cookie = new_ticket()
+
+            def ask(k):
+                try:
+                    together[k] = finalise(ticket, cookie, 'arrival002' if k == 0 else 'arrival00%d' % (3 + k % 2))
+                except Exception as e:
+                    together[k] = ([repr(e)[:200]], False, 0)
+            askers = [threading.Thread(target=ask, args=(k,)) for k in range(len(together))]
+            askers[0].start()
+            time.sleep(0.05)
+            for t in askers[1:]:
+                t.start()
+            for t in askers:
+                t.join(90)
+        except Exception as e:
+            together = [([repr(e)[:200]], False, 0)] * 6
+        last = [(r[0][-1] if r and r[0] else None) for r in together]
+        self.check(all(r is not None and r[1] for r in together) and all(l == {'created': True, 'account': 'arrival002'} for l in last)
+                   and all(r[0][:-1] in ([], [waiting_line]) for r in together),
+                   'six requests for one ticket at once, on six connections, waited together and were all answered whole with the same last line: %s (the lines before it: %s)'
+                   % (last[0], sorted(set(len(r[0]) - 1 for r in together if r))))
+        f1 = threads(a)
+        held_on = [b - a_ for a_, b in zip(per_thread(f0, ('service', 'worker'), 'kept'), per_thread(f1, ('service', 'worker'), 'kept'))]
+        self.check(sum(held_on) >= 7 and all(f1['nodeThread'][k] == 0 for k in work),
+                   'the held requests kept their sockets on the threads that served them (%s per HTTP thread and query worker), and the thread that executes blocks ran nothing for them'
+                   % held_on)
+
+        # ---- the admin health stream ----
+        # A WebSocket of the node's own: the upgrade is served by the HTTP
+        # thread, the frames come from the sampler's thread. One record a
+        # second, their times never going back; the recorder turned off is
+        # said on the stream, which then goes on from memory.
+        self.say('run-pool: the admin health stream')
+        import struct
+        hs, status, rest = ws_upgrade(a.socketpath, host='x-admin.psibase.localhost', target='/native/admin/health/stream', timeout=15)
+        frames = ws_binary_frames(hs, rest, timeout=12)
+        kinds, times, record_size = [], [], None
+        began = time.time()
+        if status == 101:
+            for opcode, payload in frames:
+                if opcode != 2 or not payload:
+                    continue
+                kinds.append(payload[0])
+                if payload[0] == 1:
+                    record_size = len(payload) - 1
+                    times.append(struct.unpack_from('<Q', payload, 1)[0])
+                if len(times) >= 5 or time.time() - began > 30:
+                    break
+        took = time.time() - began
+        steps = [b - a_ for a_, b in zip(times, times[1:])]
+        self.check(status == 101 and kinds[:2] == [2, 3] and len(times) >= 5 and all(d == 1 for d in steps)
+                   and abs(times[-1] - time.time()) <= 3,
+                   'the health stream (status %s) sent the backfill, the segments and then one record a second: %d records of %s bytes in %.1f s, their times %s apart, the last %d s from now (frame kinds %s)'
+                   % (status, len(times), record_size, took, steps, int(abs((times[-1] if times else 0) - time.time())), kinds[:8]))
+        off_status, _, off_body = http_request(a.socketpath, 'PUT', '/native/admin/health/recorder', host='x-admin.psibase.localhost',
+                                               body=b'{"enabled":false}', content_type='application/json')
+        notice, after = None, []
+        began = time.time()
+        if status == 101:
+            for opcode, payload in frames:
+                if opcode != 2 or not payload:
+                    continue
+                if payload[0] == 4 and notice is None:
+                    notice = payload[1:]
+                elif payload[0] == 1 and notice is not None:
+                    after.append(struct.unpack_from('<Q', payload, 1)[0])
+                if len(after) >= 3 or time.time() - began > 30:
+                    break
+        self.check(off_status == 200 and notice == b'recorder off' and len(after) >= 3
+                   and all(b - a_ == 1 for a_, b in zip(after, after[1:])) and (not times or after[0] >= times[-1]),
+                   'the recorder turned off (status %s, %s) is said on the stream (%r), which goes on: %d more records, a second apart, none before the last one seen'
+                   % (off_status, off_body[:60], notice, len(after)))
+        hs.close()
+        on_status, _, _ = http_request(a.socketpath, 'PUT', '/native/admin/health/recorder', host='x-admin.psibase.localhost',
+                                       body=b'{"enabled":true}', content_type='application/json')
+        self.check(on_status == 200, 'the recorder is turned on again (status %s)' % on_status)
+
+        # ---- the sections of the node-local databases (measurements) ----
+        # Diagnostic: who opened sections and what they wrote, how deep
+        # they nested, how long a thread was the writer of the node-local
+        # root and how long it waited to become it, since the node started
+        # (gofractally/psibase#2276, #2277).
+        sections = unix_get(a.socketpath, '/native/admin/rs/sections')
+        t2 = threads(a)
+        self.report['sections'] = sections
+        kinds_of = lambda name: ('block thread' if name == 'main' else 'HTTP thread' if name == 'psinode-rs-http'
+                                 else 'run workers' if name.startswith('run-') else 'query workers' if name.startswith('query')
+                                 else 'service threads' if name.startswith('http') or name.startswith('service') else name)
+        groups = {}
+        for t in sections['threads']:
+            g = groups.setdefault(kinds_of(t['thread']), {'hold': [0] * len(t['hold']['buckets']), 'wait': [0] * len(t['wait']['buckets']),
+                                                           'holdMax': 0, 'waitMax': 0, 'depth': [0] * len(t['depth']), 'maxDepth': 0,
+                                                           'services': {}, 'names': set()})
+            g['names'].add(t['thread'])
+            for which, key in (('hold', 'holdMax'), ('wait', 'waitMax')):
+                g[which] = [x + y for x, y in zip(g[which], t[which]['buckets'])]
+                g[key] = max(g[key], t[which]['maxNs'])
+            if t['longestHold']['ns'] >= g.setdefault('longest', {'ns': 0})['ns']:
+                g['longest'] = t['longestHold']
+            g['loading'] = [x + y for x, y in zip(g.get('loading', [0, 0]), [t['holdsLoadingModules'], t['moduleLoadNsInHolds']])]
+            # the memory databases (session, nativeSession): how long the
+            # thread was their writer, waited to become it, and held the
+            # published maps for writing while it applied its changes
+            for which in ('memoryHold', 'memoryWait', 'memoryApply'):
+                m = g.setdefault(which, {'buckets': [0] * len(t[which]['buckets']), 'max': 0})
+                m['buckets'] = [x + y for x, y in zip(m['buckets'], t[which]['buckets'])]
+                m['max'] = max(m['max'], t[which]['maxNs'])
+            g['depth'] = [x + y for x, y in zip(g['depth'], t['depth'])]
+            g['maxDepth'] = max(g['maxDepth'], t['maxDepth'])
+            for row in t['services']:
+                into = g['services'].setdefault(row['service'], [0] * 6)
+                for k, field in enumerate(('opened', 'noWrite', 'persistent', 'memory', 'aborted', 'tookRoot')):
+                    into[k] += row[field]
+
+        def quantile(buckets, q):
+            total = sum(buckets)
+            if not total:
+                return 0
+            rank, seen = max(1, int(total * q + 0.999999)), 0
+            for i, n in enumerate(buckets):
+                seen += n
+                if seen >= rank:
+                    return 1 << i
+            return 1 << len(buckets)
+        all_services, all_depth, max_depth = {}, None, 0
+        for name, g in sorted(groups.items()):
+            self.say('sections, %s (%s): writer of the node-local root %d times, held < %d us median, < %d us p99, %.3f ms max; waited for it < %d us median, < %d us p99, %.3f ms max'
+                     % (name, ', '.join(sorted(g['names']))[:60], sum(g['hold']), quantile(g['hold'], 0.5), quantile(g['hold'], 0.99), g['holdMax'] / 1e6,
+                        quantile(g['wait'], 0.5), quantile(g['wait'], 0.99), g['waitMax'] / 1e6))
+            lh = g['longest']
+            self.say('sections, %s: its longest hold of the node-local root, %.3f ms, began in a section of %s%s; of it %.3f ms loading %d modules, %.3f ms making %d instances, %.3f ms waiting for the memory databases, %.3f ms in the publication; in all %d holds loaded a module (%.3f ms)'
+                     % (name, lh['ns'] / 1e6, lh.get('service'), '',
+                        lh.get('moduleNs', 0) / 1e6, lh.get('moduleLoads', 0), lh.get('instantiateNs', 0) / 1e6, lh.get('instantiations', 0),
+                        lh.get('memoryWaitNs', 0) / 1e6, lh.get('commitNs', 0) / 1e6, g['loading'][0], g['loading'][1] / 1e6))
+            self.say('sections, %s: writer of the memory databases %d times, held < %d us median, < %d us p99, %.3f ms max; waited < %d us median, < %d us p99, %.3f ms max; published maps locked for writing %d times, < %d us p99, %.3f ms max'
+                     % (name, sum(g['memoryHold']['buckets']), quantile(g['memoryHold']['buckets'], 0.5), quantile(g['memoryHold']['buckets'], 0.99), g['memoryHold']['max'] / 1e6,
+                        quantile(g['memoryWait']['buckets'], 0.5), quantile(g['memoryWait']['buckets'], 0.99), g['memoryWait']['max'] / 1e6,
+                        sum(g['memoryApply']['buckets']), quantile(g['memoryApply']['buckets'], 0.99), g['memoryApply']['max'] / 1e6))
+            all_depth = g['depth'] if all_depth is None else [x + y for x, y in zip(all_depth, g['depth'])]
+            max_depth = max(max_depth, g['maxDepth'])
+            for service, n in g['services'].items():
+                into = all_services.setdefault(service, [0] * 6)
+                for k in range(6):
+                    into[k] += n[k]
+        self.say('sections, nesting: deepest %d; sections opened at depth 1, 2, ...: %s' % (max_depth, (all_depth or [])[1:max_depth + 1]))
+        for service, n in sorted(all_services.items(), key=lambda kv: -kv[1][0])[:8]:
+            self.say('sections of %s: %d opened; became the writer of the node-local root %d (%d of them wrote nothing to it); committed with no write %d, wrote the persistent root %d, wrote session rows %d (of which with the persistent root: counted in both), left without a commit %d'
+                     % (service, n[0], n[5], n[5] - n[2], n[1], n[2], n[3], n[4]))
+        self.check(max_depth >= 1 and sum(all_depth or []) > 0 and 'main' in [t['thread'] for t in sections['threads']],
+                   'the node counts its sections by thread and service (deepest nesting %d; %d threads reported)' % (max_depth, len(sections['threads'])))
+        # Nothing of the steps above ran on the thread that executes blocks.
+        self.check(all(t2['nodeThread'][k] == 0 for k in work),
+                   'after the one-use rounds and the health stream the thread that executes blocks has still run nothing for HTTP (%s)'
+                   % ', '.join('%s %d' % (k, t2['nodeThread'][k]) for k in work))
 
         # ---- the time limit on a worker ----
         self.say('run-pool: an endless loop on a worker')
@@ -1946,14 +2583,42 @@ class Live(cc.Capture):
                    'SIGTERM with %d run in flight on a worker: the node exited with status %s in %.2f s' % (flying, code, took))
         log_len = len(self.node_log(a))
         a.start()
+        # ---- the entering page, the first request of a new process ----
+        # A visitor's first request on an app's host is the page the gate
+        # sends them to, `/common/enter?path=...` (common-api). Asked here
+        # as the very first request the started node gets (no thread has
+        # loaded a module yet), then once on each of eight more connections.
+        self.say('run-pool: /common/enter as the first request after a start')
+
+        def entering(path):
+            deadline = time.time() + 60
+            while True:
+                try:
+                    return http_request(a.socketpath, 'GET', '/common/enter?path=' + path, host='explorer.psibase.localhost', timeout=60)
+                except (ConnectionError, FileNotFoundError, socket.timeout) as e:
+                    # (not listening yet: no request was made)
+                    if time.time() > deadline:
+                        return 0, {}, repr(e).encode()
+                    time.sleep(0.05)
+        first = entering('%2Ftokens%3Fa%3D1')
+        more = [entering('%2Ftokens%3Fa%3D1') for _ in range(8)]
+        page = first[2].decode(errors='replace')
+        self.check(first[0] == 200 and first[1].get('content-type', '').startswith('text/html') and first[1].get('cache-control') == 'no-store'
+                   and int(first[1].get('content-length', '-1')) == len(first[2])
+                   and 'data-root="psibase.localhost" data-app="explorer" data-path="/tokens?a=1"' in page
+                   and page.startswith('<!doctype html>') and page.endswith('<script src="/common/enter.js"></script></body></html>'),
+                   'the first request a started node gets, /common/enter on an app\'s host, is answered with the entering page for that app and path (status %s, %s, %d bytes: %s)'
+                   % (first[0], first[1].get('content-type'), len(first[2]), page[max(page.find('<body'), 0):][:90]))
+        self.check(all(r[0] == 200 and r[2] == first[2] for r in more),
+                   'and with the same page on each of 8 more connections (%s)' % sorted(set(r[0] for r in more)))
         self.step('blocks after the restart', lambda: self.wait_blocks(a, 3, timeout=60), required=True)
         after = []
         step, packed = transfer(a, i, 'after the restart')
         push(a, step, packed, after)
         p4 = pool(a)
-        self.check(applied(after[0]) and p4['threads'] == 2 and p4['refused'] == 0,
-                   'after the restart the node produces and a transfer is applied through its workers (%d runs on workers, %d refused)'
-                   % (p4['dispatched'], p4['refused']))
+        self.check(applied(after[0]) and p4['threads'] == 2,
+                   'after the restart the node produces and a transfer is applied through its workers (%d runs on workers)'
+                   % p4['dispatched'])
         code, took = stop(a)
         self.check(code == 0, 'the node with 2 workers stops on SIGTERM (status %s, %.2f s)' % (code, took))
         complaints = [line for line in self.rs_complaints(a) if 'run queue' in line or 'worker' in line]
@@ -1975,9 +2640,9 @@ class Live(cc.Capture):
             step, packed = transfer(b, k, 'at once')
             push(b, step, packed, serial)
         q1 = pool(b)
-        self.check(all(applied(e) for e in serial) and q1['maxInFlight'] == 1 and q1['refused'] == 0
+        self.check(all(applied(e) for e in serial) and q1['maxInFlight'] == 1
                    and q1['workers'][0]['executed'] > q0['workers'][0]['executed'],
-                   'with one worker %d transfers pushed one at a time were all applied; the worker executed %d runs, never more than one in flight, none refused'
+                   'with one worker %d transfers pushed one at a time were all applied; the worker executed %d runs, never more than one in flight'
                    % (len(serial), q1['workers'][0]['executed'] - q0['workers'][0]['executed']))
         # ---- a worker that cannot start a run; a run that panics ----
         # (PSINODE_RS_RUN_FAULT: test only, in a node built with the
@@ -2023,7 +2688,7 @@ class Live(cc.Capture):
         step, packed = transfer(b, count + 7, 'after the panic')
         push(b, step, packed, again)
         q3 = pool(b)
-        self.check(applied(again[0]) and q3['threads'] == 1 and q3['refused'] == 0,
+        self.check(applied(again[0]) and q3['threads'] == 1,
                    'started again, the node produces and a transfer is applied through its worker')
         serial_all = serial + held + again
         code, took = stop(b)

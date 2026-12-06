@@ -268,7 +268,7 @@ class SockBench(tps_bench.Bench):
         for kind in ('service', 'worker'):
             b = [t for t in before['server']['threads'] if t['kind'] == kind]
             x = [t for t in after['server']['threads'] if t['kind'] == kind]
-            for key in ('requests', 'executed', 'execNs', 'toWorker', 'toNode', 'needsNode', 'restarts', 'timeouts',
+            for key in ('requests', 'executed', 'execNs', 'toWorker', 'toNode', 'effects', 'restarts', 'timeouts',
                         'busy', 'overruns', 'cutOff', 'lockedSections', 'publishedSections', 'directWrites'):
                 out['%s_%s' % (kind, key)] = sum(t[key] for t in x) - sum(t[key] for t in b)
             out['%s_max_away_us' % kind] = max([t['maxAwayNs'] for t in x] + [0]) / 1000.0
@@ -334,10 +334,10 @@ class SockBench(tps_bench.Bench):
             self.note('  per request executed (%d): %s' % (n, json.dumps(result['locks'])))
         if result['threads']:
             t = result['threads']
-            self.note('  threads: service executed %s (by thread %s), to worker %d, to node %d, needs node %d, restarts %d, timeouts %d, busy %d; longest away %.0f us; worker executed %d; node thread: %d requests, %d locked sections, %d publications'
+            self.note('  threads: service executed %s (by thread %s), to worker %d, to node %d, finished where they ran for what they changed %d, restarts %d, timeouts %d, busy %d; longest away %.0f us; worker executed %d; node thread: %d requests, %d locked sections, %d publications'
                       % (str(t['service_executed']) + ' run times ' + json.dumps(t.get('service_times')) + ' share over (us) ' + json.dumps(t.get('service_share_over_us')) + ' module misses ' + str(t['service_moduleMisses']),
                          t['service_executed_by_thread'], t['service_toWorker'], t['service_toNode'],
-                         t['service_needsNode'], t['service_restarts'], t['service_timeouts'], t['service_busy'],
+                         t['service_effects'], t['service_restarts'], t['service_timeouts'], t['service_busy'],
                          t['service_max_away_us'], t['worker_executed'], t['node_thread_requests'],
                          t['node_thread_locked_sections'], t['node_thread_published_sections']))
         lat = result['latency']

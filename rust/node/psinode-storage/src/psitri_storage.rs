@@ -453,7 +453,11 @@ fn foreign() -> Error {
 /// C++ `native`: writer side, continue from a root. The shared reference
 /// makes every edit copy-on-write, so readers of the root never see a change.
 fn native(state: &Arc<State>, r: &SharedRoot) -> Result<engine::Tree> {
-    let writer = state.writer()?;
+    native_of(state, state.writer()?, r)
+}
+
+/// [`native`] through the engine session of the thread that edits.
+fn native_of(state: &Arc<State>, writer: &engine::WriteSession, r: &SharedRoot) -> Result<engine::Tree> {
     match &r.0 {
         None => Ok(writer.create_temporary_tree()?),
         Some(root) => {
@@ -467,7 +471,7 @@ fn native(state: &Arc<State>, r: &SharedRoot) -> Result<engine::Tree> {
 
 /// C++ `publishable`.
 fn publishable(state: &Arc<State>, tree: engine::Tree) -> Result<SharedRoot> {
-    Ok(retain(state, state.writer()?.share(tree)))
+    Ok(retain(state, tree.share()))
 }
 
 /// C++ `database_view`: one logical view of a store: what it last published
@@ -479,6 +483,10 @@ struct DatabaseView {
     top: Mutex<SharedRoot>,
     local: Mutex<SharedRoot>,
     publish: bool,
+    /// A view that publishes nothing (a clone) has no root of the engine
+    /// to be the writer of: this stands for the local root's one writer
+    /// there. A clone belongs to the thread that made it.
+    local_writer: AtomicBool,
 }
 
 /// C++ `readValue`: the value under the cursor, or the roots of the root list
@@ -716,12 +724,30 @@ impl Delta {
 #[derive(Clone)]
 pub struct ReadSession {
     view: Arc<DatabaseView>,
-    reader: engine::ReadSession,
+    reader: SessionReader,
+}
+
+/// What a session reads through. A thread that is not the store's opener
+/// has one engine session for everything it does (one of the store's 64
+/// slots per thread): it is a write session, which reads as well.
+#[derive(Clone)]
+enum SessionReader {
+    Read(engine::ReadSession),
+    Write(engine::WriteSession),
+}
+
+impl SessionReader {
+    fn borrow_cursor(&self, tree: &engine::SharedTree) -> std::result::Result<engine::Cursor, psitri::Error> {
+        match self {
+            SessionReader::Read(session) => session.borrow_cursor(tree),
+            SessionReader::Write(session) => session.adopt(tree).snapshot_cursor(),
+        }
+    }
 }
 
 impl ReadSession {
     /// C++ `reading`: a read on the caller's thread through its reader.
-    fn reading<T>(&self, function: impl FnOnce(&engine::ReadSession) -> Result<T>) -> Result<T> {
+    fn reading<T>(&self, function: impl FnOnce(&SessionReader) -> Result<T>) -> Result<T> {
         accounting::check()?;
         let result = function(&self.reader)?;
         accounting::check()?;
@@ -936,9 +962,14 @@ impl ReadSession {
 #[derive(Clone)]
 pub struct WriteSession {
     read: ReadSession,
-    /// A session of a thread that is not the store's writer
-    /// ([`Database::start_thread_session`]): it reads, and refuses to write.
+    /// A session of a thread that is not the store's opener
+    /// ([`Database::start_thread_session`]): it edits trees and the local
+    /// root through an engine write session of its own, and does not
+    /// publish the top root (the chain is the opener's).
     detached: bool,
+    /// The thread's own engine write session, on a thread that is not the
+    /// opener's (whose is the store's, `State::writer`).
+    own: Option<engine::WriteSession>,
 }
 
 impl std::ops::Deref for WriteSession {
@@ -973,19 +1004,34 @@ impl WriteSession {
     fn state(&self) -> &Arc<State> {
         &self.read.view.state
     }
-    /// Whether this session may write: the store is writable and the session
-    /// is the writer's.
+    /// Whether this session may edit trees and the local root.
     fn writable(&self) -> Result<()> {
+        self.read.view.state.writable()
+    }
+    /// Whether this session may publish the top root: it is the session of
+    /// the thread that opened the store.
+    fn chain_writable(&self) -> Result<()> {
         if self.detached {
             return Err(Error::runtime(
-                "this session only reads: the store is written by the thread that opened it",
+                "this session does not publish the chain: the top root is written by the thread that opened the store",
             ));
         }
         self.read.view.state.writable()
     }
-    /// Not in the C++: whether this is a session of a thread that only reads.
+    /// Not in the C++: whether this is the session of a thread that did not
+    /// open the store (it writes the node-local root, not the chain's).
     pub fn is_detached(&self) -> bool {
         self.detached
+    }
+    /// The engine session this one writes through: the thread's own.
+    fn engine(&self) -> Result<&engine::WriteSession> {
+        match &self.own {
+            Some(own) => {
+                self.read.view.state.writable()?;
+                Ok(own)
+            }
+            None => self.read.view.state.writer(),
+        }
     }
     /// One edit of `source`: continue from it, change it, make the result a
     /// root.
@@ -996,10 +1042,9 @@ impl WriteSession {
     ) -> Result<SharedRoot> {
         let state = self.state();
         self.writable()?;
+        let writer = self.engine()?;
         state.invoke(|| {
-            let mut edit = state
-                .writer()?
-                .start_write_transaction(native(state, source)?)?;
+            let mut edit = writer.start_write_transaction(native_of(state, writer, source)?)?;
             change(&mut edit)?;
             publishable(state, edit.get_tree()?)
         })
@@ -1012,7 +1057,7 @@ impl WriteSession {
     /// the database's durability says, and stamps it with the identity.
     pub fn set_top_root(&self, source: SharedRoot) -> Result<()> {
         let state = self.state();
-        self.writable()?;
+        self.chain_writable()?;
         let updated = self.edit(&source, |edit| Ok(edit.upsert(IDENTITY_KEY, IDENTITY)?))?;
         // (C++: accounting::Publication from here to the end)
         if self.read.view.publish {
@@ -1026,27 +1071,73 @@ impl WriteSession {
         Ok(())
     }
     /// A second published root for node-local state. Publishing it never
-    /// flushes and never touches the top root. After a power loss it is the
-    /// newest version that reached the disk whole, which may be older than
-    /// the top root.
+    /// touches the top root. It is published in the engine's transaction
+    /// on that root and in no other way ([`WriteSession::begin_local`],
+    /// [`WriteSession::commit_local`]).
     pub fn get_local_root(&self) -> SharedRoot {
         locked(&self.read.view.local).clone()
     }
-    pub fn set_local_root(&self, source: SharedRoot) -> Result<()> {
+
+    /// Becomes the one writer of the node-local root
+    /// (gofractally/psibase#2276): the engine's transaction on that root,
+    /// from this thread's own session. **Waits** while a transaction of
+    /// another thread is the root's writer; that wait is the only lock the
+    /// node-local databases have. `Ok(None)`: the root's writer is a
+    /// transaction this thread itself holds.
+    ///
+    /// Which root holds a node-local database is [`local_root_of`].
+    pub fn begin_local(&self) -> Result<Option<LocalTransaction>> {
         let state = self.state();
         self.writable()?;
-        if self.read.view.publish {
+        let view = self.read.view.clone();
+        if !view.publish {
+            // A clone publishes nothing and is its thread's own.
+            if view.local_writer.swap(true, Ordering::Acquire) {
+                return Ok(None);
+            }
+            return Ok(Some(LocalTransaction { view, tx: None, ended: false }));
+        }
+        let writer = self.engine()?;
+        let tx = match state.invoke(|| Ok(writer.start_transaction(local_root_of(0))))? {
+            Ok(tx) => tx,
+            // "The root's writer is a transaction the calling thread
+            // started": the engine refuses at once.
+            Err(psitri::Error::InvalidArgument(_)) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Some(LocalTransaction { view, tx: Some(tx), ended: false }))
+    }
+    /// Publishes `source` as the node-local root and ends the transaction
+    /// (the root has no writer afterwards). In a store opened with a sync
+    /// mode the commit is flushed as that mode says.
+    pub fn commit_local(&self, mut local: LocalTransaction, source: SharedRoot) -> Result<()> {
+        let state = self.state();
+        if !Arc::ptr_eq(&local.view, &self.read.view) {
+            return Err(foreign());
+        }
+        self.read.own(&source)?;
+        if let Some(mut tx) = local.tx.take() {
+            let writer = self.engine()?;
             state.invoke(|| {
-                // Published, never flushed: it becomes durable with the next
-                // flushed publication of the top root.
-                Ok(state
-                    .writer()?
-                    .set_root(LOCAL_ROOT_INDEX, &native(state, &source)?)?)
+                tx.primary().set_root(native_of(state, writer, &source)?)?;
+                // The one place a node-local section is committed: the
+                // engine's ordinary commit, which applies the store's
+                // configured sync policy (a flush per commit at `flush` /
+                // `full`; nothing at the default `none`). The engine's
+                // rule is that a commit has the durability of the level it
+                // was made with: one made with sync `none` is not made
+                // durable by a later flushing commit. So this does not
+                // simply become `commit(none)` when the pinned engine's
+                // commit takes a sync override: which node-local commits
+                // may skip the flush at `flush` / `full` is the owner's
+                // decision about which rows must survive a power loss
+                // (psinode/NOTES.md, "What the persistent node-local
+                // databases hold").
+                Ok(tx.commit()?)
             })?;
-        } else {
-            self.read.own(&source)?;
         }
         *locked(&self.read.view.local) = source;
+        local.end();
         Ok(())
     }
     /// C++ `upsert(root&, key, value)`.
@@ -1066,18 +1157,18 @@ impl WriteSession {
         }
         let state = self.state();
         self.writable()?;
+        let writer = self.engine()?;
         *source = state.invoke(|| {
-            let writer = state.writer()?;
             let mut list = writer.start_write_transaction(writer.create_temporary_tree()?)?;
             list.upsert(COUNT_KEY, &index_key(roots.len() as u32))?;
             for (i, root) in roots.iter().enumerate() {
                 accounting::check()?;
                 if !root.is_null() {
-                    list.upsert_subtree(&index_key(i as u32), &native(state, root)?)?;
+                    list.upsert_subtree(&index_key(i as u32), &native_of(state, writer, root)?)?;
                 }
             }
             let list = list.get_tree()?;
-            let mut edit = writer.start_write_transaction(native(state, source)?)?;
+            let mut edit = writer.start_write_transaction(native_of(state, writer, source)?)?;
             edit.upsert_subtree(key, &list)?;
             publishable(state, edit.get_tree()?)
         })?;
@@ -1108,8 +1199,9 @@ impl WriteSession {
         self.read.own(source)?;
         // One edit for all of it: each node on the way to a changed key is
         // copied once, however many of the keys below it changed.
+        let writer = self.engine()?;
         *source = state.invoke(|| {
-            let tree = apply_view(state.writer()?, native(state, source)?, &pending)?;
+            let tree = apply_view(writer, native_of(state, writer, source)?, &pending)?;
             publishable(state, tree)
         })?;
         Ok(())
@@ -1117,6 +1209,48 @@ impl WriteSession {
     /// Fails on a read-only database.
     pub fn require_writable(&self) -> Result<()> {
         self.writable()
+    }
+}
+
+/// Which engine root holds a node-local database. All of them are under
+/// one root today ([`LOCAL_ROOT_INDEX`]), so that a section that changes
+/// several of them is one transaction; the choice is made here and nowhere
+/// else.
+pub const fn local_root_of(_database: u32) -> u32 {
+    LOCAL_ROOT_INDEX
+}
+
+/// A thread's hold on the node-local root as its one writer
+/// ([`WriteSession::begin_local`]). Ended by [`WriteSession::commit_local`];
+/// dropped, the root is as it was. Stays on its thread (the engine's
+/// transaction does).
+pub struct LocalTransaction {
+    view: Arc<DatabaseView>,
+    tx: Option<engine::Transaction>,
+    ended: bool,
+}
+
+impl LocalTransaction {
+    fn end(&mut self) {
+        if !self.ended {
+            self.ended = true;
+            // (dropping the engine's transaction aborts it)
+            self.tx = None;
+            if !self.view.publish {
+                self.view.local_writer.store(false, Ordering::Release);
+            }
+        }
+    }
+    /// The node-local root as committed: what this transaction started
+    /// from (nobody else can have published since).
+    pub fn root(&self) -> SharedRoot {
+        locked(&self.view.local).clone()
+    }
+}
+
+impl Drop for LocalTransaction {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -1509,6 +1643,7 @@ impl Database {
                     top: Mutex::new(top),
                     local: Mutex::new(local),
                     publish: true,
+                    local_writer: AtomicBool::new(false),
                 }),
             })
         })();
@@ -1545,6 +1680,7 @@ impl Database {
                 top: Mutex::new(locked(&self.view.top).clone()),
                 local: Mutex::new(locked(&self.view.local).clone()),
                 publish: false,
+                local_writer: AtomicBool::new(false),
             }),
         }
     }
@@ -1567,9 +1703,10 @@ impl Database {
         WriteSession {
             read: ReadSession {
                 view: self.view.clone(),
-                reader: self.own_reader(),
+                reader: SessionReader::Read(self.own_reader()),
             },
             detached: false,
+            own: None,
         }
     }
     /// C++ `start_owned_writer()`. See [`OwnedWriter`].
@@ -1584,7 +1721,7 @@ impl Database {
     pub fn start_read_session(&self) -> ReadSession {
         ReadSession {
             view: self.view.clone(),
-            reader: self.own_reader(),
+            reader: SessionReader::Read(self.own_reader()),
         }
     }
     /// Not in the C++ (which keeps a reader per thread behind `threadReader`
@@ -1596,12 +1733,20 @@ impl Database {
     /// because that is what the database layer holds; make one per thread
     /// and keep it, do not make one per request.
     pub fn start_thread_session(&self) -> Result<WriteSession> {
+        let state = &self.view.state;
+        let (reader, own) = if state.readonly {
+            (SessionReader::Read(state.engine()?.start_read_session()?), None)
+        } else {
+            let own = state.engine()?.start_write_session()?;
+            (SessionReader::Write(own.clone()), Some(own))
+        };
         Ok(WriteSession {
             read: ReadSession {
                 view: self.view.clone(),
-                reader: self.view.state.engine()?.start_read_session()?,
+                reader,
             },
             detached: true,
+            own,
         })
     }
     /// Unknown: the engine has no pressure signal.

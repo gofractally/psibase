@@ -1395,6 +1395,15 @@ instances of a thread; a tick of every engine);
 
 ### Where a request runs
 
+*(Superseded on 2026-12-06: no run ends "needs the node thread" any more,
+and a pushed transaction is served by the thread that owns its connection.
+A request's socket lives on the thread that served it, also when the
+service keeps it; another thread's service reaches it by message; a run is
+started again elsewhere only while nothing of it has left its thread.
+`threads.rs` (the head of the file) and `../psinode/NOTES.md`, "HTTP off
+the node thread, stage 2d", say how. What follows is phase 2 as it was
+built.)*
+
 ```
             accept                               reply (ring)
  acceptor ----ring----> service thread i <---------------------- query worker j

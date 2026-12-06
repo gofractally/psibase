@@ -63,6 +63,12 @@ impl Events {
         Box::new(move |connection| events.borrow_mut().push_back(Event::Add(connection)))
     }
 
+    /// C++ `add_connection(conn)`, for a connection that is announced to
+    /// the loop itself (`crate::http::RemoteConnection`).
+    pub fn add(&self, connection: Rc<dyn ConnectionBase>) {
+        self.0.borrow_mut().push_back(Event::Add(connection));
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.borrow().is_empty()
     }

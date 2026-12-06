@@ -434,7 +434,9 @@ fn sections_nest_commit_and_abort() {
 
     first.checkout_subjective().unwrap();
     put_at(&first, b"a", b"first");
-    // the lock is held: another writer's section cannot start on this thread
+    // this thread is the root's writer through the first section: a
+    // second section on the same thread cannot start (it would wait for
+    // its own thread)
     assert_eq!(
         message(second.checkout_subjective()),
         "the node-local database was written directly inside a section that is writing it"

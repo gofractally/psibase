@@ -6,53 +6,44 @@
 //!
 //! * The **node thread** owns the run queue (`psinode_native::run_queue`):
 //!   it takes the next row, and if the row is for a worker and a worker is
-//!   free it gives the row to that worker ([`RunPool::dispatch`]). When the
-//!   result comes back ([`crate::node::Node::run_done`], a job of the
-//!   node's queue like any other) it runs the row's continuation, which
-//!   writes node-local rows and answers sockets. With every worker busy
-//!   such a row waits in the queue, as in the C++ when every thread of the
-//!   pool is busy; `rpc` rows and the timer run on the node thread whole.
+//!   free it gives the row to that worker ([`RunPool::dispatch`]). With
+//!   every worker busy such a row waits in the queue, as in the C++ when
+//!   every thread of the pool is busy; `rpc` rows and the timer run on the
+//!   node thread whole. When a worker says that a row has ended
+//!   ([`crate::node::Node::run_done`], a job of the node's queue) the row
+//!   is no longer marked running and the worker is free.
 //! * A **worker** (`run-N`; as many as `service-threads`, at most
 //!   [`MAX_RUN_WORKERS`]: the C++ pool has `service-threads` of them) has
 //!   the equipment of a query worker ([`LocalExec`]): a database handle
-//!   attached to the store with a read session and readers of the published
+//!   attached to the store with a session and readers of the published
 //!   head and node-local databases of its own, a system context, a module
 //!   cache over the process's loaded modules, and a time budget. It runs
-//!   the row's action on the head it reads when the run starts
-//!   (`run_queue::run_action`) and posts the trace and the token to the
-//!   node thread. A head that is replaced meanwhile stays alive for the run
-//!   (the worker's reader holds it); the result is delivered whatever the
-//!   head is by then, as in the C++.
+//!   the row's action on the head it reads when the run starts and then,
+//!   as a thread of the C++ pool does, the row's continuation
+//!   (`run_queue::run_row`): r-transact's records and the row's removal,
+//!   in sections of the worker's own, and the answer to a client that
+//!   waits, which is a message to the thread that has its socket.
 //!
 //! # What crosses threads, and how
 //!
 //! One ring per worker carries the row to it (single producer: the node
 //! thread; single consumer: the worker; capacity 1, since the node thread
-//! gives a worker a row only when it has none). The result returns through
-//! the node's job queue ([`crate::node::Executor`]), which is what wakes
-//! the node's loop. No lock is taken per run by either side, and nothing is
-//! shared between two workers. A worker with nothing to do parks; the node
-//! thread unparks it when it pushed a row.
+//! gives a worker a row only when it has none). "The row has ended"
+//! returns through the node's job queue ([`crate::node::Executor`]), which
+//! is what wakes the node's loop, with the flags of the rows the node acts
+//! on that the continuation wrote (a run it posted). No lock is taken per
+//! run by either side, and nothing is shared between two workers. A worker
+//! with nothing to do parks; the node thread unparks it when it pushed a
+//! row.
 //!
-//! # What a run on a worker can touch
+//! # What an action on a worker can touch
 //!
 //! Nothing outside its thread. Changes of the chain's state are kept aside
-//! in the worker's `Database` and dropped with it (as on the node thread: a
-//! speculative run never writes to the store). The node-local databases of
-//! a speculative run are empty ones of its own
-//! (`checkout_empty_subjective`); what it writes there is kept aside in the
-//! worker's `Database` too and dropped. A proof reads no database. The
-//! worker's socket set has only its own log socket, whose records are held
-//! and written when the run's result is used.
-//!
-//! Anything else a thread that is not the node thread cannot do needs a
-//! node-local service, and a speculative or verify run cannot reach one
-//! (`psinode-native`, `run_queue.rs`, "What a run on a worker cannot do",
-//! has the list and the argument). Which thread runs a row is decided by
-//! the row's mode before it starts: **no run starts on a worker and
-//! finishes on the node thread**. A run that tries one of those things
-//! fails where it tries, with a text that names it, and its continuation
-//! gets the failure (`refused` counts them).
+//! in the worker's `Database` and dropped with it (a speculative run never
+//! writes to the store). The node-local databases of a speculative run are
+//! empty ones of its own (`checkout_empty_subjective`); a proof reads no
+//! database. Which thread runs a row is decided by the row's mode before
+//! it starts.
 //!
 //! # The time limit
 //!
@@ -71,7 +62,7 @@ use crate::threads::{bump, LocalConfig, LocalExec, SharedLogger, ThreadStats};
 use psibase::{AccountNumber, RunRow};
 use psinode_native::block_context::BlockContext;
 use psinode_native::budget::{BudgetClock, ThreadBudget};
-use psinode_native::run_queue::{run_action, ActionResult};
+use psinode_native::run_queue::run_row;
 use psinode_native::usage_meter::{UsageHandle, UsageMeter};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{fence, AtomicBool, Ordering};
@@ -86,15 +77,17 @@ struct RunItem {
     proof_timeout: Option<Duration>,
 }
 
-/// A worker's answer.
+/// A worker's answer: the row has ended there.
 pub struct RunDone {
     pub(crate) worker: usize,
-    pub(crate) row: RunRow,
+    /// The row's id.
+    pub(crate) id: u64,
     /// `Err`: the worker could not make the run's context (the store
-    /// failed it); the action did not run.
-    pub(crate) result: Result<ActionResult, String>,
-    /// The run failed because it tried what only the node thread can do.
-    pub(crate) refused: bool,
+    /// failed it); neither the action nor the continuation ran.
+    pub(crate) result: Result<(), String>,
+    /// The rows the node acts on that the continuation wrote
+    /// (`DatabaseCallbacks` flags).
+    pub(crate) flags: psinode_native::db::CallbackFlags,
 }
 
 /// The most workers the run queue has, whatever `service-threads` is.
@@ -258,6 +251,9 @@ pub struct RunPoolConfig {
     pub clock: Arc<BudgetClock>,
     /// The way back onto the node thread.
     pub executor: Arc<dyn Executor>,
+    /// The node's threads with sockets (a continuation answers a socket of
+    /// another thread).
+    pub router: Arc<psinode_native::socket::SocketRouter>,
     /// Every thread's counters, for the node's status: the workers' are
     /// added to it.
     pub status: Option<Arc<crate::threads::ThreadsStatus>>,
@@ -272,9 +268,6 @@ pub struct RunPool {
     /// The workers that have no row.
     idle: RefCell<Vec<usize>>,
     stop: Arc<AtomicBool>,
-    /// Runs that failed on a worker because they tried what only the node
-    /// thread can do.
-    refused: Cell<u64>,
     /// Rows given to a worker; the most that were with workers at once;
     /// results that arrived after the head they were given out under had
     /// been replaced; the head's version when each worker got its row.
@@ -294,6 +287,7 @@ struct RunnerArgs {
     limits: Arc<Limits>,
     clock: Arc<BudgetClock>,
     executor: Arc<dyn Executor>,
+    router: Arc<psinode_native::socket::SocketRouter>,
     number: u32,
     stop: Arc<AtomicBool>,
     started: mpsc::Sender<Result<(), String>>,
@@ -327,6 +321,7 @@ impl RunPool {
                 limits: config.limits.clone(),
                 clock: clock.clone(),
                 executor: config.executor.clone(),
+                router: config.router.clone(),
                 number: config.first_number + index as u32,
                 stop: stop.clone(),
                 started: started_tx.clone(),
@@ -362,7 +357,6 @@ impl RunPool {
             idle: RefCell::new((0..runners.len()).rev().collect()),
             runners: RefCell::new(runners),
             stop,
-            refused: Cell::new(0),
             dispatched: Cell::new(0),
             max_in_flight: Cell::new(0),
             head_moved: Cell::new(0),
@@ -443,13 +437,6 @@ impl RunPool {
         if self.given_at.borrow()[done.worker] != head_version {
             self.head_moved.set(self.head_moved.get() + 1);
         }
-        if done.refused {
-            self.refused.set(self.refused.get() + 1);
-        }
-    }
-
-    pub fn refused(&self) -> u64 {
-        self.refused.get()
     }
 
     /// The workers end: a run in progress is cut off (its result is not
@@ -500,13 +487,12 @@ impl RunPool {
             })
             .collect();
         format!(
-            "{{\"threads\":{},\"inFlight\":{},\"maxInFlight\":{},\"dispatched\":{},\"headMoved\":{},\"refused\":{},\"workers\":[{}]}}",
+            "{{\"threads\":{},\"inFlight\":{},\"maxInFlight\":{},\"dispatched\":{},\"headMoved\":{},\"workers\":[{}]}}",
             runners.len(),
             runners.len() - self.idle.borrow().len(),
             self.max_in_flight.get(),
             self.dispatched.get(),
             self.head_moved.get(),
-            self.refused.get(),
             threads.join(",")
         )
     }
@@ -521,7 +507,19 @@ impl Drop for RunPool {
 /// A worker's loop.
 fn runner(args: RunnerArgs) {
     args.shared.parking.attach();
-    let exec = match LocalExec::new(&args.local, args.usage.clone(), args.limits.clone(), &args.clock, args.number, true) {
+    // (No socket outlives a run here: the worker is not one of the threads
+    // operations on sockets are posted to.)
+    let exec = match LocalExec::new(
+        &args.local,
+        args.usage.clone(),
+        args.limits.clone(),
+        &args.clock,
+        args.number,
+        true,
+        args.executor.clone(),
+        &args.router,
+        None,
+    ) {
         Ok(exec) => {
             let _ = args.shared.budget.set(exec.budget().clone());
             let _ = args.started.send(Ok(()));
@@ -561,7 +559,7 @@ fn runner(args: RunnerArgs) {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run_here(&exec, &row, proof_timeout, usage.as_ref())
         }));
-        let (result, refused) = match ran {
+        let result = match ran {
             Ok(ran) => ran,
             Err(payload) => {
                 let what = payload
@@ -583,18 +581,20 @@ fn runner(args: RunnerArgs) {
         };
         stats.ran(started.elapsed().as_nanos() as u64);
         exec.mirror(stats);
-        if refused {
-            bump(&stats.needs_node, 1);
-        }
-        if matches!(&result, Ok(done) if matches!(&done.trace.error, Some(e) if e == &psinode_native::Error::Timeout.to_string()))
-        {
-            bump(&stats.timeouts, 1);
+        let timed_out = psinode_native::Error::Timeout.to_string();
+        if let Ok((action, continued)) = &result {
+            if action.as_deref() == Some(timed_out.as_str()) {
+                bump(&stats.timeouts, 1);
+            }
+            if *continued {
+                bump(&stats.continuations, 1);
+            }
         }
         let done = RunDone {
             worker: args.shared.index,
-            row,
-            result,
-            refused,
+            id: row.id,
+            result: result.map(|_| ()),
+            flags: exec.node.take_thread_flags(),
         };
         if !args.executor.post(Box::new(move |node| node.run_done(done))) {
             // The node has stopped.
@@ -604,19 +604,19 @@ fn runner(args: RunnerArgs) {
     exec.shutdown();
 }
 
-/// The row's action on this worker, and whether it failed because it
-/// tried what only the node thread can do.
+/// The row on this worker: its action, then its continuation. `Ok`: the
+/// action's failure, if it failed, and that the continuation ran.
 fn run_here(
     exec: &LocalExec,
     row: &RunRow,
     proof_timeout: Option<Duration>,
     usage: Option<&UsageHandle>,
-) -> (Result<ActionResult, String>, bool) {
+) -> Result<(Option<String>, bool), String> {
     let system = &exec.node.system;
     let db = &system.shared_database;
-    db.clear_needs_node();
+    db.begin_run();
     exec.mark_active();
-    let result = (|| -> psinode_native::Result<ActionResult> {
+    let result = (|| -> psinode_native::Result<(Option<String>, bool)> {
         #[cfg(feature = "test-faults")]
         match fault::take() {
             fault::CONTEXT => return Err(psinode_native::Error::msg("test fault: no context for this run")),
@@ -626,18 +626,14 @@ fn run_here(
         // The head as this thread reads it now; the run finishes on it.
         let bc = BlockContext::new(system, db.get_head(), exec.node.writer.clone(), true)?;
         bc.start(None, AccountNumber::default(), 0, 0)?;
-        Ok(run_action(&bc, row, proof_timeout, usage))
+        let (action, _continuation) = run_row(&bc, row, proof_timeout, usage);
+        Ok((action.error.map(|e| e.to_string()), true))
     })();
-    let refused = result.is_ok() && db.needs_node();
-    // Nothing of a run stays: a socket its context did not close, and that
-    // socket's row.
-    if exec.node.sockets.count() > 1 {
-        exec.node.sockets.clear_thread();
-        db.clear_thread_rows();
-    }
+    // What the continuation's sockets posted (none outlives a run here).
+    exec.node.drain_local();
     // What the run logged through the worker's log socket.
     exec.finish_logs(true);
-    (result.map_err(|e| e.to_string()), refused)
+    result.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

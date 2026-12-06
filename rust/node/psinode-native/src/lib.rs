@@ -49,6 +49,7 @@ pub mod native_functions;
 pub mod prover;
 pub mod published;
 pub mod run_queue;
+pub mod section_stats;
 pub mod socket;
 pub mod system_context;
 pub mod transaction_context;

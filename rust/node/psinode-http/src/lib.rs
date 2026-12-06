@@ -177,9 +177,11 @@ pub fn start(
     tls: Option<Arc<dyn TlsAcceptor>>,
     threads: threads::ThreadsConfig,
 ) -> Result<Serving, String> {
-    start_session(&node)?;
     let pool_threads = threads.clone();
     let (executor, queue) = job_queue();
+    // Before anything opens a socket here that a thread may be told of.
+    node.attach_router(&threads.router, Arc::new(executor.clone()))?;
+    start_session(&node)?;
     let mut server = Server::start(
         ServerConfig {
             listen,
@@ -215,6 +217,8 @@ pub fn start_on(
     executor: Arc<dyn node::Executor>,
     threads: threads::ThreadsConfig,
 ) -> Result<Server, String> {
+    // Before anything opens a socket here that a thread may be told of.
+    node.attach_router(&threads.router, executor.clone())?;
     start_session(node)?;
     let pool_threads = threads.clone();
     let mut server = Server::start(
@@ -259,6 +263,7 @@ fn start_run_pool(
         limits: node.config.limits.clone(),
         clock,
         executor,
+        router: threads.router.clone(),
         status: Some(status),
         // After the service threads' and the query workers' numbers.
         first_number: (service_threads + threads.query_workers + 1) as u32,
