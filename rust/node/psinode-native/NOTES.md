@@ -363,7 +363,7 @@ metering").
 | `maxUiEvents`, `maxHistoryEvents` | `BlockContext::start`, `emit_event`; counted whether or not events are kept; rolled back when a transaction context ends failed |
 | `numExecutionMemories` | `SystemContext::execution_memories`, a counter; `get_execution_context` |
 | `maxCallDepth` (`ConfigRow`, optional; absent 14; 8..14) | `TransactionContext::enter_call`, from `call` and `kvNotify` before the call has a trace; "call depth exceeded: at most N nested calls" (gofractally/psibase#2409) |
-| `maxServicesPerTransaction` (`ConfigRow`, optional; absent 32; 16..1024) | `get_execution_context`: the contexts of the mode the call runs in; "service limit exceeded: at most N services in one transaction" |
+| `maxServicesPerTransaction` (`ConfigRow`, optional; absent 32; 16..1024) | `TransactionContext::count_call`, at every call, before `get_execution_context`: the names called, as doc/consensus/service-count.md defines; "service limit exceeded: at most N services in one transaction" |
 | `VMOptions` | admission of stored code, instance limits, `max_stack_bytes`; `max_stack_bytes × 16 ≤ 256 MiB` when a context is made |
 | 64 handles, 4,096 bytes for a call | constants |
 | CPU time | none: only a producer applies one |

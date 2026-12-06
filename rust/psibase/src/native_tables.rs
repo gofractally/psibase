@@ -92,9 +92,8 @@ pub struct ConfigRow {
     /// always was. Read them through [`ConfigRow::call_depth_limit`] and
     /// [`ConfigRow::services_limit`].
     pub maxCallDepth: Option<u32>,
-    /// How many distinct services (wasm instances) one execution may open.
-    /// Those a call in RPC or callback mode opens are counted on their own
-    /// against the same number.
+    /// How many distinct services a transaction may call: the count is
+    /// defined in doc/consensus/service-count.md.
     pub maxServicesPerTransaction: Option<u32>,
 }
 

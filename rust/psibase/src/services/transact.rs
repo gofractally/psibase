@@ -258,13 +258,16 @@ mod service {
         unimplemented!()
     }
 
-    /// Sets how many distinct services one transaction may open.
+    /// Sets how many distinct services one transaction may call.
     ///
-    /// The service that would be one more is not opened and the
-    /// transaction fails: "service limit exceeded: at most N services in
-    /// one transaction". From `ConfigRow::SERVICES_PER_TRANSACTION_FLOOR`
-    /// (16) to `ConfigRow::SERVICES_PER_TRANSACTION_CEILING` (1024). This is
-    /// a consensus rule and applies from the next transaction.
+    /// The count is of the distinct service names that receive a call while
+    /// the transaction executes, each once at its first call
+    /// (doc/consensus/service-count.md). A call to a service not yet
+    /// counted, at the limit, fails and with it the transaction: "service
+    /// limit exceeded: at most N services in one transaction". From
+    /// `ConfigRow::SERVICES_PER_TRANSACTION_FLOOR` (16) to
+    /// `ConfigRow::SERVICES_PER_TRANSACTION_CEILING` (1024). This is a
+    /// consensus rule and applies from the next transaction.
     #[action]
     fn setMaxServicesPerTransaction(count: u32) {
         unimplemented!()

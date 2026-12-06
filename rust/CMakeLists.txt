@@ -306,6 +306,22 @@ if(NPROC)
     set_tests_properties(rust-node-psitest-compare PROPERTIES PROCESSORS ${NPROC})
 endif()
 
+# The service count of a transaction (doc/consensus/service-count.md): the
+# shared vectors, doc/consensus/vectors/service-count.json, run by the Rust
+# node's tester. (The C++ node's tester runs the same test in
+# t-psibase-tests.)
+add_test(
+    NAME rust-node-service-count
+    COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/run_module.py --build ${CMAKE_BINARY_DIR}
+            --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-service-count
+            psibase-tests.wasm "[service-count]"
+)
+set_tests_properties(rust-node-service-count PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    LABELS rust-node
+    PASS_REGULAR_EXPRESSION "All tests passed"
+)
+
 # psinode-rs against live C++ nodes of this build: one phase of
 # psinode/live/sync_live.py each. The node databases are in a scratch
 # directory in /tmp that is removed when the phase ends. The reports and logs

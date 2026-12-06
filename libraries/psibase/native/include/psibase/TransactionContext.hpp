@@ -89,6 +89,22 @@ namespace psibase
       }
       [[noreturn]] void callDepthExceeded() const;
 
+      // The services an execution calls, counted as
+      // doc/consensus/service-count.md defines: `service` receives a call.
+      // Fails, before anything is looked up or instantiated, if it is a
+      // service this execution has not called and the execution may call
+      // no more.
+      void countCall(AccountNumber service);
+      // Which limit an execution's count is held to
+      enum class ServiceCount
+      {
+         transaction,  // ConfigRow::maxServicesPerTransaction
+         verify,       // the proof wasm configuration's numExecutionMemories
+         node,         // not consensus: the node's bound
+      };
+      void startServiceCount(ServiceCount kind);
+      void sizeExecutionMemories();
+
       TransactionContext(BlockContext&            blockContext,
                          const SignedTransaction& signedTransaction,
                          TransactionTrace&        transactionTrace,

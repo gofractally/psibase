@@ -129,8 +129,8 @@ impl SystemContext {
         self.sockets.borrow().clone()
     }
 
-    /// C++ `setNumMemories`.
+    /// C++ `setNumMemories`: at least `n` slots (the pool only grows).
     pub fn set_num_memories(&self, n: usize) {
-        self.execution_memories.set(n);
+        self.execution_memories.set(self.execution_memories.get().max(n));
     }
 }

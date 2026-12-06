@@ -76,6 +76,17 @@ struct TransactionContextImpl {
     /// not currently executing.
     alt_mode: Cell<bool>,
     alt_exec_contexts: RefCell<BTreeMap<AccountNumber, Rc<ExecutionContext>>>,
+    /// doc/consensus/service-count.md: the names this execution has called,
+    /// and those called inside calls in another run mode (which a node
+    /// applying a block does not make as the producer did: theirs is the
+    /// producer's own bound and never a consensus outcome). How many each
+    /// may hold is set where the execution starts.
+    called_services: RefCell<std::collections::BTreeSet<AccountNumber>>,
+    alt_called_services: RefCell<std::collections::BTreeSet<AccountNumber>>,
+    service_limit: Cell<u32>,
+    alt_service_limit: Cell<u32>,
+    /// The limit is the chain's, on a transaction: its message names it.
+    service_limit_is_chains: Cell<bool>,
     /// The time since the context was made, where there is no watchdog.
     started: Instant,
     /// The time `unbilled` took out of this context's limit: loading and
@@ -196,6 +207,11 @@ impl TransactionContext {
                 execution_contexts: RefCell::new(BTreeMap::new()),
                 alt_mode: Cell::new(false),
                 alt_exec_contexts: RefCell::new(BTreeMap::new()),
+                called_services: RefCell::default(),
+                alt_called_services: RefCell::default(),
+                service_limit: Cell::new(0),
+                alt_service_limit: Cell::new(0),
+                service_limit_is_chains: Cell::new(false),
                 started: Instant::now(),
                 unbilled_time: Cell::new(Duration::ZERO),
                 timeout,
@@ -250,12 +266,79 @@ impl TransactionContext {
         Ok(CallOpen(&self.call_depth))
     }
 
+    /// C++ `countCall`: `service` receives a call, counted as
+    /// doc/consensus/service-count.md defines. Fails, before anything is
+    /// looked up or instantiated, if it is a service this execution has not
+    /// called and the execution may call no more.
+    pub fn count_call(&self, service: AccountNumber) -> Result<()> {
+        let alt = self.imp.alt_mode.get();
+        let mut called = if alt {
+            self.imp.alt_called_services.borrow_mut()
+        } else {
+            self.imp.called_services.borrow_mut()
+        };
+        if called.contains(&service) {
+            return Ok(());
+        }
+        let limit = if alt { self.imp.alt_service_limit.get() } else { self.imp.service_limit.get() };
+        if called.len() >= limit as usize {
+            if !alt && self.imp.service_limit_is_chains.get() {
+                return Err(Error::msg(format!(
+                    "service limit exceeded: at most {limit} services in one transaction"
+                )));
+            }
+            return Err(Error::msg("exceeded maximum number of running services"));
+        }
+        called.insert(service);
+        Ok(())
+    }
+
+    /// C++ `startServiceCount`.
+    fn start_service_count(&self, kind: ServiceCount) {
+        self.imp.called_services.borrow_mut().clear();
+        self.imp.alt_called_services.borrow_mut().clear();
+        self.imp.service_limit_is_chains.set(false);
+        // Calls in another run mode inside a transaction, and executions
+        // that are the node's own (queries, callbacks to node-local
+        // services, its run queue): the node's bound.
+        let node_bound = self.imp.wasm_config.borrow().numExecutionMemories;
+        self.imp.alt_service_limit.set(node_bound);
+        match kind {
+            ServiceCount::Transaction => {
+                // The node's own transaction at the start of a block is not
+                // held to a number the producers set: no setting may stop
+                // it.
+                let nodes = self.block_context.node_transaction.get();
+                self.imp.service_limit.set(if nodes {
+                    ConfigRow::SERVICES_PER_TRANSACTION_CEILING
+                } else {
+                    self.config.borrow().services_limit()
+                });
+                self.imp.service_limit_is_chains.set(!nodes);
+            }
+            // The chain's limit for proofs (the proof wasm configuration),
+            // and the node's bound
+            ServiceCount::Verify | ServiceCount::Node => self.imp.service_limit.set(node_bound),
+        }
+        self.size_execution_memories();
+    }
+
+    /// C++ `sizeExecutionMemories`: room for every service the execution
+    /// may call and every one that calls in another run mode may, so that
+    /// the pool is never what an execution within its limits reaches.
+    fn size_execution_memories(&self) {
+        self.block_context.system_context.set_num_memories(
+            self.imp.service_limit.get() as usize + self.imp.alt_service_limit.get() as usize,
+        );
+    }
+
     /// The preparation every entry but `exec_called_action` starts with.
-    fn prepare(&self, wasm_config_table: nt::NativeTable) -> Result<()> {
+    fn prepare(&self, wasm_config_table: nt::NativeTable, kind: ServiceCount) -> Result<()> {
         let db = &self.block_context.db;
         *self.config.borrow_mut() =
             db.kv_get_or_default::<ConfigRow, _>(ConfigRow::DB, &nt::config_key())?;
         self.load_wasm_config(wasm_config_table)?;
+        self.start_service_count(kind);
         self.remaining_stack
             .set(self.imp.wasm_config.borrow().vmOptions.max_stack_bytes);
         Ok(())
@@ -265,9 +348,6 @@ impl TransactionContext {
         let db = &self.block_context.db;
         let wasm_config =
             db.kv_get_or_default::<WasmConfigRow, _>(WasmConfigRow::DB, &WasmConfigRow::key(table))?;
-        self.block_context
-            .system_context
-            .set_num_memories(wasm_config.numExecutionMemories as usize);
         *self.imp.wasm_config.borrow_mut() = wasm_config;
         Ok(())
     }
@@ -276,7 +356,7 @@ impl TransactionContext {
     /// in a fresh TransactionContext instance.
     pub fn exec_transaction(&self) -> Result<()> {
         // Prepare for execution
-        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE)?;
+        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Transaction)?;
 
         if self.block_context.need_genesis_action.get() {
             // The C++ reads the transaction through an unchecked view.
@@ -297,7 +377,9 @@ impl TransactionContext {
 
         // If the transaction adjusted numExecutionMemories too big for this
         // node, then attempt to reject the transaction.
-        self.load_wasm_config(nt::TRANSACTION_WASM_CONFIG_TABLE)
+        self.load_wasm_config(nt::TRANSACTION_WASM_CONFIG_TABLE)?;
+        self.size_execution_memories();
+        Ok(())
     }
 
     fn exec_genesis_action(&self, action: Action) -> Result<()> {
@@ -372,7 +454,10 @@ impl TransactionContext {
         };
         let db = &self.block_context.db;
         let ac = ActionContext::new(db, action, self.tracing);
-        let (ac, result) = match self.get_execution_context(psibase::TRANSACTION_SERVICE) {
+        let (ac, result) = match self
+            .count_call(psibase::TRANSACTION_SERVICE)
+            .and_then(|()| self.get_execution_context(psibase::TRANSACTION_SERVICE))
+        {
             Ok(ec) => {
                 let (ac, result) = ec.exec_process_transaction(self, ac);
                 // The root returned although a service below it aborted
@@ -418,7 +503,7 @@ impl TransactionContext {
     }
 
     pub fn exec_verify_proof(&self, id: &Checksum256, claim: Claim, proof: Vec<u8>) -> Result<()> {
-        self.prepare(nt::PROOF_WASM_CONFIG_TABLE)?;
+        self.prepare(nt::PROOF_WASM_CONFIG_TABLE, ServiceCount::Verify)?;
         let data = VerifyArgs {
             transactionHash: *id,
             claim,
@@ -438,7 +523,10 @@ impl TransactionContext {
         let db = &self.block_context.db;
         let service = action.service;
         let ac = ActionContext::new(db, action, self.tracing);
-        let (ac, result) = match self.get_execution_context(service) {
+        let (ac, result) = match self
+            .count_call(service)
+            .and_then(|()| self.get_execution_context(service))
+        {
             Ok(ec) => {
                 let (ac, result) = ec.exec_called(self, caller_flags, ac);
                 (ac, result.and_then(|()| self.fail_if_aborting()))
@@ -456,7 +544,16 @@ impl TransactionContext {
         } else {
             nt::TRANSACTION_WASM_CONFIG_TABLE
         };
-        self.prepare(table)?;
+        // A trial run of a transaction is counted as the transaction is.
+        let mode = self.db_mode.get();
+        let kind = if mode.verify_only {
+            ServiceCount::Verify
+        } else if mode.is_subjective {
+            ServiceCount::Node
+        } else {
+            ServiceCount::Transaction
+        };
+        self.prepare(table, kind)?;
         self.exec_root_called(caller_flags, action)
     }
 
@@ -466,7 +563,10 @@ impl TransactionContext {
         let db = &self.block_context.db;
         let service = action.service;
         let ac = ActionContext::new(db, action, self.tracing);
-        let (ac, result) = match self.get_execution_context(service) {
+        let (ac, result) = match self
+            .count_call(service)
+            .and_then(|()| self.get_execution_context(service))
+        {
             Ok(ec) => ec.exec_called(self, caller_flags, ac),
             Err(e) => (ac, Err(e)),
         };
@@ -554,11 +654,14 @@ impl TransactionContext {
 
     // TODO (C++): different wasmConfig, controlled by config file
     pub fn exec_serve(&self, action: Action) -> Result<()> {
-        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE)?;
+        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Node)?;
         let db = &self.block_context.db;
         let service = action.service;
         let ac = ActionContext::new(db, action, self.tracing);
-        let (ac, result) = match self.get_execution_context(service) {
+        let (ac, result) = match self
+            .count_call(service)
+            .and_then(|()| self.get_execution_context(service))
+        {
             Ok(ec) => {
                 let (ac, result) = ec.exec_serve(self, ac);
                 (ac, result.and_then(|()| self.fail_if_aborting()))
@@ -569,11 +672,14 @@ impl TransactionContext {
     }
 
     pub fn exec_export(&self, name: &str, action: Action) -> Result<()> {
-        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE)?;
+        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Node)?;
         let db = &self.block_context.db;
         let service = action.service;
         let ac = ActionContext::new(db, action, self.tracing);
-        let (ac, result) = match self.get_execution_context(service) {
+        let (ac, result) = match self
+            .count_call(service)
+            .and_then(|()| self.get_execution_context(service))
+        {
             Ok(ec) => {
                 let (ac, result) = ec.exec(self, ac, name);
                 (ac, result.and_then(|()| self.fail_if_aborting()))
@@ -672,8 +778,8 @@ impl TransactionContext {
     }
 
     /// The service's execution context in this transaction, made at its
-    /// first use. The number of contexts is bounded by the chain's
-    /// `numExecutionMemories` (plan 2.4, "Number of running services").
+    /// first use. How many services an execution may call is counted at the
+    /// call ([`TransactionContext::count_call`]).
     pub fn get_execution_context(&self, service: AccountNumber) -> Result<Rc<ExecutionContext>> {
         if self.timed_out() {
             return Err(Error::Timeout);
@@ -687,16 +793,10 @@ impl TransactionContext {
         if let Some(ec) = execution_contexts.borrow().get(&service) {
             return Ok(ec.clone());
         }
-        // The services this execution may open (ConfigRow). What a call in
-        // another run mode opens is counted apart: a node applying a block
-        // does not run those calls as the producer did, so they must not
-        // decide what the execution itself may open.
-        let limit = self.config.borrow().services_limit();
-        if execution_contexts.borrow().len() >= limit as usize {
-            return Err(Error::msg(format!(
-                "service limit exceeded: at most {limit} services in one transaction"
-            )));
-        }
+        // How many services an execution calls is counted at the call
+        // (`count_call`), not here: the pool is sized from those limits
+        // where the execution starts (`size_execution_memories`), so
+        // neither check below is one an execution within them can fail.
         let memories = self.block_context.system_context.execution_memories.get();
         check(
             self.imp.execution_contexts.borrow().len() < memories,
@@ -807,4 +907,16 @@ impl Drop for CallOpen<'_> {
     fn drop(&mut self) {
         self.0.set(self.0.get() - 1);
     }
+}
+
+/// Which limit an execution's service count is held to (C++
+/// `TransactionContext::ServiceCount`).
+#[derive(Clone, Copy)]
+enum ServiceCount {
+    /// `ConfigRow::maxServicesPerTransaction`
+    Transaction,
+    /// The proof wasm configuration's `numExecutionMemories`
+    Verify,
+    /// Not consensus: the node's bound
+    Node,
 }

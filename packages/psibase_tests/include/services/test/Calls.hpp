@@ -1,0 +1,56 @@
+#pragma once
+
+#include <cstdint>
+#include <psibase/AccountNumber.hpp>
+#include <psibase/Service.hpp>
+#include <psibase/Table.hpp>
+#include <string>
+#include <vector>
+
+namespace TestService
+{
+   // One call and the calls made inside it: what doc/consensus/vectors/
+   // service-count.json is made of.
+   struct CallNode
+   {
+      // The service called. It runs `calls` in order, then writes, then
+      // aborts, as asked.
+      psibase::AccountNumber service;
+      // "" for an ordinary call; "rpc" for a call in RPC mode
+      // (CallFlags::runModeRpc), which the producer makes and a node
+      // applying the block does not.
+      std::string mode;
+      // The service writes a row of its own: the node then calls
+      // transact::kvNotify for it, and that the resource service.
+      bool write = false;
+      // The service aborts ("stop") when its calls are done.
+      bool                  abort = false;
+      std::vector<CallNode> calls;
+   };
+   PSIO_REFLECT(CallNode, service, mode, write, abort, calls)
+
+   struct CallsRow
+   {
+      std::uint32_t count;
+   };
+   PSIO_REFLECT(CallsRow, count)
+   using CallsTable = psibase::Table<CallsRow, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(CallsTable)
+
+   // Makes the calls a CallNode describes. The same code is deployed under
+   // many names (calls, callsa .. callsz), so that a tree of calls can name
+   // as many services as a test needs.
+   struct Calls : psibase::Service
+   {
+      using Tables = psibase::ServiceTables<CallsTable>;
+      static constexpr auto service = psibase::AccountNumber{"calls"};
+      // rpc: this call is in RPC mode, or inside one that is
+      void                          run(CallNode node, bool rpc);
+      static psibase::AccountNumber peer(std::uint32_t index)
+      {
+         return psibase::AccountNumber{std::string("calls") + char('a' + index)};
+      }
+   };
+   PSIO_REFLECT(Calls, method(run, node, rpc))
+   PSIBASE_REFLECT_TABLES(Calls, Calls::Tables)
+}  // namespace TestService

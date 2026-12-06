@@ -370,18 +370,17 @@ TEST_CASE("how deep a service's own calls go is a number")
    // the transaction whatever the callers above would do.)
 }
 
-// At the defaults a transaction may open 32 services and the node has 32
-// memories for them (WasmConfigRow::numExecutionMemories). Which is
-// reached first: the memories, because the services that calls in another
-// run mode open take theirs from the same pool. That refusal is the
-// producer's ("exceeded maximum number of running services"): the
-// transaction is not put in a block. With the limit on services below what
-// the pool gives, it is the limit that is reached, and says so.
+// At the defaults a transaction may call 32 services, and that is the
+// limit it reaches: the node's pool of memories is sized from the limit and
+// is never what a transaction within it meets first
+// (doc/consensus/service-count.md; test_service_count.cpp runs the shared
+// vectors). Before, the pool, which calls in another run mode share, was
+// reached at 30 or 31 with the producer's own message.
 TEST_CASE("which limit on services is reached")
 {
    constexpr std::uint32_t width = 26;
    NestChain               c{width};
-   // One action for each copy: each opens one service more.
+   // One action for each copy: each calls one service more.
    auto wide = [&]
    {
       std::vector<Action> actions;
@@ -391,21 +390,21 @@ TEST_CASE("which limit on services is reached")
       c.t.startBlock();
       return c.t.pushTransaction(c.t.makeTransaction(std::move(actions)));
    };
-   auto atDefaults = wide();
-   REQUIRE(atDefaults.error);
-   INFO(*atDefaults.error);
-   CHECK(atDefaults.error->find("exceeded maximum number of running services") !=
-         std::string::npos);
-   CHECK(packs(atDefaults));
-
-   REQUIRE(c.asTransact().setMaxServicesPerTransaction(24).succeeded());
-   c.t.finishBlock();
-   auto limited = wide();
-   REQUIRE(limited.error);
-   INFO(*limited.error);
-   CHECK(limited.error->find("service limit exceeded: at most 24 services in one transaction") !=
-         std::string::npos);
-   CHECK(packs(limited));
+   for (std::uint32_t limit : {32u, 24u})
+   {
+      if (limit != 32)
+      {
+         REQUIRE(c.asTransact().setMaxServicesPerTransaction(limit).succeeded());
+         c.t.finishBlock();
+      }
+      auto trace = wide();
+      REQUIRE(trace.error);
+      INFO(*trace.error);
+      CHECK(trace.error->find("service limit exceeded: at most " + std::to_string(limit) +
+                              " services in one transaction") != std::string::npos);
+      CHECK(trace.error->find("running services") == std::string::npos);
+      CHECK(packs(trace));
+   }
 }
 
 // The transaction service takes a trace apart and packs it again for the

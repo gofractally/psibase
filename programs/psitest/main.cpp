@@ -327,7 +327,7 @@ struct test_chain;
 
 struct WasmMemoryCache
 {
-   std::vector<std::vector<psibase::ExecutionMemory>> memories;
+   std::vector<psibase::ExecutionMemories> memories;
    void                                               init(psibase::SystemContext& ctx)
    {
       if (!memories.empty())

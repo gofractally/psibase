@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <psibase/ExecutionContext.hpp>
 #include <psibase/db.hpp>
 
@@ -13,11 +14,17 @@ namespace psibase
    class UsageMeter;
    class UiEventHub;
 
+   using ExecutionMemories = std::deque<ExecutionMemory>;
+
    struct SystemContext
    {
       SharedDatabase                   sharedDatabase;
       WasmCache                        wasmCache;
-      std::vector<ExecutionMemory>     executionMemories;
+      // The slots service instances are given. A deque that only grows:
+      // an instance keeps a reference to its slot, and an execution may
+      // start (and size the pool for itself) while another's instances
+      // are alive in the same context.
+      ExecutionMemories                executionMemories;
       std::shared_ptr<WatchdogManager> watchdogManager;
       std::shared_ptr<Sockets>         sockets;
       std::shared_ptr<Mount>           mountpoints;
@@ -52,13 +59,12 @@ namespace psibase
       // the node-local service running in it is indexing
       EventIndexer* indexerPort = nullptr;
 
+      // At least n slots (TransactionContext::sizeExecutionMemories). A
+      // slot is a few words until a service runs in it.
       void setNumMemories(size_t n)
       {
-         if (n < executionMemories.size())
-            executionMemories.resize(n);
-         executionMemories.reserve(n);
          while (n > executionMemories.size())
-            executionMemories.push_back({});
+            executionMemories.emplace_back();
       }
    };  // SystemContext
 

@@ -327,20 +327,21 @@ namespace SystemService
       /// the next transaction.
       void setMaxCallDepth(uint32_t depth);
 
-      /// Sets how many distinct services one transaction may open
+      /// Sets how many distinct services one transaction may call
       ///
-      /// Every service that runs in a transaction is an instance of its
-      /// own: this service, the services that authorize and bill the
-      /// transaction, and every service an action reaches. The service
-      /// that would be one more is not opened and the transaction fails:
+      /// A transaction's service count is the number of distinct service
+      /// names that receive a call while it executes: this service, the
+      /// services that authorize, meter and record the transaction, and
+      /// every service an action reaches; each once, at its first call,
+      /// whatever becomes of the call (doc/consensus/service-count.md is
+      /// the definition). A call to a service not yet counted, when the
+      /// count is at the limit, fails and with it the transaction:
       /// "service limit exceeded: at most N services in one transaction".
-      /// The same limit holds for everything else a node runs.
+      /// Calls in RPC or callback mode are not counted.
       ///
       /// From `ConfigRow::servicesPerTransactionFloor` to
-      /// `ConfigRow::servicesPerTransactionCeiling` (1024), and no
-      /// transaction opens more than the chain's `numExecutionMemories`
-      /// whatever this says. This is a consensus rule; the new limit
-      /// applies from the next transaction.
+      /// `ConfigRow::servicesPerTransactionCeiling` (1024). This is a
+      /// consensus rule; the new limit applies from the next transaction.
       void setMaxServicesPerTransaction(uint32_t count);
 
       /// Adds a callback that will be run whenever the trigger happens.

@@ -111,15 +111,11 @@ namespace psibase
       static constexpr uint32_t callDepthFloor = 8;
       std::optional<uint32_t>   maxCallDepth;
       uint32_t callDepthLimit() const { return maxCallDepth.value_or(callDepthCeiling); }
-      // maxServicesPerTransaction: how many distinct services (wasm
-      // instances) one execution may open. What is counted is objective:
-      // the services opened by the execution itself. Those a call in RPC
-      // or callback mode opens are counted on their own against the same
-      // number, because a node that applies a block does not run them as
-      // its producer did. (WasmConfigRow::numExecutionMemories is the size
-      // of the pool of memories instances are given from, one pool for
-      // each of transactions and proofs, shared with those other modes: it
-      // bounds this from above and is not this.)
+      // maxServicesPerTransaction: how many distinct services a
+      // transaction may call. What is counted, where it is checked, and
+      // which executions other than a transaction have a count of their
+      // own, is defined in doc/consensus/service-count.md, not by anything
+      // a node keeps (instances, memories).
       static constexpr uint32_t servicesPerTransactionCeiling = 1024;
       static constexpr uint32_t defaultServicesPerTransaction = 32;
       // The same transaction opens 11 services; plus 5 to spare.
@@ -162,6 +158,15 @@ namespace psibase
 
    struct WasmConfigRow
    {
+      // How many services an execution other than a transaction may call
+      // (doc/consensus/service-count.md): in the proof configuration, the
+      // limit of one proof's verification, which is consensus; in the
+      // transaction configuration, the node's bound for what is not
+      // consensus (queries, node-local callbacks and runs, and the calls
+      // in another run mode inside a transaction). A transaction's own
+      // limit is ConfigRow::maxServicesPerTransaction, and the pool of
+      // memories is sized from both, so this is never what a transaction
+      // within its limit reaches.
       uint32_t  numExecutionMemories = 32;
       VMOptions vmOptions;
       // A node-side constant, intentionally not serialized: the row is

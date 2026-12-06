@@ -167,7 +167,11 @@ fn the_producers_set_the_call_limits_with_billing_on(chain: psibase::Chain) -> R
     // (5 is the setter at depth 2 and the three levels of its write when
     // the row grows; a setter that leaves the row its size needs 4.)
     assert_eq!((k_plain, k_delegated, k_wide), (5, 4, 5));
-    assert_eq!(s, 12, "the services in the trace: 11 the transaction opens, 1 in another run mode");
+    // The trace shows 12 names; the transaction's service count
+    // (doc/consensus/service-count.md) is 11: one of them is only called in
+    // another run mode, which is not counted. (Measured from the node, and
+    // held by the floor test below: at a limit of 16 the path runs.)
+    assert_eq!(s, 12, "the services in the trace");
     assert!(k < ConfigRow::CALL_DEPTH_FLOOR, "the floor leaves no margin over {k}");
     assert!((s as u32) < ConfigRow::SERVICES_PER_TRANSACTION_FLOOR, "the floor leaves no margin over {s}");
 
