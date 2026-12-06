@@ -49,6 +49,9 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(Fractals)
     add_usr_cargo_psibase_test(Guilds)
     add_usr_cargo_psibase_test(Identity)
+    # The file store on chain: handles against the IPFS tools' vectors,
+    # reference counts, bounded release, and its query service over HTTP.
+    add_usr_cargo_psibase_test(Ipfs)
     add_usr_cargo_psibase_test(NameMarket)
     add_usr_cargo_psibase_test(Profiles)
     add_usr_cargo_psibase_test(Registry)

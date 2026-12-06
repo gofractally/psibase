@@ -1,0 +1,13 @@
+[package]
+name = "ipfs-core"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+description = "The file store's format: content ids, file trees, the folder hash. No dependency on the chain (FORMAT.md)"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+sha2 = "0.10"

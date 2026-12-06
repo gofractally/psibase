@@ -1,0 +1,446 @@
+//! The file store's client plugin with a host that is played here: the
+//! plugin's tables, and a store that answers what the query service
+//! answers and takes the transactions the plugin submits. No node and no
+//! broker.
+//!
+//! An upload of a file of 12 chunks is sent in transactions of at most 8,
+//! fails in the middle, and is continued without sending again what was
+//! stored; its handle is the content id the IPFS tools compute. A
+//! download is checked against its handle. Not found is an ordinary answer.
+
+use ipfs_client_plugin::__dispatcher as plugin;
+use ipfs_client_plugin::api::{state, Cost, Download, Entry, Opened, Upload, Wanted};
+use ipfs_core::{self as core, Cid, Digest, CHUNK};
+use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
+use psibase_client_plugin::host::api::args;
+use psibase_client_plugin::host::Applied;
+use psibase_client_plugin::rt::{self, testing as broker};
+use psibase_client_plugin::stamp::{Stamp, Stamped};
+use psibase_client_plugin::store::Store;
+use psibase_client_plugin::{Connection, Page};
+use std::collections::BTreeMap;
+
+const VIEW: &str = "ipfs/view";
+/// vectors/vectors.json: 3,000,001 bytes of the pattern, 12 chunks.
+const FILE_SIZE: usize = 3_000_001;
+const FILE_ID: &str = "bafybeibokmk4rctchsunzh777oriu2o3ealuzkh7jy5srs5seb732khfzq";
+
+struct Host {
+    store: Store,
+    /// The file store: chunks by hash, nodes (their children), alice's top folder.
+    chunks: BTreeMap<Digest, Vec<u8>>,
+    nodes: BTreeMap<Digest, Vec<Digest>>,
+    files: BTreeMap<String, (String, u64, String)>,
+    folders: Vec<String>,
+    /// Every transaction the plugin had the host submit: its actions' names.
+    submitted: Vec<Vec<String>>,
+    /// How many chunks each `putChunks` carried.
+    put: Vec<usize>,
+    /// This many more transactions are applied; the one after fails.
+    fail_after: Option<usize>,
+    /// A chunk the store sends with one byte changed.
+    corrupt: Option<Digest>,
+    block: u32,
+    next: u64,
+}
+
+fn text(value: &str) -> String {
+    serde_json::to_string(value).unwrap()
+}
+
+/// The value of `name: "..."` in a query's text.
+fn arg(query: &str, name: &str) -> String {
+    let at = query.find(&format!("{name}: \"")).map(|i| i + name.len() + 3).unwrap();
+    query[at..].split('"').next().unwrap().to_string()
+}
+
+impl Host {
+    fn start(user: &str) -> Host {
+        broker::reset();
+        let mut host = Host { store: Store::default(), chunks: BTreeMap::new(), nodes: BTreeMap::new(), files: BTreeMap::new(), folders: vec!["/".into()], submitted: Vec::new(), put: Vec::new(), fail_after: None, corrupt: None, block: 40, next: 10 };
+        broker::login(plugin, user, "ipfs", "c0ffee");
+        host.serve(None);
+        host
+    }
+
+    fn has(&self, cid: &Cid) -> bool {
+        if cid.is_raw() {
+            self.chunks.contains_key(&cid.digest)
+        } else {
+            self.nodes.contains_key(&cid.digest)
+        }
+    }
+
+    fn query(&self, query: &str) -> String {
+        let data = if query.contains("have(") {
+            let list = query.split('[').nth(1).unwrap().split(']').next().unwrap();
+            let have: Vec<bool> = list.split(',').filter(|h| !h.trim().is_empty()).map(|h| self.has(&Cid::parse(h.trim().trim_matches('"')).unwrap())).collect();
+            format!(r#"{{"have":{}}}"#, serde_json::to_string(&have).unwrap())
+        } else if query.contains("folder(") {
+            let path = arg(query, "path");
+            if arg(query, "account") != "alice" || !self.folders.contains(&path) {
+                r#"{"folder":null}"#.to_string()
+            } else {
+                let prefix = if path == "/" { "/".to_string() } else { format!("{path}/") };
+                let mut entries: Vec<String> = Vec::new();
+                for (file, (handle, size, kind)) in &self.files {
+                    if let Some(name) = file.strip_prefix(&prefix).filter(|name| !name.contains('/')) {
+                        entries.push(format!(r#"{{"name":{},"kind":"file","size":{size},"contentType":{},"encoding":"","handle":{}}}"#, text(name), text(kind), text(handle)));
+                    }
+                }
+                for folder in &self.folders {
+                    if let Some(name) = folder.strip_prefix(&prefix).filter(|name| !name.is_empty() && !name.contains('/')) {
+                        entries.push(format!(r#"{{"name":{},"kind":"folder","size":0,"contentType":"","encoding":"","handle":""}}"#, text(name)));
+                    }
+                }
+                format!(r#"{{"folder":{{"hash":"ab","hasNextPage":false,"endCursor":"","entries":[{}]}}}}"#, entries.join(","))
+            }
+        } else if query.contains("chunks(") {
+            let cid = Cid::parse(&arg(query, "handle")).unwrap();
+            let list: Option<Vec<Digest>> = if cid.is_raw() { self.chunks.contains_key(&cid.digest).then(|| vec![cid.digest]) } else { self.nodes.get(&cid.digest).cloned() };
+            match list {
+                None => r#"{"chunks":null}"#.to_string(),
+                Some(list) => {
+                    let size: usize = list.iter().map(|h| self.chunks[h].len()).sum();
+                    let rows: Vec<String> = list.iter().map(|h| format!(r#"{{"hash":"{}","size":{}}}"#, core::hex(h), self.chunks[h].len())).collect();
+                    format!(r#"{{"chunks":{{"size":{size},"pages":1,"chunks":[{}]}}}}"#, rows.join(","))
+                }
+            }
+        } else if query.contains("resolve(") {
+            match self.files.get(&arg(query, "path")) {
+                Some((handle, _, kind)) => format!(r#"{{"resolve":{{"kind":"file","handle":{},"contentType":{},"encoding":""}}}}"#, text(handle), text(kind)),
+                None => r#"{"resolve":null}"#.to_string(),
+            }
+        } else if query.contains("price(") {
+            let bytes: u64 = query.split("bytes: ").nth(1).unwrap().split(')').next().unwrap().parse().unwrap();
+            format!(r#"{{"price":{{"billed":true,"cost":"{}"}}}}"#, bytes * 3)
+        } else if query.contains("unpinEstimate(") {
+            match self.files.get(&arg(query, "path")) {
+                Some((_, size, _)) => format!(r#"{{"unpinEstimate":{{"bytes":{size},"complete":true,"billed":true,"refund":"{}"}}}}"#, size * 2),
+                None => r#"{"unpinEstimate":null}"#.to_string(),
+            }
+        } else {
+            panic!("the plugin asked {query}")
+        };
+        format!(r#"{{"data":{data}}}"#)
+    }
+
+    /// Applies a transaction as the service would. An error: the chain's refusal.
+    fn apply(&mut self, actions: &[psibase_client_plugin::host::Action]) -> Result<(), String> {
+        self.submitted.push(actions.iter().map(|a| a.method.clone()).collect());
+        if let Some(left) = self.fail_after.as_mut() {
+            if *left == 0 {
+                self.fail_after = None;
+                return Err("chain: the connection to the node was lost".to_string());
+            }
+            *left -= 1;
+        }
+        for action in actions {
+            match action.method.as_str() {
+                "putChunks" => {
+                    let (chunks,): (Vec<ipfs::ChunkIn>,) = psio::from_pssz(&action.data).unwrap();
+                    assert!(chunks.len() <= 8, "at most 8 chunks in a transaction");
+                    self.put.push(chunks.len());
+                    for chunk in chunks {
+                        assert_eq!(core::sha256(&chunk.data), chunk.hash);
+                        self.chunks.insert(chunk.hash, chunk.data);
+                    }
+                }
+                "mkNode" => {
+                    let (hash, depth, children): ([u8; 32], u8, Vec<[u8; 32]>) = psio::from_pssz(&action.data).unwrap();
+                    assert_eq!(depth, 1);
+                    assert!(children.iter().all(|c| self.chunks.contains_key(c)), "a node's children are stored first");
+                    self.nodes.insert(hash, children);
+                }
+                "link" => {
+                    let (path, handle, kind, _): (String, String, String, String) = psio::from_pssz(&action.data).unwrap();
+                    let cid = Cid::parse(&handle).unwrap();
+                    assert!(self.has(&cid), "a file is linked when everything of it is stored");
+                    let size = if cid.is_raw() { self.chunks[&cid.digest].len() } else { self.nodes[&cid.digest].iter().map(|c| self.chunks[c].len()).sum() };
+                    self.files.insert(path, (handle, size as u64, kind));
+                }
+                "mkdir" => {
+                    let (path,): (String,) = psio::from_pssz(&action.data).unwrap();
+                    self.folders.push(path);
+                }
+                "mv" => {
+                    let (from_folder, from_name, to_folder, to_name): (String, String, String, String) = psio::from_pssz(&action.data).unwrap();
+                    let join = |folder: &str, name: &str| format!("{}/{name}", folder.trim_end_matches('/'));
+                    let Some(file) = self.files.remove(&join(&from_folder, &from_name)) else { return Err("chain: nothing is at that path".to_string()) };
+                    self.files.insert(join(&to_folder, &to_name), file);
+                }
+                "unpin" => {
+                    let (path,): (String,) = psio::from_pssz(&action.data).unwrap();
+                    if self.files.remove(&path).is_none() {
+                        return Err("chain: nothing is at that path".to_string());
+                    }
+                }
+                "unhold" => {}
+                other => panic!("the plugin submitted {other}"),
+            }
+        }
+        self.block += 1;
+        Ok(())
+    }
+
+    fn serve(&mut self, request: Option<u64>) -> Option<Envelope> {
+        let mut reply = None;
+        for _ in 0..2000 {
+            let out = broker::sent();
+            if out.is_empty() {
+                return reply;
+            }
+            for envelope in out {
+                if request.is_some() && envelope.in_reply_to == request {
+                    reply = Some(envelope);
+                    continue;
+                }
+                if envelope.to != HOST || envelope.in_reply_to.is_some() || envelope.request == 0 {
+                    continue;
+                }
+                let body = match envelope.method.as_str() {
+                    "table_get" => {
+                        let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&self.store.get(&a.table, &a.key))
+                    }
+                    "table_range" => {
+                        let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap())
+                    }
+                    "table_apply" => {
+                        let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&self.store.apply(&a.writes))
+                    }
+                    "read" | "read_at" => {
+                        let request = if envelope.method == "read" { psio::from_pssz::<args::read>(&envelope.body).unwrap().request } else { psio::from_pssz::<args::read_at>(&envelope.body).unwrap().request };
+                        let answer = self.query(&String::from_utf8(request.body).unwrap());
+                        psio::to_pssz(&Stamped { body: answer.into_bytes(), block: Some(Stamp { number: self.block, id: "ab".repeat(32) }) })
+                    }
+                    "query" => {
+                        // One chunk's bytes.
+                        let a: args::query = psio::from_pssz(&envelope.body).unwrap();
+                        assert_eq!(a.request.content_type, "application/x-ipfs-chunk");
+                        let cid = Cid::parse(std::str::from_utf8(&a.request.body).unwrap()).unwrap();
+                        let mut bytes = self.chunks[&cid.digest].clone();
+                        if self.corrupt == Some(cid.digest) {
+                            bytes[0] ^= 1;
+                        }
+                        psio::to_pssz(&bytes)
+                    }
+                    "submit" => {
+                        let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
+                        match self.apply(&a.actions) {
+                            Ok(()) => psio::to_pssz(&Applied { id: format!("tx{}", self.submitted.len()), block: Some(Stamp { number: self.block, id: String::new() }) }),
+                            Err(refusal) => {
+                                broker::reply(plugin, envelope.request, ERROR, refusal.into_bytes());
+                                continue;
+                            }
+                        }
+                    }
+                    // The events after the answer: none come in these tests.
+                    "subscribe" => continue,
+                    other => panic!("the plugin asked the host for {other}"),
+                };
+                broker::reply(plugin, envelope.request, OK, body);
+            }
+        }
+        panic!("the plugin never came to rest");
+    }
+
+    /// A request of the app's own view: its answer, or the failure's text.
+    fn call(&mut self, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.next += 1;
+        let request = self.next;
+        let envelope = Envelope { instance: rt::instance(), request, from: VIEW.to_string(), origin: Some("ipfs".to_string()), method: method.to_string(), body, ..Envelope::default() };
+        rt::deliver(envelope, plugin);
+        let reply = self.serve(Some(request)).expect("an answer");
+        if reply.method == OK {
+            Ok(reply.body)
+        } else {
+            Err(String::from_utf8_lossy(&reply.body).to_string())
+        }
+    }
+
+    fn ok<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(&mut self, method: &str, body: Vec<u8>) -> T {
+        let bytes = self.call(method, body).unwrap_or_else(|e| panic!("{method}: {e}"));
+        psio::from_pssz(&bytes).unwrap()
+    }
+
+    fn entries(&mut self) -> Vec<Entry> {
+        let page: Connection<Entry> = self.ok("entries", psio::to_pssz(&(Page::first(100),)));
+        page.nodes().cloned().collect()
+    }
+
+    /// Begins an upload and gives the file to be hashed, in pieces of 1 MiB.
+    fn hashed(&mut self, path: &str, file: &[u8], kind: &str) -> Upload {
+        let id: String = self.ok("upload_begin", psio::to_pssz(&(path.to_string(), file.len() as u64, kind.to_string(), String::new())));
+        let mut upload = Upload::default();
+        let pieces: Vec<&[u8]> = if file.is_empty() { vec![file] } else { file.chunks(1 << 20).collect() };
+        for piece in pieces {
+            upload = self.ok("upload_hash", psio::to_pssz(&(id.clone(), piece.to_vec())));
+        }
+        upload
+    }
+
+    /// Sends what the upload asks for until it is done or a step fails.
+    fn send(&mut self, id: &str, file: &[u8]) -> Result<(), String> {
+        for _ in 0..100 {
+            let wanted: Wanted = psio::from_pssz(&self.call("upload_next", psio::to_pssz(&(id.to_string(),)))?).unwrap();
+            if wanted.done {
+                return Ok(());
+            }
+            let part = file[wanted.offset as usize..wanted.offset as usize + wanted.length as usize].to_vec();
+            self.call("upload_send", psio::to_pssz(&(id.to_string(), wanted.offset, part)))?;
+        }
+        panic!("the upload never finished");
+    }
+}
+
+#[test]
+fn an_upload_that_failed_is_continued_from_what_was_stored_and_its_handle_is_the_ipfs_id() {
+    let mut host = Host::start("alice");
+    let file = core::pattern(FILE_SIZE);
+    let opened: Opened = host.ok("open_folder", psio::to_pssz(&(String::new(), "/".to_string())));
+    assert!(opened.found && opened.mine && host.entries().is_empty());
+
+    let upload = host.hashed("/big.bin", &file, "application/octet-stream");
+    assert_eq!((upload.state.as_str(), upload.handle.as_str(), upload.hashed), (state::READY, FILE_ID, FILE_SIZE as u64));
+    // Hashing sent nothing.
+    assert!(host.submitted.is_empty() && host.chunks.is_empty());
+
+    // Its price, before a byte is sent: every chunk, the node and the entry are new.
+    let cost: Cost = host.ok("estimate_upload", psio::to_pssz(&(vec![upload.id.clone()],)));
+    assert!(cost.billed && cost.bytes > FILE_SIZE as u64 && cost.bytes < FILE_SIZE as u64 + 4096, "{}", cost.bytes);
+    assert_eq!(cost.amount, (cost.bytes * 3).to_string());
+
+    // The first transaction (8 chunks) is applied; the second is lost.
+    host.fail_after = Some(1);
+    let failure = host.send(&upload.id, &file).unwrap_err();
+    assert!(failure.contains("connection to the node was lost"), "{failure}");
+    assert_eq!(host.put, vec![8]);
+    let now: Option<Upload> = host.ok("upload", psio::to_pssz(&(upload.id.clone(),)));
+    let now = now.unwrap();
+    assert_eq!((now.state.as_str(), now.stored), (state::SENDING, 8 * CHUNK as u64));
+    assert!(now.error.contains("lost"));
+    assert!(host.files.is_empty());
+
+    // Continued: only the 4 chunks that are not stored are sent, then the node and the link in one transaction.
+    host.send(&upload.id, &file).unwrap();
+    assert_eq!(host.put, vec![8, 4], "what was stored is not sent again");
+    assert_eq!(host.submitted.last().unwrap(), &vec!["mkNode".to_string(), "link".to_string()]);
+    assert_eq!(host.files["/big.bin"], (FILE_ID.to_string(), FILE_SIZE as u64, "application/octet-stream".to_string()));
+    let done: Option<Upload> = host.ok("upload", psio::to_pssz(&(upload.id.clone(),)));
+    let done = done.unwrap();
+    assert_eq!((done.state.as_str(), done.stored, done.error.as_str()), (state::DONE, FILE_SIZE as u64, ""));
+    // The open folder was read again: the file is listed.
+    assert_eq!(host.entries().iter().map(|e| (e.name.as_str(), e.size)).collect::<Vec<_>>(), vec![("big.bin", FILE_SIZE as u64)]);
+
+    // The same bytes under another name: nothing is sent, and the estimate says so.
+    let again = host.hashed("/copy.bin", &file, "");
+    let cost: Cost = host.ok("estimate_upload", psio::to_pssz(&(vec![again.id.clone()],)));
+    assert!(cost.bytes < 512, "only the entry is new: {}", cost.bytes);
+    let before = host.submitted.len();
+    host.send(&again.id, &file).unwrap();
+    assert_eq!(host.put, vec![8, 4]);
+    assert_eq!(&host.submitted[before..], &[vec!["link".to_string()]]);
+
+    // Bytes that are not the file that was hashed are not sent.
+    let other = host.hashed("/other.bin", &core::pattern(CHUNK + 9), "");
+    let wanted: Wanted = host.ok("upload_next", psio::to_pssz(&(other.id.clone(),)));
+    assert_eq!((wanted.offset, wanted.length), (CHUNK as u64, 9), "the first chunk is stored already");
+    let refusal = host.call("upload_send", psio::to_pssz(&(other.id.clone(), wanted.offset, b"wrong 9 b".to_vec()))).unwrap_err();
+    assert!(refusal.contains("not the file that was hashed"), "{refusal}");
+}
+
+#[test]
+fn a_download_is_the_file_or_nothing_and_not_found_is_an_ordinary_answer() {
+    let mut host = Host::start("alice");
+    let file = core::pattern(FILE_SIZE);
+    let upload = host.hashed("/big.bin", &file, "video/mp4");
+    host.send(&upload.id, &file).unwrap();
+    let small = host.hashed("/empty", &[], "");
+    host.send(&small.id, &[]).unwrap();
+    assert_eq!(host.files["/empty"].0, "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku");
+
+    // By name: the chunks, fetched one by one, are the file.
+    let download: Option<Download> = host.ok("download_open", psio::to_pssz(&(String::new(), "/big.bin".to_string())));
+    let download = download.unwrap();
+    assert_eq!((download.handle.as_str(), download.size, download.chunks, download.content_type.as_str()), (FILE_ID, FILE_SIZE as u64, 12, "video/mp4"));
+    let mut assembled = Vec::new();
+    for index in 0..download.chunks {
+        let chunk: Vec<u8> = host.ok("download_chunk", psio::to_pssz(&(download.id.clone(), index)));
+        assembled.extend_from_slice(&chunk);
+    }
+    assert_eq!(core::handle_of(&assembled).to_string(), FILE_ID);
+    assert!(assembled == file);
+
+    // A chunk that is not the file's is not handed on.
+    host.corrupt = Some(core::sha256(&file[3 * CHUNK..4 * CHUNK]));
+    let refusal = host.call("download_chunk", psio::to_pssz(&(download.id.clone(), 3u32))).unwrap_err();
+    assert!(refusal.contains("not the chunk of this file"), "{refusal}");
+    host.corrupt = None;
+
+    // A list of chunks that does not make the handle: nothing is opened.
+    let root = Cid::parse(FILE_ID).unwrap();
+    host.nodes.get_mut(&root.digest).unwrap().swap(0, 1);
+    let refusal = host.call("download_open_id", psio::to_pssz(&(FILE_ID.to_string(),))).unwrap_err();
+    assert!(refusal.contains("does not match the file's handle"), "{refusal}");
+    host.nodes.get_mut(&root.digest).unwrap().swap(0, 1);
+    let by_id: Option<Download> = host.ok("download_open_id", psio::to_pssz(&(FILE_ID.to_string(),)));
+    assert_eq!(by_id.unwrap().chunks, 12);
+
+    // Not found: none, not a failure.
+    let none: Option<Download> = host.ok("download_open", psio::to_pssz(&(String::new(), "/nothing".to_string())));
+    assert!(none.is_none());
+    let none: Option<Download> = host.ok("download_open_id", psio::to_pssz(&(Cid::of_chunk(b"never stored").to_string(),)));
+    assert!(none.is_none());
+    let none: Option<Cost> = host.ok("estimate_unpin", psio::to_pssz(&("/nothing".to_string(),)));
+    assert!(none.is_none());
+    let nowhere: Opened = host.ok("open_folder", psio::to_pssz(&("alice".to_string(), "/nowhere".to_string())));
+    assert!(!nowhere.found && host.entries().is_empty());
+    let other: Opened = host.ok("open_folder", psio::to_pssz(&("bob".to_string(), "/".to_string())));
+    assert!(!other.found && !other.mine);
+}
+
+#[test]
+fn folders_moves_and_unpins_are_one_transaction_each_and_the_folder_is_read_again() {
+    let mut host = Host::start("alice");
+    let opened: Opened = host.ok("open_folder", psio::to_pssz(&(String::new(), "/".to_string())));
+    assert!(opened.found);
+    let words = b"hello".to_vec();
+    let upload = host.hashed("/a.txt", &words, "text/plain");
+    host.send(&upload.id, &words).unwrap();
+    let _: String = host.ok("make_folder", psio::to_pssz(&("/site".to_string(),)));
+    assert_eq!(host.entries().iter().map(|e| (e.name.clone(), e.kind.clone())).collect::<Vec<_>>(), vec![("a.txt".to_string(), "file".to_string()), ("site".to_string(), "folder".to_string())]);
+
+    // A rename and a move are the same method.
+    let _: String = host.ok("move_to", psio::to_pssz(&("/a.txt".to_string(), "/b.txt".to_string())));
+    assert_eq!(host.entries()[0].name, "b.txt");
+    let _: String = host.ok("move_to", psio::to_pssz(&("/b.txt".to_string(), "/site/index.txt".to_string())));
+    assert_eq!(host.submitted.last().unwrap(), &vec!["mv".to_string()]);
+    assert_eq!(host.entries().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["site"]);
+    let site: Opened = host.ok("open_folder", psio::to_pssz(&(String::new(), "/site".to_string())));
+    assert!(site.site && site.found);
+    assert_eq!(host.entries()[0].name, "index.txt");
+
+    // The refund is asked before the unpin; then the file is gone from the list.
+    let refund: Option<Cost> = host.ok("estimate_unpin", psio::to_pssz(&("/site/index.txt".to_string(),)));
+    assert_eq!(refund.unwrap().amount, "10");
+    let _: String = host.ok("unpin", psio::to_pssz(&("/site/index.txt".to_string(),)));
+    assert!(host.entries().is_empty());
+    // What the chain refuses is said in its words.
+    let refusal = host.call("unpin", psio::to_pssz(&("/site/index.txt".to_string(),))).unwrap_err();
+    assert!(refusal.contains("nothing is at that path"), "{refusal}");
+
+    // Nobody signed in: reading works, changing says to sign in.
+    let mut host = Host::start("");
+    let theirs: Opened = host.ok("open_folder", psio::to_pssz(&("alice".to_string(), "/".to_string())));
+    assert!(theirs.found && !theirs.mine);
+    let refusal = host.call("make_folder", psio::to_pssz(&("/x".to_string(),))).unwrap_err();
+    assert!(refusal.starts_with("not-signed-in"), "{refusal}");
+    // Another app's view is not answered.
+    let envelope = Envelope { instance: rt::instance(), request: 999, from: "evil/view".to_string(), origin: Some("evil".to_string()), method: "entries".to_string(), body: psio::to_pssz(&(Page::first(10),)), ..Envelope::default() };
+    rt::deliver(envelope, plugin);
+    let reply = host.serve(Some(999)).unwrap();
+    assert_eq!(reply.method, ERROR);
+}

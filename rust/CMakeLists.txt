@@ -85,10 +85,22 @@ if(RUST_HOST_TRIPLE)
     set(exchange_tests Exchange-host-tests Exchange-client-plugin-tests Exchange-cli-view-tests)
 endif()
 
+# The file store's tests that need no chain, run natively: its format
+# against the IPFS tools' vectors (ipfs-core), and its client plugin with a
+# played host. Its chain tests are rs-test-Ipfs (packages/CMakeLists.txt).
+set(ipfs_tests)
+if(RUST_HOST_TRIPLE)
+    add_test(
+        NAME Ipfs-client-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/ipfs-tests --target ${RUST_HOST_TRIPLE} -p ipfs-core -p ipfs-client-plugin
+    )
+    set(ipfs_tests Ipfs-client-tests)
+endif()
+
 include(ProcessorCount)
 ProcessorCount(NPROC)
 if(NPROC)
-    set_tests_properties(rs-tests plugin-web-crypto-tests ${exchange_tests} PROPERTIES PROCESSORS ${NPROC})
+    set_tests_properties(rs-tests plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} PROPERTIES PROCESSORS ${NPROC})
 endif()
 
 # ---------------------------------------------------------------------------
