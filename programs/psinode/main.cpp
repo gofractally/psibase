@@ -51,6 +51,10 @@
 #include <mutex>
 #include <thread>
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 using namespace psibase;
 using namespace psibase::net;
 
@@ -58,6 +62,53 @@ using http::listen_spec;
 
 #define PSIBASE_VERSION_STRING \
    BOOST_PP_STRINGIZE(PSIBASE_VERSION_MAJOR) "." BOOST_PP_STRINGIZE(PSIBASE_VERSION_MINOR) "." BOOST_PP_STRINGIZE(PSIBASE_VERSION_PATCH)
+
+// Whether a writer holds the store in `dir`: an exclusive lock on any of its
+// files (directly in `dir` and one directory down; the engine locks every
+// file it maps). False when there is no store there. What the Rust engine's
+// `sal::store_lock_held` does; the C++ engine has no such call yet.
+static bool storeLockHeld(const std::filesystem::path& dir, bool deeper = true)
+{
+   std::error_code ec;
+   for (std::filesystem::directory_iterator it{dir, ec}, end; !ec && it != end; it.increment(ec))
+   {
+      std::error_code kind;
+      if (it->is_regular_file(kind))
+      {
+         int fd = ::open(it->path().c_str(), O_RDONLY | O_CLOEXEC);
+         if (fd < 0)
+            continue;
+         bool refused = ::flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+         ::close(fd);
+         if (refused)
+            return true;
+      }
+      else if (deeper && it->is_directory(kind))
+      {
+         if (storeLockHeld(it->path(), false))
+            return true;
+      }
+   }
+   return false;
+}
+
+// Waits until no writer holds the store in `dir` or `timeout` has passed;
+// true when none does. A node restarted right after its last process was
+// killed can find the store locked for an instant by nobody that exists: the
+// operating system can give a dead process's file locks up slightly after
+// the process is reaped (Linux closes an exiting task's files from a work
+// queue). The Rust node does the same through its engine's `wait_unlocked`.
+static bool waitStoreUnlocked(const std::filesystem::path& dir, std::chrono::milliseconds timeout)
+{
+   auto end = std::chrono::steady_clock::now() + timeout;
+   while (storeLockHeld(dir))
+   {
+      if (std::chrono::steady_clock::now() >= end)
+         return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+   }
+   return true;
+}
 
 struct MountArg
 {
@@ -1709,6 +1760,14 @@ void run(const std::string&              db_path,
          RestartInfo&                    runResult)
 {
    ExecutionContext::registerHostFunctions();
+
+   // A store that is locked is waited for, for a bounded time; one that
+   // another process really holds is still refused by the open below.
+   if (!waitStoreUnlocked(std::filesystem::path{db_path} / "state", std::chrono::seconds(2)))
+   {
+      PSIBASE_LOG(psibase::loggers::generic::get(), warning)
+          << "The database is still locked after 2 s; another process may be using it";
+   }
 
    // TODO: configurable WasmCache size
    SharedDatabase database{
