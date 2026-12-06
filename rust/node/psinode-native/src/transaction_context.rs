@@ -926,7 +926,8 @@ impl TransactionContext {
     /// nothing slow runs while the root is held. On a thread that does not
     /// load modules it does nothing.
     pub fn precompile_for_serve(&self, hash: &Checksum256, vm_version: u8, code: &[u8]) -> Result<()> {
-        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE)?;
+        // (as exec_serve prepares: the node's own bound, not a consensus count)
+        self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Node)?;
         let options = vm_options(&self.imp.wasm_config.borrow().vmOptions);
         let key = psizam::engine::CodeKey::new(*hash, &options, vm_version);
         let cache = &self.block_context.system_context.wasm_cache;
