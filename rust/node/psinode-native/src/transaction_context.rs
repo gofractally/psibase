@@ -616,6 +616,39 @@ impl TransactionContext {
         if flags == call_flags::NONE {
             return self.exec_called_action(caller_flags, action);
         }
+        // Only a service whose code row allows the mode is called in it,
+        // whoever the caller is (gofractally/psibase#2416). The chain's row
+        // decides, not the code that will run (a node may run its own in
+        // place of it), and it is asked before anything else so that a node
+        // that makes the call and one that only reads its recorded result
+        // refuse the same transactions.
+        {
+            let (allow, refusal) = if flags == call_flags::RUN_MODE_CALLBACK {
+                (
+                    CodeRow::ALLOW_CALLBACK_MODE,
+                    "service may not be called in callback mode",
+                )
+            } else {
+                (
+                    CodeRow::ALLOW_SUBJECTIVE_MODE,
+                    "service may not be called in subjective mode",
+                )
+            };
+            let allowed = match self
+                .block_context
+                .db
+                .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(action.service))
+            {
+                Ok(callee) => callee.is_some_and(|callee| callee.flags & allow != 0),
+                Err(e) => return (crate::action_context::empty_action_trace(), Err(e.into())),
+            };
+            if !allowed {
+                return (
+                    crate::action_context::empty_action_trace(),
+                    Err(Error::msg(refusal)),
+                );
+            }
+        }
         caller_flags |= CALLER_SUDO;
         // C++ `scopedChangeMode`.
         let in_changed_mode = |action: Action| {

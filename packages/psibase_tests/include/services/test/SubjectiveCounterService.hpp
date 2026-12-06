@@ -26,7 +26,9 @@ namespace TestService
    {
       using Tables                       = psibase::SubjectiveTables<SubjectiveCounterTable>;
       static constexpr auto service      = psibase::AccountNumber{"counter"};
-      static constexpr auto serviceFlags = psibase::CodeRow::isPrivileged;
+      static constexpr auto serviceFlags = psibase::CodeRow::isPrivileged |
+                                           psibase::CodeRow::allowSubjectiveMode |
+                                           psibase::CodeRow::allowCallbackMode;
       std::uint32_t         inc(std::string key, std::uint32_t id);
       void                  checkIncRpc(std::string key, std::uint32_t id, std::uint32_t expected);
       void          checkIncCallback(std::string key, std::uint32_t id, std::uint32_t expected);

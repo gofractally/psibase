@@ -528,6 +528,21 @@ namespace psibase
       }
       else
       {
+         // Only a service whose code row allows the mode is called in it,
+         // whoever the caller is (gofractally/psibase#2416). The chain's
+         // row decides, not the code that will run (a node may run its own
+         // in place of it), and it is asked before anything else so that a
+         // node that makes the call and one that only reads its recorded
+         // result refuse the same transactions.
+         {
+            auto callee = blockContext.db.kvGet<CodeRow>(DbId::native, codeKey(action.service));
+            if (flags == CallFlags::runModeCallback)
+               check(callee && (callee->flags & CodeRow::allowCallbackMode),
+                     "service may not be called in callback mode");
+            else
+               check(callee && (callee->flags & CodeRow::allowSubjectiveMode),
+                     "service may not be called in subjective mode");
+         }
          callerFlags |= ExecutionContext::callerSudo;
          auto scopedChangeMode = [&]()
          {

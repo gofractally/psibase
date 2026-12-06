@@ -27,4 +27,11 @@ void HandleDrive::controlFresh()
    to<HandleKeep>().withFlags(CallFlags::runModeRpc).freshOpenWrite();
 }
 
+void HandleDrive::variantPermitted()
+{
+   to<HandleKeep>().withFlags(CallFlags::runModeCallback).openForWrite();
+   to<HandleKeep>().withFlags(CallFlags::runModeRpc).idle();
+   to<HandleKeep>().withFlags(CallFlags::runModeCallback).putKeptCallback();
+}
+
 PSIBASE_DISPATCH(HandleDrive)

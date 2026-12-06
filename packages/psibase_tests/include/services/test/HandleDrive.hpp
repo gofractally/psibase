@@ -24,9 +24,15 @@ namespace TestService
 
       // A fresh writeOnly open-for-write in rpc mode (control: must fail).
       void controlFresh();
+
+      // The kept handle in the mode that permits the write: opened in
+      // callback mode, left alone by a call in rpc mode, written through
+      // in callback mode again. The write is made.
+      void variantPermitted();
    };
    PSIO_REFLECT(HandleDrive,
                 method(variantGlobal),
                 method(variantPass),
-                method(controlFresh))
+                method(controlFresh),
+                method(variantPermitted))
 }  // namespace TestService

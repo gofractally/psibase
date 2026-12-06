@@ -45,13 +45,15 @@ Properties associated with a service.
 
 | Field  | Type   | Description                                                       |
 |--------|--------|-------------------------------------------------------------------|
-| flags  | Array  | Can contain the following strings: `"isPrivileged"`, `"isVerify"` |
+| flags  | Array  | Can contain the following strings: `"isPrivileged"`, `"isVerify"`, `"allowSubjectiveMode"`, `"allowCallbackMode"` |
 | server | String | The account that will handle HTTP requests for the service        |
 
 ### Flags
 
 - `isPrivileged`: The service has access to restricted databases and host functions
 - `isVerify`: The service can be used to verify signatures
+- `allowSubjectiveMode`: Other services may call the service in subjective mode (`CallFlags::runModeRpc`) inside a transaction
+- `allowCallbackMode`: Other services may call the service in callback mode (`CallFlags::runModeCallback`) inside a transaction
 
 ## data/&lt;service&gt;/*
 

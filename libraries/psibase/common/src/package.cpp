@@ -238,6 +238,10 @@ namespace psibase
             result |= CodeRow::isPrivileged;
          else if (flag == "isVerify")
             result |= CodeRow::isVerify;
+         else if (flag == "allowSubjectiveMode")
+            result |= CodeRow::allowSubjectiveMode;
+         else if (flag == "allowCallbackMode")
+            result |= CodeRow::allowCallbackMode;
          else if (flag == "isReplacement")
             result |= CodeRow::isReplacement;
          else

@@ -4,6 +4,7 @@
 #include <psibase/AccountNumber.hpp>
 #include <psibase/Service.hpp>
 #include <psibase/Table.hpp>
+#include <psibase/nativeTables.hpp>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,10 @@ namespace TestService
    {
       using Tables = psibase::ServiceTables<CallsTable>;
       static constexpr auto service = psibase::AccountNumber{"calls"};
+      // Every name it runs under is called in both run modes, which its
+      // code row must allow (gofractally/psibase#2416)
+      static constexpr auto flags =
+          psibase::CodeRow::allowSubjectiveMode | psibase::CodeRow::allowCallbackMode;
       // rpc: this call is in another run mode (RPC or callback), or
       // inside one that is
       void                          run(CallNode node, bool rpc);

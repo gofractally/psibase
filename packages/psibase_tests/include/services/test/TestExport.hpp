@@ -9,7 +9,9 @@ namespace TestService
    struct TestExport : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"testexport"};
-      static constexpr auto flags   = psibase::CodeRow::isPrivileged;
+      static constexpr auto flags = psibase::CodeRow::isPrivileged |
+                                    psibase::CodeRow::allowSubjectiveMode |
+                                    psibase::CodeRow::allowCallbackMode;
 
       void testPlain();
       void testRpc();

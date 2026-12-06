@@ -322,6 +322,22 @@ set_tests_properties(rust-node-service-count PROPERTIES
     PASS_REGULAR_EXPRESSION "All tests passed"
 )
 
+# Run modes and database handles (gofractally/psibase#2416): a handle is
+# held to the run mode at each use, and a service is called in a run mode
+# only if its code row allows it. The same cases, by the Rust node's tester.
+# (The C++ node's tester runs them in t-psibase-tests.)
+add_test(
+    NAME rust-node-handle-mode
+    COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/run_module.py --build ${CMAKE_BINARY_DIR}
+            --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-handle-mode
+            psibase-tests.wasm "[handle-mode]"
+)
+set_tests_properties(rust-node-handle-mode PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    LABELS rust-node
+    PASS_REGULAR_EXPRESSION "All tests passed"
+)
+
 # psinode-rs against live C++ nodes of this build: one phase of
 # psinode/live/sync_live.py each. The node databases are in a scratch
 # directory in /tmp that is removed when the phase ends. The reports and logs

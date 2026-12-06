@@ -50,7 +50,10 @@ mod service {
 fn test1(chain: psibase::Chain) -> Result<(), psibase::Error> {
     use psibase::*;
     psibase::services::setcode::Wrapper::push(&chain)
-        .setFlags(SERVICE, psibase::CodeRow::IS_PRIVILEGED)
+        .setFlags(
+            SERVICE,
+            psibase::CodeRow::IS_PRIVILEGED | psibase::CodeRow::ALLOW_SUBJECTIVE_MODE,
+        )
         .get()?;
     assert_eq!(Wrapper::push(&chain).inc().get()?, 1);
     chain.start_block();

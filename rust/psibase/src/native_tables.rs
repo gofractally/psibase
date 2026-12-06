@@ -276,6 +276,13 @@ impl CodeRow {
     pub const DB: DbId = DbId::Native;
     pub const IS_PRIVILEGED: u64 = 1u64 << 0;
     pub const IS_VERIFY: u64 = 1u64 << 1;
+    /// The service may be the target of a call that asks for subjective
+    /// mode (`runModeRpc`); see C++ `CodeRow::allowSubjectiveMode`
+    /// (gofractally/psibase#2416).
+    pub const ALLOW_SUBJECTIVE_MODE: u64 = 1u64 << 2;
+    /// The service may be the target of a call that asks for callback mode
+    /// (`runModeCallback`).
+    pub const ALLOW_CALLBACK_MODE: u64 = 1u64 << 3;
     pub const IS_REPLACEMENT: u64 = 1u64 << 32;
     pub fn key(&self) -> (NativeTable, NativeIndex, AccountNumber) {
         (CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX, self.codeNum)
@@ -1011,7 +1018,10 @@ impl Default for ConfigRow {
 }
 
 impl CodeRow {
-    pub const CHAIN_SERVICE_FLAGS: u64 = Self::IS_PRIVILEGED | Self::IS_VERIFY;
+    pub const CHAIN_SERVICE_FLAGS: u64 = Self::IS_PRIVILEGED
+        | Self::IS_VERIFY
+        | Self::ALLOW_SUBJECTIVE_MODE
+        | Self::ALLOW_CALLBACK_MODE;
     pub const LOCAL_SERVICE_FLAGS: u64 = Self::IS_PRIVILEGED | Self::IS_REPLACEMENT;
     pub const ALL_FLAGS: u64 = Self::CHAIN_SERVICE_FLAGS | Self::LOCAL_SERVICE_FLAGS;
 }

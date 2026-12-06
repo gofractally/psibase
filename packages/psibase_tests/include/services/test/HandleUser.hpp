@@ -15,7 +15,10 @@ namespace TestService
    struct HandleUser : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"hdl-user"};
-      // deliberately NOT privileged
+      // deliberately NOT privileged. It is called in both run modes, which
+      // its code row must allow (set as setcode, the way every flag is).
+      static constexpr auto flags =
+          psibase::CodeRow::allowSubjectiveMode | psibase::CodeRow::allowCallbackMode;
 
       // Callback mode: ask the db service for a writeOnly write handle under
       // this service's own prefix, keep it alive, return the raw number.
@@ -27,6 +30,12 @@ namespace TestService
       // Rpc mode: write through a handle number handed in by the caller.
       void putHandle(std::uint32_t handle);
 
+      // Callback mode: write through the kept handle, which the mode permits.
+      void putKeptCallback();
+
+      // Does nothing (a call in rpc mode that leaves the kept handle alone).
+      void idle();
+
       // Rpc mode: ask the db service for a fresh writeOnly write handle.
       // Control: this must fail (the open is in an async context).
       void freshOpenWrite();
@@ -34,6 +43,8 @@ namespace TestService
    PSIO_REFLECT(HandleUser,
                 method(openForWrite),
                 method(putKept),
+                method(putKeptCallback),
+                method(idle),
                 method(putHandle, handle),
                 method(freshOpenWrite))
 }  // namespace TestService

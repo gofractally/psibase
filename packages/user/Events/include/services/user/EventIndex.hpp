@@ -12,7 +12,8 @@ namespace UserService
    struct EventIndex : psibase::Service
    {
       static constexpr psibase::AccountNumber service{"events+2"};
-      static constexpr auto                   serviceFlags = 0;
+      static constexpr auto                   serviceFlags =
+          psibase::CodeRow::allowCallbackMode;  // events calls update in callback mode
 
       /// Mark the table as having a pending index update
       void update(EventDb db, psibase::AccountNumber service, psibase::MethodNumber event);

@@ -209,9 +209,9 @@ namespace
       CallNode         first{.service = Calls::service, .write = true};
       CountChain()
       {
-         t.addService(Calls::service, "Calls.wasm");
+         t.addService(Calls::service, "Calls.wasm", Calls::flags);
          for (std::uint32_t i = 0; i < 26; ++i)
-            t.addService(Calls::peer(i), "Calls.wasm");
+            t.addService(Calls::peer(i), "Calls.wasm", Calls::flags);
          alice = t.addAccount("alice"_a);
       }
       // The actions of a transaction: before the vector's, one that

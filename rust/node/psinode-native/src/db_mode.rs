@@ -85,6 +85,81 @@ pub enum OpenRefused {
     Fail(&'static str),
 }
 
+/// What the run mode lets the running code do with a database: C++
+/// `checkDbAccess`. The one rule, applied when a handle is opened
+/// ([`check_open`]) and again each time a row is read or written through a
+/// handle (`kvPut`, `kvRemove`, `kvGet`, `kvGreaterEqual`, `kvLessThan`,
+/// `kvMax`).
+///
+/// It is applied at use because a handle outlives the call that opened it:
+/// the instance a service runs in for calls in another run mode is the same
+/// for both of those modes, so a handle opened for writing in callback
+/// mode, where writeOnly may be written, was still there in subjective
+/// (rpc) mode in the same transaction, where it may not
+/// (gofractally/psibase#2416). The mode is looked at as it is now, so a
+/// handle is good again whenever the mode permits what is asked of it.
+/// Nothing is read and nothing is locked: the mode and the handle's
+/// database are at hand.
+///
+/// The stronger form, in which a context that cannot write is given a
+/// read-only session before it starts, so that there is nothing for a kept
+/// handle to write to, comes with the storage rework.
+#[inline]
+pub fn check_db_access(
+    db: Option<DbId>,
+    is_read: bool,
+    is_write: bool,
+    db_mode: &DbMode,
+) -> Result<(), &'static str> {
+    let check = |condition: bool, message: &'static str| {
+        if condition {
+            Ok(())
+        } else {
+            Err(message)
+        }
+    };
+    match db {
+        // Objective databases
+        Some(DbId::Native | DbId::Service) => {
+            check(
+                db_mode.is_subjective || db_mode.is_sync,
+                "database access disabled during proof verification",
+            )?;
+            check(
+                !is_write || !db_mode.is_subjective,
+                "database cannot be written in subjective context",
+            )?;
+            check(
+                !is_write || db_mode.is_sync,
+                "database cannot be written in async context",
+            )
+        }
+        // Subjective databases that follow forks
+        Some(DbId::BlockLog | DbId::WriteOnly) => {
+            check(
+                !is_read || db_mode.is_subjective,
+                "subjective databases cannot be read in a deterministic context",
+            )?;
+            check(
+                !is_write || db_mode.is_sync,
+                "database cannot be written in async context",
+            )
+        }
+        // Chain independent databases
+        Some(
+            DbId::NativeSubjective
+            | DbId::NativeSession
+            | DbId::Subjective
+            | DbId::Session
+            | DbId::Temporary,
+        ) => check(
+            db_mode.is_subjective,
+            "subjective databases cannot be accessed in a deterministic context",
+        ),
+        _ => Err("service may not read this db, or must use another intrinsic"),
+    }
+}
+
 /// The checks of `kvOpen(db, prefix, mode)` after "key is too big" (which
 /// needs the chain's configuration and comes first) and before a handle is
 /// allocated, in the order the C++ applies them. `mode` is the `KvMode`
@@ -106,62 +181,23 @@ pub fn check_open(
     if !is_privileged {
         return Err(Abort("service may not open databases"));
     }
-    let check = |condition: bool, message: &'static str| {
-        if condition {
-            Ok(())
-        } else {
-            Err(Fail(message))
-        }
-    };
     let db = DbId::from_u32(db_raw);
-    match db {
-        // Objective databases
-        Some(DbId::Native | DbId::Service) => {
-            check(
-                db_mode.is_subjective || db_mode.is_sync,
-                "database access disabled during proof verification",
-            )?;
-            check(
-                !is_write || !db_mode.is_subjective,
-                "database cannot be written in subjective context",
-            )?;
-            check(
-                !is_write || db_mode.is_sync,
-                "database cannot be written in async context",
-            )?;
-        }
-        // Subjective databases that follow forks
-        Some(DbId::BlockLog | DbId::WriteOnly) => {
-            check(
-                !is_read || db_mode.is_subjective,
-                "subjective databases cannot be read in a deterministic context",
-            )?;
-            check(
-                !is_write || db_mode.is_sync,
-                "database cannot be written in async context",
-            )?;
-        }
-        // Chain independent databases
-        Some(
-            DbId::NativeSubjective
+    // The run mode's rule, the same one every use of the handle is held to
+    // (gofractally/psibase#2416)
+    check_db_access(db, is_read, is_write, db_mode).map_err(Fail)?;
+    let db = db.expect("check_db_access refuses a number that is no database");
+    if matches!(
+        db,
+        DbId::NativeSubjective
             | DbId::NativeSession
             | DbId::Subjective
             | DbId::Session
-            | DbId::Temporary,
-        ) => {
-            check(
-                db_mode.is_subjective,
-                "subjective databases cannot be accessed in a deterministic context",
-            )?;
-            check(is_local, "service may not open this db")?;
-        }
-        _ => {
-            return Err(Fail(
-                "service may not read this db, or must use another intrinsic",
-            ))
-        }
+            | DbId::Temporary
+    ) && !is_local
+    {
+        return Err(Fail("service may not open this db"));
     }
-    Ok(db.expect("matched"))
+    Ok(db)
 }
 
 /// C++ `Writable`: whether a write to a database is charged to the writing
@@ -331,6 +367,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// gofractally/psibase#2416: what a use of a handle is held to is what
+    /// its open was, for every database, access and mode.
+    #[test]
+    fn a_use_is_held_to_the_rule_of_the_open() {
+        for db in (0..=6).chain(63..=69) {
+            for mode in [
+                DbMode::transaction(),
+                DbMode::speculative(),
+                DbMode::verify(),
+                DbMode::callback(),
+                DbMode::rpc(),
+            ] {
+                for (m, read, write) in [(READ, true, false), (WRITE, false, true)] {
+                    let at_use = check_db_access(DbId::from_u32(db), read, write, &mode);
+                    let at_open = check_open(db, m, &mode, true, true);
+                    assert_eq!(
+                        at_use.map_err(Fail),
+                        at_open.map(|_| ()),
+                        "db {db} mode {m} {mode:?}"
+                    );
+                }
+            }
+        }
+        // The hole: writeOnly is written in callback mode and not in rpc mode
+        let write = |mode| check_db_access(Some(DbId::WriteOnly), false, true, &mode);
+        assert_eq!(write(DbMode::callback()), Ok(()));
+        assert_eq!(
+            write(DbMode::rpc()),
+            Err("database cannot be written in async context")
+        );
+        assert_eq!(write(DbMode::callback()), Ok(()));
     }
 
     #[test]

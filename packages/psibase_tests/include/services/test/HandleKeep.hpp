@@ -16,7 +16,10 @@ namespace TestService
    struct HandleKeep : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"hdl-keep"};
-      static constexpr auto flags   = psibase::CodeRow::isPrivileged;
+      // It is called in both run modes, which its code row must allow.
+      static constexpr auto flags = psibase::CodeRow::isPrivileged |
+                                    psibase::CodeRow::allowSubjectiveMode |
+                                    psibase::CodeRow::allowCallbackMode;
 
       // Run in callback mode: open writeOnly for write, keep the handle in a
       // global without closing it, and return the raw handle number.
@@ -30,6 +33,14 @@ namespace TestService
       // caller (shows whether a handle is reachable across instances).
       void putHandle(std::uint32_t handle);
 
+      // Run in callback mode: write through the handle kept in the global.
+      // The mode permits it, so the write is made.
+      void putKeptCallback();
+
+      // Does nothing: a call in a mode in which the kept handle may not
+      // write leaves the handle as it was.
+      void idle();
+
       // Run in rpc mode: a fresh open-for-write of writeOnly. The control:
       // this must fail with "database cannot be written in async context".
       void freshOpenWrite();
@@ -37,6 +48,8 @@ namespace TestService
    PSIO_REFLECT(HandleKeep,
                 method(openForWrite),
                 method(putKept),
+                method(putKeptCallback),
+                method(idle),
                 method(putHandle, handle),
                 method(freshOpenWrite))
 }  // namespace TestService

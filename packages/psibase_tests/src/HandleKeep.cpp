@@ -41,4 +41,11 @@ void HandleKeep::freshOpenWrite()
    kvClose(kvOpen(DbId::writeOnly, std::span<const char>{}, KvMode::write));
 }
 
+void HandleKeep::putKeptCallback()
+{
+   putKept();
+}
+
+void HandleKeep::idle() {}
+
 PSIBASE_DISPATCH(HandleKeep)

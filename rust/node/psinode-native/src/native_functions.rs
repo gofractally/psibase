@@ -14,10 +14,10 @@
 
 use crate::action_context::ActionContext;
 use crate::bucket_set::{
-    call_flags, BucketSet, KvMode, KvResourceDelta, KvResourceKey, KvResourceMap, KvResourcePair,
+    call_flags, Bucket, BucketSet, KvMode, KvResourceDelta, KvResourceKey, KvResourceMap, KvResourcePair,
 };
 use crate::db::{Database, DatabaseCallbacks, KvResult};
-use crate::db_mode::{check_open, get_db_write, DbMode, OpenRefused};
+use crate::db_mode::{check_db_access, check_open, get_db_write, DbMode, OpenRefused};
 use crate::error::{check, Error, Result};
 use crate::execution_context::{ExecutionContext, CALLER_SUDO, IS_LOCAL};
 use crate::transaction_context::TransactionContext;
@@ -610,6 +610,19 @@ fn notify_kv_mut(
     result
 }
 
+/// A read through an open handle: the run mode is asked again, as it is
+/// now (gofractally/psibase#2416, see `check_db_access`).
+#[inline]
+fn check_handle_read(bucket: &Bucket, db_mode: &DbMode) -> Result<()> {
+    check_db_access(Some(bucket.db), true, false, db_mode).map_err(Error::msg)
+}
+
+/// A write through an open handle (gofractally/psibase#2416).
+#[inline]
+fn check_handle_write(bucket: &Bucket, db_mode: &DbMode) -> Result<()> {
+    check_db_access(Some(bucket.db), false, true, db_mode).map_err(Error::msg)
+}
+
 fn refuse_open(host: &NativeFunctions, tc: &TransactionContext, refused: OpenRefused) -> Error {
     match refused {
         OpenRefused::Abort(text) => host.abort(tc, text.as_bytes()),
@@ -751,6 +764,7 @@ fn kv_put_impl(
                 format!("Cannot write to this db handle {bucket}").as_bytes(),
             ));
         }
+        check_handle_write(&bucket, &db_mode)?;
         let key = memory.slice(key).map_err(|e| Error::msg(e.to_string()))?;
         let value = memory.slice(value).map_err(|e| Error::msg(e.to_string()))?;
         let full_key = bucket.key(key);
@@ -839,6 +853,7 @@ fn kv_remove_impl(
                 format!("Cannot write to this db handle {bucket}").as_bytes(),
             ));
         }
+        check_handle_write(&bucket, &db_mode)?;
         let key = memory.slice(key).map_err(|e| Error::msg(e.to_string()))?;
         let full_key = bucket.key(key);
         let bucket_db = bucket.db;
@@ -1161,6 +1176,7 @@ impl Host for NativeFunctions {
                 )
                 .into());
         }
+        check_handle_read(bucket, &db_mode_of(&tc))?;
         let full_key = bucket.key(memory.slice(key)?);
         let result = tc.block_context.db.kv_get_raw(bucket.db, &full_key)?;
         Ok(host.set_result_option(result))
@@ -1187,6 +1203,7 @@ impl Host for NativeFunctions {
                 )
                 .into());
         }
+        check_handle_read(bucket, &db_mode_of(&tc))?;
         let full_key = bucket.key(memory.slice(key)?);
         let full_match_size = bucket.prefix.len() + match_key_size as usize;
         let result = bucket.trim_result(tc.block_context.db.kv_greater_equal_raw(
@@ -1218,6 +1235,7 @@ impl Host for NativeFunctions {
                 )
                 .into());
         }
+        check_handle_read(bucket, &db_mode_of(&tc))?;
         let full_key = bucket.key(memory.slice(key)?);
         let full_match_size = bucket.prefix.len() + match_key_size as usize;
         let result = bucket.trim_result(tc.block_context.db.kv_less_than_raw(
@@ -1240,6 +1258,7 @@ impl Host for NativeFunctions {
                 )
                 .into());
         }
+        check_handle_read(bucket, &db_mode_of(&tc))?;
         let full_key = bucket.key(memory.slice(key)?);
         let result = bucket.trim_result(tc.block_context.db.kv_max_raw(bucket.db, &full_key)?);
         Ok(host.set_result_kv(result))

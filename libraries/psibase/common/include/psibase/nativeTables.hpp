@@ -253,9 +253,19 @@ namespace psibase
       // Constants for flags
       static constexpr uint64_t isPrivileged  = uint64_t(1) << 0;
       static constexpr uint64_t isVerify      = uint64_t(1) << 1;
+      // The service may be the target of a call that asks for another run
+      // mode (CallFlags::runModeRpc, which is subjective mode, and
+      // CallFlags::runModeCallback). A call that asks for a mode the called
+      // service's row does not allow is refused, whoever makes it
+      // (gofractally/psibase#2416). Provisional: the intent is that wasm
+      // chooses no run mode at all. The bits are the ones the run mode of
+      // a service had when it was a property of the service.
+      static constexpr uint64_t allowSubjectiveMode = uint64_t(1) << 2;
+      static constexpr uint64_t allowCallbackMode   = uint64_t(1) << 3;
       static constexpr uint64_t isReplacement = uint64_t(1) << 32;
 
-      static constexpr auto chainServiceFlags = isPrivileged | isVerify;
+      static constexpr auto chainServiceFlags =
+          isPrivileged | isVerify | allowSubjectiveMode | allowCallbackMode;
       static constexpr auto localServiceFlags = isPrivileged | isReplacement;
       static constexpr auto allFlags          = chainServiceFlags | localServiceFlags;
 

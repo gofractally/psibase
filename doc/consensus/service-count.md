@@ -81,20 +81,22 @@ the outcome:
 | 4 | the flags: a run mode may only be asked for from the ordinary run mode of a transaction; any flag other than 0, 1, 2 is invalid | `Can only change run mode in a transaction`; `Invalid call flags: F` |
 | 5 | a service that sends as another account is privileged | `service is not authorized to call as another sender` |
 | 6 | no service of this execution has aborted (only where aborts return to callers) | the first abort's message, or `the transaction was aborted` |
+| 6a | a call with a run-mode flag: the code row of the service called (the chain's row, `DbId::native`) has the flag for that mode, `allowSubjectiveMode` (bit 2) for RPC mode, `allowCallbackMode` (bit 3) for callback mode; an account with no code row has neither (gofractally/psibase#2416) | `service may not be called in subjective mode`; `service may not be called in callback mode` |
 | 7 | **the count** (rule 4) | above |
 | 8 | the execution has not timed out | `transaction timed out` |
 | 9 | the name has code | rule 3 |
 
-A name is counted at step 7 and only there: when one of the checks 1 to 6
+A name is counted at step 7 and only there: when one of the checks 1 to 6a
 fails the name has **not** been counted. When 8 or 9 fails it has.
 
 For `kvNotify` the node makes checks 1 and 2 for the writing service, then
 7, 8, 9. For a root call: 7, 8, 9.
 
-If the call has a run-mode flag (and passed check 4), the node enters the
-other run mode between 6 and 7: the count at step 7 is then the count of
+If the call has a run-mode flag (and passed checks 4 and 6a), the node enters
+the other run mode between 6a and 7: the count at step 7 is then the count of
 the other run modes, with its own bound (below). A node that applies a
-block does not make an RPC-mode call at all: no check from 7 on is made
+block makes check 6a like the producer (it reads chain state only) and
+does not make an RPC-mode call at all: no check from 7 on is made
 for it and the result recorded in the block is returned
 (`missing subjective data` if the block has none).
 

@@ -1100,7 +1100,7 @@ psibase_package(
     SERVICE cpu-limit
         WASM ${CMAKE_CURRENT_BINARY_DIR}/CpuLimit.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/CpuLimit-schema.json
-        FLAGS isPrivileged
+        FLAGS isPrivileged allowSubjectiveMode
     DEPENDS wasm
 )
 
@@ -1310,6 +1310,7 @@ psibase_package(
     SERVICE events+2
         WASM ${CMAKE_CURRENT_BINARY_DIR}/EventIndex.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/EventIndex-schema.json
+        FLAGS allowCallbackMode
     SERVICE events+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/REvents.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/REvents-schema.json
@@ -2052,7 +2053,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/SubjectiveCounterService.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/SubjectiveCounterService-schema.json
         SERVER s-counter
-        FLAGS isPrivileged
+        FLAGS isPrivileged allowSubjectiveMode allowCallbackMode
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)"
     DEPENDS wasm
 )
@@ -2194,7 +2195,8 @@ foreach(name calls callsa callsb callsc callsd callse callsf callsg callsh calls
     list(APPEND CALLS_SERVICES
         SERVICE ${name}
             WASM ${CMAKE_CURRENT_BINARY_DIR}/Calls.wasm
-            SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Calls-schema.json)
+            SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Calls-schema.json
+            FLAGS allowSubjectiveMode allowCallbackMode)
 endforeach()
 psibase_package(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/Calls.psi

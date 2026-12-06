@@ -47,4 +47,11 @@ void HandleUser::freshOpenWrite()
    to<SystemService::Db>().open(DbId::writeOnly, std::span<const char>{prefix}, KvMode::write);
 }
 
+void HandleUser::putKeptCallback()
+{
+   putKept();
+}
+
+void HandleUser::idle() {}
+
 PSIBASE_DISPATCH(HandleUser)
