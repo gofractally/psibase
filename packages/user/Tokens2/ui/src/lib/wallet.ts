@@ -1,6 +1,6 @@
-import type { TokenInfo, TokenState, Wallet } from "./schemas";
+import type { Fuel, TokenInfo, TokenState, Wallet } from "./schemas";
 
-import { fromUnits } from "./decimal";
+import { fromUnits, sumAmounts } from "./decimal";
 
 export const tokenOf = (wallet: Wallet, tokenId: number) =>
     wallet.tokens.find((t) => t.id === tokenId);
@@ -81,6 +81,51 @@ export const FUEL_KIND = 31;
 /** Whether an escrow is the fuel the billing service holds for an account. */
 export const isFuel = (held: { custodian: string; kind: number }) =>
     held.custodian === BILLING_SERVICE && held.kind === FUEL_KIND;
+
+/**
+ * FUEL IS IN TWO PLACES (gofractally/psibase#2408). The billing service
+ * charges an account's transactions to a CREDIT it keeps in its own table;
+ * what is bought arrives in the account's fuel ESCROW at the token service
+ * and waits there until the billing service takes it, all at once, into the
+ * credit. The token service, and so the live wallet, knows only the escrow:
+ * after it is taken that reads as nothing, while the account has all it
+ * had.
+ *
+ * This puts the two together: the wallet as the pages are given it, in
+ * which the fuel held for the user is its credit plus what waits, with
+ * each said (`credit`, `waiting`). The escrow's amount is the live
+ * wallet's, which is kept current; the credit is the billing service's
+ * word, read when the wallet's page asked. With nothing from the billing
+ * service the wallet is given as it is.
+ */
+export const withFuelCredit = (wallet: Wallet, fuel: Fuel | undefined): Wallet => {
+    if (!fuel) return wallet;
+    const precision = fuel.credit.split(".")[1]?.length ?? 0;
+    const isIt = (h: { custodian: string; kind: number; tag: string; tokenId: number }) =>
+        isFuel(h) && h.tag === "" && h.tokenId === fuel.token;
+    const escrow = wallet.heldForMe.find(isIt);
+    const waiting = escrow?.amount ?? fuel.waiting;
+    const entry = {
+        custodian: BILLING_SERVICE,
+        account: wallet.user,
+        tokenId: fuel.token,
+        kind: FUEL_KIND,
+        tag: "",
+        withdrawable: false,
+        wholeOnly: false,
+        frozen: false,
+        ...escrow,
+        amount: sumAmounts([fuel.credit, waiting], precision),
+        credit: fuel.credit,
+        waiting,
+    };
+    return {
+        ...wallet,
+        heldForMe: escrow
+            ? wallet.heldForMe.map((h) => (h === escrow ? entry : h))
+            : [...wallet.heldForMe, entry],
+    };
+};
 
 /** Zero, written as this token writes amounts. */
 export const zeroOf = (token: TokenInfo | undefined) =>

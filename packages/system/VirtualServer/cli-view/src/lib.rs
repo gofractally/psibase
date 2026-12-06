@@ -26,6 +26,12 @@ struct Fuel {
     capacity: String,
     capacity_text: String,
     threshold_percent: u32,
+    /// Of the balance: the credit transactions are charged to, and what
+    /// waits in the fuel escrow to be taken into it.
+    credit: String,
+    credit_text: String,
+    waiting: String,
+    waiting_text: String,
 }
 
 #[derive(Default)]
@@ -77,8 +83,18 @@ fn redraw() {
                     format!("  [{}{}] {percent}%", "█".repeat(filled), "·".repeat(40 - filled)),
                     Style::new().fg(if percent < 10 { Color::LightRed } else { Color::Green }),
                 ));
+                // Where it is (gofractally/psibase#2408): the credit is what
+                // transactions are charged to; what was bought since waits.
+                lines.push(Line::styled(
+                    if fuel.waiting == "0" || fuel.waiting.is_empty() {
+                        format!("  All of it is your credit with the resource service ({}).", fuel.credit_text)
+                    } else {
+                        format!("  {} is your credit; {} waits in your fuel escrow to be taken into it.", fuel.credit_text, fuel.waiting_text)
+                    },
+                    dim,
+                ));
                 lines.push(Line::from(""));
-                lines.push(Line::from("  Every transaction you send is paid for from this, in the network's token."));
+                lines.push(Line::from("  Every transaction you send is paid for from your credit, in the network's token."));
                 lines.push(Line::from(match fuel.threshold_percent {
                     0 => "  It is NOT refilled for you: when it is used up, your transactions are refused.".to_string(),
                     t => format!("  When it is below {t}% this client refills it from your balance, in the transaction that needs it."),

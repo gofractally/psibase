@@ -402,11 +402,14 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
                 format!("Fuel was added for {}", n(to_))
             }
         }
+        // The service took what waited in the escrow, all of it, into the
+        // credit it charges the account's transactions to
+        // (gofractally/psibase#2408): nothing was spent by this.
         "fuel-used" => {
             if fo == me {
-                "Paid from your fuel".to_string()
+                format!("{} took your fuel into your credit with it", n(th))
             } else {
-                format!("Paid from the fuel of {}", n(fo))
+                format!("{} took the fuel of {} into its credit", n(th), n(fo))
             }
         }
         "fuel-returned" => {

@@ -123,8 +123,11 @@ export const ConsumptionBreakdown = ({
     if (!events || events.length === 0) {
         return (
             <EmptyState>
-                No metered consumption yet. Sending a transaction will produce
-                your first CPU, network and storage charges.
+                The network keeps no record of what this account's
+                transactions cost. Each cost is told to your own client as it
+                happens; to have the network keep a record as well (for an
+                account used from several devices), turn on billing history
+                for the account, which is paid for per transaction.
             </EmptyState>
         );
     }

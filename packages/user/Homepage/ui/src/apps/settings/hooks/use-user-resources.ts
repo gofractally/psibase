@@ -8,13 +8,26 @@ import { homepage } from "@shared/lib/plugins";
 interface UserResourcesResponse {
     userResources: {
         balance: string | number;
+        credit: string | number;
+        escrow: string | number;
         bufferCapacity: string | number;
         autoFillThresholdPercent: string | number;
     };
 }
 
 export interface UserResources {
+    /** All the account has to spend: `credit` and `waiting` together. */
     balance: number;
+    /**
+     * Its credit with the billing service, which its actions are charged
+     * to (gofractally/psibase#2408).
+     */
+    credit: number;
+    /**
+     * What was bought since and waits in its fuel escrow for the billing
+     * service to take into the credit.
+     */
+    waiting: number;
     bufferCapacity: number;
     autoFillThresholdPercent: number;
 }
@@ -34,6 +47,8 @@ export const useUserResources = (
                 query {
                     userResources(account: "${user}") {
                         balance
+                        credit
+                        escrow
                         bufferCapacity
                         autoFillThresholdPercent
                     }
@@ -51,6 +66,8 @@ export const useUserResources = (
 
             return {
                 balance: Number(data.userResources.balance),
+                credit: Number(data.userResources.credit),
+                waiting: Number(data.userResources.escrow),
                 bufferCapacity: Number(data.userResources.bufferCapacity),
                 autoFillThresholdPercent: Number(
                     data.userResources.autoFillThresholdPercent,

@@ -641,6 +641,8 @@ const AddressesScreen = ({ tokenId }: { tokenId: number }) => {
         void client.invalidateQueries({
             queryKey: QueryKey.acceptance(user, tokenId),
         });
+        // Whatever was done cost fuel, and adding fuel changed it.
+        void client.invalidateQueries({ queryKey: QueryKey.fuel(user) });
     };
 
     const said = (loading: string, success: string, error: string) => ({
@@ -677,8 +679,11 @@ const AddressesScreen = ({ tokenId }: { tokenId: number }) => {
     const moreHeld = !!last?.nextHeld;
     const groups = groupAddresses(rows, user, precision);
     const balance = balanceOf(wallet, tokenId) ?? zeroOf(token);
-    // Fuel is kept current by the live wallet; the page's own read of it
-    // is what is shown until the wallet has it.
+    // Fuel is the account's credit with the billing service and what
+    // waits in the escrow it holds (gofractally/psibase#2408). The wallet
+    // has both (the escrow kept current by the live wallet, the credit as
+    // the billing service said it); the page's own read of the escrow's
+    // row is what is shown until the wallet has it.
     const liveFuel = wallet.heldForMe.find(
         (h) => h.tokenId === tokenId && isFuel(h),
     );
@@ -763,10 +768,40 @@ const AddressesScreen = ({ tokenId }: { tokenId: number }) => {
                             {formatAmount(fuel)}
                         </span>
                     </div>
-                    <p className="text-muted-foreground text-xs">
+                    {liveFuel?.credit !== undefined &&
+                        liveFuel.waiting !== undefined && (
+                            <dl
+                                className="text-muted-foreground mt-1 grid grid-cols-[1fr_auto] gap-x-3 text-xs"
+                                data-testid="fuel-split"
+                            >
+                                <dt>
+                                    Credit with {BILLING_SERVICE}, which
+                                    your transactions are charged to
+                                </dt>
+                                <dd
+                                    className="text-right tabular-nums"
+                                    data-testid="fuel-credit"
+                                >
+                                    {formatAmount(liveFuel.credit)}
+                                </dd>
+                                <dt>
+                                    Waiting in its escrow, to be taken into
+                                    the credit
+                                </dt>
+                                <dd
+                                    className="text-right tabular-nums"
+                                    data-testid="fuel-waiting"
+                                >
+                                    {formatAmount(liveFuel.waiting)}
+                                </dd>
+                            </dl>
+                        )}
+                    <p className="text-muted-foreground mt-1 text-xs">
                         It pays for this account's transactions and is not
-                        part of the balance you spend. Only {BILLING_SERVICE}{" "}
-                        takes from it.
+                        part of the balance you spend. Fuel you add waits in
+                        the escrow until {BILLING_SERVICE} takes it, all at
+                        once, into the credit. Only {BILLING_SERVICE} takes
+                        from it.
                     </p>
                     {groups.fuel && <Marks row={groups.fuel} me={user} />}
                     <Button

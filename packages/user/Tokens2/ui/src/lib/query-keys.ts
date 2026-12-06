@@ -31,6 +31,8 @@ const QueryKey = {
     freeSymbols: (user: OptionalUser) => ["freeSymbols", user] as const,
     /** A token as a person named it: a symbol or a number, lower case. */
     tokenNamed: (name: string) => ["tokenNamed", name] as const,
+    /** The user's fuel as the billing service says it: credit and escrow. */
+    fuel: (user: OptionalUser) => ["fuel", user] as const,
     /** What a custodian would take from the user and holds for them. */
     custody: (
         user: OptionalUser,

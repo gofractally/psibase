@@ -288,13 +288,14 @@ mod service {
         unimplemented!()
     }
 
-    /// Tells the service that the fuel the running transaction is billed to
-    /// may have grown since the transaction started (a `tokens2` transfer
-    /// into it earlier in the same transaction), so that the transaction's
-    /// CPU limit is raised to what that fuel now affords.
+    /// Takes what waits in the fuel escrow the running transaction is
+    /// billed to into its credit now (a `tokens2` transfer into the escrow
+    /// earlier in the same transaction), so that the transaction's CPU
+    /// limit is raised to what that fuel affords.
     ///
-    /// Never needed for the purchase to count: fuel is read from its escrow
-    /// when the transaction is settled.
+    /// Never needed for the purchase to count: when a transaction costs
+    /// more than its payer's credit, the escrow is taken before anything is
+    /// refused.
     #[action]
     fn refresh_res() {
         unimplemented!()
@@ -302,7 +303,8 @@ mod service {
 
     /// Empties the sender's named reserve `sub_account`
     /// (see [`super::fuel_address`]) into the
-    /// sender's main fuel.
+    /// sender's main credit: what waits in the reserve's escrow and what
+    /// is left of the reserve's credit.
     #[action]
     fn del_res_sub(sub_account: String) {
         unimplemented!()
@@ -516,6 +518,8 @@ mod service {
         unimplemented!()
     }
 
+    /// The fuel `user` has: its credit and what waits in its fuel escrow.
+    /// Told to `user` alone.
     #[action]
     fn get_resources(user: AccountNumber) -> Quantity {
         unimplemented!()
@@ -549,6 +553,27 @@ mod service {
         unimplemented!()
     }
 
+    /// The settings of prepaid credit (gofractally/psibase#2408), in the
+    /// billing token's smallest unit: the credit below which a payer's
+    /// fuel escrow is looked at before its transaction runs (`floor`);
+    /// what an account pays for each record of its billing in the history
+    /// (`history_price`); and what is taken off the bandwidth and CPU
+    /// charges of an account that is sent no billing event, in parts per
+    /// million (`quiet_discount_ppm`). The service itself sends this.
+    #[action]
+    fn set_billing_params(floor: Quantity, history_price: Quantity, quiet_discount_ppm: u32) {
+        unimplemented!()
+    }
+
+    /// The sender's choice of billing events: 0, a UI event for each
+    /// transaction and nothing kept (the default); [`super::BILLING_HISTORY`],
+    /// a history event as well, which the sender pays for; or
+    /// [`super::BILLING_QUIET`], no event at all.
+    #[action]
+    fn set_billing_events(events: u8) {
+        unimplemented!()
+    }
+
     #[action]
     fn serveSys(
         request: HttpRequest,
@@ -558,12 +583,139 @@ mod service {
         unimplemented!()
     }
 
+    /// What one transaction cost `account`, kept for an account that asked
+    /// for it ([`super::BILLING_HISTORY`]): the same figures as the UI
+    /// event ([`super::Billed`]). Of one size.
     #[event(history)]
-    fn consumed(account: AccountNumber, resource: u8, amount: i64, cost: i64) {}
+    fn billed(
+        account: AccountNumber,
+        reserve: u8,
+        net_bytes: u64,
+        cpu_ns: u64,
+        disk_bytes: i64,
+        net_cost: u64,
+        cpu_cost: u64,
+        disk_cost: i64,
+        cost: i64,
+        credit: u64,
+    ) {
+    }
 
     #[event(history)]
     fn block_summary(net_usage_ppm: u32, cpu_usage_ppm: u32, disk_usage_ppm: u32) {}
 
+}
+
+/// An account's choice of billing events (`set_billing_events`): a record
+/// of each transaction's billing is kept in the history, and paid for. Off
+/// unless the account turns it on.
+pub const BILLING_HISTORY: u8 = 1;
+
+/// An account's choice of billing events: none at all.
+pub const BILLING_QUIET: u8 = 2;
+
+/// The event bit of the billing UI event: the low 56 bits of the `type` of
+/// the body a subscriber is sent (the kind, UI, is in the top 8).
+pub const UI_EVENT_BILLED: u64 = 1;
+
+/// What one transaction cost its payer: the data of the billing UI event,
+/// which this service emits to the payer alone at the end of every
+/// transaction it is billed for (gofractally/psibase#2408). It is stored
+/// nowhere; a client that is listening keeps it.
+///
+/// On the wire: 73 bytes, the fields in this order, little-endian.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Billed {
+    pub account: crate::AccountNumber,
+    /// Charged to one of the account's named reserves, and `credit` is
+    /// that reserve's.
+    pub reserve: bool,
+    /// The transaction's size.
+    pub net_bytes: u64,
+    /// The time it ran.
+    pub cpu_ns: u64,
+    /// The objective state it wrote, less what it freed.
+    pub disk_bytes: i64,
+    /// What each of the three cost, in the billing token's smallest unit;
+    /// for disk, what was charged for writes less what was refunded for
+    /// frees.
+    pub net_cost: u64,
+    pub cpu_cost: u64,
+    pub disk_cost: i64,
+    /// What it cost in all: the three, the price of a record in the
+    /// history where the account has one kept, less any discount.
+    /// Negative when more was refunded for freed state than was charged.
+    pub cost: i64,
+    /// The credit that remains. What waits in the fuel escrow is not in
+    /// it.
+    pub credit: u64,
+}
+
+impl Billed {
+    pub const SIZE: usize = 73;
+
+    pub fn pack(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        out[0..8].copy_from_slice(&self.account.value.to_le_bytes());
+        out[8] = self.reserve as u8;
+        out[9..17].copy_from_slice(&self.net_bytes.to_le_bytes());
+        out[17..25].copy_from_slice(&self.cpu_ns.to_le_bytes());
+        out[25..33].copy_from_slice(&self.disk_bytes.to_le_bytes());
+        out[33..41].copy_from_slice(&self.net_cost.to_le_bytes());
+        out[41..49].copy_from_slice(&self.cpu_cost.to_le_bytes());
+        out[49..57].copy_from_slice(&self.disk_cost.to_le_bytes());
+        out[57..65].copy_from_slice(&self.cost.to_le_bytes());
+        out[65..73].copy_from_slice(&self.credit.to_le_bytes());
+        out
+    }
+
+    pub fn unpack(data: &[u8]) -> Option<Self> {
+        if data.len() != Self::SIZE || data[8] > 1 {
+            return None;
+        }
+        let u = |at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
+        Some(Billed {
+            account: crate::AccountNumber::new(u(0)),
+            reserve: data[8] == 1,
+            net_bytes: u(9),
+            cpu_ns: u(17),
+            disk_bytes: u(25) as i64,
+            net_cost: u(33),
+            cpu_cost: u(41),
+            disk_cost: u(49) as i64,
+            cost: u(57) as i64,
+            credit: u(65),
+        })
+    }
+}
+
+// The client plugin reads these bytes with code of its own
+// (packages/system/VirtualServer/client-plugin, `billed`), whose test has
+// the same ones: the two change together.
+#[test]
+fn a_billing_event_is_these_bytes() {
+    let event = Billed {
+        account: crate::AccountNumber::new(0x04dfae831b2ab800),
+        reserve: true,
+        net_bytes: 113,
+        cpu_ns: 1_500_000,
+        disk_bytes: -92,
+        net_cost: 226,
+        cpu_cost: 15,
+        disk_cost: -248,
+        cost: -7,
+        credit: 1,
+    };
+    let data = event.pack();
+    let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        hex,
+"00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff0100000000000000"
+    );
+    assert_eq!(Billed::unpack(&data), Some(event));
+    for cut in 0..data.len() {
+        assert_eq!(Billed::unpack(&data[..cut]), None);
+    }
 }
 
 /// The escrow kind, of this service's own, of an account's fuel

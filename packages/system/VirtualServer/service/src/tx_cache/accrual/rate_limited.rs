@@ -33,7 +33,7 @@ pub fn consume(
     }
     // Network and CPU are billed between actions, where the payer's fuel
     // can be read: a payer who cannot pay is stopped here.
-    balance_cache::charge_checked(token, user, sub, cost);
+    balance_cache::charge_checked(token, resource, user, sub, cost);
     with_cache(&STATE, |m| m.entry(resource).or_default().fee += cost);
 }
 

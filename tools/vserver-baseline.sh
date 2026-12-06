@@ -27,7 +27,7 @@
 # rustc 1.100.0; with another compiler, review the difference before
 # changing the value.
 set -euo pipefail
-COMMIT=6aa0d821c
+COMMIT=16dccc3d3
 BUILD=${1:?usage: vserver-baseline.sh <build-dir>}
 BUILD=$(cd "$BUILD" && pwd)
 [ -x "$BUILD/rust/release/cargo-psibase" ] || { echo "no cargo-psibase in $BUILD/rust/release" >&2; exit 1; }

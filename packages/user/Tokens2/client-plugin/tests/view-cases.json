@@ -3341,11 +3341,13 @@
       ]
     },
     {
-      "name": "fuel-used: Paid from your fuel",
+      "name": "fuel-used: @vserver took your fuel into your credit with it",
       "me": "alice",
       "row": {
-        "title": "Paid from your fuel",
-        "names": [],
+        "title": "@vserver took your fuel into your credit with it",
+        "names": [
+          "vserver"
+        ],
         "memo": "",
         "sent_memo": "",
         "amount": "5.0000 PSI",
@@ -3378,7 +3380,7 @@
         }
       },
       "says": [
-        "Paid from your fuel",
+        "@vserver took your fuel into your credit with it",
         "5.0000"
       ],
       "says_among_tokens": [
@@ -3386,11 +3388,12 @@
       ]
     },
     {
-      "name": "fuel-used: Paid from the fuel of @bob",
+      "name": "fuel-used: @vserver took the fuel of @bob into its credit",
       "me": "alice",
       "row": {
-        "title": "Paid from the fuel of @bob",
+        "title": "@vserver took the fuel of @bob into its credit",
         "names": [
+          "vserver",
           "bob"
         ],
         "memo": "",
@@ -3425,7 +3428,7 @@
         }
       },
       "says": [
-        "Paid from the fuel of @bob",
+        "@vserver took the fuel of @bob into its credit",
         "5.0000"
       ],
       "says_among_tokens": [

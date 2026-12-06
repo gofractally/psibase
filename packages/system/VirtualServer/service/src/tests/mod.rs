@@ -2,6 +2,7 @@
 
 mod billed_balance;
 mod chain;
+mod credit;
 mod curve_math;
 mod differential;
 mod helpers;
