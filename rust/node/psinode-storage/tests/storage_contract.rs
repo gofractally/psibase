@@ -1088,6 +1088,59 @@ fn durability_levels() {
     }
 }
 
+/// Only the publication of the top root (a block's commit) waits for the
+/// device, in a store of any sync mode: the node-local root, the cache root
+/// and an owned writer's root are published in the engine's transaction on
+/// each and committed with sync `none` (the owner's rule, 2026-12-06;
+/// gofractally/psibase#2432 for what that leaves open after a power loss).
+#[test]
+fn only_the_top_root_is_flushed() {
+    let base = Scratch::new("flushes");
+    for (name, sync, flushed) in
+        [("none", Durability::None, false), ("flush", Durability::Flush, true), ("full", Durability::Full, true)]
+    {
+        let mut cfg = config();
+        cfg.sync = sync;
+        let path = base.join(name);
+        {
+            let db = Database::open(&path, &cfg, OpenMode::CreateNew).unwrap();
+            let w = db.start_write_session();
+            let start = db.commit_flushes();
+
+            let mut local = w.get_local_root();
+            put(&w, &mut local, b"node", b"local");
+            let held = w.begin_local().unwrap().expect("the local root has no writer");
+            w.commit_local(held, local).unwrap();
+            assert_eq!(db.commit_flushes(), start, "{name}: the node-local root");
+
+            let cache = db.get_cache_root();
+            cache.put(b"module", b"code").unwrap();
+            assert_eq!(db.commit_flushes(), start, "{name}: the cache root");
+
+            let owned = db.start_owned_writer().unwrap();
+            let mut changes = Delta::new();
+            changes.put(b"index/1", b"one").unwrap();
+            let mut tree = SharedRoot::null();
+            owned.apply(&mut tree, &changes).unwrap();
+            assert_eq!(db.commit_flushes(), start, "{name}: an owned writer's root");
+
+            let mut top = w.get_top_root();
+            put(&w, &mut top, b"head", b"block");
+            w.set_top_root(top).unwrap();
+            // (The engine counts two for one flushing commit at this pin:
+            // what the session wrote before the root's record is exchanged,
+            // and the record after.)
+            assert_eq!(db.commit_flushes() > start, flushed, "{name}: the top root");
+        }
+        // All of it is there after a clean close, flushed or not.
+        let db = Database::open(&path, &cfg, OpenMode::ReadWrite).unwrap();
+        let w = db.start_write_session();
+        assert_eq!(get(&w, &w.get_local_root(), b"node"), b"local");
+        assert_eq!(get(&w, &w.get_top_root(), b"head"), b"block");
+        assert_eq!(db.get_cache_root().get(b"module").unwrap().as_deref(), Some(&b"code"[..]));
+    }
+}
+
 #[test]
 fn a_store_capped_below_its_configured_size_is_told_apart_and_named_in_one_warning() {
     const MIB: u64 = 1 << 20;

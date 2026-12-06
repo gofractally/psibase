@@ -1354,12 +1354,17 @@ interval min 0.884 s, median 1.002 s, max 1.088 s; 817984973 1,052 per
 second (load 8.9; p50 50 ms, p99 234 ms), block interval 0.839 / 1.001 /
 1.133 s. Within what one run each can tell apart.
 
-**What the persistent node-local databases hold** (for the owner's
+**What the persistent node-local databases hold** (written for the owner's
 decision which node-local commits may skip the flush at `database-sync =
-flush / full`; today every one of them is the engine's ordinary commit with
-the store's sync policy, `commit_local`, and that is not changed. The
-engine's rule: a commit has the durability of the level it was made with; a
-later flushing commit does not make an earlier `none` commit durable).
+flush / full`. Decided 2026-12-06: only the commit of a block takes the
+configured level; every other commit is `none`, `commit_local` included,
+and so are the cache root's and an owned writer's, which are now published
+in the engine's transaction on each root (`publish_unflushed`; nothing
+writes a root outside a transaction). The engine's rule stands: a commit
+has the durability of the level it was made with; a later flushing commit
+does not make an earlier `none` commit durable. What that leaves open
+after a power loss at `flush` / `full`, and what of the rows below no peer
+can give back, is gofractally/psibase#2432, deferred).
 
 | Database | Rows | Written by |
 |---|---|---|

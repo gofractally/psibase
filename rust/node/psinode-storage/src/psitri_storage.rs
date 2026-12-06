@@ -1120,8 +1120,8 @@ impl WriteSession {
         Ok(Some(LocalTransaction { view, tx: Some(tx), ended: false }))
     }
     /// Publishes `source` as the node-local root and ends the transaction
-    /// (the root has no writer afterwards). In a store opened with a sync
-    /// mode the commit is flushed as that mode says.
+    /// (the root has no writer afterwards). The commit is not flushed, in
+    /// a store of any sync mode.
     pub fn commit_local(&self, mut local: LocalTransaction, source: SharedRoot) -> Result<()> {
         let state = self.state();
         if !Arc::ptr_eq(&local.view, &self.read.view) {
@@ -1132,20 +1132,16 @@ impl WriteSession {
             let writer = self.engine()?;
             state.invoke(|| {
                 tx.primary().set_root(native_of(state, writer, &source)?)?;
-                // The one place a node-local section is committed: the
-                // engine's ordinary commit, which applies the store's
-                // configured sync policy (a flush per commit at `flush` /
-                // `full`; nothing at the default `none`). The engine's
-                // rule is that a commit has the durability of the level it
-                // was made with: one made with sync `none` is not made
-                // durable by a later flushing commit. So this does not
-                // simply become `commit(none)` when the pinned engine's
-                // commit takes a sync override: which node-local commits
-                // may skip the flush at `flush` / `full` is the owner's
-                // decision about which rows must survive a power loss
-                // (psinode/NOTES.md, "What the persistent node-local
-                // databases hold").
-                Ok(tx.commit()?)
+                // The one place a node-local section is committed, and
+                // never flushed, whatever `database-sync` says: the owner's
+                // rule (2026-12-06) is that only the commit of a block takes
+                // the configured level; every other commit is `none`.
+                // A commit made with `none` is not made durable by a later
+                // flushing commit, so at `flush` / `full` node-local rows
+                // can be older than the chain after a power loss, and a
+                // store whose node-local record is ahead of its data is
+                // refused (gofractally/psibase#2432: known, deferred).
+                Ok(tx.commit_synced(psitri::SyncMode::None)?)
             })?;
         }
         *locked(&self.read.view.local) = source;
@@ -1279,6 +1275,19 @@ pub struct OwnedWriter {
     state: Arc<State>,
 }
 
+/// Publishes `tree` as root `root` in the engine's transaction on that root,
+/// committed without a flush (C++ `publishUnflushed`). Every root but the
+/// chain's is published this way: nothing writes a root except through a
+/// transaction, and only the commit of a block is flushed as
+/// `database-sync` says. The transaction is that root's writer for as long
+/// as it lives: a session that has one open on the same root is refused
+/// here.
+fn publish_unflushed(session: &engine::WriteSession, root: u32, tree: &engine::Tree) -> Result<()> {
+    let mut tx = session.start_transaction(root)?;
+    tx.primary().set_root(tree.clone())?;
+    Ok(tx.commit_synced(psitri::SyncMode::None)?)
+}
+
 impl OwnedWriter {
     /// As [`WriteSession::apply`]: the changes, in key order, as one edit of
     /// `source`, which becomes the new tree. The delta keeps them.
@@ -1299,7 +1308,7 @@ impl OwnedWriter {
         let session = state.writer()?;
         let tree = apply_view(session, native(state, source)?, &pending)?;
         // Committed: an immutable tree from here on
-        session.set_root(OWNED_ROOT_INDEX, &tree)?;
+        publish_unflushed(session, OWNED_ROOT_INDEX, &tree)?;
         *source = retain(state, session.share(tree));
         Ok(())
     }
@@ -1783,6 +1792,18 @@ impl Database {
             blocks_reserved: true,
         }
     }
+    /// Not in the C++ adapter: how many commits of this process waited for
+    /// the device since the store was opened (the engine's count). 0 for a
+    /// store that is closed. Only the publication of the top root is ever
+    /// one of them.
+    pub fn commit_flushes(&self) -> u64 {
+        self.view
+            .state
+            .engine
+            .as_ref()
+            .and_then(|db| db.commit_flushes().ok())
+            .unwrap_or(0)
+    }
     /// Not in the C++ adapter: the store's passive health reader
     /// (gofractally/psibase#2396), for a thread that samples the store's
     /// figures without being a session. It takes no lock a writer takes
@@ -1889,7 +1910,7 @@ impl CacheRoot {
         }
         let writer = self.state.writer()?;
         let tree = change(writer)?;
-        Ok(writer.set_root(CACHE_ROOT_INDEX, &tree)?)
+        publish_unflushed(writer, CACHE_ROOT_INDEX, &tree)
     }
     pub fn put(&self, key: &[u8], value: &[u8]) -> Result<()> {
         self.edit(|writer| {
