@@ -11,7 +11,8 @@ syncs, follows, is stopped and restarted, and is compared with them.
 
   sync_live.py --build <C++ build tree> --phase single|bad|cluster|through|kill|http|snapshot|snapshot-cluster|
                                                 peers|produce|produce-dev|produce-cft|produce-bft|
-                                                produce-peers|produce-cft-mesh|produce-bft-mesh|run-pool [options]
+                                                produce-peers|produce-cft-mesh|produce-bft-mesh|run-pool|
+                                                snapshot-make|storage-full [options]
 
 Phases (one chain each; run them one at a time, each under a time limit):
 
@@ -137,6 +138,22 @@ Phases (one chain each; run them one at a time, each under a time limit):
            an endless loop cut off on a worker while the node goes on;
            SIGTERM with a run in flight.
 
+  snapshot-make  (gap 12) `psinode-rs-create-snapshot` against `psibase
+           create-snapshot` on the directories of a C++ producer, a C++
+           follower and a Rust follower, byte for byte; the Rust-made file
+           loaded by both load programs; `psinode-rs-truncate-block-log`
+           of a Rust and of a C++ node's directory (the log before and
+           after, read by both nodes' tools); empty C++ and Rust nodes
+           behind the truncated nodes are sent a snapshot; a Rust node
+           started from the Rust-made file becomes the producer.
+           (Every phase that makes a snapshot file also compares the two
+           programs: `create_snapshot`.)
+  storage-full  (gap 12) A Rust node and a C++ node with a
+           `database-max-size` below what the chain needs: each stops by
+           itself with the two critical lines and status 1; the Rust
+           node's store verifies, it stops again with the same limit, and
+           catches up without it.
+
 Every child is killed by PID however the script ends; at the end the script
 lists any process whose command line names the scratch directory and fails
 if there is one. Run it under a time limit as well:
@@ -144,6 +161,7 @@ if there is one. Run it under a time limit as well:
   perl -e 'alarm 1500; exec @ARGV' python3 rust/node/psinode/live/sync_live.py ...
 """
 import argparse
+import filecmp
 import json
 import os
 import re
@@ -5104,11 +5122,44 @@ class Live(cc.Capture):
             raise Exception('--dump-state of %s failed: %s %s' % (directory, r.stdout[-300:], r.stderr[-300:]))
         return r.stdout.strip()
 
+    def rs_tool(self, name):
+        """A program of the Rust node, beside psinode-rs."""
+        return os.path.join(os.path.dirname(self.psinode_rs), name)
+
+    def rs_create(self, directory, path, blocks=False, gzip=False):
+        """`psinode-rs-create-snapshot` of a stopped node's directory:
+        (status, the lines it wrote)."""
+        argv = [self.rs_tool('psinode-rs-create-snapshot')] + (['--blocks'] if blocks else []) + (['--gzip'] if gzip else [])
+        r = subprocess.run(argv + [directory, path], capture_output=True, text=True, timeout=300)
+        return r.returncode, self.tool_lines(r.stdout + r.stderr)
+
     def create_snapshot(self, node, directory, path, blocks=False):
-        """`psibase create-snapshot` (the C++ tool) of a stopped node's directory."""
+        """`psibase create-snapshot` (the C++ tool) of a stopped node's
+        directory. Every time, `psinode-rs-create-snapshot` of the same
+        directory too (gap 12): it must write the same bytes, or fail when
+        the C++ tool fails."""
         argv = ['create-snapshot'] + (['--blocks'] if blocks else []) + [directory, path]
         r = node.run_psibase(argv, check=False, capture_output=True, text=True)
-        if r.returncode != 0 or not os.path.exists(path):
+        made = r.returncode == 0 and os.path.exists(path)
+        what = '`psinode-rs-create-snapshot%s` of %s' % (' --blocks' if blocks else '', os.path.basename(directory))
+        if not os.path.exists(self.rs_tool('psinode-rs-create-snapshot')):
+            self.check(False, 'create: psinode-rs-create-snapshot is not beside psinode-rs')
+        else:
+            rs_path = os.path.join(self.work, 'rs-made-%d.snapshot' % len(self.checks))
+            code, lines = self.rs_create(directory, rs_path, blocks)
+            if made:
+                same = code == 0 and os.path.exists(rs_path) and filecmp.cmp(path, rs_path, shallow=False)
+                self.check(same, 'create: %s writes the file `psibase create-snapshot` writes, byte for byte (%d bytes)%s'
+                           % (what, os.path.getsize(path), '' if same else ': status %s, %s bytes, %s'
+                              % (code, os.path.exists(rs_path) and os.path.getsize(rs_path), ' / '.join(lines)[-300:])))
+            else:
+                cpp_lines = self.tool_lines(r.stdout + r.stderr)
+                self.check(code != 0 and not os.path.exists(rs_path),
+                           'create: %s fails where `psibase create-snapshot` fails, and leaves no file: %s (C++: %s)'
+                           % (what, ' / '.join(lines)[-200:], ' / '.join(cpp_lines)[-200:]))
+            if os.path.exists(rs_path):
+                os.remove(rs_path)
+        if not made:
             if os.path.exists(path):
                 os.remove(path)
             raise Exception('create-snapshot of %s failed: %s' % (directory, (r.stdout + r.stderr)[-400:]))
@@ -5925,6 +5976,642 @@ class Live(cc.Capture):
                 os.remove(path)
         self.save(scenario, cluster, rust_nodes)
 
+    # ---- phases: snapshot-make, storage-full (gap 12; SNAPSHOT-AND-BLOCKLOG.md) ----
+
+    def rs_truncate(self, directory, start=None, dry_run=False):
+        """`psinode-rs-truncate-block-log` of a stopped node's directory."""
+        argv = [self.rs_tool('psinode-rs-truncate-block-log')]
+        if start is not None:
+            argv += ['--start', str(start)]
+        if dry_run:
+            argv.append('--dry-run')
+        r = subprocess.run(argv + [directory], capture_output=True, text=True, timeout=300)
+        return r.returncode, self.tool_lines(r.stdout + r.stderr)
+
+    def rs_verify(self, directory):
+        """`psinode-rs-verify-store` of a stopped node's directory."""
+        r = subprocess.run([self.rs_tool('psinode-rs-verify-store'), directory], capture_output=True, text=True, timeout=900)
+        return r.returncode, self.tool_lines(r.stdout + r.stderr)
+
+    def block_log(self, directory, path, by):
+        """({block: value}, {block: proof}) of a stopped node's directory at
+        its head, read by the C++ psitest (`by` = 'cpp') or by psinode-rs."""
+        if by == 'cpp':
+            self.cpp_statedump(directory, path, dbs=('3', '4'))
+        else:
+            self.rs_dump_dir(directory, path, dbs='3,4')
+        rows = read_dump(path)
+        os.remove(path)
+        return ({int.from_bytes(k, 'big'): v for db, k, v in rows if db == 3},
+                {int.from_bytes(k, 'big'): v for db, k, v in rows if db == 4})
+
+    def snapshot_make_phase(self):
+        """Gap 12: the Rust programs that make a snapshot file and truncate
+        a block log, against the C++ ones and in live nodes.
+
+        One C++ producer with signed state checkpoints; a Rust node (rsg)
+        and a C++ node (cg) follow it from genesis. They are stopped and:
+        1. make: `psinode-rs-create-snapshot` of each of the three
+           directories, with and without --blocks, against `psibase
+           create-snapshot` of the same directory, byte for byte; --gzip
+           of both inflates to the same file;
+        2. load: the file the Rust program made from the Rust node's
+           directory is loaded by `psibase load-snapshot` (C++ node e) and
+           by `psinode-rs-load-snapshot` (Rust nodes rsf and rb): the same
+           words and the same rows;
+        3. truncate: `psinode-rs-truncate-block-log` of rsg's and of cg's
+           directory. The block log before and after, read by both nodes'
+           tools; the snapshot file before and after; the store verified;
+        4. the nodes start again. e and rsf follow the producer; an empty
+           C++ node and an empty Rust node behind each truncated node (its
+           only peer) are sent a snapshot and follow;
+        5. produce: rb (`-p rb` on the database loaded from the Rust-made
+           file) follows, is made the producer and produces; everybody
+           follows it. At the end the state of every node, row for row."""
+        import gzip as gzip_module
+        scenario = 'snapshot-make'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        work = os.path.join(self.work, scenario)
+        cluster = self.cluster(scenario)
+        rust_nodes = []
+        a = self.cpp_node(cluster, 'a')
+        self.say('snapshot-make: booting the C++ producer')
+        self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
+        self.step('root uses auth-any',
+                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+        key1 = self.new_key(a)
+        self.step('producer a gets a key (cft)',
+                  lambda: a.set_producers([{'name': 'a', 'auth': key1}], algorithm='cft'), required=True)
+        self.step('setSnapTime 1',
+                  lambda: a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1}), required=True)
+        rsg = RustNode(self, scenario, 'rsg', [a.socketpath]).start()
+        rust_nodes.append(rsg)
+        cg = self.cpp_node(cluster, 'cg')
+        self.step('cg connects to a', lambda: cg.connect(a), required=True)
+        producer = [a]
+        counter = [0]
+
+        def activity(until_block=None, seconds=None):
+            t_end = time.time() + (seconds or 10 ** 6)
+            while time.time() < t_end:
+                h = self.head(producer[0])
+                if until_block is not None and h is not None and h['blockNum'] >= until_block:
+                    break
+                try:
+                    self.push_account(producer[0], counter[0], 'smk')
+                except Exception as e:
+                    self.note('push: %s' % str(e)[:120])
+                counter[0] += 1
+                time.sleep(0.8)
+        blocks = max(60, self.args.snapshot_blocks // 2)
+        self.say('snapshot-make: activity up to block %d' % blocks)
+        activity(until_block=blocks // 2)
+        key2 = self.new_key(a)
+
+        def rotate():
+            last = None
+            for _ in range(10):
+                try:
+                    return a.set_producers([{'name': 'a', 'auth': key2}], algorithm='cft')
+                except psinode.TransactionError as e:
+                    last = e
+                    time.sleep(2)
+            raise last
+        self.step('producer a changes its key', rotate, required=True)
+        activity(until_block=blocks)
+        target = self.head(a)['blockNum']
+        self.step('rsg follows', lambda: rsg.wait_head(target, timeout=180), required=True)
+        self.step('cg follows', lambda: self.wait_head(cg, target, timeout=180), required=True)
+
+        # ---- everything stops ----
+        code = rsg.stop(signal.SIGTERM)
+        self.check(code == 0, 'rsg stopped on SIGTERM with status %s' % code)
+        cg.shutdown()
+        a.shutdown()
+
+        # ---- 1. make ----
+        files = {}
+        for name, directory in (('a', a.dir), ('cg', cg.dir), ('rsg', rsg.dir)):
+            for form in (False, True):
+                path = os.path.join(out, '%s%s.snapshot' % (name, '.blocks' if form else ''))
+                # (the comparison with the Rust program is in create_snapshot)
+                if self.step('create-snapshot%s %s' % (' --blocks' if form else '', name),
+                             lambda directory=directory, path=path, form=form: self.create_snapshot(a, directory, path, blocks=form),
+                             required=(name == 'a' and not form)) is not None:
+                    files[(name, form)] = path
+        made_checks = [text for ok, text in self.checks if ok and text.startswith('create: `psinode-rs-create-snapshot')]
+        self.check(len(made_checks) == 6, 'make: six files compared (three directories, with and without --blocks): %d identical' % len(made_checks))
+        rs_snap = os.path.join(out, 'rsg.rs.snapshot')
+        code, lines = self.rs_create(rsg.dir, rs_snap)
+        self.check(code == 0 and os.path.exists(rs_snap), 'make: psinode-rs-create-snapshot of the Rust node\'s directory: %s' % ' / '.join(lines)[:200])
+        rows = read_dump(rs_snap)
+        counts = {}
+        for db, _, _ in rows:
+            counts[db] = counts.get(db, 0) + 1
+        snap_head = None
+        for db, key, value in rows:
+            if db == 2 and key == b'\x00\x01\x00':
+                snap_head = True
+        self.say('snapshot-make: the Rust-made file has %s rows per database' % sorted(counts.items()))
+        self.report['make'] = {'rows': {str(k): v for k, v in counts.items()}, 'bytes': os.path.getsize(rs_snap), 'has_status': bool(snap_head)}
+        # --gzip: the compressed bytes are another deflate's; what they inflate to is the file
+        gz_rs, gz_cpp = os.path.join(work, 'rs.snapshot.gz'), os.path.join(work, 'cpp.snapshot.gz')
+        code, lines = self.rs_create(rsg.dir, gz_rs, gzip=True)
+        r = a.run_psibase(['create-snapshot', '--gzip', rsg.dir, gz_cpp], check=False, capture_output=True, text=True)
+        try:
+            with open(rs_snap, 'rb') as f:
+                plain = f.read()
+            with gzip_module.open(gz_rs, 'rb') as f:
+                inflated_rs = f.read()
+            with gzip_module.open(gz_cpp, 'rb') as f:
+                inflated_cpp = f.read()
+            with open(gz_rs, 'rb') as f1, open(gz_cpp, 'rb') as f2:
+                head_rs, head_cpp = f1.read(10), f2.read(10)
+            self.check(code == 0 and r.returncode == 0 and inflated_rs == plain and inflated_cpp == plain,
+                       'make: --gzip of both programs inflates to the file without it (%d bytes; compressed %d by the Rust program, %d by the C++; gzip headers %s and %s)'
+                       % (len(plain), os.path.getsize(gz_rs), os.path.getsize(gz_cpp), head_rs.hex(), head_cpp.hex()))
+        except Exception as ex:
+            self.check(False, 'make: --gzip: %s' % str(ex)[:300])
+        for path in (gz_rs, gz_cpp):
+            if os.path.exists(path):
+                os.remove(path)
+
+        # ---- 2. load: the Rust-made file, by both programs ----
+        e = self.cpp_node(cluster, 'e', start=False)
+        code_e, lines_e = self.cpp_load(e.dir, rs_snap)
+        self.check(code_e == 0 and 'Snapshot successfully loaded' in lines_e,
+                   'load: `psibase load-snapshot` (C++) loads the file the Rust program made: %s' % ' / '.join(lines_e)[:300])
+        rsf = RustNode(self, scenario, 'rsf', [a.socketpath])
+        rust_nodes.append(rsf)
+        code, lines = self.rs_load(rsf.dir, rs_snap)
+        self.check(code == 0 and lines == lines_e,
+                   'load: psinode-rs-load-snapshot loads it and writes what the C++ tool writes: %s' % ' / '.join(lines)[:300])
+        dump_e, dump_f = os.path.join(out, 'e-loaded.statedump'), os.path.join(out, 'rsf-loaded.statedump')
+        try:
+            self.cpp_statedump(e.dir, dump_e, dbs=('0', '2', '3', '4'))
+            self.note(self.rs_dump_dir(rsf.dir, dump_f, dbs='0,2,3,4'))
+            ok, n, text = self.compare_dumps('load: what the two programs loaded from the Rust-made file (service, native, block log, block proofs)', dump_e, dump_f)
+            self.check(ok, text)
+        except Exception as ex:
+            self.check(False, 'load: the loaded states: %s' % str(ex)[:300])
+        rb_dir = os.path.join(cluster.dir, 'rb')
+        os.makedirs(rb_dir, exist_ok=True)
+        code, lines = self.rs_load(rb_dir, rs_snap)
+        self.check(code == 0, 'load: a second Rust database (for the producer rb) loaded from the file (%s)' % ' / '.join(lines)[-120:])
+
+        # ---- 3. truncate ----
+        truncated = {}
+        for name, directory, by in (('rsg', rsg.dir, 'rs'), ('cg', cg.dir, 'cpp')):
+            try:
+                log_before, proofs_before = self.block_log(directory, os.path.join(work, 'log.statedump'), by)
+                light = files[(name, False)]
+                headers = sorted(int.from_bytes(k, 'big') for db, k, _ in read_dump(light) if db == 3)
+                first, last = min(log_before), max(log_before)
+                whole_before = sorted(log_before) == list(range(first, last + 1))
+                # a dry run changes nothing
+                code, lines = self.rs_truncate(directory, dry_run=True)
+                log_dry, _ = self.block_log(directory, os.path.join(work, 'log.statedump'), by)
+                self.check(code == 0 and log_dry == log_before and lines and lines[-1].startswith('Would truncate the block log'),
+                           'truncate: %s: --dry-run says what it would do and changes nothing: %s' % (name, ' / '.join(lines)[:260]))
+                # above the newest signed snapshot: refused, nothing changes
+                code, lines = self.rs_truncate(directory, start=last + 1)
+                log_refused, _ = self.block_log(directory, os.path.join(work, 'log.statedump'), by)
+                self.check(code == 1 and log_refused == log_before and 'above the newest signed snapshot' in ' '.join(lines),
+                           'truncate: %s: a start above the newest signed snapshot is refused and nothing changes: %s' % (name, ' / '.join(lines)[:200]))
+                code, lines = self.rs_truncate(directory)
+                m = re.search(r'it starts at block (\d+) \(was (\d+)\)', ' '.join(lines))
+                start = int(m.group(1)) if m else None
+                self.check(code == 0 and m is not None, 'truncate: %s (%s): %s' % (name, 'a Rust node\'s directory' if by == 'rs' else 'a C++ node\'s directory', ' / '.join(lines)[:300]))
+                if start is None:
+                    continue
+                # after, read by BOTH nodes' tools
+                log_cpp, proofs_cpp = self.block_log(directory, os.path.join(work, 'log.statedump'), 'cpp')
+                log_rs, proofs_rs = self.block_log(directory, os.path.join(work, 'log.statedump'), 'rs')
+                self.check(log_cpp == log_rs and proofs_cpp == proofs_rs,
+                           'truncate: %s: the C++ psitest and psinode-rs read the same block log and proofs from the truncated directory (%d blocks, %d proofs)'
+                           % (name, len(log_cpp), len(proofs_cpp)))
+                # Below the start: the headers the snapshot file holds, and
+                # those a snapshot of another stored state would hold (a
+                # state stored while a change of producers was pending
+                # needs every block of it). Nothing else.
+                kept_headers = [n for n in sorted(log_cpp) if n < start]
+                needed = [n for n in headers if n < start]
+                expected = kept_headers + list(range(start, last + 1))
+                whole = all(log_cpp.get(n) == log_before[n] for n in range(start, last + 1))
+                smaller = all(len(log_cpp[n]) <= len(log_before[n]) for n in kept_headers)
+                self.check(whole_before and sorted(log_cpp) == expected and whole and smaller
+                           and all(n in kept_headers for n in needed) and len(kept_headers) < (start - first) / 2,
+                           'truncate: %s: before, blocks %d to %d (whole: %s); after, %d headers below block %d (%s; the snapshot file holds %s of them) and every block from %d to %d as it was (%s)'
+                           % (name, first, last, whole_before, len(kept_headers), start, kept_headers[:10], needed[:10], start, last, whole))
+                self.check(all(proofs_cpp.get(n) == proofs_before[n] for n in proofs_before if n >= start)
+                           and all(n in proofs_before for n in proofs_cpp),
+                           'truncate: %s: every block proof from block %d is as it was; %d of %d below it are kept' % (
+                               name, start, len([n for n in proofs_cpp if n < start]), len([n for n in proofs_before if n < start])))
+                # guarantee 2: the snapshot file is the same file (made by the C++ program; the Rust one is compared with it)
+                after = os.path.join(work, '%s-after.snapshot' % name)
+                self.create_snapshot(a, directory, after)
+                self.check(filecmp.cmp(light, after, shallow=False),
+                           'truncate: %s: `psibase create-snapshot` writes the same file after the truncation as before (%d bytes)' % (name, os.path.getsize(light)))
+                os.remove(after)
+                code, lines = self.rs_truncate(directory)
+                self.check(code == 0 and lines and lines[-1].startswith('Nothing to truncate'), 'truncate: %s: again: %s' % (name, ' / '.join(lines)[:200]))
+                code, lines = self.rs_verify(directory)
+                self.check(code == 0, 'truncate: %s: the store verifies: %s' % (name, ' / '.join(lines)[:200]))
+                truncated[name] = {'start': start, 'first': first, 'last': last, 'headers': kept_headers,
+                                   'blocks_before': len(log_before), 'blocks_after': len(log_cpp)}
+            except Exception as ex:
+                self.check(False, 'truncate: %s: %s' % (name, str(ex)[:400]))
+        self.report['truncate'] = truncated
+
+        # ---- 4. the nodes ----
+        a.start()
+        # (e: a name of this test on a database loaded a moment ago; see snapshot_phase)
+        e.start(skip_record_wait=True)
+        e.connect(a)
+        rsf.start()
+        rsg.start()
+        cg.start()
+        cg.connect(a)
+        # Behind each truncated node, as its only peer: an empty C++ node
+        # and an empty Rust node. They are behind the start of its block
+        # log, so each is sent a snapshot.
+        behind_cpp, behind_rs = {}, {}
+        for name, socketpath in (('rsg', rsg.socketpath), ('cg', cg.socketpath)):
+            cn = self.cpp_node(cluster, 'h' + name)
+            behind_cpp[name] = cn
+            rs = RustNode(self, scenario, 'rsh' + name, [socketpath]).start()
+            rust_nodes.append(rs)
+            behind_rs[name] = rs
+            try:
+                self.connect_via(cn, socketpath)
+            except Exception as ex:
+                self.note('%s connecting to %s: %s' % (cn.hostname, name, str(ex)[:160]))
+        activity(seconds=10)
+        for name in ('rsg', 'cg'):
+            cn, rs = behind_cpp[name], behind_rs[name]
+            deadline = time.time() + 240
+            got, applied = None, None
+            while time.time() < deadline and (got is None or applied is None):
+                if got is None:
+                    got = self.head(cn)
+                s = rs.status()
+                if s is not None and s['snapshot']['applied'] >= 1:
+                    applied = s['snapshot']
+                activity(seconds=1)
+            said = 'Receiving snapshot from peer' in self.cpp_log(cn)
+            start = truncated.get(name, {}).get('start')
+            self.check(got is not None and said,
+                       'serve: C++ node %s (empty; its only peer %s, whose block log was truncated to block %s) was sent a snapshot (%s) and has a head: %s'
+                       % (cn.hostname, name, start, '"Receiving snapshot from peer"' if said else 'not logged', got and got['blockNum']))
+            self.check(applied is not None,
+                       'serve: Rust node %s (empty; its only peer %s) loaded a snapshot over p2p: %s'
+                       % (rs.name, name, applied and 'block %d, %d headers, %d parts' % (applied['appliedBlock']['blockNum'], applied['headersReceived'], applied['partsReceived'])))
+        s = rsg.status()
+        self.check(s is not None and s['snapshot']['sent'] >= 2,
+                   'serve: the truncated Rust node rsg sent %s snapshots (%s headers, %s parts)' % (
+                       s and s['snapshot']['sent'], s and s['snapshot']['headersSent'], s and s['snapshot']['partsSent']))
+
+        # ---- 5. produce: a Rust producer on the database loaded from the Rust-made file ----
+        rb = self.rs_producer(cluster, 'rb', peers=[a.socketpath], start=False)
+        rb.start(skip_record_wait=True)
+        activity(seconds=4)
+        try:
+            h = self.wait_head(rb, self.head(a)['blockNum'], timeout=180)
+        except Exception as ex:
+            h = None
+            self.note('rb: %s' % str(ex)[:200])
+        self.check(h is not None, 'produce: rb (-p rb, on the database loaded from the Rust-made file) follows the producer (block %s)' % (h and h['blockNum']))
+        key_b = self.new_key(rb)
+
+        def hand_over():
+            last = None
+            for _ in range(10):
+                try:
+                    a.set_producers([{'name': 'rb', 'auth': key_b}], algorithm='cft')
+                    break
+                except psinode.TransactionError as ex:
+                    last = ex
+                    time.sleep(2)
+            else:
+                raise last
+            a.wait(predicates.producers_are(['rb']), timeout=120)
+            deadline = time.time() + 90
+            while time.time() < deadline:
+                if self.produced(rb):
+                    return True
+                time.sleep(0.5)
+            raise TimeoutError('rb produced no block')
+        ok = self.step('the producers become [rb]', hand_over) is not None
+        rb_first = min(self.produced(rb)) if self.produced(rb) else None
+        self.check(ok and rb_first is not None, 'produce: rb became the producer and produces (its first block: %s)' % rb_first)
+        if rb_first is not None:
+            producer[0] = rb
+        activity(seconds=15)
+
+        # ---- the end ----
+        self.step('setSnapTime off',
+                  lambda: producer[0].push_action('transact', 'transact', 'setSnapTime', {'seconds': 1000000}), required=True)
+        self.step('blocks', lambda: self.wait_blocks(producer[0], 6, timeout=120), required=True)
+        failed_steps = [st for st in self.steps if not st['ok']]
+        self.check(not failed_steps, 'every step ran (%d steps, %d failed)' % (len(self.steps), len(failed_steps)))
+        for st in failed_steps[:8]:
+            self.note('failed step: %s: %s' % (st['step'], st.get('error', '')[:300]))
+        cpp_nodes = [a, e, cg] + list(behind_cpp.values())
+        rs_followers = [rsg, rsf] + list(behind_rs.values())
+        final = self.head(producer[0])['blockNum']
+        for cn in cpp_nodes:
+            try:
+                self.wait_head(cn, final, timeout=120)
+            except Exception as ex:
+                self.note('catching up: %s' % str(ex)[:200])
+        for rs in rs_followers:
+            try:
+                rs.wait_head(final, timeout=120)
+            except Exception as ex:
+                self.note('catching up: %s' % str(ex)[:200])
+        complaints = {cn.hostname: self.cpp_complaints(cn) for cn in behind_cpp.values()}
+        # The producer stops first; everything else settles on its last block.
+        if producer[0] is rb:
+            code, took = self.sigterm(rb, 'rb')
+            self.check(code == 0, 'rb stopped on SIGTERM with status %s' % code)
+            last_block = max(self.produced(rb))
+        else:
+            a.shutdown()
+            last_block = max(self.cpp_ids(a))
+        time.sleep(1.5)
+        heads = {}
+        for cn in cpp_nodes:
+            if cn is a and producer[0] is a:
+                continue
+            try:
+                heads[cn.hostname] = self.wait_head(cn, last_block, timeout=45)['blockNum']
+            except Exception as ex:
+                hh = self.head(cn)
+                heads[cn.hostname] = hh and hh['blockNum']
+        for rs in rs_followers:
+            try:
+                rs.wait_head(last_block, timeout=45)
+            except Exception as ex:
+                self.note('settling: %s' % str(ex)[:200])
+            heads[rs.name] = rs.head()
+        for cn in cpp_nodes:
+            if cn is a and producer[0] is a:
+                continue
+            try:
+                cn.shutdown()
+            except Exception as ex:
+                self.note('shutdown of %s: %s' % (cn.hostname, str(ex)[:120]))
+        for rs in rs_followers:
+            code = rs.stop(signal.SIGTERM)
+            self.check(code == 0, '%s stopped on SIGTERM with status %s' % (rs.name, code))
+        self.note('the producer ended on block %d; heads: %s' % (last_block, heads))
+        how = {'e': 'C++, loaded from the Rust-made file', 'cg': 'C++, on its truncated block log', 'a': 'C++, the first producer',
+               'hrsg': 'C++, sent a snapshot by the truncated Rust node', 'hcg': 'C++, sent a snapshot by the truncated C++ node',
+               'rsg': 'Rust, on its truncated block log', 'rsf': 'Rust, loaded from the Rust-made file',
+               'rshrsg': 'Rust, sent a snapshot by the truncated Rust node', 'rshcg': 'Rust, sent a snapshot by the truncated C++ node'}
+        for name in sorted(heads):
+            self.check(heads[name] == last_block, 'follow: %s (%s) ended on block %s, the producer\'s last (%d)' % (name, how.get(name, ''), heads[name], last_block))
+        # state, row for row, against the C++ node that was the first producer
+        dump_a = os.path.join(out, 'a.statedump')
+        self.cpp_statedump(a.dir, dump_a)
+        for cn in cpp_nodes[1:]:
+            path = os.path.join(out, cn.hostname + '.statedump')
+            try:
+                self.cpp_statedump(cn.dir, path)
+                ok, n, text = self.compare_dumps('the state of %s (%s) at the end, against C++ node a' % (cn.hostname, how.get(cn.hostname, '')), dump_a, path)
+                self.check(ok, text)
+                os.remove(path)
+            except Exception as ex:
+                self.check(False, 'the state of %s at the end: %s' % (cn.hostname, str(ex)[:300]))
+        for name, directory in [(rs.name, rs.dir) for rs in rs_followers] + [('rb', rb.dir)]:
+            path = os.path.join(out, name + '.statedump')
+            try:
+                self.rs_dump_dir(directory, path)
+                ok, n, text = self.compare_dumps('the state of %s (%s) at the end, against C++ node a' % (name, how.get(name, 'Rust, the producer, on the database loaded from the Rust-made file')), dump_a, path)
+                self.check(ok, text)
+                os.remove(path)
+            except Exception as ex:
+                self.check(False, 'the state of %s at the end: %s' % (name, str(ex)[:300]))
+        # the truncated nodes still say where their log starts, and their stores verify
+        for name, directory in (('rsg', rsg.dir), ('cg', cg.dir)):
+            start = truncated.get(name, {}).get('start')
+            try:
+                log_end, _ = self.block_log(directory, os.path.join(work, 'log.statedump'), 'rs')
+                kept = truncated[name]['headers']
+                self.check(sorted(log_end) == kept + list(range(start, max(log_end) + 1)),
+                           'truncate: %s after it ran on: its block log is the kept headers and every block from %d to its head (%d)' % (name, start, max(log_end)))
+            except Exception as ex:
+                self.check(False, 'truncate: %s after it ran on: %s' % (name, str(ex)[:300]))
+            code, lines = self.rs_verify(directory)
+            self.check(code == 0, 'truncate: %s after it ran on: the store verifies: %s' % (name, ' / '.join(lines)[:200]))
+        for cn in behind_cpp.values():
+            lines = complaints[cn.hostname]
+            self.note('C++ node %s, served by a truncated node: %d lines above info' % (cn.hostname, len(lines)))
+            for line in lines[:6]:
+                self.note('%s: %s' % (cn.hostname, line[:260]))
+        for name in ('e-loaded.statedump', 'rsf-loaded.statedump', 'a.statedump', 'a.blocks.snapshot', 'cg.blocks.snapshot', 'rsg.blocks.snapshot',
+                     'cg.snapshot', 'rsg.snapshot', 'rsg.rs.snapshot'):
+            path = os.path.join(out, name)
+            if os.path.exists(path):
+                os.remove(path)
+        self.save(scenario, cluster, rust_nodes)
+
+    def store_bytes(self, directory):
+        """The bytes of the files of a node's store."""
+        total = 0
+        for root, _, names in os.walk(os.path.join(directory, 'state')):
+            for name in names:
+                try:
+                    total += os.path.getsize(os.path.join(root, name))
+                except OSError:
+                    pass
+        return total
+
+    def storage_full_phase(self):
+        """Gap 12: the storage-full stop. One C++ producer. A Rust node
+        (rsref) follows it without a limit; the size of its store decides a
+        `database-max-size` below what the chain needs. A Rust node
+        (rsfull) and a C++ node (cfull) are started with that limit on
+        empty directories:
+        1. each stops by itself, with the two critical lines of
+           main.cpp and exit status 1;
+        2. the Rust node's store is closed cleanly and verifies; what it
+           holds is the chain up to a block the producer made;
+        3. started again with the same limit it stops again the same way;
+        4. started without the limit it catches up and follows; at the
+           end its state is the producer's, row for row, and its store
+           verifies. The C++ node the same."""
+        scenario = 'storage-full'
+        out = os.path.join(self.out, scenario)
+        os.makedirs(os.path.join(out, 'logs'), exist_ok=True)
+        work = os.path.join(self.work, scenario)
+        cluster = self.cluster(scenario)
+        rust_nodes = []
+        a = self.cpp_node(cluster, 'a')
+        self.say('storage-full: booting the C++ producer')
+        self.step('boot %s' % self.args.packages, lambda: a.boot(packages=self.args.packages), required=True)
+        self.step('root uses auth-any',
+                  lambda: a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'}), required=True)
+        counter = [0]
+
+        def activity(seconds):
+            t_end = time.time() + seconds
+            while time.time() < t_end:
+                try:
+                    self.push_account(a, counter[0], 'sfl')
+                except Exception as e:
+                    self.note('push: %s' % str(e)[:120])
+                counter[0] += 1
+                time.sleep(0.8)
+        rsref = RustNode(self, scenario, 'rsref', [a.socketpath]).start()
+        rust_nodes.append(rsref)
+        activity(15)
+        self.step('rsref follows', lambda: rsref.wait_head(self.head(a)['blockNum'], timeout=240), required=True)
+        MIB = 1 << 20
+        needed = self.store_bytes(rsref.dir)
+        m = re.search(r'Storage size (\d+) MiB, may grow to (\d+) MiB', rsref.log_text())
+        # Below what a node needs for this chain, by a segment (32 MiB) or
+        # more, and above the 128 MiB the engine keeps for removes and
+        # compaction (with a limit at or below that a new store cannot be
+        # made at all, and both nodes end with the engine's error);
+        # --storage-full-limit overrides it.
+        limit = self.args.storage_full_limit or max(192 * MIB, (needed // (32 * MIB) - 1) * 32 * MIB)
+        self.say('storage-full: a follower of this chain holds %d MiB (its log at start: %s); the limit is %d MiB' % (
+            needed // MIB, m.group(0) if m else '?', limit // MIB))
+        self.report['limit'] = {'reference_store_bytes': needed, 'limit_bytes': limit}
+        REACHED = r'\[critical\][^\n]*: The database has reached database-max-size: (\d+) MiB of (\d+) MiB\. Stopping\.'
+        STOPPED = r'\[critical\][^\n]*: Stopped because the database is full; see database-max-size and database-min-free-space'
+
+        def wait_exit(child, timeout):
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                if child.poll() is not None:
+                    return child.returncode
+                activity(1)
+            return None
+
+        def lines_of(text):
+            reached = re.findall(REACHED, text)
+            return reached, len(re.findall(STOPPED, text)), [line for line in text.splitlines() if '[critical]' in line]
+
+        # ---- the Rust node ----
+        rsfull = RustNode(self, scenario, 'rsfull', [a.socketpath], extra=['--database-max-size', str(limit)]).start()
+        rust_nodes.append(rsfull)
+        code = wait_exit(rsfull.child, 300)
+        text = rsfull.log_text()
+        reached, stopped, critical = lines_of(text)
+        self.check(code == 1, '1: the Rust node with database-max-size = %d MiB stopped by itself with status %s' % (limit // MIB, code))
+        self.check(len(reached) == 1 and stopped == 1 and len(critical) == 2 and int(reached[0][1]) == limit // MIB,
+                   '1: its log has the two critical lines of the C++ node and no other: "%s" / "%s"' % (
+                       critical[0].split(']: ', 1)[-1] if critical else None, critical[-1].split(']: ', 1)[-1] if critical else None))
+        accepted = rsfull.accepted()
+        self.note('rsfull executed up to block %s before the stop; the producer is at %s' % (max(accepted) if accepted else None, self.head(a)['blockNum']))
+        if code is None:
+            rsfull.stop(signal.SIGKILL)
+        code_v, lines_v = self.rs_verify(rsfull.dir)
+        self.check(code_v == 0, '2: the store of the stopped Rust node verifies (it was closed cleanly): %s' % ' / '.join(lines_v)[:240])
+        try:
+            dump = os.path.join(work, 'rsfull-stopped.statedump')
+            line = self.rs_dump_dir(rsfull.dir, dump)
+            m = re.search(r'dump head=(\d+) ([0-9A-Fa-f]{64})', line)
+            ids_a = self.cpp_ids(a)
+            head_num = int(m.group(1)) if m else None
+            self.check(m is not None and (head_num <= 1 or ids_a.get(head_num, '').upper() == m.group(2).upper()),
+                       '2: what it holds is the chain up to block %s, a block of the producer\'s (%s)' % (head_num, line[:120]))
+            os.remove(dump)
+        except Exception as ex:
+            self.check(False, '2: the stopped Rust node\'s head: %s' % str(ex)[:300])
+        # the same limit: it starts, and stops again
+        rsfull.start()
+        code = wait_exit(rsfull.child, 240)
+        reached2, stopped2, critical2 = lines_of(rsfull.log_text())
+        self.check(code == 1 and len(reached2) == 2 and stopped2 == 2,
+                   '3: started again with the same limit it stops again the same way (status %s, %d + %d critical lines)' % (code, len(reached2), stopped2))
+        if code is None:
+            rsfull.stop(signal.SIGKILL)
+        code_v, lines_v = self.rs_verify(rsfull.dir)
+        self.check(code_v == 0, '3: the store verifies again: %s' % ' / '.join(lines_v)[:240])
+        # without the limit: it goes on
+        rsfull.extra = []
+        rsfull.start()
+        try:
+            s = rsfull.wait_head(self.head(a)['blockNum'], timeout=300)
+            self.check(True, '4: started without the limit, the Rust node catches up (block %d)' % s['head']['blockNum'])
+        except Exception as ex:
+            self.check(False, '4: started without the limit, the Rust node catches up: %s' % str(ex)[:300])
+
+        # ---- the C++ node, for the same lines ----
+        cfull = self.cpp_node(cluster, 'cfull', extra_args=['--database-max-size', str(limit)])
+        try:
+            cfull.connect(a)
+        except Exception as ex:
+            self.note('cfull connecting: %s' % str(ex)[:200])
+        code_c = wait_exit(cfull.child, 300)
+        reached_c, stopped_c, critical_c = lines_of(self.cpp_log(cfull))
+        # The C++ node says the first line and exits with status 1 too.
+        # What it says last depends on what was refused: a block that had
+        # no room is a block that failed, and when it is the only way
+        # forward the node ends as for a consensus failure ("failed to
+        # switch forks, because there is no viable head block", "Exiting
+        # because of consensus failure") before the stop it posted is
+        # run. The Rust node ends with "Stopped because the database is
+        # full" in both cases (SNAPSHOT-AND-BLOCKLOG.md).
+        last_c = critical_c[-1].split(']: ', 1)[-1] if critical_c else None
+        self.check(code_c == 1 and len(reached_c) == 1,
+                   '1: the C++ node with the same limit says the same first line and exits with status %s: "%s"; its last critical line: "%s"' % (
+                       code_c, critical_c[0].split(']: ', 1)[-1] if critical_c else None, last_c))
+        self.note('the C++ node %s' % ('ended with "Stopped because the database is full"' if stopped_c else
+                                       'did NOT end with "Stopped because the database is full": %d critical lines' % len(critical_c)))
+        self.report['cpp_last_critical'] = last_c
+        self.report['stops'] = {'rust': {'reached': reached, 'critical': len(critical)}, 'cpp': {'status': code_c, 'reached': reached_c, 'critical': len(critical_c)}}
+        if code_c is None:
+            cfull.child.kill()
+            cfull.child.wait()
+
+        # ---- the end ----
+        activity(8)
+        final = self.head(a)['blockNum']
+        for rs in (rsref, rsfull):
+            try:
+                rs.wait_head(final, timeout=120)
+            except Exception as ex:
+                self.note('catching up: %s' % str(ex)[:200])
+        a.shutdown()
+        time.sleep(1.5)
+        ids_a = self.cpp_ids(a)
+        final_a = max(ids_a)
+        heads = {}
+        for rs in (rsref, rsfull):
+            try:
+                rs.wait_head(final_a, timeout=45)
+            except Exception as ex:
+                self.note('settling: %s' % str(ex)[:200])
+            heads[rs.name] = rs.head()
+            code = rs.stop(signal.SIGTERM)
+            self.check(code == 0, '%s stopped on SIGTERM with status %s' % (rs.name, code))
+        failed_steps = [st for st in self.steps if not st['ok']]
+        self.check(not failed_steps, 'every step ran (%d steps, %d failed)' % (len(self.steps), len(failed_steps)))
+        dump_a = os.path.join(out, 'a.statedump')
+        self.cpp_statedump(a.dir, dump_a)
+        for rs in (rsref, rsfull):
+            path = os.path.join(out, rs.name + '.statedump')
+            try:
+                rs.dump(path)
+                ok, n, text = self.compare_dumps('4: the state of %s at the end (block %s; the producer: %d), against the C++ producer' % (rs.name, heads[rs.name], final_a), dump_a, path)
+                self.check(ok and heads[rs.name] == final_a, text)
+                os.remove(path)
+            except Exception as ex:
+                self.check(False, '4: the state of %s at the end: %s' % (rs.name, str(ex)[:300]))
+        code_v, lines_v = self.rs_verify(rsfull.dir)
+        self.check(code_v == 0, '4: the store of the node that had been full verifies at the end: %s' % ' / '.join(lines_v)[:240])
+        ids = rsfull.accepted()
+        common = sorted(set(ids) & set(ids_a))
+        differ = [n for n in common if ids[n] != ids_a[n]]
+        self.check(common and not differ, '4: %d block ids of the node that had been full equal the producer\'s' % len(common))
+        os.remove(dump_a)
+        self.save(scenario, cluster, rust_nodes)
+
     # ---- phase: bad --------------------------------------------------------
 
     def bad(self):
@@ -6460,7 +7147,7 @@ def main():
     parser.add_argument('--phase', required=True, choices=['single', 'bad', 'cluster', 'through', 'kill', 'http', 'snapshot', 'snapshot-cluster',
                                                            'peers', 'produce', 'produce-dev', 'produce-cft', 'produce-bft',
                                                            'produce-peers', 'produce-cft-mesh', 'produce-bft-mesh', 'run-pool', 'call-limits', 'service-count',
-                                                           'ui-events'])
+                                                           'ui-events', 'snapshot-make', 'storage-full'])
     parser.add_argument('--psinode-rs', default=os.path.join(NODE, 'target', 'debug', 'psinode-rs'))
     parser.add_argument('--tools', default=os.path.join(NODE, 'target', 'debug'),
                         help='where ws-relay is (cargo build -p psinode-difftest --bins)')
@@ -6488,6 +7175,8 @@ def main():
     parser.add_argument('--seed', type=int, help='kill: the seed of the random moments (default: the time)')
     parser.add_argument('--snapshot-blocks', type=int, default=220, help='snapshot: the height at which the snapshot file is made')
     parser.add_argument('--snapshot-follow', type=int, default=70, help='snapshot: seconds of following after the snapshots are loaded')
+    parser.add_argument('--storage-full-limit', type=int, default=0,
+                        help='storage-full: database-max-size in bytes for the nodes that fill (default: from the size of a follower\'s store)')
     parser.add_argument('--peers-parts', default='serve,connect,reconnect,duplicates,snapshot,robust', help='peers: which parts to run')
     parser.add_argument('--peers-blocks', type=int, default=60, help='peers: blocks before the nodes start')
     parser.add_argument('--no-through', action='store_true', help='single: without the C++ node that syncs through a Rust node')
@@ -6531,7 +7220,9 @@ def main():
          'run-pool': live.run_pool_phase,
          'call-limits': live.call_limits_phase,
          'service-count': live.service_count_phase,
-         'ui-events': live.ui_events_phase}[args.phase]()
+         'ui-events': live.ui_events_phase,
+         'snapshot-make': live.snapshot_make_phase,
+         'storage-full': live.storage_full_phase}[args.phase]()
     except BaseException as e:
         status = 1
         print('FAILED: %r' % (e,), flush=True)

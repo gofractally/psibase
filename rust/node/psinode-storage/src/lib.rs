@@ -43,7 +43,7 @@ pub mod accounting;
 mod psitri_storage;
 
 pub use psitri_storage::{
-    capped_store_warning, needs_recovery, prefix_end, AddressSpaceInfo, CacheRoot, Database, DatabaseConfig, Delta, Durability, Error, FullInfo,
+    capped_store_warning, needs_recovery, prefix_end, verify_store, AddressSpaceInfo, CacheRoot, Database, DatabaseConfig, Delta, Durability, Error, FullInfo,
     HealthLimitKind, HealthReader, Mark, PriorShutdown, SegmentHealth, StoreHealth,
     OpenMode, OwnedWriter, ReadSession, Result, SharedRoot, StoreSizes, UsageInfo, WriteSession,
     CACHE_ROOT_INDEX, COUNT_KEY, FORMAT_FILE, IDENTITY, IDENTITY_KEY, INIT_FILE, LOCAL_ROOT_INDEX,

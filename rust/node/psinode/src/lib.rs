@@ -15,6 +15,7 @@
 //! | [`shortest_path_routing`] | `shortest_path_routing.hpp` |
 //! | [`blocknet`] | `blocknet.hpp`: the distribution of blocks |
 //! | [`producer`] | `blocknet.hpp`: block production, the transaction loop, `push_boot`; what a producer signs and sends |
+//! | [`create_snapshot`] | `programs/snapshot/create-snapshot.cpp`: a snapshot file from a database |
 //! | [`load_snapshot`] | `programs/snapshot/load-snapshot.cpp`, `LightValidator.hpp`: a snapshot file into a database |
 //! | [`snapshot`] | `blocknet.hpp`: the fast-forward and snapshot connection states; `light_verify` |
 //! | [`cft`] | `cft.hpp` |
@@ -27,6 +28,8 @@
 //! | [`settings`] | what the node does with its options, and which it does not act on yet |
 //! | [`logging`] | the node's log through the configured loggers (`log.cpp`, in `psinode-config`) |
 //! | [`mounts`] | `--mount`: the host files services may read (`MOUNTS.md`) |
+//! | [`storage_full`] | `main.cpp` `storage_full_stop`: the node stops when the store is full |
+//! | [`truncate_block_log`] | none: the C++ truncates a block log only by starting from a snapshot |
 //! | [`status`] | the status report, the status endpoint, the state dump |
 //! | [`options`], [`program_options`], [`listen`], [`ip`], [`config`], [`startup`] | the command line, the config file, the host configuration: the crate `psinode-options`, under the names they had when they were modules here |
 //!
@@ -37,6 +40,7 @@ pub mod bft;
 pub mod blocknet;
 pub mod cft;
 pub mod consensus_record;
+pub mod create_snapshot;
 pub mod http;
 pub mod logging;
 pub mod load_snapshot;
@@ -49,5 +53,8 @@ pub mod settings;
 pub mod shortest_path_routing;
 pub mod snapshot;
 pub mod status;
+pub mod storage_full;
+pub mod truncate_block_log;
+pub mod verify_store;
 
 pub use psinode_options::{config, ip, listen, options, program_options, startup};

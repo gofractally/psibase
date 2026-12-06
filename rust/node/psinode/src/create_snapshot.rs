@@ -1,0 +1,686 @@
+//! Writing a snapshot file from a node database: the port of
+//! `programs/snapshot/create-snapshot.cpp` (gap 12 of the parity list;
+//! `SNAPSHOT-AND-BLOCKLOG.md` beside `NOTES.md` is the contract).
+//!
+//! In the C++ this is a wasm program that `psitest` runs (`psibase
+//! create-snapshot [-b] [-z] [-s KEY]... DATABASE SNAPSHOT-FILE`). Here it
+//! is native code against the node's database layer, offered as the binary
+//! `psinode-rs-create-snapshot` (`src/bin/`). It reads what the C++ program
+//! reads, in its order, and writes the same bytes: the file has no time, no
+//! host name and nothing unordered in it, so from one store the two
+//! programs write one file (`tests/create_snapshot.rs` compares them).
+//!
+//! What is written:
+//!
+//! 1. the header (magic, version);
+//! 2. every row of `service`, then every row of `native`, at the state of
+//!    the newest block whose `SnapshotRow` has enough signatures; the
+//!    `KvMerkle` root of each is the `StateChecksum` of the footer;
+//! 3. block log rows: with `--blocks` all of them (as that state has them),
+//!    without it the headers alone (no transactions) of the blocks that
+//!    start, commit and end each consensus change, and every block from the
+//!    start of a change that is still pending;
+//! 4. block proof rows: with `--blocks` all, without it those of the blocks
+//!    that end a change;
+//! 5. block data rows (`nativeSubjective`): the `BlockDataRow` of the last
+//!    header written when each change's end was reached (the BFT proof);
+//! 6. the footer: the `StateChecksum`, then the signatures of the
+//!    `SnapshotRow` in the order the node stored them.
+//!
+//! Not ported, on purpose: `-s KEY-FILE` (an extra signature made with a
+//! private key read from a file on disk). See [`SIGN_REFUSED`].
+
+use psibase as nt;
+use psibase::snapshot::{SnapshotFooter, SnapshotHeader, SNAPSHOT_FOOTER_ID};
+use psibase::{
+    Block, BlockInfo, BlockNum, Checksum256, ConsensusChangeRow, ConsensusData, DbId, KvMerkle,
+    SnapshotRow, StateChecksum, StatusRow,
+};
+use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
+
+/// Why no file was made: the C++ program's line on stderr, or the text of
+/// the abort that ends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed(pub String);
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Failed {}
+
+type Result<T> = std::result::Result<T, Failed>;
+
+fn fail<T>(text: impl Into<String>) -> Result<T> {
+    Err(Failed(text.into()))
+}
+
+fn native<T, E: std::fmt::Display>(result: std::result::Result<T, E>) -> Result<T> {
+    result.map_err(|e| Failed(e.to_string()))
+}
+
+/// What is said when `-s` / `--sign` is given. The C++ program reads an
+/// unencrypted PKCS #8 private key from the named file and adds its
+/// signature to the footer. The Rust node keeps no private key in a file
+/// (the owner's rule: no keys at rest), so the option is refused, not
+/// ignored: a file the operator believes they signed must not be written
+/// without the signature.
+pub const SIGN_REFUSED: &str = "psinode-rs-create-snapshot does not sign: -s/--sign reads a private key from a file on disk, \
+which the Rust node does not do. The snapshot holds the producers' signatures the node collected; \
+to add another, use `psibase create-snapshot -s` of the C++ tools";
+
+/// The options of the C++ program that are ported.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// `-b`, `--blocks`: the whole block log and every block proof.
+    pub blocks: bool,
+    /// `-z`, `--gzip`.
+    pub gzip: bool,
+}
+
+/// What was written.
+#[derive(Debug, Clone)]
+pub struct Made {
+    /// The block whose state the file holds.
+    pub head: BlockInfo,
+    pub state: StateChecksum,
+    /// The signatures of the footer.
+    pub signatures: usize,
+    /// What the C++ `create-snapshot` asks for before it uses a snapshot.
+    pub threshold: usize,
+    /// What `load-snapshot` asks of the producers' signatures. More than
+    /// `threshold` for a BFT producer set whose size is a multiple of 3.
+    pub load_threshold: usize,
+    /// Rows written per database number (`0xffffffff`: the footer).
+    pub rows: BTreeMap<u32, u64>,
+    /// Bytes before compression.
+    pub bytes: u64,
+}
+
+/// The number of signatures `create-snapshot.cpp` asks for (`:302-315`).
+/// Not `load-snapshot.cpp`'s `weakThreshold` ([`load_threshold`]): for BFT
+/// this is `ceil(n / 3)`, that is `floor(n / 3) + 1`, and they differ when
+/// `n` is a multiple of 3.
+pub fn create_threshold(consensus: &ConsensusData) -> usize {
+    match consensus {
+        ConsensusData::BftConsensus(c) => (c.producers.len() + 2) / 3,
+        ConsensusData::CftConsensus(_) => 1,
+    }
+}
+
+/// `load-snapshot.cpp` `weakThreshold` (`:96-109`).
+pub fn load_threshold(consensus: &ConsensusData) -> usize {
+    match consensus {
+        ConsensusData::BftConsensus(c) => c.producers.len() / 3 + 1,
+        ConsensusData::CftConsensus(_) => 1,
+    }
+}
+
+/// The output, counted.
+struct Out<'a> {
+    stream: &'a mut dyn Write,
+    rows: BTreeMap<u32, u64>,
+    bytes: u64,
+}
+
+impl Out<'_> {
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.stream
+            .write_all(bytes)
+            .map_err(|e| Failed(format!("write: {e}")))?;
+        self.bytes += bytes.len() as u64;
+        Ok(())
+    }
+    /// C++ `write_row`.
+    fn row(&mut self, db: u32, key: &[u8], value: &[u8]) -> Result<()> {
+        // (C++: the sizes are truncated to 32 bits without a check. No key
+        // or value of a store is that large.)
+        let (Ok(key_size), Ok(value_size)) = (u32::try_from(key.len()), u32::try_from(value.len())) else {
+            return fail("a row is larger than the snapshot format can hold");
+        };
+        self.write(&db.to_le_bytes())?;
+        self.write(&key_size.to_le_bytes())?;
+        self.write(key)?;
+        self.write(&value_size.to_le_bytes())?;
+        self.write(value)?;
+        *self.rows.entry(db).or_default() += 1;
+        Ok(())
+    }
+}
+
+/// C++ `write_db` (with a merkle tree) and `write_rows` (without, for the
+/// whole of a database).
+fn write_db(database: &Database, db: DbId, out: &mut Out, mut merkle: Option<&mut KvMerkle>) -> Result<()> {
+    let mut key = Vec::new();
+    while let Some(row) = native(database.kv_greater_equal_raw(db, &key, 0))? {
+        out.row(db as u32, &row.key, &row.value)?;
+        if let Some(merkle) = merkle.as_deref_mut() {
+            merkle
+                .push(&row.key, &row.value)
+                .map_err(|e| Failed(e.to_string()))?;
+        }
+        // Item::nextKey
+        key = row.key;
+        key.push(0);
+    }
+    Ok(())
+}
+
+/// The node-local rows whose key starts with `prefix`, in key order.
+pub(crate) fn subjective_rows(shared: &SharedDatabase, prefix: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    let writer = shared.create_writer();
+    let mut rows = Vec::new();
+    native(shared.kv_scan_subjective(&writer, DbId::NativeSubjective, prefix, |key, value| {
+        rows.push((key.to_vec(), value.to_vec()))
+    }))?;
+    Ok(rows)
+}
+
+/// One step of `write_consensus_change_blocks`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeStep {
+    /// `copy_block(num)` where it copies: the header of block `num` goes to
+    /// the file, and its id becomes "the last id".
+    Copy(BlockNum),
+    /// `commit_required.push_back(lastId); signatures_required.push_back(num)`:
+    /// the block data row of the last block copied and the block proof of
+    /// `num` go to the file, if the node has them.
+    Proof(BlockNum),
+}
+
+/// C++ `write_consensus_change_blocks` with `start = 0`, as the steps it
+/// takes: which blocks of the log a snapshot of the state at block
+/// `end - 1` needs. `changes`: the node's `ConsensusChangeRow`s in key
+/// order (by `start`). (Block-log truncation keeps exactly these blocks:
+/// `truncate_block_log.rs`.)
+pub fn consensus_change_steps(changes: &[ConsensusChangeRow], status: &StatusRow, end: BlockNum) -> Vec<ChangeStep> {
+    let mut steps = Vec::new();
+    let mut last: BlockNum = 0;
+    let mut copy_block = |num: BlockNum, steps: &mut Vec<ChangeStep>| {
+        if num <= last || num >= end {
+            return;
+        }
+        steps.push(ChangeStep::Copy(num));
+        last = num;
+    };
+    for item in changes {
+        // (C++ `read_next`: the first row that starts at or after `end`
+        // ends the loop.)
+        if item.start >= end {
+            break;
+        }
+        if item.end < end {
+            copy_block(item.start, &mut steps);
+            copy_block(item.commit, &mut steps);
+            copy_block(item.end, &mut steps);
+            steps.push(ChangeStep::Proof(item.end));
+        } else {
+            for i in item.start..end {
+                copy_block(i, &mut steps);
+                steps.push(ChangeStep::Proof(i));
+            }
+        }
+    }
+    if let Some(next) = &status.consensus.next {
+        for i in next.blockNum..end {
+            copy_block(i, &mut steps);
+            steps.push(ChangeStep::Proof(i));
+        }
+    }
+    steps
+}
+
+/// The node's `ConsensusChangeRow`s, in key order.
+pub fn consensus_changes(shared: &SharedDatabase) -> Result<Vec<ConsensusChangeRow>> {
+    // (C++: `kvGreaterEqual` from `consensusChangeKey(0)` within the
+    // table's prefix, then from each key found with a zero byte appended.)
+    subjective_rows(shared, &psio::to_key(&nt::consensus_change_prefix()))?
+        .iter()
+        .map(|(_, value)| psio::from_pssz(value).map_err(|e| Failed(format!("ConsensusChangeRow: {e}"))))
+        .collect()
+}
+
+/// A block of the log without its transactions, as the C++ writes it
+/// (`block = psio::to_pssz(psibase::Block{header})`), and its id.
+pub fn header_only(num: BlockNum, bytes: &[u8]) -> Result<(Vec<u8>, Checksum256)> {
+    let block: Block = psio::from_pssz(bytes).map_err(|e| Failed(format!("block {num}: {e}")))?;
+    let id = BlockInfo::new(block.header.clone()).blockId;
+    // Drop transactions. We don't need them
+    let bytes = psio::to_pssz(&Block {
+        header: block.header,
+        transactions: Vec::new(),
+    });
+    Ok((bytes, id))
+}
+
+/// C++ `write_consensus_change_blocks` with `start = 0`.
+fn write_consensus_change_blocks(
+    shared: &SharedDatabase,
+    database: &Database,
+    status: &StatusRow,
+    end: BlockNum,
+    out: &mut Out,
+    signatures_required: &mut Vec<BlockNum>,
+    commit_required: &mut Vec<Checksum256>,
+) -> Result<()> {
+    // (C++: not initialized. It is set by the first block copied, and a
+    // block is copied before it is first read.)
+    let mut last_id = Checksum256::default();
+    for step in consensus_change_steps(&consensus_changes(shared)?, status, end) {
+        match step {
+            ChangeStep::Copy(num) => {
+                let block_key = psio::to_key(&num);
+                let Some(bytes) = native(database.kv_get_raw(DbId::BlockLog, &block_key))? else {
+                    return fail(format!("Block {num} is not in the block log"));
+                };
+                let (block, id) = header_only(num, &bytes)?;
+                last_id = id;
+                out.row(DbId::BlockLog as u32, &block_key, &block)?;
+            }
+            ChangeStep::Proof(num) => {
+                commit_required.push(last_id);
+                signatures_required.push(num);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// C++ `write_block_signatures`.
+fn write_block_signatures(database: &Database, signatures_required: &[BlockNum], out: &mut Out) -> Result<()> {
+    for num in signatures_required {
+        let key = psio::to_key(num);
+        if let Some(value) = native(database.kv_get_raw(DbId::BlockProof, &key))? {
+            out.row(DbId::BlockProof as u32, &key, &value)?;
+        }
+    }
+    Ok(())
+}
+
+/// C++ `write_block_data`: for each id the first node-local row whose key
+/// starts with the id's block data key (which is that key: it is whole).
+fn write_block_data(shared: &SharedDatabase, commit_required: &[Checksum256], out: &mut Out) -> Result<()> {
+    for id in commit_required {
+        let prefix = psio::to_key(&nt::block_data_key(id));
+        if let Some((key, value)) = subjective_rows(shared, &prefix)?.into_iter().next() {
+            out.row(DbId::NativeSubjective as u32, &key, &value)?;
+        }
+    }
+    Ok(())
+}
+
+/// The snapshot `create-snapshot.cpp` chooses (`main`, `:282-327`): the
+/// newest `SnapshotRow` (by block id, so by height) whose state has at
+/// least [`create_threshold`] signatures, with the state stored for it.
+struct Chosen {
+    revision: ConstRevisionPtr,
+    status: StatusRow,
+    footer: SnapshotFooter,
+    threshold: usize,
+}
+
+fn choose(shared: &SharedDatabase) -> Result<Chosen> {
+    let writer = shared.create_writer();
+    // (C++: `kvMax` over the table's prefix, then `kvLessThan` from each
+    // key: the rows in descending key order.)
+    let rows = subjective_rows(shared, &psio::to_key(&nt::snapshot_prefix()))?;
+    for (_, value) in rows.iter().rev() {
+        let snapshot: SnapshotRow = psio::from_pssz(value).map_err(|e| Failed(format!("SnapshotRow: {e}")))?;
+        // raw::getFork
+        let Some(revision) = native(shared.get_revision(&writer, &snapshot.id))? else {
+            return fail(format!(
+                "Cannot find state for block {}",
+                psio::hex::to_hex(&snapshot.id)
+            ));
+        };
+        let database = Database::new(shared.clone(), revision.clone());
+        let _session = native(database.start_read())?;
+        let status: Option<StatusRow> = native(database.kv_get(StatusRow::DB, &nt::status_key()))?;
+        // (C++: prints "No chain" and goes on to read through the empty
+        // optional. Here it ends the program, as the same test does after
+        // the loop.)
+        let Some(status) = status.filter(|status| status.head.is_some()) else {
+            return fail("No chain");
+        };
+        let threshold = create_threshold(&status.consensus.current.data);
+        if let Some(state) = snapshot.state {
+            if state.signatures.len() >= threshold {
+                return Ok(Chosen {
+                    revision,
+                    status,
+                    footer: SnapshotFooter {
+                        // (C++: `footer.hash.emplace()`, then the roots of
+                        // what is written; the row's checksum is not used.)
+                        hash: None,
+                        signatures: state.signatures,
+                    },
+                    threshold,
+                });
+            }
+        }
+    }
+    fail("No verified snapshot available")
+}
+
+/// C++ `main` of `create-snapshot.cpp` from `write_header` on, and the
+/// choice of the snapshot before it. Nothing is written to `out` when no
+/// snapshot can be made.
+pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn Write) -> Result<Made> {
+    let Chosen {
+        revision,
+        status,
+        mut footer,
+        threshold,
+    } = choose(shared)?;
+    let head = status.head.clone().expect("checked by choose");
+    let database = Database::new(shared.clone(), revision);
+    let _session = native(database.start_read())?;
+    let mut out = Out {
+        stream: out,
+        rows: BTreeMap::new(),
+        bytes: 0,
+    };
+    // write_header
+    out.write(&SnapshotHeader::MAGIC.to_le_bytes())?;
+    out.write(&SnapshotHeader::VERSION.to_le_bytes())?;
+    let mut merkle = KvMerkle::new();
+    write_db(&database, DbId::Service, &mut out, Some(&mut merkle))?;
+    let service_root = merkle.root();
+    write_db(&database, DbId::Native, &mut out, Some(&mut merkle))?;
+    let native_root = merkle.root();
+    let state = StateChecksum {
+        serviceRoot: service_root,
+        nativeRoot: native_root,
+    };
+    let mut need_signatures = Vec::new();
+    let mut need_commit = Vec::new();
+    if options.blocks {
+        write_db(&database, DbId::BlockLog, &mut out, None)?;
+    } else {
+        write_consensus_change_blocks(
+            shared,
+            &database,
+            &status,
+            head.header.blockNum + 1,
+            &mut out,
+            &mut need_signatures,
+            &mut need_commit,
+        )?;
+    }
+    write_block_signatures(&database, &need_signatures, &mut out)?;
+    if options.blocks {
+        write_db(&database, DbId::BlockProof, &mut out, None)?;
+    }
+    write_block_data(shared, &need_commit, &mut out)?;
+    // write_footer
+    out.row(SNAPSHOT_FOOTER_ID, &state.key(), &psio::to_pssz(&state))?;
+    for signature in &footer.signatures {
+        out.row(SNAPSHOT_FOOTER_ID, &signature.key(), &psio::to_pssz(signature))?;
+    }
+    footer.hash = Some(state.clone());
+    Ok(Made {
+        head,
+        state,
+        signatures: footer.signatures.len(),
+        threshold,
+        load_threshold: load_threshold(&status.consensus.current.data),
+        rows: out.rows,
+        bytes: out.bytes,
+    })
+}
+
+/// The gzip stream `boost::iostreams::gzip_compressor{}` starts: no name,
+/// no time, operating system "unknown". The compressed bytes after the
+/// header are zlib's in the C++ and this crate's deflate here: the two
+/// files differ, what they inflate to does not.
+fn gzip(out: Box<dyn Write>) -> flate2::write::GzEncoder<Box<dyn Write>> {
+    flate2::GzBuilder::new()
+        .mtime(0)
+        .operating_system(255)
+        .write(out, flate2::Compression::default())
+}
+
+/// Where a file is written before it has its name: beside it, so that the
+/// rename does not cross a filesystem.
+fn partial_name(file: &Path) -> std::path::PathBuf {
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".partial-{}", std::process::id()));
+    file.with_file_name(name)
+}
+
+/// The program: opens the database directory read-only, as the C++ does
+/// (`TestChain chain(database_file, O_RDONLY)`), and writes the newest
+/// signed snapshot to `file` (`-`: standard output).
+///
+/// Not as the C++: a named file that is not there yet, or is a regular
+/// file, is written under another name beside it and renamed when it is
+/// whole, so a run that fails leaves no file that looks like a snapshot
+/// (the C++ truncates the target first and leaves what it had written).
+/// Anything else (a pipe, a device) is written in place.
+pub fn create_snapshot_file(database: &Path, file: &str, options: Options) -> Result<Made> {
+    use psinode_storage::{DatabaseConfig, OpenMode};
+    let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
+    let shared = SharedDatabase::open(database, &config, OpenMode::ReadOnly)
+        .map_err(|e| Failed(format!("{}: {e}", database.display())))?;
+    // The choice first: "No verified snapshot available" must not cost the
+    // file that was there. (C++ order too: the file is opened after.)
+    choose(&shared)?;
+    let path = Path::new(file);
+    let in_place = file == "-" || std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file());
+    let target = if in_place { path.to_path_buf() } else { partial_name(path) };
+    let raw: Box<dyn Write> = if file == "-" {
+        Box::new(std::io::stdout().lock())
+    } else {
+        match std::fs::File::create(&target) {
+            Ok(f) => Box::new(std::io::BufWriter::with_capacity(1 << 20, f)),
+            Err(_) => return fail(format!("Failed to open {file}")),
+        }
+    };
+    let result = (|| {
+        if options.gzip {
+            let mut encoder = gzip(raw);
+            let made = create_snapshot(&shared, options, &mut encoder)?;
+            let mut inner = encoder.finish().map_err(|e| Failed(format!("write: {e}")))?;
+            inner.flush().map_err(|e| Failed(format!("write: {e}")))?;
+            Ok(made)
+        } else {
+            let mut raw = raw;
+            let made = create_snapshot(&shared, options, &mut raw)?;
+            raw.flush().map_err(|e| Failed(format!("write: {e}")))?;
+            Ok(made)
+        }
+    })();
+    if !in_place {
+        match &result {
+            Ok(_) => std::fs::rename(&target, path).map_err(|e| Failed(format!("{file}: {e}")))?,
+            Err(_) => {
+                let _ = std::fs::remove_file(&target);
+            }
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use psibase::{BftConsensus, CftConsensus, Producer};
+
+    fn bft(n: usize) -> ConsensusData {
+        ConsensusData::BftConsensus(BftConsensus {
+            producers: vec![Producer::default(); n],
+        })
+    }
+
+    /// The two C++ programs do not ask for the same number of signatures:
+    /// `create-snapshot` writes a file that `load-snapshot` refuses when a
+    /// BFT producer set of 3, 6, 9, ... has exactly `n / 3` signatures on
+    /// its newest checkpoint. Kept as it is (the choice of the snapshot
+    /// decides the bytes of the file); the tool says so when it happens.
+    #[test]
+    fn create_and_load_thresholds_differ_for_bft_sets_of_a_multiple_of_three() {
+        let cft = ConsensusData::CftConsensus(CftConsensus {
+            producers: vec![Producer::default(); 5],
+        });
+        assert_eq!((create_threshold(&cft), load_threshold(&cft)), (1, 1));
+        let mut differ = Vec::new();
+        for n in 1..=12 {
+            let (create, load) = (create_threshold(&bft(n)), load_threshold(&bft(n)));
+            assert!(create <= load, "{n} producers");
+            if create != load {
+                assert_eq!(load, create + 1);
+                differ.push(n);
+            }
+        }
+        assert_eq!(differ, [3, 6, 9, 12]);
+        assert_eq!((create_threshold(&bft(4)), load_threshold(&bft(4))), (2, 2));
+        assert_eq!((create_threshold(&bft(3)), load_threshold(&bft(3))), (1, 2));
+    }
+
+    fn status(next: Option<BlockNum>) -> StatusRow {
+        let mut status = StatusRow {
+            chainId: Checksum256::default(),
+            current: psibase::BlockHeader::default(),
+            head: None,
+            consensus: psibase::JointConsensus::default(),
+        };
+        status.consensus.next = next.map(|blockNum| psibase::PendingConsensus {
+            consensus: psibase::Consensus::default(),
+            blockNum,
+        });
+        status
+    }
+
+    fn change(start: BlockNum, commit: BlockNum, end: BlockNum) -> ConsensusChangeRow {
+        ConsensusChangeRow { start, commit, end }
+    }
+
+    #[test]
+    fn the_blocks_a_snapshot_needs() {
+        use ChangeStep::{Copy, Proof};
+        // no change: nothing
+        assert_eq!(consensus_change_steps(&[], &status(None), 51), []);
+        // a change that started, committed and ended in three blocks, and
+        // one whose three are one block
+        let changes = [change(2, 3, 4), change(10, 10, 10)];
+        assert_eq!(
+            consensus_change_steps(&changes, &status(None), 51),
+            [Copy(2), Copy(3), Copy(4), Proof(4), Copy(10), Proof(10)]
+        );
+        // blocks are copied once: a change that starts where the last ended
+        let changes = [change(2, 3, 4), change(4, 5, 6)];
+        assert_eq!(
+            consensus_change_steps(&changes, &status(None), 51),
+            [Copy(2), Copy(3), Copy(4), Proof(4), Copy(5), Copy(6), Proof(6)]
+        );
+        // a change that ends at the snapshot block or after it: every block
+        // from its start to the snapshot block
+        let changes = [change(2, 3, 4), change(48, 49, 51)];
+        assert_eq!(
+            consensus_change_steps(&changes, &status(None), 51),
+            [Copy(2), Copy(3), Copy(4), Proof(4), Copy(48), Proof(48), Copy(49), Proof(49), Copy(50), Proof(50)]
+        );
+        // one that ended at the snapshot block itself: its three blocks
+        let changes = [change(2, 3, 4), change(48, 49, 50)];
+        assert_eq!(
+            consensus_change_steps(&changes, &status(None), 51),
+            [Copy(2), Copy(3), Copy(4), Proof(4), Copy(48), Copy(49), Copy(50), Proof(50)]
+        );
+        // a change recorded after the snapshot block is not in it
+        let changes = [change(2, 3, 4), change(60, 61, 62)];
+        assert_eq!(
+            consensus_change_steps(&changes, &status(None), 51),
+            [Copy(2), Copy(3), Copy(4), Proof(4)]
+        );
+        // a change still pending in the snapshot's state
+        assert_eq!(
+            consensus_change_steps(&[change(2, 3, 4)], &status(Some(49)), 51),
+            [Copy(2), Copy(3), Copy(4), Proof(4), Copy(49), Proof(49), Copy(50), Proof(50)]
+        );
+    }
+
+    #[test]
+    fn a_header_only_block_keeps_its_id() {
+        let mut block = Block::default();
+        block.header.blockNum = 7;
+        block.transactions.push(psibase::SignedTransaction::default());
+        let id = BlockInfo::new(block.header.clone()).blockId;
+        let (bytes, header_id) = header_only(7, &psio::to_pssz(&block)).unwrap();
+        assert_eq!(header_id, id);
+        let read: Block = psio::from_pssz(&bytes).unwrap();
+        assert_eq!(read.header, block.header);
+        assert!(read.transactions.is_empty());
+        // and again: nothing changes
+        assert_eq!(header_only(7, &bytes).unwrap().0, bytes);
+        assert!(header_only(7, &[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn rows_are_written_as_the_cpp_write_row_writes_them() {
+        let mut bytes = Vec::new();
+        let mut out = Out {
+            stream: &mut bytes,
+            rows: BTreeMap::new(),
+            bytes: 0,
+        };
+        out.write(&SnapshotHeader::MAGIC.to_le_bytes()).unwrap();
+        out.write(&SnapshotHeader::VERSION.to_le_bytes()).unwrap();
+        out.row(2, &[0, 1, 0], &[9; 5]).unwrap();
+        let state = StateChecksum {
+            serviceRoot: [1; 32],
+            nativeRoot: [2; 32],
+        };
+        let packed = psio::to_pssz(&state);
+        out.row(SNAPSHOT_FOOTER_ID, &state.key(), &packed).unwrap();
+        assert_eq!(out.bytes as usize, 8 + (12 + 3 + 5) + (12 + 3 + packed.len()));
+        assert_eq!(out.rows.get(&2), Some(&1));
+        assert_eq!(out.rows.get(&SNAPSHOT_FOOTER_ID), Some(&1));
+        let mut expected = vec![0x00, 0xcf, 0x88, 0x73, 0, 0, 0, 0];
+        expected.extend_from_slice(&[2, 0, 0, 0, 3, 0, 0, 0, 0, 1, 0, 5, 0, 0, 0, 9, 9, 9, 9, 9]);
+        expected.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 3, 0, 0, 0, 0, 0, 0]);
+        expected.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        expected.extend_from_slice(&packed);
+        assert_eq!(bytes, expected);
+        // and the reader of the difference tests reads it back
+        assert!(packed.ends_with(&[2; 32]));
+    }
+
+    #[test]
+    fn the_gzip_header_is_the_one_boost_writes() {
+        let mut encoder = gzip(Box::new(Vec::new()));
+        encoder.write_all(b"x").unwrap();
+        drop(encoder);
+        let mut sink = Vec::new();
+        {
+            let mut encoder = flate2::GzBuilder::new()
+                .mtime(0)
+                .operating_system(255)
+                .write(&mut sink, flate2::Compression::default());
+            encoder.write_all(&[0, 0xcf, 0x88, 0x73]).unwrap();
+            encoder.finish().unwrap();
+        }
+        // magic, deflate, no flags, no time, (compression hint), os unknown
+        assert_eq!(&sink[..8], &[0x1f, 0x8b, 8, 0, 0, 0, 0, 0]);
+        assert_eq!(sink[9], 255);
+        assert_eq!(
+            crate::load_snapshot::read_input("x", &sink[..]).unwrap(),
+            vec![0, 0xcf, 0x88, 0x73]
+        );
+    }
+
+    #[test]
+    fn a_partial_file_is_beside_its_target() {
+        let partial = partial_name(Path::new("/a/b/chain.snapshot"));
+        assert_eq!(partial.parent(), Some(Path::new("/a/b")));
+        assert!(partial
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("chain.snapshot.partial-"));
+    }
+}

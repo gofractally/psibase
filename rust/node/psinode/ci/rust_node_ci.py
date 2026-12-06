@@ -22,7 +22,8 @@ B is the C++ build directory (the CMake build directory of this commit:
 psinode, psitest, share/psibase/packages, rust/release/psibase). Nothing is
 written to it except below F, which CMake puts at B/rust-node-fixtures.
 T holds p2p-tap, ws-relay, snapshot-file and p2p-dump (and, for `live`,
-psinode-replay; psinode-rs-load-snapshot is beside P). W is state-dump.wasm.
+psinode-replay; psinode-rs-load-snapshot and the other psinode-rs-* tools
+are beside P). W is state-dump.wasm.
 
 What each step writes below F, and the variable that names it to the tests:
 
@@ -280,7 +281,9 @@ def step_live(args):
     check_tools(args.tools, ('p2p-tap', 'ws-relay', 'snapshot-file', 'p2p-dump', 'psinode-replay'))
     need(args.psinode_rs, 'psinode-rs')
     # sync_live.py takes it from beside the node.
-    need(os.path.join(os.path.dirname(args.psinode_rs), 'psinode-rs-load-snapshot'), 'psinode-rs-load-snapshot')
+    for tool in ('psinode-rs-load-snapshot', 'psinode-rs-create-snapshot', 'psinode-rs-truncate-block-log',
+                 'psinode-rs-verify-store'):
+        need(os.path.join(os.path.dirname(args.psinode_rs), tool), tool)
     need(args.state_dump, 'state-dump.wasm')
     fresh(args.out)
     work = scratch('psinode-rs-ci-')
