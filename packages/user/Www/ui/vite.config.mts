@@ -40,7 +40,10 @@ const declaredUpFront = (appDirectory: string): Plugin => ({
     apply: "build",
     transformIndexHtml: {
         order: "post",
-        handler(html, { bundle }) {
+        handler(html, { bundle, filename }) {
+            // The case files (signing.html) are a page with one small
+            // script and nothing to wait for: none of this is theirs.
+            if (path.basename(filename) !== "index.html") return [];
             const inline = [
                 ...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g),
             ].map((m) => m[1]);
@@ -76,12 +79,21 @@ export default defineConfig((config) => ({
         createSharedViteConfig({ manualChunks: {} }),
         createPsibaseConfig(config, { appDirectory }),
         declaredUpFront(appDirectory),
-        // What a signed-in visitor's browser may fetch ahead (/warm.json).
-        warmList(),
+        // What a signed-in visitor's browser may fetch ahead (/warm.json):
+        // the home page's files, not the case files' script.
+        warmList({ leaveOut: /^assets\/signing-/ }),
     ],
     build: {
         minify: true,
         sourcemap: false,
         modulePreload: false,
+        rollupOptions: {
+            input: {
+                main: path.resolve(appDirectory, "index.html"),
+                // The signing case files the landing page leads to: a
+                // static page of its own (gofractally/psibase#2422).
+                signing: path.resolve(appDirectory, "signing.html"),
+            },
+        },
     },
 }));
