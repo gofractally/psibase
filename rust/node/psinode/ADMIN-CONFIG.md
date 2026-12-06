@@ -60,8 +60,10 @@ is told. In `psinode-rs` both are the operator's, set in the config file
 or on the command line. A document written by a service is refused
 (`admin_config::refuse_over_http`) if it has a pipe logger the node does
 not run under that name or with another command, or a file logger the
-node does not have under that name or with another `filename` or `target`.
-A logger of either kind repeated as it runs is taken (its filter, format
+node does not have under that name or with another `filename` or `target`, or a
+`local` logger (a unix datagram socket) the node does not have under that
+name or with another `path`.
+A logger of any of these kinds repeated as it runs is taken (its filter, format
 and rotation may change), and so is its removal. The refusal is a **403**
 whose text names the logger and the rule (`host config refused: logger
 "x": ...`); nothing is stored, written or reloaded. (Every other refusal
