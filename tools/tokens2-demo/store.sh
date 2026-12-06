@@ -5,9 +5,11 @@
 #
 #   store.sh [account, default storeapp]
 #
-# Makes the account, funds it as a sign-up is (fuel, and it accepts PSI as
-# it arrives, so that what a visitor pays is the store's at once), and
-# serves storeapp/ as its site.
+# Makes the account, gives it fuel, has it accept PSI and take payments of
+# it in as they arrive (the store's own acts, made by the command line,
+# which is the only hand of an account nobody signs for: fund.sh), so that
+# what a visitor pays is the store's at once, and serves storeapp/ as its
+# site.
 # Run it again to put a changed page up.
 #   CHAIN  the chain's directory (default /tmp/tokens2-chain-d)
 #   BUILD  the build directory (default ~/psibase-tokens2-build)
@@ -19,18 +21,11 @@ BUILD=${BUILD:-$HOME/psibase-tokens2-build}
 TOKEN=$(cat "$CHAIN/psi-token") || { echo "no PSI on the chain in $CHAIN: run demo-chain.sh first" >&2; exit 1; }
 P() { "$BUILD/rust/release/psibase" "$@" -a "http://${PSIBASE_HOST:-psibase.localhost}/" --proxy "unix:$CHAIN/socket"; }
 
-# Billing is on: the store's own account needs fuel to put its page up.
-# The welcome also has it accept PSI, so what a visitor pays is the
-# store's at once. Once: a welcome is paid each time it is asked for, and
-# making an account that exists says nothing, so a file in the chain's
-# directory records that this one was funded.
-P create -i "$STORE" 2>&1 | tail -1
-if [ ! -f "$CHAIN/funded-$STORE" ]; then
-    P push - > /dev/null <<JSON || { echo "$STORE could not be funded: was demo-chain.sh run on this chain?" >&2; exit 1; }
-[{"sender":"prod","service":"genesis","method":"welcome","data":{"account":"$STORE"}}]
-JSON
-    touch "$CHAIN/funded-$STORE"
-fi
+# Billing is on: the store's own account needs fuel to put its page up,
+# and it must have accepted PSI for a visitor's payment to land in its
+# balance (nobody accepts a token for an account: gofractally/psibase#2404).
+# fund.sh does both, as the store, once.
+CHAIN=$CHAIN BUILD=$BUILD "$HERE/fund.sh" "$STORE" | tail -1 || { echo "$STORE could not be funded: was demo-chain.sh run on this chain?" >&2; exit 1; }
 if ! out=$(P upload -r -S "$STORE" "$HERE/storeapp" / 2>&1); then
     echo "$out" | tail -12 >&2
     echo "the store's page could not be put up (does $STORE have fuel? fuel.sh $STORE)" >&2

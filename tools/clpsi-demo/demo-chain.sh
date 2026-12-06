@@ -65,14 +65,16 @@ for app in tokens2 profiles symbol nft sites; do
 done
 
 # Two accounts, each with its key in a vault of its own, funded as a
-# sign-up is (100 PSI and fuel).
+# sign-up is: fuel, and 100 PSI that WAIT, held by genesis. Nothing is
+# accepted for an account (gofractally/psibase#2404): each accepts PSI and
+# claims the payment in its own wallet, as the lines printed at the end say.
 for who in alice bob; do
     export CLPSI_HOME="$HOMES-$who" CLPSI_PASSPHRASE="$PASSPHRASE"
     "$CLPSI" "${API[@]}" key generate "$who" > "$CHAIN/$who.pub"
     "$PSIBASE" create -k "$CHAIN/$who.pub" "$who" "${API[@]}" > /dev/null
     echo "[{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"welcome\",\"data\":{\"account\":\"$who\"}}]" | push
     "$CLPSI" "${API[@]}" login "$who" > /dev/null
-    echo "  $who: funded, key in the vault $CLPSI_HOME (passphrase: $PASSPHRASE)"
+    echo "  $who: fuel, and 100 PSI waiting from genesis; key in the vault $CLPSI_HOME (passphrase: $PASSPHRASE)"
 done
 unset CLPSI_HOME CLPSI_PASSPHRASE
 
@@ -82,6 +84,10 @@ The chain runs (pid $(cat "$CHAIN/psinode.pid")). Two terminals:
 
   CLPSI_HOME=$HOMES-alice $CLPSI          # alice: the home screen; 1 opens the wallet
   CLPSI_HOME=$HOMES-bob   $CLPSI tokens2  # bob: straight into the wallet
+
+FIRST, in each wallet:  2  is Waiting: "genesis sent you 100.0000 PSI". Neither account has
+accepted PSI, so its own balance is 0 and it can send nothing yet.  a  on that line agrees to
+PSI's terms and claims it (one transaction, paid from the fuel the account was given).
 
 In alice's wallet:  s  sends (bob 5, Enter on the last field; the vault's passphrase
 is asked once: $PASSPHRASE).  In bob's:  2  is Waiting,  a  accepts.

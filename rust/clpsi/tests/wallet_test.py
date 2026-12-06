@@ -160,7 +160,8 @@ def boot():
     psibase('install', *packages, '--local', '-y', 'XIndex', 'XEvents')
     psibase('install', *packages, '-y', 'Tokens2')
     # `prod` may have the accounts the command line makes funded as a
-    # sign-up is: 100.0000 PSI and fuel.
+    # sign-up is: fuel, and 100.0000 PSI that wait until the account accepts
+    # PSI and claims them (`User.claim_welcome`).
     push([{'sender': 'prod', 'service': 'genesis', 'method': 'set_sponsor',
            'data': {'account': 'prod', 'enabled': True}}])
 
@@ -258,6 +259,30 @@ class User:
         push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': self.name}}])
         out = self.clpsi('login', self.name)
         check('signed in as ' + self.name in out, '%s signs in: the node gives a token' % self.name)
+        self.claim_welcome()
+
+    def claim_welcome(self):
+        """THE ACCOUNT ACCEPTS PSI AND CLAIMS ITS WELCOME PAYMENT, through
+        its own wallet (gofractally/psibase#2404): the sign-up accepts
+        nothing for an account, so the 100.0000 PSI `genesis.welcome` sends
+        wait, held by genesis, and the account's own balance is 0 until it
+        does this. The wallet's `accept` sends the acceptance of the token
+        and the claim in one transaction. It then lets PSI land from now
+        on, which is what these phases were written against (the welcome
+        used to set that for the account). NOT RUN since the change."""
+        s = self.session()
+        mine = []
+        for _ in range(40):
+            mine = [e['node'] for e in s.call('waiting', PAGE)['edges'] if e['node']['incoming'] and e['node']['creditor'] == 'genesis']
+            if mine:
+                break
+            time.sleep(0.5)
+        check(len(mine) == 1 and mine[0]['amount'] == '100.0000',
+              '%s: the welcome payment waits, held by genesis: nothing was accepted for the account' % self.name)
+        s.call('accept', {'token': mine[0]['token_id'], 'creditor': 'genesis', 'tag': mine[0]['tag'], 'memo': ''})
+        until(s, '100.0000', '%s accepts PSI and claims it: 100.0000' % self.name)
+        s.call('set_token_state', {'token': mine[0]['token_id'], 'state': 'accept'})
+        s.close()
 
     def session(self, service='tokens2', yes=False):
         return Session(self, service, yes)
@@ -1326,6 +1351,8 @@ def v2_key_types(alice):
     push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': 'kay'}}])
     out = kay.clpsi('login', 'kay')
     check('signed in as kay' in out, 'the node takes the sign-in it signed: the claim names the key as the account stores it')
+    # (kay's own PSI: it accepts the token and claims the welcome payment.)
+    kay.claim_welcome()
     receipt = kay.call('tokens2', 'send', {'token': 1, 'to': 'alice', 'amount': '1', 'memo': 'k1', 'require_ack': False})
     check(len(receipt['transaction']) == 64, 'and a transaction signed with it is applied')
     check(kay.clpsi('key', 'export', 'kay').strip() == wif and kay.clpsi('key', 'export', 'kay', '--wif').strip() == wif,
@@ -2068,6 +2095,10 @@ def c11_fuel(alice, bob):
         if welcome:
             push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': name}}])
         user.clpsi('login', name)
+        if welcome:
+            # Its 100 PSI are its own once it has accepted PSI and claimed
+            # them (two transactions, paid from the fuel it was given).
+            user.claim_welcome()
         user.dev = user.dev + vserver
         return user
 
@@ -2075,7 +2106,8 @@ def c11_fuel(alice, bob):
     # (Names nobody has: a run with --from comes here more than once.)
     tail = ''.join(chr(97 + int(c)) for c in str(int(time.time()) % 100000)) if '--from' in sys.argv else ''
 
-    # An account funded as a sign-up is: 100 PSI and a full buffer of fuel.
+    # An account funded as a sign-up is (a full buffer of fuel, 100 PSI that
+    # wait), which has then accepted PSI and claimed them.
     wet = made('wet' + tail, True)
     before = fuel_of(wet)
     check(before['enabled'] and before['token'] == 1 and before['threshold_percent'] == 20 and int(before['balance']) > 0,

@@ -449,6 +449,25 @@ await step("a page of tokens2 reaches its client plugin: the state is live, as t
     return `session ${state.session}`;
 });
 
+// A SIGN-UP ACCEPTS NOTHING FOR THE ACCOUNT (gofractally/psibase#2404): its
+// 100.0000 PSI wait, held by genesis, and its own balance is 0 until the
+// user accepts PSI and claims them. Here the user does so with the wallet
+// plugin's own command (`accept`: the acceptance of the token and the claim,
+// one transaction), which is this harness's hand; Tokens2/ui/e2e/wallet.mjs
+// walks the same on the wallet's page. NOT RUN since the welcome waits.
+await step("a new account has no PSI of its own: 100.0000 waits from genesis; the user accepts PSI and claims it through the wallet's plugin, and takes PSI in automatically from then on", async () => {
+    const before = await page.evaluate(() => window.plugin.call("balances", window.page1));
+    const own = before.edges.find((e) => e.node.token.id === 1)?.node;
+    expect(!own || /^0(\.0+)?$/.test(own.amount), `PSI is ${own?.amount} before anything was accepted`);
+    await page.waitForFunction(async () => (await window.plugin.call("waiting", window.page1)).edges.some((e) => e.node.incoming && e.node.creditor === "genesis"), null, { timeout: 30000, polling: 500 });
+    const waits = (await page.evaluate(() => window.plugin.call("waiting", window.page1))).edges.map((e) => e.node).filter((n) => n.incoming && n.creditor === "genesis");
+    expect(waits.length === 1 && waits[0].amount === "100.0000" && waits[0].memo === "Welcome", `what waits from genesis is ${JSON.stringify(waits)}`);
+    await page.evaluate((w) => window.plugin.call("accept", { token: w.token_id, creditor: "genesis", tag: w.tag, memo: "" }), waits[0]);
+    await page.evaluate(() => window.plugin.call("set_token_state", { token: 1, state: "accept" }));
+    await page.waitForFunction(async () => (await window.plugin.call("balances", window.page1)).edges.find((e) => e.node.token.id === 1)?.node.amount === "100.0000", null, { timeout: 30000, polling: 500 });
+    return "100.0000 PSI claimed";
+});
+
 await step("balances: 100.0000 PSI, read at a block, from the plugin", async () => {
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     const psi = got.edges.find((e) => e.node.token.id === 1)?.node;
