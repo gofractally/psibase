@@ -4254,7 +4254,7 @@ how it is tested.
 
 | Where | What it shows |
 |---|---|
-| `src/create_snapshot.rs` (7 unit tests) | the bytes of a row and of the gzip header; the blocks a snapshot needs for each shape of consensus change (`consensus_change_steps`, a pure function of the `ConsensusChangeRow`s); the two C++ thresholds and where they differ |
+| `src/create_snapshot.rs` (6 unit tests) | the bytes of a row and of the gzip header; the blocks a snapshot needs for each shape of consensus change (`consensus_change_steps`, a pure function of the `ConsensusChangeRow`s); the two C++ thresholds and where they differ |
 | `src/truncate_block_log.rs` (3), `src/storage_full.rs` (2) | what is kept; the C++ lines, digit for digit; a refusal on another thread ends the loop's wait |
 | `tests/create_snapshot.rs` (7 tests; needs the kept capture, the corpus and the C++ build) | the Rust program's file against the capture's `a.snapshot`, `a.light.snapshot`, `b.snapshot` and against the C++ program run again on the same copy, with and without `--blocks`, for both nodes of the capture: **byte-identical**; the Rust-made file loaded by the Rust loader and by the C++ `load-snapshot`, and made again by both from what each loaded: the same file; capture files loaded and made again; truncation: the log before and after, `create-snapshot` before and after by both programs, the C++ `create-snapshot --blocks` and `load-snapshot` on the truncated directory, `ForkDb` on it, the store verified; no signed snapshot: no file, nothing truncated, in both programs; the command lines; `--gzip` and standard output |
 | `tests/storage_full.rs` (1 test, a store of its own bounded at 256 MiB) | the write that has no room is refused, the node is told the engine's numbers, the store closes cleanly and verifies, holds every block stored before, stops again with the same limit, goes on with the limit raised |
@@ -4277,10 +4277,20 @@ the Mac, 2026-12-06:
 | `--phase snapshot-make` | 70 of 70 checks: six files identical (38,755,736 / 76,800,429 bytes for the producer); gzip headers equal (`1f8b08000000000000ff`), compressed 19,583,599 bytes by the Rust program and 19,409,834 by the C++, both inflate to the file; truncation 2 -> 108 of both directories (99 blocks and 99 proofs removed, 7 headers kept, 96 stored states); four empty nodes were sent a snapshot by the truncated nodes; the Rust producer's first block 137; nine nodes ended on block 158 with 1,382 rows byte-identical |
 | `--phase storage-full` | 16 of 16 checks; the Rust node stopped at block 3 of 29 ("64 MiB of 192 MiB"), the C++ node with "192 MiB of 192 MiB" and then "Exiting because of consensus failure" |
 
+Against the C++ build of this checkout (`~/psibase-rs-snap-build/cmake`),
+`ctest -L rust-node`, 28 entries:
+
+| Run | Result |
+|---|---|
+| first, at `bffde5369` | 27 of 28: `rust-node-live-storage-full` failed. The node logged that its store was full and executed the block that had no room 3,921 times in five minutes. Fixed in `5121b037f` (`fork_db.rs` `execute_block`: such a block is not marked invalid and no other fork is tried) |
+| `rust-node-live-storage-full` alone, three times, at `5121b037f` | 3 of 3, 48 to 51 s each |
+| second, at `5121b037f` | **28 of 28**, 3,568 s; `rust-node-crates` (with `PSINODE_REQUIRE=1`, so `tests/create_snapshot.rs` and `tests/storage_full.rs` ran against this build's captures and C++ programs) 368 s, `rust-node-live-snapshot-make` 182 s, `rust-node-live-storage-full` 48 s |
+
 ### Not verified
 
-* `ctest -L rust-node` as a whole with these changes, and every run above
-  against the C++ build of this checkout: see the report of the branch.
+* Which loop executed the refused block again and again before
+  `5121b037f`: not traced. The cut is where the block fails; the phase
+  passed 4 of 4 times since, and had passed once before the fix too.
 * Linux. Everything was run on macOS (arm64) only.
 * `psinode-rs-create-snapshot` on a directory a node is running on (the
   engine refuses a read-only open of a store its writer holds; not tried
