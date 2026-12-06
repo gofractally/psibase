@@ -21,6 +21,8 @@
 //! amounts, links, movements, what is listed) are carried here and in
 //! tests/words.rs: the logic they tested is the plugin's now.
 
+mod group_cases;
+
 use serde_json::{json, Value};
 use tokens2_client_plugin::api::{self, draft as kind, Address, Draft};
 use tokens2_client_plugin::show::{self, AccountFacts};
@@ -550,8 +552,99 @@ fn forms() -> Vec<Value> {
     add("a keeper's link to deposit", asked("/deposit", "custodian=exchange&kind=16&token=1&amount=10"), &Context { custody: terms(true, true, false, "12.5000"), ..a.clone() });
     add("a keeper's link to deposit, the amount left to the user", asked("/deposit", "custodian=exchange&kind=16&token=1"), &Context { custody: terms(true, true, false, "12.5000"), ..a.clone() });
     add("a keeper's link to withdraw", asked("/withdraw", "custodian=exchange&kind=16&token=1&amount=2.5"), &Context { custody: terms(true, true, false, "12.5000"), ..a.clone() });
+    // THE ACTIONS OF A ROW OF A TOKEN'S GROUPS, each as the row gives its
+    // draft (tests/group_cases): what it does in a sentence, the memo or
+    // the amount it asks, and its own words on the button.
+    let genesis = Context { token: Some(group_cases::psi()), ..a.clone() };
+    // (One case of each: a label says which action it is.)
+    let mut drawn = std::collections::BTreeSet::new();
+    for case in group_cases::cases() {
+        let groups = case.groups();
+        let rows = groups.yours.rows.iter().chain(&groups.held_for_you.rows).chain(&groups.held_by_you.rows);
+        for row in rows {
+            for action in row.actions.iter().chain(&row.more) {
+                // (The forms of a sub-account's row and of the issuer's
+                // rights have their cases above.)
+                if !matches!(action.draft.kind.as_str(), kind::ACCEPT | kind::DECLINE | kind::CANCEL | kind::BETWEEN | kind::ORDER) || case.token.id != 1 {
+                    continue;
+                }
+                if !drawn.insert((action.label.clone(), action.draft.option.clone())) {
+                    continue;
+                }
+                let name = format!("a row's action: {} ({}, {})", action.label, row.name, case.name);
+                add(&name, action.draft.clone(), &genesis);
+            }
+        }
+    }
+    let between = |option: &str, from: Address, to: Address, amount: &str, most: &str| Draft { token: 1, from, to, amount: amount.into(), second: most.into(), option: option.into(), ..Draft::of(kind::BETWEEN) };
+    let held = Address::held("exchange", "alice", 16);
+    add("a withdrawal from a row, of more than the row held", between(api::between::WITHDRAW, held.clone(), Address::own("alice"), "20", "12.5000"), &a);
+    add("a withdrawal from a row, in part", between(api::between::WITHDRAW, held.clone(), Address::own("alice"), "2.5", "12.5000"), &a);
+    add("a deposit into a row, of more than there is", between(api::between::DEPOSIT, Address::own("alice"), held.clone(), "5000", ""), &a);
+    add("adding fuel", between(api::between::FUEL, Address::own("alice"), Address::held("vserver", "alice", tokens2_client_plugin::logic::FUEL_KIND), "5", ""), &a);
+    add("a movement between two addresses that are not a row's", between(api::between::WITHDRAW, Address::own("bob"), Address::own("alice"), "1", ""), &a);
+    add("a standing order asked for outside a row", Draft { token: 1, ..Draft::of(kind::ORDER) }, &a);
     add("a form that does not exist", Draft::of("teleport"), &a);
     forms
+}
+
+/// What every view shows of one token's balances in three groups: each
+/// group's heading, role and total (or the line that stands for an empty
+/// one), each row's other account, name, figure, note, sentences and
+/// actions. `says_when_open`, by a row's key: what a view shows of the
+/// row once it is opened (a page) or selected (a terminal): its memo
+/// whole, its terms as marks, and what is a step away.
+fn groups() -> Vec<Value> {
+    group_cases::cases()
+        .iter()
+        .map(|case| {
+            let g = case.groups();
+            let mut says = vec![g.title.clone()];
+            let mut open = serde_json::Map::new();
+            let opened = |row: &api::GroupRow| {
+                let mut texts = texts(&[&row.memo]);
+                texts.extend(row.marks.iter().map(|m| m.text.clone()));
+                texts.extend(row.more.iter().map(|a| a.label.clone()));
+                json!(texts)
+            };
+            for group in [&g.yours, &g.held_for_you, &g.held_by_you] {
+                says.extend(texts(&[&group.heading, &group.role, &group.total, &group.total_note, &group.empty]));
+                if !group.rows.is_empty() {
+                    says.extend(texts(&[&group.party_heading, &group.name_heading, &group.amount_heading]));
+                }
+                for row in &group.rows {
+                    says.extend(texts(&[&row.party, &row.name, &row.figure, &row.note]));
+                    says.extend(row.detail.iter().cloned());
+                    says.extend(row.actions.iter().map(|a| a.label.clone()));
+                    open.insert(row.key.clone(), opened(row));
+                }
+            }
+            // The user's own balance is always there: its figure, what is
+            // said of it, and (opened) its marks.
+            says.extend(texts(&[&g.balance.figure, &g.balance.note, &g.to_claim, &g.more]));
+            says.extend(g.notes.iter().cloned());
+            open.insert(g.balance.key.clone(), opened(&g.balance));
+            json!({ "name": case.name, "me": group_cases::ME, "groups": record(&g), "says": says, "says_when_open": open })
+        })
+        .collect()
+}
+
+/// What every view shows of a token in the list of tokens: its name and
+/// its three figures, each under its label; what waits to be claimed.
+fn figures() -> Vec<Value> {
+    group_cases::cases()
+        .iter()
+        .filter(|case| case.kept.is_none())
+        .map(|case| {
+            let f = case.figures();
+            let mut says = vec![f.token_name.clone()];
+            for figure in &f.figures {
+                says.extend([figure.label.clone(), figure.figure.clone()]);
+            }
+            says.extend(texts(&[&f.to_claim, &f.status]));
+            json!({ "name": case.name, "me": group_cases::ME, "row": record(&f), "says": says })
+        })
+        .collect()
 }
 
 const ROOT: &str = "psibase.localhost:8080";
@@ -693,7 +786,7 @@ fn said() -> Vec<Value> {
 
 fn cases() -> Value {
     json!({
-        "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Every view draws every case of `rows`, `waiting`, `activity`, `forms`, `links` and `said` and must show every text of its `says`. `says_among_tokens` (the token's name) is required only where rows of several tokens are listed together; a screen of one token shows the figure alone. `not_held_yet` lists texts the plugin answers whose words are still to be chosen: no view is held to them yet. `typed` is the table of amounts as typed (what `amount_typed` answers): each of its refusals is also said by a form.",
+        "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Every view draws every case of `groups`, `figures`, `rows`, `waiting`, `activity`, `forms`, `links` and `said` and must show every text of its `says`. `groups` is one token's balances in three groups (the user's own, held for the user, held by the user for others) and `figures` the same token's row in the list of tokens: the layout of gofractally/psibase#2404; a case of `groups` also has `says_when_open`, by a row's key: what a view shows of that row once it is opened or selected. Of `rows` (what `accounts` answers) a view draws the user's sub-accounts, which is the one list it still makes of them: a balance and what a keeper holds are rows of a token's groups now. `says_among_tokens` (the token's name) is required only where rows of several tokens are listed together; a screen of one token shows the figure alone. `not_held_yet` lists texts the plugin answers whose words are still to be chosen: no view is held to them yet. `typed` is the table of amounts as typed (what `amount_typed` answers): each of its refusals is also said by a form.",
         "rows": rows(),
         "waiting": waiting(),
         "activity": activity(),
@@ -701,6 +794,8 @@ fn cases() -> Value {
         "links": links(),
         "said": said(),
         "typed": typed(),
+        "groups": groups(),
+        "figures": figures(),
     })
 }
 
@@ -716,6 +811,7 @@ fn the_cases_every_view_is_held_to_are_what_the_plugin_answers() {
     // Enough of them: every list, every kind of form, every state of the liveness.
     let cases = cases();
     let count = |list: &str| cases[list].as_array().unwrap().len();
+    assert!(count("groups") >= 16 && count("figures") >= 14);
     assert!(count("rows") >= 11 && count("waiting") >= 4 && count("activity") >= 50 && count("forms") >= 80 && count("links") >= 60 && count("said") >= 15 && count("typed") >= 36);
     // Every kind of form has a case.
     for kind_ in ticket::KINDS {

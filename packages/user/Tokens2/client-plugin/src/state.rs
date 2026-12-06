@@ -422,6 +422,30 @@ pub fn shown() -> Option<WalletData> {
     STATE.with(|s| s.borrow().shown.clone())
 }
 
+/// Every row the view holds, by token: its address as text and its
+/// amount as the token writes it. For the three figures of each token
+/// (`figures`); the rows are the first page of each of the user's lists,
+/// kept current by events.
+pub fn rows_by_token() -> BTreeMap<u32, Vec<(api::Address, String)>> {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let mut rows: BTreeMap<u32, Vec<(api::Address, String)>> = BTreeMap::new();
+        let Some(view) = &s.view else { return rows };
+        for ((token, addr), row) in &view.rows {
+            let precision = view.tokens.get(token).map_or(0, |info| info.precision);
+            let address = api::Address {
+                trustee: logic::account_name(addr.trustee),
+                beneficiary: logic::account_name(addr.beneficiary),
+                kind: addr.kind,
+                tag: logic::tag_text(addr.tag),
+                name: String::new(),
+            };
+            rows.entry(*token).or_default().push((address, tokens2_core::decimal::format(row.amount, precision)));
+        }
+        rows
+    })
+}
+
 pub fn token_info(details: &logic::TokenDetails) -> api::TokenInfo {
     api::TokenInfo {
         id: details.id,

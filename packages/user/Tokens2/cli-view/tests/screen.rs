@@ -50,21 +50,17 @@ fn token(id: u32, symbol: &str) -> api::TokenInfo {
     api::TokenInfo { id, precision: 4, symbol: symbol.to_string(), ..api::TokenInfo::default() }
 }
 
-/// A balance's row, as the plugin answers one (its words are made up
-/// here: the plugin's own are the cases', further down).
-fn balance(id: u32, symbol: &str, amount: &str) -> api::AccountRow {
+/// A token's row in the list, as the plugin answers one (its figures are
+/// made up here: the plugin's own are the cases', further down).
+fn balance(id: u32, symbol: &str, amount: &str) -> api::TokenFigures {
     let name = if symbol.is_empty() { format!("Token #{id}") } else { symbol.to_uppercase() };
-    let send = api::RowAction { label: "Send".into(), primary: true, form: true, draft: api::Draft { token: id, ..api::Draft::of(api::draft::SEND) } };
-    api::AccountRow {
+    let figure = |id: &str, label: &str, figure: &str| api::Figure { id: id.into(), label: label.into(), figure: figure.into(), zero: figure == "0.0000" };
+    api::TokenFigures {
         token: token(id, symbol),
-        token_name: name.clone(),
-        address: api::Address::own("alice"),
-        group: "Yours".into(),
-        route: format!("/token/{id}/alice/0"),
-        amount: amount.to_string(),
-        spendable: true,
-        shown: api::Shown { what: name.clone(), amount: format!("{amount} {name}"), actions: vec![send], ..api::Shown::default() },
-        ..api::AccountRow::default()
+        token_name: name,
+        route: format!("/token/{id}"),
+        figures: vec![figure(api::group::YOURS, "Yours", amount), figure(api::group::HELD_FOR_YOU, "Held for you", "0.0000"), figure(api::group::HELD_BY_YOU, "Held by you", "0.0000")],
+        ..api::TokenFigures::default()
     }
 }
 
@@ -98,7 +94,7 @@ fn home() -> api::Home {
 
 /// Opens the view and answers its first reads: the summary, the head of
 /// the screen, the first page of accounts, what waits to be decided.
-fn open_with(size: (u16, u16), home: &api::Home, rows: Vec<api::AccountRow>, more: bool) -> String {
+fn open_with(size: (u16, u16), home: &api::Home, rows: Vec<api::TokenFigures>, more: bool) -> String {
     client::reset();
     client::login(view, "alice", PLUGIN, "c0ffee");
     assert!(client::sent().is_empty(), "a view does nothing until it has a screen");
@@ -109,10 +105,11 @@ fn open_with(size: (u16, u16), home: &api::Home, rows: Vec<api::AccountRow>, mor
     let (_, asked) = reply(&asked[0], &summary());
     assert_eq!(asked[0].method, "home");
     let (_, asked) = reply(&asked[0], home);
-    assert_eq!(asked[0].method, "accounts");
-    // A page is asked for by size: the rows there is room for; of every token.
-    let asked_for = psio::from_pssz::<args::accounts>(&asked[0].body).unwrap();
-    assert_eq!((asked_for.token, asked_for.page), (0, Page::first((size.1 as u32 - 8).clamp(5, 100))));
+    assert_eq!(asked[0].method, "figures");
+    // A page is asked for by size: the rows there is room for. (A
+    // terminal was told nothing by the billing service: no word of fuel.)
+    let asked_for = psio::from_pssz::<args::figures>(&asked[0].body).unwrap();
+    assert_eq!((asked_for.fuel, asked_for.page), (None, Page::first((size.1 as u32 - 8).clamp(5, 100))));
     let (frame, asked) = reply(&asked[0], &page(rows, more));
     // And what other apps asked that waits for the user: nothing.
     assert_eq!(asked.len(), 1);
@@ -122,7 +119,7 @@ fn open_with(size: (u16, u16), home: &api::Home, rows: Vec<api::AccountRow>, mor
     later.or(frame).unwrap()
 }
 
-fn open(rows: Vec<api::AccountRow>, more: bool) -> String {
+fn open(rows: Vec<api::TokenFigures>, more: bool) -> String {
     open_with((120, 14), &home(), rows, more)
 }
 
@@ -149,21 +146,21 @@ fn send_form(draft: &api::Draft, ready: bool) -> api::Form {
 }
 
 #[test]
-fn accounts_are_shown_as_the_plugin_words_them_and_an_event_reads_them_again() {
+fn the_tokens_are_listed_with_their_three_figures_and_an_event_reads_them_again() {
     let screen = open(vec![balance(1, "psi", "100.0000"), balance(7, "", "3.0000")], false);
     assert!(screen.contains("@alice  ·  2 tokens  ·  Nothing is waiting for you  ·  Live · head block 40 · heard 10:00:01 UTC"), "{screen}");
-    assert!(screen.lines().any(|l| l.contains("Yours") && l.contains("PSI") && l.contains("100.0000 PSI")), "{screen}");
-    assert!(screen.lines().any(|l| l.contains("Token #7") && l.contains("3.0000") && !l.contains("Yours")), "a group's heading is written once:\n{screen}");
-    // What can be done to the row the selection is on, with its key.
-    assert!(screen.contains("s Send"), "{screen}");
+    // The three figures stand under the plugin's own labels.
+    assert!(screen.lines().any(|l| l.contains("Token") && l.contains("Yours") && l.contains("Held for you") && l.contains("Held by you")), "{screen}");
+    assert!(screen.lines().any(|l| l.contains("PSI") && l.contains("100.0000") && l.matches("0.0000").count() >= 3), "{screen}");
+    assert!(screen.lines().any(|l| l.contains("Token #7") && l.contains("3.0000")), "{screen}");
 
     // The plugin says a balance changed: the view folds nothing itself, it
     // reads the page it shows again (the same size), and shows that.
     client::request(view, PLUGIN, 0, "balance_changed", psio::to_pssz(&(api::BalanceLine::default(),)));
     let (_, asked) = sent();
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].method, "accounts");
-    assert_eq!(psio::from_pssz::<args::accounts>(&asked[0].body).unwrap().page, Page::first(6));
+    assert_eq!(asked[0].method, "figures");
+    assert_eq!(psio::from_pssz::<args::figures>(&asked[0].body).unwrap().page, Page::first(6));
     let (frame, asked) = reply(&asked[0], &page(vec![balance(1, "psi", "125.0000"), balance(7, "", "3.0000")], false));
     assert!(asked.is_empty());
     let screen = frame.unwrap();
@@ -179,7 +176,7 @@ fn accounts_are_shown_as_the_plugin_words_them_and_an_event_reads_them_again() {
 
 #[test]
 fn scrolling_to_the_end_of_a_page_asks_for_the_next() {
-    let first: Vec<api::AccountRow> = (1..=9).map(|i| balance(i, "", "1.0000")).collect();
+    let first: Vec<api::TokenFigures> = (1..=9).map(|i| balance(i, "", "1.0000")).collect();
     let screen = open(first, true);
     assert!(screen.contains("more below"), "{screen}");
     let mut asked = Vec::new();
@@ -190,7 +187,7 @@ fn scrolling_to_the_end_of_a_page_asks_for_the_next() {
         }
     }
     assert_eq!(asked.len(), 1, "moving near the end of what is loaded asks for more");
-    let next = psio::from_pssz::<args::accounts>(&asked[0].body).unwrap().page;
+    let next = psio::from_pssz::<args::figures>(&asked[0].body).unwrap().page;
     assert_eq!(next, Page::after(6, "c9"));
     let (frame, _) = reply(&asked[0], &page(vec![balance(10, "", "2.0000")], false));
     assert!(!frame.unwrap().contains("more below"));
@@ -528,19 +525,168 @@ fn no_names(mut asked: Vec<Envelope>) -> Option<String> {
     last
 }
 
+/// Opens the token of the list's first row: its details are asked of the
+/// plugin, then its balances in their three groups. Answers the screen.
+fn open_token(info: &api::TokenInfo, groups: &api::Groups) -> String {
+    let (_, asked) = key("Enter");
+    assert_eq!(asked[0].method, "token");
+    let (_, asked) = reply(&asked[0], &Some(info.clone()));
+    assert_eq!(asked[0].method, "groups");
+    let asked_for = psio::from_pssz::<args::groups>(&asked[0].body).unwrap();
+    assert_eq!((asked_for.token, asked_for.fuel, asked_for.rows), (info.id, None, 0));
+    let (frame, asked) = reply(&asked[0], groups);
+    assert!(asked.is_empty(), "{asked:?}");
+    frame.unwrap()
+}
+
+/// The rows of a token's groups in the order the view steps through them.
+fn stepped(groups: &api::Groups) -> Vec<&api::GroupRow> {
+    let own: Vec<&api::GroupRow> = if groups.yours.rows.is_empty() { vec![&groups.balance] } else { groups.yours.rows.iter().collect() };
+    own.into_iter().chain(&groups.held_for_you.rows).chain(&groups.held_by_you.rows).collect()
+}
+
 #[test]
-fn every_account_row_of_the_cases_is_drawn_with_all_its_words() {
+fn every_token_of_the_cases_is_listed_with_its_three_figures() {
     let cases = cases();
-    for case in cases["rows"].as_array().unwrap() {
+    for case in cases["figures"].as_array().unwrap() {
         fresh(|| {
-            let row: api::AccountRow = of(&case["row"]);
+            let row: api::TokenFigures = of(&case["row"]);
             let screen = open_with(WIDE, &home(), vec![row], false);
             shows(&screen, case);
-            // Its group's heading, as the plugin words it.
-            assert!(words(&screen).contains(case["group"].as_str().unwrap()), "{case}");
         });
     }
-    assert!(cases["rows"].as_array().unwrap().len() >= 11);
+    assert!(cases["figures"].as_array().unwrap().len() >= 14);
+}
+
+#[test]
+fn every_tokens_three_groups_of_the_cases_are_drawn_with_all_their_words() {
+    let cases = cases();
+    for case in cases["groups"].as_array().unwrap() {
+        fresh(|| {
+            let groups: api::Groups = of(&case["groups"]);
+            open_with(WIDE, &home(), vec![balance(groups.token.id, &groups.token.symbol, "1.0000")], false);
+            let screen = open_token(&groups.token, &groups);
+            shows(&screen, case);
+            // Each row, once the selection is on it: its memo as written,
+            // its terms as marks, and what is a step away, with the rest.
+            let open = case["says_when_open"].as_object().unwrap();
+            for (at, row) in stepped(&groups).into_iter().enumerate() {
+                let screen = if at == 0 { screen.clone() } else { key("Down").0.unwrap() };
+                let said = words(&screen);
+                for text in open[&row.key].as_array().unwrap() {
+                    let text = words(text.as_str().unwrap());
+                    assert!(said.contains(&text), "{}: with the selection on {}, the screen does not say {text:?}\n{screen}", case["name"], row.key);
+                }
+                // Every action of the row has its key on the line of keys.
+                let actions: Vec<api::RowAction> = row.actions.iter().chain(&row.more).cloned().collect();
+                let keys = tokens2_cli_view::action_keys(&actions, tokens2_cli_view::TOKEN_RESERVED);
+                for (action, key) in actions.iter().zip(keys) {
+                    assert!(said.contains(&words(&format!("{key} {}", action.label))), "{}: no key for {:?}\n{screen}", case["name"], action.label);
+                }
+            }
+        });
+    }
+    assert!(cases["groups"].as_array().unwrap().len() >= 16);
+}
+
+#[test]
+fn the_approved_layout_is_three_groups_in_the_tokens_screen() {
+    let cases = cases();
+    let case = &cases["groups"][0];
+    let groups: api::Groups = of(&case["groups"]);
+    let list = open_with((120, 30), &home(), vec![of(&cases["figures"][0]["row"])], false);
+    let screen = open_token(&groups.token, &groups);
+    // (TOKENS2_SHOW_SCREENS=1 with --nocapture prints the two screens as drawn.)
+    if std::env::var("TOKENS2_SHOW_SCREENS").is_ok() {
+        println!("{list}\n{}\n{screen}\n{}\n{}", "=".repeat(120), "=".repeat(120), key("Down").0.unwrap());
+        key("Up");
+    }
+    let line = |needle: &str| screen.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("no line with {needle:?}:\n{screen}")).to_string();
+    assert!(screen.contains("PSI · Token #1"), "{screen}");
+    assert!(line("YOURS").trim_end().ends_with("0.0000"), "{screen}");
+    assert!(line("HELD FOR YOU").contains("(you are the beneficiary)") && line("HELD FOR YOU").contains("222.4500"), "{screen}");
+    let headings = line("Trustee");
+    assert!(headings.contains("Name") && headings.contains("Amount"), "{screen}");
+    let welcome = line("Welcome · waiting");
+    assert!(welcome.contains("@genesis") && welcome.contains("100.0000") && welcome.contains("Accept PSI's terms to claim"), "{screen}");
+    let fuel = line("Fuel ");
+    assert!(fuel.contains("@vserver") && fuel.contains("122.4500") && fuel.contains("only @vserver moves it"), "{screen}");
+    assert!(line("HELD BY YOU FOR OTHERS").contains("(you are the trustee)") && line("HELD BY YOU FOR OTHERS").contains("25.0000"), "{screen}");
+    assert!(line("Beneficiary").contains("Name"), "{screen}");
+    let sent = line("Payment · waiting");
+    assert!(sent.contains("@bob") && sent.contains("25.0000") && sent.contains("Take back"), "{screen}");
+    // The three groups in their order, each group's rows under its heading.
+    let at = |needle: &str| screen.find(needle).unwrap();
+    assert!(at("YOURS") < at("HELD FOR YOU") && at("HELD FOR YOU") < at("Welcome · waiting") && at("Fuel ") < at("HELD BY YOU FOR OTHERS") && at("HELD BY YOU FOR OTHERS") < at("Payment · waiting"), "{screen}");
+    // A token's facts are a key away, over its balances.
+    let (frame, asked) = key("i");
+    assert!(asked.is_empty());
+    assert!(frame.unwrap().contains("decimals      4"));
+    let (frame, _) = key("Esc");
+    assert!(frame.unwrap().contains("HELD FOR YOU"), "Esc puts the facts away, not the token");
+}
+
+#[test]
+fn a_rows_actions_are_done_by_the_keys_the_screen_says_and_the_tokens_screen_comes_back() {
+    let cases = cases();
+    let groups: api::Groups = of(&cases["groups"][0]["groups"]);
+    open_with(WIDE, &home(), vec![balance(1, "psi", "0.0000")], false);
+    open_token(&groups.token, &groups);
+    // The welcome's row: the first under HELD FOR YOU.
+    let (frame, _) = key("Down");
+    let screen = frame.unwrap();
+    assert!(words(&screen).contains("c Accept PSI's terms to claim e Send back"), "{screen}");
+    let welcome = &groups.held_for_you.rows[0];
+    // It asks first (the terms, a memo): its form, as the plugin says it.
+    let (_, asked) = key("c");
+    assert_eq!(asked[0].method, "form");
+    assert_eq!(draft_of(&asked[0]), welcome.actions[0].draft);
+    let form: api::Form = of(&cases["forms"].as_array().unwrap().iter().find(|f| f["name"].as_str().unwrap().starts_with("a row's action: Accept PSI's terms to claim")).unwrap()["form"]);
+    let (frame, _) = reply(&asked[0], &form);
+    let screen = frame.unwrap();
+    assert!(words(&screen).contains("Accept PSI and claim 100.0000") && words(&screen).contains("agreeing to the terms of its issuer, @genesis"), "{screen}");
+    // Enter on its one field (the memo, which may be empty) does it.
+    let (_, asked) = key("Enter");
+    assert_eq!(asked[0].method, "form");
+    let (_, asked) = reply(&asked[0], &form);
+    assert_eq!(asked[0].method, "place");
+    assert_eq!(draft_of(&asked[0]).kind, api::draft::ACCEPT);
+    // Done: the receipt's words, and the token's screen again, read anew.
+    let (_, asked) = reply(&asked[0], &receipt("Accepted 100.0000 PSI from @genesis: applied in block 41"));
+    let again = asked.iter().find(|e| e.method == "groups").expect("the token's groups are read again");
+    let (frame, _) = reply(again, &groups);
+    let screen = frame.unwrap();
+    assert!(screen.contains("HELD FOR YOU") && screen.contains("Accepted 100.0000 PSI from @genesis: applied in block 41"), "{screen}");
+
+    // The plugin says an escrow of the token changed: the groups are read again.
+    client::request(view, PLUGIN, 0, "escrow_changed", psio::to_pssz(&(1u32,)));
+    let (_, asked) = sent();
+    assert_eq!(asked[0].method, "figures", "the list behind it");
+    let (_, asked) = reply(&asked[0], &page(vec![balance(1, "psi", "100.0000")], false));
+    assert_eq!(asked[0].method, "groups", "and the token that is open");
+}
+
+#[test]
+fn every_sub_account_row_of_the_cases_is_drawn_with_all_its_words() {
+    // (Of what `accounts` answers a view lists the user's sub-accounts;
+    // a balance and what a keeper holds are rows of a token's groups.)
+    let cases = cases();
+    let mut drawn = 0;
+    for case in cases["rows"].as_array().unwrap() {
+        let row: api::AccountRow = of(&case["row"]);
+        if !row.keeper.is_empty() || row.address.is_own() {
+            continue;
+        }
+        drawn += 1;
+        fresh(|| {
+            open_with(WIDE, &home(), vec![], false);
+            let (_, asked) = key("7");
+            assert_eq!(asked[0].method, "accounts");
+            let (frame, _) = reply(&asked[0], &page(vec![row.clone()], false));
+            shows(&frame.unwrap(), case);
+        });
+    }
+    assert!(drawn >= 3);
 }
 
 #[test]
@@ -726,23 +872,6 @@ fn what_the_plugin_says_of_the_wallet_the_liveness_and_a_command_is_shown_as_it_
             other => panic!("a case this view does not draw: {other}"),
         });
     }
-}
-
-#[test]
-fn a_rows_actions_are_done_by_the_keys_the_screen_says() {
-    let cases = cases();
-    let case = cases["rows"].as_array().unwrap().iter().find(|c| c["name"] == "what a keeper holds, to take back in part or in full").unwrap();
-    let row: api::AccountRow = of(&case["row"]);
-    let screen = open_with(WIDE, &home(), vec![row.clone()], false);
-    assert!(words(&screen).contains("w Withdraw d Deposit more i Withdraw part"), "{screen}");
-    // Complete as it stands: placed. One that asks first: its form.
-    let (_, asked) = key("w");
-    assert_eq!(asked[0].method, "place");
-    assert_eq!(draft_of(&asked[0]), row.shown.actions[0].draft);
-    reply(&asked[0], &receipt("It is in your balance, 12.5000 PSI from @exchange: applied in block 41"));
-    let (_, asked) = key("i");
-    assert_eq!(asked[0].method, "form");
-    assert_eq!(draft_of(&asked[0]), row.shown.actions[2].draft);
 }
 
 /// An invoice's form, as the plugin answers one for a link's draft (its
