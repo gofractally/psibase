@@ -1,6 +1,6 @@
 import type { Fuel, TokenInfo, TokenState, Wallet } from "./schemas";
 
-import { fromUnits, sumAmounts } from "./decimal";
+import { formatAmount, fromUnits, sumAmounts } from "./decimal";
 
 export const tokenOf = (wallet: Wallet, tokenId: number) =>
     wallet.tokens.find((t) => t.id === tokenId);
@@ -20,6 +20,35 @@ export const stateOf = (wallet: Wallet, tokenId: number): TokenState =>
  */
 export const acceptedIn = (wallet: Wallet, tokenId: number) =>
     wallet.balances.find((b) => b.tokenId === tokenId)?.accepted ?? false;
+
+/**
+ * WHAT WAITS OF A TOKEN THE USER HAS NOT ACCEPTED, in one line: "100.0000
+ * waiting from genesis: accept PSI's terms to claim it". Nothing of a
+ * token is the user's own before they accept it (a new account's welcome
+ * payment of the network's token is the first such case anybody meets:
+ * gofractally/psibase#2404), so wherever a balance of 0 is shown or is in
+ * the way, this says where the rest is and what the user must do.
+ * `undefined`: nothing waits, or the token is accepted (then what waits is
+ * claimed with a plain Accept).
+ */
+export const waitingToClaim = (
+    wallet: Wallet,
+    user: string,
+    tokenId: number,
+): string | undefined => {
+    if (acceptedIn(wallet, tokenId)) return undefined;
+    const waits = wallet.pending.filter(
+        (p) => p.tokenId === tokenId && p.debitor === user,
+    );
+    if (waits.length === 0) return undefined;
+    const total = sumAmounts(
+        waits.map((p) => p.amount),
+        tokenOf(wallet, tokenId)?.precision ?? 0,
+    );
+    const senders = new Set(waits.map((p) => p.creditor));
+    const from = senders.size === 1 ? ` from ${waits[0].creditor}` : "";
+    return `${formatAmount(total)} waiting${from}: accept ${tokenName(tokenId)}'s terms to claim it`;
+};
 
 // The symbols of the tokens this page has been told about. A token is
 // called by its symbol where it has one ("CFE") and by its number where

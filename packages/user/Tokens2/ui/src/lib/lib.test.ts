@@ -45,6 +45,7 @@ import {
     spendable,
     stateOf,
     tokenName,
+    waitingToClaim,
     withFuelCredit,
 } from "./wallet";
 
@@ -790,6 +791,97 @@ describe("the wallet a plugin answers with", () => {
         for (const bad of ["", "0", "ab", "abcdefgh", "cf3", "#cfe", "3 "]) {
             expect(TOKEN_NAME_PATTERN.test(bad)).toBe(false);
         }
+    });
+});
+
+describe("a new account's welcome payment: it waits until the token is accepted", () => {
+    // gofractally/psibase#2404: the sign-up accepts nothing for the
+    // account. Its 100 PSI wait under genesis; its own balance is 0.
+    const psi = {
+        id: 1,
+        precision: 4,
+        symbol: "psi",
+        issuer: "genesis",
+        unrecallable: true,
+        unfreezable: true,
+        approvesHolders: false,
+        openToAll: true,
+        issuerSeesAll: false,
+        uncancellable: true,
+        proxies: 0,
+        mayProxy: 0,
+        cancelled: 0,
+        issued: "1000000000.0000",
+        retired: "0.0000",
+        maxIssued: "1000000000.0000",
+        iconHash: "",
+    };
+    const waits = (creditor: string, amount: string, tag: string) => ({
+        tokenId: 1,
+        creditor,
+        debitor: "alice",
+        amount,
+        memo: "Welcome",
+        tag,
+        frozen: false,
+    });
+    const line = (accepted: boolean, amount = "0.0000") => ({
+        tokenId: 1,
+        amount,
+        heldForMe: "0.0000",
+        heldForOthers: "0.0000",
+        state: "ask",
+        frozen: false,
+        accepted,
+    });
+    const wallet = (balances: unknown[], pending: unknown[]): Wallet =>
+        zWallet.parse({
+            user: "alice",
+            block: 7,
+            since: 5,
+            moves: 0,
+            tokens: [psi],
+            balances,
+            pending,
+            heldForMe: [],
+            moreBalances: false,
+            morePending: false,
+            moreHeld: false,
+        });
+
+    it("says what waits, from whom, and what claims it", () => {
+        noteTokens([psi]);
+        const welcome = waits("genesis", "100.0000", "aa");
+        // No line of PSI at all, or a line that says not accepted.
+        for (const balances of [[], [line(false)]]) {
+            const w = wallet(balances, [welcome]);
+            expect(acceptedIn(w, 1)).toBe(false);
+            expect(spendable(w)).toEqual([]);
+            expect(waitingToClaim(w, "alice", 1)).toBe(
+                "100.0000 waiting from genesis: accept PSI's terms to claim it",
+            );
+        }
+        // From two senders: the total, and no one name.
+        expect(
+            waitingToClaim(
+                wallet([], [welcome, waits("bob", "2.5000", "bb")]),
+                "alice",
+                1,
+            ),
+        ).toBe("102.5000 waiting: accept PSI's terms to claim it");
+    });
+
+    it("says nothing once the token is accepted, of what the user sent, or with nothing waiting", () => {
+        noteTokens([psi]);
+        const welcome = waits("genesis", "100.0000", "aa");
+        // Accepted: what waits is taken with a plain Accept.
+        expect(
+            waitingToClaim(wallet([line(true)], [welcome]), "alice", 1),
+        ).toBeUndefined();
+        expect(waitingToClaim(wallet([], []), "alice", 1)).toBeUndefined();
+        // What alice sent that waits for somebody else is not hers to claim.
+        const sent = { ...welcome, creditor: "alice", debitor: "bob" };
+        expect(waitingToClaim(wallet([], [sent]), "alice", 1)).toBeUndefined();
     });
 });
 

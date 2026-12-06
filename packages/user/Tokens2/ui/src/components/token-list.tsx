@@ -6,7 +6,12 @@ import { TokenIcon } from "@/components/token-icon";
 
 import { formatAmount, fromUnits, isZero, sumAmounts } from "@/lib/decimal";
 import { CANCELLED } from "@/lib/issuer";
-import { listedBalances, tokenName, tokenOf } from "@/lib/wallet";
+import {
+    listedBalances,
+    tokenName,
+    tokenOf,
+    waitingToClaim,
+} from "@/lib/wallet";
 
 import { cn } from "@shared/lib/utils";
 
@@ -17,6 +22,11 @@ export type Row = {
     amount: string;
     /** The total that waits for them to accept, if any. */
     waiting?: string;
+    /**
+     * Of a token they have not accepted: what waits, from whom, and that
+     * accepting the token's terms is what claims it (`waitingToClaim`).
+     */
+    toClaim?: string;
     /** The total others hold for them, and who, if it is one holder. */
     held?: { amount: string; by?: string };
 };
@@ -49,6 +59,7 @@ export function tokenRows(wallet: Wallet, user: string): Row[] {
                     waits.map((p) => p.amount),
                     precision,
                 );
+                row.toClaim = waitingToClaim(wallet, user, tokenId);
             }
             const holds = held.filter((h) => h.tokenId === tokenId);
             if (holds.length) {
@@ -177,7 +188,7 @@ export const TokenList = ({
                             row.tokenId === selected ? "true" : undefined
                         }
                         className={cn(
-                            "hover:bg-muted/60 flex items-center gap-3 rounded-2xl px-3.5 py-2.5",
+                            "hover:bg-muted/60 flex flex-wrap items-center gap-x-3 rounded-2xl px-3.5 py-2.5",
                             row.tokenId === selected && "bg-muted",
                         )}
                     >
@@ -219,8 +230,11 @@ export const TokenList = ({
                             >
                                 {formatAmount(row.amount)}
                             </div>
-                            {row.waiting && (
-                                <div className="text-muted-foreground text-xs tabular-nums">
+                            {row.waiting && !row.toClaim && (
+                                <div
+                                    className="text-muted-foreground text-xs tabular-nums"
+                                    data-testid="token-waiting"
+                                >
                                     +{formatAmount(row.waiting)} waiting
                                 </div>
                             )}
@@ -233,6 +247,18 @@ export const TokenList = ({
                                 </div>
                             )}
                         </div>
+                        {/* Of a token not accepted yet: the amount above
+                            is the user's own (0), and this line, the
+                            row's whole width, says where the rest is and
+                            what claims it. */}
+                        {row.toClaim && (
+                            <div
+                                className="text-muted-foreground basis-full pl-[3.25rem] text-xs tabular-nums"
+                                data-testid="token-waiting"
+                            >
+                                {row.toClaim}
+                            </div>
+                        )}
                     </Link>
                 </li>
             ))}

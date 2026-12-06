@@ -126,6 +126,9 @@ export const NewDealPage = () => {
                     Let escrow take <strong>{amount.trim()} {label}</strong> from you for a deal with <AccountName name={seller} />, agent <AccountName name={agent} />.
                 </p>
                 <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
+                    <li data-testid="from-own-balance">
+                        It is taken from your own balance of {label}. What still waits for you in your wallet (a new account&apos;s welcome payment) is not in your balance until you accept the token there and claim it.
+                    </li>
                     <li>The escrow holds it. You release it to the seller, in part or whole, when you are satisfied; the seller can refund it.</li>
                     <li>After {durationText(term)} the seller may claim what is still held, unless one of you has filed a dispute; then the agent divides it.</li>
                     <li>The seller has {durationText(term)} to collect each release; after that you can take it back.</li>

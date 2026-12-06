@@ -38,6 +38,7 @@ import {
     stateOf,
     tokenName,
     tokenOf,
+    waitingToClaim,
     zeroOf,
 } from "@/lib/wallet";
 
@@ -396,6 +397,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
         (p) => p.tokenId === tokenId && p.debitor === user,
     );
     const heldForMe = wallet.heldForMe.some((h) => h.tokenId === tokenId);
+    const toClaim = waitingToClaim(wallet, user, tokenId);
 
     return (
         <div className="flex flex-1 flex-col">
@@ -435,6 +437,17 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                                     : "…"
                                 : formatAmount(balance ?? zeroOf(token))}
                         </div>
+                        {/* Not accepted, and something waits: the balance
+                            above is 0 of the user's own, and this says
+                            where the rest is. The accept step is below. */}
+                        {!accepted && toClaim && (
+                            <div
+                                className="text-muted-foreground text-xs"
+                                data-testid="waiting-to-claim"
+                            >
+                                {toClaim}
+                            </div>
+                        )}
                         {kept && (
                             <div
                                 className="text-muted-foreground text-xs"
