@@ -1296,6 +1296,18 @@ fn is_private_header(name: &str) -> bool {
 /// back and looks at `needs_node()` afterwards: see `threads.rs`.
 pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) {
     node.requests.set(node.requests.get() + 1);
+    if !node.thread {
+        use crate::node::NodeWork;
+        NodeWork::count(if req.method == "POST" && req.target.starts_with(b"/push_transaction") {
+            &node.work.pushes
+        } else if req.target.starts_with(b"/native/") {
+            &node.work.native
+        } else if req.headers.contains("upgrade") {
+            &node.work.upgrades
+        } else {
+            &node.work.other
+        });
+    }
     node.serve_timed_out.set(false);
     // Usage metering: one request, its bytes, and the wall clock of this
     // function, charged when it returns to whoever the request belongs to

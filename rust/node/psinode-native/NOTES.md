@@ -963,6 +963,13 @@ request path is not slower either (`../psinode-http/NOTES.md`, "Threads
 
 ### The node-local databases on a thread that is not the writer
 
+**Superseded on 2026-12-05 (gofractally/psibase#2276, #2277): every thread
+writes the node-local databases through an engine write session of its
+own, a section is the engine's transaction on the node-local root from its
+first write, and no request is abandoned for having written.
+`../psinode/NOTES.md`, "HTTP off the node thread, stage 2", has the rules;
+what follows is the history.**
+
 **How the C++ guards them** (`usePsitri.cpp`, `db.hpp`): the four
 node-local databases (`subjective`, `nativeSubjective`, persistent;
 `session`, `nativeSession`, gone with the process) are one

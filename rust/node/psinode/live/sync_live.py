@@ -1899,6 +1899,118 @@ class Live(cc.Capture):
                    '%d transfers in rounds over 12 s, while 12 blocks were produced, were all applied (%d of their results reached the node thread after the head they were started under had been replaced)'
                    % (len(rounds), p2['headMoved'] - p1['headMoved']))
 
+        # ---- which thread serves what (gofractally/psibase#2277) ----
+        # While blocks are produced and transfers are pushed: queries, and
+        # requests that write the node-local databases, on several
+        # connections at once. The node thread's own count of what it
+        # executed for HTTP (`nodeThread` of the status target) must show
+        # none of them: a request of either kind that runs on the node
+        # thread again fails this. What has not left the node thread yet is
+        # counted by kind and compared with what was sent, so that nothing
+        # else hides behind it.
+        self.say('run-pool: which thread serves what, while blocks are produced')
+
+        def threads(node):
+            return unix_get(node.socketpath, '/native/admin/rs/threads')
+
+        def others(status, field):
+            return sum(t[field] for t in status['server']['threads'] if t['kind'] in ('service', 'worker'))
+
+        def block_of(headers):
+            return int(headers.get('psibase-block', '-1'))
+
+        status, _, config = http_request(a.socketpath, 'GET', '/config', host='x-admin.psibase.localhost')
+        self.check(status == 200, 'x-admin gives the configuration (%s)' % status)
+        t0 = threads(a)
+        answers = {'query': [], 'write': [], 'read-back': [], 'push': [], 'stamp': []}
+        wrong = []
+        stop_at = time.time() + 6
+
+        def querier():
+            last = -1
+            while time.time() < stop_at:
+                status, headers, _ = http_request(a.socketpath, 'GET', '/common/tapos/head', host='transact.psibase.localhost')
+                block = block_of(headers)
+                answers['query'].append(status == 200 and block >= last)
+                if not answers['query'][-1]:
+                    wrong.append((status, block, last))
+                last = max(last, block)
+
+        def writer_of_config():
+            while time.time() < stop_at:
+                status, _, body = http_request(a.socketpath, 'PUT', '/config', host='x-admin.psibase.localhost',
+                                               body=config, content_type='application/json')
+                answers['write'].append(status == 200)
+                # Read your write, on a connection of its own (so on
+                # whichever thread takes it).
+                status, _, back = http_request(a.socketpath, 'GET', '/config', host='x-admin.psibase.localhost')
+                answers['read-back'].append(status == 200 and back == config)
+
+        def pusher(base):
+            k = 0
+            while time.time() < stop_at:
+                step, packed = transfer(a, base + k, 'threads')
+                k += 1
+                status, headers, body = http_request(a.socketpath, 'POST', '/push_transaction?wait_for=applied',
+                                                     host='transact.psibase.localhost', body=packed,
+                                                     content_type='application/octet-stream', timeout=60)
+                try:
+                    ok = status == 200 and json.loads(body).get('error') is None
+                except Exception:
+                    ok = False
+                answers['push'].append(ok)
+                # The block the transaction is in, and at once a query on
+                # another connection: which block does it read?
+                pushed = int(headers.get('psibase-in-block', headers.get('psibase-block', '-1')))
+                _, headers, _ = http_request(a.socketpath, 'GET', '/common/tapos/head', host='transact.psibase.localhost')
+                answers['stamp'].append((pushed, block_of(headers)))
+
+        workers_ = ([threading.Thread(target=querier) for _ in range(4)]
+                    + [threading.Thread(target=writer_of_config) for _ in range(2)]
+                    + [threading.Thread(target=pusher, args=(100000 + 10000 * n,)) for n in range(2)])
+        for t in workers_:
+            t.start()
+        for t in workers_:
+            t.join(120)
+        native = unix_get(a.socketpath, '/native/admin/status')
+        t1 = threads(a)
+        n0, n1 = t0['nodeThread'], t1['nodeThread']
+        delta = {k: n1[k] - n0[k] for k in n1}
+        sent = {k: len(v) for k, v in answers.items()}
+        self.check(all(answers['query']) and sent['query'] > 0,
+                   '%d queries by 4 clients were answered, each at a block no older than the query before of the same client%s'
+                   % (sent['query'], '' if not wrong else ' (%d not; status, block, the block before: %s)' % (len(wrong), wrong[:6])))
+        self.check(all(answers['write']) and sent['write'] > 0 and all(answers['read-back']),
+                   '%d requests that write the node-local databases (PUT /config) were answered, and each was read back at once on another connection' % sent['write'])
+        self.check(all(answers['push']) and sent['push'] > 0,
+                   '%d transfers pushed meanwhile were applied' % sent['push'])
+        # The node thread: no query and no writing request. Its "other"
+        # requests are exactly none; the native ones are the status
+        # requests of this test (one here, and the one that reads the
+        # first count: the second count is read before it is counted).
+        self.check(delta['other'] == 0,
+                   'the node thread executed none of the %d queries and %d writing requests (requests it ran that were neither a push, a native endpoint nor an upgrade: %d)'
+                   % (sent['query'] + sent['push'], sent['write'] + sent['read-back'], delta['other']))
+        self.check(delta['native'] == 2 and delta['upgrades'] == 0,
+                   'the node thread ran the native endpoints this test asked for and nothing else of that kind (%d native, expected 2; %d upgrades)'
+                   % (delta['native'], delta['upgrades']))
+        self.check(others(t1, 'publishedSections') - others(t0, 'publishedSections') >= sent['write']
+                   and others(t1, 'lockedSections') - others(t0, 'lockedSections') >= sent['write'],
+                   'the HTTP threads wrote the node-local databases themselves: %d sections of theirs became the writer of the node-local root and %d published'
+                   % (others(t1, 'lockedSections') - others(t0, 'lockedSections'),
+                      others(t1, 'publishedSections') - others(t0, 'publishedSections')))
+        # Not moved yet (stage 2 of #2277 goes on): a pushed transaction's
+        # request and the continuations of its runs are still the node
+        # thread's. Counted, and equal to what was sent: when they leave
+        # the node thread these two checks are to become "none".
+        self.check(delta['pushes'] == sent['push'],
+                   'STILL ON THE NODE THREAD: the %d push requests ran there (%d counted)' % (sent['push'], delta['pushes']))
+        self.check(delta['continuations'] >= sent['push'],
+                   'STILL ON THE NODE THREAD: the continuations of their runs (%d)' % delta['continuations'])
+        behind = [(p, q) for p, q in answers['stamp'] if p >= 0 and q < p]
+        self.say('run-pool: a query sent at once after a push answered "applied" read a block older than the transaction\'s in %d of %d cases (gofractally/psibase#2357; the waiter is answered while its block is executed: not changed here)'
+                 % (len(behind), len(answers['stamp'])))
+
         # ---- the time limit on a worker ----
         self.say('run-pool: an endless loop on a worker')
         looped = []

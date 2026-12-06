@@ -869,6 +869,7 @@ pub fn on_message(node: &Rc<Node>, key: u64, data: Vec<u8>, binary: bool) {
     let Some(socket) = find(node, key) else {
         return;
     };
+    crate::node::NodeWork::count(&node.work.socket_messages);
     if let Some(usage) = socket.base.usage() {
         usage.add(UsageField::BytesIn, data.len() as u64);
         usage.add(UsageField::MessagesIn, 1);
@@ -906,6 +907,7 @@ pub fn on_message(node: &Rc<Node>, key: u64, data: Vec<u8>, binary: bool) {
 
 /// The peer closed, or the connection failed (C++ `WebSocket::error`).
 pub fn on_closed(node: &Rc<Node>, key: u64) {
+    crate::node::NodeWork::count(&node.work.socket_closes);
     let Some(socket) = find(node, key) else {
         return;
     };

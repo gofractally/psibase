@@ -438,6 +438,7 @@ pub enum Ran {
 /// A thread's equipment for executing queries. Made on the thread.
 pub struct LocalExec {
     pub node: Rc<Node>,
+    to_node: Arc<dyn crate::node::Executor>,
     budget: Arc<ThreadBudget>,
     /// The records of the run in hand: written out when the run is the
     /// one whose result is used, dropped with a run that is abandoned (it
@@ -458,6 +459,10 @@ impl LocalExec {
     /// `loads_modules`: whether this thread loads (or compiles) a module
     /// that no thread has loaded yet. A service thread with query workers
     /// does not: [`Ran::Elsewhere`].
+    ///
+    /// `to_node`: the way to tell the node thread that this thread wrote a
+    /// row the node acts on (the run queue's notification, the host
+    /// configuration, a shutdown request).
     pub fn new(
         config: &LocalConfig,
         usage: Option<Arc<psinode_native::usage_meter::UsageMeter>>,
@@ -465,6 +470,7 @@ impl LocalExec {
         clock: &BudgetClock,
         number: u32,
         loads_modules: bool,
+        to_node: Arc<dyn crate::node::Executor>,
     ) -> Result<LocalExec, String> {
         let database = config.database.attach().map_err(|e| e.to_string())?;
         let artifacts = config.artifacts.as_ref().map(psizam::engine::ArtifactCache::in_directory);
@@ -490,6 +496,7 @@ impl LocalExec {
         )?;
         Ok(LocalExec {
             node,
+            to_node,
             budget,
             logs,
             logger: config.logger.clone(),
@@ -508,9 +515,16 @@ impl LocalExec {
     /// there.
     pub fn run(&self, req: Rc<Request>, peer: Peer, limit: Option<Duration>, timeout_is_final: bool) -> Ran {
         let db = &self.node.system.shared_database;
+        let req_for_error = req.clone();
+        let peer_secure = peer.secure;
         db.clear_needs_node();
         self.active.set(2);
         self.held.set(None);
+        // What the run writes to the node-local databases stays in this
+        // thread until the run is known to be the one whose result is
+        // used: a run that is abandoned leaves nothing behind.
+        db.begin_deferred();
+        self.node.take_thread_flags();
         self.budget.begin(limit);
         handle_request(
             &self.node,
@@ -557,6 +571,27 @@ impl LocalExec {
         // (`handle_request`); the request itself and its bytes are counted
         // once, by the run whose result is used.
         let final_run = matches!(ran, Ran::Reply(_)) || (timeout_is_final && matches!(ran, Ran::TimedOut(_)));
+        // The node-local rows the run wrote are published now, before its
+        // reply leaves: a request that follows the reply reads them on
+        // whatever thread it runs. Those of an abandoned run are dropped.
+        let flags = self.node.take_thread_flags();
+        let ran = match db.end_deferred(&self.node.writer, final_run) {
+            Ok(published) => {
+                if published && flags != 0 {
+                    // The node thread is told what it has to look at; if it
+                    // has stopped there is nobody to tell.
+                    let _ = self.to_node.post(Box::new(move |node| node.apply_thread_flags(flags)));
+                }
+                ran
+            }
+            Err(e) => {
+                // Not published: the reply the run made says something
+                // that is not so.
+                let message = format!("the node-local databases could not be written: {e}");
+                self.logs.borrow_mut().push((Level::Error, message.clone()));
+                Ran::Reply(HttpReplyBuilder::detached(self.node.config.limits.clone(), &req_for_error, peer_secure).error(500, &message))
+            }
+        };
         if let Some((who, bytes)) = self.node.request_usage.take() {
             if final_run {
                 who.add(psinode_native::usage::UsageField::Requests, 1);
@@ -718,12 +753,14 @@ pub struct WorkerArgs {
     /// The worker's thread number in the node (socket numbers).
     pub number: u32,
     pub stop: Arc<AtomicBool>,
+    /// The way onto the node thread ([`LocalExec::new`]).
+    pub to_node: Arc<dyn crate::node::Executor>,
 }
 
 /// A query worker's loop.
 pub fn worker(args: WorkerArgs) {
     let _ = args.shared.thread.set(std::thread::current());
-    let exec = match LocalExec::new(&args.local, args.usage.clone(), args.limits.clone(), &args.clock, args.number, true) {
+    let exec = match LocalExec::new(&args.local, args.usage.clone(), args.limits.clone(), &args.clock, args.number, true, args.to_node.clone()) {
         Ok(exec) => {
             let _ = args.shared.budget.set(exec.budget().clone());
             Some(exec)

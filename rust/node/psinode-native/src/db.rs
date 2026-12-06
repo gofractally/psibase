@@ -80,7 +80,6 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const REVISION_HEAD_PREFIX: u8 = 0;
@@ -269,33 +268,21 @@ impl DatabaseCallbacks {
     }
 }
 
-/// The write lock of the node-local (subjective) databases
-/// (gofractally/psibase#2276). Whoever may change them holds it for as long
-/// as it works on them: a section of a service from its start to its commit
-/// or abort, native code for the one row it puts or removes. Reading never
-/// takes it.
-///
-/// A section runs service code while it holds the lock, and native code
-/// reached from that service code that tried to write the databases directly
-/// would wait for itself for ever. That is refused with an error instead. On
-/// one thread every second `lock` is that case.
-#[derive(Default)]
-struct WriteLock {
-    held: AtomicBool,
-}
-impl WriteLock {
-    fn lock(&self) -> Result<()> {
-        if self.held.swap(true, Ordering::Acquire) {
-            return fail(
-                "the node-local database was written directly inside a section that is writing it",
-            );
-        }
-        Ok(())
-    }
-    fn unlock(&self) {
-        self.held.store(false, Ordering::Release);
-    }
-}
+// The write lock of the node-local (subjective) databases
+// (gofractally/psibase#2276) is the engine's: whoever changes them is, for as
+// long as it works on them, the one writer of the store's node-local root
+// (`storage::WriteSession::begin_local`: the engine's transaction on that
+// root, from the thread's own write session). A section of a service holds it
+// from its first write to its commit or abort, native code for the one row it
+// puts or removes. Reading never takes it. There is no lock of the node's own
+// around these databases.
+//
+// A section runs service code while it is the root's writer, and native code
+// reached from that service code that tried to write the databases directly
+// would wait for itself for ever. The engine refuses that at once, and it is
+// reported as this error.
+const WRITTEN_INSIDE_A_SECTION: &str =
+    "the node-local database was written directly inside a section that is writing it";
 
 /// What every thread shares of a store. `Send + Sync`.
 struct SharedDatabaseImpl {
@@ -305,7 +292,6 @@ struct SharedDatabaseImpl {
     top_root: Mutex<SharedRoot>,
     /// C++ `head` under `headMutex`.
     head: Arc<Published<ConstRevisionPtr>>,
-    subjective_mutex: WriteLock,
     /// C++ `subjective` under `subjectiveSnapshotMutex`.
     subjective: Arc<Published<IndependentRevision>>,
 }
@@ -370,6 +356,22 @@ struct Local {
     session: storage::WriteSession,
     writer: bool,
     stats: Cell<SubjectiveStats>,
+    /// This thread's hold on the node-local root, while it has one (a
+    /// section that has written, a direct write in progress).
+    local_tx: RefCell<Option<storage::LocalTransaction>>,
+    /// Whether a section or a direct write of this thread is using that
+    /// hold now (a second one would wait for its own thread).
+    local_tx_in_use: Cell<bool>,
+    /// Sections of this thread that are open and could write. Native code
+    /// that writes a row directly while one is open is refused (the
+    /// section may become the writer, and would then wait for its own
+    /// thread; and the section would not see the row).
+    open_sections: Cell<u32>,
+    /// [`SharedDatabase::begin_deferred`]: what this thread publishes is
+    /// kept here, and the node-local root kept with it, until the run that
+    /// wrote it is known to be the one whose result is used.
+    deferred: Cell<bool>,
+    deferred_value: RefCell<Option<IndependentRevision>>,
     /// On a thread that is not the writer: what this thread ran needs the
     /// node thread (it wrote a node-local row, named a socket of another
     /// thread, opened a connection). See [`SharedDatabase::needs_node`].
@@ -395,6 +397,11 @@ impl Local {
             session,
             writer,
             stats: Cell::new(SubjectiveStats::default()),
+            local_tx: RefCell::new(None),
+            local_tx_in_use: Cell::new(false),
+            open_sections: Cell::new(0),
+            deferred: Cell::new(false),
+            deferred_value: RefCell::new(None),
             needs_node: Cell::new(false),
             needs_node_what: Cell::new(""),
             thread_rows: RefCell::new(Delta::new()),
@@ -464,7 +471,6 @@ impl SharedDatabaseImpl {
             trie,
             top_root: Mutex::new(top_root),
             head: Arc::new(Published::new(Arc::new(head))),
-            subjective_mutex: WriteLock::default(),
             subjective: Arc::new(Published::new(subjective)),
         })
     }
@@ -499,18 +505,41 @@ impl SharedDatabaseImpl {
         Ok(())
     }
 
-    /// Publish the persistent subjective databases. Caller holds
-    /// `subjective_mutex`. Independent of the top root: block publication and
-    /// subjective commits only meet at the engine's single-writer step, never
-    /// across a flush.
-    fn publish_subjective(&self, session: &Writer, proposed: &IndependentRevision) -> Result<()> {
-        let mut local = session.get_local_root();
+    /// Publishes the node-local databases and gives up the node-local
+    /// root: `held` is the caller's hold on it, `previous` what is published
+    /// now (nobody else can have published since the hold began). The
+    /// persistent ones are committed to the root in the engine's
+    /// transaction, when one of them changed; the others exist only in what
+    /// is published here. Independent of the top root.
+    fn publish_subjective(
+        &self,
+        session: &Writer,
+        held: storage::LocalTransaction,
+        previous: &IndependentRevision,
+        proposed: IndependentRevision,
+    ) -> Result<()> {
+        let persistent_changed = (0..NUM_PERSISTENT_DATABASES)
+            .any(|i| !proposed[i].ptr_eq(&previous[i]));
+        if !persistent_changed {
+            // Nothing for the store: the root is given up as it was.
+            self.subjective.publish(proposed);
+            drop(held);
+            return Ok(());
+        }
+        let mut local = held.root();
         session.upsert_roots(
             &mut local,
             &SUBJECTIVE_KEY,
             &proposed[..NUM_PERSISTENT_DATABASES],
         )?;
-        session.set_local_root(local)?;
+        // Published before the root is given up: the next writer starts
+        // from this. If the store then refuses the commit, what was
+        // published before is published again.
+        self.subjective.publish(proposed);
+        if let Err(e) = session.commit_local(held, local) {
+            self.subjective.publish(previous.clone());
+            return Err(e.into());
+        }
         Ok(())
     }
 }
@@ -657,6 +686,10 @@ impl SharedDatabase {
         self.with_subjective(|subjective| subjective[independent_index(db)].clone())
     }
     fn with_subjective<R>(&self, f: impl FnOnce(&IndependentRevision) -> R) -> R {
+        // What this thread wrote in the run in hand, not yet published.
+        if let Some(value) = &*self.local.deferred_value.borrow() {
+            return f(value);
+        }
         let writer = self.local.writer;
         let mut cached = self.local.subjective.borrow_mut();
         let before = cached.reader.seen();
@@ -689,7 +722,6 @@ impl SharedDatabase {
             trie,
             top_root: Mutex::new(other.get_top_root()),
             head: Arc::new(Published::new(self.get_head())),
-            subjective_mutex: WriteLock::default(),
             subjective: Arc::new(Published::new(subjective)),
         });
         SharedDatabase {
@@ -933,13 +965,13 @@ impl SharedDatabase {
         if writes.is_empty() {
             return Ok(());
         }
-        if !self.local.writer {
-            // A thread that is not the writer: the rows of its own sockets
-            // stay in the thread; anything else is the node thread's.
-            let socket_prefix = psio::to_key(&psibase::socket_prefix());
-            if db != DbId::NativeSession || writes.iter().any(|w| !w.key.starts_with(&socket_prefix)) {
-                return Err(self.set_needs_node_for("a write of a native node-local row"));
-            }
+        let socket_prefix = psio::to_key(&psibase::socket_prefix());
+        if !self.local.writer
+            && db == DbId::NativeSession
+            && writes.iter().all(|w| w.key.starts_with(&socket_prefix))
+        {
+            // A thread that is not the node thread: the rows of its own
+            // sockets stay in the thread (nobody else can name them).
             let mut rows = self.local.thread_rows.borrow_mut();
             let mut count = self.local.thread_row_count.get();
             for w in writes {
@@ -961,7 +993,10 @@ impl SharedDatabase {
             return Ok(());
         }
         writer.require_writable()?;
-        imp.subjective_mutex.lock()?;
+        if self.local.open_sections.get() != 0 {
+            return fail(WRITTEN_INSIDE_A_SECTION);
+        }
+        self.lock_subjective(writer)?;
         self.local.count(|s| s.direct_writes += 1);
         let result = (|| {
             let mut proposed = self.get_subjective();
@@ -972,11 +1007,9 @@ impl SharedDatabase {
                     None => writer.remove(root, &w.key)?,
                 }
             }
-            imp.publish_subjective(writer, &proposed)?;
-            imp.subjective.publish(proposed);
-            Ok(())
+            self.publish_locked(writer, proposed)
         })();
-        imp.subjective_mutex.unlock();
+        self.unlock_subjective();
         result
     }
     /// Every row whose key starts with `prefix`, in key order, from the
@@ -1008,21 +1041,109 @@ impl SharedDatabase {
     pub fn get_subjective(&self) -> IndependentRevision {
         self.with_subjective(|subjective| subjective.clone())
     }
-    /// The write lock of the node-local databases, for a section
-    /// ([`Database::checkout_subjective`] ... `commit_subjective`).
-    pub fn lock_subjective(&self) -> Result<()> {
-        self.imp.subjective_mutex.lock()
+    /// The published node-local databases with the number of their
+    /// publication.
+    pub fn get_subjective_versioned(&self) -> (IndependentRevision, u64) {
+        let value = self.get_subjective();
+        if self.local.deferred_value.borrow().is_some() {
+            // This thread is the writer: nobody has published since.
+            return (value, self.imp.subjective.version());
+        }
+        (value, self.local.subjective.borrow().reader.seen())
     }
+
+    /// For a run whose result may not be used (a request on a thread that
+    /// may have to give it to another thread, `psinode-http`'s
+    /// `LocalExec::run`): from here to [`SharedDatabase::end_deferred`],
+    /// what this thread publishes of the node-local databases is kept in
+    /// the thread, which reads it back, and the thread stays the writer of
+    /// the node-local root from its first write. Nothing of it is visible
+    /// to another thread, so the run can still be abandoned whole.
+    pub fn begin_deferred(&self) {
+        debug_assert!(self.local.local_tx.borrow().is_none());
+        self.local.deferred.set(true);
+    }
+    /// The end of [`SharedDatabase::begin_deferred`]. `publish`: what the
+    /// run wrote is published now, in one publication (and one commit of
+    /// the root if a persistent database changed); otherwise it is dropped.
+    /// The root is given up either way. Whether anything was published.
+    pub fn end_deferred(&self, writer: &Writer, publish: bool) -> Result<bool> {
+        self.local.deferred.set(false);
+        self.local.local_tx_in_use.set(false);
+        let value = self.local.deferred_value.borrow_mut().take();
+        let held = self.local.local_tx.borrow_mut().take();
+        match (publish, value, held) {
+            (true, Some(value), Some(held)) => {
+                self.imp.owns(writer)?;
+                let previous = self.get_subjective();
+                self.imp.publish_subjective(writer, held, &previous, value)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+    /// The number of the newest publication of the node-local databases.
+    pub fn subjective_version(&self) -> u64 {
+        self.imp.subjective.version()
+    }
+    /// This thread becomes the writer of the node-local databases, for a
+    /// section ([`Database::checkout_subjective`] ... `commit_subjective`)
+    /// or a direct write: it waits while another thread is (the engine's
+    /// transaction on the node-local root, through `writer`, this thread's
+    /// own session).
+    pub fn lock_subjective(&self, writer: &Writer) -> Result<()> {
+        self.imp.owns(writer)?;
+        if self.local.local_tx.borrow().is_some() {
+            // Kept from an earlier write of the run in hand
+            // (`begin_deferred`), unless somebody is using it.
+            if self.local.local_tx_in_use.replace(true) {
+                return fail(WRITTEN_INSIDE_A_SECTION);
+            }
+            return Ok(());
+        }
+        match writer.begin_local()? {
+            Some(held) => {
+                *self.local.local_tx.borrow_mut() = Some(held);
+                self.local.local_tx_in_use.set(true);
+                Ok(())
+            }
+            None => fail(WRITTEN_INSIDE_A_SECTION),
+        }
+    }
+    /// Gives the node-local root up without publishing (nothing, if this
+    /// thread does not hold it). A thread that keeps what it wrote
+    /// (`begin_deferred`) keeps the root with it.
     pub fn unlock_subjective(&self) {
-        self.imp.subjective_mutex.unlock()
+        self.local.local_tx_in_use.set(false);
+        if self.local.deferred.get() && self.local.deferred_value.borrow().is_some() {
+            return;
+        }
+        let held = self.local.local_tx.borrow_mut().take();
+        drop(held);
     }
-    /// With the lock held: publication of what a section built. The caller
-    /// built `updated` on what was published last, so publishing is replacing
-    /// the roots.
+    /// While this thread is the writer: publication of `updated`, built on
+    /// what was published last. The root is given up.
+    fn publish_locked(&self, writer: &Writer, updated: IndependentRevision) -> Result<()> {
+        if self.local.deferred.get() {
+            if self.local.local_tx.borrow().is_none() {
+                return fail("the node-local databases are published by their writer");
+            }
+            *self.local.deferred_value.borrow_mut() = Some(updated);
+            self.local.local_tx_in_use.set(false);
+            return Ok(());
+        }
+        self.local.local_tx_in_use.set(false);
+        let Some(held) = self.local.local_tx.borrow_mut().take() else {
+            return fail("the node-local databases are published by their writer");
+        };
+        let previous = self.get_subjective();
+        self.imp.publish_subjective(writer, held, &previous, updated)
+    }
+    /// While this thread is the writer: publication of what a section
+    /// built on what was published last. The root is given up.
     pub fn publish_subjective(&self, writer: &Writer, updated: IndependentRevision) -> Result<()> {
         self.imp.owns(writer)?;
-        self.imp.publish_subjective(writer, &updated)?;
-        self.imp.subjective.publish(updated);
+        self.publish_locked(writer, updated)?;
         self.local.count(|s| s.published_sections += 1);
         Ok(())
     }
@@ -1118,8 +1239,18 @@ struct DatabaseImpl {
     // fails with NEEDS_NODE_THREAD.
     detached: bool,
     temp_pending: Delta,
-    // A section's hold on the write lock of the node-local databases.
+    // The section is the writer of the node-local databases (from its first
+    // write).
     subjective_locked: bool,
+    // The publication of the node-local databases the section started from.
+    subjective_seen: u64,
+    // The section became the writer after somebody else had published: what
+    // it read may be out of date. Its commit publishes nothing and answers
+    // `false`; the service runs the section again, as the writer from its
+    // start.
+    subjective_stale: bool,
+    // The section is counted in the thread's open sections.
+    subjective_counted: bool,
     // Something was written, so there is something to publish.
     subjective_dirty: bool,
     // checkoutEmptySubjective: a section on empty databases that is never
@@ -1164,6 +1295,20 @@ impl DatabaseImpl {
             !self.subjective_revisions.is_empty(),
             "subjectiveCheckout is required to write the subjective database",
         )?;
+        // The first write of the section: it becomes the writer of the
+        // node-local databases, and stays it until its commit or abort.
+        // (Without a write session nothing can be published; a section on
+        // empty databases is thrown away.)
+        if !self.subjective_locked && !self.subjective_isolated {
+            if let Some(session) = self.write_session.clone() {
+                self.shared.lock_subjective(&session)?;
+                self.subjective_locked = true;
+                self.shared.local.count(|s| s.locked_sections += 1);
+                if self.shared.subjective_version() != self.subjective_seen {
+                    self.subjective_stale = true;
+                }
+            }
+        }
         self.subjective_dirty = true;
         Ok(())
     }
@@ -1171,7 +1316,12 @@ impl DatabaseImpl {
         if self.subjective_locked {
             self.shared.unlock_subjective();
         }
+        if std::mem::take(&mut self.subjective_counted) {
+            let open = &self.shared.local.open_sections;
+            open.set(open.get().saturating_sub(1));
+        }
         self.subjective_locked = false;
+        self.subjective_stale = false;
         self.subjective_dirty = false;
         self.subjective_isolated = false;
     }
@@ -1445,18 +1595,19 @@ impl DatabaseImpl {
             "checkoutSubjective nesting exceeded limit",
         )?;
         if self.subjective_revisions.is_empty() {
-            // Without a write session nothing can be published.
+            // The section reads what is published now and takes no lock;
+            // its first write makes it the writer (`subjective_write`).
             self.shared.local.count(|s| s.sections += 1);
-            // A session of a thread that is not the store's writer cannot
-            // publish either, and must not hold the writer's lock.
-            if self.write_session.as_ref().is_some_and(|s| !s.is_detached()) {
-                self.shared.lock_subjective()?;
-                self.subjective_locked = true;
-                self.shared.local.count(|s| s.locked_sections += 1);
+            let (db, seen) = self.shared.get_subjective_versioned();
+            self.subjective_seen = seen;
+            if self.write_session.is_some() {
+                self.subjective_counted = true;
+                let open = &self.shared.local.open_sections;
+                open.set(open.get() + 1);
             }
             self.subjective_revisions.push(SubjectiveRevision {
                 socket_change_pos: 0,
-                db: self.shared.get_subjective(),
+                db,
                 temporary_db: self.temporary_db.clone(),
                 temp_mark: self.temp_pending.save(),
             });
@@ -1489,8 +1640,29 @@ impl DatabaseImpl {
         debug_assert!(self.subjective_revisions.len() == 2);
         let mut flags = 0;
         if let (Some(session), false) = (&self.write_session, self.subjective_isolated) {
-            if self.subjective_locked && (self.subjective_dirty || !self.socket_changes.is_empty())
-            {
+            if self.subjective_stale {
+                // Somebody published between this section's start and its
+                // first write. Nothing of it is published; it is open again
+                // on what is published now, and this thread is the writer:
+                // the service runs it again and nobody can come between.
+                debug_assert!(self.subjective_locked);
+                self.subjective_stale = false;
+                let (db, seen) = self.shared.get_subjective_versioned();
+                self.subjective_seen = seen;
+                if self.detached {
+                    let mark = self.subjective_revisions[0].temp_mark.clone();
+                    self.temp_pending.restore(&mark);
+                }
+                self.subjective_revisions[0].db = db.clone();
+                self.subjective_revisions[1].db = db;
+                self.subjective_revisions[1].temporary_db =
+                    self.subjective_revisions[0].temporary_db.clone();
+                self.subjective_revisions[0].socket_change_pos = 0;
+                self.subjective_revisions[1].socket_change_pos = 0;
+                self.socket_changes.clear();
+                return Ok(false);
+            }
+            if self.subjective_locked && self.subjective_dirty {
                 let updated = self
                     .subjective_revisions
                     .last()
@@ -1512,8 +1684,12 @@ impl DatabaseImpl {
                         // The socket changes could not be applied (a socket
                         // went away meanwhile). Nothing was published; the
                         // caller runs the section again on what is
-                        // published, which is what it started from: the
-                        // lock is still held.
+                        // published, which is what it started from: this
+                        // thread is still the writer.
+                        if self.detached {
+                            let mark = self.subjective_revisions[0].temp_mark.clone();
+                            self.temp_pending.restore(&mark);
+                        }
                         let base = self.subjective_revisions[0].clone();
                         self.subjective_revisions[1].db = base.db;
                         self.subjective_revisions[1].temporary_db = base.temporary_db;
@@ -1523,11 +1699,11 @@ impl DatabaseImpl {
                     }
                 }
                 self.shared.publish_subjective(session, updated)?;
-            } else if self.detached && !self.socket_changes.is_empty() {
-                // A thread that is not the writer publishes nothing. The
-                // sockets it can name are its own (its socket set has no
-                // other), so their flags are changed here, as the
-                // publication would have.
+            } else if !self.socket_changes.is_empty() {
+                // Nothing was written to a node-local database, so nothing
+                // is published and the section never became the writer.
+                // The sockets are this thread's own (a socket set belongs
+                // to one thread), so their flags are changed here.
                 let changes = std::mem::take(&mut self.socket_changes);
                 let Some((sockets, closing)) = sockets else {
                     return fail("a section changed a socket and was committed without a socket set");
@@ -1535,8 +1711,13 @@ impl DatabaseImpl {
                 let callbacks = self.shared.get_callbacks();
                 let connect = callbacks.as_ref().and_then(|c| c.socket_p2p.as_deref());
                 if !sockets.apply_changes(changes, closing, connect) {
-                    let mark = self.subjective_revisions[0].temp_mark.clone();
-                    self.temp_pending.restore(&mark);
+                    if self.detached {
+                        let mark = self.subjective_revisions[0].temp_mark.clone();
+                        self.temp_pending.restore(&mark);
+                    }
+                    let base = self.subjective_revisions[0].clone();
+                    self.subjective_revisions[1].db = base.db;
+                    self.subjective_revisions[1].temporary_db = base.temporary_db;
                     self.subjective_revisions[0].socket_change_pos = 0;
                     self.subjective_revisions[1].socket_change_pos = 0;
                     return Ok(false);
@@ -1775,6 +1956,9 @@ impl Database {
                 frames: Vec::new(),
                 temporary_db: SharedRoot::null(),
                 subjective_locked: false,
+                subjective_seen: 0,
+                subjective_stale: false,
+                subjective_counted: false,
                 subjective_dirty: false,
                 subjective_isolated: false,
                 subjective_revisions: Vec::new(),
@@ -1996,12 +2180,8 @@ impl Database {
             if changes.bytes() > FOLD_BYTES && !imp.detached {
                 imp.fold(false)?;
             }
-        } else if imp.detached {
-            if db == DbId::Temporary {
-                imp.temp_pending.put(key, value)?;
-            } else {
-                return Err(imp.shared.set_needs_node_for("kvPut to a node-local database"));
-            }
+        } else if imp.detached && db == DbId::Temporary {
+            imp.temp_pending.put(key, value)?;
         } else {
             session.upsert(imp.db_root_mut(db), key, value)?;
         }
@@ -2020,12 +2200,8 @@ impl Database {
             }
             accounting::check()?;
             imp.pending[db as usize].erase(key);
-        } else if imp.detached {
-            if db == DbId::Temporary {
-                imp.temp_pending.erase(key);
-            } else {
-                return Err(imp.shared.set_needs_node_for("kvRemove from a node-local database"));
-            }
+        } else if imp.detached && db == DbId::Temporary {
+            imp.temp_pending.erase(key);
         } else {
             session.remove(imp.db_root_mut(db), key)?;
         }

@@ -429,7 +429,7 @@ impl Server {
         let shared = Arc::new(Shared {
             limits: config.limits.clone(),
             tls: config.tls.clone(),
-            executor,
+            executor: executor.clone(),
             clients_open,
             stop: stop_rx,
             stop_flag: AtomicU8::new(RUNNING),
@@ -508,6 +508,7 @@ impl Server {
                     clock: clock.clone(),
                     number: (n + worker_shared.index + 1) as u32,
                     stop: worker_stop.clone(),
+                    to_node: executor.clone(),
                 };
                 workers.push(
                     std::thread::Builder::new()
@@ -1302,7 +1303,7 @@ fn service_thread(start: ThreadStart) {
             // With workers, a module is loaded there and not here: this
             // thread is not away from its loop for a load.
             let loads_modules = to_workers.is_empty();
-            match LocalExec::new(local, shared.config.usage.clone(), shared.limits.clone(), clock, me.index as u32 + 1, loads_modules) {
+            match LocalExec::new(local, shared.config.usage.clone(), shared.limits.clone(), clock, me.index as u32 + 1, loads_modules, shared.executor.clone()) {
                 Ok(exec) => {
                     let _ = me.budget.set(exec.budget().clone());
                     Some(exec)

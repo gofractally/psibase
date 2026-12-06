@@ -228,7 +228,7 @@ impl Http {
                 // The first members are the node thread's own (as before
                 // phase 2); `server` is every other thread's.
                 format!(
-                    "{{\"requests\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"publicationsTaken\":{},\"headVersion\":{},\"server\":{},\"runPool\":{}}}",
+                    "{{\"requests\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"publicationsTaken\":{},\"headVersion\":{},\"nodeThread\":{},\"server\":{},\"runPool\":{}}}",
                     node.requests.get(),
                     stats.sections,
                     stats.locked_sections,
@@ -236,6 +236,7 @@ impl Http {
                     stats.direct_writes,
                     stats.publications,
                     node.system.shared_database.head_version(),
+                    node.work.json(),
                     thread_status.borrow().as_ref().map_or("null".to_string(), |s| s.json()),
                     node.run_pool_json()
                 )

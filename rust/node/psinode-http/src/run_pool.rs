@@ -521,7 +521,7 @@ impl Drop for RunPool {
 /// A worker's loop.
 fn runner(args: RunnerArgs) {
     args.shared.parking.attach();
-    let exec = match LocalExec::new(&args.local, args.usage.clone(), args.limits.clone(), &args.clock, args.number, true) {
+    let exec = match LocalExec::new(&args.local, args.usage.clone(), args.limits.clone(), &args.clock, args.number, true, args.executor.clone()) {
         Ok(exec) => {
             let _ = args.shared.budget.set(exec.budget().clone());
             let _ = args.started.send(Ok(()));

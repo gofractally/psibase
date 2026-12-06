@@ -473,6 +473,7 @@ fn find(node: &Node, key: u64) -> Option<Rc<HttpClientSocket>> {
 
 /// The reply has been read (C++ `do_read`'s handler).
 fn on_reply(node: &Rc<Node>, key: u64, endpoint: Option<SocketEndpoint>, reply: ClientReply) {
+    crate::node::NodeWork::count(&node.work.client_replies);
     let Some(socket) = find(node, key) else {
         return;
     };
@@ -491,6 +492,7 @@ fn on_reply(node: &Rc<Node>, key: u64, endpoint: Option<SocketEndpoint>, reply: 
 
 /// The connection failed (C++ `do_error`).
 fn on_error(node: &Rc<Node>, key: u64, what: &str, error: &str) {
+    crate::node::NodeWork::count(&node.work.client_replies);
     let Some(socket) = find(node, key) else {
         return;
     };

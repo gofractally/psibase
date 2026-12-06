@@ -97,8 +97,12 @@ fn a_query_runs_on_the_thread_that_owns_its_connection() {
     assert_eq!(node_thread(&node).0, before.0 + 1);
     assert_eq!(service(status, |s| &s.executed) - executed, 200);
 
-    // A request that writes node-local state is tried here, found to need
-    // the node thread, and answered by it as if it had gone there at once.
+    // A request that writes node-local state is served here too
+    // (gofractally/psibase#2277): this thread is the writer of the
+    // node-local databases from the request's first write, and what it
+    // wrote is published before the reply leaves. The node thread runs
+    // nothing of the request; it is told that the host configuration
+    // changed and reads it.
     let changed = node.get("x-admin", "/config").unwrap().text();
     let put = format!(
         "PUT /config HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{changed}",
@@ -106,9 +110,18 @@ fn a_query_runs_on_the_thread_that_owns_its_connection() {
         changed.len()
     );
     let needs = service(status, |s| &s.needs_node);
+    let to_node = service(status, |s| &s.to_node);
+    let node_requests = node_thread(&node).0;
+    let published = service(status, |s| &s.published_sections);
     let reply = node.exchange(put.as_bytes()).unwrap();
     assert_eq!(reply.status, 200, "{}", reply.text());
-    assert_eq!(service(status, |s| &s.needs_node), needs + 1);
+    assert_eq!(service(status, |s| &s.needs_node), needs);
+    assert_eq!(service(status, |s| &s.to_node), to_node);
+    assert!(service(status, |s| &s.published_sections) > published);
+    assert!(service(status, |s| &s.locked_sections) > 0);
+    assert_eq!(node_thread(&node).0, node_requests);
+    // The next request reads what was written, on whatever thread.
+    assert_eq!(node.get("x-admin", "/config").unwrap().text(), changed);
     assert_eq!(query(&node).text(), ANSWER);
 }
 

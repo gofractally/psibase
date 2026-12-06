@@ -1051,6 +1051,100 @@ does (the two that use sections, `HttpServer` and `RTransact`, do it in
 (`cpu-limit::getCpuTime` in every transfer), is in every comparison above
 and in `produce` against the C++ node.
 
+### HTTP off the node thread, stage 2 (2026-12-05; gofractally/psibase#2277, #2276)
+
+The owner's instruction: "all http needs to be off the main thread". The
+inventory, and how far this stage went (the order asked for was push first;
+the push needs the two foundations below, of which the first is built):
+
+| Path | Ran on | Runs now |
+|---|---|---|
+| a query answered inside its `serve` that writes nothing node-local | HTTP thread (phase 2) | unchanged |
+| a request answered inside its `serve` that **writes node-local rows** (x-admin `PUT /config`, sessions, sign-in rows, one-use rows, a service's cache) | tried on an HTTP thread, abandoned at the first write, run again whole on the node thread | **the HTTP thread or query worker that has it**; the node thread runs nothing of it |
+| the node being told that a row it acts on was written (run queue notification, host configuration, shutdown, `nextTransaction`) | inline, the writer was the node thread | a job of four flag bits posted by the thread that published; no service code |
+| `POST /push_transaction` (x-http, r-transact: stores the transaction, posts the run rows, keeps the socket) | node thread | **node thread still** |
+| taking run rows and giving them to workers | node thread | node thread still |
+| the continuation of a speculative or verify run (r-transact: records, removes the row, answers or queues) | node thread | **node thread still** |
+| `rpc` rows and the timer of the run queue | node thread | node thread still |
+| a request whose socket outlives its `serve` (deferred replies: x-signup `/finalise`, x-proxy, events), `socketOpen`, replies of outgoing requests | node thread | node thread still |
+| WebSocket upgrade, messages (`x-http::recv`), close | node thread | node thread still |
+| `/native/admin/*`, health routes | node thread | node thread still |
+| `nextTransaction`, `onTransaction`/`onBlock` callbacks into r-transact during block production, which answer `wait_for=applied/final` | node thread, inside block execution | node thread still (the service side is step 1 of #2277: `onResults`/`onFinal`) |
+| accept, TLS, parsing, building and writing the reply, the request log | HTTP threads (phase 2) | unchanged |
+
+**Built: the node-local databases are written from any thread, and the
+only lock is the engine's.** Every thread that executes services has an
+engine write session of its own (`psinode-storage`,
+`Database::start_thread_session`; it reads through the same session, so the
+slot arithmetic of the store's 64 sessions is unchanged). The node-local
+databases are under one top root (`LOCAL_ROOT_INDEX`; the choice is the
+function `local_root_of`, nothing else names the root). A section
+(`PSIBASE_SUBJECTIVE_TX`) reads what is published and takes nothing; **at
+its first write it opens the engine's transaction on that root**
+(`WriteSession::begin_local`) and is the root's one writer until its commit
+or abort. If somebody published between its start and its first write, its
+commit publishes nothing and answers `false`; the service's loop runs the
+section again, now as the writer from its start: this is what makes
+check-then-consume of a one-use row happen exactly once
+(`psinode-native/tests/threads.rs`,
+`sections_on_several_threads_lose_no_update_and_consume_a_one_use_row_once`:
+four threads and the node thread, 300 rounds, a persistent and a session
+database). Native code that writes one row takes the same transaction for
+that row. There is no mutex, flag or lock of the node's own around these
+databases any more (`WriteLock` is gone). The persistent pair is committed
+in the transaction; a section that changed only `session` /
+`nativeSession` gives the root up untouched (nothing is written to the
+store's root, nothing is flushed).
+
+**What the node thread can wait on.** Its own sections (r-transact's
+`next`, `onTrx`, `onBlock` in block production; continuations; its direct
+socket rows) wait at their first write while another thread is the root's
+writer. How long a thread holds the root:
+
+* a section on a run worker or in a continuation: from its first write to
+  its commit: service code only, including calls into other services
+  inside the section (about a fifth of the tree's 158 sections make one:
+  x-http `sendReply` / `setAutoClose`, x-run `post`, x-timer);
+* **a request on an HTTP thread: from its first node-local write to the end
+  of its run**, not to the end of the section. This is the price of
+  keeping "a run that cannot finish on its thread is run again whole on
+  the node thread" correct now that threads write: what the run writes is
+  kept in the thread (`SharedDatabase::begin_deferred`) and published in
+  one step when the run is the one whose reply is used, and dropped
+  otherwise. Bounded by the run's limit: the inline budget (4 ms) on a
+  service thread, `http-timeout` (or the client's hint) on a query worker,
+  and a module load or compile inside it counts. It goes away when sockets
+  can be used from any thread (no run is abandoned then, and each section
+  can publish for itself);
+* the engine's wait is a condition variable with a 50 ms bound per round
+  (`wait_for_root`), all roots share one "a writer ended" signal;
+* with a durable `database-sync`, the engine's transaction commit flushes
+  as the mode says; the node-local root was published without a flush
+  before (`set_root`). Default (`none`) is unaffected. Open question.
+
+**Read-your-write.** A thread publishes before its reply leaves, and every
+thread looks at the publication's version before each read: a request that
+follows the reply reads the row on whatever thread it lands.
+
+**Not built, in the order they should be:** (1) the socket set shared by
+threads (`Sockets` behind one lock, `Socket: Send + Sync`), which is what
+the push request, deferred replies, WebSockets and continuations on
+workers all need; (2) the run queue taken by the workers themselves;
+(3) `session` / `nativeSession` in process memory behind psitri's `adb`
+traits (the pin has the crate) instead of trees of the store; (4) native
+endpoints. **Every reader of the node-local databases reads a published
+snapshot without a lock** (a read outside a section, a section before its
+first write, the node thread's reads of socket and run rows): an in-memory
+store without snapshots would have such readers see uncommitted rows, or
+would put a lock on every request's read path.
+
+The node thread counts what it executes for HTTP, by kind
+(`/native/admin/rs/threads`, member `nodeThread`); the live phase
+`run-pool` reads it around a load of queries, writing requests and pushes
+while blocks are produced and fails if a query or a writing request ran on
+the node thread; what is still there (pushes, continuations) is counted
+and compared with what was sent.
+
 ### Adding a subsystem to the loop
 
 `run.rs` has the loop once; what runs beside it is a list.

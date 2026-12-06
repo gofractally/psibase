@@ -116,8 +116,60 @@ pub struct ShutdownArgs {
     pub soft: bool,
 }
 
+/// What the node thread executed on behalf of HTTP
+/// (gofractally/psibase#2277: all of it is to leave this thread). Plain
+/// cells: only the node thread writes them, and it is asked for them (the
+/// status target). A live test reads them around a load and fails when a
+/// kind that has left the thread is executed here again.
+#[derive(Default)]
+pub struct NodeWork {
+    /// Requests run here (`handle_request`), by why they came:
+    /// a pushed transaction,
+    pub pushes: Cell<u64>,
+    /// a native endpoint (`/native/`),
+    pub native: Cell<u64>,
+    /// a request that asks for an upgrade to a WebSocket,
+    pub upgrades: Cell<u64>,
+    /// and any other: one a thread began and could not finish (it opened
+    /// a connection, its socket outlived its run), or one of a server
+    /// without threads of its own.
+    pub other: Cell<u64>,
+    /// Continuations of posted runs (`run_done`).
+    pub continuations: Cell<u64>,
+    /// Posted runs and timers executed here whole.
+    pub runs: Cell<u64>,
+    /// Messages of WebSockets given to a service.
+    pub socket_messages: Cell<u64>,
+    /// Sockets whose close was run.
+    pub socket_closes: Cell<u64>,
+    /// Replies to and failures of a service's outgoing requests.
+    pub client_replies: Cell<u64>,
+}
+
+impl NodeWork {
+    pub(crate) fn count(counter: &Cell<u64>) {
+        counter.set(counter.get() + 1);
+    }
+    pub fn json(&self) -> String {
+        format!(
+            "{{\"pushes\":{},\"native\":{},\"upgrades\":{},\"other\":{},\"continuations\":{},\"runs\":{},\"socketMessages\":{},\"socketCloses\":{},\"clientReplies\":{}}}",
+            self.pushes.get(),
+            self.native.get(),
+            self.upgrades.get(),
+            self.other.get(),
+            self.continuations.get(),
+            self.runs.get(),
+            self.socket_messages.get(),
+            self.socket_closes.get(),
+            self.client_replies.get()
+        )
+    }
+}
+
 /// The state of the execution thread.
 pub struct Node {
+    /// On the node thread: what it executed on behalf of HTTP.
+    pub work: NodeWork,
     pub system: Rc<SystemContext>,
     pub sockets: Rc<Sockets>,
     pub writer: WriterPtr,
@@ -184,6 +236,10 @@ pub struct Node {
     /// what it cannot do fails with "needs the node thread"
     /// ([`Node::new_thread`]).
     pub thread: bool,
+    /// On a thread's node: the rows the node acts on that the run in hand
+    /// wrote (`DatabaseCallbacks` flags), until the run's writes are
+    /// published and the node thread is told ([`Node::apply_thread_flags`]).
+    thread_flags: Rc<Cell<psinode_native::db::CallbackFlags>>,
     this: Weak<Node>,
 }
 
@@ -258,6 +314,7 @@ impl Node {
             }
         };
         let node = Rc::new_cyclic(|this| Node {
+            work: NodeWork::default(),
             system,
             sockets,
             writer,
@@ -286,6 +343,7 @@ impl Node {
             next_deferred: Cell::new(0),
             logger,
             thread: false,
+            thread_flags: Rc::new(Cell::new(0)),
             this: this.clone(),
         });
         node.system
@@ -352,7 +410,9 @@ impl Node {
             status.startup = false;
             status.needgenesis = false;
         }
+        let thread_flags = Rc::new(Cell::new(0));
         let node = Rc::new_cyclic(|this| Node {
+            work: NodeWork::default(),
             system,
             sockets,
             writer,
@@ -381,12 +441,23 @@ impl Node {
             next_deferred: Cell::new(0),
             logger,
             thread: true,
+            thread_flags: thread_flags.clone(),
             this: this.clone(),
         });
         // An outgoing connection is the node thread's. (The handle in the
         // closure makes a cycle with the handle's own callbacks;
         // `shutdown_sockets` breaks it.)
+        // A row the node acts on, written by this thread: remembered, and
+        // the node thread told when the run's writes are published.
+        let flag = |bit: psinode_native::db::CallbackFlags| {
+            let flags = thread_flags.clone();
+            Some(Box::new(move || flags.set(flags.get() | bit)) as Box<dyn Fn()>)
+        };
         shared.set_callbacks(Some(Rc::new(DatabaseCallbacks {
+            next_transaction: flag(DatabaseCallbacks::NEXT_TRANSACTION_FLAG),
+            run_queue: flag(DatabaseCallbacks::RUN_QUEUE_FLAG),
+            host_config: flag(DatabaseCallbacks::HOST_CONFIG_FLAG),
+            shutdown: flag(DatabaseCallbacks::SHUTDOWN_FLAG),
             socket_open: Some(Box::new({
                 let shared = shared.clone();
                 move |_, _| Err(shared.set_needs_node_for("socketOpen").into())
@@ -437,6 +508,34 @@ impl Node {
             return Err(psinode_native::Error::msg("Failed to initialize database"));
         }
         Ok(())
+    }
+
+    /// On a thread's node: the flags of the rows written since the last
+    /// call.
+    pub(crate) fn take_thread_flags(&self) -> psinode_native::db::CallbackFlags {
+        self.thread_flags.replace(0)
+    }
+
+    /// On the node thread: another thread published rows the node acts on
+    /// (a job that thread posted). Nothing of the request that wrote them
+    /// runs here: the node looks at its run queue, reads the host
+    /// configuration or the shutdown request, tells the producer, as it
+    /// does when a service wrote them on this thread.
+    pub fn apply_thread_flags(&self, flags: psinode_native::db::CallbackFlags) {
+        if flags & DatabaseCallbacks::RUN_QUEUE_FLAG != 0 {
+            self.run_queue_notified.set(true);
+        }
+        if flags & DatabaseCallbacks::HOST_CONFIG_FLAG != 0 {
+            self.host_config_changed.set(true);
+        }
+        if flags & DatabaseCallbacks::SHUTDOWN_FLAG != 0 {
+            self.shutdown_changed.set(true);
+        }
+        if flags & DatabaseCallbacks::NEXT_TRANSACTION_FLAG != 0 {
+            if let Some(next_transaction) = &self.config.next_transaction {
+                next_transaction();
+            }
+        }
     }
 
     pub fn rc(&self) -> Rc<Node> {
@@ -681,6 +780,7 @@ impl Node {
         pool.returned(&done, self.system.shared_database.head_version());
         match done.result {
             Ok(result) => {
+                NodeWork::count(&self.work.continuations);
                 if let Err(e) = self.run_queue.finish(&self.system, &self.writer, &done.row, Some(result)) {
                     self.log(Level::Warning, &format!("run queue: {e}"));
                 }
@@ -726,7 +826,12 @@ impl Node {
                 }
                 Ok(Polled::Ran)
             }
-            other => self.run_queue.run_taken(&self.system, &self.writer, other),
+            other => {
+                if matches!(other, Taken::Run(_) | Taken::Timer(_)) {
+                    NodeWork::count(&self.work.runs);
+                }
+                self.run_queue.run_taken(&self.system, &self.writer, other)
+            }
         }
     }
 
