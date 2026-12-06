@@ -241,7 +241,7 @@ A standing permission, in full (`plugin/src/standing.rs`, the plugin's `standing
 
 Not built: a permission that follows the user to another browser. It would need a place to keep it that the user's devices share and nobody else reads.
 
-To try both ways as a visitor: `tools/tokens2-demo/demo-chain.sh` makes a local chain (its boot makes the network's token, PSI, bills in it, and starts whoever signs up with 100.0000 of it and fuel), and `tools/tokens2-demo/store.sh` puts a small store on it (`storeapp/`, about 150 lines an app can be read from: one link to `/invoice`, one to `/permission-request`, one call of `standing.pay`). `store-check.mjs` walks it in a browser.
+To try both ways as a visitor: `tools/tokens2-demo/demo-chain.sh` makes a local chain (its boot makes the network's token, PSI, bills in it, and gives whoever signs up fuel and sends them 100.0000 of it, which waits in their wallet until they accept PSI and claim it), and `tools/tokens2-demo/store.sh` puts a small store on it (`storeapp/`, about 150 lines an app can be read from: one link to `/invoice`, one to `/permission-request`, one call of `standing.pay`). `store-check.mjs` walks it in a browser.
 
 ## The action service's memory
 

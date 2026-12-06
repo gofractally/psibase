@@ -209,8 +209,10 @@ Who serves it today: `genesis` (PSI), the example issuers `fee-issuer`, `bk-issu
    be changed back (the page then offers Accept, which is `setState(ask)`). The other
    choice: not offered at all on this page, left to the wallet's token page.
 3. **Accept pairs no `setState`**: after accepting, payments wait to be claimed. The
-   other choice: Accept also lets payments land (`setState(accept)`), as the sign-up
-   does for PSI.
+   other choice: Accept also lets payments land (`setState(accept)`). (The sign-up did
+   that for PSI, as the account, until 6 December 2026; it accepts nothing for an account
+   now: a new account's welcome payment waits, and this page is one of the two places
+   where the account accepts PSI before claiming it in the wallet.)
 4. **The page is not shown to a visitor who is not signed in**: the node's gate sends
    every signed-out page load to sign in first. So a token's terms cannot be read
    before having an account. The other choice: the issuer makes its host public

@@ -9,7 +9,8 @@
 //!   given fuel, and the first producer a treasury;
 //! * the rest held here to fund new accounts: the node's sign-up service
 //!   creates an account and, in the same transaction, calls `welcome`, which
-//!   gives the account 100 PSI and a full buffer of fuel.
+//!   sends the account 100 PSI that wait for it (they are its own once it
+//!   has accepted PSI's terms and claimed them) and a full buffer of fuel.
 //!
 //! The setup runs once, from this package's scripts, each step as the
 //! service whose authority it needs. `start` is in the package's postboot
@@ -37,7 +38,9 @@ pub const SYMBOL_SALE_LENGTHS: std::ops::RangeInclusive<u8> = 3..=7;
 pub const SYMBOL_SALE_PRICE: u64 = 5 * PSI;
 pub const SYMBOL_SALE_TARGET: u32 = 24;
 
-/// What `welcome` gives a new account to spend. As fuel it gives one
+/// What `welcome` sends a new account to spend: it waits, held by this
+/// service for the account, until the account accepts PSI and claims it.
+/// As fuel it gives one
 /// standard resource buffer, whatever that costs at the time
 /// (`vserver.std_buffer_cost`): the pages refill an account's fuel from its
 /// balance when it is below a fifth of its buffer, so an account given less
@@ -76,7 +79,7 @@ pub mod service {
         producers::{self, Wrapper as Producers},
         symbol::Wrapper as Symbol,
         token_types::{Precision, Quantity},
-        tokens2::{Address, Wrapper as Tokens2, STATE_ACCEPT},
+        tokens2::{Address, Wrapper as Tokens2, FLAG_WAIT, STATE_ACCEPT},
         virtual_server::{fuel_address, Wrapper as VirtualServer},
     };
     use psibase::*;
@@ -195,7 +198,12 @@ pub mod service {
         }
         fuel(token, Accounts::SERVICE, ACCOUNTS_FUEL);
         if let Some(first) = producers.first() {
-            // The treasury lands in the producer's balance: it accepts the token.
+            // The treasury lands in the producer's balance: it accepts the
+            // token. This is an acceptance made AS another account, which
+            // `welcome` no longer makes for anybody: it is left here because
+            // the first producer is the network's own account, set up by
+            // the boot before anybody exists, and the treasury is the
+            // network's to place (gofractally/psibase#2404).
             Tokens2::call_from(*first).accept(token);
             Tokens2::call_from(*first).setState(token, STATE_ACCEPT);
             pay(token, Address::own(*first), TREASURY, "treasury");
@@ -254,14 +262,25 @@ pub mod service {
         SponsorTable::read().get_index_pk().get(&account).is_some()
     }
 
-    /// Funds an account the sender has just created: 100 PSI in its balance
-    /// and one standard resource buffer of fuel. For a sign-up sponsor, in the transaction that
-    /// creates the account.
+    /// Funds an account the sender has just created: 100 PSI that WAIT for
+    /// it, and one standard resource buffer of fuel. For a sign-up sponsor,
+    /// in the transaction that creates the account.
     ///
-    /// The PSI lands in the account's balance with nothing for its owner to
-    /// do: the account's state for PSI is set to accept, as the account,
-    /// before the transfer. (A transfer to a balance lands only if that
-    /// account accepts the token; otherwise it waits to be accepted.)
+    /// NOTHING IS ACCEPTED FOR THE ACCOUNT, and nothing lands in its
+    /// balance (gofractally/psibase#2404: nothing lands in an account's own
+    /// balance without that account's act, and holding a token means having
+    /// accepted its issuer's terms). The 100 PSI is a transfer that waits:
+    /// it sits at `{genesis, account, waiting}`, held by this service for
+    /// the account, until the account accepts PSI's terms (this service's
+    /// page `/token/psi/terms`, or the wallet's accept step) and takes it.
+    /// The account's own balance of PSI is 0 until then. As with every
+    /// transfer that waits, the sender (this service) may take it back
+    /// while it is unclaimed; no action of this service does.
+    ///
+    /// The fuel is held by `vserver` for the account (`{vserver, account,
+    /// fuel}`): a beneficiary need not have accepted a token for a trustee
+    /// to hold it for it, so the account can send transactions from its
+    /// first minute, the one that accepts PSI among them.
     ///
     /// The sponsor's own fuel is topped back up, so that it can go on
     /// creating accounts. When what this service holds does not cover all of
@@ -292,13 +311,20 @@ pub mod service {
             ));
         }
 
-        // The new account accepts the network's token (the network's own
-        // service agreeing to the network token's terms for an account it
-        // is creating: an acceptance, with its event), and lets payments
-        // land; then it is paid.
-        Tokens2::call_from(account).accept(token);
-        Tokens2::call_from(account).setState(token, STATE_ACCEPT);
-        pay(token, Address::own(account), WELCOME_BALANCE, "Welcome");
+        // The welcome payment WAITS, whatever the account's settings (the
+        // flag): this service accepts nothing as the account and sets
+        // nothing for it. The account claims it by its own two acts:
+        // accepting PSI, and the transfer out of the waiting address.
+        Tokens2::call().transfer(
+            token,
+            own(),
+            Address::own(account),
+            Quantity::new(WELCOME_BALANCE),
+            "Welcome".into(),
+            Vec::new(),
+            FLAG_WAIT,
+            0,
+        );
         fuel(token, account, welcome_fuel);
         fuel(token, sponsor, top_up);
     }

@@ -538,8 +538,10 @@ All **chosen, to confirm**.
     not hold or accept the token, so a new account's first transaction is payable with no
     claim. (Sign-up today: the sponsor calls `genesis.welcome`, which deposits the new
     account's fuel into exactly this address; that path needs no change. The welcome
-    balance it also pays lands because `welcome` accepts the token as the account first,
-    which is the account's act made for it by the network's own service.)
+    balance it also pays is a transfer that WAITS, held by genesis for the account:
+    `welcome` accepts nothing as the account, which accepts the token and claims the
+    payment itself. **owner**, 6 December 2026; before that `welcome` accepted the token
+    as the account, which no service may do for a user.)
   - Consumption is vserver's own withdrawal at settlement: one transfer per payer, its only
     entry into this service in a transaction. The check before the run reads that one row
     itself: one get, no action. It does so with its privilege (the platform lets no
@@ -674,10 +676,14 @@ it and goes on using it; the issuer's tool for that is the freeze, where it kept
 
 ### F. Funding a new account
 
-`genesis.welcome` accepts the network's token as the new account, by `accept` with its
-event, then sets its deposits to land, then pays the welcome balance: the network's
-service agreeing to the network token's terms for an account it is creating. Fuel needs no
-acceptance by the account: it is the beneficiary of billing's escrow, not a trustee.
+`genesis.welcome` accepts nothing for the new account and sets nothing for it (**owner**,
+6 December 2026: "how did I get any PSI *before* I agreed to its terms?"). It sends the
+welcome balance as a transfer with `WAIT`: the funds sit at `{genesis, account, waiting}`
+and the account's own balance is 0, with no row, until the account accepts the token (its
+issuer's terms page, or the wallet) and claims the payment by its own transfer. Genesis,
+as the sender, could take an unclaimed one back; nothing it has does (to decide). Fuel
+needs no acceptance by the account: it is the beneficiary of billing's escrow, not a
+trustee, so a new account transacts at once.
 Invite's deposits and holdings are in the invite service's namespace (it accepts the
 billing token when it opens its offers); an invited account holds nothing until it claims.
 

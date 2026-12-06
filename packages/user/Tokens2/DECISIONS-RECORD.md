@@ -151,11 +151,48 @@ callers' use of it), **large** (the storage layout or every caller).
     billing to one entry per transaction. The layout it reads is the token service's and
     is not checked across packages at build time; billing's chain tests hold it. Shows:
     every transaction. Reverse: small (one function).
-36. **`genesis.welcome` accepts the network token as the new account** (now by `accept`, then `setState`: entry 62; it called
-    `setState(accept)` as the account) before paying its welcome balance, as it did before.
-    Under the principle this is the network's service accepting the issuer's terms for the
-    account. Alternative: the welcome balance is held until the account claims it.
-    Reverse: small (one line), with the wallet then showing a payment to claim at sign-up.
+36. **REVERSED on 6 December 2026, by the owner. `genesis.welcome` accepts nothing for
+    the new account, and its welcome balance WAITS.**
+    *What stood here:* "`genesis.welcome` accepts the network token as the new account
+    (by `accept`, then `setState`: entry 62) before paying its welcome balance. Under the
+    principle this is the network's service accepting the issuer's terms for the account.
+    Alternative: the welcome balance is held until the account claims it."
+    *Why it was wrong,* in the owner's words, from his own new account on the demo chain:
+    "how did I get any PSI *before* I agreed to its terms? … my balances would be 0, my
+    beneficiary interests would be in trustee: genesis, beneficiary: newuser, amount 100
+    PSI". It broke the rule's first principle: nothing lands in an account's own balance
+    without that account's act, and holding a token means having accepted its issuer's
+    terms. An acceptance made AS the account by another service is not the account's.
+    *What is built now* (`Genesis/service/src/lib.rs`, `welcome`): no `accept`, no
+    `setState`. The 100 PSI is one transfer from genesis's balance to the account's own
+    balance with the flag `WAIT` and the memo "Welcome": it sits at `{genesis, account,
+    waiting, tag}` on the waiting terms (either party takes the whole of it). The
+    account's own PSI is 0 and it has no balance row until it accepts PSI (the issuer's
+    terms page `https://genesis.<network>/token/psi/terms`, or the wallet's accept step)
+    and claims the payment by its own transfer. `WAIT` is set so that a welcome never
+    lands by itself, whatever the account has set (a second welcome to an account that
+    takes PSI in automatically waits too). Fuel is as it was: `{vserver, account, 31}`,
+    held by vserver, which by the owner's decision 31 needs no acceptance by the
+    beneficiary; a new account sends billed transactions from its first minute, the one
+    that accepts PSI among them. The sponsor's accounting is unchanged (the payment has
+    left genesis's balance, so `get_remaining` falls by the same amount).
+    *Held by:* Genesis `a_new_account_is_funded_and_can_act`; the wallet's
+    `waitingToClaim` tests; browser steps `wallet.mjs` 0c and 0d, `terms.mjs` T3.
+    *Left as they are, and why:* the boot's treasury payment still accepts PSI as the
+    first producer (entry 62): the producers and `root` are the network's own accounts,
+    set up by the boot before anybody exists. `init_billing` (vserver), `Invite::
+    openDeposits`, the exchange's `list_token`, the escrow and the symbol service accept
+    for THEMSELVES, which is right. `Symbol.create` calls `tokens2.create` as its caller
+    (`call_as(sender)`), at that caller's own request in the same action: creating a
+    token opens its issuer's balance; reported, not changed.
+    *Open question (not built):* genesis is the trustee of every unclaimed welcome row,
+    and the rule lets a waiting transfer's sender take it back, whole, at any time until
+    it is claimed. No action of genesis does. Whether the network should take back
+    welcomes never claimed (after how long, by whose act: a producer's, anyone's after a
+    time, never) is the owner's to decide; until then each unclaimed sign-up is one row
+    in genesis's namespace, paid for by genesis as its writer, and 100 PSI out of the
+    funds for new accounts.
+    Reverse: small (the transfer's destination and two calls).
 37. **The differential test's baseline is re-pinned in the commit after the billing
     change**, since a commit cannot name its own hash.
 
@@ -350,10 +387,14 @@ cancel an issuance. What follows are the choices made in building and designing 
     `proxies`, `open-to-all` is `ACCEPT` absent from `may_proxy`, `holderAsks` is
     `onAccept` with the three outcomes: entries 70, 77, 78, 79. The on-chain issuer
     service is one of the example issuers of this branch (`TESTS.md`).
-62. **Callers:** `genesis.welcome` and the boot's treasury payment call `accept` then
-    `setState` as the account; `init_billing` and `Invite::openDeposits` call `accept`
-    before their offers; `symbol` asks `getToken(token).issuer` where it asked `nft`.
-    Reverse: small.
+62. **Callers:** the boot's treasury payment calls `accept` then `setState` as the first
+    producer; `init_billing` and `Invite::openDeposits` call `accept` before their offers;
+    `symbol` asks `getToken(token).issuer` where it asked `nft`. Reverse: small.
+    **AMENDED on 6 December 2026: `genesis.welcome` is no longer one of them.** It
+    called `accept` then `setState` as the NEW ACCOUNT; the owner reversed that (his
+    words and what is built: entry 36). A service accepting for itself stays; a service
+    accepting for a user is the fault that was removed. The treasury payment's
+    acceptance as the first producer is left: a network's own account, set up at boot.
 63. **The issuer's right to read (`issuer-sees-all`, 16):** given by `createWith` or
     never; `setTokenConf` refuses index 4 both ways ("this setting is fixed when the token
     is created"). To confirm: it cannot even be given up later (his word: non-revokable).
