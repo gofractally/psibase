@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""x-ipfs gives a file the id the IPFS tools give it (gofractally/psibase#2433).
+
+    xipfs-check.py [--quick]
+
+For every input of vectors.json and deep.json (whose ids two IPFS
+implementations computed: generate.mjs, generate-deep.mjs), the id that
+x-ipfs's uploader (packages/local/XIpfs/tools/upload.py) computes is the
+same. Nothing is uploaded and no node is needed: the inputs are made in
+memory, a part at a time.
+
+Also: the ids that x-ipfs's own test (packages/local/XIpfs/test/XIpfs-test.cpp)
+states for these inputs are in the two files, so that test and this one
+are about the same vectors.
+
+--quick leaves out the inputs of deep.json that are not zeros (they take
+most of a minute: 4096 different parts each).
+Exit 0: all the same.
+"""
+import json
+import os
+import re
+import sys
+
+here = os.path.dirname(os.path.abspath(__file__))
+xipfs = os.path.join(here, '..', '..', '..', 'local', 'XIpfs')
+sys.path.insert(0, os.path.join(xipfs, 'tools'))
+import upload  # noqa: E402
+
+quick = '--quick' in sys.argv[1:]
+failed = 0
+cases = [('pattern', v) for v in json.load(open(os.path.join(here, 'vectors.json')))['vectors']]
+cases += [(v['fill'], v) for v in json.load(open(os.path.join(here, 'deep.json')))['vectors']]
+known = set()
+for fill, v in cases:
+    known.add(v['cid'])
+    if quick and fill == 'pattern' and v['chunks'] > 4096:
+        print('skipped  %s:%d' % (fill, v['size']))
+        continue
+    source = upload.Input('%s:%d' % (fill, v['size']))
+    ours = upload.cid_text(upload.tree(source)[0])
+    same = ours == v['cid'] and source.parts == v['chunks']
+    print('%s  %s:%d (%d parts) %s' % ('same     ' if same else 'DIFFERENT', fill, v['size'], source.parts,
+                                         '' if same else 'x-ipfs %s, the IPFS tools %s' % (ours, v['cid'])))
+    failed += not same
+
+text = open(os.path.join(xipfs, 'test', 'XIpfs-test.cpp')).read()
+start = text.index('a file of more than 174 parts')
+stated = re.findall(r'cidToString\(cid\) == "(b[a-z2-7]+)"', text[start:])
+ok = len(stated) >= 2 and all(cid in known for cid in stated)
+print('%s  the %d ids XIpfs-test.cpp states for files in a tree are in the vectors' % ('same     ' if ok else 'DIFFERENT', len(stated)))
+failed += not ok
+sys.exit(1 if failed else 0)

@@ -59,6 +59,72 @@ namespace
       return {out.begin(), out.end()};
    }
 
+   // What a link of a file node is told about what is under it
+   struct Under
+   {
+      Cid           cid;
+      std::uint64_t size;   // bytes of the file
+      std::uint64_t tsize;  // bytes of every block, the nodes included
+   };
+
+   Under part(const std::vector<char>& data)
+   {
+      return {idOf(codecRaw, data), data.size(), data.size()};
+   }
+
+   // A file node as the IPFS tools write it: each link (its id, an empty
+   // name, the size of all under it), then the file's size and the size of
+   // the file under each link.
+   std::vector<char> fileNode(const std::vector<Under>& links,
+                              std::optional<std::uint64_t> statedSize = {})
+   {
+      std::vector<unsigned char> out;
+      std::uint64_t              size = 0;
+      for (const auto& link : links)
+      {
+         std::vector<unsigned char> inner;
+         auto                       id = cidBytes(link.cid);
+         field(inner, 1, id);
+         field(inner, 2, {});
+         writeVarint(inner, (3 << 3) | 0);
+         writeVarint(inner, link.tsize);
+         field(out, 2, inner);
+         size += link.size;
+      }
+      std::vector<unsigned char> fs;
+      writeVarint(fs, (1 << 3) | 0);
+      writeVarint(fs, static_cast<std::uint64_t>(UnixFsType::file));
+      writeVarint(fs, (3 << 3) | 0);
+      writeVarint(fs, statedSize.value_or(size));
+      for (const auto& link : links)
+      {
+         writeVarint(fs, (4 << 3) | 0);
+         writeVarint(fs, link.size);
+      }
+      field(out, 1, fs);
+      return {out.begin(), out.end()};
+   }
+
+   Under under(const std::vector<Under>& links, const std::vector<char>& bytes)
+   {
+      Under out{idOf(codecDagPb, bytes), 0, bytes.size()};
+      for (const auto& link : links)
+      {
+         out.size += link.size;
+         out.tsize += link.tsize;
+      }
+      return out;
+   }
+
+   // The inputs of packages/user/Ipfs/vectors/vectors.json
+   std::vector<char> pattern(std::uint64_t offset, std::size_t size)
+   {
+      std::vector<char> out(size);
+      for (std::size_t i = 0; i < size; ++i)
+         out[i] = static_cast<char>((static_cast<std::uint32_t>(offset + i) * 2654435761u) >> 24);
+      return out;
+   }
+
    struct Store
    {
       DefaultTestChain t;
@@ -247,4 +313,152 @@ TEST_CASE("x-ipfs: files and directories are served from the file store")
    CHECK(reply.status == HttpStatus::notFound);
    CHECK(std::string(reply.body.begin(), reply.body.end()).find(cidToString(absent)) !=
          std::string::npos);
+}
+
+// The ids here are those of packages/user/Ipfs/vectors (vectors.json, deep.json), which two
+// IPFS implementations computed; vectors/xipfs-check.py fails if they are not there.
+TEST_CASE("x-ipfs: a file of more than 174 parts is the tree the IPFS tools build")
+{
+   Store s;
+   // 175 MiB of the vectors' pattern: a root over a node of 174 parts and a node of one
+   const std::size_t  count = 175;
+   std::vector<Under> parts;
+   for (std::size_t i = 0; i < count; ++i)
+      parts.push_back(part(pattern(i * XIpfs::partSize, XIpfs::partSize)));
+   std::vector<Under> firstLinks(parts.begin(), parts.begin() + 174);
+   std::vector<Under> lastLinks(parts.begin() + 174, parts.end());
+   auto               firstNode = fileNode(firstLinks);
+   auto               lastNode  = fileNode(lastLinks);
+   std::vector<Under> rootLinks{under(firstLinks, firstNode), under(lastLinks, lastNode)};
+   auto               root = fileNode(rootLinks);
+   auto               cid  = idOf(codecDagPb, root);
+   CHECK(cidToString(cid) == "bafybeiclplpapfzw555wz7dk6n2iy2irhdn3ojcc4sh4sewo3ze6ts4kli");
+
+   auto base   = "/file/" + cidToString(cid);
+   auto textOf = [](const HttpReply& r) { return std::string(r.body.begin(), r.body.end()); };
+   auto put    = [&](std::size_t i)
+   {
+      return s.client().put<HttpReply>(base + "/" + std::to_string(i),
+                                       Bytes{pattern(i * XIpfs::partSize, XIpfs::partSize)});
+   };
+
+   // From the bottom up: a node is not taken before the nodes it links
+   CHECK(s.put(cid, root) == HttpStatus::badRequest);
+   CHECK(s.put(rootLinks[0].cid, firstNode) == HttpStatus::created);
+   CHECK(s.put(cid, root) == HttpStatus::badRequest);
+   CHECK(s.put(rootLinks[1].cid, lastNode) == HttpStatus::created);
+
+   // Nodes that are not the tools' tree
+   {
+      // the node that is not full is not the last
+      std::vector<Under> swapped{rootLinks[1], rootLinks[0]};
+      auto               bad = fileNode(swapped);
+      CHECK(s.put(idOf(codecDagPb, bad), bad) == HttpStatus::badRequest);
+      // a size that is not the size of what is under the node
+      bad = fileNode(rootLinks, 175 * XIpfs::partSize + 1);
+      CHECK(s.put(idOf(codecDagPb, bad), bad) == HttpStatus::badRequest);
+      // parts and nodes under one node
+      std::vector<Under> mixed{rootLinks[0], parts[174]};
+      bad = fileNode(mixed);
+      CHECK(s.put(idOf(codecDagPb, bad), bad) == HttpStatus::badRequest);
+      // more than 174 nodes under a node
+      std::vector<Under> many(175, rootLinks[0]);
+      bad = fileNode(many);
+      CHECK(s.put(idOf(codecDagPb, bad), bad) == HttpStatus::badRequest);
+   }
+
+   CHECK(s.put(cid, root) == HttpStatus::created);
+   CHECK(textOf(s.get(base)) == "0");
+   CHECK(put(1).status == HttpStatus::conflict);
+   CHECK(put(175).status == HttpStatus::badRequest);
+   for (std::size_t i = 0; i < count; ++i)
+   {
+      auto reply = put(i);
+      REQUIRE(reply.status == (i + 1 == count ? HttpStatus::created : HttpStatus::ok));
+      if (i == 173)
+      {
+         // the part after the last of the first node is the first of the second
+         CHECK(textOf(reply) == "174");
+         CHECK(s.client()
+                   .put<HttpReply>(base + "/174", Bytes{pattern(0, XIpfs::partSize)})
+                   .status == HttpStatus::badRequest);
+         CHECK(s.get("/ipfs/" + cidToString(cid)).status == HttpStatus::notFound);
+      }
+   }
+   CHECK(textOf(s.get(base)) == "complete");
+
+   // Served as one file; a range across the two nodes
+   const std::uint64_t edge = 174 * XIpfs::partSize;
+   auto range = s.t.http(XIpfs::service, {{"Range", "bytes=" + std::to_string(edge - 2) + "-" +
+                                                        std::to_string(edge + 1)}})
+                    .get<HttpReply>("/ipfs/" + cidToString(cid));
+   CHECK(range.status == HttpStatus::partialContent);
+   CHECK(range.body == pattern(edge - 2, 4));
+   CHECK(s.header(range, "content-range") ==
+         "bytes " + std::to_string(edge - 2) + "-" + std::to_string(edge + 1) + "/183500800");
+
+   // A file's root that links more than 174 parts itself: the ids this service gave
+   // such files before it knew the tree are still taken
+   auto flat = fileNode(parts);
+   CHECK(s.put(idOf(codecDagPb, flat), flat) == HttpStatus::created);
+   CHECK(textOf(s.get("/file/" + cidToString(idOf(codecDagPb, flat)))) == "0");
+   // ... but not under another node
+   std::vector<Under> over{under(parts, flat)};
+   auto               bad = fileNode(over);
+   CHECK(s.put(idOf(codecDagPb, bad), bad) == HttpStatus::badRequest);
+}
+
+TEST_CASE("x-ipfs: a tree of three levels, and no more than four")
+{
+   Store s;
+   // 174 x 174 + 1 parts of zeros: every full node of a level is the same block
+   std::vector<char>  zeros(XIpfs::partSize, 0);
+   auto               chunk = part(zeros);
+   std::vector<Under> links(174, chunk);
+   auto               full1Bytes = fileNode(links);
+   auto               full1      = under(links, full1Bytes);
+   std::vector<Under> oneLink{chunk};
+   auto               one1Bytes = fileNode(oneLink);
+   auto               one1      = under(oneLink, one1Bytes);
+   std::vector<Under> full2Links(174, full1);
+   auto               full2Bytes = fileNode(full2Links);
+   auto               full2      = under(full2Links, full2Bytes);
+   std::vector<Under> one2Links{one1};
+   auto               one2Bytes = fileNode(one2Links);
+   auto               one2      = under(one2Links, one2Bytes);
+   std::vector<Under> rootLinks{full2, one2};
+   auto               root = fileNode(rootLinks);
+   auto               cid  = idOf(codecDagPb, root);
+   CHECK(cidToString(cid) == "bafybeiccz663prmzey7cnrrtlkw4lb3bg4odescj3vczpatmwcjmiuntve");
+
+   CHECK(s.put(full1.cid, full1Bytes) == HttpStatus::created);
+   CHECK(s.put(one1.cid, one1Bytes) == HttpStatus::created);
+   CHECK(s.put(full2.cid, full2Bytes) == HttpStatus::created);
+   CHECK(s.put(one2.cid, one2Bytes) == HttpStatus::created);
+   CHECK(s.put(cid, root) == HttpStatus::created);
+
+   auto base   = "/file/" + cidToString(cid);
+   auto textOf = [](const HttpReply& r) { return std::string(r.body.begin(), r.body.end()); };
+   CHECK(textOf(s.get(base)) == "0");
+   // parts are found through the levels: the last one, and none after it
+   CHECK(s.client().put<HttpReply>(base + "/30276", Bytes{zeros}).status == HttpStatus::conflict);
+   CHECK(s.client().put<HttpReply>(base + "/30277", Bytes{zeros}).status == HttpStatus::badRequest);
+   auto reply = s.client().put<HttpReply>(base + "/0", Bytes{zeros});
+   CHECK(reply.status == HttpStatus::ok);
+   CHECK(textOf(reply) == "1");
+   CHECK(s.client().put<HttpReply>(base + "/1", Bytes{std::vector<char>(XIpfs::partSize, 1)}).status ==
+         HttpStatus::badRequest);
+
+   // Four levels are taken, five are not
+   std::vector<Under> full3Links(174, full2);
+   auto               full3Bytes = fileNode(full3Links);
+   auto               full3      = under(full3Links, full3Bytes);
+   CHECK(s.put(full3.cid, full3Bytes) == HttpStatus::created);
+   std::vector<Under> full4Links(174, full3);
+   auto               full4Bytes = fileNode(full4Links);
+   auto               full4      = under(full4Links, full4Bytes);
+   CHECK(s.put(full4.cid, full4Bytes) == HttpStatus::created);
+   std::vector<Under> fiveLinks{full4};
+   auto               five = fileNode(fiveLinks);
+   CHECK(s.put(idOf(codecDagPb, five), five) == HttpStatus::badRequest);
 }

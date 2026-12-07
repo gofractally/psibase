@@ -186,27 +186,122 @@ namespace
       return fileRead(nameOf('n', cid.digest), 0, XIpfs::maxNodeSize);
    }
 
-   // A larger file's root node: its parts, each `partSize` but the last.
-   struct Parts
+   // A larger file is a tree, as the IPFS tools build it: a node of depth 1
+   // links the file's parts (raw blocks, each `partSize` but the last); a
+   // deeper node links 1 to `maxLinks` nodes of the depth below, every one
+   // but the last full. A node of depth 1 that is a file's root may link
+   // any number of parts: that is how this service knew files of more than
+   // `maxLinks` parts before, and those ids go on working.
+   struct Shape
    {
-      std::vector<Link> links;
-      std::uint64_t     size = 0;
+      unsigned      depth = 1;
+      std::uint64_t size  = 0;  // the file's bytes
+      std::uint64_t parts = 0;
    };
-   std::optional<Parts> partsOf(const Node& node, const UnixFs& fs)
+
+   // The parts under a full node of this depth
+   std::uint64_t fullParts(unsigned depth)
    {
-      if (fs.type != UnixFsType::file || node.links.empty())
-         return std::nullopt;
-      Parts parts{.links = node.links};
-      for (std::size_t i = 0; i < parts.links.size(); ++i)
+      std::uint64_t n = 1;
+      while (depth--)
+         n *= XIpfs::maxLinks;
+      return n;
+   }
+
+   bool linksParts(const Node& node)
+   {
+      return !node.links.empty() && node.links.front().cid.codec == codecRaw;
+   }
+
+   std::optional<Shape> shapeOfParts(const Node& node)
+   {
+      Shape shape{.parts = node.links.size()};
+      for (std::size_t i = 0; i < node.links.size(); ++i)
       {
-         const auto& link = parts.links[i];
-         bool        last = i + 1 == parts.links.size();
+         const auto& link = node.links[i];
+         bool        last = i + 1 == node.links.size();
          if (link.cid.codec != codecRaw || link.size == 0 || link.size > XIpfs::partSize ||
              (!last && link.size != XIpfs::partSize))
             return std::nullopt;
-         parts.size += link.size;
+         shape.size += link.size;
       }
-      return parts;
+      return shape;
+   }
+
+   // The shape of a file node that is stored. A stored node was checked
+   // when it was stored (`faultOfFileNode`), so the size a node over nodes
+   // states is the size of what is under it: one node is read for each
+   // level, however large the file.
+   std::optional<Shape> shapeOf(const Node& node, const UnixFs& fs, unsigned limit = XIpfs::maxDepth)
+   {
+      if (fs.type != UnixFsType::file || node.links.empty() || limit == 0)
+         return std::nullopt;
+      if (linksParts(node))
+         return shapeOfParts(node);
+      if (!fs.fileSize || *fs.fileSize == 0 || node.links.front().cid.codec != codecDagPb)
+         return std::nullopt;
+      auto block = loadNode(node.links.front().cid);
+      auto child = block ? parseDagPb(bytesOf(*block)) : std::nullopt;
+      auto below = child ? parseUnixFs(child->data) : std::nullopt;
+      auto first = below ? shapeOf(*child, *below, limit - 1) : std::nullopt;
+      if (!first)
+         return std::nullopt;
+      return Shape{.depth = first->depth + 1,
+                   .size  = *fs.fileSize,
+                   .parts = (*fs.fileSize + XIpfs::partSize - 1) / XIpfs::partSize};
+   }
+
+   // Why a file node with links may not be stored; null: it may.
+   const char* faultOfFileNode(const Node& node, const UnixFs& fs)
+   {
+      if (linksParts(node))
+         return shapeOfParts(node) ? nullptr
+                                   : "this node stores files in parts of exactly 1 MiB (the last "
+                                     "may be shorter), each a raw block";
+      if (node.links.size() > XIpfs::maxLinks)
+         return "a node over nodes has at most 174 links";
+      Shape all{.depth = 0};
+      for (std::size_t i = 0; i < node.links.size(); ++i)
+      {
+         const auto& link = node.links[i];
+         if (link.cid.codec != codecDagPb)
+            return "a file node links parts or nodes, not both";
+         auto block = loadNode(link.cid);
+         if (!block)
+            return "upload the nodes under this node first";
+         auto child = parseDagPb(bytesOf(*block));
+         auto below = child ? parseUnixFs(child->data) : std::nullopt;
+         auto shape = below ? shapeOf(*child, *below, XIpfs::maxDepth - 1) : std::nullopt;
+         if (!shape)
+            return "a node under this node is not a file in parts, or the tree is too deep";
+         if (i == 0)
+            all.depth = shape->depth;
+         auto full = fullParts(shape->depth);
+         bool last = i + 1 == node.links.size();
+         if (shape->depth != all.depth || child->links.size() > XIpfs::maxLinks ||
+             shape->parts > full ||
+             (!last && (shape->parts != full || shape->size != full * XIpfs::partSize)))
+            return "the nodes under a node are of one depth, with at most 174 links each, and "
+                   "every one but the last is full";
+         all.size += shape->size;
+         all.parts += shape->parts;
+      }
+      if (fs.fileSize != all.size)
+         return "the size the node states is not the size of what is under it";
+      return nullptr;
+   }
+
+   // Part `index` of the file under a stored node of this depth.
+   std::optional<Link> partOf(const Node& node, unsigned depth, std::uint64_t index)
+   {
+      if (depth <= 1)
+         return index < node.links.size() ? std::optional{node.links[index]} : std::nullopt;
+      auto under = fullParts(depth - 1);
+      if (index / under >= node.links.size())
+         return std::nullopt;
+      auto block = loadNode(node.links[index / under].cid);
+      auto child = block ? parseDagPb(bytesOf(*block)) : std::nullopt;
+      return child ? partOf(*child, depth - 1, index % under) : std::nullopt;
    }
 
    bool mayStore(const HttpRequest& req, std::optional<std::int32_t> socket)
@@ -262,17 +357,16 @@ namespace
       if (cid->codec == codecDagPb)
       {
          // A node has to be one this service can serve from: a directory, a
-         // small file, or the list of a larger file's parts.
+         // small file, or a node of a larger file's tree.
          auto node = parseDagPb(bytesOf(req.body));
          auto fs   = node ? parseUnixFs(node->data) : std::nullopt;
          if (!fs)
             return text(HttpStatus::badRequest, "not a file or directory node");
          if (fs->type == UnixFsType::hamtShard)
             return text(HttpStatus::badRequest, "very large directories are not supported");
-         if (fs->type == UnixFsType::file && !node->links.empty() && !partsOf(*node, *fs))
-            return text(HttpStatus::badRequest,
-                        "this node stores files in parts of exactly 1 MiB (the last may be "
-                        "shorter), each a raw block");
+         if (fs->type == UnixFsType::file && !node->links.empty())
+            if (auto fault = faultOfFileNode(*node, *fs))
+               return text(HttpStatus::badRequest, fault);
       }
       bool existed = fileSize(name).has_value();
       if (!existed && !storeWhole(name, cid->digest, req.body))
@@ -294,7 +388,7 @@ namespace
          return text(HttpStatus::notFound, "upload the file's root node first");
       auto node  = parseDagPb(bytesOf(*block));
       auto fs    = node ? parseUnixFs(node->data) : std::nullopt;
-      auto parts = fs ? partsOf(*node, *fs) : std::nullopt;
+      auto parts = fs ? shapeOf(*node, *fs) : std::nullopt;
       if (!parts)
          return text(HttpStatus::badRequest, "not a file in parts");
 
@@ -303,7 +397,7 @@ namespace
       auto done    = fileSize(final_).has_value();
       auto have    = done ? parts->size : fileSize(pending, true).value_or(0);
       // Whole parts only: a part that was cut short is written again.
-      auto next = static_cast<std::size_t>(have / XIpfs::partSize);
+      auto next = have / XIpfs::partSize;
 
       if (slash == std::string_view::npos)
       {
@@ -318,11 +412,11 @@ namespace
       if (done)
          return text(HttpStatus::ok, "complete");
 
-      std::size_t index{};
+      std::uint64_t index{};
       auto        indexText   = rest.substr(slash + 1);
       auto [end, ec]          = std::from_chars(indexText.data(), indexText.data() + indexText.size(), index);
       if (ec != std::errc{} || end != indexText.data() + indexText.size() ||
-          index >= parts->links.size())
+          index >= parts->parts)
          return text(HttpStatus::badRequest, "no such part");
       if (have % XIpfs::partSize != 0)
       {
@@ -332,13 +426,15 @@ namespace
       }
       if (index != next)
          return text(HttpStatus::conflict, std::to_string(next));
-      const auto& link = parts->links[index];
-      if (req.body.size() != link.size ||
-          sha256(req.body.data(), req.body.size()) != link.cid.digest)
+      auto link = partOf(*node, parts->depth, index);
+      if (!link)
+         return text(HttpStatus::notFound, "a node of this file is missing");
+      if (req.body.size() != link->size ||
+          sha256(req.body.data(), req.body.size()) != link->cid.digest)
          return text(HttpStatus::badRequest, "the bytes do not match this part's content id");
       if (!fileAppend(pending, req.body))
          return text(HttpStatus::internalServerError, "could not store the part");
-      if (index + 1 == parts->links.size())
+      if (index + 1 == parts->parts)
       {
          if (!fileCommit(pending, final_))
             return text(HttpStatus::internalServerError, "could not finish the file");
@@ -394,7 +490,7 @@ namespace
                                                    : std::vector<char>(fs->data.begin(), fs->data.end()),
                                 .headers     = std::move(headers)};
             }
-            auto parts = partsOf(*node, *fs);
+            auto parts = shapeOf(*node, *fs);
             auto file  = nameOf('f', current.digest);
             if (!parts || fileSize(file) != parts->size)
                return text(HttpStatus::notFound,
