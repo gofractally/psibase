@@ -70,6 +70,11 @@ impl FeesOwed {
     }
 }
 
+/// The net change of objective state: added less removed.
+pub fn objective_net(usage: &StorageUsage) -> i128 {
+    usage.objectiveAdded as i128 - usage.objectiveRemoved as i128
+}
+
 /// THE ONE STORAGE SETTLEMENT OF A TRANSACTION (gofractally/psibase#2437).
 ///
 /// `storage` is what the transaction's own actions stored and `system`
@@ -98,9 +103,9 @@ pub fn settle_storage(storage: &StorageUsage, system: &StorageUsage) {
     };
     let before = pricing.remaining_capacity;
     let payer = BillingConfig::get_enabled().and_then(|_| billable::billed());
-    let net = storage.objective_net();
+    let net = objective_net(storage);
     let Some((user, sub)) = payer else {
-        pricing.account(net + system.objective_net());
+        pricing.account(net + objective_net(system));
         if pricing.remaining_capacity != before {
             pricing.put();
         }
@@ -117,7 +122,7 @@ pub fn settle_storage(storage: &StorageUsage, system: &StorageUsage) {
     } else {
         (0, None)
     };
-    pricing.account(system.objective_net());
+    pricing.account(objective_net(system));
     if pricing.remaining_capacity != before {
         // [DB WRITE] No allocation: the row exists and its fields are
         // fixed-size. (And it is written after the reading `Transact`

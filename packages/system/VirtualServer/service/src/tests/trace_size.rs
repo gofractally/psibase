@@ -2,9 +2,9 @@
 //! movements settling it makes (gofractally/psibase#2315, #2325).
 //!
 //! The trace of a transaction holds one entry for every call a service
-//! makes. Billing adds calls: the node tells `transact` of every database
-//! write (`kvNotify`), which tells this service (`useDiskSys`); and
-//! settlement moves tokens. This prints where the entries and the bytes are,
+//! makes. Billing adds calls: `transact` names the payer, charges
+//! bandwidth and CPU and settles (a write is no call:
+//! gofractally/psibase#2437); and settlement may move tokens. This prints where the entries and the bytes are,
 //! for one plain transfer with billing off and with it on, and holds the
 //! number of token movements to what the design says: one per payer.
 

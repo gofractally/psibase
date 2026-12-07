@@ -700,8 +700,20 @@ impl Chain {
         ChainEmptyResult { trace }.get()
     }
 
-    /// Total database usage footprint in bytes
+    /// Total database usage footprint in bytes: every row's key and value
     pub fn database_usage(&self, db: DbId) -> u64 {
+        self.database_usage_as(db, |key, value| (key + value) as u64)
+    }
+
+    /// What every row of a database is billed as, in all
+    /// (`ConfigRow::storage_cost`, gofractally/psibase#2437): what the
+    /// node's storage counters add up to for the rows that are there.
+    pub fn database_storage_cost(&self, db: DbId, config: &crate::ConfigRow) -> u64 {
+        self.database_usage_as(db, |key, value| config.storage_cost(key, value))
+    }
+
+    /// The sum over every row of a database of `row(key size, value size)`
+    pub fn database_usage_as(&self, db: DbId, row: impl Fn(usize, usize) -> u64) -> u64 {
         let mut total: u64 = 0;
         let mut key: Vec<u8> = Vec::new();
         loop {
@@ -717,7 +729,7 @@ impl Chain {
                 tester_raw::getKey(key.as_mut_ptr(), key_size);
                 key.set_len(key_size as usize);
             }
-            total += key_size as u64 + value_size as u64;
+            total += row(key_size as usize, value_size as usize);
             key.push(0); // advance the cursor past the matched key
         }
         total

@@ -4,9 +4,8 @@
 //! The limits are set by `transact`'s own actions, and nobody but the
 //! producers acts for `transact`: a staged transaction, the producers'
 //! authority (here also with a producer whose own authority is delegated to
-//! another account), the setter, and the write of the row, which when the
-//! row grows is three calls more (`kvNotify`, its call to this service, and
-//! the `kvNotify` of this service's own write). That path has a depth and
+//! another account), the setter, and the write of the row (which is not a
+//! call: gofractally/psibase#2437). That path has a depth and
 //! opens services like any other, so a
 //! limit below what it needs could never be raised again. The floors of the
 //! limits (`ConfigRow::CALL_DEPTH_FLOOR`, `SERVICES_PER_TRANSACTION_FLOOR`)
@@ -204,16 +203,14 @@ fn the_producers_set_the_call_limits_with_billing_on(chain: psibase::Chain) -> R
 
 /// How deep a service's own calls may go on a chain with this service, as
 /// numbers. A service's first action runs at call depth 1 and nest(n)'s
-/// bottom at n + 1. A write is a call one level below the service that
-/// writes (`kvNotify`). A write that changes how much the account stores
-/// goes two levels further: `kvNotify` calls this service (`useDiskSys`),
-/// and this service's own write is a `kvNotify` again. So a write that
-/// leaves a row its size is applied down to depth 13, and one that makes a
-/// row down to depth 11: three levels below the service that writes. That
-/// is the same with billing on and off: the resource service counts
-/// storage either way, and billing only decides who is charged.
+/// bottom at n + 1. A WRITE IS NOT A CALL (gofractally/psibase#2437): the
+/// node counts what a write stores and tells nobody, so a service may
+/// write at the deepest call there is, whether the write makes a row or
+/// leaves one its size, and nothing is called below it. (Before, a write
+/// that made a row needed three levels below the service that wrote.)
+/// That is the same with billing on and off.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn a_write_that_makes_a_row_is_three_calls_deep(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_write_costs_no_call_depth(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let data = std::env::var("PSIBASE_DATADIR").expect("PSIBASE_DATADIR");
     let code = std::fs::read(format!("{data}/../../Nest.wasm")).expect("Nest.wasm, built with the tree's tests");
@@ -266,24 +263,19 @@ fn a_write_that_makes_a_row_is_three_calls_deep(chain: psibase::Chain) -> Result
         let bottom = depth_of(&trace, service, method!("nest")).unwrap();
         (bottom, error.is_none(), path[(bottom as usize + 1).min(path.len())..].to_vec())
     };
-    // What a write that makes a row calls, one inside another: the node
-    // tells the transaction service, which tells this service, whose own
-    // write the node tells the transaction service of.
-    let below: Vec<String> =
-        ["transact::kvnotify", "vserver::usedisksys", "transact::kvnotify"].map(String::from).to_vec();
+    // What a write that makes a row calls: nothing.
+    let below: Vec<String> = vec![];
 
-    assert_eq!(deepest(&chain), 12);
-    assert_eq!(first_write(&chain, fresh[0], 10), (11, true, below.clone()));
-    assert_eq!(first_write(&chain, fresh[1], 11).1, false);
-    assert_eq!(first_write(&chain, fresh[2], 12).1, false);
+    assert_eq!(deepest(&chain), 13);
+    assert_eq!(first_write(&chain, fresh[0], 13), (14, true, below.clone()));
+    assert_eq!(first_write(&chain, fresh[1], 14).1, false);
 
     billing_on(&chain, token);
     chain.finish_block();
-    // A write that leaves the row its size: as before
-    assert_eq!(deepest(&chain), 12);
-    // One that makes a row: a level less
-    assert_eq!(first_write(&chain, fresh[3], 10), (11, true, below.clone()));
-    assert_eq!(first_write(&chain, fresh[4], 11).1, false);
-    assert_eq!(first_write(&chain, fresh[5], 12).1, false);
+    // A write that leaves the row its size, and one that makes a row: the
+    // same.
+    assert_eq!(deepest(&chain), 13);
+    assert_eq!(first_write(&chain, fresh[3], 13), (14, true, below.clone()));
+    assert_eq!(first_write(&chain, fresh[4], 14).1, false);
     Ok(())
 }

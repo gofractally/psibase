@@ -84,42 +84,9 @@ pub(super) fn holds_what_it_owes(chain: &Chain, token: TID) -> bool {
     held == credits + collateral + fees
 }
 
-/// The `useDiskSys` notifications of a transaction that came after it was
-/// settled (`finishTx`), each with the account it was attributed to.
-fn writes_after_settlement(trace: &TransactionTrace) -> Vec<(AccountNumber, i64)> {
-    fn walk(atrace: &ActionTrace, settled: &mut bool, writes: &mut Vec<(AccountNumber, i64)>) {
-        let action = &atrace.action;
-        if action.service == Wrapper::SERVICE {
-            if action.method == psibase::MethodNumber::from("finishTx") {
-                // What settlement itself writes is inside it; what follows
-                // is after it.
-                for inner in &atrace.inner_traces {
-                    if let InnerTraceEnum::ActionTrace(child) = &inner.inner {
-                        walk(child, settled, writes);
-                    }
-                }
-                *settled = true;
-                return;
-            }
-            if *settled && action.method == psibase::MethodNumber::from("useDiskSys") {
-                let args =
-                    psio::from_pssz::<crate::action_structs::useDiskSys>(&action.rawData).unwrap();
-                writes.push((args.user, args.amount_bytes));
-            }
-        }
-        for inner in &atrace.inner_traces {
-            if let InnerTraceEnum::ActionTrace(child) = &inner.inner {
-                walk(child, settled, writes);
-            }
-        }
-    }
-    let (mut settled, mut writes) = (false, Vec::new());
-    for atrace in &trace.action_traces {
-        walk(atrace, &mut settled, &mut writes);
-    }
-    assert!(settled, "the transaction was not settled");
-    writes
-}
+/// Bytes of storage that cost more than the floor (which is what a large
+/// transaction costs): for a payer that cannot pay.
+const BIG_WRITE: u64 = 64_000_000;
 
 /// How many times a transaction was settled.
 fn settlements(trace: &TransactionTrace) -> usize {
@@ -354,7 +321,7 @@ fn the_escrow_is_taken_exactly_when_the_credit_runs_out(chain: Chain) -> Result<
 
 // AN ACCOUNT WITH NOTHING is refused before its transaction runs, and
 // leaves nothing behind: no credit row.
-#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn a_transaction_nothing_can_pay_for_is_refused(chain: Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let (alice, bob) = (account!("alice"), account!("bob"));
@@ -371,16 +338,13 @@ fn a_transaction_nothing_can_pay_for_is_refused(chain: Chain) -> Result<(), psib
     assert_eq!(escrow_balance(&chain, token, fuel_address(alice, None)), 1);
     assert!(credit_row(&chain, alice, None).is_none());
 
-    // Disk is charged while services run, where no escrow can be looked
-    // at: a write she cannot pay for is refused when the transaction is
-    // settled.
+    // Storage is charged once, when the transaction is settled: what she
+    // cannot pay for is refused there, and nothing of it stays.
     let floor = floor(&chain);
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, floor).get()?;
-    let big = chain
-        .propose::<Wrapper>(PRODUCER_ACCOUNT, psibase::services::transact::SERVICE)
-        .useDiskSys(alice, DbId::Service, 1_000_000_000);
-    assert_eq!(refused_at(&big.trace), "finishtx");
-    assert_error(big, "alice has insufficient resource balance");
+    let big = super::helpers::store(&chain, alice, 1, BIG_WRITE);
+    assert_eq!(refused_at(&big), "finishtx");
+    assert!(big.error_text().unwrap().contains("alice has insufficient resource balance"), "{:?}", big.error_text());
     assert_eq!(escrow_balance(&chain, token, fuel_address(alice, None)), floor + 1);
     assert!(holds_what_it_owes(&chain, token));
     Ok(())
@@ -390,7 +354,7 @@ fn a_transaction_nothing_can_pay_for_is_refused(chain: Chain) -> Result<(), psib
 // alone for every transaction, with the cost and the credit that remains.
 // Nothing is kept unless the account asked for it: then a history event
 // as well, which it pays for. An account may ask for no event at all.
-#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let (alice, bob) = (account!("alice"), account!("bob"));
@@ -420,11 +384,12 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
         assert_eq!(told.credit, now);
         assert_eq!(told.cost, (credit - now) as i64);
         assert!(told.cost > 0 && told.net_bytes > 0 && told.cpu_ns > 0);
-        // A transfer between rows that exist writes the transaction's
-        // record and nothing else.
-        assert_eq!(told.disk_bytes, 92);
+        // A transfer between rows that exist stores nothing of the
+        // payer's: the transaction's record is the system's
+        // (gofractally/psibase#2437).
+        assert_eq!((told.disk_bytes, told.disk_added, told.disk_removed), (0, 0, 0));
         // What each resource cost, and nothing besides.
-        assert!(told.net_cost > 0 && told.cpu_cost > 0 && told.disk_cost > 0);
+        assert!(told.net_cost > 0 && told.cpu_cost > 0 && told.disk_cost == 0);
         assert_eq!(told.cost, (told.net_cost + told.cpu_cost) as i64 + told.disk_cost);
         credit = now;
     }
@@ -436,24 +401,25 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     let buffer = crate::tables::tables::BufferConfig { threshold_percent: 0, capacity: 0 };
     Wrapper::push_from(&chain, alice).conf_buffer(Some(buffer)).get()?;
     let wrote = billing_events(&chain).ui[0].1;
-    assert!(wrote.disk_bytes > 92, "{wrote:?}");
+    assert_eq!((wrote.disk_bytes, wrote.disk_added), (256, 256), "{wrote:?}");
+    assert!(wrote.disk_cost > 0);
     Wrapper::push_from(&chain, alice).conf_buffer(None).get()?;
     let freed = billing_events(&chain).ui[0].1;
-    assert_eq!(freed.disk_bytes, 2 * 92 - wrote.disk_bytes, "{freed:?}");
-    assert!(freed.disk_cost < wrote.disk_cost);
+    assert_eq!((freed.disk_bytes, freed.disk_removed), (-256, 256), "{freed:?}");
+    assert!(freed.disk_cost < 0);
     // An account refunded more than it is charged is told a negative cost,
-    // and its credit grows. (The node's notice of freed bytes, sent here by
-    // a transaction of the producer's: alice is told of her part of it.)
+    // and its credit grows: she stores a large row, and then removes it.
+    let stored = super::helpers::store(&chain, alice, 1, 400_000);
+    assert!(stored.error.is_none(), "{:?}", stored.error_text());
+    billing_events(&chain);
     let credit = credit_of(&chain, alice, None);
-    chain
-        .propose::<Wrapper>(PRODUCER_ACCOUNT, psibase::services::transact::SERVICE)
-        .useDiskSys(alice, DbId::Service, -400)
-        .get()?;
+    let removed = super::helpers::unstore(&chain, alice, 1, 1);
+    assert!(removed.error.is_none(), "{:?}", removed.error_text());
     let events = billing_events(&chain);
     let told = events.ui.iter().find(|(readers, _)| readers == &vec![alice]).expect("alice's").1;
-    assert!(events.ui.iter().any(|(readers, _)| readers == &vec![PRODUCER_ACCOUNT]));
-    assert_eq!(told.disk_bytes, -400);
-    assert!(told.cost < 0 && told.cost == told.disk_cost, "{told:?}");
+    assert_eq!(told.disk_bytes, -400_000);
+    assert!(told.cost < 0 && told.disk_cost < 0, "{told:?}");
+    assert_eq!(told.cost, (told.net_cost + told.cpu_cost) as i64 + told.disk_cost);
     assert_eq!(credit_of(&chain, alice, None), credit + told.cost.unsigned_abs());
     assert_eq!(told.credit, credit_of(&chain, alice, None));
 
@@ -705,7 +671,7 @@ fn a_named_reserve_has_a_credit_of_its_own(chain: Chain) -> Result<(), psibase::
 // transaction, inside settlement. In every case the transaction is
 // settled once, what is written after that is the system's, and nothing
 // is billed to anybody after the accounts were closed.
-#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let (alice, bob) = (account!("alice"), account!("bob"));
@@ -717,13 +683,12 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     send(&chain, token, alice, bob, 1).get()?;
     send(&chain, token, bob, alice, 1).get()?;
     chain.finish_block();
+    // What was stored after settlement, net: `Transact` tells it to the
+    // service at the transaction's end, for the capacity curve, and
+    // nobody is charged (gofractally/psibase#2437).
     let after = |trace: &TransactionTrace| {
         assert_eq!(settlements(trace), 1);
-        let writes = writes_after_settlement(trace);
-        for (user, _) in &writes {
-            assert_eq!(*user, AccountNumber::new(0), "billed to {user} after settlement: {writes:?}");
-        }
-        writes.iter().map(|(_, bytes)| *bytes).filter(|bytes| *bytes > 0).sum::<i64>()
+        super::helpers::stored_after(trace)
     };
 
     // 1. The sender asks for a proof of its own transfer (flag 1): the
@@ -749,8 +714,8 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
 
     // 2. Bob has a standing order on his fuel escrow: every transfer out of
     //    it is proven. Billing takes it at the END of a transaction, inside
-    //    settlement, when a charge made where no escrow can be looked at
-    //    (disk) is more than his credit: the proof is emitted there.
+    //    settlement, when the storage charge, which is made there, is more
+    //    than his credit: the proof is emitted there.
     let fuel = fuel_address(bob, None);
     Tokens::push_from(&chain, bob).setOrder(token, fuel.clone(), true, None).get()?;
     let credit = credit_of(&chain, bob, None);
@@ -772,19 +737,17 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
         bytes *= 2;
     }
     assert!(disk(bytes) < 3 * credit - credit / 4, "{} for {bytes} bytes, credit {credit}", disk(bytes));
-    let charged = chain
-        .propose::<Wrapper>(PRODUCER_ACCOUNT, psibase::services::transact::SERVICE)
-        .useDiskSys(bob, DbId::Service, bytes as i64);
-    charged.get()?;
+    let charged = super::helpers::store(&chain, bob, 1, bytes.max(256));
+    assert!(charged.error.is_none(), "{:?}", charged.error_text());
     // Taken inside settlement, in one transfer...
-    assert_eq!(token_calls(&charged.trace), vec!["transfer".to_string()]);
-    assert_eq!(called_in(&charged.trace, "finishtx", "transfer"), 1);
+    assert_eq!(token_calls(&charged), vec!["transfer".to_string()]);
+    assert_eq!(called_in(&charged, "finishtx", "transfer"), 1);
     assert_eq!(escrow_balance(&chain, token, fuel.clone()), 0);
     let left = credit_of(&chain, bob, None);
     assert!(left < 3 * credit && left > 0);
     // ... which was proven: the tree grew, after settlement, on the
     // system account, and the transaction was settled once.
-    let grown = after(&charged.trace);
+    let grown = after(&charged);
     assert!(grown > 0 && grown <= 4096, "the tree grew by {grown} bytes");
 
     // 3. The same before a transaction runs: with the floor above his

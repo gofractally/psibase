@@ -24,6 +24,15 @@
 //! just before the next change that is meant to alter nothing, in one
 //! commit that says so.
 //!
+//! TO BE REPLACED for gofractally/psibase#2437, which changes what billing
+//! does to every transaction that stores anything (storage is charged once
+//! at settlement, on the net, by a new cost rule; `finishTx` takes
+//! arguments; `useDiskSys` is gone), and what `transact` calls: the
+//! service of the present baseline cannot run under that `transact`. The
+//! baseline moves to the first commit after #2437 lands (a commit cannot
+//! name its own hash); until then this test, which runs only when it is
+//! given the baseline's file, has nothing to compare.
+//!
 //! REPLACED ON PURPOSE for gofractally/psibase#2404 (the baseline was
 //! 950038802, the parent of the first #2402 change). #2404 changes what
 //! billing does: its fuel is an escrow of a kind of its own, on terms it
@@ -410,14 +419,12 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     }
 
     // An account without fuel, refused at each place a charge is checked:
-    // bandwidth, CPU, and settlement (disk is charged without a check).
+    // bandwidth and CPU.
     did("no fuel: bandwidth", as_transact().useNetSys(carol, 100).trace, Some(REFUSED));
     did("no fuel: CPU", as_transact().useCpuSys(carol, 1).trace, Some(REFUSED));
-    did(
-        "no fuel: disk, at settlement",
-        as_transact().useDiskSys(carol, DbId::Service, 1_000_000_000).trace,
-        Some(REFUSED),
-    );
+    // (Storage is charged at settlement from what the transaction really
+    // stored, gofractally/psibase#2437: there is no notice of a write to
+    // send by hand. `tests/storage.rs` has the refusal at settlement.)
     did("no fuel: her own transaction", Wrapper::push_from(chain, carol).conf_buffer(None).trace, Some(REFUSED));
     // ... and a little fuel, which the first charge leaves too little of
     did("carol's fuel", buy_fuel(chain, token, PRODUCER_ACCOUNT, carol, 1).trace, None);

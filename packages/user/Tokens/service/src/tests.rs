@@ -1710,15 +1710,16 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
     k.setOffer(token, kind::FIRST_FREE, Some(FUEL_TERMS)).get()?;
     let memo = |text: &str| Memo::new(text.into()).unwrap();
     let held_for = |account| Address { trustee: keeper, beneficiary: account, kind: kind::FIRST_FREE, tag: String::new() };
-    let mut used: Vec<(String, String)> = Vec::new();
+    // What each transaction stored, net, in billed bytes, as it was
+    // settled (gofractally/psibase#2437: a row is billed 128 and at least
+    // 128 more, so each of these small rows is 256; and there is no
+    // breakdown by write, the node counts and calls nobody).
+    let mut used: Vec<(String, i64)> = Vec::new();
     let mut note = |what: &str, result: ChainEmptyResult| -> Result<(), psibase::Error> {
         result.get()?;
-        let usage = chain.trace_disk_usage(&result.trace, true).to_string();
-        println!("{what}:\n{usage}");
-        // The line under the service's action: its writes that changed
-        // the size of what is stored; none, if none did.
-        let writes = usage.lines().skip_while(|line| !line.contains("tokens::transfer")).nth(1).unwrap_or("");
-        used.push((what.to_string(), writes.trim().to_string()));
+        println!("{what}:\n{}", chain.trace_disk_usage(&result.trace));
+        let stored = result.trace.storage_settled().expect("settled").user;
+        used.push((what.to_string(), stored.objectiveAdded as i64 - stored.objectiveRemoved as i64));
         Ok(())
     };
 
@@ -1729,25 +1730,24 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
     note("settled", k.transfer(token, held_for(alice), Address::own(keeper), 30.into(), memo(""), vec![], 0, 0))?;
     note("row to row", k.transfer(token, held_for(alice), held_for(bob), 20.into(), memo("moved"), vec![], 0, 0))?;
     note("emptied", k.transfer(token, held_for(alice), Address::own(keeper), 50.into(), memo(""), vec![], 0, 0))?;
-    // A row is 96 bytes with its key; the display index's entry 86.
-    // (The index's entry is not shown as freed when its row goes: the
-    // node counts what is freed in the objective database only.)
+    // A row is 96 bytes with its key: 256 billed bytes. (The display
+    // index's entry, 86 bytes, is in the write-only database: recorded at
+    // settlement, not part of the objective net, not charged.)
     let was = [
-        // The temporary escrow's row, and its entry in the sender's list.
-        // The receiver's row is not written.
-        ("waits", "+96 +86"),
+        // The temporary escrow's row. The receiver's row is not written.
+        ("waits", 256),
         // The escrow's row goes; the receiver's balance row is there
         // already (it accepted the token: that is when it was made).
-        ("accepted", "-96"),
-        // Opened under the keeper's offer: the row and its entry.
-        ("deposited", "+96 +86"),
+        ("accepted", -256),
+        // Opened under the keeper's offer: the row.
+        ("deposited", 256),
         // (The keeper's own balance row was made when it accepted.)
-        ("settled", ""),
-        ("row to row", "+96 +86"),
+        ("settled", 0),
+        ("row to row", 256),
         // Kept at zero: the row stays; the keeper's balance exists.
-        ("emptied", ""),
+        ("emptied", 0),
     ];
-    assert_eq!(used, was.map(|(what, writes)| (what.to_string(), writes.to_string())));
+    assert_eq!(used, was.map(|(what, stored)| (what.to_string(), stored)));
     Ok(())
 }
 

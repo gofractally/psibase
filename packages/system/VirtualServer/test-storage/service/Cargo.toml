@@ -1,0 +1,14 @@
+[package]
+name = "t-storage"
+description = "Test service: writes and removes rows of a given size in the objective and write-only databases"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase-system-workspace-hack.workspace = true
+serde.workspace = true

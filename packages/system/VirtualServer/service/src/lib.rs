@@ -76,6 +76,54 @@ mod tx_cache;
 /// tokens do not equate to any specific resource amounts, since it's dependent upon the spot
 /// price of the consumed resource at the time of consumption.
 ///
+/// ## How a transaction is billed (gofractally/psibase#2437)
+///
+/// `Transact` calls this service at fixed points of every transaction, and nowhere else:
+///
+/// 1. `setBillableAcc`, before the first action's authority is checked: who pays. The
+///    payer's credit is read and its CPU limit set.
+/// 2. `useNetSys`, after that check: the transaction's size is charged.
+/// 3. (The transaction's actions run. THIS SERVICE IS NOT CALLED WHEN A SERVICE WRITES.)
+/// 4. `useCpuSys`: the time the transaction ran is charged.
+/// 5. `finishTx(storage, system)`: THE SETTLEMENT, with what the transaction stored.
+/// 6. `sysStored`, only when something was stored after settlement, net (below).
+///
+/// **Storage is charged once, for the net.** The node keeps counters of the bytes an
+/// execution's writes add to and remove from objective state (doc/consensus/storage-billing.md).
+/// `Transact` reads them before anything of the transaction has run and when its last
+/// action has returned, leaves out the spans in which the system worked on its own account
+/// (1 and 2 above, and what this service brackets with `Transact::systemWrite`), and passes
+/// the difference to `finishTx` as `storage`. Then:
+///
+/// * net = `storage.objectiveAdded - storage.objectiveRemoved`;
+/// * net > 0: the payer is charged once, what the capacity curve asks for that many bytes
+///   (`get_disk_cost`, query `diskCost`);
+/// * net < 0: the payer is refunded once, what the curve gives back for that many bytes less
+///   the refund fee (`fee_ppm`, half; `disk_ref_quote`, query `diskRefund`). The fee applies
+///   to a transaction's net decrease and to nothing else;
+/// * net = 0: nothing, however much was written and freed. The order of writes never matters.
+/// * `storage.writeOnlyAdded` (events and the like) is recorded in the payer's billing event
+///   and not charged: the write-only database has no price yet.
+///
+/// A row is not billed its key and value but `storageRowOverhead + max(key + value,
+/// storageMinObject)`, both 128 unless the producers set them (`Transact::setStorageRowOverhead`,
+/// `setStorageMinObject`): the store's fixed cost per key and its least object. So any small
+/// row is 256 bytes. `get_storage_cost` and the query `storageCost` say the two numbers, and
+/// `psibase::services::virtual_server::StorageCost::row_cost` is the rule for a client.
+///
+/// **What nobody pays for is on the capacity curve all the same**, so that the curve holds
+/// every byte there is: what the system stored in the transaction (`system`: the payer's
+/// credit row when its escrow is first taken, the record of the transaction), what it stored
+/// after settlement (`sysStored`: a credit row settlement made, the block's event merkle
+/// tree), what the start of a block stored and freed (`notifyBlock`), and everything a
+/// transaction without a payer stored (the boot's; any transaction while billing is off).
+///
+/// A transaction that fails is not settled: no charge, no row, the curve where it was.
+///
+/// The payer is told the storage figures with the rest (`Billed`: bytes added, removed, the
+/// net, the one charge or refund, the write-only bytes), in the UI event and, where the
+/// account keeps one, the history event (`billedHistory`).
+///
 /// Note that this service is unopinionated about how the user gets the billing tokens with
 /// which to pay for the resources. This allows for networks wherein users' billing token
 /// balances are distributed manually by a custodian, as well as networks wherein the
@@ -110,13 +158,13 @@ mod tx_cache;
 /// capacity-limited resource can be undercollateralized in certain well-defined scenarios (e.g.
 /// consumption before billing is enabled).
 ///
-/// An undercollateralized curve recollateralizes as users free bytes: a free sells bytes
-/// back to the relay, reducing the required reserve. The user's refund is still paid (if
+/// An undercollateralized curve recollateralizes as users free bytes: a transaction whose
+/// net is a decrease sells bytes back to the relay, reducing the required reserve. The user's refund is still paid (if
 /// collateral allows), but the fee portion is retained in the curve rather than paid out.
 /// The fee receiver is paid only once the curve is fully collateralized.
 ///
 /// Example disk recollateralization flow diagram (simplified for clarity) for a transaction that
-/// frees bytes:
+/// frees more bytes than it writes:
 ///
 /// ```text
 ///                                                                 Example values:
@@ -182,27 +230,27 @@ mod service {
     /// What every row of a database is billed as, in all: the sum of
     /// `row_cost(key, value)`, which is what the node counts a row as
     /// when it is written.
-    fn db_used_bytes(cost: &StorageCost, db: DbId) -> u64 {
+    fn db_used_bytes(cost: &ConfigRow, db: DbId) -> u64 {
         let handle = KvHandle::open_direct(db, &[], KvMode::Read);
         let mut total: u64 = 0;
         let mut key: Vec<u8> = Vec::new();
         while let Some(value_size) = kv_greater_equal_value_size(&handle, &key, 0) {
             key = get_key_bytes();
-            total += cost.row_cost(key.len() as u64, value_size as u64);
+            total += cost.storage_cost(key.len(), value_size as usize);
             key.push(0); // advance the cursor past the matched key
         }
         total
     }
 
-    fn status_row_bytes(cost: &StorageCost) -> u64 {
+    fn status_row_bytes(cost: &ConfigRow) -> u64 {
         let native = KvHandle::open_direct(DbId::Native, &[], KvMode::Read);
         let key = psio::to_key(&status_key());
         kv_get_bytes(&native, &key)
-            .map(|value| cost.row_cost(key.len() as u64, value.len() as u64))
+            .map(|value| cost.storage_cost(key.len(), value.len()))
             .unwrap_or(0)
     }
 
-    fn get_prealloc(cost: &StorageCost) -> u64 {
+    fn get_prealloc(cost: &ConfigRow) -> u64 {
         let native = db_used_bytes(cost, DbId::Native);
         let service = db_used_bytes(cost, DbId::Service);
         let status = status_row_bytes(cost);
@@ -210,10 +258,10 @@ mod service {
     }
 
     /// What a single fixed-width table row is billed as.
-    fn row_size<R: TableRecord, T: Table<R>>(cost: &StorageCost, table: &T, sample: &R) -> u64 {
+    fn row_size<R: TableRecord, T: Table<R>>(cost: &ConfigRow, table: &T, sample: &R) -> u64 {
         let prefix = psio::to_key(&(T::SERVICE, T::TABLE_INDEX));
         let key = table.serialize_key(0, &sample.get_primary_key());
-        cost.row_cost((prefix.len() + key.data.len()) as u64, psio::to_pssz(&sample).len() as u64)
+        cost.storage_cost(prefix.len() + key.data.len(), psio::to_pssz(&sample).len())
     }
 
     #[action]
@@ -236,7 +284,7 @@ mod service {
         // Therefore we must explicitly add what they are billed as into the
         // prealloc. Everything is counted as the node counts a row: its cost,
         // not its key and value (gofractally/psibase#2437).
-        let cost = crate::db::storage_cost();
+        let cost = crate::db::chain_config();
         let prealloc = get_prealloc(&cost)
             + row_size(&cost, &crate::db::write::<InitTable, _>(), &InitRow::default())
             + row_size(&cost, &crate::db::write::<NetworkSpecsTable, _>(), &NetworkSpecs::default())
@@ -720,7 +768,7 @@ mod service {
     /// `transact`): `row_overhead + max(key + value, min_object)`.
     #[action]
     fn get_storage_cost() -> StorageCost {
-        crate::db::storage_cost()
+        StorageCost::of(&crate::db::chain_config())
     }
 
     /// Called by the system to indicate that the specified user has consumed a
@@ -786,6 +834,19 @@ mod service {
         billing::reconcile();
     }
 
+    /// What the system stored after a transaction was settled: `Transact`
+    /// reads the node's counters once more at the transaction's very end
+    /// and tells the difference when there is a net (a credit row
+    /// settlement made, the block's event merkle tree). Accounted on the
+    /// capacity curve, charged to nobody. The write this makes is of a row
+    /// that exists and keeps its size, so nothing follows it.
+    #[action]
+    fn sysStored(storage: StorageUsage) {
+        assert_eq!(get_sender(), Transact::SERVICE, "[sysStored] Unauthorized");
+
+        billing::account_system_storage(billing::objective_net(&storage));
+    }
+
     /// The fuel `user` has: its credit and what waits in its fuel escrow.
     /// Told to `user` alone, as the query's
     /// `userResources` is: an account's balance is its own
@@ -811,7 +872,7 @@ mod service {
     fn notifyBlock(block_num: BlockNum, storage: StorageUsage) {
         assert_eq!(get_sender(), Transact::SERVICE, "Unauthorized");
 
-        billing::account_system_storage(storage.objective_net());
+        billing::account_system_storage(billing::objective_net(&storage));
 
         let net_usage = RateLimitPricing::get_assert(Net).new_block();
         let cpu_usage = RateLimitPricing::get_assert(Cpu).new_block();

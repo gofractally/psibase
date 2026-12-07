@@ -28,6 +28,9 @@ psibase-system-workspace-hack.workspace = true
 
 [dev-dependencies]
 virtual-server-pkg = { path = "..", version = "0.29.0" }
+# The test service of storage billing: rows of a size a test names.
+test-storage-pkg = { path = "../test-storage", version = "0.29.0" }
+t-storage = { path = "../test-storage/service", version = "0.29.0" }
 rand = "0.9.0"
 pem = "3"
 p256 = { version = "0.13", features = ["ecdsa", "pem", "ecdsa-core"] }

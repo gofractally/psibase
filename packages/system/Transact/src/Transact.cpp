@@ -1271,7 +1271,8 @@ namespace SystemService
       // and the checks of their authority stored: the user's, whatever
       // the order of the writes. The record of the transaction below, the
       // callbacks and settlement are the system's.
-      auto stored = closeStorageWindow();
+      auto stored   = closeStorageWindow();
+      auto closedAt = stored.windowEnd;
 
       includedTable.put({tapos.expiration, id});
 
@@ -1301,8 +1302,9 @@ namespace SystemService
       {
          // What the system stored after the window, up to here: on the
          // capacity curve, and nobody's charge. What settlement itself
-         // writes comes after this reading and is told to nobody.
-         add(stored.system, since(getStorageUsage(), stored.windowEnd));
+         // writes comes after this reading: see the end of this function.
+         stored.windowEnd = getStorageUsage();
+         add(stored.system, since(stored.windowEnd, closedAt));
          if (enforceAuth)
          {
             std::chrono::nanoseconds cpuUsage = cpuLimit.getCpuTime();
@@ -1325,6 +1327,18 @@ namespace SystemService
          // Therefore, we do one more event indexer sync, which will only index the new events (and uses
          // cached service schemas so isn't as expensive).
          saveEventMerkleRoot(eventIndexer->service);
+      }
+
+      // What was stored after the reading settlement was given: a credit
+      // row settlement made, the block's event merkle tree. Nobody's
+      // charge; told to the resource service so that the capacity curve
+      // holds every byte there is, and only when there is a net (settlement
+      // rewrites rows that exist, which is none).
+      if (resMonitoringEnabled())
+      {
+         auto tail = since(getStorageUsage(), stored.windowEnd);
+         if (tail.objectiveAdded != tail.objectiveRemoved)
+            to<VirtualServer>().sysStored(tail);
       }
 
       trxData = std::span<const char>{};

@@ -351,13 +351,13 @@ impl Query {
     /// of the billed bytes its rows add and remove (`diskCost`), or
     /// refunded once for a net decrease (`diskRefund`).
     async fn storage_cost(&self) -> StorageCost {
-        crate::db::storage_cost()
+        StorageCost::of(&crate::db::chain_config())
     }
 
     /// What one row with a stored key of `keyLen` bytes and a value of
     /// `valueLen` bytes is billed as, in bytes, under `storageCost`.
     async fn row_cost(&self, key_len: u64, value_len: u64) -> u64 {
-        crate::db::storage_cost().row_cost(key_len, value_len)
+        crate::db::chain_config().storage_cost(key_len as usize, value_len as usize)
     }
 
     /// The token resources are billed in: its id, its decimals and its

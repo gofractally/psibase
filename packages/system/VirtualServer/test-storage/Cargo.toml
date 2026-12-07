@@ -1,0 +1,24 @@
+[package]
+name = "test-storage-pkg"
+description = "Test service that writes and removes rows of a given size, for the tests of storage billing. Not part of a default boot."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[package.metadata.psibase]
+package-name = "TestStorage"
+services = ["t-storage"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+t-storage = { path = "service", version = "0.29.0" }
+psibase-system-workspace-hack.workspace = true

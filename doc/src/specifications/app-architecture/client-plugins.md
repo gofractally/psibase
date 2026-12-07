@@ -217,6 +217,16 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
 
 ### Fuel
 
+*What storage costs* is asked of the same plugin by any other: `vserver`'s client plugin has
+`disk_cost(bytes)` and `disk_refund(bytes)`, which answer the price now, written with the
+billing token's decimals and symbol (`0.0153 PSI`), of a transaction's net increase or
+decrease of that many billed bytes of objective storage. A plugin can query only its own
+service, so this is how one shows a price before the user stores something. A transaction is
+charged once, for the net of the rows it adds and removes, and a row is billed
+`rowOverhead + max(key + value, minObject)`, 128 each unless the chain says otherwise (the
+resource service's `storageCost` query; `StorageCost::row_cost` in
+`psibase::services::virtual_server`; gofractally/psibase#2437).
+
 A network bills every transaction to the account that sends it, from that account's fuel
 (tokens the resource service holds for it). Keeping it up is client work, and it is the
 resource app's own: **before a transaction is signed the broker asks the fuel app's client

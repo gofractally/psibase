@@ -196,7 +196,7 @@ pub struct BufferConfig {
 #[crate::service(name = "vserver", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use super::{BufferConfig, NetworkVariables, ServerSpecs};
+    use super::{BufferConfig, NetworkVariables, ServerSpecs, StorageCost};
     use crate::services::token_types::Quantity;
     use crate::*;
 
@@ -485,7 +485,7 @@ mod service {
     /// The two numbers of what a stored row is billed as, in force now
     /// (the chain's `ConfigRow`).
     #[action]
-    fn get_storage_cost() -> super::StorageCost {
+    fn get_storage_cost() -> StorageCost {
         unimplemented!()
     }
 
@@ -522,6 +522,15 @@ mod service {
     /// boot's) has both accounted on the curve alone.
     #[action]
     fn finishTx(storage: StorageUsage, system: StorageUsage) {
+        unimplemented!()
+    }
+
+    /// What the system stored after a transaction was settled (a credit
+    /// row settlement made, the block's event merkle tree), told by
+    /// `transact` when there is a net: accounted on the capacity curve,
+    /// charged to nobody.
+    #[action]
+    fn sysStored(storage: StorageUsage) {
         unimplemented!()
     }
 
@@ -660,35 +669,47 @@ impl Default for StorageCost {
 }
 
 impl StorageCost {
+    /// The two numbers a chain's configuration row says.
+    pub fn of(config: &crate::ConfigRow) -> StorageCost {
+        StorageCost {
+            row_overhead: config.storage_row_overhead(),
+            min_object: config.storage_min_object(),
+        }
+    }
+
     /// What a row is billed as: `row_overhead + max(key_len + value_len,
-    /// min_object)`.
+    /// min_object)`. The rule is the node's
+    /// ([`crate::ConfigRow::storage_cost`], doc/consensus/storage-billing.md),
+    /// called here and not written again.
     ///
     /// `key_len` is the length of the WHOLE stored key: what a service
     /// passes with the prefix of the handle it writes through, which for a
     /// table of a service is the service's account and the table's number.
-    pub fn row_cost(&self, key_len: u64, value_len: u64) -> u64 {
-        self.row_overhead as u64 + (key_len + value_len).max(self.min_object as u64)
+    pub fn row_cost(&self, key_len: usize, value_len: usize) -> u64 {
+        crate::ConfigRow {
+            storageRowOverhead: Some(self.row_overhead),
+            storageMinObject: Some(self.min_object),
+            ..crate::ConfigRow::default()
+        }
+        .storage_cost(key_len, value_len)
     }
 
     /// What a transaction's net of rows is billed: the bytes to ask
-    /// `diskCost` (positive) or `diskRefund` (negative) about.
-    pub fn net<'a>(
-        &self,
-        added: impl IntoIterator<Item = &'a (u64, u64)>,
-        removed: impl IntoIterator<Item = &'a (u64, u64)>,
-    ) -> i128 {
-        let sum = |rows: &mut dyn Iterator<Item = &'a (u64, u64)>| -> i128 {
-            rows.map(|(key, value)| self.row_cost(*key, *value) as i128).sum()
+    /// `diskCost` (positive) or `diskRefund` (negative) about. Each row is
+    /// `(key_len, value_len)`.
+    pub fn net(&self, added: &[(usize, usize)], removed: &[(usize, usize)]) -> i128 {
+        let sum = |rows: &[(usize, usize)]| -> i128 {
+            rows.iter().map(|(key, value)| self.row_cost(*key, *value) as i128).sum()
         };
-        sum(&mut added.into_iter()) - sum(&mut removed.into_iter())
+        sum(added) - sum(removed)
     }
 }
 
 /// What a row is billed as on a chain that has not changed the two numbers
 /// (128 each): `128 + max(key_len + value_len, 128)`. See
 /// [`StorageCost::row_cost`].
-pub fn row_cost(key_len: u64, value_len: u64) -> u64 {
-    StorageCost::default().row_cost(key_len, value_len)
+pub fn row_cost(key_len: usize, value_len: usize) -> u64 {
+    crate::ConfigRow::default().storage_cost(key_len, value_len)
 }
 
 #[test]

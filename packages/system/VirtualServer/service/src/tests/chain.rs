@@ -333,7 +333,7 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
 
     // Now alice can transact
     let result = send(&chain, token, alice, bob, 23_0000);
-    println!("{}", chain.trace_disk_usage(&result.trace, true));
+    println!("{}", chain.trace_disk_usage(&result.trace));
     result.get()?;
 
     chain.finish_block();
@@ -816,18 +816,25 @@ fn disk_consumed(chain: &psibase::Chain) -> u64 {
     disk.max_capacity - disk.remaining_capacity
 }
 
-fn status_row_bytes(chain: &psibase::Chain) -> u64 {
+fn status_row_bytes(chain: &psibase::Chain, config: &psibase::ConfigRow) -> u64 {
     let key = psio::to_key(&status_key());
     chain
         .kv_get_bytes(DbId::Native, &key)
-        .map(|value| key.len() as u64 + value.len() as u64)
+        .map(|value| config.storage_cost(key.len(), value.len()))
         .unwrap_or(0)
 }
 
-fn check_disk_invariant(label: &str, chain: &psibase::Chain) -> bool {
-    let native = chain.database_usage(DbId::Native);
-    let service = chain.database_usage(DbId::Service);
-    let status = status_row_bytes(chain);
+/// EVERY BYTE THERE IS IS ON THE CAPACITY CURVE: what every row of the
+/// objective databases is billed as (the status row apart, which the node
+/// writes itself) is what the curve says is consumed.
+pub(super) fn check_disk_invariant(label: &str, chain: &psibase::Chain) -> bool {
+    let config = chain
+        .kv_get::<psibase::ConfigRow, _>(DbId::Native, &psibase::ConfigRow::default().key())
+        .unwrap()
+        .unwrap_or_default();
+    let native = chain.database_storage_cost(DbId::Native, &config);
+    let service = chain.database_storage_cost(DbId::Service, &config);
+    let status = status_row_bytes(chain, &config);
 
     let scanned_bytes = native + service - status;
 

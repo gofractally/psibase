@@ -181,35 +181,46 @@ pub(super) fn enable_billing_with_receiver(
     Ok(system_writes(&enabled.trace))
 }
 
-/// Each write of objective state that settlement made on the system
-/// account, in one transaction, in bytes: what `Transact::systemWrite` let
-/// through.
+/// What a transaction stored on the system's account, net, in billed
+/// bytes, BESIDES the record of the transaction itself (one row of
+/// `transact`'s, of the least cost, in every transaction): as `Transact`
+/// told it at settlement (gofractally/psibase#2437). Empty: nothing. What
+/// settlement itself writes comes after that reading (`stored_after`).
 pub(super) fn system_writes(trace: &psibase::TransactionTrace) -> Vec<i64> {
-    fn walk(atrace: &psibase::ActionTrace, writes: &mut Vec<i64>) {
+    let settled = trace.storage_settled().expect("the transaction was settled");
+    let net = settled.system.objectiveAdded as i64 - settled.system.objectiveRemoved as i64
+        - TRANSACTION_RECORD;
+    if net == 0 { vec![] } else { vec![net] }
+}
+
+/// What the record of a transaction (`transact`'s row of its id, kept
+/// until it expires) is billed as: a small row, the least cost.
+pub(super) const TRANSACTION_RECORD: i64 = 256;
+
+/// What a transaction stored after it was settled, net, in billed bytes:
+/// what `Transact` told the service at the transaction's very end
+/// (`sysStored`); 0 when it told nothing.
+pub(super) fn stored_after(trace: &psibase::TransactionTrace) -> i64 {
+    fn walk(atrace: &psibase::ActionTrace) -> i64 {
         let action = &atrace.action;
-        if action.service == Wrapper::SERVICE
-            && action.method
-                == psibase::MethodNumber::from(
-                    <crate::action_structs::useDiskSys as psio::interface::Method>::NAME,
-                )
+        let own = if action.service == Wrapper::SERVICE
+            && action.method == psibase::MethodNumber::from("sysStored")
         {
-            let args =
-                psio::from_pssz::<crate::action_structs::useDiskSys>(&action.rawData).unwrap();
-            if args.user == AccountNumber::new(0) && matches!(args.db_id, psibase::DbId::Service) {
-                writes.push(args.amount_bytes);
-            }
-        }
-        for inner in &atrace.inner_traces {
-            if let InnerTraceEnum::ActionTrace(child) = &inner.inner {
-                walk(child, writes);
-            }
-        }
+            let args = psio::from_pssz::<crate::action_structs::sysStored>(&action.rawData).unwrap();
+            args.storage.objectiveAdded as i64 - args.storage.objectiveRemoved as i64
+        } else {
+            0
+        };
+        own + atrace
+            .inner_traces
+            .iter()
+            .map(|inner| match &inner.inner {
+                InnerTraceEnum::ActionTrace(child) => walk(child),
+                _ => 0,
+            })
+            .sum::<i64>()
     }
-    let mut writes = Vec::new();
-    for atrace in &trace.action_traces {
-        walk(atrace, &mut writes);
-    }
-    writes
+    trace.action_traces.iter().map(walk).sum()
 }
 
 /// What is in an escrow, asked by its beneficiary. Asked as a query, which is
@@ -246,15 +257,16 @@ pub(super) fn credit_row(
         .get(&(account, sub.map(psibase::services::virtual_server::res_sub_tag).unwrap_or_default()))
 }
 
-/// What the row takes in the database, key and value: what writing it for
-/// the first time allocates.
+/// What the row is billed as (`ConfigRow::storage_cost` of its key and
+/// value): what writing it for the first time adds.
 pub(super) fn credit_row_bytes(chain: &psibase::Chain, row: &crate::tables::tables::Credit) -> i64 {
     use crate::tables::tables::CreditTable;
     use psibase::{Table, TableRecord};
     let table = chain.open::<_, CreditTable>();
     let prefix = psio::to_key(&(CreditTable::SERVICE, CreditTable::TABLE_INDEX));
     let key = table.serialize_key(0, &row.get_primary_key());
-    (prefix.len() + key.data.len() + psio::to_pssz(row).len()) as i64
+    psibase::ConfigRow::default()
+        .storage_cost(prefix.len() + key.data.len(), psio::to_pssz(row).len()) as i64
 }
 
 /// The credit of `account` (of its reserve named `sub`); nothing while it
@@ -367,4 +379,58 @@ pub(super) fn called_in(trace: &psibase::TransactionTrace, within: &str, method:
             .sum::<usize>()
     }
     trace.action_traces.iter().map(|atrace| walk(atrace, false, within, method)).sum()
+}
+
+/// `sender` stores `bytes` billed bytes of new objective state in one
+/// transaction: rows of the test service `t-storage` (the package
+/// TestStorage), each a stored key of 20 bytes and a value of at most 8 MB,
+/// numbered from `first`. What the node's notice of a write used to be
+/// sent by hand for (gofractally/psibase#2437: there is no such notice;
+/// storage is what a transaction really stored).
+pub(super) fn store(
+    chain: &psibase::Chain,
+    sender: AccountNumber,
+    first: u8,
+    bytes: u64,
+) -> psibase::TransactionTrace {
+    const KEY: u64 = 20;
+    const MOST: u64 = 8_000_000;
+    assert!(bytes >= 256, "a row is billed at least 256 bytes");
+    let mut actions = Vec::new();
+    let (mut left, mut id) = (bytes, first);
+    while left > 0 {
+        // A row costs 128 + 20 + its value (at least 256).
+        let mut row = left.min(128 + KEY + MOST);
+        if left - row != 0 && left - row < 256 {
+            row -= 256;
+        }
+        let value = if row == 256 { 0 } else { row - 128 - KEY };
+        actions.push(t_storage::Wrapper::pack_from(sender).put(id, KEY as u32, value as u32));
+        left -= row;
+        id += 1;
+    }
+    push_actions(chain, actions)
+}
+
+/// `sender` removes the rows `store` wrote, numbered `first..first + count`.
+pub(super) fn unstore(
+    chain: &psibase::Chain,
+    sender: AccountNumber,
+    first: u8,
+    count: u8,
+) -> psibase::TransactionTrace {
+    push_actions(
+        chain,
+        (first..first + count).map(|id| t_storage::Wrapper::pack_from(sender).remove(id, 20)).collect(),
+    )
+}
+
+pub(super) fn push_actions(chain: &psibase::Chain, actions: Vec<psibase::Action>) -> psibase::TransactionTrace {
+    let mut trx = psibase::Transaction { tapos: Default::default(), actions, claims: vec![] };
+    chain.fill_tapos(&mut trx, 2);
+    chain.push(&psibase::SignedTransaction {
+        transaction: psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    })
 }

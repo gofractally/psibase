@@ -9,5 +9,6 @@ mod differential;
 mod helpers;
 mod query;
 mod resource_providers;
+mod storage;
 mod trace_size;
 mod utils;

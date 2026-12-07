@@ -24,17 +24,13 @@ pub fn write<T: Table<R>, R: TableRecord>() -> T {
     open(KvMode::ReadWrite)
 }
 
-/// The two numbers of what a stored row is billed as, as the chain's
-/// configuration row has them now (gofractally/psibase#2437).
-pub fn storage_cost() -> psibase::services::virtual_server::StorageCost {
+/// The chain's configuration row as it is now: what says what a stored
+/// row is billed as (`ConfigRow::storage_cost`, gofractally/psibase#2437).
+pub fn chain_config() -> psibase::ConfigRow {
     use psibase::{kv_get, ConfigRow, DbId, KvHandle, KvMode};
     let native = KvHandle::open_direct(DbId::Native, &[], KvMode::Read);
-    let config = kv_get::<ConfigRow, _>(&native, &ConfigRow::default().key())
+    kv_get::<ConfigRow, _>(&native, &ConfigRow::default().key())
         .ok()
         .flatten()
-        .unwrap_or_default();
-    psibase::services::virtual_server::StorageCost {
-        row_overhead: config.row_overhead(),
-        min_object: config.min_object(),
-    }
+        .unwrap_or_default()
 }

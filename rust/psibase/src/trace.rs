@@ -414,7 +414,7 @@ fn format_transaction_disk_usage_trace(
         writeln!(
             f,
             "{who}: {:+} bytes (added {}, removed {}); write-only {} written",
-            usage.objective_net(),
+            usage.objectiveAdded as i128 - usage.objectiveRemoved as i128,
             usage.objectiveAdded,
             usage.objectiveRemoved,
             usage.writeOnlyAdded,

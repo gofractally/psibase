@@ -428,6 +428,12 @@ namespace SystemService
       /// payer (the boot's) has both accounted on the curve alone.
       void finishTx(psibase::StorageUsage storage, psibase::StorageUsage system);
 
+      /// What the system stored after a transaction was settled (a credit
+      /// row settlement made, the block's event merkle tree), told by
+      /// `transact` when there is a net: accounted on the capacity curve,
+      /// charged to nobody.
+      void sysStored(psibase::StorageUsage storage);
+
       UserService::Quantity get_resources(psibase::AccountNumber user);
 
       /// Whether the current block can hold another transaction
@@ -535,6 +541,7 @@ namespace SystemService
                 method(useNetSys, user, amount_bytes),
                 method(useCpuSys, user, amount_ns),
                 method(finishTx, storage, system),
+                method(sysStored, storage),
                 method(get_resources, user),
                 method(can_push_tx),
                 method(notifyBlock, block_num, storage),
