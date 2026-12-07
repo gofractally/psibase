@@ -29,8 +29,12 @@ namespace psibase::http
                                         boost::asio::local::stream_protocol::socket&& socket)
        : http_session<unix_http_session>(server), stream(std::move(socket))
    {
-      logger.add_attribute("RemoteEndpoint", boost::log::attributes::constant<std::string>(
-                                                 peerPath(stream.socket().remote_endpoint())));
+      boost::system::error_code ec;
+      peer = stream.socket().remote_endpoint(ec);
+      if (ec)
+         peer = {};
+      logger.add_attribute("RemoteEndpoint",
+                           boost::log::attributes::constant<std::string>(peerPath(peer)));
    }
    unix_http_session::~unix_http_session() = default;
 
@@ -45,7 +49,7 @@ namespace psibase::http
 
    SocketEndpoint unix_http_session::remote_endpoint() const
    {
-      return toSocketEndpoint(stream.socket().remote_endpoint());
+      return toSocketEndpoint(peer);
    }
 
    template class http_session<unix_http_session>;

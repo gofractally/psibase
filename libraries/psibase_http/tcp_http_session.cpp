@@ -26,15 +26,19 @@ namespace psibase::http
    tcp_http_session::tcp_http_session(server_state& server, boost::asio::ip::tcp::socket&& socket)
        : http_session<tcp_http_session>(server), stream(std::move(socket))
    {
+      boost::system::error_code ec;
+      peer = stream.socket().remote_endpoint(ec);
+      if (ec)
+         peer = {};
       std::ostringstream ss;
-      ss << stream.socket().remote_endpoint();
+      ss << peer;
       logger.add_attribute("RemoteEndpoint",
                            boost::log::attributes::constant<std::string>(ss.str()));
    }
 
    SocketEndpoint tcp_http_session::remote_endpoint() const
    {
-      return toSocketEndpoint(stream.socket().remote_endpoint());
+      return toSocketEndpoint(peer);
    }
 
    tcp_http_session::~tcp_http_session() = default;

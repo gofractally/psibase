@@ -24,6 +24,9 @@ namespace psibase::http
 
       tls_context_ptr                                    context;
       boost::beast::ssl_stream<boost::beast::tcp_stream> stream;
+      // Where the peer is, as it was when the connection was accepted
+      // (see tcp_http_session::peer)
+      boost::asio::ip::tcp::endpoint peer;
    };
 
    extern template class http_session<tls_http_session>;
