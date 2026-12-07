@@ -77,10 +77,12 @@ pub const MAX_SUBSCRIPTIONS_WAITING: u64 = 8192;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Delivery {
-    /// As each transaction is applied (the default).
+    /// As each transaction is applied (`PSINODE_UI_EVENTS_DELIVERY=transaction`;
+    /// what a hub is made with, and what the tests of this crate use).
     PerTransaction = 0,
     /// When the block is the head, the whole block at once (the node as it
-    /// was before gap 11; `PSINODE_UI_EVENTS_DELIVERY=block`).
+    /// was before gap 11; what `psinode-rs` sets unless told otherwise,
+    /// until gofractally/psibase#2425: `PSINODE_UI_EVENTS_DELIVERY=block`).
     PerBlock = 1,
 }
 

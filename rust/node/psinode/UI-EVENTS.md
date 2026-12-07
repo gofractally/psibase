@@ -120,9 +120,14 @@ otherwise run ahead of earlier blocks'. On a follower the gain over
 per-block is the execution time of the rest of the block (the block arrives
 whole), not the block interval.
 
-**The setting.** `PSINODE_UI_EVENTS_DELIVERY=block` in the node's
-environment gives the node as it was (a block at a time). It is the default
-of nothing and exists for comparison; it costs one branch per transaction.
+**The setting.** `PSINODE_UI_EVENTS_DELIVERY` in the node's environment:
+`transaction` delivers as described here, `block` gives the node as it was
+(a block at a time). **`block` is the default for now** (the owner,
+2026-12-06): a frame that arrives before its block is the head makes a page
+that reads at once see the block before, and the wallet's live updates fail
+on exactly that, until a request can name the block it must be answered at
+or after (gofractally/psibase#2425). The commit that lands #2425 makes
+`transaction` the default. The setting costs one branch per transaction.
 (An environment variable and not an option: the option list mirrors the C++
 node's.)
 

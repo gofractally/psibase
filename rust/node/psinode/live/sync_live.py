@@ -3196,9 +3196,12 @@ class Live(cc.Capture):
         # something waiting, 50 ms by default, is not what is tested here,
         # and a busy machine goes over it.)
         patient = ['--socket-lag-budget', '2000']
-        a = self.rs_producer(cluster, 'a', extra=patient)
+        # (A transaction at a time is asked for: the node's default is a
+        # block at a time until gofractally/psibase#2425.)
+        each = {'PSINODE_UI_EVENTS_DELIVERY': 'transaction'}
+        a = self.rs_producer(cluster, 'a', extra=patient, env=each)
         boot(a)
-        f = self.rs_producer(cluster, 'f', peers=[a.socketpath], producer=False, extra=patient)
+        f = self.rs_producer(cluster, 'f', peers=[a.socketpath], producer=False, extra=patient, env=each)
         self.step('the follower has the chain', lambda: self.wait_head(f, self.head(a)['blockNum'], timeout=300), required=True)
         measured = self.step('push %d transactions' % count, lambda: measure('rs', a, (f,)), required=True)
         on_producer, on_follower = measured

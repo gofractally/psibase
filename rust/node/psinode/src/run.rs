@@ -886,13 +886,26 @@ fn run_node(
         let hub = psinode_native::ui_events::UiEventHub::new(limits);
         hub.serve_sockets
             .store(settings.packages.is_some(), std::sync::atomic::Ordering::Relaxed);
-        // A transaction's events go to its subscribers when it is applied
-        // (`psinode_native::ui_event_stream`, UI-EVENTS.md). The node as it
-        // was, a block's events when the block is the head, is kept for
-        // comparison: PSINODE_UI_EVENTS_DELIVERY=block.
-        if std::env::var("PSINODE_UI_EVENTS_DELIVERY").as_deref() == Ok("block") {
-            hub.set_delivery(psinode_native::ui_event_stream::Delivery::PerBlock);
-            log::info!(target: "psinode", "UI events are delivered a block at a time (PSINODE_UI_EVENTS_DELIVERY=block)");
+        // When subscribers are sent a transaction's events
+        // (`psinode_native::ui_event_stream`, UI-EVENTS.md):
+        // PSINODE_UI_EVENTS_DELIVERY=transaction, as it is applied, or
+        // =block, the whole block when it is the head. The default is
+        // `block` (the owner, 2026-12-06: "per block until 2425"): a frame
+        // that arrives before its block is the head makes a page read the
+        // state of the block before, until a request can name the block it
+        // must be answered at or after (gofractally/psibase#2425). The
+        // commit that lands that flips the default.
+        let delivery = match std::env::var("PSINODE_UI_EVENTS_DELIVERY").as_deref() {
+            Ok("transaction") => psinode_native::ui_event_stream::Delivery::PerTransaction,
+            Ok("block") | Err(_) => psinode_native::ui_event_stream::Delivery::PerBlock,
+            Ok(other) => {
+                log::warn!(target: "psinode", "PSINODE_UI_EVENTS_DELIVERY={other} is neither `transaction` nor `block`: a block at a time");
+                psinode_native::ui_event_stream::Delivery::PerBlock
+            }
+        };
+        hub.set_delivery(delivery);
+        if delivery == psinode_native::ui_event_stream::Delivery::PerTransaction {
+            log::info!(target: "psinode", "UI events are delivered a transaction at a time (PSINODE_UI_EVENTS_DELIVERY=transaction)");
         }
         hub.start();
         hub
