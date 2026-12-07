@@ -281,7 +281,6 @@ fn format_console(c: &ConsoleTrace, indent: usize, f: &mut fmt::Formatter<'_>) -
 fn hide_action(action: &Action) -> bool {
     use crate as psibase;
     action.service == db::SERVICE && action.method == method!("open")
-        || action.service == transact::SERVICE && action.method == method!("kvNotify")
 }
 
 fn format_action_trace(
@@ -367,167 +366,77 @@ fn format_transaction_trace(
     Ok(())
 }
 
-fn use_disk_sys_amount(action: &Action) -> Option<i64> {
+/// What a transaction stored, as `transact` told the resource service
+/// when it settled the transaction (`virtual_server::finishTx`,
+/// gofractally/psibase#2437): the part of the transaction's own actions,
+/// which its payer is charged or refunded the net of, and the part of the
+/// system's bookkeeping, which nobody is charged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageSettled {
+    pub user: crate::StorageUsage,
+    pub system: crate::StorageUsage,
+}
+
+fn storage_settled_in(atrace: &ActionTrace) -> Option<StorageSettled> {
     use crate as psibase;
-    if action.service == virtual_server::SERVICE && action.method == method!("useDiskSys") {
-        let args = psio::from_pssz::<virtual_server::action_structs::useDiskSys>(&action.rawData).ok()?;
-        Some(args.amount_bytes)
-    } else {
-        None
+    let action = &atrace.action;
+    if action.service == virtual_server::SERVICE
+        && action.sender == transact::SERVICE
+        && action.method == method!("finishTx")
+    {
+        let args =
+            psio::from_pssz::<virtual_server::action_structs::finishTx>(&action.rawData).ok()?;
+        return Some(StorageSettled { user: args.storage, system: args.system });
     }
+    atrace.inner_traces.iter().find_map(|inner| match &inner.inner {
+        InnerTraceEnum::ActionTrace(c) => storage_settled_in(c),
+        _ => None,
+    })
 }
 
-fn subtree_disk_net(atrace: &ActionTrace) -> i64 {
-    let mut net = use_disk_sys_amount(&atrace.action).unwrap_or(0);
-    for inner in &atrace.inner_traces {
-        if let InnerTraceEnum::ActionTrace(c) = &inner.inner {
-            net += subtree_disk_net(c);
-        }
+impl TransactionTrace {
+    /// What the transaction stored, if it was settled: read from the one
+    /// settlement call in its trace. Nothing in a trace says which write
+    /// stored what: the node counts, and no service is called for a write.
+    pub fn storage_settled(&self) -> Option<StorageSettled> {
+        self.action_traces.iter().find_map(storage_settled_in)
     }
-    net
-}
-
-fn has_disk_activity(atrace: &ActionTrace) -> bool {
-    if use_disk_sys_amount(&atrace.action).is_some() {
-        return true;
-    }
-    for inner in &atrace.inner_traces {
-        if let InnerTraceEnum::ActionTrace(c) = &inner.inner {
-            if has_disk_activity(c) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn collect_direct_disk<'a>(
-    atrace: &'a ActionTrace,
-    deltas: &mut Vec<i64>,
-    shown_children: &mut Vec<&'a ActionTrace>,
-) {
-    use crate as psibase;
-    for inner in &atrace.inner_traces {
-        if let InnerTraceEnum::ActionTrace(c) = &inner.inner {
-            let is_kv_notify =
-                c.action.service == transact::SERVICE && c.action.method == method!("kvNotify");
-            if let Some(amount) = use_disk_sys_amount(&c.action) {
-                deltas.push(amount);
-            } else if is_kv_notify {
-                collect_direct_disk(c, deltas, shown_children);
-            } else if has_disk_activity(c) {
-                shown_children.push(c);
-            }
-        }
-    }
-}
-
-fn format_signed_col(amount: Option<i64>, width: usize) -> String {
-    match amount {
-        None => " ".repeat(width),
-        Some(n) => format!("{:>+width$}", n, width = width),
-    }
-}
-
-const COL_WIDTH: usize = 8;
-const COLS_TOTAL: usize = COL_WIDTH * 2 + 4;
-
-fn format_disk_usage_action(
-    schemas: &ActionDecoder,
-    atrace: &ActionTrace,
-    indent: usize,
-    show_all_ops: bool,
-    f: &mut fmt::Formatter<'_>,
-) -> fmt::Result {
-    let action_name = if atrace.action.method.value == 0 {
-        "<entry>".to_string()
-    } else {
-        schemas.method_name(atrace.action.service, atrace.action.method)
-    };
-
-    let mut deltas = Vec::new();
-    let mut shown_children = Vec::new();
-    collect_direct_disk(atrace, &mut deltas, &mut shown_children);
-
-    let direct_disk: i64 = deltas.iter().sum();
-    let child_disk: i64 = shown_children.iter().copied().map(subtree_disk_net).sum();
-    let self_col = if direct_disk == 0 {
-        None
-    } else {
-        Some(direct_disk)
-    };
-    let children_col = if shown_children.is_empty() {
-        None
-    } else {
-        Some(child_disk)
-    };
-
-    writeln!(
-        f,
-        "{}  {}  {:indent$}{}::{}",
-        format_signed_col(self_col, COL_WIDTH),
-        format_signed_col(children_col, COL_WIDTH),
-        "",
-        atrace.action.service,
-        action_name,
-    )?;
-
-    if show_all_ops && !deltas.is_empty() {
-        write!(f, "{:>COLS_TOTAL$}{:indent$}  ", "", "")?;
-        for (i, d) in deltas.iter().enumerate() {
-            if i != 0 {
-                write!(f, " ")?;
-            }
-            write!(f, "{:+}", d)?;
-        }
-        writeln!(f)?;
-    }
-
-    for c in shown_children {
-        format_disk_usage_action(schemas, c, indent + 2, show_all_ops, f)?;
-    }
-
-    Ok(())
 }
 
 fn format_transaction_disk_usage_trace(
-    schemas: &ActionDecoder,
     ttrace: &TransactionTrace,
-    show_all_ops: bool,
     f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
-    let total: i64 = ttrace.action_traces.iter().map(subtree_disk_net).sum();
-    writeln!(f, "Total disk usage: {:+} bytes", total)?;
-    writeln!(
-        f,
-        "{:>w1$}  {:>w2$}  action",
-        "self",
-        "children",
-        w1 = COL_WIDTH,
-        w2 = COL_WIDTH,
-    )?;
-    for a in &ttrace.action_traces {
-        if has_disk_activity(a) {
-            format_disk_usage_action(schemas, a, 0, show_all_ops, f)?;
-        }
-    }
-    Ok(())
+    let Some(settled) = ttrace.storage_settled() else {
+        return writeln!(f, "Storage: the transaction was not settled");
+    };
+    let line = |f: &mut fmt::Formatter<'_>, who: &str, usage: &crate::StorageUsage| {
+        writeln!(
+            f,
+            "{who}: {:+} bytes (added {}, removed {}); write-only {} written",
+            usage.objective_net(),
+            usage.objectiveAdded,
+            usage.objectiveRemoved,
+            usage.writeOnlyAdded,
+        )
+    };
+    line(f, "Storage", &settled.user)?;
+    line(f, "System ", &settled.system)
 }
 
 pub struct DisplayDiskUsageTrace<'a> {
-    schemas: &'a RefCell<Arc<SchemaMap>>,
     trace: &'a TransactionTrace,
-    show_all_ops: bool,
+}
+
+impl<'a> DisplayDiskUsageTrace<'a> {
+    pub fn new(trace: &'a TransactionTrace) -> Self {
+        DisplayDiskUsageTrace { trace }
+    }
 }
 
 impl fmt::Display for DisplayDiskUsageTrace<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        format_transaction_disk_usage_trace(
-            &ActionDecoder::new(self.schemas.borrow().clone()),
-            self.trace,
-            self.show_all_ops,
-            f,
-        )
+        format_transaction_disk_usage_trace(self.trace, f)
     }
 }
 
@@ -781,17 +690,7 @@ impl<'a, F: SchemaFetcher + 'a> ActionFormatter<'a, F> {
             trace: ttrace,
         }
     }
-    pub fn display_disk_usage_trace<'b>(
-        &'b self,
-        ttrace: &'b TransactionTrace,
-        show_all_ops: bool,
-    ) -> DisplayDiskUsageTrace<'b> {
-        DisplayDiskUsageTrace {
-            schemas: &self.storage.schemas,
-            trace: ttrace,
-            show_all_ops,
-        }
-    }
+
 }
 
 fn format_truncated_list<

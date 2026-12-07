@@ -3,7 +3,7 @@
 
 use crate::tables::tables::{Credit, CreditTable};
 use psibase::services::virtual_server::res_sub_tag;
-use psibase::{AccountNumber, Table, TableRecord};
+use psibase::{AccountNumber, Table};
 
 pub use psibase::services::virtual_server::{BILLING_HISTORY, BILLING_QUIET};
 
@@ -18,15 +18,6 @@ impl Credit {
         crate::db::read::<CreditTable, _>()
             .get_index_pk()
             .get(&(account, reserve_key(sub)))
-    }
-
-    /// The row's exact footprint (`key + value`): what writing it for the
-    /// first time allocates.
-    pub fn bytes(&self) -> u64 {
-        let table = crate::db::read::<CreditTable, _>();
-        let prefix = psio::to_key(&(CreditTable::SERVICE, CreditTable::TABLE_INDEX));
-        let key = table.serialize_key(0, &self.get_primary_key());
-        (prefix.len() + key.data.len() + psio::to_pssz(self).len()) as u64
     }
 
     /// [DB WRITE] Allocates when the row is new; keeps its size otherwise.

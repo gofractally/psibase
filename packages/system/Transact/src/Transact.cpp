@@ -27,10 +27,9 @@ namespace SystemService
 
    namespace
    {
-      // Whether resource monitoring is on, as read once in this transaction: the
-      // node asks on every database write (kvNotify), and each reading is a call
-      // to open the table, which a traced transaction records. Only
-      // `resMonitoring` changes the row, and it sets this.
+      // Whether resource monitoring is on, as read once in this transaction:
+      // each reading is a call to open the table, which a traced transaction
+      // records. Only `resMonitoring` changes the row, and it sets this.
       std::optional<bool> resMonitoringCache;
 
       bool resMonitoringEnabled()
@@ -44,72 +43,112 @@ namespace SystemService
          return *resMonitoringCache;
       }
 
-      // While nonzero, kv writes are attributed to the system account (`{}`) instead of
-      // `trxSender`, up to a budget of `systemWriteBudget` net bytes written.
-      uint64_t systemWriteBudget = 0;
-
-      // When set with `skipBilling`, the next `N` disk writes are not billed; exactly N unbilled
-      // writes must occur before `endSkipBilling` is called.
-      std::optional<uint32_t> skipDiskWrites;
-
-      // RAII guard that marks the enclosing scope as performing authorized system
-      // writes. All writes are attributed to the system account until the guard is
-      // destroyed.
-      struct SystemWriteGuard
+      // WHAT A TRANSACTION STORED (gofractally/psibase#2437).
+      //
+      // The node counts the bytes every write of an execution adds and
+      // removes (`getStorageUsage`); nothing is told to this service write
+      // by write. This service reads the counters and subtracts:
+      //
+      //   window   from the start of the transaction (`openStorageWindow`,
+      //            before anything of it has run) to the return of its
+      //            last action (`closeStorageWindow`);
+      //   system   the spans inside the window in which the system works
+      //            on its own account (`SystemStorage`): telling the
+      //            resource service who pays, which may take the payer's
+      //            fuel escrow and make its credit row, the charge for
+      //            bandwidth, and what the resource service brackets
+      //            itself (`systemWrite`), again the taking of an escrow.
+      //
+      // The user's is the window less the system's: every write of the
+      // transaction's actions and of the checks of their authority, which
+      // run code the accounts chose. Everything after the window (the
+      // record of the transaction, the callbacks, settlement, the event
+      // merkle root) is the system's: it is counted up to settlement and
+      // told to the resource service apart, which accounts it on the
+      // capacity curve and charges nobody.
+      // What was stored since `earlier`, an earlier reading of the same
+      // execution (the counters only grow)
+      StorageUsage since(const StorageUsage& now, const StorageUsage& earlier)
       {
-         SystemWriteGuard()
-         {
-            check(systemWriteBudget == 0, "system write already active");
-            // Use the guard when the limit is specified by the scope of the guard,
-            // rather than a byte limit.
-            systemWriteBudget = static_cast<uint64_t>(-1);
-         }
-         ~SystemWriteGuard() { systemWriteBudget = 0; }
-         SystemWriteGuard(const SystemWriteGuard&)            = delete;
-         SystemWriteGuard& operator=(const SystemWriteGuard&) = delete;
+         return {now.objectiveAdded - earlier.objectiveAdded,
+                 now.objectiveRemoved - earlier.objectiveRemoved,
+                 now.writeOnlyAdded - earlier.writeOnlyAdded,
+                 now.writeOnlyRemoved - earlier.writeOnlyRemoved};
+      }
+
+      void add(StorageUsage& total, const StorageUsage& part)
+      {
+         total.objectiveAdded += part.objectiveAdded;
+         total.objectiveRemoved += part.objectiveRemoved;
+         total.writeOnlyAdded += part.writeOnlyAdded;
+         total.writeOnlyRemoved += part.writeOnlyRemoved;
+      }
+
+      struct StorageWindow
+      {
+         bool          open = false;
+         StorageUsage  start;         // the reading the window opened at
+         StorageUsage  system;        // the system's spans closed so far
+         StorageUsage  sectionStart;  // the reading the open span began at
+         std::uint32_t sections = 0;  // spans open, one inside another
+      };
+      StorageWindow storageWindow;
+
+      void openStorageWindow()
+      {
+         storageWindow       = {};
+         storageWindow.open  = true;
+         storageWindow.start = getStorageUsage();
+      }
+
+      void beginSystemStorage()
+      {
+         if (storageWindow.sections++ == 0 && storageWindow.open)
+            storageWindow.sectionStart = getStorageUsage();
+      }
+
+      void endSystemStorage()
+      {
+         check(storageWindow.sections > 0, "no system write is active");
+         if (--storageWindow.sections == 0 && storageWindow.open)
+            add(storageWindow.system, since(getStorageUsage(), storageWindow.sectionStart));
+      }
+
+      // A span of the system's own writes inside the window
+      struct SystemStorage
+      {
+         SystemStorage() { beginSystemStorage(); }
+         ~SystemStorage() { endSystemStorage(); }
+         SystemStorage(const SystemStorage&)            = delete;
+         SystemStorage& operator=(const SystemStorage&) = delete;
       };
 
-      // The same for a scope that may write at most `numBytes` net bytes on
-      // the system account. What goes past the budget is attributed to the
-      // normal sender (`chargeSystemWrite`), as with `systemWrite`.
-      struct SystemWriteBudget
+      // What a settled transaction stored: the user's part and the system's
+      struct StoredByTransaction
       {
-         explicit SystemWriteBudget(uint64_t numBytes)
-         {
-            check(systemWriteBudget == 0, "system write already active");
-            systemWriteBudget = numBytes;
-         }
-         ~SystemWriteBudget() { systemWriteBudget = 0; }
-         SystemWriteBudget(const SystemWriteBudget&)            = delete;
-         SystemWriteBudget& operator=(const SystemWriteBudget&) = delete;
+         StorageUsage user;
+         StorageUsage system;
+         StorageUsage windowEnd;
       };
 
-      // The most the block's merkle tree may grow in one transaction on
-      // the system account. The stored tree is a frontier: about 32 bytes
-      // for each level, log2 of the events of the block, emptied at every
-      // block's start: some 2 KB at the most. A faulty indexer cannot
-      // write free state under it.
-      constexpr uint64_t merkleTreeBudget = 4096;
-
-      // Returns true if a write of net size `delta` should be attributed to the
-      // system account
-      bool chargeSystemWrite(int64_t delta)
+      // Closes the window, at the return of the last action. A span the
+      // resource service left open is closed with it.
+      StoredByTransaction closeStorageWindow()
       {
-         if (systemWriteBudget == 0)
-            return false;
-         if (delta > 0)
-         {
-            auto d = static_cast<uint64_t>(delta);
-            if (d > systemWriteBudget)
-            {
-               systemWriteBudget = 0;
-               // If the budget is exceeded, attribute the whole write to
-               // the normal sender.
-               return false;
-            }
-            systemWriteBudget -= d;
-         }
-         return true;
+         auto now = getStorageUsage();
+         if (storageWindow.sections > 0)
+            add(storageWindow.system, since(now, storageWindow.sectionStart));
+         StoredByTransaction result;
+         result.system    = storageWindow.system;
+         result.user      = since(now, storageWindow.start);
+         result.windowEnd = now;
+         // (The spans are inside the window, and the counters only grow.)
+         result.user.objectiveAdded -= result.system.objectiveAdded;
+         result.user.objectiveRemoved -= result.system.objectiveRemoved;
+         result.user.writeOnlyAdded -= result.system.writeOnlyAdded;
+         result.user.writeOnlyRemoved -= result.system.writeOnlyRemoved;
+         storageWindow = {};
+         return result;
       }
    }  // namespace
 
@@ -167,10 +206,12 @@ namespace SystemService
       check(getSender().value == 0, "Only native code may call startBlock");
       auto _ = recurse();
 
-      // This function is executed outside the context of any action/transaction context.
-      // Therefore, any database write operations are treated as system writes, and their
-      // cost is socialized.
-      SystemWriteGuard sysWrite;
+      // This function is executed outside the context of any transaction:
+      // nobody is charged for what it writes. It is counted (the node's
+      // counters, read at the end) and told to the resource service, which
+      // accounts it on the capacity curve (gofractally/psibase#2437).
+      resMonitoringCache.reset();
+      storageWindow = {};
 
       if (auto eventIndexer = open<EventIndexerTable>().get({}))
       {
@@ -223,7 +264,7 @@ namespace SystemService
       if (resMonitoringEnabled())
       {
          auto _ = recurse();
-         to<VirtualServer>().notifyBlock(stat.current.blockNum);
+         to<VirtualServer>().notifyBlock(stat.current.blockNum, getStorageUsage());
       }
    }
 
@@ -278,6 +319,48 @@ namespace SystemService
       check(depth <= ConfigRow::callDepthCeiling,
             "maxCallDepth must be at most " + std::to_string(ConfigRow::callDepthCeiling));
       config.maxCallDepth = depth;
+      table.put(config);
+   }
+
+   // The two numbers of what a stored row is billed as
+   // (gofractally/psibase#2437). Shaped as the setters above: this
+   // service's own action, which the producers send, and the node checks
+   // the row when it is written.
+   //
+   // The floor is 0 for both. No value makes a row free: its cost is
+   // never less than its key and value, and a stored key always has the
+   // node's prefix for the service. With both at 0 a row is billed its
+   // key and value and nothing else, the rule before #2437, which a chain
+   // may want. The ceiling is the node's (ConfigRow::storageCostCeiling,
+   // 65536: 512 cache lines): above it the row is refused whoever writes
+   // it. No value in the range can stop the transaction that sets it
+   // again, because the charge is made at settlement on the net of the
+   // transaction and this setter rewrites a row that exists; what the
+   // producers' staged transaction stores besides is theirs to afford.
+   void Transact::setStorageRowOverhead(uint32_t bytes)
+   {
+      check(getSender() == getReceiver(), "Wrong sender");
+      auto _      = recurse();
+      auto table  = Native::tables(KvMode::readWrite).open<ConfigTable>();
+      auto config = table.get({}).value_or(ConfigRow{});
+      check(bytes <= ConfigRow::storageCostCeiling,
+            "storageRowOverhead must be at most " +
+                std::to_string(ConfigRow::storageCostCeiling));
+      config.storageRowOverhead = bytes;
+      // The node checks the range when the row is written.
+      table.put(config);
+   }
+
+   void Transact::setStorageMinObject(uint32_t bytes)
+   {
+      check(getSender() == getReceiver(), "Wrong sender");
+      auto _      = recurse();
+      auto table  = Native::tables(KvMode::readWrite).open<ConfigTable>();
+      auto config = table.get({}).value_or(ConfigRow{});
+      check(bytes <= ConfigRow::storageCostCeiling,
+            "storageMinObject must be at most " + std::to_string(ConfigRow::storageCostCeiling));
+      config.storageMinObject = bytes;
+      // The node checks the range when the row is written.
       table.put(config);
    }
 
@@ -946,6 +1029,11 @@ namespace SystemService
             if (resMonitoringEnabled())
             {
                // If resMonitoring is disabled, no CPU limit is set for the transaction
+               //
+               // The system's own: the payer's fuel escrow may be taken
+               // here and its credit row made. The check of authority
+               // below is not: it runs code the account chose.
+               SystemStorage sys;
                to<VirtualServer>().setBillableAcc(act.sender());
             }
          }
@@ -998,6 +1086,18 @@ namespace SystemService
           .open<ResMonitoringConfigTable>()  //
           .put({.enabled = enable});
       resMonitoringCache = enable;
+      // Monitoring starts here: what the transaction stored before is not
+      // told at its settlement (the resource service has just counted the
+      // whole database, `init`).
+      if (enable && storageWindow.open)
+      {
+         auto sections              = storageWindow.sections;
+         storageWindow              = {};
+         storageWindow.open         = true;
+         storageWindow.start        = getStorageUsage();
+         storageWindow.sectionStart = storageWindow.start;
+         storageWindow.sections     = sections;
+      }
    }
 
    bool Transact::isResMonitoring()
@@ -1005,28 +1105,13 @@ namespace SystemService
       return resMonitoringEnabled();
    }
 
-   void Transact::skipBilling(uint32_t numWrites)
-   {
-      checkPrivilegedSender();
-      check(!skipDiskWrites.has_value(), "skipBilling already active");
-      skipDiskWrites = numWrites;
-   }
-
-   void Transact::endSkipBilling()
-   {
-      checkPrivilegedSender();
-      check(skipDiskWrites.has_value(), "endSkipBilling without active skipBilling");
-      check(*skipDiskWrites == 0, "endSkipBilling called before all skipped writes occurred");
-      skipDiskWrites.reset();
-   }
-
-   void Transact::systemWrite(uint64_t numBytes)
+   void Transact::systemWrite(bool enable)
    {
       check(getSender() == VirtualServer::service, "Wrong sender");
-      if (numBytes > 0)
-         check(systemWriteBudget == 0, "system write already active");
-
-      systemWriteBudget = numBytes;
+      if (enable)
+         beginSystemStorage();
+      else
+         endSystemStorage();
    }
 
    namespace
@@ -1078,18 +1163,15 @@ namespace SystemService
    // in processTransactionImpl's frame they would be on the stack under
    // everything that function calls, the check of authority among it.
    //
-   // A SYSTEM WRITE. The indexer stores the block's merkle tree, which has
-   // grown by the transaction's merkle events, and this runs after the
-   // transaction was settled (`finishTx`): a write that allocates there
-   // can be billed to nobody, and the billing service refuses it. Without
-   // this a transaction that emitted a merkle event failed on a
-   // network that bills (gofractally/psibase#2404, where the token
-   // service began to emit them). The tree is the block's and is emptied
-   // at the next block's start, itself a system write; what a merkle
+   // THE SYSTEM'S OWN WRITE. The indexer stores the block's merkle tree,
+   // which has grown by the transaction's merkle events, and this runs
+   // after the transaction was settled (`finishTx`), so nobody is charged
+   // for it (gofractally/psibase#2437: the user's storage is what was
+   // counted up to the return of its last action). The tree is the
+   // block's and is emptied at the next block's start; what a merkle
    // event should cost its sender is gofractally/psibase#2405's to say.
    [[gnu::noinline]] static void saveEventMerkleRoot(AccountNumber indexer)
    {
-      SystemWriteBudget sysWrite{merkleTreeBudget};
       auto mroot       = to<EventIndexerInterface>(indexer).saveMerkle();
       auto statusTable = Native::tables().open<StatusTable>();
       auto status      = statusTable.get({}).value();
@@ -1113,6 +1195,10 @@ namespace SystemService
       // node must read the row at the same point, whether or not it runs
       // transactions in one instance of this service.
       resMonitoringCache.reset();
+      // FIRST READING of what the execution has stored
+      // (gofractally/psibase#2437): before anything of this transaction
+      // has run or written. See StorageWindow.
+      openStorageWindow();
       auto trx = psio::pssz_view<Transaction>(t);
       auto id  = sha256(t.data(), t.size());
 
@@ -1156,6 +1242,8 @@ namespace SystemService
                {
                   uint64_t      netUsage = t.size();
                   AccountNumber sender   = act.sender();
+                  // The system's own (an escrow may be taken here too)
+                  SystemStorage sys;
                   to<VirtualServer>().useNetSys(sender, netUsage);
                }
             }
@@ -1177,6 +1265,13 @@ namespace SystemService
       }
       if (!results.empty())
          results.resize(actionIndex);
+
+      // SECOND READING: the last action has returned. What the window
+      // holds, less the system's spans, is what the transaction's actions
+      // and the checks of their authority stored: the user's, whatever
+      // the order of the writes. The record of the transaction below, the
+      // callbacks and settlement are the system's.
+      auto stored = closeStorageWindow();
 
       includedTable.put({tapos.expiration, id});
 
@@ -1202,14 +1297,23 @@ namespace SystemService
       }
 
       check(!trx.actions().empty(), "transaction must have at least one action");
-      if (enforceAuth)
+      if (resMonitoringEnabled())
       {
-         if (resMonitoringEnabled())
+         // What the system stored after the window, up to here: on the
+         // capacity curve, and nobody's charge. What settlement itself
+         // writes comes after this reading and is told to nobody.
+         add(stored.system, since(getStorageUsage(), stored.windowEnd));
+         if (enforceAuth)
          {
             std::chrono::nanoseconds cpuUsage = cpuLimit.getCpuTime();
             to<VirtualServer>().useCpuSys(trx.actions()[0].sender(), cpuUsage.count());
-            to<VirtualServer>().finishTx();
          }
+         // ONE settlement of the transaction, storage included: the net of
+         // what the user's part added and removed is charged or refunded
+         // once (gofractally/psibase#2437). A transaction of the boot has
+         // no payer: the resource service accounts what it stored on the
+         // capacity curve alone.
+         to<VirtualServer>().finishTx(stored.user, stored.system);
       }
 
       if (auto eventIndexer = tables.open<EventIndexerTable>().get({}))
@@ -1239,58 +1343,6 @@ namespace SystemService
       check(sender == AccountNumber{} || sender == RTransact::service, "Wrong sender");
       auto _ = recurse();
       processTransactionImpl(transaction, speculative);
-   }
-
-   void Transact::kvNotify(AccountNumber service,
-                           DbId          db,
-                           std::uint32_t keyLen,
-                           std::uint32_t oldValueLen,
-                           std::uint32_t newValueLen)
-   {
-      check(getSender() == AccountNumber{}, "Wrong sender");
-
-      constexpr std::uint32_t DNE = static_cast<std::uint32_t>(-1);
-      check(!(oldValueLen == DNE && newValueLen == DNE), "Invalid kv notify");
-
-      if (resMonitoringEnabled())
-      {
-         if (skipDiskWrites.has_value())
-         {
-            check(*skipDiskWrites > 0, "more writes occurred than promised by skipBilling");
-            --*skipDiskWrites;
-            return;
-         }
-
-         int64_t delta = 0;
-         if (oldValueLen == DNE)
-         {
-            delta = static_cast<int64_t>(keyLen) + static_cast<int64_t>(newValueLen);
-         }
-         else if (newValueLen == DNE)
-         {
-            delta = -(static_cast<int64_t>(keyLen) + static_cast<int64_t>(oldValueLen));
-         }
-         else
-         {
-            delta = static_cast<int64_t>(newValueLen) - static_cast<int64_t>(oldValueLen);
-         }
-         if (delta != 0)
-         {
-            AccountNumber user;
-
-            if (chargeSystemWrite(delta))
-            {
-               user = AccountNumber{};
-            }
-            else
-            {
-               check(trxSender.has_value(), "unauthorized db write: trxSender not set");
-               user = *trxSender;
-            }
-
-            recurse().to<VirtualServer>().useDiskSys(user, db, delta);
-         }
-      }
    }
 
 #ifndef PSIBASE_GENERATE_SCHEMA

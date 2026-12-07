@@ -8,6 +8,7 @@ service for a client that runs client plugins (`clpsi` today). See
 |---|---|---|
 | `fuel() -> Fuel` | the app's own view, the landing page | the signed-in user's fuel: whether the network bills, the billing token, the balance, the capacity, the auto-fill threshold (percent; 0: off); and of the balance, the credit with the service and what waits in the fuel escrow (gofractally/psibase#2408) |
 | `statement(count) -> Vec<Charge>` | the app's own view, the landing page | what each of the user's last transactions cost, newest first: the service's billing UI events, which this plugin is sent while it runs (it subscribes to its own service as the user) and writes into a table the host keeps for this device. Not a complete record: what happened while no client was listening is missing (an account that needs one has the service keep it, `set_billing_events(1)`) |
+| `disk_cost(bytes) -> String`, `disk_refund(bytes) -> String` | any plugin or view | what a transaction is charged now for a net increase of `bytes` billed bytes of objective storage, and what it is refunded (after the fee) for a net decrease: the amount with the billing token's decimals and its symbol (`0.0153 PSI`). A plugin can query only its own service, so this is how another one (the `ipfs` plugin, for one) shows a price. A row's billed bytes are `rowOverhead + max(key + value, minObject)` (the service's `storageCost` query; `StorageCost::row_cost` in `psibase::services::virtual_server`), and a transaction is charged once, for the net of the rows it adds and removes (gofractally/psibase#2437). Empty: the network does not bill |
 | `top_up(tx: u64) -> String` | the client's broker only, before a transaction is signed | if billing is on, auto-fill is on and the fuel is below `capacity * threshold / 100`: has the wallet's plugin add a transfer of what is missing (no more than the user has) into the user's fuel (`tokens.refuel`), and adds this service's `refresh_res`. Answers what was added in words; empty: nothing |
 
 The rules are the legacy plugin's (`../plugin`: `auto_fill_gas_tank`,
@@ -54,7 +55,7 @@ unit-tested here against the bytes the service's own test packs.
    to deliver them on the plugin's subscription. Either way this plugin's `billed()`
    reads them unchanged.
 2. *It cannot tell which transaction an event is of.* The event has no transaction id (it
-   is 73 bytes of figures), and `submit` answers only an id and a block. Two transactions
+   is 97 bytes of figures), and `submit` answers only an id and a block. Two transactions
    of one account in one block are two events in order, not matched to ids. If a statement
    line must name its transaction, the event needs the id (32 bytes more on every event),
    or the trial run's hand-off (1) gives the pairing for free.

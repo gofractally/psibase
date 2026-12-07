@@ -89,9 +89,12 @@ pub struct Charge {
     pub reserve: bool,
     pub net_bytes: u64,
     pub cpu_ns: u64,
+    /// The net of the objective state it stored, in billed bytes: added
+    /// less removed (gofractally/psibase#2437).
     pub disk_bytes: i64,
     /// What each cost, in the billing token's smallest unit; for disk,
-    /// what was charged for writes less what was refunded for frees.
+    /// the one charge for a net increase, or (negative) the one refund,
+    /// after the fee, for a net decrease.
     pub net_cost: u64,
     pub cpu_cost: u64,
     pub disk_cost: i64,
@@ -100,6 +103,12 @@ pub struct Charge {
     pub cost: i64,
     /// The credit that remained.
     pub credit: u64,
+    /// The billed bytes its writes added to objective state, and those
+    /// they removed.
+    pub disk_added: u64,
+    pub disk_removed: u64,
+    /// The billed bytes it wrote to the write-only database. Not charged.
+    pub write_only_bytes: u64,
 }
 table!(Charge, persistent, (u64, u64), |row| (row.account, row.newest_first));
 
@@ -110,8 +119,8 @@ pub fn newest_first(block: u32, n: usize) -> u64 {
 
 /// The billing event in what a subscriber is sent (a packed body: the
 /// service, the type, the data), if that is what it is: a UI event (the
-/// kind bit 56) of the service's event bit 1, whose data is 73 bytes, the
-/// fields of `Charge` from `account` to `credit` in little-endian
+/// kind bit 56) of the service's event bit 1, whose data is 97 bytes, the
+/// fields of `Charge` from `account` to `write_only_bytes` in little-endian
 /// (`psibase::services::virtual_server::Billed::pack`; the test below reads
 /// the bytes the service's own test writes).
 pub fn billed(body: &[u8], block: u32, n: usize) -> Option<Charge> {
@@ -125,7 +134,7 @@ pub fn billed(body: &[u8], block: u32, n: usize) -> Option<Charge> {
         return None;
     }
     let data = body.get(2 + u16_at(18)?..)?;
-    if data.len() != 73 || data[8] > 1 {
+    if data.len() != 97 || data[8] > 1 {
         return None;
     }
     let u = |at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
@@ -142,6 +151,9 @@ pub fn billed(body: &[u8], block: u32, n: usize) -> Option<Charge> {
         disk_cost: u(49) as i64,
         cost: u(57) as i64,
         credit: u(65),
+        disk_added: u(73),
+        disk_removed: u(81),
+        write_only_bytes: u(89),
     })
 }
 
@@ -167,6 +179,22 @@ interface! {
         /// user), `capacity` in the billing token, as a decimal. The
         /// service's `conf_buffer`. For this app's own view.
         fn set_auto_fill(threshold_percent: u32, capacity: String) -> String;
+        /// What a transaction that adds `bytes` billed bytes of objective
+        /// storage, net, is charged for them now: the amount as the
+        /// service writes it, with the billing token's decimals, and the
+        /// token's symbol ("0.0153 PSI"; the amount alone when the token
+        /// has no symbol). For any plugin or view: a plugin can query only
+        /// its own service, and this is how another one shows a price.
+        /// A row's billed bytes are `row_overhead + max(key + value,
+        /// min_object)` (the service's `storageCost`;
+        /// `psibase::services::virtual_server::StorageCost::row_cost`),
+        /// and a transaction is charged once, for the net of the rows it
+        /// adds and removes. Empty: the network does not bill.
+        fn disk_cost(bytes: u64) -> String;
+        /// What a transaction that removes `bytes` billed bytes of
+        /// objective storage, net, is refunded for them now, after the
+        /// fee: written as `disk_cost`.
+        fn disk_refund(bytes: u64) -> String;
         /// From the client's broker, before a transaction of the user's is
         /// signed: adds a refill to the transaction `tx` if one is due.
         /// Answers what it added in words; empty: nothing.
@@ -284,6 +312,26 @@ async fn billing() -> Result<(bool, Option<u32>)> {
     let read = (config["enabled"].as_bool().unwrap_or(false), config["token"].as_u64().map(|t| t as u32));
     HELD.with(|h| h.borrow_mut().billing = Some((read, now)));
     Ok(read)
+}
+
+/// An amount as the service wrote it, with the billing token's symbol.
+pub fn priced(amount: &str, symbol: &str) -> String {
+    if symbol.is_empty() {
+        amount.to_string()
+    } else {
+        format!("{amount} {}", symbol.to_uppercase())
+    }
+}
+
+/// `diskCost` or `diskRefund` of `bytes`, with the billing token's symbol.
+async fn disk_quote(field: &str, bytes: u64) -> Result<String> {
+    let (enabled, token) = billing().await?;
+    if token.is_none() || !enabled {
+        return Ok(String::new());
+    }
+    let data = data(&host::query(&format!("query {{ {field}(bytes: {bytes}) billingToken {{ symbol }} }}")).await?)?;
+    let (_, amount) = units(&data[field])?;
+    Ok(priced(&amount, data["billingToken"]["symbol"].as_str().unwrap_or("")))
 }
 
 /// The user's fuel, capacity and threshold, with the amounts' texts.
@@ -506,6 +554,14 @@ impl ApiHandler for Vserver {
         Ok(card)
     }
 
+    async fn disk_cost(&self, bytes: u64) -> Result<String> {
+        disk_quote("diskCost", bytes).await
+    }
+
+    async fn disk_refund(&self, bytes: u64) -> Result<String> {
+        disk_quote("diskRefund", bytes).await
+    }
+
     async fn fill(&self) -> Result<String> {
         own_view()?;
         let user = host::user();
@@ -623,7 +679,7 @@ mod tests {
     // `a_billing_event_is_these_bytes`), in the body a subscriber is sent.
     #[test]
     fn a_billing_event_is_read_from_what_a_subscriber_is_sent() {
-        let data = "00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff0100000000000000";
+        let data = "00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff010000000000000000010000000000005c010000000000002c01000000000000";
         let data: Vec<u8> = (0..data.len() / 2).map(|i| u8::from_str_radix(&data[2 * i..2 * i + 2], 16).unwrap()).collect();
         let body = |ty: u64, data: &[u8]| {
             let mut body = Vec::new();
@@ -651,13 +707,17 @@ mod tests {
                 disk_cost: -248,
                 cost: -7,
                 credit: 1,
+                disk_added: 256,
+                disk_removed: 348,
+                write_only_bytes: 300,
             }
         );
         // A history event with the same bit, another UI event, a body cut
         // short, data of another size: not one.
         assert_eq!(billed(&body((1 << 57) | 1, &data), 77, 0), None);
         assert_eq!(billed(&body((1 << 56) | 2, &data), 77, 0), None);
-        assert_eq!(billed(&body(ui, &data[..72]), 77, 0), None);
+        assert_eq!(billed(&body(ui, &data[..96]), 77, 0), None);
+        assert_eq!(billed(&body(ui, &data[..73]), 77, 0), None);
         let whole = body(ui, &data);
         for cut in 0..whole.len() {
             assert_eq!(billed(&whole[..cut], 77, 0), None);
@@ -673,6 +733,12 @@ mod tests {
         assert_eq!(written(5, 4), "0.0005");
         assert_eq!(written(0, 4), "0.0000");
         assert_eq!(written(42, 0), "42");
+    }
+
+    #[test]
+    fn a_price_is_the_amount_with_the_tokens_symbol() {
+        assert_eq!(priced("0.0153", "psi"), "0.0153 PSI");
+        assert_eq!(priced("12", ""), "12");
     }
 
     #[test]

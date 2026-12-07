@@ -390,6 +390,17 @@ namespace SystemService
       /// Gets the estimated refund amount for freeing the specified number of bytes
       UserService::Quantity disk_ref_quote(uint64_t bytes);
 
+      /// The two numbers of what a stored row is billed as, in force now
+      /// (the chain's `ConfigRow`): `row_overhead + max(key + value,
+      /// min_object)`.
+      struct StorageCost
+      {
+         uint32_t row_overhead;
+         uint32_t min_object;
+         PSIO_REFLECT(StorageCost, row_overhead, min_object)
+      };
+      StorageCost get_storage_cost();
+
       /// Called by the system to indicate that the specified user has consumed a
       /// given amount of network bandwidth.
       ///
@@ -404,25 +415,28 @@ namespace SystemService
       /// this resource.
       void useCpuSys(psibase::AccountNumber user, uint64_t amount_ns);
 
-      /// A notification called at the end of a transaction in which to do any final
-      /// per-tx accounting or cleanup.
-      void finishTx();
-
-      /// Called by the system when `user` causes a write to any database.
+      /// The settlement of a transaction, called by `transact` once, at its
+      /// end (gofractally/psibase#2437).
       ///
-      /// `amount_bytes` is positive for consumption and negative for a free
-      ///
-      /// If billing is enabled, the user may be billed from (or refunded to)
-      ///   their resource buffer, depending on the specified database and the
-      ///  amount of bytes consumed/freed.
-      void useDiskSys(psibase::AccountNumber user, psibase::DbId db_id, int64_t amount_bytes);
+      /// `storage` is what the transaction's own actions stored, as the
+      /// node counted it: the payer is charged once for the net of
+      /// objective bytes added less removed, on the capacity curve, or
+      /// refunded once for a net decrease, less the refund fee. The
+      /// write-only bytes are recorded and not charged. `system` is what
+      /// the system's own bookkeeping stored in the transaction: accounted
+      /// on the capacity curve, charged to nobody. A transaction without a
+      /// payer (the boot's) has both accounted on the curve alone.
+      void finishTx(psibase::StorageUsage storage, psibase::StorageUsage system);
 
       UserService::Quantity get_resources(psibase::AccountNumber user);
 
       /// Whether the current block can hold another transaction
       bool can_push_tx();
 
-      void notifyBlock(psibase::BlockNum block_num);
+      /// Called by `transact` at the start of each block. `storage` is
+      /// what the block's start stored and freed: accounted on the
+      /// capacity curve, charged to nobody.
+      void notifyBlock(psibase::BlockNum block_num, psibase::StorageUsage storage);
 
       /// A notification called before the start of a transaction that specifies the primary
       /// actor responsible for the transaction. Used for any pre-tx initialization.
@@ -475,7 +489,10 @@ namespace SystemService
                         uint64_t               cpu_cost,
                         int64_t                disk_cost,
                         int64_t                cost,
-                        uint64_t               credit);
+                        uint64_t               credit,
+                        uint64_t               disk_added,
+                        uint64_t               disk_removed,
+                        uint64_t               write_only_bytes);
             void block_summary(uint32_t net_usage_ppm,
                                uint32_t cpu_usage_ppm,
                                uint32_t disk_usage_ppm);
@@ -514,13 +531,13 @@ namespace SystemService
                 method(reduce_disk_budget, delta_supply),
                 method(get_disk_cost, bytes),
                 method(disk_ref_quote, bytes),
+                method(get_storage_cost),
                 method(useNetSys, user, amount_bytes),
                 method(useCpuSys, user, amount_ns),
-                method(finishTx),
-                method(useDiskSys, user, db_id, amount_bytes),
+                method(finishTx, storage, system),
                 method(get_resources, user),
                 method(can_push_tx),
-                method(notifyBlock, block_num),
+                method(notifyBlock, block_num, storage),
                 method(prestartTx, actor),
                 method(setBillableAcc, account),
                 method(set_billing_params, floor, history_price, quiet_discount_ppm),
@@ -539,7 +556,10 @@ namespace SystemService
               cpu_cost,
               disk_cost,
               cost,
-              credit),
+              credit,
+              disk_added,
+              disk_removed,
+              write_only_bytes),
        method(block_summary, net_usage_ppm, cpu_usage_ppm, disk_usage_ppm));
 
 }  // namespace SystemService

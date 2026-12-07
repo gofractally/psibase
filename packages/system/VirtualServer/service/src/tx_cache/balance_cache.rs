@@ -21,18 +21,19 @@
 //! action as the transfer: tokens never rest in this service's balance
 //! without the row that says whose they are.
 //!
-//! Disk is charged while the service that writes is running, which may be
-//! `tokens` itself, and `tokens` cannot be called from inside its own
-//! action. So a disk charge never looks at an escrow: it is added up here,
-//! and the payer's ability to pay it is checked at the next point where
-//! that is safe, at the latest when the transaction is settled.
+//! Storage is charged or refunded once, when the transaction is settled,
+//! for the net of what it stored (gofractally/psibase#2437): the charge is
+//! added here (`charge`) and the payer's ability to pay it is checked with
+//! the rest in `settle`.
 //!
-//! WHO PAYS FOR A CREDIT ROW: nobody. It is written on the system account
-//! (`Transact::systemWrite`), with a budget of exactly its size, and only
-//! where an escrow somebody paid for is being taken; a named reserve's row
-//! is freed on the system account too. So taking an escrow never changes
-//! what the transaction costs its payer, and settlement writes nothing a
-//! user could be billed for.
+//! WHO PAYS FOR A CREDIT ROW: nobody. Where an escrow somebody paid for is
+//! taken while the transaction's actions run, the row and the transfer are
+//! bracketed as the system's own (`Transact::systemWrite`), and a named
+//! reserve's row is freed the same way: `Transact` leaves what is stored
+//! between the two calls out of what the payer stored. What settlement
+//! writes comes after `Transact` read the transaction's storage and is
+//! nobody's either. So taking an escrow never changes what the
+//! transaction costs its payer.
 
 use crate::fuel;
 use crate::resource_type::ResourceType;
@@ -41,7 +42,7 @@ use crate::tables::tables::{BillingConfig, Credit, UserSettings};
 use crate::tx_cache::{drain_cache, with_cache};
 use psibase::services::token_types::TID;
 use psibase::services::transact::Wrapper as Transact;
-use psibase::{abort_message, AccountNumber, ServiceWrapper};
+use psibase::{abort_message, AccountNumber, ServiceWrapper, StorageUsage};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -62,10 +63,14 @@ struct Balance {
     /// Refunds less charges in this transaction.
     delta: i128,
     /// What was used and what each cost, for the billing event. For
-    /// disk: charged for writes less refunded for frees.
+    /// disk: the billed bytes the transaction's writes added and removed
+    /// and the one charge or refund for their net; and the bytes it wrote
+    /// to the write-only database, which are not charged.
     net_bytes: u64,
     cpu_ns: u64,
-    disk_bytes: i64,
+    disk_added: u64,
+    disk_removed: u64,
+    write_only_bytes: u64,
     net_cost: u64,
     cpu_cost: u64,
     disk_cost: i128,
@@ -80,7 +85,12 @@ impl Balance {
     }
     /// Whether the transaction charged, refunded or used anything.
     fn touched(&self) -> bool {
-        self.delta != 0 || self.net_bytes != 0 || self.cpu_ns != 0 || self.disk_bytes != 0
+        self.delta != 0
+            || self.net_bytes != 0
+            || self.cpu_ns != 0
+            || self.disk_added != 0
+            || self.disk_removed != 0
+            || self.write_only_bytes != 0
     }
 }
 
@@ -119,12 +129,10 @@ fn load(payer: &Payer) {
 /// read of the escrow's row and, if it holds anything, one `tokens`
 /// transfer into this service's own balance. Returns what was taken.
 ///
-/// Calls `tokens`: not for use while a disk write is being billed.
-///
-/// [DB WRITE] The credit row is written here, on the system account when
+/// [DB WRITE] The credit row is written here, as the system's own when
 /// it is new (see the head of this file). The fuel escrow of an account
 /// keeps its row at zero; a named reserve's goes with its last unit, and
-/// is freed on the system account as well.
+/// is freed as the system's own as well.
 pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
     load(payer);
     with(|m| m.get_mut(payer).unwrap().looked = true);
@@ -151,17 +159,18 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
         credit,
         events,
     };
-    // The row first, so that the budget is spent on it and on nothing
-    // else; the one byte over keeps the budget open for the reserve's row,
-    // which the transfer frees.
+    // A new credit row, and a reserve's escrow row that the transfer
+    // frees, are the system's own. (Inside `setBillableAcc` and
+    // `useNetSys`, and at settlement, `Transact` counts everything as the
+    // system's already, and the two calls change nothing.)
     let system = !had_row || payer.1.is_some();
     if system {
-        Transact::call().systemWrite(if had_row { 1 } else { row.bytes() + 1 });
+        Transact::call().systemWrite(true);
     }
     row.put();
     fuel::transfer(token, address, fuel::own(), amount);
     if system {
-        Transact::call().systemWrite(0);
+        Transact::call().systemWrite(false);
     }
     amount
 }
@@ -179,8 +188,8 @@ pub fn prepare(config: &BillingConfig, payer: &Payer) {
     }
 }
 
-/// Adds a charge without asking whether the payer can pay it: for disk,
-/// which is billed where `tokens` may not be called.
+/// Adds the transaction's storage charge without asking whether the payer
+/// can pay it: `settle`, which follows, asks for everything at once.
 pub fn charge(account: AccountNumber, sub: Option<String>, cost: u64) {
     with(|m| {
         let bal = m.entry((account, sub)).or_default();
@@ -228,15 +237,26 @@ pub fn refund(account: AccountNumber, sub: Option<String>, amount: u64) {
     });
 }
 
-/// What the payer used of a resource, for its billing event.
+/// What the payer used of a rate-limited resource, for its billing event.
 pub fn used(account: AccountNumber, sub: Option<String>, resource: ResourceType, amount: i64) {
     with(|m| {
         let bal = m.entry((account, sub)).or_default();
         match resource {
             ResourceType::Net => bal.net_bytes = bal.net_bytes.saturating_add(amount as u64),
             ResourceType::Cpu => bal.cpu_ns = bal.cpu_ns.saturating_add(amount as u64),
-            ResourceType::Disk => bal.disk_bytes = bal.disk_bytes.saturating_add(amount),
+            ResourceType::Disk => abort_message("storage is told once, at settlement"),
         }
+    });
+}
+
+/// What the payer's transaction stored, as the node counted it, for its
+/// billing event.
+pub fn stored(account: AccountNumber, sub: Option<String>, storage: &StorageUsage) {
+    with(|m| {
+        let bal = m.entry((account, sub)).or_default();
+        bal.disk_added = storage.objectiveAdded;
+        bal.disk_removed = storage.objectiveRemoved;
+        bal.write_only_bytes = storage.writeOnlyAdded;
     });
 }
 
@@ -276,8 +296,8 @@ pub fn set_events(account: AccountNumber, events: u8) -> Credit {
 /// The reserve must have nothing pending in this transaction. Returns what
 /// was moved.
 ///
-/// [DB WRITE] Rows of credit and the reserve's escrow row are the system
-/// account's, written and freed (see the head of this file).
+/// [DB WRITE] Rows of credit and the reserve's escrow row are the
+/// system's own, written and freed (see the head of this file).
 pub fn close_reserve(token: TID, account: AccountNumber, sub: String) -> u64 {
     let sub = Some(sub);
     let address = fuel::fuel(account, &sub);
@@ -316,7 +336,7 @@ pub fn close_reserve(token: TID, account: AccountNumber, sub: String) -> u64 {
             had_row,
         )
     });
-    Transact::call().systemWrite(if had_row { 1 } else { row.bytes() + 1 });
+    Transact::call().systemWrite(true);
     if total > 0 {
         row.put();
     }
@@ -326,7 +346,7 @@ pub fn close_reserve(token: TID, account: AccountNumber, sub: String) -> u64 {
     if let Some(reserve) = reserve {
         reserve.remove();
     }
-    Transact::call().systemWrite(0);
+    Transact::call().systemWrite(false);
     total
 }
 
@@ -337,8 +357,13 @@ pub struct Closed {
     pub reserve: bool,
     pub net_bytes: u64,
     pub cpu_ns: u64,
-    pub disk_bytes: i64,
-    /// What each cost; for disk, charged less refunded.
+    /// The billed bytes its writes added to objective state and removed,
+    /// and those it wrote to the write-only database.
+    pub disk_added: u64,
+    pub disk_removed: u64,
+    pub write_only_bytes: u64,
+    /// What each cost; for disk, the one charge for a net increase or
+    /// (negative) the one refund for a net decrease.
     pub net_cost: u64,
     pub cpu_cost: u64,
     pub disk_cost: i64,
@@ -422,30 +447,30 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
             credit,
             events: bal.events,
         };
+        // (All of this is after `Transact` read what the transaction
+        // stored: nobody is charged for these rows.)
         if payer.1.is_some() && credit == 0 {
             // A named reserve is not kept when it is empty.
             if bal.row {
-                Transact::call().systemWrite(1);
                 row.remove();
-                Transact::call().systemWrite(0);
             }
         } else if bal.row {
-            // [DB WRITE] No allocation: the row exists and keeps its size.
+            // The row exists and keeps its size.
             if bal.delta != 0 {
                 row.put();
             }
         } else if credit > 0 {
             // Refunded more than it was charged, with no row yet.
-            Transact::call().systemWrite(row.bytes() + 1);
             row.put();
-            Transact::call().systemWrite(0);
         }
         settled.closed.push(Closed {
             account: payer.0,
             reserve: payer.1.is_some(),
             net_bytes: bal.net_bytes,
             cpu_ns: bal.cpu_ns,
-            disk_bytes: bal.disk_bytes,
+            disk_added: bal.disk_added,
+            disk_removed: bal.disk_removed,
+            write_only_bytes: bal.write_only_bytes,
             net_cost: bal.net_cost,
             cpu_cost: bal.cpu_cost,
             disk_cost: i64::try_from(bal.disk_cost).unwrap_or_else(|_| abort_message("billed cost overflow")),

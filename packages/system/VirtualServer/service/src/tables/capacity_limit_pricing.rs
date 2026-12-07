@@ -241,10 +241,7 @@ impl CapacityPricing {
     /// WARNING: between the caller's read and this write, nothing may change
     /// the row in the database, because this writes the whole row as the
     /// caller holds it. So in that span: no call to another service that
-    /// could come back into this one and update the row, and no database
-    /// write of this service's whose size changes (the node reports such a
-    /// write through `useDiskSys`, which updates pricing rows: that nested
-    /// update would be overwritten here).
+    /// could come back into this one and update the row.
     fn save(&self) {
         crate::db::write::<CapacityPricingTable, _>().put(self).unwrap();
     }
@@ -366,27 +363,57 @@ impl CapacityPricing {
         cost
     }
 
-    pub fn free(&mut self, amount_freed: u64) -> (u64, u64) {
-        let consumed = self.max_capacity - self.remaining_capacity;
+    /// Writes the row as the caller holds it (see `save`): for settlement,
+    /// which changes the row in steps and writes it once.
+    pub(crate) fn put(&self) {
+        self.save();
+    }
 
-        // This should not be possible since preallocated bytes are "consumed"
-        // in `init`, every byte should be accounted for on the curve.
-        assert!(
-            amount_freed <= consumed,
-            "freed more disk than was consumed",
-        );
-
-        let gross_refund = self
+    /// A payer's net increase of `amount` bytes: moves the curve and
+    /// returns the cost. The row is NOT written (`put`). Aborts when the
+    /// capacity does not hold it: the transaction does not fit.
+    pub(crate) fn charge(&mut self, amount: u64) -> u64 {
+        if amount > self.remaining_capacity {
+            abort_message(&format!("Insufficient {} capacity", self.resource().name()));
+        }
+        let cost = self
             .curve()
             .pos_from_remaining_capacity(self.remaining_capacity)
-            .refund_of(amount_freed);
-        self.remaining_capacity += amount_freed;
-        let fee_ppm_val = self.fee_ppm;
-        self.save();
+            .cost_of(amount);
+        self.remaining_capacity -= amount;
+        cost
+    }
 
-        let fee = (gross_refund as u128 * fee_ppm_val as u128 / PPM) as u64;
-        let refund = gross_refund - fee;
-        (refund, fee)
+    /// A payer's net decrease of `amount` bytes: moves the curve and
+    /// returns `(refund, fee)`, the gross refund split by `fee_ppm`. The
+    /// row is NOT written (`put`). No more than is consumed is released:
+    /// rows written under larger cost parameters than those they are
+    /// removed under (or the other way) can free bytes the curve never
+    /// counted.
+    pub(crate) fn release(&mut self, amount: u64) -> (u64, u64) {
+        let amount = amount.min(self.max_capacity - self.remaining_capacity);
+        let gross = self
+            .curve()
+            .pos_from_remaining_capacity(self.remaining_capacity)
+            .refund_of(amount);
+        self.remaining_capacity += amount;
+        let fee = (gross as u128 * self.fee_ppm as u128 / PPM) as u64;
+        (gross - fee, fee)
+    }
+
+    /// What nobody is charged for (the system's own writes, a transaction
+    /// without a payer): the curve moves by `net` bytes, within what it
+    /// has, and nothing is charged or refunded. The row is NOT written
+    /// (`put`). It never aborts: it runs at the start of every block.
+    pub(crate) fn account(&mut self, net: i128) {
+        if net > 0 {
+            let amount = u64::try_from(net).unwrap_or(u64::MAX).min(self.remaining_capacity);
+            self.remaining_capacity -= amount;
+        } else if net < 0 {
+            let consumed = self.max_capacity - self.remaining_capacity;
+            let amount = u64::try_from(-net).unwrap_or(u64::MAX).min(consumed);
+            self.remaining_capacity += amount;
+        }
     }
 
     pub fn set_capacity(&mut self, new_max_capacity: u64) {

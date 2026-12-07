@@ -17,6 +17,12 @@ use psibase::services::virtual_server::{Billed, BILLING_HISTORY, BILLING_QUIET, 
 /// The UI kind of `emitEvent` (psibase/UiEvent.hpp: EventKind::ui).
 const KIND_UI: u32 = 0;
 
+/// The net of what the transaction stored: added less removed.
+fn disk_bytes(closed: &Closed) -> i64 {
+    let net = closed.disk_added as i128 - closed.disk_removed as i128;
+    net.clamp(i64::MIN as i128, i64::MAX as i128) as i64
+}
+
 pub fn billed(closed: &Closed) {
     if closed.events & BILLING_QUIET == 0 {
         let data = Billed {
@@ -24,12 +30,15 @@ pub fn billed(closed: &Closed) {
             reserve: closed.reserve,
             net_bytes: closed.net_bytes,
             cpu_ns: closed.cpu_ns,
-            disk_bytes: closed.disk_bytes,
+            disk_bytes: disk_bytes(closed),
             net_cost: closed.net_cost,
             cpu_cost: closed.cpu_cost,
             disk_cost: closed.disk_cost,
             cost: closed.cost,
             credit: closed.credit,
+            disk_added: closed.disk_added,
+            disk_removed: closed.disk_removed,
+            write_only_bytes: closed.write_only_bytes,
         }
         .pack();
         // The record `emitEvent` takes is the same for both kinds.
@@ -42,12 +51,15 @@ pub fn billed(closed: &Closed) {
             closed.reserve as u8,
             closed.net_bytes,
             closed.cpu_ns,
-            closed.disk_bytes,
+            disk_bytes(closed),
             closed.net_cost,
             closed.cpu_cost,
             closed.disk_cost,
             closed.cost,
             closed.credit,
+            closed.disk_added,
+            closed.disk_removed,
+            closed.write_only_bytes,
         );
     }
 }
