@@ -920,7 +920,7 @@ class TestUiEvents(unittest.TestCase):
         # (gofractally/psibase#2423). Only a transaction that has more
         # events than an empty block has room for is refused.
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
         a.install_local(['XEvents'])
         a.wait(new_block())

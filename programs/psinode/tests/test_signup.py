@@ -20,7 +20,8 @@ from psinode import PrivateKey
 
 SPONSOR = 'sponsor1'
 WAITING = 'Waiting for the network to confirm'
-POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+# (`img-src data:`: the pages' own empty icon; XSignup.cpp, `pagePolicy`.)
+POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; "
           "form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
 
 class StandInProvider:
