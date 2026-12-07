@@ -1292,15 +1292,19 @@ impl SharedDatabase {
     pub fn stored_revision_ids(&self, writer: &Writer) -> Result<Vec<Checksum256>> {
         self.imp.owns(writer)?;
         let top_root = self.imp.get_top_root();
-        let mut key = vec![REVISION_BY_ID_PREFIX];
+        // An entry of the fork database is a block id and a part; a block
+        // whose state is stored has the objective part.
+        let mut key = layout::BLOCKS_BEGIN.to_vec();
         let (mut found, mut ids) = (Vec::new(), Vec::new());
         while writer.get_greater_equal(&top_root, &key, Some(&mut found), None, None)? {
-            let Some(id) = found.strip_prefix(&[REVISION_BY_ID_PREFIX]).and_then(|id| id.try_into().ok()) else {
+            if found.len() != 2 + layout::ID_LEN || found[0] != layout::BLOCK_TAG {
                 break;
-            };
-            ids.push(id);
-            key.clone_from(&found);
-            key.push(0);
+            }
+            let id: Checksum256 = found[1..=layout::ID_LEN].try_into().expect("checked");
+            if writer.get_into(&top_root, &layout::block_part_key(&id, layout::BlockPart::Objective), None, None)? {
+                ids.push(id);
+            }
+            key = storage::prefix_end(&layout::block_prefix(&id));
         }
         Ok(ids)
     }

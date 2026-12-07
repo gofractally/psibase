@@ -395,7 +395,8 @@ pub struct EventStats {
     pub written: u64,
     /// Blocks handed to the hub (the C++ counts transactions and block ends)
     pub published: u64,
-    /// Blocks the dispatch thread was too far behind to be given
+    /// Blocks the dispatch thread was too far behind to be given: always 0
+    /// (see [`EventStats::of`])
     pub dispatch_lapped: u64,
     /// Sockets subscribed now: counted against the limit
     pub subscribers: u64,
@@ -412,7 +413,11 @@ impl EventStats {
         EventStats {
             written: c.events.load(Relaxed),
             published: c.published.load(Relaxed),
-            dispatch_lapped: c.dropped.load(Relaxed),
+            // With events delivered a transaction at a time
+            // (`ui_event_stream`) the dispatch thread is handed every block
+            // and is never written over: there is no such count any more.
+            // The field stays for the shape the C++ node answers with.
+            dispatch_lapped: 0,
             subscribers: u64::from(hub.subscribers()),
             sockets_shed: c.shed.load(Relaxed),
             sockets_refused: c.refused.load(Relaxed),
