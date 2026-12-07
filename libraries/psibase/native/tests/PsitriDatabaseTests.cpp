@@ -1160,6 +1160,11 @@ TEST_CASE("the store has the v2 layout", "[storage][psitri][layout]")
    };
    std::vector<char> consensus, header;
    const auto        proofConfig = psio::to_key(WasmConfigRow{}.key(proofWasmConfigTable));
+   // the native keys the Rust node's test of the layout names
+   // (psinode-native, tests/store_layout.rs: light `00 000600`, objective
+   // `02 000100`)
+   CHECK(std::ranges::equal(proofConfig, std::vector<char>{0x00, 0x06, 0x00}));
+   CHECK(std::ranges::equal(psio::to_key(statusKey()), std::vector<char>{0x00, 0x01, 0x00}));
    {
       SharedDatabase shared(path, config, psibase::storage::open_mode::create_new);
       auto           writer = shared.createWriter();
@@ -1226,6 +1231,52 @@ TEST_CASE("the store has the v2 layout", "[storage][psitri][layout]")
    auto head = s->get(top, layout::headKey);
    REQUIRE(head);
    CHECK(std::ranges::equal(*head, second));
+   // every key of the fork database: the head, each block's three parts in
+   // the order light, objective, event index, and the identity
+   {
+      std::vector<std::string> keys;
+      std::vector<char>        key;
+      while (s->get_greater_equal(top, key, &key, nullptr))
+      {
+         keys.emplace_back(key.begin(), key.end());
+         key.push_back(0);
+      }
+      auto part = [&](const Checksum256& id, layout::BlockPart p)
+      {
+         auto k = layout::blockPartKey(idBytes(id), p);
+         return std::string(k.begin(), k.end());
+      };
+      using layout::BlockPart;
+      CHECK(keys == std::vector<std::string>{
+                        std::string(1, '\0'),
+                        part(first, BlockPart::light),
+                        part(first, BlockPart::objective),
+                        part(first, layout::eventIndex(0)),
+                        part(second, BlockPart::light),
+                        part(second, BlockPart::objective),
+                        part(second, layout::eventIndex(0)),
+                        "\xffpsibase-storage-format",
+                    });
+   }
+   // the light tree's keys: block 1 `00 000600`, `02`, `03`; block 2 also
+   // `01 000600`
+   {
+      auto keysOf = [&](const Checksum256& id)
+      {
+         auto tree = s->get_tree(top, layout::blockPartKey(idBytes(id), layout::BlockPart::light));
+         std::vector<std::vector<char>> keys;
+         std::vector<char>              key;
+         while (s->get_greater_equal(tree, key, &key, nullptr))
+         {
+            keys.push_back(key);
+            key.push_back(0);
+         }
+         return keys;
+      };
+      using Keys = std::vector<std::vector<char>>;
+      CHECK(keysOf(first) == Keys{{0x00, 0x00, 0x06, 0x00}, {0x02}, {0x03}});
+      CHECK(keysOf(second) == Keys{{0x00, 0x00, 0x06, 0x00}, {0x01, 0x00, 0x06, 0x00}, {0x02}, {0x03}});
+   }
    // both blocks have an entry: three trees each
    for (const auto& id : {first, second})
    {
