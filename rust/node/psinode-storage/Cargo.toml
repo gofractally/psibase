@@ -13,15 +13,15 @@ license.workspace = true
 # The Rust port of psitri (gofractally/psitri, rust/). A path dependency on a
 # local checkout for now: it must become a git dependency on
 # gofractally/psitri at a pinned commit (the port is on `main` at 5b3c56cf).
-psitri = { git = "https://github.com/gofractally/psitri.git", rev = "4d2d8ae3" }
+psitri = { git = "https://github.com/gofractally/psitri.git", rev = "7c82bb90" }
 # psitri's abstract database traits: the memory engine (src/memory.rs) is
 # behind them. The same repository and revision as psitri above (it is the
 # package psitri itself depends on); the lines move together at a pin bump.
-adb = { git = "https://github.com/gofractally/psitri.git", rev = "4d2d8ae3" }
+adb = { git = "https://github.com/gofractally/psitri.git", rev = "7c82bb90" }
 
 [dev-dependencies]
 # For one test seam the psitri crate does not re-export
 # (sal::testing_refuse_address_space_above). The same repository and revision
 # as psitri above, so the same package in the lock file: the two lines move
 # together at a pin bump (pins-agree fails on a lock with two psitri commits).
-sal = { git = "https://github.com/gofractally/psitri.git", rev = "4d2d8ae3" }
+sal = { git = "https://github.com/gofractally/psitri.git", rev = "7c82bb90" }
