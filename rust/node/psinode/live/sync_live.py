@@ -3197,8 +3197,7 @@ class Live(cc.Capture):
         # something waiting, 50 ms by default, is not what is tested here,
         # and a busy machine goes over it.)
         patient = ['--socket-lag-budget', '2000']
-        # (A transaction at a time is asked for: the node's default is a
-        # block at a time until gofractally/psibase#2425.)
+        # (A transaction at a time, the node's default, said outright.)
         each = {'PSINODE_UI_EVENTS_DELIVERY': 'transaction'}
         a = self.rs_producer(cluster, 'a', extra=patient, env=each)
         boot(a)

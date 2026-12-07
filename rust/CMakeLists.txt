@@ -420,10 +420,9 @@ add_test(
 #    when the dispatch thread comes late to a later block; two transactions
 #    of one block are one message to it. It needs a message per transaction
 #    and the backlog judged at each.
-# Both run with the node's default delivery, a block at a time (the owner,
-# 2026-12-06, until gofractally/psibase#2425); whether they pass with
-# PSINODE_UI_EVENTS_DELIVERY=transaction is to be tried in the commit that
-# makes that the default.
+# Both run with the node's default delivery, a transaction at a time, and
+# still fail with it (tried when that became the default, after
+# gofractally/psibase#2425).
 foreach(case test_first_subscriber_reads_again_once test_slowest_is_shed)
     add_test(
         NAME rust-node-ui-events-${case}

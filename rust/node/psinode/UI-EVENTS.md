@@ -122,12 +122,12 @@ whole), not the block interval.
 
 **The setting.** `PSINODE_UI_EVENTS_DELIVERY` in the node's environment:
 `transaction` delivers as described here, `block` gives the node as it was
-(a block at a time). **`block` is the default for now** (the owner,
-2026-12-06): a frame that arrives before its block is the head makes a page
-that reads at once see the block before, and the wallet's live updates fail
-on exactly that, until a request can name the block it must be answered at
-or after (gofractally/psibase#2425). The commit that lands #2425 makes
-`transaction` the default. The setting costs one branch per transaction.
+(a block at a time). **`transaction` is the default.** A frame can arrive
+before its block is the head, and a page that reads at once would see the
+block before; so a page names the frame's block in its request
+(`Psibase-At-Least-Block`) and the node answers at or after it
+(gofractally/psibase#2425). Until both halves of that were on head the
+default was `block`. The setting costs one branch per transaction.
 (An environment variable and not an option: the option list mirrors the C++
 node's.)
 
