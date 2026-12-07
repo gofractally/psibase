@@ -432,9 +432,10 @@ pub fn truncate_block_log(shared: &SharedDatabase, options: Options) -> Result<T
             return refuse(format!("The stored state of block {} has no head", psibase::get_block_num(id)));
         };
         keep.add(&consensus_change_steps(&changes, &status, state_head.header.blockNum + 1));
-        // The head as it is published: after a run that was stopped
-        // between storing the head's state and publishing it, the state
-        // under the id is done and the published one is not.
+        // The head as it is published. (In the v2 store layout that is the
+        // state under the head's id: the two cannot differ after a run
+        // that was stopped, as they could when the head had a root of its
+        // own.)
         states.push((*id, if *id == head.blockId { head_revision.clone() } else { revision }));
     }
     result.headers_kept = keep.headers.iter().copied().filter(|num| *num < new_start).collect();

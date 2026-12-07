@@ -852,7 +852,16 @@ fn a_truncation_killed_in_the_middle_is_finished_by_the_next_run() {
         });
         let text = String::from_utf8_lossy(&finished.stderr).into_owned();
         assert_eq!(finished.status.code(), Some(0), "{point}: {text}");
-        assert!(text.starts_with("Truncated the block log: it starts at block"), "{point}: {text}");
+        // In the v2 store layout the head is its entry in the fork database:
+        // a run that was ended after it stored the head's state (the last
+        // one) had nothing left to do but name the same block the head
+        // again, so the next run finds the log already where it was asked
+        // to start.
+        if point == "head" {
+            assert!(text.starts_with("Nothing to truncate: the block log starts at block"), "{point}: {text}");
+        } else {
+            assert!(text.starts_with("Truncated the block log: it starts at block"), "{point}: {text}");
+        }
         let after = SnapshotFile::parse(&rs_create(&dir, whole)).unwrap();
         let log = blocks_of(&after, BLOCK_LOG);
         assert_eq!(
