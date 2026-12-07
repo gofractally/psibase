@@ -471,6 +471,20 @@ set_tests_properties(rust-node-disconnect PROPERTIES
     TIMEOUT 700
 )
 
+# A clean stop ends between blocks: pushes answered "applied" are in a block
+# the node keeps and its peer gets (programs/psinode/tests/test_clean_stop.py,
+# written against the node's ordinary interface; doc/consensus/leaving.md).
+add_test(
+    NAME rust-node-clean-stop
+    COMMAND ${rust_node_python_test} --test test_clean_stop --time-limit 600
+)
+set_tests_properties(rust-node-clean-stop PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 700
+)
+
 # psinode-rs with file loggers: made to log, its files rotated by size, by
 # time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
 # The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging

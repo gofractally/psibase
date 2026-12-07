@@ -68,6 +68,10 @@ pub const LINK_THREADS: usize = 2;
 /// to stop when it stops.
 pub const SHUTDOWN_LIMIT: Duration = Duration::from_secs(2);
 
+/// How long a clean stop keeps its links open for the block it finished to
+/// be written to every ready peer.
+pub const LAST_BLOCK_LIMIT: Duration = Duration::from_secs(2);
+
 /// How many calls of subsystems may wait for the node thread.
 pub const NODE_CALLS: usize = 64;
 
@@ -612,8 +616,46 @@ async fn event_loop(
     if settings.status_interval != 0 {
         println!("{}", Status::of(node).line());
     }
-    // T23: C++ `node.consensus().async_shutdown()`: the pending block is
-    // abandoned.
+    // A clean stop ends between blocks: a leader finishes the block it has
+    // open if anything is in it, and the block is handed to the links
+    // before they are closed (they write what is queued before they send
+    // the close). A node that stops because it cannot go on (no room, a
+    // consensus failure, the link gone) does not try.
+    if matches!(exit, Exit::Signal | Exit::StopAtBlock) {
+        match node.finish_open_block_for_stop() {
+            Ok(true) => {
+                if let Err(e) = node.flush_production() {
+                    log::warn!(target: "consensus", "Stopping: after the last block: {e:?}");
+                }
+                drain_actions(node, &peers, &mut service_peers, &sent_tx);
+                if let Some(http) = &http {
+                    http.set_status(Status::of(node).json());
+                }
+                // A peer is sent one block at a time, the next when the
+                // one before is written: the links are kept until every
+                // ready peer has been sent the head, or for LAST_BLOCK_LIMIT.
+                let limit = tokio::time::sleep(LAST_BLOCK_LIMIT);
+                tokio::pin!(limit);
+                while node.peers_owed_the_head() != 0 {
+                    tokio::select! {
+                        biased;
+                        _ = &mut limit => {
+                            log::warn!(target: "p2p", "Stopping: {} peer(s) were not sent the last block in {:?}", node.peers_owed_the_head(), LAST_BLOCK_LIMIT);
+                            break;
+                        }
+                        Some((peer, ok)) = sent_rx.recv() => {
+                            let _ = node.on_sent(peer, ok);
+                        }
+                    }
+                    drain_actions(node, &peers, &mut service_peers, &sent_tx);
+                }
+            }
+            Ok(false) => {}
+            Err(e) => log::warn!(target: "consensus", "Stopping: the open block was not finished: {e:?}"),
+        }
+    }
+    // T23: C++ `node.consensus().async_shutdown()`: a pending block is
+    // abandoned (after a clean stop, one with nothing in it).
     node.async_shutdown();
     // C++ `disconnect_all(false)`: close code `shutdown`. The link's tasks
     // report their end through the event queue, so it is drained while they

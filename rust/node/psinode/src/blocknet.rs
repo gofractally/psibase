@@ -120,6 +120,21 @@ impl Node {
         self.snapshot.forget(id); // T26
     }
 
+    /// How many ready peers have not been sent this node's head yet, or
+    /// have a block still being written to them. A clean stop keeps its
+    /// links until it is zero (`run.rs`, the owner's rule of 2026-12-07:
+    /// the last block is broadcast before the node goes).
+    pub fn peers_owed_the_head(&self) -> usize {
+        let head = self.chain.get_head().blockNum;
+        self.peers
+            .iter()
+            .filter(|peer| match &peer.state {
+                ConnectionState::Ready { last_sent, .. } => peer.sending || last_sent.num < head,
+                _ => false,
+            })
+            .count()
+    }
+
     /// The C++ `send_handler`: a write that was part of a send loop
     /// completed.
     pub fn on_sent(&mut self, id: PeerId, ok: bool) -> ForkResult<()> {

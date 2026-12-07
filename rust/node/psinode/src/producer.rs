@@ -709,11 +709,44 @@ impl Node {
         self.production.trx_loop_running
     }
 
-    /// C++ `async_shutdown`.
+    /// The first part of a clean stop (the owner, 2026-12-07: "we finish
+    /// the open block and broadcast it and only exit between blocks"): a
+    /// leader whose open block has transactions finishes it now, on the
+    /// ordinary path of a block whose time is over, so that it is stored
+    /// and queued for the peers. A push is answered "applied" when its
+    /// transaction is executed in the open block; without this a clean
+    /// stop abandoned that block and the transaction was in none.
+    ///
+    /// True when a block was finished: the caller sends what is queued
+    /// before it closes the links. An open block with no transactions is
+    /// left for [`Node::async_shutdown`] to abandon. (The block that the
+    /// ordinary path opens after the one it finished is abandoned there
+    /// too: nothing is put into it, the transaction loop does not run
+    /// again.)
+    pub fn finish_open_block_for_stop(&mut self) -> ForkResult<bool> {
+        if self.state != ProducerState::Leader {
+            return Ok(false);
+        }
+        let has_transactions = self
+            .chain
+            .get_block_context()
+            .is_some_and(|bc| !bc.current.borrow().transactions.is_empty());
+        if !has_transactions {
+            return Ok(false);
+        }
+        let before = self.production.blocks_produced;
+        self.on_block_timer()?;
+        let finished = self.production.blocks_produced != before;
+        if finished {
+            log::info!(target: "consensus", "Stopping: the open block was finished (block {})", self.chain.get_head().blockNum);
+        }
+        Ok(finished)
+    }
+
+    /// C++ `async_shutdown`. A clean stop calls
+    /// [`Node::finish_open_block_for_stop`] first.
     pub fn async_shutdown(&mut self) {
-        // TODO (C++): if we are the current leader, finish the
-        // current block and try to hand off leadership before
-        // shutting down.
+        // TODO (C++): try to hand off leadership before shutting down.
         // Rust only (catch-up): what a node that stops in the middle of a
         // run leaves undone (`ForkDb::checkpoints_owed`).
         let owed = self.chain.checkpoints_owed();
