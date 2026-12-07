@@ -148,6 +148,9 @@ if(Python_Interpreter_FOUND)
     # transactions and requests are counted, not told; one line an interval
     # says what the node did.
     add_psinode_test(test_quiet_log)
+    # A producer that is told to stop finishes its open block and sends it
+    # before it closes its connections.
+    add_psinode_test(test_clean_stop)
 endif()
 
 configure_file(config.in ${ROOT_BINARY_DIR}/share/psibase/config.in COPYONLY)

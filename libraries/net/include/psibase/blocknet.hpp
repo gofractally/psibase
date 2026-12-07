@@ -1607,81 +1607,91 @@ namespace psibase::net
              {
                 if (_leader_cancel == saved_leader_cancel)
                 {
-                   // A block is a signed consensus message like the others
-                   // (in BFT a second block of a view at one height is what
-                   // a prepare must never be given for). Nothing is produced
-                   // by a producer that may not sign.
-                   //
-                   // The gap that remains. This save, before finish_block,
-                   // records the state from before the block: usually
-                   // there is nothing new in it and it writes nothing. So
-                   // a store that has begun to fail is first discovered
-                   // by the save after block B exists (below, and in
-                   // do_prepare): B goes out (on_fork_switch) without this
-                   // producer's prepare, and then the leader stands down.
-                   // The record does not say that B was produced. A second
-                   // BLOCK of this view at B's height (not a second
-                   // prepare: none was signed for B) then takes all of:
-                   // that failed store, which only a sync that fails
-                   // (database-sync flush or full) or a record that no
-                   // longer fits its file can cause once the file exists;
-                   // a restart with a database that has lost B; and the
-                   // view still being this producer's. Recording "about to
-                   // produce at this height" before finish_block would
-                   // close it, at the price of one more update of the
-                   // record for every block.
-                   if (!save_consensus_record())
-                   {
-                      stand_down();
-                      return;
-                   }
-                   if (auto* b = chain().finish_block([this](const BlockHeaderState* state)
-                                                      { return consensus().makeBlockData(state); }))
-                   {
-                      // Calling start_leader first allows the other functions
-                      // to rely on the invariant that there is an active block
-                      // iff _state == leader.
-                      start_leader();
-                      bool updatedProducers = false;
-                      // If a new consensus was set while building this block,
-                      // our current producers might be out-dated
-                      if (b->info.header.newConsensus)
-                      {
-                         consensus().set_producers({b->producers, b->nextProducers});
-                         updatedProducers = true;
-                      }
-                      // on_produce_block and on_fork_switch should both run
-                      // before set_producers, because they should see the
-                      // producers of this of this block.
-                      consensus().on_produce_block(b);
-                      consensus().on_fork_switch(&b->info.header);
-                      // Set tentative producers for the next block
-                      if (b->endsJointConsensus())
-                      {
-                         consensus().set_producers({b->nextProducers, nullptr});
-                         updatedProducers = true;
-                      }
-                      if (updatedProducers)
-                      {
-                         network().on_producer_change();
-                      }
-                      // do_gc needs to run after on_fork_switch, because
-                      // on_fork_switch is responsible for cleaning up any
-                      // pointers that will become dangling.
-                      do_gc();
-                      // (What the block made this producer promise, its
-                      // own prepare in BFT, could not be recorded: no
-                      // further block.)
-                      if (!save_consensus_record())
-                         stand_down();
-                   }
-                   else
-                   {
-                      start_leader();
-                   }
+                   produce_block();
                 }
              });
          schedule_process_transactions();
+      }
+
+      // The open block ends here: it is finished and goes to the peers, and
+      // the next one is opened (start_leader), unless this producer may not
+      // sign and stands down.
+      // \pre _state == leader
+      // \pre pending block
+      void produce_block()
+      {
+          // A block is a signed consensus message like the others
+          // (in BFT a second block of a view at one height is what
+          // a prepare must never be given for). Nothing is produced
+          // by a producer that may not sign.
+          //
+          // The gap that remains. This save, before finish_block,
+          // records the state from before the block: usually
+          // there is nothing new in it and it writes nothing. So
+          // a store that has begun to fail is first discovered
+          // by the save after block B exists (below, and in
+          // do_prepare): B goes out (on_fork_switch) without this
+          // producer's prepare, and then the leader stands down.
+          // The record does not say that B was produced. A second
+          // BLOCK of this view at B's height (not a second
+          // prepare: none was signed for B) then takes all of:
+          // that failed store, which only a sync that fails
+          // (database-sync flush or full) or a record that no
+          // longer fits its file can cause once the file exists;
+          // a restart with a database that has lost B; and the
+          // view still being this producer's. Recording "about to
+          // produce at this height" before finish_block would
+          // close it, at the price of one more update of the
+          // record for every block.
+          if (!save_consensus_record())
+          {
+             stand_down();
+             return;
+          }
+          if (auto* b = chain().finish_block([this](const BlockHeaderState* state)
+                                             { return consensus().makeBlockData(state); }))
+          {
+             // Calling start_leader first allows the other functions
+             // to rely on the invariant that there is an active block
+             // iff _state == leader.
+             start_leader();
+             bool updatedProducers = false;
+             // If a new consensus was set while building this block,
+             // our current producers might be out-dated
+             if (b->info.header.newConsensus)
+             {
+                consensus().set_producers({b->producers, b->nextProducers});
+                updatedProducers = true;
+             }
+             // on_produce_block and on_fork_switch should both run
+             // before set_producers, because they should see the
+             // producers of this of this block.
+             consensus().on_produce_block(b);
+             consensus().on_fork_switch(&b->info.header);
+             // Set tentative producers for the next block
+             if (b->endsJointConsensus())
+             {
+                consensus().set_producers({b->nextProducers, nullptr});
+                updatedProducers = true;
+             }
+             if (updatedProducers)
+             {
+                network().on_producer_change();
+             }
+             // do_gc needs to run after on_fork_switch, because
+             // on_fork_switch is responsible for cleaning up any
+             // pointers that will become dangling.
+             do_gc();
+             // (What the block made this producer promise, its
+             // own prepare in BFT, could not be recorded: no
+             // further block.)
+             if (!save_consensus_record())
+                stand_down();
+          }
+          else
+          {
+             start_leader();
+          }
       }
 
       // \pre common invariants
@@ -1896,12 +1906,50 @@ namespace psibase::net
       // \pre common invariants
       void async_shutdown()
       {
-         // TODO: if we are the current leader, finish the
-         // current block and try to hand off leadership before
-         // shutting down.
+         // A leader that is told to stop ends at a block and not in the
+         // middle of one: a transaction that was answered "applied" was
+         // executed in the open block, and the queue it came from does not
+         // outlive the process. An open block that
+         // holds transactions is finished now, before its time is up, and
+         // goes to the peers the ordinary way; an empty one is abandoned.
+         // (The block that start_leader opens after it is empty and is
+         // abandoned below.)
+         // TODO: tell the other producers that this one is going, so that
+         // they need not wait for their timers to choose the next leader.
+         if (_state == producer_state::leader)
+         {
+            if (auto* bc = chain().getBlockContext(); bc && !bc->current.transactions.empty())
+            {
+               PSIBASE_LOG(consensus().logger, info)
+                   << "Stopping: finishing the open block (" << bc->current.transactions.size()
+                   << " transactions)";
+               ++_leader_cancel;
+               _block_timer.cancel();
+               produce_block();
+            }
+         }
          stop_leader();
          drop_deferred_transactions();
          _state = producer_state::shutdown;
+      }
+
+      // Whether every peer that blocks are sent to has been sent this
+      // node's head, and nothing is still being written to it. A node that
+      // stops waits for this (within a bound) before it closes its
+      // connections, so that the last block it produced is not lost with
+      // them.
+      bool peers_have_head()
+      {
+         auto head = chain().get_head()->blockNum;
+         for (const auto& peer : _peers)
+         {
+            if (auto* state = std::get_if<ConnectionStateReady>(&peer->state))
+            {
+               if (peer->sending || state->last_sent.num() != head)
+                  return false;
+            }
+         }
+         return true;
       }
 
       // The block broadcast algorithm is mostly independent of consensus.
