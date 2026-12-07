@@ -66,7 +66,7 @@ const start = async () => {
         for (let y = 0; y < term.rows; ++y) lines.push(buffer.getLine(y)?.translateToString(true) ?? "");
         return lines.join("\n");
     };
-    const hooks = { text: shown, ready: false, views: {} as Record<string, string>, flushed: Promise.resolve() };
+    const hooks = { text: shown, cols: () => term.cols, ready: false, views: {} as Record<string, string>, flushed: Promise.resolve() };
     (window as unknown as { __cli: typeof hooks }).__cli = hooks;
 
     const [who, link, wasm] = await Promise.all([
@@ -242,14 +242,17 @@ const start = async () => {
 
     new ResizeObserver(() => feed({ t: "resize", ...fit() })).observe(container);
 
+    // Heard first (capture): the terminal's element would otherwise take the press and say nothing of it.
     document.addEventListener("keydown", (event) => {
         const key = keyOf(event);
         if (!key) return;
         // Copying what is selected stays the browser's.
         if (key.ctrl && key.code === "c" && term.hasSelection()) return;
         event.preventDefault();
+        // (The terminal's own key handling is off, `disableStdin`: nothing else is to act on this press.)
+        event.stopPropagation();
         feed({ t: "key", ...key });
-    });
+    }, true);
     document.addEventListener("paste", (event) => {
         for (const key of keysOfText(event.clipboardData?.getData("text") ?? "")) feed({ t: "key", ...key });
     });
