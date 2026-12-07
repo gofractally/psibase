@@ -128,6 +128,8 @@ members = [
     "Ipfs/query-service",
     "Ipfs/client-plugin",
     "Ipfs/client-plugin/api",
+    "Ipfs/test-site",
+    "Ipfs/test-site/app",
     "TokenStream",
     "TokenStream/service",
     "TokenStream/plugin",

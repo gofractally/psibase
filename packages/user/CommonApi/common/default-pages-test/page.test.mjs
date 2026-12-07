@@ -1,0 +1,72 @@
+// The "nothing here yet" page (../default-pages), run with a stand-in for
+// the browser: its links are made from the page's own address and nothing
+// else, and "publish one here" leads to the account's site folder in the
+// Files app.
+//
+//   node --test packages/user/CommonApi/common/default-pages-test/page.test.mjs
+//
+// (Beside the page's folder, not in it: that folder is served as it is.)
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { test } from "node:test";
+import vm from "node:vm";
+
+const source = fs.readFileSync(new URL("../default-pages/page.js", import.meta.url), "utf8");
+
+// What page.js touches of a document: elements found by their data
+// attributes, as index.html has them.
+const load = async (href, installed) => {
+    const url = new URL(href);
+    const element = (dataset) => ({ dataset, hidden: dataset.hiddenAtFirst ?? false, textContent: "", href: undefined });
+    const elements = [
+        element({ link: "homepage", network: "", hiddenAtFirst: true }),
+        element({ account: "" }),
+        element({ link: "files" }),
+        element({ files: "", hiddenAtFirst: true }),
+        element({ link: "docs" }),
+    ];
+    const matches = (el, selector) => {
+        const m = /^\[data-([a-z]+)(?:="([^"]*)")?\]$/.exec(selector);
+        assert.ok(m, `a selector this stand-in knows: ${selector}`);
+        return m[1] in el.dataset && (m[2] === undefined || el.dataset[m[1]] === m[2]);
+    };
+    const asked = [];
+    const context = {
+        location: { hostname: url.hostname, port: url.port, protocol: url.protocol },
+        document: { title: "Nothing here yet", querySelectorAll: (selector) => elements.filter((el) => matches(el, selector)) },
+        console: { warn() {} },
+        fetch: async (target, init) => {
+            asked.push(target);
+            const query = JSON.parse(init.body).query;
+            const data = query.includes("networkName") ? { networkName: "A network" } : { installed: { edges: installed.map((name) => ({ node: { name } })) } };
+            return { ok: true, json: async () => ({ data }) };
+        },
+    };
+    vm.runInNewContext(source, context);
+    await new Promise((done) => setTimeout(done, 10));
+    return { files: elements[2], sentence: elements[3], docs: elements[4], account: elements[1], asked };
+};
+
+test("the link leads to the site folder, in Files, of the account in the address", async () => {
+    for (const [href, to] of [
+        ["https://demo.files.lvh.me:8741/", "https://ipfs.files.lvh.me:8741/@demo/site/"],
+        ["https://alice.example.org/some/page?x=1#y", "https://ipfs.example.org/@alice/site/"],
+        ["http://bob-2.psibase.localhost:8080/", "http://ipfs.psibase.localhost:8080/@bob-2/site/"],
+    ]) {
+        const page = await load(href, ["Ipfs"]);
+        assert.equal(page.files.href, to);
+        assert.equal(page.sentence.hidden, false, "the sentence about the site folder is shown");
+        assert.equal(page.account.textContent, new URL(href).hostname.split(".")[0]);
+        assert.ok(page.docs.href.startsWith(`${new URL(href).protocol}//docs.`), "the developer documentation line stays");
+        // Everything it asks, it asks of its own host.
+        assert.ok(page.asked.every((target) => target.startsWith("/proxy/")), page.asked.join(" "));
+    }
+});
+
+test("on a network without the Files app there is no link to it", async () => {
+    for (const installed of [[], ["Kdf"]]) {
+        const page = await load("https://demo.files.lvh.me:8741/", installed);
+        assert.equal(page.files.href, undefined, "a link without an address is plain text");
+        assert.equal(page.sentence.hidden, true);
+    }
+});

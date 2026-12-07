@@ -32,8 +32,10 @@
 //!   `chunks`, `holds`, `price`, `unpinEstimate`. With the content type
 //!   `application/x-ipfs-chunk` and a content id as the body: that chunk's
 //!   bytes (how a client plugin, which reaches only this door, gets them).
-//! - the action `resolve(account, folder, path)`: for the service that
-//!   will answer `<account>.<host>` from an account's site folder.
+//! - the action `resolve(account, folder, path)`: what a path names.
+//! - the action `serveSite(account, folder, request)`: the reply for a
+//!   request to an account's website, from a folder of its files
+//!   (`site.rs`, SITES.md). That reply is for the ACCOUNT'S origin.
 //!
 //! WHAT IS SERVED HERE IS SOMEBODY'S FILE ON THIS APP'S OWN HOST, so every
 //! file reply carries `Content-Security-Policy: sandbox` and `nosniff`: a
@@ -70,6 +72,23 @@ pub struct Resolved {
     pub version: String,
     /// The id of the account's top folder.
     pub root: String,
+}
+
+pub mod site;
+
+/// The answer for a stored file of more than one chunk, which the node
+/// cannot send as one reply yet: 501, naming what is missing and where
+/// the file's chunks are listed. The same for a file asked of `ipfs.<host>`
+/// and for one of an account's site.
+pub fn many_part_reply(cid: &ipfs::core::Cid) -> psibase::HttpReply {
+    let value = serde_json::json!({
+        "error": "not-implemented",
+        "message": format!("this file is more than one chunk, and the node cannot send it as one reply yet: it lacks {MISSING_NODE_FEATURE}. Fetch its chunks one by one."),
+        "missing": MISSING_NODE_FEATURE,
+        "handle": cid.to_string(),
+        "chunks": format!("/ipfs/{cid}?chunks=0"),
+    });
+    psibase::HttpReply { status: 501, contentType: "application/json".into(), body: value.to_string().into_bytes().into(), headers: Vec::new() }
 }
 
 pub mod read {
@@ -550,16 +569,7 @@ mod service {
                 }
                 return not_found();
             }
-            return json(
-                501,
-                serde_json::json!({
-                    "error": "not-implemented",
-                    "message": format!("this file is more than one chunk, and the node cannot send it as one reply yet: it lacks {MISSING_NODE_FEATURE}. Fetch its chunks one by one."),
-                    "missing": MISSING_NODE_FEATURE,
-                    "handle": cid.to_string(),
-                    "chunks": format!("/ipfs/{cid}?chunks=0"),
-                }),
-            );
+            return many_part_reply(cid);
         }
         let Some(bytes) = read::chunk_bytes(&cid.digest) else {
             if named {
@@ -691,6 +701,19 @@ mod service {
     #[action]
     fn resolve(account: AccountNumber, folder: String, path: String) -> Option<Resolved> {
         read::resolve(account, &folder, &path)
+    }
+
+    /// `request` answered from `folder` of `account`'s files, as that
+    /// account's website: for the http service (`<account>.<host>` of an
+    /// account with no server of its own: the folder `site`) and, through
+    /// the SDK's `serve_site`, for an app's query service with a folder it
+    /// names. The reply is for the account's own origin: not sandboxed,
+    /// with the policy `sites` gives a site. None: no such folder, or
+    /// nothing at that path in a folder that has no `index.html`. See
+    /// `site.rs` and SITES.md.
+    #[action]
+    fn serveSite(account: AccountNumber, folder: String, request: HttpRequest) -> Option<HttpReply> {
+        site::serve(account, &folder, &request)
     }
 
     #[action]

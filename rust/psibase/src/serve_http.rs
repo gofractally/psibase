@@ -263,3 +263,37 @@ pub fn serve_graphiql(request: &HttpRequest) -> Option<HttpReply> {
         None
     }
 }
+
+/// Serve an app's static files from a folder of its files in the file store
+///
+/// A query service calls this from `serveSys` with the folder (under its
+/// app's files in the `ipfs` service, e.g. `"site"` or `"releases/v2"`)
+/// that holds the app's pages: the document root is a setting the query
+/// service holds. A new version of the pages is uploaded to another folder
+/// and goes live when the query service names it: in the transaction that
+/// sets the query service's code, the pages and the service change
+/// together.
+///
+/// The app is the one the request's host names (`<app>.<network>`). The
+/// reply has the content type the file's name says, the file's content id
+/// as its `ETag` (and `304` to a matching `If-None-Match`), the content
+/// policy `sites` gives a site by default (or the folder's own `_csp`
+/// file), and `Psibase-Site-Version`: the folder's id. A path ending in
+/// `/` is the folder's `index.html`; with a `_spa` file in the folder, so
+/// is a path without an extension that names nothing.
+///
+/// Returns `None` where the folder is not there, or has nothing at that
+/// path and no `index.html` of its own. Needs the `Ipfs` package.
+///
+/// ```ignore
+/// #[action]
+/// fn serveSys(request: HttpRequest) -> Option<HttpReply> {
+///     None.or_else(|| serve_graphql(&request, Query))
+///         .or_else(|| serve_site(&request, "site"))
+/// }
+/// ```
+pub fn serve_site(request: &HttpRequest, folder: &str) -> Option<HttpReply> {
+    use crate::ServiceWrapper;
+    let app = crate::AccountNumber::from_exact(request.host.split_once('.')?.0).ok()?;
+    crate::services::r_ipfs::Wrapper::call().serveSite(app, folder.to_string(), request.clone())
+}

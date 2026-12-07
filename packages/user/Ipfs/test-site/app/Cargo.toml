@@ -1,0 +1,18 @@
+[package]
+name = "site-app"
+description = "Test app: answers /api itself and serves everything else from the folder of its files it names"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[package.metadata.psibase]
+# It answers its own host: it is a registered server.
+server = "site-app"
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase-user-workspace-hack.workspace = true
+serde.workspace = true

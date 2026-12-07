@@ -26,6 +26,7 @@ pub mod invite;
 pub mod nft;
 pub mod packages;
 pub mod producers;
+pub mod r_ipfs;
 pub mod r_events;
 pub mod registry;
 pub mod setcode;

@@ -1,0 +1,191 @@
+# An account's website, served from its files
+
+(gofractally/psibase#2431, piece 4. The store itself: FORMAT.md.)
+
+Put an `index.html` in the folder `site` of your files and it is live at
+`https://<account>.<network>/`. Nothing is installed or switched on for the
+account: the http service knows the rule.
+
+## Who answers `<account>.<network>/<path>`
+
+In this order. Nothing that was answered before the file store existed is
+answered otherwise now.
+
+1. **The server the account registered** (`registerServer`): an app's query
+   service. As before.
+2. **The `sites` service**: where there is no registered server, or the
+   registered server has no answer. As before. `sites` stays functional
+   until apps have moved.
+3. **The folder `site` of the account's files in `ipfs`**: only where the
+   account has NO registered server and `sites` has nothing at that path
+   for it (no answer, or its 404).
+4. **Not found**, as before: for a page load, the "Nothing here yet" page
+   (which now says to put an `index.html` in the site folder, and links to
+   `https://ipfs.<network>/@<account>/site/`); otherwise a plain 404.
+
+The rule is `siteFallbackApplies` in
+`packages/system/HttpServer/src/HttpServer.cpp`, for a request (`serve`)
+and for a query sent over the events socket (`query`). The file store may
+not be installed: `ipfs+1` is asked only if it has code (one read of its
+code row). The reply itself is made by the action `serveSite(account,
+folder, request)` of `ipfs+1` (`query-service/src/site.rs`), which has the
+store's table of content types: there is one copy of it.
+
+A path decides for itself: with `/index.html` in `sites` and
+`/css/site.css` only in `site`, the first is `sites`' and the second the
+folder's.
+
+### An app with a server of its own names its folder
+
+An account with a registered server gets NO `site` folder behind its back.
+Its server serves its pages from the folder of its files that IT names, by
+one call:
+
+    Rust   psibase::serve_site(&request, "site")          -> Option<HttpReply>
+    C++    psibase::serveSite(request, "site")            -> std::optional<HttpReply>
+           (#include <psibase/serveSite.hpp>)
+
+    #[action]
+    fn serveSys(request: HttpRequest, ...) -> Option<HttpReply> {
+        None.or_else(|| serve_graphql(&request, Query))
+            .or_else(|| serve_site(&request, "releases/v7"))
+    }
+
+The app is the one the request's host names. The folder may be several
+names deep. That is "the document root is a setting the query service
+holds":
+
+- **A release is a change of that folder's name.** The new pages are
+  uploaded to another folder over as many transactions as it takes; they
+  are live when the server names it. Naming the old one again is the
+  roll-back.
+- **The pages and the service change together** when the name is written
+  in the server's code: the `setCode` that installs the new server is the
+  switch. An old page never talks to a new service, nor a new page to an
+  old one. (A server may keep the name in a row instead and change it by
+  an action in the same transaction as the `setCode`:
+  `test-site/app` does, for the tests.)
+- For an account with no server the same switch is
+  `setPath("/site", <the new folder's id>)`: one write (FORMAT.md, "An
+  account's files"). The tree that was live is released by that write
+  unless something else names it: to be able to go back, copy it to
+  another name first (`cp("/site", "/previous")`, one entry).
+
+## What a path names
+
+- `/` and a path that ends in `/`: `index.html` of that folder.
+- A folder's path without the `/`: `302` to the path with it (the query
+  string kept).
+- A file: the file.
+- Anything else: `404 Not found` (plain text) if the folder has an
+  `index.html` of its own (it is a site); otherwise no answer, and the
+  caller's not-found applies (4 above).
+- Only `GET` and `HEAD`. A path cannot leave the folder (`..` is no name).
+
+## The reply
+
+A site's file is served on the ACCOUNT'S OWN ORIGIN. So it is NOT
+sandboxed: its pages, scripts, styles and images work, and what they may
+do is what any app's may. (The same file asked of the Files app,
+`ipfs.<network>/@<account>/site/…` or `/ipfs/<id>`, keeps
+`Content-Security-Policy: sandbox; default-src 'none'`: there it is
+somebody's file on the Files app's origin. That is unchanged.)
+
+| Header | Value |
+|---|---|
+| `Content-Type` | from the end of the file's name (`core::content_type_of`, FORMAT.md) |
+| `X-Content-Type-Options` | `nosniff` |
+| `ETag` | `"<the file's content id>"` |
+| `Cache-Control` | `no-cache`: the browser keeps the file and asks each time whether it is still that one. A request whose `If-None-Match` names the id gets `304` and no body (the bytes are not read) |
+| `Content-Security-Policy` | the policy `sites` gives a site by default, word for word (`{{root}}` replaced by the network's host and port); or the site's own (`_csp`, below) |
+| `Psibase-Site-Version` | the id of the site folder: the hash of everything in it. On every reply from a site folder (200, 304, 302, 404, 501). All replies of one block name one version; a page already open can learn from it that the site changed under it. Nothing detects that yet |
+| `Access-Control-Allow-Origin: *` and the two beside it, `Access-Control-Expose-Headers: ETag, Psibase-Site-Version` | as `sites` sends for a site's file |
+
+The default policy is written twice (`sites` is C++, this is Rust); a test
+asks `sites` for its default and holds the two equal.
+
+**Who may see it.** The identity gate applies as for any app, before any
+file is read: on a node that asks who is asking, a visitor with no session
+is sent to sign in (a page load) or gets `401` (anything else), unless the
+account called `setPublic(true)` on the http service.
+
+## Settings: two files in the folder
+
+A setting is a file in the site folder, so it changes with the site, in
+the one write that changes it, and is part of the version.
+
+| File | Meaning |
+|---|---|
+| `_spa` (any content, may be empty) | single-page mode: a path with no extension in its last name that names nothing is answered with the folder's `index.html` (200). A file's name that names nothing is still 404 |
+| `_csp` | the Content-Security-Policy of every reply of the site, in place of the default. One line of printable text, at most 4096 bytes, one chunk; `{{root}}` as in `sites`. A file that is not that is not used (the default applies) |
+
+Neither is served as a page of the site.
+
+Why files and not fields of the account's row: they are found in the row
+of the site folder, which every request reads anyway. `_spa` costs no read;
+`_csp` costs two (its chunk row and its bytes) for a site that has one, and
+none for a site that has none. Fields on the account's row would cost no
+read either, but would not switch with the folder (an app that names
+another folder would keep the old settings), and would add to the one row
+kept per account.
+
+What `sites` offered and this does not: a policy for one path (here: one
+for the site); switching caching off; a proxy to another account's site;
+pre-compressed files (FORMAT.md).
+
+## Reads for one request
+
+Rows read from the database by `serveSite`, the site one name deep:
+
+| | rows |
+|---|---|
+| the account's top row | 1 |
+| the top folder (to find `site`) | 1 |
+| the site folder (the path's first name, `index.html`, `_spa`, `_csp`: one row, searched) | 1 |
+| each further folder of the path | 1 each |
+| the file: its chunk row (which says where its bytes are), its bytes | 2 |
+| `_csp`, where the site has one | 2 |
+
+| Request | `site` in ipfs | the same in `sites` today |
+|---|---|---|
+| `/` | 5 | 4 (configuration, `/` missed, `/index.html`, the data) |
+| `/css/site.css` | 6 | 3 (configuration, the file's row, the data) |
+| a path that names nothing | 3 (4 a folder down) | 3; for a page load 7 (it finds and reads the "Nothing here yet" page) |
+| a file the browser has (304), or HEAD | one less | the same as a hit |
+
+A folder level costs a read here and none in `sites`, whose key is the
+whole path. The chunk row could be saved by trying one database and then
+the other; it is not done.
+
+**Before the folder is asked, `sites` is**, so a request served from the
+folder also pays what `sites` reads to say it has nothing: 3 rows, or 7 for
+a page load (it prepares its "Nothing here yet" page, which is then not
+sent), and 1 for `ipfs+1`'s code row. So today `/` of a site in ipfs is
+5 + 1 + 3 = 9 rows for a fetch and 13 for a page load, against 4 in
+`sites`. That overhead is the price of "nothing existing changes" and goes
+when `sites` leaves the path (piece 6); until then it can be cut by asking
+the folder before `sites` prepares its not-found page, which is a change
+to `sites`.
+
+An app's own server calling `serve_site` pays only the first table.
+
+## Limits
+
+- **A file over 1 MiB cannot be served yet.** It is more than one chunk,
+  and the node cannot send a reply whose body is rows in order (piece 2 of
+  #2431). Such a file answers `501` with the same body the Files app gives
+  (it names the missing node feature and where the file's chunks are
+  listed). Site files over 1 MiB wait for that node piece.
+- No compression: a file is stored and served as it is.
+- A type its name does not say is `application/octet-stream`.
+- The site's own 404 is plain text; there is no `404.html` yet.
+
+## Tests
+
+`service/src/tests/site.rs`, on a simulated chain over HTTP: the order
+(registered server, `sites`, the folder, not found); index pages and the
+redirect; types; the tag and 304; that the policy is `sites`' default;
+`_spa` and `_csp`; the switch in one write, with the version on every
+reply; the identity gate with and without `setPublic`; `serve_site` from
+an app's server with a folder it names. `live/site.py`, on a Rust node
+with a real HTTP client and a browser.

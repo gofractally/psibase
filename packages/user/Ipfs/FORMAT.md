@@ -316,8 +316,8 @@ form, can be put to `x-ipfs` as it is (its largest is under the 2 MiB
   canonical bytes, of stored children.
 - `x-ipfs` answers a directory with its `index.html` ("a directory
   stands for its index.html"); `ipfs+1` answers a folder with its
-  listing as JSON, and leaves index pages to the service that will serve
-  a site.
+  listing as JSON; index pages are for an account's website, at the
+  account's own address (SITES.md).
 - `x-ipfs` accepts a sharded directory's bytes but refuses to serve it;
   this store never makes one.
 - Its content-type table matches the extension as written; this one
@@ -475,7 +475,9 @@ from one block. Every listing carries the listed folder's id;
 (an account's `site`, say), and `root`, the id of the account's top
 folder. That is the hook for a later piece: a reply can be stamped with
 the version of the site it is of, and a page already loaded can learn
-that the site changed under it. Nothing detects that yet. A file of an
+that the site changed under it. Every reply of an account's website
+carries it as `Psibase-Site-Version` (SITES.md); nothing detects a change
+yet. A file of an
 old version is still there by `/ipfs/<the old version's id>/path` for as
 long as something keeps that folder.
 

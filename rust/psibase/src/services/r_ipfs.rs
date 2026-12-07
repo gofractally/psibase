@@ -1,0 +1,21 @@
+//! The query service of the file store, `ipfs+1` (`packages/user/Ipfs`):
+//! what another service calls of it.
+
+/// On every reply from a site folder: the folder's id.
+pub const SITE_VERSION_HEADER: &str = "Psibase-Site-Version";
+/// The folder of an account's files that is its site when it has no query
+/// service to say otherwise.
+pub const SITE_FOLDER: &str = "site";
+
+#[crate::service(name = "ipfs+1", dispatch = false, psibase_mod = "crate")]
+#[allow(non_snake_case, unused_variables)]
+pub mod service {
+    use crate::{AccountNumber, HttpReply, HttpRequest};
+
+    /// `request` answered from `folder` of `account`'s files, as that
+    /// account's website. None: nothing there.
+    #[action]
+    fn serveSite(account: AccountNumber, folder: String, request: HttpRequest) -> Option<HttpReply> {
+        unimplemented!()
+    }
+}
