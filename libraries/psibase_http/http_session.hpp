@@ -26,19 +26,43 @@ namespace psibase::http
          boost::asio::post(derived_session().stream.get_executor(), std::move(f));
       }
 
-      void write_response(message_type&& msg) override
+      void write_response(message_type&& msg) override { write_in_parts(msg); }
+      void write_response(file_message_type&& msg) override { write_in_parts(msg); }
+
+      // A reply is written a part at a time, each part what the connection
+      // takes at once, and the idle timer starts again with every part: it
+      // bounds how long the peer may take nothing, not how long a reply
+      // may take. With one write for the whole reply and one timer for it,
+      // a reply that took longer than the idle time to send was cut off
+      // while the peer was reading it (gofractally/psibase#2440: 21 MB of
+      // a boot's reply on a loaded machine, http-timeout 4).
+      //
+      // `msg` is the queue's (http_session_base::items) until on_write.
+      template <typename Message>
+      void write_in_parts(Message& msg)
       {
-         boost::beast::http::async_write(
-             derived_session().stream, msg,
-             boost::beast::bind_front_handler(
-                 &http_session::on_write, derived_session().shared_from_this(), msg.need_eof()));
+         using serializer_type = boost::beast::http::serializer<
+             false, typename Message::body_type, typename Message::header_type::fields_type>;
+         write_part(std::make_shared<serializer_type>(msg), msg.need_eof(), 0);
       }
-      void write_response(file_message_type&& msg) override
+      template <typename Serializer>
+      void write_part(std::shared_ptr<Serializer> serializer, bool close, std::size_t written)
       {
-         boost::beast::http::async_write(
-             derived_session().stream, msg,
-             boost::beast::bind_front_handler(
-                 &http_session::on_write, derived_session().shared_from_this(), msg.need_eof()));
+         auto& stream = derived_session().stream;
+         auto& sr     = *serializer;
+         boost::beast::http::async_write_some(
+             stream, sr,
+             [self = derived_session().shared_from_this(), serializer = std::move(serializer),
+              close, written](boost::beast::error_code ec, std::size_t bytes) mutable
+             {
+                written += bytes;
+                if (ec || serializer->is_done())
+                   return self->on_write(close, ec, written);
+                if (self->_closed)
+                   return;
+                self->start_socket_timer();
+                self->write_part(std::move(serializer), close, written);
+             });
       }
       void accept_websocket(request_type&&                                    request,
                             accept_p2p_websocket_t&&                          next,
