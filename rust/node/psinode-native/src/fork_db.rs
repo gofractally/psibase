@@ -664,6 +664,10 @@ pub struct ExecutedBlock {
     /// The traces of the proof verifications, in order.
     pub proof_traces: Vec<TransactionTrace>,
     pub events: Vec<crate::block_context::EmittedEvent>,
+    /// Rust only: there if part of `events` was sent to subscribers as the
+    /// block was executed. Whoever publishes the block as the head says so
+    /// to it; dropped, it takes back what was sent.
+    pub ui_stream: Option<crate::ui_event_stream::StreamedBlock>,
 }
 
 /// Why a block was not accepted, with what had been executed by then.
@@ -697,7 +701,7 @@ pub fn execute_block(
         BlockHeaderState::next(system_context, writer, prev, info, None)
     })();
     match state {
-        Ok(state) => execute_block_state(system_context, writer, prev, state, block, true, true),
+        Ok(state) => execute_block_state(system_context, writer, prev, state, block, true, true, false),
         Err(error) => Err(BlockFailure {
             error,
             traces: Vec::new(),
@@ -738,6 +742,10 @@ pub fn execute_block_state(
     // of this very block already, or has what stands for it
     // ([`ForkDb::verify_path`]).
     verify_signature: bool,
+    // Rust only: each transaction's events go to the node's hub as the
+    // transaction is applied (the block is published as the head as soon
+    // as it is executed). If the block fails, the hub is told.
+    stream_ui_events: bool,
 ) -> std::result::Result<ExecutedBlock, BlockFailure> {
     let mut traces = Vec::new();
     let result = (|| -> Result<ExecutedBlock> {
@@ -748,6 +756,9 @@ pub fn execute_block_state(
         ctx.store_revision.set(store_revision);
         // C++ `ctx.keepUiEvents = true`
         ctx.keep_ui_events.set(true);
+        // (If the block fails, the context goes with what says so:
+        // `ui_event_stream::StreamedBlock`.)
+        ctx.stream_ui_events.set(stream_ui_events);
         let claim = if verify_signature {
             validate_block_signature(system_context, prev, &state.info, &block.signature)?
         } else {
@@ -775,6 +786,7 @@ pub fn execute_block_state(
             traces: std::mem::take(&mut traces),
             proof_traces,
             events,
+            ui_stream: ctx.take_ui_stream(),
         })
     })();
     result.map_err(|error| BlockFailure { error, traces })
@@ -927,6 +939,13 @@ pub struct ForkDb {
     /// C++ `executedUiEvents`: the events of the block `execute_block` ran
     /// last, for `execute_fork`, which makes the block the head.
     executed_ui_events: Option<(Checksum256, Vec<crate::block_context::EmittedEvent>)>,
+    /// Rust only: whether the block `execute_block` runs next hands each
+    /// transaction's events to the hub as it is applied: it is published
+    /// as the head as soon as it is executed, and so is the block before.
+    stream_executed: bool,
+    /// Rust only: `ExecutedBlock::ui_stream` of the block `execute_block`
+    /// ran last, until that block is published as the head.
+    executed_ui_stream: Option<(Checksum256, crate::ui_event_stream::StreamedBlock)>,
     test_executor: Option<TestExecutor>,
     /// Ids of irreversible blocks read from the block log
     /// ([`ForkDb::get_block_id`]). Not in the C++, which reads and unpacks
@@ -1034,6 +1053,8 @@ impl ForkDb {
             state_signatures_made: Vec::new(),
             blocks_produced: 0,
             executed_ui_events: None,
+            stream_executed: false,
+            executed_ui_stream: None,
             test_executor: None,
             block_id_cache: RefCell::new(BTreeMap::new()),
             last_rejected: None,
@@ -1734,10 +1755,14 @@ impl ForkDb {
                 // (Not in catch-up mode: as the C++, which verifies when
                 // it inserts and again here.)
                 !(self.catch_up && self.signature_settled.contains(id)),
+                self.stream_executed,
             )
             .map(|executed| {
                 // For execute_fork, which makes the block the head
                 self.executed_ui_events = Some((*id, executed.events));
+                // (one that was there, of a block never published, goes
+                // here and says so)
+                self.executed_ui_stream = executed.ui_stream.map(|stream| (*id, stream));
                 executed.state
             })
             .map_err(|failure| failure.error),
@@ -1788,6 +1813,13 @@ impl ForkDb {
             }
             Err(e) => {
                 log::warn!(target: "block", "{text}: {e}");
+                // A block that failed after the store refused a write is
+                // not known to be a bad block: it is not marked invalid
+                // and no other fork is tried (C++: it is, and a node with
+                // one way forward ends with "no viable head block").
+                if self.system_context.shared_database.storage_refused() {
+                    return Err(Error::msg(format!("{text}: not executed, the store is full")).into());
+                }
                 self.last_rejected = Some((*id, e.to_string()));
                 Ok(false)
             }
@@ -2021,6 +2053,9 @@ impl ForkDb {
             let slice_ends = run && self.may_slice && i + 1 < blocks && started.elapsed() >= self.slice_time;
             // Below the last irreversible block of the path: not stored.
             let store = num >= last_moving || slice_ends;
+            // (A block of a catch-up run is published later, with the
+            // blocks before it: its events go then, whole, in order.)
+            self.stream_executed = store && prev_published;
             if !self.execute_block(&prev, &id, on_accept_block, store)? {
                 // The head is the block before: published now if it was
                 // not (whether or not its state was stored: a block with a
@@ -2071,6 +2106,9 @@ impl ForkDb {
     /// subscribers are told to read their state again.
     fn publish_ui_events(&mut self, id: &Checksum256) {
         let events = self.executed_ui_events.take();
+        // (dropped at the end of this unless it is this block's and the
+        // block is handed over: then what was sent of it is taken back)
+        let stream = self.executed_ui_stream.take();
         let Some(hub) = self.system_context.ui_events.borrow().clone() else {
             return;
         };
@@ -2079,7 +2117,10 @@ impl ForkDb {
         };
         match events {
             Some((executed, events)) if executed == *id => {
-                hub.publish(published_block(&state.info.header, id, events))
+                hub.publish(published_block(&state.info.header, id, events));
+                if let Some((_, stream)) = stream.filter(|(of, _)| of == id) {
+                    stream.published();
+                }
             }
             _ => hub.head_changed(state.block_num(), *id),
         }
@@ -2705,6 +2746,11 @@ impl ForkDb {
         )?;
         // C++ `blockContext->keepUiEvents = true`
         bc.keep_ui_events.set(true);
+        // The block this node builds: each transaction's events go out
+        // when it is applied. If the block is given up (this context goes
+        // without `finish_block` having handed it over), the hub is told:
+        // `ui_event_stream::StreamedBlock`.
+        bc.stream_ui_events.set(true);
         bc.start(Some(time), producer, term, irreversible)?;
         bc.call_start_block()?;
         self.block_context = Some(bc);
@@ -2765,6 +2811,9 @@ impl ForkDb {
             if let Some(hub) = self.system_context.ui_events.borrow().clone() {
                 let events = std::mem::take(&mut *bc.events.borrow_mut());
                 hub.publish(published_block(&bc.current.borrow().header, &id, events));
+                if let Some(stream) = bc.take_ui_stream() {
+                    stream.published();
+                }
             }
             let block = bc.current.borrow().clone();
             let info = BlockInfo {

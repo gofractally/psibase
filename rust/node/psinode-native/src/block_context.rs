@@ -167,6 +167,21 @@ pub struct BlockContext {
     /// the block is, and whether a transaction fits it, does not depend on
     /// it.
     pub keep_ui_events: Cell<bool>,
+    /// Rust only (gofractally/psibase#2389, gap 11): each transaction's
+    /// events are handed to the node's hub when the transaction is applied
+    /// (`ui_event_stream.rs`), not only the block's when it is the head.
+    /// Set by the fork database for the block a producer builds and for a
+    /// received block that is published as the head as soon as it is
+    /// executed.
+    pub stream_ui_events: Cell<bool>,
+    /// How many of `events` were handed over already
+    events_streamed: Cell<usize>,
+    /// Says, when this context goes without the block having been handed
+    /// over as the head, that what was sent of it is taken back
+    /// (`ui_event_stream::StreamedBlock`). There from the first hand-over.
+    ui_stream: RefCell<Option<crate::ui_event_stream::StreamedBlock>>,
+    /// How many transactions were applied (the next one's index)
+    transactions_applied: Cell<u32>,
     /// C++ `indexing`: the block's history events are indexed when it is
     /// complete (`begin_indexing`).
     indexing: Cell<bool>,
@@ -252,6 +267,10 @@ impl BlockContext {
             reporting_in_block: Cell::new(0),
             usage: RefCell::new(None),
             keep_ui_events: Cell::new(false),
+            stream_ui_events: Cell::new(false),
+            events_streamed: Cell::new(0),
+            ui_stream: RefCell::new(None),
+            transactions_applied: Cell::new(0),
             indexing: Cell::new(false),
             store_revision: Cell::new(true),
             indexer_finished: Cell::new(false),
@@ -365,6 +384,9 @@ impl BlockContext {
                 .set([config.maxUiEvents, config.maxHistoryEvents]);
             self.event_count.set([0; NUM_EVENT_KINDS as usize]);
             self.events.borrow_mut().clear();
+            self.events_streamed.set(0);
+            self.ui_stream.borrow_mut().take();
+            self.transactions_applied.set(0);
             if self.keep_ui_events.get() {
                 self.begin_indexing();
             }
@@ -1129,6 +1151,10 @@ impl BlockContext {
             error: None,
         };
         let mut reached_commit = false;
+        // (Rust only) What the block's buffer of events held before this
+        // transaction: the buffer is cut back to it unless the transaction
+        // is committed.
+        let events_before = self.events.borrow().len();
         let result = (|| -> Result<Vec<Vec<u8>>> {
             self.check_active()?;
             *self.deferral.borrow_mut() = None;
@@ -1185,11 +1211,24 @@ impl BlockContext {
                 outcome?
             };
 
+            if !commit {
+                // Rust only: an execution that is not committed leaves no
+                // event in the block's buffer, whether or not it succeeded
+                // (a failed one took its own back already). Nothing that
+                // reads the buffer (the hub, the indexer, a tool) is given
+                // an event of a transaction that is not in the block. The
+                // counters are as they were: they are what the C++ has.
+                self.events.borrow_mut().truncate(events_before);
+            }
             if commit {
                 if let Some(session) = session {
                     session.commit()?;
                 }
                 reached_commit = true;
+                // The transaction is applied: its events are known. THE
+                // one call of the event stream on this thread: a push onto
+                // a channel (`ui_event_stream.rs`).
+                self.publish_transaction_events(&id);
                 self.call_on_transaction(&id, &trace)?;
                 self.active.set(true);
             }
@@ -1260,6 +1299,49 @@ impl BlockContext {
             });
         }
         Ok(())
+    }
+
+    /// Hands the events emitted since the last transaction that was handed
+    /// over to the node's hub (Rust only; gap 11). Does nothing for a
+    /// block that is not streamed: a trial run, a verification, a block of
+    /// a catch-up run, a tool's block.
+    ///
+    /// (A trial run's events are not delivered at all. The hook for them
+    /// would be here, for an `exec` without `commit`.)
+    fn publish_transaction_events(&self, id: &Checksum256) {
+        let index = self.transactions_applied.get();
+        self.transactions_applied.set(index + 1);
+        if !self.stream_ui_events.get() {
+            return;
+        }
+        let events = self.events.borrow();
+        let from = self.events_streamed.get();
+        if events.len() <= from {
+            return;
+        }
+        let hub = self.system_context.ui_events.borrow();
+        let Some(hub) = hub.as_ref() else {
+            return;
+        };
+        let block_num = self.current.borrow().header.blockNum;
+        // With nobody subscribed this is one check and nothing more (no
+        // copy, no allocation); the events stay for the next call.
+        if !hub.publish_transaction(block_num, index, *id, &events[from..]) {
+            return;
+        }
+        self.events_streamed.set(events.len());
+        let mut stream = self.ui_stream.borrow_mut();
+        if stream.is_none() {
+            *stream = Some(crate::ui_event_stream::StreamedBlock::new(hub.clone(), block_num));
+        }
+    }
+
+    /// What says that this block's events were sent in part, if they were:
+    /// taken by whoever hands the block over as the head, and told then
+    /// (`StreamedBlock::published`). Left here, it says "abandoned" when
+    /// the context goes.
+    pub fn take_ui_stream(&self) -> Option<crate::ui_event_stream::StreamedBlock> {
+        self.ui_stream.borrow_mut().take()
     }
 
     /// Forgets what was emitted since the mark: the transaction failed.

@@ -47,6 +47,13 @@ namespace psibase
       // Preserves the existing values of the key.  This can be used
       // for properties that should not be modified using the HTTP API.
       void keep(std::string_view section, std::string_view key);
+      // Whether the file has an enabled line for the key.
+      bool has(std::string_view section, std::string_view key) const;
+      // Preserves the existing values of every key of the file for which
+      // `pred` (given `section.key`, or `key` at the top level) is true.
+      // Call it after every set and keep: what write() comments out is
+      // then only what the caller owns and did not set.
+      void keepIf(const std::function<bool(std::string_view fullKey)>& pred);
       void write(std::ostream& out, bool preserve = false);
 
      private:

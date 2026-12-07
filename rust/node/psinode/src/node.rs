@@ -68,6 +68,11 @@ pub struct Node {
     /// Catch-up: the fork database's `blocks_executed` and `execute_time`
     /// before the last run, from which the pace of that run is taken.
     pub(crate) catch_up_pace: (u64, std::time::Duration),
+    /// Set when a write was refused because the store is full
+    /// (`storage_full.rs`): from then on the node is stopping and takes no
+    /// more messages. (Each block a peer sends would have the node try the
+    /// block that had no room once more.)
+    pub storage_full: Option<crate::storage_full::Watch>,
     /// Catch-up: blocks that were inserted on their hash links, in order;
     /// their signatures are settled before they are executed
     /// (`blocknet::execute_what_waits`).
@@ -165,6 +170,7 @@ impl Node {
             connected: Vec::new(),
             catch_up_waiting: None,
             catch_up_pace: (0, std::time::Duration::ZERO),
+            storage_full: None,
             catch_up_unsettled: Vec::new(),
             routing: RoutingState::new(),
             self_: AccountNumber::default(),
@@ -261,6 +267,9 @@ impl Node {
     pub fn recv(&mut self, peer: PeerId, message: Message) -> ForkResult<()> {
         if !self.connected.contains(&peer) {
             // C++: `if (!c->closed) network().recv(...)`
+            return Ok(());
+        }
+        if self.storage_full.as_ref().is_some_and(|watch| watch.seen()) {
             return Ok(());
         }
         self.stats.messages_received += 1;
