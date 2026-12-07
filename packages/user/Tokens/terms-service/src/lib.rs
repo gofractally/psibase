@@ -9,7 +9,7 @@
 //! its host, once,
 //!
 //! ```text
-//! http-server.registerServer("t2-terms")      (sent by the issuer)
+//! http-server.registerServer("terms")      (sent by the issuer)
 //! ```
 //!
 //! and from then on its host answers the terms pages of its tokens, and
@@ -21,7 +21,7 @@
 //! account's is answered "not this issuer's token".
 #![allow(non_snake_case)]
 
-#[psibase::service(name = "t2-terms")]
+#[psibase::service(name = "terms")]
 mod service {
     use psibase::*;
 
