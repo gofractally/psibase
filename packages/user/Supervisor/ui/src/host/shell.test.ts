@@ -212,3 +212,79 @@ describe("the user's own files", () => {
         expect(h.answerTo(read)).toEqual([{ method: "error", value: "host: no such file was chosen" }]);
     });
 });
+
+// An app's terminal view and its plugin's schema, for the terminal page (host.ts `viewModule`, `views`).
+describe("an app's terminal view is given to the terminal page, and to no other page", () => {
+    const WASM = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0);
+    const host = (files: Record<string, Uint8Array | undefined | "refused">) => {
+        const asked: string[] = [];
+        const made = new ClientHost({
+            user: "alice",
+            chain: "c0ffee",
+            session: 7,
+            now: () => 0,
+            setTimeout: () => undefined,
+            clearTimeout: () => undefined,
+            log: () => undefined,
+            loadView: async (app: string) => {
+                asked.push(app);
+                const file = files[app];
+                if (file === "refused") throw new Error("refused: the node did not give it");
+                return file;
+            },
+        } as unknown as HostDeps);
+        const inner = made as unknown as { plugin(app: string): Promise<boolean>; schemas: Map<string, Uint8Array> };
+        // (No plugin is started here: one that "has" a plugin has a schema.)
+        inner.plugin = async (app) => inner.schemas.has(app);
+        const page = (app: string, shell?: string) => {
+            const got: Payload[] = [];
+            const channel: Channel = { app, ...(shell ? { shell } : {}), send: (payload) => void got.push(payload) };
+            return { channel, got };
+        };
+        return { made, inner, page, asked, turn: () => new Promise((r) => setTimeout(r, 2)) };
+    };
+
+    it("the terminal page's channel for an app is given that app's view file and its plugin's schema", async () => {
+        const h = host({ tokens: WASM });
+        h.inner.schemas.set("tokens", Uint8Array.of(9, 9));
+        const term = h.page("tokens", "cli");
+        h.made.viewModule(term.channel, 4);
+        await h.turn();
+        expect(term.got).toEqual([{ kind: "view-module", id: 4, ok: true, wasm: WASM, schema: Uint8Array.of(9, 9) }]);
+    });
+    it("said, never guessed: no view on the site, a site that answers a page for the missing file, no client plugin, a node that refuses", async () => {
+        const h = host({ tokens: undefined, shop: new TextEncoder().encode("<!doctype html>"), bare: WASM, down: "refused" });
+        const say = async (app: string) => {
+            const term = h.page(app, "cli");
+            h.made.viewModule(term.channel, 1);
+            await h.turn();
+            return (term.got[0] as { message?: string }).message;
+        };
+        expect(await say("tokens")).toBe("tokens has no view for a terminal");
+        expect(await say("shop")).toBe("shop has no view for a terminal");
+        expect(await say("bare")).toBe("bare has no client plugin");
+        expect(await say("down")).toMatch(/refused/);
+    });
+    it("REFUSED: an ordinary page's channel, and the terminal page's own channel, which is no app's view", async () => {
+        const h = host({ tokens: WASM, cli: WASM });
+        h.inner.schemas.set("tokens", Uint8Array.of(9));
+        for (const page of [h.page("tokens"), h.page("cli", "cli")]) {
+            h.made.viewModule(page.channel, 1);
+            await h.turn();
+            expect(page.got).toEqual([{ kind: "view-module", id: 1, ok: false, message: "only the network's terminal page runs an app's terminal view" }]);
+        }
+        expect(h.asked).toEqual([]);
+    });
+    it("which apps have a view: told to the terminal page, of names that can be apps, and nothing to any other page", async () => {
+        const h = host({ tokens: WASM, www: WASM, shop: undefined, down: "refused" });
+        const term = h.page("cli", "cli");
+        h.made.views(term.channel, 2, ["www", "tokens", "shop", "down", "Bad/Name", "x-admin"]);
+        await h.turn();
+        expect(term.got).toEqual([{ kind: "views", id: 2, apps: ["www", "tokens"] }]);
+        expect(h.asked.sort()).toEqual(["down", "shop", "tokens", "www"]);
+        const other = h.page("tokens");
+        h.made.views(other.channel, 3, ["www", "tokens"]);
+        await h.turn();
+        expect(other.got).toEqual([{ kind: "views", id: 3, apps: [] }]);
+    });
+});

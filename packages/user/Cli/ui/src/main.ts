@@ -101,7 +101,7 @@ const start = async () => {
         setTimeout(() => URL.revokeObjectURL(url), 60_000);
     });
     /** The host's questions about files that the user has not answered yet: the channel to answer on, by the shell's number. */
-    const picks = new Map<number, { channel: Channel; id: number }>();
+    const picks = new Map<number, { channel: Channel; id: number; folder: boolean }>();
 
     const feed = (event: Input) => {
         const outcome = shell.input(event);
@@ -114,6 +114,8 @@ const start = async () => {
         input.type = "file";
         input.id = "file-chooser";
         input.multiple = many;
+        // A whole folder (what an app asks for when only a folder will do): each file comes with where it is beneath it.
+        if (picks.get(id)?.folder) input.webkitdirectory = true;
         const done = (list: FromChooser[]) => {
             input.remove();
             const pick = picks.get(id);
@@ -153,7 +155,7 @@ const start = async () => {
                     const args = JSON.parse(json);
                     if (method === "pick_files") {
                         const local = HOST_ASK + id;
-                        picks.set(local, { channel: mine, id });
+                        picks.set(local, { channel: mine, id, folder: args.folders === true && args.multiple !== true });
                         return feed({ t: "pick", app, id: local, ok: args.multiple === true });
                     }
                     if (method === "save_file") return mine.answer(id, true, JSON.stringify([files.keep(String(args.name ?? ""))]));
