@@ -5,9 +5,11 @@ interface api {
     /// Host-only. The caller obtains the token (cache hit or mint).
     set-session: func(user: string, app: string, token: string);
 
-    /// Clear credentials for `user` on `app`.
+    /// Delete the cached query token for `user` on `app`, and remove
+    /// `__Host-SESSION` when `user` is logged in to `app`. Forgetting the
+    /// copy does not revoke the token on chain; it stays valid until its `exp`.
     /// Host-only.
-    clear-session: func(user: string, app: string);
+    forget-token: func(user: string, app: string);
 
     /// Remove `__Host-SESSION` for `app`. The cached query token stays.
     /// Host-only.

@@ -18,7 +18,9 @@ interface api {
     /// expires.
     logout: func() -> result<_, error>;
 
-    /// Disconnects a previously connected account from the active app
+    /// Disconnects a previously connected account from the active app: forgets
+    /// its cached query token, removes the connection on both sides, and clears
+    /// the login when that account is logged in.
     disconnect: func(account: string) -> result<_, error>;
 
     /// Prompts the user to connect an account to the active app
@@ -63,7 +65,9 @@ interface admin {
     /// Connects the account to the specified app
     connect: func(account: string, app: string);
 
-    /// Disconnects the account from the specified app, logging it out if logged in
+    /// Disconnects the account from the specified app: forgets its cached query
+    /// token, removes the connection on both sides, and clears the login when
+    /// that account is logged in.
     disconnect: func(account: string, app: string);
 
     /// Gets the accounts connected to the specified app

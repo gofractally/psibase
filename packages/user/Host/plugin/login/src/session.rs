@@ -19,10 +19,8 @@ pub(crate) fn resume(user: &str, app: &str) -> Result<(), Error> {
 }
 
 pub(crate) fn login(user: &str, app: &str) -> Result<(), Error> {
-    let token = match HostAuth::get_active_query_token(app, user) {
-        Some(t) => t,
-        None => QueryAuth::get_query_token(app, user)?,
-    };
+    let token = HostAuth::get_active_query_token(app, user)
+        .map_or_else(|| QueryAuth::get_query_token(app, user), Ok)?;
     start_session(user, app, &token);
     HostAccounts::connect(user, app);
     Ok(())
@@ -39,9 +37,9 @@ pub(crate) fn logout(app: &str) {
 }
 
 pub(crate) fn disconnect(user: &str, app: &str) {
-    if HostAccounts::get_current_user(app).as_deref() == Some(user) {
-        HostAuth::clear_session(user, app);
-        HostAccounts::revoke_login(user, app);
-    }
+    // Must run before `revoke_login` so `forget_token` sees whether `user` is logged in.
+    HostAuth::forget_token(user, app);
+    HostAccounts::revoke_login(user, app);
     HostAccounts::disconnect(user, app);
+    HostAccounts::remove_connected_app(user, app);
 }
