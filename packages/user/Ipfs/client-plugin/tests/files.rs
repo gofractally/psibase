@@ -902,7 +902,7 @@ fn the_commands_upload_list_publish_and_keep_and_say_what_they_did_in_lines() {
     host.user_chooses(&[(1, "big.bin", &file), (2, "shots/a.png", b"aaaa")]);
     let lines = host.command("cmd_upload", psio::to_pssz(&(Some("@me".to_string()),))).unwrap();
     assert_eq!(lines.first().map(String::as_str), Some("2 files, 5.0 MB, to @alice: reading"));
-    assert!(lines.iter().any(|line| line.starts_with("2 files, 5.0 MB: already on the network 0 B, new storage ") && line.contains(", cost ")), "{lines:?}");
+    assert!(lines.iter().any(|line| line.starts_with("2 files, 5.0 MB: already on the network 0 B, new storage ") && line.contains(", estimated cost about ")), "{lines:?}");
     assert!(lines.contains(&"stored big.bin  5.0 MB".to_string()) && lines.contains(&"stored shots/a.png  4 B".to_string()), "{lines:?}");
     assert!(lines.contains(&"@alice/shots is in place: 1 file".to_string()), "{lines:?}");
     assert_eq!(lines.last().map(String::as_str), Some("done: 2 files, 5.0 MB"));

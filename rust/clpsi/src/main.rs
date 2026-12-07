@@ -21,6 +21,7 @@ mod config;
 mod driver;
 mod events;
 mod files;
+mod floor_record;
 mod handoff;
 mod keep;
 mod node;
@@ -345,6 +346,9 @@ struct Context_ {
     args: apps::NodeArgs,
     dev: HashMap<String, PathBuf>,
     at_least: u32,
+    /// Where a signed-in user's last applied block is written down for the
+    /// command after this one (`floor_record`); known once a driver is made.
+    floor_file: Option<PathBuf>,
 }
 
 fn context(options: &NodeOptions) -> Result<Context_> {
@@ -383,7 +387,7 @@ fn context(options: &NodeOptions) -> Result<Context_> {
         local: options.local,
         token: session.token.clone(),
     };
-    Ok(Context_ { home, session, args, dev, at_least: options.at_least_block.unwrap_or(0) })
+    Ok(Context_ { home, session, args, dev, at_least: options.at_least_block.unwrap_or(0), floor_file: None })
 }
 
 async fn driver(context: &mut Context_) -> Result<Driver> {
@@ -410,8 +414,26 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
     };
     let user = context.session.user.clone().unwrap_or_default();
     let mut driver = Driver::new(apps, node, context.home.clone(), &user, &chain, context.session.key.clone());
+    // A signed-in user's command starts at the block the command before
+    // it was applied in, where that was a moment ago (`floor_record`).
+    if !user.is_empty() {
+        let file = floor_record::file(&context.home.user_dir(&chain, &user));
+        context.at_least = context.at_least.max(floor_record::stated(&file, driver::now_ms()));
+        context.floor_file = Some(file);
+    }
     driver.terminal(0).at_least = context.at_least;
     Ok(driver)
+}
+
+/// A command's transaction was applied: says in which block (on the error
+/// stream), and writes the block down for the command after this one.
+fn said_applied(context: &Context_, driver: &Driver) {
+    if let Some(applied) = &driver.last_applied {
+        eprintln!("{}", applied_line(applied));
+        if let (Some(file), Some(floor)) = (&context.floor_file, applied.floor) {
+            floor_record::record(file, floor, driver::now_ms());
+        }
+    }
 }
 
 async fn run(cli: Cli) -> Result<()> {
@@ -522,9 +544,7 @@ async fn run(cli: Cli) -> Result<()> {
             // A transaction of this call was applied: in which block (on
             // the error stream, so that the result alone is on the output).
             // A later call reads its write with `--at-least-block <number>`.
-            if let Some(applied) = &driver.last_applied {
-                eprintln!("{}", applied_line(applied));
-            }
+            said_applied(&context, &driver);
             println!("{result}");
             Ok(())
         }
@@ -611,9 +631,7 @@ async fn run(cli: Cli) -> Result<()> {
                 driver.terminal(0).unattended = Some(Unattended { approve: line.yes });
                 driver.terminal(0).kept = own_kept(&context.home);
                 let result = reflect::command(&mut driver, &plugin, line).await;
-                if let Some(applied) = &driver.last_applied {
-                    eprintln!("{}", applied_line(applied));
-                }
+                said_applied(&context, &driver);
                 return result;
             }
             let args = OpenArgs { app: Some(app.clone()), headless: false, keys: String::new(), size: "100x30".into(), yes: false, private: false };
@@ -770,6 +788,8 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
         let private = args.private || std::env::var_os("CLPSI_PRIVATE").is_some();
         if !private && context.session.user.is_some() {
             let dir = context.home.user_dir(&chain_of(&context).await?, context.session.user.as_deref().unwrap_or_default());
+            // (The block a command was applied in a moment ago: this terminal's floor, as a command's is.)
+            let at_least = context.at_least.max(floor_record::stated(&floor_record::file(&dir), driver::now_ms()));
             // What this terminal keeps for THE SESSION'S KEY (and for no
             // other key of the vault) is lent to the broker process for
             // this connection, as a passphrase given beforehand is, with
@@ -789,7 +809,7 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 // (This terminal's own word; `$CLPSI_NO_BROWSER` of its
                 // process says the same as `--no-browser`.)
                 headless: args.headless || options.no_browser || std::env::var_os("CLPSI_NO_BROWSER").is_some(),
-                at_least: context.at_least,
+                at_least,
                 settings: settings(options, &context),
                 passphrase: given,
                 cwd: std::env::current_dir().ok().and_then(|dir| dir.to_str().map(str::to_string)),

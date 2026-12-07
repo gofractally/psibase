@@ -448,6 +448,13 @@ each as the network's two numbers say):
   Replacing a file by another of the same size is a net of about nothing.
 - **An unpin's estimate** (`unpinEstimate`): the billed bytes of the rows
   it would release and the refund quoted for them now.
+- **Measured** (`live/live.py … billing`, psinode-rs, the default row
+  numbers and refund fee): a file of 5000 bytes at a new name, estimate
+  5499 billed bytes, charged 5499 net over its two transactions (+5682,
+  then -183), at 0.65% under the estimated price; a file of 2 MiB + 77
+  (3 chunks, 4 transactions), estimate 2,099,109, charged 2,099,109, the
+  price within 0.02%; its unpin, 2,099,109 released and the refund the
+  one quoted.
 
 ## What a folder names is there
 

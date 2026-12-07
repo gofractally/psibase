@@ -115,6 +115,28 @@ def storage_settled(said):
     return found[0] if found else None
 
 
+def created_token(said):
+    """The id `tokens::create` returned, from the transaction's trace (the trace has other
+    actions' return values before it). 0: none."""
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            action = node.get('action')
+            if isinstance(action, dict) and action.get('service') == 'tokens' and action.get('method') == 'create' and isinstance(node.get('retval'), int):
+                found.append(node['retval'])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    try:
+        walk(json.loads(said[said.index('{'):]))
+    except ValueError:
+        return 0
+    return found[0] if found else 0
+
+
 def must(sender, *actions):
     ok, said = push(sender, *actions)
     if not ok:
@@ -341,7 +363,7 @@ def billing_part():
     fuel = lambda who, units: ('transfer', {'token_id': token, 'from': own('prod'), 'to': {'trustee': 'vserver', 'beneficiary': who, 'kind': 31, 'tag': ''}, 'amount': {'value': units}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0})
     if not (graphql('query { price(bytes: 1) { billed } }') or {}).get('price', {}).get('billed'):
         ok, said = push('prod', ('create', {'precision': 4, 'max_issued': {'value': 10 ** 15}}), service='tokens', trace=True)
-        token = int(said.split('"retval":')[1].split(',')[0].split('}')[0]) if ok and '"retval":' in said else 0
+        token = created_token(said) if ok else 0
         ok = ok and push('prod', ('mint', {'token_id': token, 'amount': {'value': 10 ** 15}, 'memo': 'issue'}), *[('setTokenConf', {'token_id': token, 'index': i, 'enabled': True}) for i in range(3)], service='tokens')[0]
         ok = ok and push('vserver', ('init_billing', {'fee_receiver': 'prod', 'token': token}), service='vserver')[0]
         ok = ok and push('prod', *[fuel(who, 10 ** 13 if who == 'alice' else 10 ** 11) for who in ('vserver', 'prod', 'alice', 'bob', 'accounts', 'root')], service='tokens')[0]

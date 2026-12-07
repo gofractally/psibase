@@ -415,7 +415,7 @@ fn cost_line(estimate: &Estimate) -> String {
     let price = match (cost.billed, cost.amount.is_empty()) {
         (false, _) => "this network does not charge for storage".to_string(),
         (true, true) => "price not available yet".to_string(),
-        (true, false) => format!("cost {} (the billing token's smallest unit)", cost.amount),
+        (true, false) => format!("estimated cost about {} (the billing token's smallest unit)", cost.amount),
     };
     format!("already on the network {}, new storage {}, {price}", human(estimate.present), human(cost.bytes))
 }
