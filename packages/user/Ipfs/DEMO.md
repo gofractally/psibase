@@ -27,12 +27,12 @@ on the account's own address, where its stylesheet, scripts and pictures
 load (SITES.md). The same page opened from the Files address
 (`ipfs.files.lvh.me/@demo/site/index.html`) is shown bare, without its
 picture: there it is somebody's file on the Files app's address and is
-sandboxed on purpose. This needs a chain whose `HttpServer`, `CommonApi` and
-`Ipfs` packages have the site rule (built 2026-12-07); a chain booted before
-it answers 404 at the website address until those three are installed again.
-With the identity gate on, a visitor who is not signed in is sent to sign
-in, unless the account made its site public (`setPublic(true)` on
-the `http` service).
+sandboxed on purpose. The chain above was brought to this on 2026-12-07 without a restart
+(`live/upgrade-site-serving.sh`: Ipfs, CommonApi and HttpServer installed
+again, in that order), and `demo` made its site public (`setPublic(true)` on
+the `http` service), so its website opens for a visitor who is not signed
+in. Another account's site is seen by signed-in visitors only, until it does
+the same.
 
 ## Fuel (billing is ON)
 

@@ -189,3 +189,14 @@ redirect; types; the tag and 304; that the policy is `sites`' default;
 reply; the identity gate with and without `setPublic`; `serve_site` from
 an app's server with a folder it names. `live/site.py`, on a Rust node
 with a real HTTP client and a browser.
+
+## A chain that runs the packages of before
+
+`live/upgrade-site-serving.sh <build-dir> <chain-dir>` installs Ipfs,
+CommonApi and HttpServer again on a running chain, over the node's socket
+(`psibase install --reinstall`; the versions are the same, so without
+`--reinstall` nothing is installed). The node is not stopped. Rehearsed on
+a chain booted from the older packages with `live/upgrade-check.mjs`: one
+signed-in browser session across the upgrade sees the same files, served
+as before, by the Files app; after it the account's address shows the page
+with its picture.
