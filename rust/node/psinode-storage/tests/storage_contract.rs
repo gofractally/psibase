@@ -374,6 +374,9 @@ fn the_cache_root_is_in_no_other_root_and_survives_reopen() {
 
 #[test]
 fn an_owned_writers_tree_is_stored_in_a_root_list() {
+    // (The node links such a tree whole, `upsert_tree`: see
+    // a_tree_is_linked_whole_under_a_key. The root list is the adapter's
+    // older way to store trees and still works.)
     let base = Scratch::new("owned");
     let path = base.join("owned");
     {
@@ -406,6 +409,55 @@ fn an_owned_writers_tree_is_stored_in_a_root_list() {
     assert!(roots[0].is_null());
     assert_eq!(get(&r, &roots[1], b"index/2"), b"two");
     assert_eq!(get(&r, &roots[1], b"index/1"), b"<missing>");
+}
+
+/// The v2 layout links a tree whole as the value of a key (a part of a
+/// block's entry in the fork database) and reads it back as a tree.
+#[test]
+fn a_tree_is_linked_whole_under_a_key() {
+    let base = Scratch::new("linked");
+    let path = base.join("linked");
+    {
+        let db = Database::open(&path, &config(), OpenMode::CreateNew).unwrap();
+        let w = db.start_write_session();
+        let mut tree = SharedRoot::null();
+        put(&w, &mut tree, b"a", b"1");
+        put(&w, &mut tree, b"b", b"2");
+        let mut top = w.get_top_root();
+        w.upsert_tree(&mut top, b"entry/tree", &tree).unwrap();
+        // a null root is linked as an empty tree
+        w.upsert_tree(&mut top, b"entry/empty", &SharedRoot::null()).unwrap();
+        put(&w, &mut top, b"entry/value", b"bytes");
+        // not published yet
+        assert!(w.get_tree(&w.get_top_root(), b"entry/tree").unwrap().is_none());
+        w.set_top_root_unflushed(top).unwrap();
+        // the tree goes on being edited without changing what was linked
+        put(&w, &mut tree, b"a", b"changed");
+        let linked = w.get_tree(&w.get_top_root(), b"entry/tree").unwrap().unwrap();
+        assert_eq!(get(&w, &linked, b"a"), b"1");
+    }
+    {
+        let db = Database::open(&path, &config(), OpenMode::ReadOnly).unwrap();
+        let r = db.start_read_session();
+        let top = db.start_write_session().get_top_root();
+        let tree = r.get_tree(&top, b"entry/tree").unwrap().expect("a linked tree");
+        assert_eq!(get(&r, &tree, b"a"), b"1");
+        assert_eq!(get(&r, &tree, b"b"), b"2");
+        let empty = r.get_tree(&top, b"entry/empty").unwrap().expect("an empty tree is a tree");
+        assert!(r.is_empty(&empty, &[], &[]).unwrap());
+        assert!(r.get_tree(&top, b"entry/none").unwrap().is_none());
+        assert!(r.get_tree(&top, b"entry/value").is_err(), "bytes are not a tree");
+        // the key is there; it has no bytes
+        assert!(r.get_into(&top, b"entry/tree", None, None).unwrap());
+    }
+    let db = Database::open(&path, &config(), OpenMode::ReadWrite).unwrap();
+    let w = db.start_write_session();
+    let mut top = w.get_top_root();
+    w.remove_range(&mut top, b"entry/", b"entry0").unwrap();
+    w.set_top_root(top).unwrap();
+    let top = w.get_top_root();
+    assert!(w.is_empty(&top, b"entry/", b"entry0").unwrap());
+    assert_eq!(get(&w, &top, IDENTITY_KEY), IDENTITY);
 }
 
 /// What an exact read answers, case by case (gofractally/psibase#2402): the
@@ -1091,7 +1143,8 @@ fn durability_levels() {
 /// Only the publication of the top root (a block's commit) waits for the
 /// device, in a store of any sync mode: the node-local root, the cache root
 /// and an owned writer's root are published in the engine's transaction on
-/// each and committed with sync `none` (the owner's rule, 2026-12-06;
+/// each and committed with sync `none`, as is the top root when the head
+/// does not move (the owner's rule, 2026-12-06;
 /// gofractally/psibase#2432 for what that leaves open after a power loss).
 #[test]
 fn only_the_top_root_is_flushed() {
@@ -1124,6 +1177,13 @@ fn only_the_top_root_is_flushed() {
             owned.apply(&mut tree, &changes).unwrap();
             assert_eq!(db.commit_flushes(), start, "{name}: an owned writer's root");
 
+            // A publication of the top root that does not move the head (a
+            // block's entry, pruning).
+            let mut top = w.get_top_root();
+            put(&w, &mut top, b"entry", b"block");
+            w.set_top_root_unflushed(top).unwrap();
+            assert_eq!(db.commit_flushes(), start, "{name}: the top root without the head");
+
             let mut top = w.get_top_root();
             put(&w, &mut top, b"head", b"block");
             w.set_top_root(top).unwrap();
@@ -1137,6 +1197,7 @@ fn only_the_top_root_is_flushed() {
         let w = db.start_write_session();
         assert_eq!(get(&w, &w.get_local_root(), b"node"), b"local");
         assert_eq!(get(&w, &w.get_top_root(), b"head"), b"block");
+        assert_eq!(get(&w, &w.get_top_root(), b"entry"), b"block");
         assert_eq!(db.get_cache_root().get(b"module").unwrap().as_deref(), Some(&b"code"[..]));
     }
 }

@@ -819,6 +819,28 @@ impl ReadSession {
             Ok(true)
         })
     }
+    /// C++ `get_tree(root, key)`: the tree linked whole under `key`
+    /// ([`WriteSession::upsert_tree`]). `None`: the key is not there. An
+    /// empty tree is given as the null root.
+    pub fn get_tree(&self, source: &SharedRoot, key: &[u8]) -> Result<Option<SharedRoot>> {
+        let Some(root) = &source.0 else {
+            return Ok(None);
+        };
+        self.own(source)?;
+        self.reading(|session| {
+            let mut c = session.borrow_cursor(&root.tree)?;
+            if !c.lower_bound(key)? || c.key() != key {
+                return Ok(None);
+            }
+            match c.subtree_shared()? {
+                // (an empty tree is the null root, which holds nothing of
+                // the store: as a tree that was never written)
+                Some(tree) if tree.is_empty() => Ok(Some(SharedRoot::null())),
+                Some(tree) => Ok(Some(retain(&root.state, tree))),
+                None => Err(Error::runtime("not a tree")),
+            }
+        })
+    }
     /// C++ `get(root, key)`.
     pub fn get(&self, source: &SharedRoot, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let mut result = Vec::new();
@@ -1066,8 +1088,18 @@ impl WriteSession {
         locked(&self.read.view.top).clone()
     }
     /// Publishes `source` as the store's top root (engine root 0), flushed as
-    /// the database's durability says, and stamps it with the identity.
+    /// the database's durability says, and stamps it with the identity. The
+    /// commit that moves the head.
     pub fn set_top_root(&self, source: SharedRoot) -> Result<()> {
+        self.publish_top_root(source, true)
+    }
+    /// [`WriteSession::set_top_root`] committed without a flush, in a store
+    /// of any sync mode: a block's entry that is not the head, and pruning.
+    /// Only the commit that moves the head takes `database-sync`.
+    pub fn set_top_root_unflushed(&self, source: SharedRoot) -> Result<()> {
+        self.publish_top_root(source, false)
+    }
+    fn publish_top_root(&self, source: SharedRoot, flush: bool) -> Result<()> {
         let state = self.state();
         self.chain_writable()?;
         let updated = self.edit(&source, |edit| Ok(edit.upsert(IDENTITY_KEY, IDENTITY)?))?;
@@ -1076,7 +1108,11 @@ impl WriteSession {
             state.invoke(|| {
                 let mut tx = state.writer()?.start_transaction(TOP_ROOT_INDEX)?;
                 tx.primary().set_root(native(state, &updated)?)?;
-                Ok(tx.commit()?)
+                if flush {
+                    Ok(tx.commit()?)
+                } else {
+                    Ok(tx.commit_synced(psitri::SyncMode::None)?)
+                }
             })?;
         }
         *locked(&self.read.view.top) = updated;
@@ -1151,6 +1187,34 @@ impl WriteSession {
     /// C++ `upsert(root&, key, value)`.
     pub fn upsert(&self, source: &mut SharedRoot, key: &[u8], value: &[u8]) -> Result<()> {
         *source = self.edit(source, |edit| Ok(edit.upsert(key, value)?))?;
+        Ok(())
+    }
+    /// C++ `upsert_tree(root&, key, tree)`: links `tree` whole as the value
+    /// of `key` (a null root: an empty tree).
+    pub fn upsert_tree(&self, source: &mut SharedRoot, key: &[u8], tree: &SharedRoot) -> Result<()> {
+        let state = self.state();
+        self.writable()?;
+        self.read.own(tree)?;
+        let writer = self.engine()?;
+        *source = state.invoke(|| {
+            let tree = native_of(state, writer, tree)?;
+            let mut edit = writer.start_write_transaction(native_of(state, writer, source)?)?;
+            edit.upsert_subtree(key, &tree)?;
+            publishable(state, edit.get_tree()?)
+        })?;
+        Ok(())
+    }
+    /// C++ `remove_range(root&, lower, upper)`: removes every key in
+    /// `[lower, upper)`.
+    pub fn remove_range(&self, source: &mut SharedRoot, lower: &[u8], upper: &[u8]) -> Result<()> {
+        self.writable()?;
+        if source.is_null() {
+            return Ok(());
+        }
+        *source = self.edit(source, |edit| {
+            edit.remove_range_counted(lower, upper)?;
+            Ok(())
+        })?;
         Ok(())
     }
     /// C++ `upsert(root&, key, roots)`: stores a root list under `key`.
