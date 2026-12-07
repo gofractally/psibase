@@ -137,6 +137,9 @@ pub struct ThreadsConfig {
     /// The node's usage meter: what connections and the threads' runs
     /// charge to. `None`: nothing is metered.
     pub usage: Option<Arc<psinode_native::usage_meter::UsageMeter>>,
+    /// The time between two blocks of the chain: a query that waits for a
+    /// block (`parking.rs`) waits this long and `parking::WAIT_MARGIN`.
+    pub block_interval: Duration,
 }
 
 impl Default for ThreadsConfig {
@@ -153,6 +156,7 @@ impl Default for ThreadsConfig {
             local: None,
             router: psinode_native::socket::SocketRouter::new(),
             usage: None,
+            block_interval: Duration::from_secs(1),
         }
     }
 }
@@ -174,6 +178,7 @@ impl ThreadsConfig {
             local,
             router: psinode_native::socket::SocketRouter::new(),
             usage: None,
+            block_interval: Duration::from_secs(1),
         }
     }
 
@@ -309,6 +314,20 @@ pub struct ThreadStats {
     pub locked_sections: AtomicU64,
     pub published_sections: AtomicU64,
     pub direct_writes: AtomicU64,
+    /// Queries that named a block to be answered at or after
+    /// (gofractally/psibase#2425; `parking.rs`), on the thread that owns
+    /// their connection. Parked; of those, answered when the block was
+    /// published, and answered when the wait ended without it (one that is
+    /// parked now is in neither yet).
+    pub parked: AtomicU64,
+    pub parked_at_block: AtomicU64,
+    pub parked_wait_ended: AtomicU64,
+    /// Not parked, and answered at once: the session had its limit parked
+    /// already; the request had no session; the block was too far above
+    /// the head.
+    pub unparked_session_limit: AtomicU64,
+    pub unparked_no_session: AtomicU64,
+    pub unparked_too_far: AtomicU64,
     /// How long the runs on this thread took: `times[i]` counts the runs
     /// of at least `TIME_FLOOR_US << (i - 1)` and less than
     /// `TIME_FLOOR_US << i` microseconds (the first: everything under the
@@ -350,7 +369,7 @@ impl ThreadStats {
     pub(crate) fn json(&self, kind: &str, index: usize, cut: u64) -> String {
         let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
         format!(
-            "{{\"kind\":\"{kind}\",\"index\":{index},\"accepted\":{},\"open\":{},\"requests\":{},\"executed\":{},\"execNs\":{},\"maxAwayNs\":{},\"toWorker\":{},\"toNode\":{},\"effects\":{},\"pushes\":{},\"kept\":{},\"foreign\":{},\"foreignStale\":{},\"continuations\":{},\"restarts\":{},\"timeouts\":{},\"busy\":{},\"dropped\":{},\"overruns\":{},\"moduleMisses\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"cutOff\":{cut},\"timesFloorUs\":{TIME_FLOOR_US},\"times\":[{}]}}",
+            "{{\"kind\":\"{kind}\",\"index\":{index},\"accepted\":{},\"open\":{},\"requests\":{},\"executed\":{},\"execNs\":{},\"maxAwayNs\":{},\"toWorker\":{},\"toNode\":{},\"effects\":{},\"pushes\":{},\"kept\":{},\"foreign\":{},\"foreignStale\":{},\"continuations\":{},\"restarts\":{},\"timeouts\":{},\"busy\":{},\"dropped\":{},\"overruns\":{},\"moduleMisses\":{},\"sections\":{},\"lockedSections\":{},\"publishedSections\":{},\"directWrites\":{},\"parked\":{},\"parkedAtBlock\":{},\"parkedWaitEnded\":{},\"unparkedSessionLimit\":{},\"unparkedNoSession\":{},\"unparkedTooFar\":{},\"cutOff\":{cut},\"timesFloorUs\":{TIME_FLOOR_US},\"times\":[{}]}}",
             get(&self.accepted),
             get(&self.open),
             get(&self.requests),
@@ -375,6 +394,12 @@ impl ThreadStats {
             get(&self.locked_sections),
             get(&self.published_sections),
             get(&self.direct_writes),
+            get(&self.parked),
+            get(&self.parked_at_block),
+            get(&self.parked_wait_ended),
+            get(&self.unparked_session_limit),
+            get(&self.unparked_no_session),
+            get(&self.unparked_too_far),
             self.times.iter().map(|t| get(t).to_string()).collect::<Vec<_>>().join(","),
         )
     }
@@ -866,6 +891,23 @@ impl LocalExec {
         }
         self.finish_logs(true);
         done
+    }
+
+    /// The version of the published head: it changes when a head is
+    /// published (one load of a line that only a publication writes).
+    pub fn head_version(&self) -> u64 {
+        self.node.system.shared_database.head_version()
+    }
+
+    /// The number of the block that is the published head, as a query run
+    /// on this thread now would read it; 0: the chain has no block. The
+    /// thread holds the published head from here ([`idle`]).
+    ///
+    /// [`idle`]: LocalExec::idle
+    pub fn head_block(&self) -> psibase::BlockNum {
+        self.active.set(2);
+        let head = self.node.system.shared_database.get_head();
+        head.block_id().map_or(0, psibase::get_block_num)
     }
 
     /// Whether an operation on one of this thread's sockets waits to be
