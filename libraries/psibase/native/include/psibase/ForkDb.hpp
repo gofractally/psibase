@@ -1029,11 +1029,38 @@ namespace psibase
          assert(!byOrderIndex.empty());
       }
 
-      // \pre root is in byOrderIndex
       void blacklist_subtree(BlockHeaderState* root)
       {
          assert(!root->invalid);
          root->invalid = true;
+         if (byOrderIndex.find(root->order()) == byOrderIndex.end())
+         {
+            // The block is not a candidate itself: fork choice is confined
+            // to the descendants of a later block (set_subtree: a block that
+            // later headers made irreversible before this one was executed).
+            // Everything on it is invalid all the same, that block too;
+            // nothing is left to choose, and async_switch_fork ends with a
+            // consensus failure. (Before: nothing was removed, and
+            // async_switch_fork chose the same block and executed this one
+            // again, without end.) The Rust node: ForkDb::blacklist_subtree.
+            //
+            // An id begins with its block number, so `states` holds a block
+            // after the block it is on.
+            for (auto iter = states.lower_bound(root->blockId()), end = states.end(); iter != end;
+                 ++iter)
+            {
+               auto prev = states.find(iter->second.info.header.previous);
+               if (prev != states.end() && prev->second.invalid)
+                  iter->second.invalid = true;
+            }
+            std::erase_if(byOrderIndex,
+                          [&](const auto& entry)
+                          {
+                             auto state = states.find(entry.second);
+                             return state != states.end() && state->second.invalid;
+                          });
+            return;
+         }
          for (auto iter = byOrderIndex.find(root->order()), end = byOrderIndex.end(); iter != end;)
          {
             auto current = states.find(iter->second);
