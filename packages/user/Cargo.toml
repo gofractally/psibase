@@ -106,6 +106,7 @@ members = [
     "Contacts/client-plugin",
     "Contacts/client-plugin/api",
     "Contacts/cli-view",
+    "Ipfs/cli-view",
     "Nft",
     "Nft/service",
     "Nft/plugin",

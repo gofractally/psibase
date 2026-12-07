@@ -2307,6 +2307,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipfs-cli-view"
+version = "0.29.0"
+dependencies = [
+ "ipfs-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
 name = "ipfs-client-api"
 version = "0.29.0"
 dependencies = [

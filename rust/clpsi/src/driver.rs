@@ -459,6 +459,11 @@ pub enum QuestionKind {
     Sign { call: u64 },
     /// The vault's passphrase, for a transaction that waits.
     Passphrase { call: u64 },
+    /// `host.pick_files`: clpsi's own chooser of files ([`crate::files`]);
+    /// handles to what was chosen go back to the plugin.
+    Pick { call: u64, options: host::PickOptions },
+    /// `host.save_file`: the chooser, for where a file is kept.
+    Save { call: u64, name: String },
 }
 
 impl Question {
@@ -466,7 +471,18 @@ impl Question {
         match &self.kind {
             QuestionKind::Ask { choices, .. } => choices.clone(),
             QuestionKind::Sign { .. } => vec!["Sign and send".to_string(), "Cancel".to_string()],
-            QuestionKind::Passphrase { .. } => vec![],
+            QuestionKind::Passphrase { .. } | QuestionKind::Pick { .. } | QuestionKind::Save { .. } => vec![],
+        }
+    }
+    /// It is answered in clpsi's chooser of files, which takes the
+    /// view's whole region, and not in a box over the view.
+    pub fn is_chooser(&self) -> bool {
+        matches!(self.kind, QuestionKind::Pick { .. } | QuestionKind::Save { .. })
+    }
+    /// The number of the plugin's request it answers.
+    pub fn call(&self) -> u64 {
+        match &self.kind {
+            QuestionKind::Ask { call, .. } | QuestionKind::Sign { call } | QuestionKind::Passphrase { call } | QuestionKind::Pick { call, .. } | QuestionKind::Save { call, .. } => *call,
         }
     }
     pub fn is_secret(&self) -> bool {
@@ -477,6 +493,9 @@ impl Question {
 pub enum Answer {
     Choice(usize),
     Text(String),
+    /// What the user chose in the chooser of files, and whether it showed
+    /// the names that begin with `.` (a chosen folder then has them).
+    Files(Vec<PathBuf>, bool),
     /// Esc: the question is refused.
     Dismiss,
     /// Nobody answered, and nobody said no: there is no terminal to ask
@@ -599,6 +618,17 @@ pub struct Terminal {
     /// Whether a view can be brought to the front here (a screen is
     /// open): otherwise a plugin's `present` is answered "not now".
     pub can_present: bool,
+    /// Files the person NAMED on this terminal's command line
+    /// (`clpsi <app> <command> <file>…`): chosen by the user as much as
+    /// in the chooser, and what the next `host.pick_files` of this
+    /// terminal's request answers, once. `given_save`: likewise `-o
+    /// <file>` for the next `host.save_file`.
+    pub given_files: Option<Vec<PathBuf>>,
+    pub given_save: Option<PathBuf>,
+    /// Where this terminal's chooser of files opens: the directory the
+    /// terminal's process was started in (none: this process's), and
+    /// then the one a file was last chosen in.
+    pub cwd: Option<PathBuf>,
 }
 
 /// NEVER `Debug`: its terminals hold passphrases (`Terminal::passphrase`,
@@ -653,6 +683,9 @@ pub struct Driver {
     pub connection: Connection,
     pub head: Option<Head>,
     tables: HashMap<String, Tables>,
+    /// The files the user chose, by app: what a plugin may read or write
+    /// ([`crate::files`]). The session's: gone with it.
+    grants: crate::files::Grants,
     /// Transactions that wait for the user, the passphrase or the tapos.
     /// Each with the terminal it is asked of (none: nobody's, see
     /// [`Driver::whose`]).
@@ -898,6 +931,7 @@ impl Driver {
             connection: Connection::Quiet,
             head: None,
             tables: HashMap::new(),
+            grants: crate::files::Grants::default(),
             waiting: HashMap::new(),
             question_since: None,
             paused_ms: 0,
@@ -1663,6 +1697,71 @@ impl Driver {
                 drop(lock);
                 self.broker.host_reply(id, OK, psio::to_pssz(&applied));
             }
+            // The user's own files ([`crate::files`]): the chooser is
+            // clpsi's, shown at the terminal whose view's request led
+            // here, and only for a request the app's OWN view started.
+            "pick_files" | "save_file" => {
+                if call.origin != call.app {
+                    return Err(anyhow!("a chooser of files is shown only for a request the app's own view started"));
+                }
+                let seat = self.whose(call.root);
+                let pick = call.method == "pick_files";
+                let (kind, title) = if pick {
+                    let a: args::pick_files = psio::from_pssz(&call.body).map_err(bad)?;
+                    if !a.options.files && !a.options.folders {
+                        return Err(anyhow!("pick_files: neither files nor folders can be chosen"));
+                    }
+                    // Named on the command line: chosen already.
+                    if let Some(given) = seat.and_then(|seat| self.terminals.get_mut(&seat)).and_then(|terminal| terminal.given_files.take()) {
+                        if given.len() > 1 && !a.options.multiple {
+                            return Err(anyhow!("one is asked for, and {} were named", given.len()));
+                        }
+                        let picked = self.grants.grant(&call.app, &given, a.options.files, a.options.folders, false)?;
+                        self.broker.host_reply(id, OK, psio::to_pssz(&picked));
+                        return Ok(());
+                    }
+                    let title = a.options.title.clone();
+                    (QuestionKind::Pick { call: id, options: a.options }, title)
+                } else {
+                    let a: args::save_file = psio::from_pssz(&call.body).map_err(bad)?;
+                    if let Some(given) = seat.and_then(|seat| self.terminals.get_mut(&seat)).and_then(|terminal| terminal.given_save.take()) {
+                        // (`-o <folder>`: in it, under the name proposed.)
+                        let given = if given.is_dir() { given.join(std::path::Path::new(&a.suggested_name).file_name().unwrap_or_default()) } else { given };
+                        let kept = self.grants.grant_save(&call.app, &given)?;
+                        self.broker.host_reply(id, OK, psio::to_pssz(&Some(kept)));
+                        return Ok(());
+                    }
+                    (QuestionKind::Save { call: id, name: a.suggested_name }, "where to keep a file".to_string())
+                };
+                // Nobody is at a screen (a script, or nobody's request):
+                // the host's own refusal; nothing was chosen by anybody.
+                if !seat.and_then(|seat| self.terminals.get(&seat)).is_some_and(|terminal| terminal.can_present) {
+                    let what = if pick { "choose a file: name it on the command line" } else { "say where to keep the file: name the place with -o" };
+                    return Err(anyhow!("{}", no_terminal(format!("nobody is here to {what}"))));
+                }
+                let title = if title.is_empty() { "your files".to_string() } else { title };
+                self.ask(seat, Question { app: call.app.clone(), title, lines: Vec::new(), kind });
+            }
+            "file_info" => {
+                let a: args::file_info = psio::from_pssz(&call.body).map_err(bad)?;
+                let info = self.grants.info(&call.app, a.handle)?;
+                self.broker.host_reply(id, OK, psio::to_pssz(&info));
+            }
+            "read_file" => {
+                let a: args::read_file = psio::from_pssz(&call.body).map_err(bad)?;
+                let bytes = self.grants.read(&call.app, a.handle, a.offset, a.length)?;
+                self.broker.host_reply(id, OK, psio::to_pssz(&bytes));
+            }
+            "write_file" => {
+                let a: args::write_file = psio::from_pssz(&call.body).map_err(bad)?;
+                self.grants.write(&call.app, a.handle, a.offset, &a.bytes)?;
+                self.broker.host_reply(id, OK, vec![]);
+            }
+            "finish_file" => {
+                let a: args::finish_file = psio::from_pssz(&call.body).map_err(bad)?;
+                self.grants.finish(&call.app, a.handle)?;
+                self.broker.host_reply(id, OK, vec![]);
+            }
             // In the runtime's own form for a name nobody answers to, so
             // that a plugin built for a newer host can tell
             // (`Error::is_unknown_method`) and fall back.
@@ -1844,6 +1943,22 @@ impl Driver {
                 self.waiting.remove(&call);
                 self.broker.host_fail(call, &no_terminal("the key is locked, and nobody is here to be asked its passphrase"));
             }
+            (QuestionKind::Pick { call, .. } | QuestionKind::Save { call, .. }, Answer::Gone) => {
+                self.broker.host_fail(call, &no_terminal("nobody is here to choose a file"))
+            }
+            // What the user chose in the chooser: handles to it, for the
+            // app that asked and no other.
+            (QuestionKind::Pick { call, options }, Answer::Files(paths, hidden)) => match self.grants.grant(&question.app, &paths, options.files, options.folders, hidden) {
+                Ok(picked) => self.broker.host_reply(call, OK, psio::to_pssz(&picked)),
+                Err(error) => self.broker.host_fail(call, &format!("{error:#}")),
+            },
+            // Nothing was chosen: an ordinary answer.
+            (QuestionKind::Pick { call, .. }, _) => self.broker.host_reply(call, OK, psio::to_pssz(&Vec::<host::Picked>::new())),
+            (QuestionKind::Save { call, .. }, Answer::Files(paths, _)) => match paths.first().ok_or_else(|| anyhow!("no place was chosen")).and_then(|path| self.grants.grant_save(&question.app, path)) {
+                Ok(kept) => self.broker.host_reply(call, OK, psio::to_pssz(&Some(kept))),
+                Err(error) => self.broker.host_fail(call, &format!("{error:#}")),
+            },
+            (QuestionKind::Save { call, .. }, _) => self.broker.host_reply(call, OK, psio::to_pssz(&None::<host::Picked>)),
             (QuestionKind::Ask { call, .. }, Answer::Choice(index)) => {
                 self.broker.host_reply(call, OK, psio::to_pssz(&(index as u32)));
             }
@@ -2741,5 +2856,170 @@ pub(crate) mod tests {
         assert_eq!(kind_and_text(result).0, kind::OUT_OF_FUEL);
         let (result, _) = outcome_of(Err(anyhow!("connection reset")), "ab".into(), key);
         assert_eq!(kind_and_text(result).0, kind::UNKNOWN_OUTCOME);
+    }
+
+    // -----------------------------------------------------------------
+    // The user's own files ([`crate::files`])
+
+    /// A plugin asks the host something while it serves `serving`, as its
+    /// request `number`.
+    fn asks_host<T: psio::pssz::PsszPack<psio::Pssz>>(driver: &mut Driver, plugin: &Fake, app: &str, serving: Option<u64>, number: u64, method: &str, arguments: &T) {
+        plugin.will_say(Envelope {
+            instance: plugin.instance(),
+            request: number,
+            to: HOST.to_string(),
+            method: method.to_string(),
+            body: psio::to_pssz(arguments),
+            on_behalf_of: serving,
+            ..Envelope::default()
+        });
+        driver.broker.notify(app, "poke", vec![]);
+        driver.settle();
+    }
+
+    fn answer_of<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(plugin: &Fake, number: u64) -> T {
+        let replies = plugin.replies(number);
+        assert_eq!(replies.len(), 1, "answered once");
+        assert_eq!(replies[0].0, psibase_client_plugin::envelope::OK, "{}", psio::from_pssz::<String>(&replies[0].1).unwrap_or_default());
+        psio::from_pssz(&replies[0].1).unwrap()
+    }
+
+    const NOT_CHOSEN: &str = "that is not a file you chose for this app";
+
+    fn options(multiple: bool) -> host::PickOptions {
+        host::PickOptions { title: "add to @alice".to_string(), multiple, files: true, folders: true }
+    }
+
+    #[test]
+    fn a_plugin_reads_and_writes_only_what_the_user_chose_for_its_app_in_the_clients_chooser() {
+        let (mut driver, plugin, one, _two, home) = two_terminals("files-chooser");
+        let dir = std::fs::canonicalize(&home.0).unwrap().join("device");
+        std::fs::create_dir_all(dir.join("site")).unwrap();
+        std::fs::write(dir.join("a.txt"), b"abc").unwrap();
+        std::fs::write(dir.join("secret.txt"), b"not chosen").unwrap();
+        std::fs::write(dir.join("site/index.html"), b"<p>").unwrap();
+        driver.terminal(1).can_present = true;
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+
+        // Before anything was chosen there is nothing a plugin can read: no
+        // service takes a path, and a number it makes up is refused.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 20, "read_file", &(12345u64, 0u64, 10u32));
+        assert_eq!(refusal(&plugin, 20), NOT_CHOSEN);
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 21, "file_info", &(12345u64,));
+        assert_eq!(refusal(&plugin, 21), NOT_CHOSEN);
+
+        // It asks for the user's files: the client's chooser is the question
+        // open on the terminal whose view asked, and on no other.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 22, "pick_files", &(options(true),));
+        let question = driver.question(1).expect("the chooser, at the terminal that asked");
+        assert!(question.is_chooser() && question.app == "shop" && question.title == "add to @alice");
+        assert!(driver.question(2).is_none() && plugin.replies(22).is_empty());
+        // The user chose a file and a folder there.
+        driver.answer(1, Answer::Files(vec![dir.join("a.txt"), dir.join("site")], false));
+        let picked: Vec<host::Picked> = answer_of(&plugin, 22);
+        assert_eq!(picked.iter().map(|p| (p.name.as_str(), p.path.as_str(), p.size)).collect::<Vec<_>>(), [("a.txt", "a.txt", 3), ("index.html", "site/index.html", 3)]);
+        // (What the plugin was told has no path of the device in it.)
+        assert!(picked.iter().all(|p| !p.path.contains("device") && !p.name.contains('/')));
+
+        // What was chosen is read, in the pieces asked for.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 23, "read_file", &(picked[0].handle, 1u64, 100u32));
+        assert_eq!(answer_of::<Vec<u8>>(&plugin, 23), b"bc");
+        asks_host(&mut driver, &plugin, "shop", None, 24, "read_file", &(picked[1].handle, 0u64, 100u32));
+        assert_eq!(answer_of::<Vec<u8>>(&plugin, 24), b"<p>");
+        // A file beside it that was NOT chosen has no number: every other number is refused.
+        for (number, handle) in [(25u64, picked[0].handle + 2), (26, picked[1].handle + 1), (27, 0)] {
+            asks_host(&mut driver, &plugin, "shop", Some(serving), number, "read_file", &(handle, 0u64, 100u32));
+            assert_eq!(refusal(&plugin, number), NOT_CHOSEN);
+        }
+        // Another app's plugin saying the same number is refused: the choice was for one app.
+        let mall = a_mall(&mut driver);
+        asks_host(&mut driver, &mall, "mall", None, 30, "read_file", &(picked[0].handle, 0u64, 100u32));
+        assert_eq!(refusal(&mall, 30), NOT_CHOSEN);
+
+        // The user leaves the chooser without choosing: an ordinary answer, nothing.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 31, "pick_files", &(options(false),));
+        driver.answer(1, Answer::Dismiss);
+        assert!(answer_of::<Vec<host::Picked>>(&plugin, 31).is_empty());
+
+        // Where a file is kept is chosen the same way, and only that is written.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 32, "save_file", &("report.pdf".to_string(),));
+        assert!(driver.question(1).is_some_and(|question| question.is_chooser()));
+        driver.answer(1, Answer::Files(vec![dir.join("report.pdf")], false));
+        let kept: Option<host::Picked> = answer_of(&plugin, 32);
+        let kept = kept.unwrap();
+        assert_eq!(kept.name, "report.pdf");
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 33, "write_file", &(kept.handle, 0u64, b"%PDF".to_vec()));
+        assert_eq!(plugin.replies(33)[0].0, psibase_client_plugin::envelope::OK);
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 34, "write_file", &(picked[0].handle, 0u64, b"x".to_vec()));
+        assert!(refusal(&plugin, 34).contains("chosen to be read"));
+        asks_host(&mut driver, &mall, "mall", None, 35, "write_file", &(kept.handle, 0u64, b"x".to_vec()));
+        assert_eq!(refusal(&mall, 35), NOT_CHOSEN);
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 36, "finish_file", &(kept.handle,));
+        assert_eq!(std::fs::read(dir.join("report.pdf")).unwrap(), b"%PDF");
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn a_chooser_is_shown_only_at_a_screen_for_a_request_the_apps_own_view_started() {
+        let (mut driver, plugin, one, _two, _home) = two_terminals("files-whose");
+        driver.terminal(1).can_present = true;
+        // Of the plugin's own accord (an event, a timer): nobody's terminal, so nobody is asked.
+        asks_host(&mut driver, &plugin, "shop", None, 20, "pick_files", &(options(true),));
+        let refused = as_error(refusal(&plugin, 20));
+        assert!(refused.is_no_terminal(), "{refused:?}");
+        assert!(driver.question(1).is_none() && driver.question(2).is_none());
+        // While it serves ANOTHER app's request (mall's view asked mall, which asked shop): refused,
+        // and no chooser comes up at the terminal the user is at.
+        let mall = a_mall(&mut driver);
+        let serving = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 5);
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 21, "pick_files", &(options(true),));
+        assert!(refusal(&plugin, 21).contains("only for a request the app's own view started"));
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 22, "save_file", &("x".to_string(),));
+        assert!(refusal(&plugin, 22).contains("only for a request the app's own view started"));
+        assert!(driver.question(1).is_none());
+        // A terminal with no screen (a script): the host's own refusal, which says how to name a file.
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        driver.terminal(1).can_present = false;
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 23, "pick_files", &(options(true),));
+        let refused = as_error(refusal(&plugin, 23));
+        assert!(refused.is_no_terminal() && refused.text().contains("name it on the command line"), "{refused:?}");
+        // The terminal leaves with the chooser open: nobody chose anything.
+        driver.terminal(1).can_present = true;
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 24, "pick_files", &(options(true),));
+        assert!(driver.question(1).is_some());
+        driver.detach(1);
+        assert!(as_error(refusal(&plugin, 24)).is_no_terminal());
+    }
+
+    #[test]
+    fn files_named_on_the_command_line_are_chosen_by_the_user_and_answer_the_next_request_once() {
+        let (mut driver, plugin, home) = a_driver("files-given", false);
+        let dir = std::fs::canonicalize(&home.0).unwrap().join("device");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), b"abc").unwrap();
+        std::fs::write(dir.join("b.txt"), b"defg").unwrap();
+        // `clpsi shop upload a.txt b.txt -o out/`
+        driver.terminal(0).given_files = Some(vec![dir.join("a.txt"), dir.join("b.txt")]);
+        driver.terminal(0).given_save = Some(dir.clone());
+        asks_host(&mut driver, &plugin, "shop", None, 20, "pick_files", &(options(true),));
+        // No chooser: the answer is what was named.
+        assert!(driver.question(0).is_none());
+        let picked: Vec<host::Picked> = answer_of(&plugin, 20);
+        assert_eq!(picked.iter().map(|p| (p.path.as_str(), p.size)).collect::<Vec<_>>(), [("a.txt", 3), ("b.txt", 4)]);
+        asks_host(&mut driver, &plugin, "shop", None, 21, "read_file", &(picked[1].handle, 0u64, 2u32));
+        assert_eq!(answer_of::<Vec<u8>>(&plugin, 21), b"de");
+        // Once: a second request finds nothing named, and nobody is at a screen.
+        asks_host(&mut driver, &plugin, "shop", None, 22, "pick_files", &(options(true),));
+        assert!(as_error(refusal(&plugin, 22)).is_no_terminal());
+        // `-o <folder>`: in it, under the name the app proposes (of which only the name is taken).
+        asks_host(&mut driver, &plugin, "shop", None, 23, "save_file", &("../../x/report.pdf".to_string(),));
+        let kept: Option<host::Picked> = answer_of(&plugin, 23);
+        asks_host(&mut driver, &plugin, "shop", None, 24, "write_file", &(kept.as_ref().unwrap().handle, 0u64, b"%PDF".to_vec()));
+        asks_host(&mut driver, &plugin, "shop", None, 25, "finish_file", &(kept.unwrap().handle,));
+        assert_eq!(std::fs::read(dir.join("report.pdf")).unwrap(), b"%PDF");
+        // Two were named where one is asked for: refused, not cut down.
+        driver.terminal(0).given_files = Some(vec![dir.join("a.txt"), dir.join("b.txt")]);
+        asks_host(&mut driver, &plugin, "shop", None, 26, "pick_files", &(options(false),));
+        assert!(refusal(&plugin, 26).contains("one is asked for, and 2 were named"));
     }
 }

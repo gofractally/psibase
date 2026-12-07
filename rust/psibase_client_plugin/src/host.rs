@@ -215,7 +215,96 @@ crate::interface! {
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
         fn table_range(table: String, page: Page) -> Connection<Vec<u8>>;
         fn table_apply(writes: Vec<Write>) -> bool;
+        // ---- the user's own files (see [`pick_files`]); a host without
+        // them answers "no such method" ----
+        /// The host shows ITS OWN chooser and answers what the user chose
+        /// there; nothing chosen: an empty list. Use [`pick_files`].
+        fn pick_files(options: PickOptions) -> Vec<Picked>;
+        /// A chosen file, again.
+        fn file_info(handle: u64) -> Picked;
+        /// Bytes of a chosen file: at most [`MAX_READ`] of them, from
+        /// `offset`; fewer where the file ends.
+        fn read_file(handle: u64, offset: u64, length: u32) -> Vec<u8>;
+        /// The host asks the user where a file is to be kept
+        /// (`suggested_name` is the app's proposal for its name). None:
+        /// nowhere. Use [`save_file`].
+        fn save_file(suggested_name: String) -> Option<Picked>;
+        /// Bytes of the file being kept, at `offset` (at most [`MAX_READ`]).
+        fn write_file(handle: u64, offset: u64, bytes: Vec<u8>);
+        /// The file is whole: it is where the user said, under its name.
+        /// Until then it is beside it, under a name that says it is a part.
+        fn finish_file(handle: u64);
     }
+}
+
+/// What a plugin asks the user to choose from their own files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct PickOptions {
+    /// What the chooser says it is for ("Add files to site"): the app's
+    /// words, shown as the app's, under the host's own word for who asks.
+    pub title: String,
+    /// More than one may be chosen.
+    pub multiple: bool,
+    /// Files may be chosen.
+    pub files: bool,
+    /// Whole folders may be chosen: each comes as the files beneath it.
+    pub folders: bool,
+}
+
+/// A file the user chose, as a plugin knows it: a number that stands for
+/// it, its name, where it is beneath what was chosen, and its size. NEVER
+/// where it is on the device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Picked {
+    pub handle: u64,
+    /// The file's own name.
+    pub name: String,
+    /// For a file chosen itself: its name. For a file of a chosen folder:
+    /// the folder's name, the folders between, and its name, with `/`
+    /// between them (`site/css/main.css`).
+    pub path: String,
+    pub size: u64,
+}
+
+/// The most bytes one `read_file` gives and one `write_file` takes.
+pub const MAX_READ: u32 = 4 << 20;
+
+/// Asks the user to choose from their own files. THE HOST shows the
+/// chooser (a terminal: a browser of directories; a browser: its file
+/// input), never a view; the answer is what the user chose there, each a
+/// [`Picked`]. A plugin never names a file of the device, and cannot: the
+/// only thing it can say to [`read_file`] is a handle it was given here.
+///
+/// THE RULE every host keeps: a handle is good for the app it was given
+/// to, while the host's session lasts, for exactly the file the user
+/// chose (or, for a chosen folder, a file that was beneath it then). Any
+/// other number is refused. A chooser is shown only for a request that
+/// the app's own view started: an app is not made to open one by another.
+///
+/// Files may be large: read them in pieces ([`MAX_READ`]) and keep none.
+pub fn pick_files(options: PickOptions) -> Call<Vec<Picked>> {
+    api::Proxy(Remote::new(HOST).timeout(0)).pick_files(options)
+}
+
+/// Asks the user where a file is to be kept; the answer is a handle to
+/// write it by ([`write_file`], then [`finish_file`]), with the name the
+/// user gave it. None: the user chose nowhere. The same rule as
+/// [`pick_files`]: only what the user chose can be written, and only by
+/// the app that asked.
+pub fn save_file(suggested_name: impl Into<String>) -> Call<Option<Picked>> {
+    api::Proxy(Remote::new(HOST).timeout(0)).save_file(suggested_name.into())
+}
+
+pub fn read_file(handle: u64, offset: u64, length: u32) -> Call<Vec<u8>> {
+    proxy().read_file(handle, offset, length)
+}
+
+pub fn write_file(handle: u64, offset: u64, bytes: Vec<u8>) -> Call<()> {
+    proxy().write_file(handle, offset, bytes)
+}
+
+pub fn finish_file(handle: u64) -> Call<()> {
+    proxy().finish_file(handle)
 }
 
 /// The host's services as a proxy: `host::proxy().query(text).await`.

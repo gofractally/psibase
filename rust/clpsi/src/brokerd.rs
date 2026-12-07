@@ -170,6 +170,9 @@ pub struct Hello {
     pub stored: Option<Loan>,
     pub fresh: Option<String>,
     pub fresh_in_file: Option<bool>,
+    /// The directory the terminal's process was started in: where its
+    /// chooser of files opens ([`crate::files`]). A trailing optional.
+    pub cwd: Option<String>,
 }
 
 impl Hello {
@@ -765,6 +768,7 @@ fn terminal_of(driver: &mut Driver, number: u64, hello: &Hello, network: &str) -
         Some(_) => Vec::new(),
         None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
     };
+    driver.terminal(number).cwd = hello.cwd.as_ref().map(std::path::PathBuf::from);
     let mut app = App::new(driver, number, hello.app.is_some(), available, network, (hello.cols, hello.rows));
     app.headless = Some(hello.headless);
     app

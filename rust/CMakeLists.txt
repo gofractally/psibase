@@ -86,13 +86,13 @@ if(RUST_HOST_TRIPLE)
 endif()
 
 # The file store's tests that need no chain, run natively: its format
-# against the IPFS tools' vectors (ipfs-core), and its client plugin with a
-# played host. Its chain tests are rs-test-Ipfs (packages/CMakeLists.txt).
+# against the IPFS tools' vectors (ipfs-core), its client plugin with a
+# played host, and its terminal view with a played client and plugin. Its chain tests are rs-test-Ipfs (packages/CMakeLists.txt).
 set(ipfs_tests)
 if(RUST_HOST_TRIPLE)
     add_test(
         NAME Ipfs-client-tests
-        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/ipfs-tests --target ${RUST_HOST_TRIPLE} -p ipfs-core -p ipfs-client-plugin
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/ipfs-tests --target ${RUST_HOST_TRIPLE} -p ipfs-core -p ipfs-client-plugin -p ipfs-cli-view
     )
     set(ipfs_tests Ipfs-client-tests)
 endif()

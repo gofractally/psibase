@@ -10,6 +10,7 @@
 
 pub use ipfs_client_api as api;
 
+mod local;
 mod node;
 
 use api::{events, state, ApiHandler, Cost, Download, Entry, Opened, TreeFile, Upload, Wanted};
@@ -668,9 +669,13 @@ impl ApiHandler for Files {
 }
 
 psibase_client_plugin::export! {
-    interfaces: [api::api::Tag, api::events::api::Tag],
+    interfaces: [api::api::Tag, api::events::api::Tag, api::local::api::Tag, api::local::events::api::Tag],
     tables: [EntryRow, UploadRow, UploadChunks],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
-        api::api_dispatch(&Files, &m.method, &m.body).await
+        match api::api_dispatch(&Files, &m.method, &m.body).await {
+            // The files of the device, through the host; the commands.
+            Err(error) if error.is_unknown_method() => api::local::api_dispatch(&local::Local, &m.method, &m.body).await,
+            answer => answer,
+        }
     },
 }
