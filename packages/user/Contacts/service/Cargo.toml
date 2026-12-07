@@ -7,11 +7,23 @@ edition.workspace = true
 publish.workspace = true
 
 [package.metadata.psibase]
-# The site: the client plugin (`/client-plugin.wasm`) and the terminal view
-# (`/cli.view.wasm`), which the build puts in ../client-plugin/dist. The
-# page (../ui) is not built yet: see ../ui/MOCK.md.
-data = [{ src = "../client-plugin/dist", dst = "/" }]
+# The site: the page (a view of the client plugin, ../ui; its layout is
+# ../ui/MOCK.md), and the client plugin (`/client-plugin.wasm`) and the
+# terminal view (`/cli.view.wasm`), which the build puts in
+# ../client-plugin/dist.
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+]
 server = "contacts"
+postinstall = [
+    # The file store's policy (Ipfs/service/Cargo.toml): the default policy
+    # (Sites) with the key vault's frame (`frame-src`), which a round of
+    # signing in begun from the account menu needs, and the pictures
+    # Profiles serves (the account menu's avatar, and a contact's). A
+    # policy is set whole.
+    { sender = "contacts", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
+]
 
 [dependencies]
 psio.workspace = true
