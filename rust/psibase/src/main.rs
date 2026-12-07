@@ -2556,10 +2556,19 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
         .expect("api must use a domain name");
     let actions = vec![login_action(args.user.into(), transact::SERVICE, root_host)];
 
-    let expiration = TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(10)).unwrap();
+    let now = chrono::Utc::now();
+    let expiration = TimePointSec::from_chrono_floor(now + chrono::Duration::seconds(10)).unwrap();
+    // A login is good once: the node refuses one it has already exchanged
+    // for a token ("Login already used", gofractally/psibase#2390). Its
+    // expiry is a whole second, so two logins of one account made within
+    // the same second were the same bytes and the second was refused
+    // (gofractally/psibase#2441). When it is made, to the nanosecond, goes
+    // into a field of the reference block, which a login that is never
+    // broadcast has no other use for, so each login is its own.
+    let made_at = (now.timestamp_nanos_opt().unwrap_or_default() as u64 & 0xffff_ffff) as u32;
     let tapos = Tapos {
         expiration: expiration,
-        refBlockSuffix: 0,
+        refBlockSuffix: made_at,
         flags: Tapos::DO_NOT_BROADCAST_FLAG,
         refBlockIndex: 0,
     };
