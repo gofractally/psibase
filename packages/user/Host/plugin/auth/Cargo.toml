@@ -6,6 +6,10 @@ edition.workspace = true
 [dependencies]
 wit-bindgen-rt.workspace = true
 psibase.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+chrono = "0.4"
 psibase-plugin-workspace-hack.workspace = true
 
 [lib]

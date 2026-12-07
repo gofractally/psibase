@@ -10,6 +10,7 @@ interface api {
     clear-session: func(user: string, app: string);
 
     /// Privileged callers can get the query token to make calls on the user's behalf.
+    /// `none` (evicting the entry) when missing or expired.
     /// Host + supervisor.
     get-active-query-token: func(app: string, user: string) -> option<string>;
 }

@@ -5,8 +5,11 @@ use bindings::*;
 mod helpers;
 use helpers::*;
 
+mod query_token;
+
 use exports::host::auth::api::Guest as Api;
 
+use chrono::Utc;
 use psibase::fracpack::{Pack, Unpack};
 
 use crate::bindings::{
@@ -37,6 +40,11 @@ fn get_query_token(user: &str, app: &str) -> Option<String> {
         .map(|t| String::unpacked(&t).unwrap())
 }
 
+fn remaining_lifetime_now(token: &str) -> i64 {
+    query_token::remaining_lifetime(token, Utc::now().timestamp())
+        .unwrap_or_else(|e| panic!("Malformed query token: {}", e))
+}
+
 fn post_to_app(app: &str, endpoint: &str, body: String) -> HttpRequest {
     HttpRequest {
         uri: format!(
@@ -53,21 +61,23 @@ fn post_to_app(app: &str, endpoint: &str, body: String) -> HttpRequest {
     }
 }
 
-const COOKIE_MAX_AGE: u64 = 30 * 24 * 60 * 60;
 const SET_HOST_COOKIE_PATH: &str = "/common/set-host-cookie";
 
-fn session_cookie_body(value: &str, max_age: u64) -> String {
+fn session_cookie_body(value: &str, max_age: i32) -> String {
     format!(
         r#"{{"name": "SESSION", "value": "{}", "maxAge": {}, "httpOnly": true}}"#,
         value, max_age
     )
 }
 
-fn set_auth_cookie(query_token: &str, app: &str) {
+fn set_auth_cookie(token: &str, app: &str) {
     let req = post_to_app(
         app,
         SET_HOST_COOKIE_PATH,
-        session_cookie_body(query_token, COOKIE_MAX_AGE),
+        session_cookie_body(
+            token,
+            query_token::cookie_max_age(remaining_lifetime_now(token)),
+        ),
     );
     Supervisor::send_request(&req, true).unwrap();
 }
@@ -97,7 +107,12 @@ impl Api for HostAuth {
             &["host", "supervisor"],
             "get-active-query-token@host:auth/api",
         );
-        get_query_token(&user, &app)
+        let token = get_query_token(&user, &app)?;
+        if remaining_lifetime_now(&token) <= 0 {
+            query_tokens_table(&user).delete(&app);
+            return None;
+        }
+        Some(token)
     }
 }
 
