@@ -466,6 +466,7 @@ namespace
       using UserService::Nft;
       using UserService::Packages;
       using UserService::Tokens;
+      using UserService::TokensAddress;
       using AuthSigService = SystemService::AuthSig::AuthSig;
       const UserService::PackageMeta meta{"Tokens",
                                           "1.0.0",
@@ -490,12 +491,19 @@ namespace
       CALL(Producers, "producers", setProducers, std::vector{producer});
       CALL(HttpServer, "http", registerServer, AccountNumber{"r-tokens"});
       // ... and for services implemented in Rust, through their C++ headers.
-      // `credit` holds a memo (a bounded string: narrow offsets); `recall`
-      // ends in an unbounded optional (wide offsets); `mint` in a bounded one.
-      CALL(Tokens, "tokens", credit, 1, bob, quantity(5), Memo{"thanks"});
-      CALL(Tokens, "tokens", recall, 1, alice, quantity(5), Memo{},
-           std::optional<std::string>{"savings"});
-      CALL(Tokens, "tokens", recall, 1, alice, quantity(5), Memo{"back"}, std::optional<std::string>{});
+      // `transfer` holds two addresses (each with an unbounded string), a
+      // memo (a bounded string) and bytes; `setOrder` ends in an optional;
+      // `nft.mint` in a bounded one.
+      CALL(Tokens, "tokens", transfer, 1, TokensAddress::own(alice), TokensAddress::own(bob),
+           quantity(5), Memo{"thanks"}, std::vector<std::uint8_t>{}, std::uint8_t{0},
+           std::uint8_t{0});
+      CALL(Tokens, "tokens", transfer, 1, TokensAddress::held(alice, bob, 16),
+           TokensAddress{bob, bob, 1, "0123456789abcdef0123456789abcdef"}, quantity(5), Memo{},
+           std::vector<std::uint8_t>{1, 2, 3}, std::uint8_t{3}, std::uint8_t{0x42});
+      CALL(Tokens, "tokens", setOrder, 1, TokensAddress::held(alice, bob, 16), true,
+           std::optional<std::uint8_t>{});
+      CALL(Tokens, "tokens", setOrder, 1, TokensAddress::held(alice, bob, 16), false,
+           std::optional<std::uint8_t>{3});
       CALL(Nft, "nft", mint, std::optional<UserService::NID>{});
       CALL(Nft, "nft", mint, std::optional<UserService::NID>{7});
       // The two callbacks whose argument list declares a cap.

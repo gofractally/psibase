@@ -16,6 +16,8 @@ from services import Transact
 NAVIGATE = {'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
             'Sec-Fetch-Mode': 'navigate'}
 REFUSED = "a page may not ask another app's host"
+# The token service: answers an account's own balance to that account only
+SERVICE = 'tokens'
 
 class TestProxy(unittest.TestCase):
     @testutil.psinode_test
@@ -94,7 +96,7 @@ class TestProxy(unittest.TestCase):
     @testutil.psinode_test
     def test_whoami_and_retired_tokens(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.wait(new_block())
 
         def whoami(api, service='explorer'):
@@ -113,7 +115,7 @@ class TestProxy(unittest.TestCase):
 
         # Nobody: null, on any host
         self.assertIsNone(whoami(a))
-        self.assertIsNone(whoami(a, 'tokens'))
+        self.assertIsNone(whoami(a, SERVICE))
 
         # A host's session, by cookie or by token, is the account it names
         first = Transact(a).login('alice')
@@ -123,7 +125,7 @@ class TestProxy(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertEqual(whoami(as_cookie(first)), 'alice')
         self.assertEqual(whoami(as_bearer(second)), 'alice')
-        self.assertEqual(whoami(as_cookie(bob), 'tokens'), 'bob')
+        self.assertEqual(whoami(as_cookie(bob), SERVICE), 'bob')
 
         # A page of another app does not learn it
         with as_cookie(first).get('/common/whoami', 'explorer', headers={'Sec-Fetch-Site': 'same-site', 'Origin': 'http://evil.example'}) as reply:
@@ -151,10 +153,10 @@ class TestProxy(unittest.TestCase):
         # answer to another app's page asking through /proxy/, although the
         # page's host is signed in as that user.
         (a,) = cluster.complete(*testutil.generate_names(1))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.wait(new_block())
         token = Transact(a).login('alice')
-        query = '{ userBalance(user: "alice", tokenId: "1") { account } }'
+        query = '{ address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "") { trustee } }'
         def ask(api, path, service):
             with api.post(path, service, headers={'Content-Type': 'application/graphql'}, data=query) as reply:
                 reply.raise_for_status()
@@ -162,15 +164,15 @@ class TestProxy(unittest.TestCase):
         alice = a.new_api()
         alice.session.headers['Cookie'] = '__Host-SESSION=' + token
         # Asked of the token service's own host by alice: answered
-        own = ask(alice, '/graphql', 'tokens')
+        own = ask(alice, '/graphql', SERVICE)
         self.assertNotIn('errors', own, own)
-        self.assertEqual(own['data']['userBalance']['account'], 'alice')
+        self.assertEqual(own['data']['address']['trustee'], 'alice')
         # Asked through another app's host, signed in as alice: not answered
-        through = ask(alice, '/proxy/tokens/graphql', 'explorer')
+        through = ask(alice, '/proxy/' + SERVICE + '/graphql', 'explorer')
         self.assertIn('errors', through, through)
         self.assertIn('permission denied', through['errors'][0]['message'])
         # What it answers anyone, it answers there too
-        with alice.post('/proxy/tokens/graphql', 'explorer', headers={'Content-Type': 'application/graphql'}, data='{ __typename }') as reply:
+        with alice.post('/proxy/' + SERVICE + '/graphql', 'explorer', headers={'Content-Type': 'application/graphql'}, data='{ __typename }') as reply:
             reply.raise_for_status()
             self.assertNotIn('errors', reply.json())
 

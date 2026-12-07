@@ -8,7 +8,7 @@
 #include <services/test/CredResThief.hpp>
 #include <services/user/Invite.hpp>
 #include <services/system/VirtualServer.hpp>
-#include <services/user/Tokens2.hpp>
+#include <services/user/Tokens.hpp>
 
 using namespace SystemService;
 using namespace TestService;
@@ -25,7 +25,7 @@ TEST_CASE("schema")
 
 TEST_CASE("Steal resources")
 {
-   DefaultTestChain t{{"TestDefault", "TokenUsers", "Invite"}};
+   DefaultTestChain t{{"TestDefault", "TestUsers", "Invite"}};
    t.addService<CredResThief>("CredResThief.wasm");
 
    auto alice  = AccountNumber{"alice"};
@@ -40,27 +40,35 @@ TEST_CASE("Steal resources")
 
    t.setAuth<AuthSig::AuthSig>(alice, alicePub);
 
-   // Resources are billed in a token of tokens2: alice issues one here. Fuel is
+   // Resources are billed in a token of tokens: alice issues one here. Fuel is
    // bought with a transfer into the account's fuel, or into a named reserve of it.
    // (The most that may be issued sets the price of storage: it is the budget
    // of the storage curve.)
    auto fuelToken = t.from(alice)
                         .with(aliceKeys)
-                        .to<Tokens2>()
+                        .to<Tokens>()
                         .create(Precision{4}, Quantity{std::uint64_t{1'000'000'000'0000}})
                         .returnVal();
    REQUIRE(t.from(alice)
                .with(aliceKeys)
-               .to<Tokens2>()
+               .to<Tokens>()
                .mint(fuelToken, Quantity{std::uint64_t{1'000'000'0000}}, psibase::Memo{""})
                .succeeded());
-   auto buyFuel = [&](Tokens2Address to, std::uint64_t amount)
+   // Billing takes only a token whose issuer has given up, for good,
+   // transferring from any address (0), freezing (1) and cancelling (2).
+   for (std::uint8_t setting : {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{2}})
+      REQUIRE(t.from(alice)
+                  .with(aliceKeys)
+                  .to<Tokens>()
+                  .setTokenConf(fuelToken, setting, true)
+                  .succeeded());
+   auto buyFuel = [&](TokensAddress to, std::uint64_t amount)
    {
       return t.from(alice)
           .with(aliceKeys)
-          .to<Tokens2>()
-          .transfer(fuelToken, Tokens2Address::own(alice), to, Quantity{amount}, psibase::Memo{""},
-                    std::vector<std::uint8_t>{}, false)
+          .to<Tokens>()
+          .transfer(fuelToken, TokensAddress::own(alice), to, Quantity{amount}, psibase::Memo{""},
+                    std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0})
           .succeeded();
    };
 

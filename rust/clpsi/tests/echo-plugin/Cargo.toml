@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 psio = { path = "../../../../external/psio/rust/psio" }
 psibase_client_plugin = { path = "../../../psibase_client_plugin" }
 # As a "shop": another app that asks the wallet's plugin for payments.
-tokens2-client-api = { path = "../../../../packages/user/Tokens2/client-plugin/api" }
+tokens-client-api = { path = "../../../../packages/user/Tokens/client-plugin/api" }
 
 [profile.release]
 opt-level = "s"

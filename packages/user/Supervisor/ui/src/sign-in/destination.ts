@@ -25,7 +25,7 @@ export const readDestination = (query: URLSearchParams): Destination => {
     if (app && ACCOUNT_NAME.test(app) && app !== "supervisor") {
         return { app, path: pathOk ? path : "/", explicit: true };
     }
-    return { app: "homepage", path: "/", explicit: false };
+    return { app: "www", path: "/", explicit: false };
 };
 
 export const siblingOrigin = (service: string) =>

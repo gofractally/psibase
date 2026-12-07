@@ -10,7 +10,7 @@
 //   - by default in IndexedDB, per user and app (`indexedDbTables`);
 //   - or BOUND to an adapter (`bind`): another store that already holds the
 //     records, read and written in place. This is how a client plugin and a
-//     legacy plugin share ONE store with no copy and no migration (tokens2's
+//     legacy plugin share ONE store with no copy and no migration (tokens's
 //     standing permissions are host:db records in the supervisor origin's
 //     localStorage). An adapter may live in another context than the host
 //     (a SharedWorker has no localStorage): the interface is asynchronous

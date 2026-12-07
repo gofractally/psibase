@@ -6,21 +6,19 @@ from predicates import *
 import time
 from threading import Thread
 from psinode import Action, Transaction, TransactionError, PrivateKey
-from services import Accounts, AuthSig, Tokens, Transact
+from services import Accounts, AuthSig, Tokens, Transact, transfer_args
 
-FAUCET_DEBIT = {"token_id": 1, "creditor": "faucet-tok", "amount": {"value": 1000000000}, "memo": ""}
-
-def accept_faucet_tokens(node, *accounts, keys=[]):
-    for account in accounts:
-        node.push_action(account, 'tokens', 'debit', FAUCET_DEBIT, keys=keys)
-    node.wait(new_block())
+# The token service. A boot with TestUsers gives alice and bob 1000000000 each of token 1.
+SERVICE = 'tokens'
+# More than either holds
+TOO_MUCH = 10000000000
 
 class TestTransactionQueue(unittest.TestCase):
     @testutil.psinode_test
     def test_submit(self, cluster):
         a = cluster.complete(*testutil.generate_names(1))[0]
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
-        accept_faucet_tokens(a, 'alice', 'bob')
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.wait(new_block())
         a.install(sources=[testutil.test_packages()], packages=['SubjectiveCounter'])
         a.wait(new_block())
 
@@ -29,7 +27,7 @@ class TestTransactionQueue(unittest.TestCase):
         auth = txqueue.login('alice')
         old_balance = tokens.balance('alice', token=1, token_auth=auth)
 
-        txqueue.push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":10000}, "memo":"test"})
+        txqueue.push_action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 10000, "test"))
 
         a.wait(new_block())
         new_balance = tokens.balance('alice', token=1, token_auth=auth)
@@ -40,11 +38,11 @@ class TestTransactionQueue(unittest.TestCase):
             self.assertEqual(response.status_code, 404)
 
         with self.assertRaises(TransactionError, msg='Transaction expired'):
-            txqueue.push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":1000000000}, "memo":"fail"}, timeout=4)
+            txqueue.push_action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, TOO_MUCH, "fail"), timeout=4)
 
         with self.assertRaises(TransactionError, msg="Transaction expired"):
             inc = Action('alice', 's-counter', 'inc', {"key":"","id":0})
-            fail = Action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":1000000000}, "memo":"fail"})
+            fail = Action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, TOO_MUCH, "fail"))
             txqueue.push_transaction(Transaction(a.get_tapos(timeout=4), [inc, fail], []), wait_for="final")
         with a.get('/value', 's-counter') as response:
             response.raise_for_status()
@@ -69,15 +67,15 @@ class TestTransactionQueue(unittest.TestCase):
     @testutil.psinode_test
     def test_forward(self, cluster):
         prods = cluster.complete(*testutil.generate_names(3))
-        a = testutil.boot_with_producers(prods, packages=['Minimal', 'Explorer', 'TokenUsers'])
-        accept_faucet_tokens(a, 'alice')
+        a = testutil.boot_with_producers(prods, packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.wait(new_block())
 
         tokens = Tokens(a)
         transact = Transact(a)
         auth = transact.login('alice')
         txqueue = Transact(prods[2])
         old_balance = tokens.balance('alice', token=1, token_auth=auth)
-        txqueue.push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":10000}, "memo":"test"})
+        txqueue.push_action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 10000, "test"))
 
         a.wait(new_block())
         new_balance = tokens.balance('alice', token=1, token_auth=auth)
@@ -86,7 +84,7 @@ class TestTransactionQueue(unittest.TestCase):
     @testutil.psinode_test
     def test_signed(self, cluster):
         prods = cluster.complete(*testutil.generate_names(4))
-        testutil.boot_with_producers(prods[:3], packages=['Minimal', 'Explorer', 'AuthSig', 'TokenUsers'])
+        testutil.boot_with_producers(prods[:3], packages=['Minimal', 'Explorer', 'AuthSig', 'TestUsers'])
         (a, b, c, d) = prods
 
         auth_a = Transact(a).login('alice')
@@ -99,12 +97,10 @@ class TestTransactionQueue(unittest.TestCase):
         key = PrivateKey()
         AuthSig(a).set_key('alice', key)
         a.wait(new_block())
-        accept_faucet_tokens(a, 'alice', keys=[key])
-        accept_faucet_tokens(a, 'bob')
 
         txqueue = Transact(c)
         old_balance = tokens.balance('alice', token=1, token_auth=auth_a)
-        txqueue.push_action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":10000}, "memo":"test"}, keys=[key])
+        txqueue.push_action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 10000, "test"), keys=[key])
         pred = new_block()
         a.wait(pred)
         a_balance = Tokens(a).balance('alice', token=1, token_auth=auth_a)
@@ -123,8 +119,8 @@ class TestTransactionQueue(unittest.TestCase):
     @testutil.psinode_test
     def test_restart_node(self, cluster):
         (a, b) = cluster.complete(*testutil.generate_names(2))
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
-        accept_faucet_tokens(a, 'alice', 'bob')
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.wait(new_block())
 
         # Make sure that b is ready
         b.wait(new_block())
@@ -132,7 +128,7 @@ class TestTransactionQueue(unittest.TestCase):
         # Make sure that transactions submitted to b can't reach the producer 
         b.disconnect(a)
 
-        tx = b.pack_signed_transaction(Transaction(b.get_tapos(), actions=[Action('alice', 'tokens', 'credit', {"token_id":1,"debitor":"bob","amount":{"value":10000}, "memo":"test"})], claims=[]))
+        tx = b.pack_signed_transaction(Transaction(b.get_tapos(), actions=[Action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 10000, "test"))], claims=[]))
 
         # This should not return, because b is not getting new blocks
         def run_delayed():
@@ -152,7 +148,7 @@ class TestTransactionQueue(unittest.TestCase):
         delayed.join()
 
         # Submit another transaction to b
-        tx2 = b.pack_signed_transaction(Transaction(b.get_tapos(), actions=[Action('bob', 'tokens', 'credit', {"token_id":1,"debitor":"alice","amount":{"value":10000}, "memo":"back"})], claims=[]))
+        tx2 = b.pack_signed_transaction(Transaction(b.get_tapos(), actions=[Action('bob', SERVICE, 'transfer', transfer_args('bob', 'alice', 1, 10000, "back"))], claims=[]))
         traces = []
         t2thread = Thread(target=lambda: traces.append(b.push_transaction(tx2)))
         t2thread.start()
@@ -167,7 +163,7 @@ class TestTransactionQueue(unittest.TestCase):
         for trace in traces[0]['actionTraces'][0]['innerTraces']:
             if 'ActionTrace' in trace['inner']:
                 action = trace['inner']['ActionTrace']['action']
-                if action['service'] == 'tokens' and action['method'] == 'credit':
+                if action['service'] == SERVICE and action['method'] == 'transfer':
                     if action['sender'] == 'bob':
                         found_bob = True
                     self.assertNotEqual(action['sender'], 'alice')

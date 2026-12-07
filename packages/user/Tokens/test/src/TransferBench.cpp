@@ -12,12 +12,12 @@
 // authentication, billing, bookkeeping. The difference between the two is what
 // the transfer itself costs.
 //
-// A third kind is the same transfer in the tokens2 service (packages/user/
-// Tokens2, gofractally/psibase#2325), which emits its events through the
-// node's event stream (#2311): once to a receiver who accepts the token (it
-// lands, like the Tokens case here) and once to a receiver who is asked (it
-// waits, in an escrow of its own named from the transaction's id). To see what its events cost,
-// build the package with `Chain::emit` in Tokens2/service/src/chain.rs cut
+// The transfer is the tokens service's (packages/user/Tokens,
+// gofractally/psibase#2325), which emits its events through the node's event
+// stream (#2311): to a receiver who accepts the token (it lands) and, as a
+// third kind, to a receiver who is asked (it waits, in an escrow of its own
+// named from the transaction's id). To see what its events cost,
+// build the package with `Chain::emit` in Tokens/service/src/chain.rs cut
 // short (no `emitEvent`, or neither that nor the stored record) and run the
 // same cases; nothing in the service selects that at run time.
 //
@@ -35,10 +35,8 @@
 #include <services/system/AuthSig.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
-#include <services/user/Nft.hpp>
 #include <services/user/Nop.hpp>
 #include <services/user/Tokens.hpp>
-#include <services/user/Tokens2.hpp>
 
 using namespace SystemService;
 using namespace UserService;
@@ -71,12 +69,11 @@ namespace
    // or "secp256k1".
    enum class Kind
    {
+      // to a receiver who accepts the token automatically
       transfer,
       null_action,
-      // tokens2, to a receiver who accepts the token automatically
-      tokens2_direct,
-      // tokens2, to a receiver who does not: the transfer waits
-      tokens2_waiting
+      // to a receiver who does not: the transfer waits
+      waiting
    };
 
    const char* name(Kind kind)
@@ -85,35 +82,17 @@ namespace
       {
          case Kind::null_action:
             return "null";
-         case Kind::tokens2_direct:
-            return "tokens2-direct";
-         case Kind::tokens2_waiting:
-            return "tokens2-waiting";
+         case Kind::waiting:
+            return "transfer-waiting";
          default:
             return "transfer";
       }
    }
 
-   // Every case can run on a chain that also has tokens2, so that the
-   // services are compared on one chain.
-   std::vector<std::string> packagesWithTokens2()
+   void run(std::size_t count, std::string_view curve, Kind kind = Kind::transfer)
    {
-      auto names = DefaultTestChain::defaultPackages();
-      names.push_back("Tokens2");
-      return names;
-   }
-
-   void run(std::size_t      count,
-            std::string_view curve,
-            Kind             kind        = Kind::transfer,
-            bool             withTokens2 = false)
-   {
-      const bool sign  = !curve.empty();
-      const bool tok2  = kind == Kind::tokens2_direct || kind == Kind::tokens2_waiting;
-      withTokens2      = withTokens2 || tok2;
-      auto       owned = withTokens2 ? std::make_unique<DefaultTestChain>(packagesWithTokens2())
-                                     : std::make_unique<DefaultTestChain>();
-      DefaultTestChain& t = *owned;
+      const bool       sign = !curve.empty();
+      DefaultTestChain t;
       KeyPair          keys = senderKeys();
       if (curve == "secp256k1")
       {
@@ -122,35 +101,31 @@ namespace
       }
       auto             alice = t.from(t.addAccount("alice"_a));
       auto             bob   = t.from(t.addAccount("bob"_a));
-      bob.to<Tokens>().setUserConf(Tokens::autoDebit, true);
 
       auto     a     = alice.to<Tokens>();
-      uint32_t token = a.create(Precision{4}, 1'000'000'000e4).returnVal();
-      REQUIRE(alice.to<Nft>().debit(a.getToken(token).returnVal().nft_id, "").succeeded());
-      REQUIRE(a.mint(token, 100'000'000e4, "supply").succeeded());
-      // The first use of a service pays for loading it; keep that out of the timing.
-      REQUIRE(a.credit(token, bob, 1e4, "warm").succeeded());
-
-      // The same set-up in tokens2: the same precision, supply and warm-up.
-      uint32_t token2 = 0;
-      if (tok2)
+      uint32_t token = a.create(Precision{4}, Quantity{10'000'000'000'000u}).returnVal();
+      const auto warm = [&](auto&& from)
       {
-         auto a2 = alice.to<Tokens2>();
-         token2  = a2.create(Precision{4}, Quantity{10'000'000'000'000u}).returnVal();
-         REQUIRE(a2.mint(token2, Quantity{1'000'000'000'000u}, psibase::Memo{"supply"}).succeeded());
-         if (kind == Kind::tokens2_direct)
-            REQUIRE(bob.to<Tokens2>().setState(token2, std::uint8_t{1}).succeeded());
-         REQUIRE(a2.transfer(token2, Tokens2Address::own(alice.id), Tokens2Address::own(bob.id),
-                             Quantity{std::uint64_t{10'000}}, psibase::Memo{"warm"}, std::vector<std::uint8_t>{}, false)
-                     .succeeded());
+         return from.transfer(token, TokensAddress::own(alice.id), TokensAddress::own(bob.id),
+                              Quantity{std::uint64_t{10'000}}, psibase::Memo{"warm"},
+                              std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0});
+      };
+      REQUIRE(a.mint(token, Quantity{1'000'000'000'000u}, psibase::Memo{"supply"}).succeeded());
+      if (kind != Kind::waiting)
+      {
+         // The receiver accepts the token and takes payments of it at once.
+         REQUIRE(bob.to<Tokens>().accept(token).succeeded());
+         REQUIRE(bob.to<Tokens>().setState(token, std::uint8_t{1}).succeeded());
       }
+      // The first use of a service pays for loading it; keep that out of the timing.
+      REQUIRE(warm(a).succeeded());
 
       KeyList signers;
       if (sign)
       {
          t.setAuth<AuthSig::AuthSig>(alice.id, keys.first);
          signers = {keys};
-         REQUIRE(alice.with(signers).to<Tokens>().credit(token, bob, 1e4, "warm").succeeded());
+         REQUIRE(warm(alice.with(signers).to<Tokens>()).succeeded());
       }
       t.finishBlock();
 
@@ -163,16 +138,11 @@ namespace
       {
          Action action{.sender  = alice.id,
                        .service = Tokens::service,
-                       .method  = "credit"_m,
-                       .rawData = psio::to_pssz(std::tuple(token, bob.id, Quantity{std::uint64_t{1}},
-                                                           psibase::Memo{std::to_string(i)}))};
-         if (tok2)
-            action = Action{.sender  = alice.id,
-                            .service = Tokens2::service,
-                            .method  = "transfer"_m,
-                            .rawData = psio::to_pssz(std::tuple(
-                                token2, Tokens2Address::own(alice.id), Tokens2Address::own(bob.id),
-                                Quantity{std::uint64_t{1}}, psibase::Memo{std::to_string(i)}, std::vector<std::uint8_t>{}, false))};
+                       .method  = "transfer"_m,
+                       .rawData = psio::to_pssz(std::tuple(
+                           token, TokensAddress::own(alice.id), TokensAddress::own(bob.id),
+                           Quantity{std::uint64_t{1}}, psibase::Memo{std::to_string(i)},
+                           std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0}))};
          if (kind == Kind::null_action)
             // The id only makes each transaction distinct; the service ignores it.
             action = Action{.sender  = alice.id,
@@ -256,13 +226,9 @@ TEST_CASE("Unsigned null actions, 5000", "[.][bench-n5]") { run(5000, "", Kind::
 TEST_CASE("secp256k1 null actions, 1000", "[.][bench-m1]") { run(1000, "secp256k1", Kind::null_action); }
 TEST_CASE("secp256k1 null actions, 5000", "[.][bench-m5]") { run(5000, "secp256k1", Kind::null_action); }
 
-// tokens2 beside Tokens, each on a chain that has both.
-TEST_CASE("tokens2: transfers fill a block, direct and waiting")
+// To a receiver who is asked: the transfer waits in an escrow of its own.
+TEST_CASE("Transfers that wait fill a block")
 {
-   run(20, "", Kind::tokens2_direct);
-   run(20, "", Kind::tokens2_waiting);
+   run(20, "", Kind::waiting);
 }
-TEST_CASE("Unsigned tokens2 direct transfers, 1000", "[.][bench-t2d]") { run(1000, "", Kind::tokens2_direct); }
-TEST_CASE("Unsigned tokens2 waiting transfers, 1000", "[.][bench-t2w]") { run(1000, "", Kind::tokens2_waiting); }
-TEST_CASE("Unsigned transfers, 1000, on the chain with tokens2", "[.][bench-u1x]") { run(1000, "", Kind::transfer, true); }
-TEST_CASE("Unsigned null actions, 1000, on the chain with tokens2", "[.][bench-n1x]") { run(1000, "", Kind::null_action, true); }
+TEST_CASE("Unsigned waiting transfers, 1000", "[.][bench-w1]") { run(1000, "", Kind::waiting); }

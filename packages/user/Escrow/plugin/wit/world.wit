@@ -1,0 +1,99 @@
+package escrow:plugin;
+
+/// Escrow agents: the accounts a buyer may name to resolve a dispute.
+interface agents {
+    use host:types/types.{error};
+
+    /// The signed-in user becomes an agent buyers may name.
+    /// `description`: what it says of itself, at most 80 bytes.
+    register: func(description: string) -> result<_, error>;
+    /// The signed-in user stops being offered as an agent. The tickets
+    /// that name it keep it.
+    unregister: func() -> result<_, error>;
+}
+
+/// The steps of a deal. Each call is one transaction as the signed-in
+/// user. A ticket is named by its id: 32 hex digits. An amount is a
+/// decimal of the ticket's token ("12.50"); a memo is at most 80 bytes.
+interface deals {
+    use host:types/types.{error};
+
+    /// Funds the user set aside for the escrow under a seed.
+    record set-aside-row {
+        /// The row's tag: 32 hex digits.
+        seed: string,
+        /// A decimal of the token.
+        amount: string,
+    }
+
+    /// The signed-in user, as the buyer, opens a deal: ONE transaction
+    /// that sets `amount` of the token aside for the escrow and has the
+    /// escrow take it into the deal's held row, where only the escrow
+    /// moves it. `agent` must be registered. `term-seconds`: until the
+    /// seller may claim what is held, and the time the seller then has to
+    /// collect what is released to it; 0 for 14 days.
+    ///
+    /// `seed`: a number the caller draws at random, not 0. The escrow
+    /// makes the ticket's id when the transaction runs, from the block's
+    /// time, the buyer's account and this seed; this returns the seed as
+    /// 8 hex digits, which are the LAST 8 digits of the new ticket's id:
+    /// the page finds the ticket among the buyer's by them. (The caller
+    /// draws it, not this plugin: the host runs a call again from the
+    /// start each time it has asked the key vault something, and a call
+    /// that drew a new number each time would build a different
+    /// transaction than the one that was signed.)
+    open-deal: func(seller: string, agent: string, token-id: u32, amount: string, term-seconds: u32, memo: string, seed: u32) -> result<string, error>;
+
+    /// The buyer releases `amount` of what is held to the seller; empty
+    /// for all of it.
+    release: func(ticket: string, amount: string, memo: string) -> result<_, error>;
+    /// The seller pays `amount` of what is held back to the buyer; empty
+    /// for all of it.
+    refund: func(ticket: string, amount: string, memo: string) -> result<_, error>;
+    /// The buyer (before the expiry) or the seller asks the agent in.
+    dispute: func(ticket: string, memo: string) -> result<_, error>;
+    /// The agent divides all that is held of a disputed ticket.
+    resolve: func(ticket: string, to-seller: string, to-buyer: string, memo: string) -> result<_, error>;
+    /// The buyer or the seller proposes a division of what is held.
+    propose: func(ticket: string, to-seller: string, to-buyer: string, memo: string) -> result<_, error>;
+    /// The proposer takes its proposal back.
+    withdraw-proposal: func(ticket: string, memo: string) -> result<_, error>;
+    /// The other party accepts the proposal, naming the parts it was shown.
+    accept: func(ticket: string, to-seller: string, to-buyer: string, memo: string) -> result<_, error>;
+    /// The seller takes what is held, after the expiry, unless disputed.
+    claim: func(ticket: string, memo: string) -> result<_, error>;
+    /// The buyer takes back what was released to the seller and the
+    /// seller did not collect in its time.
+    reclaim: func(ticket: string, memo: string) -> result<_, error>;
+    /// The signed-in user takes all that was released to it under the
+    /// ticket into its balance: ONE transaction that accepts the token if
+    /// the user has not, makes the transfer, and, where the user is the
+    /// seller and nothing is held any more, finishes the ticket.
+    collect: func(ticket: string) -> result<_, error>;
+    /// What the signed-in user has set aside for the escrow in a token
+    /// and no deal was opened with: the user's own rows `{user, escrow,
+    /// 16, seed}`, as the token wallet's plugin reads them for the user
+    /// (the first hundred rows the user holds for others in that token).
+    /// Through this site setting aside and opening are one transaction,
+    /// so there are none unless the user funded one some other way.
+    set-aside-rows: func(token-id: u32) -> result<list<set-aside-row>, error>;
+    /// Takes all of such a row back into the user's balance.
+    take-back: func(token-id: u32, seed: string) -> result<_, error>;
+    /// Removes a ticket of which nothing is held and nothing released to
+    /// the seller is uncollected.
+    finish: func(ticket: string) -> result<_, error>;
+    /// Closes a ticket whose token is cancelled or gone.
+    abandon: func(ticket: string, memo: string) -> result<_, error>;
+}
+
+/// Authorized queries to the escrow's own query service.
+interface authorized {
+    use host:types/types.{error};
+    graphql: func(query: string) -> result<string, error>;
+}
+
+world imports {
+    import agents;
+    import deals;
+    import authorized;
+}

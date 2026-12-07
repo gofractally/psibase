@@ -12,19 +12,19 @@ The pattern is documented for people in two pages. **Read both before writing co
 
 ## Where the client side is going: read this first if you touch plugins, the supervisor, a UI's data path, or `clpsi`
 
-`doc/src/specifications/app-architecture/client-plugins.md` is the owner's design for the client side (decided 2026-12-01, partly built) and wins over this file and the two guide pages where they disagree. In short: an app ships one `/client-plugin.wasm` (a live, never-blocking state machine written as async Rust with psio-packed messages; its API is the UI) and one view per kind of client; every message crosses the broker (`supervisor.wasm`); keys are in a vault only the broker reaches; every list is a connection; a request about another app's data is shown by that app's own view. Rules 4 and 5 below ("nothing in memory between calls", "no `async`") describe the LEGACY per-call `/plugin.wasm` and are the opposite of the rule for a client plugin. Nothing new may depend on synchronous XHR. Do not "fix" client-plugin code toward the legacy rules, and do not model a new client plugin on a legacy plugin: copy from `packages/user/Tokens2/client-plugin`, `rust/psibase_client_plugin` and `rust/clpsi`. Keep that page's "What is built" section current when you land work on it.
+`doc/src/specifications/app-architecture/client-plugins.md` is the owner's design for the client side (decided 2026-12-01, partly built) and wins over this file and the two guide pages where they disagree. In short: an app ships one `/client-plugin.wasm` (a live, never-blocking state machine written as async Rust with psio-packed messages; its API is the UI) and one view per kind of client; every message crosses the broker (`supervisor.wasm`); keys are in a vault only the broker reaches; every list is a connection; a request about another app's data is shown by that app's own view. Rules 4 and 5 below ("nothing in memory between calls", "no `async`") describe the LEGACY per-call `/plugin.wasm` and are the opposite of the rule for a client plugin. Nothing new may depend on synchronous XHR. Do not "fix" client-plugin code toward the legacy rules, and do not model a new client plugin on a legacy plugin: copy from `packages/user/Tokens/client-plugin`, `rust/psibase_client_plugin` and `rust/clpsi`. Keep that page's "What is built" section current when you land work on it.
 
 ## Copy from these, not from elsewhere
 
 | For | Read |
 |---|---|
-| A complete Rust app | `packages/user/Fractals/` (service, query-service, plugin, ui) |
+| A complete Rust app | `packages/user/Escrow/` (service, query-service, plugin, ui) |
 | Typed plugin results, trust levels with whitelists, native plugin tests, a C++ mirror header | `packages/user/Tokens/` |
 | A C++ service with a Rust plugin | `packages/user/Invite/` |
-| A UI that calls only its own plugin, with typed hooks | `packages/user/Homepage/ui/`, `packages/user/Config/ui/` |
+| A UI that calls only its own plugin, with typed hooks | `packages/user/Config/ui/` |
 | Shared UI code | `packages/shared-ui/` (`lib/plugins`, `lib/graphql/graphql-auth.ts`, `hooks/plugin-function`) |
 
-**Do not model new work on** `Exchange`, `Favor`, `BtcBridge`, `EthBridge`, `Signing`, `Tokens/ui`, `Evaluations/plugin`, or `package-templates/basic-01`. They predate or depart from the pattern (JSON-text plugin functions, REST query services, stand-alone UI builds, the older trust macros). The same goes for any plugin that uses `define_trust!` or calls `add_action_to_transaction` directly.
+**Do not model new work on** `Exchange`, `Favor`, `Signing`, `Evaluations/plugin`, or `package-templates/basic-01`. They predate or depart from the pattern (JSON-text plugin functions, REST query services, stand-alone UI builds, the older trust macros). The same goes for any plugin that uses `define_trust!` or calls `add_action_to_transaction` directly.
 
 Some pages of the book are out of date: anything showing `#[derive(Pack, Unpack, ToSchema)]` or the word fracpack describes removed code. Use the `psio::` derives shown in the guide.
 
@@ -90,8 +90,6 @@ Design the queries and the events together. For each field a query returns, list
 
 The design is gofractally/psibase#2311: read it before designing events. It is being built on the `claude/ui-events` branch (`emitEvent`, `psibase/UiEvent.hpp`, the `x-events` socket service). Check what the tree you are working in has before relying on any of it: where the Rust SDK declares history and merkle events only, design to these rules, emit as history events anything that would be a UI event and say which ones they are, and leave the UI refetching as the guide describes. Do not invent a subscription mechanism.
 
-`packages/user/Tokens/` is not a model for events. Its amounts are strings, its three events are told apart by an `action` string, several actions emit nothing (`setUserConf`, `setBalConf`, `createSub`, `deleteSub`), and a recall does not say which balance it took from.
-
 ## Showing an account name
 
 The owner's rule (2 December 2026): **an account name that is referred to is never plain text.** Wherever a view shows the name of an account (a person, an app, a custodian, the signed-in user), in a browser or in the terminal, it is shown the same way everywhere:
@@ -156,7 +154,7 @@ This is the owner's flow for one app asking another to act for the user (decided
 
 **A user's own named accounts.** A user may keep tokens in accounts of their own beside the main balance. The account's name IS the tag of its address in the ledger: UTF-8, 1 to 16 bytes, padded with zero bytes at the end, no zero byte inside, printable characters only, no space first or last, compared exactly. It is not a hash and it is stored nowhere else, so it is there on a new device. A tag that does not read as such text is shown as hex.
 
-**What is built (2 December 2026) and what is not.** Built: the supervisor's stamps; `needs-user` with a held request delivered once more; `host.present` / `host.dismiss` in the terminal; in the browser, a request made for another app's page always answered to that page at once with its id, and open pages of the asked app told the hint; a persistent request table and standing permissions in tokens2's client plugin (`request_permission`); `host::vouch` / `unvouch` and the host signing under a standing permission (not on WebKit); the shared transaction (`tx_open` / `tx_add` / `tx_submit`); the wallet's `/deposit` and `/withdraw` pages (reached by a plain link with the caution always shown). NOT built: the browser's approval page that reads a request by id; a one-time approval the host will sign under (the consent check's CONFIRMED branch); loading `O`'s plugin for a page of `A` when no tab of `O` is open; the exchange asking this way (its page links to `/deposit` today). Until they are, say so in what you build and do not fake the flow with a link that carries the amounts.
+**What is built (2 December 2026) and what is not.** Built: the supervisor's stamps; `needs-user` with a held request delivered once more; `host.present` / `host.dismiss` in the terminal; in the browser, a request made for another app's page always answered to that page at once with its id, and open pages of the asked app told the hint; a persistent request table and standing permissions in tokens' client plugin (`request_permission`); `host::vouch` / `unvouch` and the host signing under a standing permission (not on WebKit); the shared transaction (`tx_open` / `tx_add` / `tx_submit`); the wallet's `/deposit` and `/withdraw` pages (reached by a plain link with the caution always shown). NOT built: the browser's approval page that reads a request by id; a one-time approval the host will sign under (the consent check's CONFIRMED branch); loading `O`'s plugin for a page of `A` when no tab of `O` is open; the exchange asking this way (its page links to `/deposit` today). Until they are, say so in what you build and do not fake the flow with a link that carries the amounts.
 
 ## How to work
 

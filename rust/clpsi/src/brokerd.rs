@@ -1527,7 +1527,7 @@ mod tests {
 
     #[test]
     fn the_setting_two_processes_differ_in_is_named() {
-        let mine = [setting("node", "http://a"), setting("dev:tokens2", "/x"), setting("CLPSI_FUEL_APP", "vserver")];
+        let mine = [setting("node", "http://a"), setting("dev:tokens", "/x"), setting("CLPSI_FUEL_APP", "vserver")];
         assert_eq!(differing(&mine, &mine), None);
         let mut other = mine.to_vec();
         other.reverse();

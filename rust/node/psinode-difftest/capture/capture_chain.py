@@ -58,6 +58,11 @@ import psibase      # noqa: E402
 import name as names  # noqa: E402
 import psio         # noqa: E402
 import struct       # noqa: E402
+from services import transfer_args  # noqa: E402
+
+# The token service. A boot with the TestUsers package gives alice and bob 1000000000
+# each of token 1, and each takes what the other sends at once.
+SERVICE = 'tokens'
 
 LOG_FILTER = 'Severity >= debug'
 
@@ -655,24 +660,15 @@ class Capture:
                         last = e
                         time.sleep(1.2)
                 raise last
-            # TokenUsers gave alice and bob a claim on the faucet's tokens
-            # (token 1): each takes it.
-            for account in ('alice', 'bob'):
-                self.step('%s takes faucet tokens' % account,
-                          lambda account=account: a.push_action(account, 'tokens', 'debit',
-                                                                {'token_id': 1, 'creditor': 'faucet-tok',
-                                                                 'amount': {'value': 1000000000}, 'memo': ''}))
-            # A token of alice's.
+            # TestUsers gave alice and bob token 1. A second token of alice's.
             self.step('alice creates a token',
-                      lambda: a.push_action('alice', 'tokens', 'create',
-                                            {'precision': 4, 'max_issued_supply': {'value': 1000000000000}}))
+                      lambda: a.push_action('alice', SERVICE, 'create',
+                                            {'precision': 4, 'max_issued': {'value': 1000000000000}}))
 
             self.step('first transfer', lambda: retry(lambda: a.push_action(
-                'alice', 'tokens', 'credit',
-                {'token_id': 1, 'debitor': 'bob', 'amount': {'value': 10000}, 'memo': 'first'})))
+                'alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 10000, 'first'))))
             self.step('bob can send', lambda: retry(lambda: a.push_action(
-                'bob', 'tokens', 'credit',
-                {'token_id': 1, 'debitor': 'alice', 'amount': {'value': 10000}, 'memo': 'first back'})))
+                'bob', SERVICE, 'transfer', transfer_args('bob', 'alice', 1, 10000, 'first back'))))
         self.transfers(a, self.args.transfers, suffix)
 
     def raw_action(self, a, sender, service, method, data=b'', claims=[], proofs=None, name=None, fails=False):
@@ -693,29 +689,26 @@ class Capture:
         # The sender's auth service refuses: davidcapa has a key (auth-sig)
         # and the transaction carries no claim.
         self.step('fails: auth', lambda: a.push_action(
-            'davidcapa', 'tokens', 'credit',
-            {'token_id': 1, 'debitor': 'bob', 'amount': {'value': 1}, 'memo': 'unsigned'}), fails=True)
+            'davidcapa', SERVICE, 'transfer', transfer_args('davidcapa', 'bob', 1, 1, 'unsigned')), fails=True)
         # A service called by transact aborts: carol has no tokens.
         self.step('fails: abort in a called service', lambda: a.push_action(
-            'carolcapa', 'tokens', 'credit',
-            {'token_id': 1, 'debitor': 'bob', 'amount': {'value': 1000000000000}, 'memo': 'too much'}), fails=True)
+            'carolcapa', SERVICE, 'transfer', transfer_args('carolcapa', 'bob', 1, 1000000000000, 'too much')), fails=True)
         # An account that exists already: accounts aborts, called by transact.
         self.step('fails: account exists', lambda: a.push_action(
             'root', 'accounts', 'newAccount',
             {'name': 'alicecapa', 'authService': 'auth-any', 'mode': 2}), fails=True)
         # A proof that is not a signature of the transaction, for a claim
         # that names a real key.
-        self.raw_action(a, 'alice', 'tokens', 'nosuchmethod', claims=[producer_key], proofs=[bytes([0x11]) * 64],
+        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[producer_key], proofs=[bytes([0x11]) * 64],
                         name='fails: bad signature', fails=True)
         # The same for an action that would succeed: only the proof is wrong.
         def badly_signed():
             trx = psibase.Transaction(a.get_tapos(), [psibase.Action(
-                'alice', 'tokens', 'credit',
-                {'token_id': 1, 'debitor': 'bob', 'amount': {'value': 7}, 'memo': 'badly signed'})], [producer_key])
+                'alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 7, 'badly signed'))], [producer_key])
             return a.push_transaction(psibase.SignedTransaction(a.pack_transaction(trx), [bytes([0x22]) * 64]))
         self.step('fails: bad signature on a good action', badly_signed, fails=True)
         # A claim without a proof.
-        self.raw_action(a, 'alice', 'tokens', 'nosuchmethod', claims=[producer_key], proofs=[],
+        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[producer_key], proofs=[],
                         name='fails: claim without proof', fails=True)
         # Code over a limit of the chain's wasm configuration (max_pages is
         # 512): refused when the row is written.
@@ -788,9 +781,8 @@ class Capture:
         for i in range(count):
             sender, receiver = ('alice', 'bob') if i % 2 == 0 else ('bob', 'alice')
             self.step('transfer %s %d' % (tag, i),
-                      lambda: a.push_action(sender, 'tokens', 'credit',
-                                            {'token_id': 1, 'debitor': receiver,
-                                             'amount': {'value': 10000 + i}, 'memo': 'transfer %s %d' % (tag, i)}))
+                      lambda: a.push_action(sender, SERVICE, 'transfer',
+                                            transfer_args(sender, receiver, 1, 10000 + i, 'transfer %s %d' % (tag, i))))
 
     def follow(self, a, seconds):
         """Keeps the chain busy for a while: a transfer about every second, so most blocks hold one."""
@@ -1011,7 +1003,7 @@ def main():
     parser.add_argument('--keep', action='store_true', help='keep the work directory')
     parser.add_argument('--tools', default=os.path.join(REPO, 'rust', 'node', 'target', 'debug'),
                         help='where p2p-tap, ws-relay, snapshot-file and p2p-dump are')
-    parser.add_argument('--packages', nargs='*', default=['Minimal', 'Explorer', 'AuthSig', 'TokenUsers'],
+    parser.add_argument('--packages', nargs='*', default=['Minimal', 'Explorer', 'AuthSig', 'TestUsers'],
                         help='what the single scenario boots (DevDefault for the full system)')
     parser.add_argument('--transfers', type=int, default=10)
     parser.add_argument('--follow-seconds', type=int, default=30,

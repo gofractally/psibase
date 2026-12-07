@@ -97,7 +97,7 @@ impl Admin for TransactAdmin {
             })
             .collect();
         // Optional guards are registered by authenticated plugin principals in
-        // this context only. No installed Tokens (or other app) dependency is
+        // this context only. No installed app dependency is
         // introduced for unrelated transactions. Guards run after proofs and
         // receive only the actual signed sender/service scopes.
         for service in OpenTx::begin_pre_publish() {

@@ -81,47 +81,47 @@ describe("standing permissions as rows: a record missing or unopenable is never 
     it("put, has, remove; said again, nothing changes; another user, service or app is another record", async () => {
         const { records, held } = await world();
         const v = records.vouches;
-        expect(await v.has(CHAIN, "alice", "tokens2", "shop")).toBe(false);
-        await v.put(CHAIN, "alice", "tokens2", "shop");
-        expect(await v.has(CHAIN, "alice", "tokens2", "shop")).toBe(true);
-        expect(await v.has(CHAIN, "bob", "tokens2", "shop")).toBe(false);
-        expect(await v.has(CHAIN, "alice", "shop", "tokens2")).toBe(false);
-        expect(await v.has(CHAIN, "alice", "tokens2", "other")).toBe(false);
+        expect(await v.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
+        await v.put(CHAIN, "alice", "tokens", "shop");
+        expect(await v.has(CHAIN, "alice", "tokens", "shop")).toBe(true);
+        expect(await v.has(CHAIN, "bob", "tokens", "shop")).toBe(false);
+        expect(await v.has(CHAIN, "alice", "shop", "tokens")).toBe(false);
+        expect(await v.has(CHAIN, "alice", "tokens", "other")).toBe(false);
         // The vouch and the index: two rows, written in one batch.
         expect(held().size).toBe(2);
         const before = [...held()].map(([k, value]) => [k, [...value]]);
-        await v.put(CHAIN, "alice", "tokens2", "shop");
+        await v.put(CHAIN, "alice", "tokens", "shop");
         expect([...held()].map(([k, value]) => [k, [...value]])).toEqual(before);
-        await v.remove(CHAIN, "alice", "tokens2", "shop");
-        expect(await v.has(CHAIN, "alice", "tokens2", "shop")).toBe(false);
+        await v.remove(CHAIN, "alice", "tokens", "shop");
+        expect(await v.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
         // The last row gone, the index goes too: nothing of the host is left.
         expect(held().size).toBe(0);
-        await v.remove(CHAIN, "alice", "tokens2", "shop");
+        await v.remove(CHAIN, "alice", "tokens", "shop");
     });
     it("the row is sealed under its own name: 44 bytes, opens to the marker, and nothing in it or its name is readable", async () => {
         const { records, held, sealer } = await world();
-        await records.vouches.put(CHAIN, "alice", "tokens2", "shop");
-        const name = await sealer.nameOf("non-trx:host:host-vouch:alice:tokens2:shop");
+        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
+        const name = await sealer.nameOf("non-trx:host:host-vouch:alice:tokens:shop");
         const sealed = held().get(name)!;
         expect(sealed.length).toBe(16 + 28);
         expect(Buffer.from((await sealer.open(name, sealed))!.subarray(0, 6)).toString()).toBe("hvouch");
-        expect(Buffer.from(sealed).toString("latin1")).not.toMatch(/alice|tokens2|shop|hvouch/);
+        expect(Buffer.from(sealed).toString("latin1")).not.toMatch(/alice|tokens|shop|hvouch/);
     });
     it("NOT standing: 401, any status, a failed request, a deferred row, a row that does not open, a row moved from another name, another content", async () => {
         const { node, records, held, sealer, device, browser } = await world();
         const v = records.vouches;
-        await v.put(CHAIN, "alice", "tokens2", "shop");
-        await v.put(CHAIN, "alice", "tokens2", "other");
-        const has = () => v.has(CHAIN, "alice", "tokens2", "shop");
+        await v.put(CHAIN, "alice", "tokens", "shop");
+        await v.put(CHAIN, "alice", "tokens", "other");
+        const has = () => v.has(CHAIN, "alice", "tokens", "shop");
         expect(await has()).toBe(true);
         for (const fault of [401, 403, 404, 500, "network"] as const) {
             node.fail(fault);
             expect(await has()).toBe(false);
         }
-        const name = await sealer.nameOf("non-trx:host:host-vouch:alice:tokens2:shop");
+        const name = await sealer.nameOf("non-trx:host:host-vouch:alice:tokens:shop");
         const good = held().get(name)!;
         // The vouch for another app, put under this one's name (a copy by whoever can write the device's rows).
-        node.put(device, name, held().get(await sealer.nameOf("non-trx:host:host-vouch:alice:tokens2:other"))!);
+        node.put(device, name, held().get(await sealer.nameOf("non-trx:host:host-vouch:alice:tokens:other"))!);
         expect(await has()).toBe(false);
         node.put(device, name, good.map((b, i) => (i === 30 ? b ^ 1 : b)));
         expect(await has()).toBe(false);
@@ -137,40 +137,40 @@ describe("standing permissions as rows: a record missing or unopenable is never 
         expect(await has()).toBe(false);
         // A deferred row.
         const deferring = hostRecords({ kind: "node", read: async (keys) => ({ ok: true, device: "known", rows: keys.map(() => ({ state: "unanswered", why: "deferred" })) }), batch: async () => ({ ok: true }) }, sealer);
-        expect(await deferring.vouches.has(CHAIN, "alice", "tokens2", "shop")).toBe(false);
+        expect(await deferring.vouches.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
     });
     it("a vouch that cannot be stored FAILS, and nothing is granted; a failed unvouch fails and the vouch is still there", async () => {
         const { node, records, held } = await world();
         const v = records.vouches;
         for (const fault of [500, "network", 401] as const) {
             node.fail(fault);
-            expect(await rejects(v.put(CHAIN, "alice", "tokens2", "shop"))).toMatch(/^unavailable: /);
+            expect(await rejects(v.put(CHAIN, "alice", "tokens", "shop"))).toMatch(/^unavailable: /);
             expect(held().size).toBe(0);
-            expect(await v.has(CHAIN, "alice", "tokens2", "shop")).toBe(false);
+            expect(await v.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
         }
-        await v.put(CHAIN, "alice", "tokens2", "shop");
+        await v.put(CHAIN, "alice", "tokens", "shop");
         node.fail(500);
-        expect(await rejects(v.remove(CHAIN, "alice", "tokens2", "shop"))).toMatch(/^unavailable: /);
-        expect(await v.has(CHAIN, "alice", "tokens2", "shop")).toBe(true);
+        expect(await rejects(v.remove(CHAIN, "alice", "tokens", "shop"))).toMatch(/^unavailable: /);
+        expect(await v.has(CHAIN, "alice", "tokens", "shop")).toBe(true);
     });
     it("a write whose BATCH is refused says `not-stored`, and is not tried again", async () => {
         let batches = 0;
         const { records, held } = await world((rows) => ({ ...rows, batch: async () => (++batches, { ok: false, conflict: false, why: "the node answered 500", status: 500 }) }));
-        expect(await rejects(records.vouches.put(CHAIN, "alice", "tokens2", "shop"))).toBe("not-stored: the device's records could not be written: the node answered 500");
+        expect(await rejects(records.vouches.put(CHAIN, "alice", "tokens", "shop"))).toBe("not-stored: the device's records could not be written: the node answered 500");
         expect(batches).toBe(1);
         expect(held().size).toBe(0);
     });
     it(`at most ${MOST_VOUCHES_PER_USER} for one user: one more is refused, another user's is not, and saying one again is not`, async () => {
         const { records } = await world();
         const v = records.vouches;
-        for (let i = 0; i < MOST_VOUCHES_PER_USER; ++i) await v.put(CHAIN, "alice", "tokens2", `app${i}`);
-        expect(await rejects(v.put(CHAIN, "alice", "tokens2", "onemore"))).toMatch(/^refused: more than 64 standing permissions/);
-        expect(await v.has(CHAIN, "alice", "tokens2", "onemore")).toBe(false);
-        await v.put(CHAIN, "alice", "tokens2", "app3");
-        await v.put(CHAIN, "bob", "tokens2", "onemore");
-        await v.remove(CHAIN, "alice", "tokens2", "app0");
-        await v.put(CHAIN, "alice", "tokens2", "onemore");
-        expect(await v.has(CHAIN, "alice", "tokens2", "onemore")).toBe(true);
+        for (let i = 0; i < MOST_VOUCHES_PER_USER; ++i) await v.put(CHAIN, "alice", "tokens", `app${i}`);
+        expect(await rejects(v.put(CHAIN, "alice", "tokens", "onemore"))).toMatch(/^refused: more than 64 standing permissions/);
+        expect(await v.has(CHAIN, "alice", "tokens", "onemore")).toBe(false);
+        await v.put(CHAIN, "alice", "tokens", "app3");
+        await v.put(CHAIN, "bob", "tokens", "onemore");
+        await v.remove(CHAIN, "alice", "tokens", "app0");
+        await v.put(CHAIN, "alice", "tokens", "onemore");
+        expect(await v.has(CHAIN, "alice", "tokens", "onemore")).toBe(true);
     }, 30_000);
 });
 
@@ -178,47 +178,47 @@ describe("a plugin's tables as rows: one row for each table", () => {
     it("apply, get, range: as the tables in IndexedDB answer", async () => {
         const { records, held } = await world();
         const t = records.tables("alice");
-        expect(await t.get("tokens2", "Watched", "01")).toBeNull();
-        expect((await t.range("tokens2", "Watched", { first: 10, after: null, last: null, before: null })).edges).toEqual([]);
-        expect(await t.apply("tokens2", [put("Watched", "02", "bb"), put("Watched", "01", "aa"), put("Asked", "09", "cc")])).toBe(true);
-        expect(await t.get("tokens2", "Watched", "01")).toBe("aa");
-        expect(await t.get("tokens2", "Asked", "09")).toBe("cc");
-        expect((await t.range("tokens2", "Watched", { first: 10, after: null, last: null, before: null })).edges).toEqual([
+        expect(await t.get("tokens", "Watched", "01")).toBeNull();
+        expect((await t.range("tokens", "Watched", { first: 10, after: null, last: null, before: null })).edges).toEqual([]);
+        expect(await t.apply("tokens", [put("Watched", "02", "bb"), put("Watched", "01", "aa"), put("Asked", "09", "cc")])).toBe(true);
+        expect(await t.get("tokens", "Watched", "01")).toBe("aa");
+        expect(await t.get("tokens", "Asked", "09")).toBe("cc");
+        expect((await t.range("tokens", "Watched", { first: 10, after: null, last: null, before: null })).edges).toEqual([
             { node: "aa", cursor: "01" },
             { node: "bb", cursor: "02" },
         ]);
-        expect((await t.range("tokens2", "Watched", { first: 1, after: "01", last: null, before: null })).edges).toEqual([{ node: "bb", cursor: "02" }]);
+        expect((await t.range("tokens", "Watched", { first: 1, after: "01", last: null, before: null })).edges).toEqual([{ node: "bb", cursor: "02" }]);
         // Two tables and the index: three rows. Another user's and another app's tables are other rows.
         expect(held().size).toBe(3);
-        expect(await records.tables("bob").get("tokens2", "Watched", "01")).toBeNull();
+        expect(await records.tables("bob").get("tokens", "Watched", "01")).toBeNull();
         expect(await t.get("profiles", "Watched", "01")).toBeNull();
         // A removal; a table emptied is no row.
-        expect(await t.apply("tokens2", [put("Watched", "01", null), put("Watched", "02", null)])).toBe(true);
-        expect(await t.get("tokens2", "Watched", "02")).toBeNull();
+        expect(await t.apply("tokens", [put("Watched", "01", null), put("Watched", "02", null)])).toBe(true);
+        expect(await t.get("tokens", "Watched", "02")).toBeNull();
         expect(held().size).toBe(2);
-        expect(await t.apply("tokens2", [put("Asked", "09", null)])).toBe(true);
+        expect(await t.apply("tokens", [put("Asked", "09", null)])).toBe(true);
         expect(held().size).toBe(0);
     });
     it("the plugin's own checks are made on what the store holds NOW; a failed check answers false and writes nothing", async () => {
         const { node, records, held } = await world();
         const t = records.tables("alice");
-        await t.apply("tokens2", [put("Standing", "01", "aa")]);
+        await t.apply("tokens", [put("Standing", "01", "aa")]);
         const before = [...held()].map(([k, value]) => [k, [...value]]);
         node.seen.length = 0;
-        expect(await t.apply("tokens2", [put("Standing", "01", "bb", "zz")])).toBe(false);
-        expect(await t.apply("tokens2", [put("Standing", "02", "bb", "aa")])).toBe(false);
-        expect(await t.apply("tokens2", [put("Watched", "01", "bb"), put("Standing", "01", "bb", null)])).toBe(false);
+        expect(await t.apply("tokens", [put("Standing", "01", "bb", "zz")])).toBe(false);
+        expect(await t.apply("tokens", [put("Standing", "02", "bb", "aa")])).toBe(false);
+        expect(await t.apply("tokens", [put("Watched", "01", "bb"), put("Standing", "01", "bb", null)])).toBe(false);
         expect([...held()].map(([k, value]) => [k, [...value]])).toEqual(before);
         expect(node.seen.filter((s) => s.method === "POST")).toEqual([]);
-        expect(await t.apply("tokens2", [put("Standing", "01", "bb", "aa"), put("Standing", "02", "cc", null)])).toBe(true);
-        expect(await t.get("tokens2", "Standing", "01")).toBe("bb");
+        expect(await t.apply("tokens", [put("Standing", "01", "bb", "aa"), put("Standing", "02", "cc", null)])).toBe(true);
+        expect(await t.get("tokens", "Standing", "01")).toBe("bb");
     });
     it("one read and one batch for an apply over several tables, all or none", async () => {
         const { node, records, held, rows, sealer } = await world();
         const t = records.tables("alice");
-        await t.apply("tokens2", [put("A", "01", "aa")]);
+        await t.apply("tokens", [put("A", "01", "aa")]);
         node.seen.length = 0;
-        await t.apply("tokens2", [put("A", "02", "bb"), put("B", "01", "cc"), put("C", "01", "dd")]);
+        await t.apply("tokens", [put("A", "02", "bb"), put("B", "01", "cc"), put("C", "01", "dd")]);
         expect(node.seen.map((s) => [s.method, s.path.split("?")[0], s.status])).toEqual([
             ["GET", "/kv/read", 200],
             ["POST", "/kv/batch", 204],
@@ -226,7 +226,7 @@ describe("a plugin's tables as rows: one row for each table", () => {
         // The batch refused by the node: none of the tables changed, and it is said as not stored.
         const before = [...held()].map(([k, value]) => [k, [...value]]);
         const refused = hostRecords({ kind: "node", read: (keys) => rows.read(keys), batch: (ops) => (node.fail(500), rows.batch(ops)) }, sealer);
-        expect(await rejects(refused.tables("alice").apply("tokens2", [put("A", "03", "ee"), put("D", "01", "ff")]))).toMatch(/^not-stored: /);
+        expect(await rejects(refused.tables("alice").apply("tokens", [put("A", "03", "ee"), put("D", "01", "ff")]))).toMatch(/^not-stored: /);
         expect([...held()].map(([k, value]) => [k, [...value]])).toEqual(before);
     });
     it(`a table over ${MOST_PLAIN_BYTES} bytes: apply REFUSES before anything is sent, and the table is as it was`, async () => {
@@ -234,25 +234,25 @@ describe("a plugin's tables as rows: one row for each table", () => {
         const t = records.tables("alice");
         // 1 (version) + 8 (two lengths) + 1 (key) + the row: exactly the bound.
         const fits = "ab".repeat(MOST_PLAIN_BYTES - 10);
-        expect(await t.apply("tokens2", [put("Big", "01", fits)])).toBe(true);
+        expect(await t.apply("tokens", [put("Big", "01", fits)])).toBe(true);
         node.seen.length = 0;
-        expect(await rejects(t.apply("tokens2", [put("Big", "01", `${fits}00`)]))).toBe(`too-large: the table Big would be over ${MOST_PLAIN_BYTES} bytes on this device; nothing was stored`);
-        expect(await rejects(t.apply("tokens2", [put("Small", "01", "aa"), put("Big", "02", "")]))).toMatch(/^too-large: /);
+        expect(await rejects(t.apply("tokens", [put("Big", "01", `${fits}00`)]))).toBe(`too-large: the table Big would be over ${MOST_PLAIN_BYTES} bytes on this device; nothing was stored`);
+        expect(await rejects(t.apply("tokens", [put("Small", "01", "aa"), put("Big", "02", "")]))).toMatch(/^too-large: /);
         expect(node.seen.filter((s) => s.method === "POST")).toEqual([]);
-        expect(await t.get("tokens2", "Big", "01")).toBe(fits);
-        expect(await t.get("tokens2", "Small", "01")).toBeNull();
+        expect(await t.get("tokens", "Big", "01")).toBe(fits);
+        expect(await t.get("tokens", "Small", "01")).toBeNull();
     });
     it("a table that cannot be read FAILS the call: it is never empty for a read, and is not overwritten", async () => {
         const { node, records, held, sealer, device } = await world();
         const t = records.tables("alice");
-        await t.apply("tokens2", [put("Standing", "01", "aa")]);
-        const name = await sealer.nameOf("non-trx:host:host-table:alice:tokens2:Standing");
+        await t.apply("tokens", [put("Standing", "01", "aa")]);
+        const name = await sealer.nameOf("non-trx:host:host-table:alice:tokens:Standing");
         const good = held().get(name)!;
         const page = { first: 10, after: null, last: null, before: null };
         const allFail = async (how: string) => {
-            expect(await rejects(t.get("tokens2", "Standing", "01")), how).toMatch(/^unavailable: /);
-            expect(await rejects(t.range("tokens2", "Standing", page)), how).toMatch(/^unavailable: /);
-            expect(await rejects(t.apply("tokens2", [put("Standing", "02", "bb")])), how).toMatch(/^unavailable: /);
+            expect(await rejects(t.get("tokens", "Standing", "01")), how).toMatch(/^unavailable: /);
+            expect(await rejects(t.range("tokens", "Standing", page)), how).toMatch(/^unavailable: /);
+            expect(await rejects(t.apply("tokens", [put("Standing", "02", "bb")])), how).toMatch(/^unavailable: /);
         };
         for (const fault of [401, 500, "network"] as const) {
             for (let i = 0; i < 3; ++i) node.fail(fault);
@@ -264,18 +264,18 @@ describe("a plugin's tables as rows: one row for each table", () => {
         node.put(device, name, await sealer.seal(name, Uint8Array.from([9, 9])));
         await allFail("another layout");
         node.put(device, name, good);
-        expect(await t.get("tokens2", "Standing", "01")).toBe("aa");
+        expect(await t.get("tokens", "Standing", "01")).toBe("aa");
     });
     it(`at most ${MOST_TABLES_PER_APP} tables of one app for one user: a ninth is refused`, async () => {
         const { records } = await world();
         const t = records.tables("alice");
-        for (let i = 0; i < MOST_TABLES_PER_APP; ++i) await t.apply("tokens2", [put(`T${i}`, "01", "aa")]);
-        expect(await rejects(t.apply("tokens2", [put("T8", "01", "aa")]))).toMatch(/^refused: more than 8 tables/);
-        expect(await t.get("tokens2", "T8", "01")).toBeNull();
+        for (let i = 0; i < MOST_TABLES_PER_APP; ++i) await t.apply("tokens", [put(`T${i}`, "01", "aa")]);
+        expect(await rejects(t.apply("tokens", [put("T8", "01", "aa")]))).toMatch(/^refused: more than 8 tables/);
+        expect(await t.get("tokens", "T8", "01")).toBeNull();
         // Another app, another user: their own eight. One emptied makes room.
         expect(await t.apply("profiles", [put("T8", "01", "aa")])).toBe(true);
-        expect(await records.tables("bob").apply("tokens2", [put("T8", "01", "aa")])).toBe(true);
-        expect(await t.apply("tokens2", [put("T0", "01", null), put("T8", "01", "aa")])).toBe(true);
+        expect(await records.tables("bob").apply("tokens", [put("T8", "01", "aa")])).toBe(true);
+        expect(await t.apply("tokens", [put("T0", "01", null), put("T8", "01", "aa")])).toBe(true);
     });
 });
 
@@ -298,49 +298,49 @@ describe("compare-and-swap is the only exclusion", () => {
         const { rows, sealer, records } = await world();
         const other = records.tables("alice");
         let n = 0;
-        const store = racing(rows, () => other.apply("tokens2", [put("Standing", `0${++n}`, "0f")]), 1);
+        const store = racing(rows, () => other.apply("tokens", [put("Standing", `0${++n}`, "0f")]), 1);
         const mine = hostRecords(store, sealer).tables("alice");
-        expect(await mine.apply("tokens2", [put("Standing", "aa", "01")])).toBe(true);
+        expect(await mine.apply("tokens", [put("Standing", "aa", "01")])).toBe(true);
         expect(store.batches).toBe(2);
-        expect((await mine.range("tokens2", "Standing", { first: 10, after: null, last: null, before: null })).edges.map((e) => e.cursor)).toEqual(["01", "aa"]);
+        expect((await mine.range("tokens", "Standing", { first: 10, after: null, last: null, before: null })).edges.map((e) => e.cursor)).toEqual(["01", "aa"]);
     });
     it("the plugin's check is evaluated again on the fresh copy: it passed on the old one, fails on the new one, apply answers false", async () => {
         const { rows, sealer, records } = await world();
         const other = records.tables("alice");
-        await other.apply("tokens2", [put("Standing", "01", "05")]);
+        await other.apply("tokens", [put("Standing", "01", "05")]);
         // "spent so far" is 05 when read; another host makes it 09 before this one writes 07.
-        const store = racing(rows, () => other.apply("tokens2", [put("Standing", "01", "09", "05")]), 1);
+        const store = racing(rows, () => other.apply("tokens", [put("Standing", "01", "09", "05")]), 1);
         const mine = hostRecords(store, sealer).tables("alice");
-        expect(await mine.apply("tokens2", [put("Standing", "01", "07", "05")])).toBe(false);
-        expect(await other.get("tokens2", "Standing", "01")).toBe("09");
+        expect(await mine.apply("tokens", [put("Standing", "01", "07", "05")])).toBe(false);
+        expect(await other.get("tokens", "Standing", "01")).toBe("09");
     });
     it(`still written elsewhere after ${CAS_ROUNDS} rounds: the call fails as busy, having stored nothing of its own`, async () => {
         const { rows, sealer, records } = await world();
         const other = records.tables("alice");
         let n = 0;
         // (Each time a row of the table AND a table never written before: the index changes too.)
-        const store = racing(rows, () => other.apply("tokens2", [put("Standing", `0${++n}`, "0f"), put(`New${n}`, "01", "0f")]), 99);
+        const store = racing(rows, () => other.apply("tokens", [put("Standing", `0${++n}`, "0f"), put(`New${n}`, "01", "0f")]), 99);
         const mine = hostRecords(store, sealer);
-        expect(await rejects(mine.tables("alice").apply("tokens2", [put("Standing", "aa", "01")]))).toMatch(/^busy: /);
+        expect(await rejects(mine.tables("alice").apply("tokens", [put("Standing", "aa", "01")]))).toMatch(/^busy: /);
         expect(store.batches).toBe(CAS_ROUNDS);
-        expect(await other.get("tokens2", "Standing", "aa")).toBeNull();
-        expect(await rejects(mine.vouches.put(CHAIN, "alice", "tokens2", "shop"))).toMatch(/^busy: /);
+        expect(await other.get("tokens", "Standing", "aa")).toBeNull();
+        expect(await rejects(mine.vouches.put(CHAIN, "alice", "tokens", "shop"))).toMatch(/^busy: /);
         expect(store.batches).toBe(2 * CAS_ROUNDS);
     });
     it("two hosts apply at once to one table with the same check: exactly one wins the first round, and only one in the end", async () => {
         const { rows, sealer } = await world();
         const a = hostRecords(rows, sealer).tables("alice");
         const b = hostRecords(rows, sealer).tables("alice");
-        await a.apply("tokens2", [put("Standing", "01", "00")]);
-        const results = await Promise.all([a.apply("tokens2", [put("Standing", "01", "0a", "00")]), b.apply("tokens2", [put("Standing", "01", "0b", "00")])]);
+        await a.apply("tokens", [put("Standing", "01", "00")]);
+        const results = await Promise.all([a.apply("tokens", [put("Standing", "01", "0a", "00")]), b.apply("tokens", [put("Standing", "01", "0b", "00")])]);
         expect(results.filter(Boolean).length).toBe(1);
-        expect(await a.get("tokens2", "Standing", "01")).toBe(results[0] ? "0a" : "0b");
+        expect(await a.get("tokens", "Standing", "01")).toBe(results[0] ? "0a" : "0b");
     });
     it("two hosts write DIFFERENT new tables at once: both are stored and both are in the index (the index row is swapped too)", async () => {
         const { rows, sealer, records, held } = await world();
         const a = hostRecords(rows, sealer).tables("alice");
         const b = hostRecords(rows, sealer).tables("alice");
-        expect(await Promise.all([a.apply("tokens2", [put("A", "01", "aa")]), b.apply("profiles", [put("B", "01", "bb")])])).toEqual([true, true]);
+        expect(await Promise.all([a.apply("tokens", [put("A", "01", "aa")]), b.apply("profiles", [put("B", "01", "bb")])])).toEqual([true, true]);
         expect(held().size).toBe(3);
         expect(await records.clear()).toEqual({ ok: true, removed: 2 });
         expect(held().size).toBe(0);
@@ -348,61 +348,61 @@ describe("compare-and-swap is the only exclusion", () => {
     it("a row read and not written is still checked: a write decided on table A's content does not pass if A changed", async () => {
         const { rows, sealer, records } = await world();
         const other = records.tables("alice");
-        await other.apply("tokens2", [put("A", "01", "aa")]);
-        const store = racing(rows, () => other.apply("tokens2", [put("A", "01", "zz".replace(/z/g, "f"))]), 1);
+        await other.apply("tokens", [put("A", "01", "aa")]);
+        const store = racing(rows, () => other.apply("tokens", [put("A", "01", "zz".replace(/z/g, "f"))]), 1);
         const mine = hostRecords(store, sealer).tables("alice");
         // "write B only if A[01] is aa": A changes meanwhile; decided again, the check fails.
-        expect(await mine.apply("tokens2", [{ table: "A", key: "01", value: "aa", check: true, expect: "aa" }, put("B", "01", "bb")])).toBe(false);
-        expect(await other.get("tokens2", "B", "01")).toBeNull();
+        expect(await mine.apply("tokens", [{ table: "A", key: "01", value: "aa", check: true, expect: "aa" }, put("B", "01", "bb")])).toBe(false);
+        expect(await other.get("tokens", "B", "01")).toBeNull();
     });
 });
 
 describe("the index, and signing out of the browser", () => {
     it("no row without its name in the index, written in the SAME batch as the row's first write", async () => {
         const { node, records, held, sealer } = await world();
-        await records.vouches.put(CHAIN, "alice", "tokens2", "shop");
+        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
         const batches = node.seen.filter((s) => s.method === "POST");
         expect(batches.length).toBe(1);
         const index = held().get(await sealer.nameOf("non-trx:host:host-index"))!;
         const plain = (await sealer.open(await sealer.nameOf("non-trx:host:host-index"), index))!;
         expect(plain[0]).toBe(1);
-        expect(JSON.parse(Buffer.from(plain.subarray(1)).toString())).toEqual(["host-vouch:alice:tokens2:shop"]);
+        expect(JSON.parse(Buffer.from(plain.subarray(1)).toString())).toEqual(["host-vouch:alice:tokens:shop"]);
         // A later write of the same table does not touch the index.
-        await records.tables("alice").apply("tokens2", [put("A", "01", "aa")]);
+        await records.tables("alice").apply("tokens", [put("A", "01", "aa")]);
         const again = held().get(await sealer.nameOf("non-trx:host:host-index"))!;
-        await records.tables("alice").apply("tokens2", [put("A", "02", "bb")]);
+        await records.tables("alice").apply("tokens", [put("A", "02", "bb")]);
         expect([...held().get(await sealer.nameOf("non-trx:host:host-index"))!]).toEqual([...again]);
     });
     it("an index that does not open is not an empty index: nothing is written past it, and clear says the rows remain", async () => {
         const { node, records, held, sealer, device } = await world();
-        await records.vouches.put(CHAIN, "alice", "tokens2", "shop");
+        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
         const name = await sealer.nameOf("non-trx:host:host-index");
         node.put(device, name, held().get(name)!.map((b, i) => (i === 13 ? b ^ 1 : b)));
-        expect(await rejects(records.vouches.put(CHAIN, "alice", "tokens2", "other"))).toMatch(/^unavailable: .*list of the host's records does not read/);
-        expect(await rejects(records.tables("alice").apply("tokens2", [put("A", "01", "aa")]))).toMatch(/^unavailable: /);
+        expect(await rejects(records.vouches.put(CHAIN, "alice", "tokens", "other"))).toMatch(/^unavailable: .*list of the host's records does not read/);
+        expect(await rejects(records.tables("alice").apply("tokens", [put("A", "01", "aa")]))).toMatch(/^unavailable: /);
         expect(await records.clear()).toEqual({ ok: false, why: "the device's list of the host's records does not read" });
         expect(held().size).toBe(2);
         // The vouch itself still reads (it is found by its own name, not by the index).
-        expect(await records.vouches.has(CHAIN, "alice", "tokens2", "shop")).toBe(true);
+        expect(await records.vouches.has(CHAIN, "alice", "tokens", "shop")).toBe(true);
     });
     it("clear removes every row the index names and the index: vouches and tables of every user and app; the legacy path's rows stay", async () => {
         const { node, records, held, device } = await world();
         const legacy = "c".repeat(64);
         node.put(device, legacy, new Uint8Array(40));
-        await records.vouches.put(CHAIN, "alice", "tokens2", "shop");
-        await records.vouches.put(CHAIN, "bob", "tokens2", "shop");
-        await records.tables("alice").apply("tokens2", [put("Standing", "01", "aa"), put("Watched", "01", "bb")]);
+        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
+        await records.vouches.put(CHAIN, "bob", "tokens", "shop");
+        await records.tables("alice").apply("tokens", [put("Standing", "01", "aa"), put("Watched", "01", "bb")]);
         await records.tables("bob").apply("profiles", [put("Permission", "01", "aa")]);
         expect(held().size).toBe(1 + 5 + 1);
         expect(await records.clear()).toEqual({ ok: true, removed: 5 });
         expect([...held().keys()]).toEqual([legacy]);
-        expect(await records.vouches.has(CHAIN, "alice", "tokens2", "shop")).toBe(false);
-        expect(await records.tables("alice").get("tokens2", "Standing", "01")).toBeNull();
+        expect(await records.vouches.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
+        expect(await records.tables("alice").get("tokens", "Standing", "01")).toBeNull();
         expect(await records.clear()).toEqual({ ok: true, removed: 0 });
     });
     it("clear with more rows than one batch takes: all go, the index last", async () => {
         const { node, records, held } = await world();
-        for (let i = 0; i < 9; ++i) for (let j = 0; j < 8; ++j) await records.tables(`user${i}`).apply("tokens2", [put(`T${j}`, "01", "aa")]);
+        for (let i = 0; i < 9; ++i) for (let j = 0; j < 8; ++j) await records.tables(`user${i}`).apply("tokens", [put(`T${j}`, "01", "aa")]);
         expect(held().size).toBe(73);
         node.seen.length = 0;
         expect(await records.clear()).toEqual({ ok: true, removed: 72 });
@@ -411,7 +411,7 @@ describe("the index, and signing out of the browser", () => {
     }, 30_000);
     it("a host writes a row while the browser is being signed out: the index it added to is read again and that row goes too", async () => {
         const { rows, sealer, records, held } = await world();
-        await records.vouches.put(CHAIN, "alice", "tokens2", "shop");
+        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
         let raced = false;
         const store: RowStore = {
             kind: "node",
@@ -419,7 +419,7 @@ describe("the index, and signing out of the browser", () => {
             batch: async (ops) => {
                 if (!raced) {
                     raced = true;
-                    await records.tables("alice").apply("tokens2", [put("Late", "01", "aa")]);
+                    await records.tables("alice").apply("tokens", [put("Late", "01", "aa")]);
                 }
                 return rows.batch(ops);
             },
@@ -429,7 +429,7 @@ describe("the index, and signing out of the browser", () => {
     });
     it("a node that fails: clear never throws and says the rows remain; `clearEverywhere` still clears this browser and says so", async () => {
         const { node, records, held, rows, sealer } = await world();
-        await records.vouches.put(CHAIN, "alice", "tokens2", "shop");
+        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
         for (const fault of [500, 401, "network"] as const) {
             node.fail(fault);
             expect(await records.clear()).toMatchObject({ ok: false });
@@ -467,13 +467,13 @@ describe("the store over a port (a host in a worker asks a frame)", () => {
         const { server, asker, crossed } = ports();
         serveRows(server, rows);
         const records = hostRecords(remoteRows(asker), sealer);
-        await records.vouches.put(CHAIN, "alice", "tokens2", "shop");
-        expect(await records.vouches.has(CHAIN, "alice", "tokens2", "shop")).toBe(true);
-        expect(await records.tables("alice").apply("tokens2", [put("Standing", "01", "aa")])).toBe(true);
-        expect(await records.tables("alice").get("tokens2", "Standing", "01")).toBe("aa");
+        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
+        expect(await records.vouches.has(CHAIN, "alice", "tokens", "shop")).toBe(true);
+        expect(await records.tables("alice").apply("tokens", [put("Standing", "01", "aa")])).toBe(true);
+        expect(await records.tables("alice").get("tokens", "Standing", "01")).toBe("aa");
         expect(held().size).toBe(3);
         const text = Buffer.from(JSON.stringify(crossed, (_, v) => (v instanceof Uint8Array ? Buffer.from(v).toString("latin1") : v))).toString("latin1");
-        expect(text).not.toMatch(/alice|tokens2|shop|Standing|hvouch|host-index/);
+        expect(text).not.toMatch(/alice|tokens|shop|Standing|hvouch|host-index/);
         expect(crossed.every((m) => ["rows-read", "rows-batch", "rows-read-done", "rows-batch-done"].includes(m.t))).toBe(true);
     });
     it("a store that fails or throws behind the port is no answer / not stored on this side", async () => {
@@ -488,7 +488,7 @@ describe("the store over a port (a host in a worker asks a frame)", () => {
         const thrown = remoteRows(thrower.asker);
         expect(await thrown.read([])).toEqual({ ok: false, why: "the store failed: boom" });
         expect(await thrown.batch([])).toEqual({ ok: false, conflict: false, why: "the store failed: boom" });
-        expect(await hostRecords(thrown, sealer).vouches.has(CHAIN, "alice", "tokens2", "shop")).toBe(false);
+        expect(await hostRecords(thrown, sealer).vouches.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
     });
     it("the frame goes: what was asked is answered as NOT answered (never absent, never a conflict), and so is what is asked after", async () => {
         const { rows, sealer } = await world();
@@ -496,15 +496,15 @@ describe("the store over a port (a host in a worker asks a frame)", () => {
         serveRows(server, rows);
         const remote = remoteRows(asker);
         const records = hostRecords(remote, sealer);
-        await records.vouches.put(CHAIN, "alice", "tokens2", "shop");
+        await records.vouches.put(CHAIN, "alice", "tokens", "shop");
         cut();
         const pending = [remote.read(["a".repeat(64)]), remote.batch([{ key: "a".repeat(64), value: null }])] as const;
-        const has = records.vouches.has(CHAIN, "alice", "tokens2", "shop");
+        const has = records.vouches.has(CHAIN, "alice", "tokens", "shop");
         remote.gone();
         expect(await pending[0]).toMatchObject({ ok: false });
         expect(await pending[1]).toMatchObject({ ok: false, conflict: false });
         expect(await has).toBe(false);
-        expect(await records.vouches.has(CHAIN, "alice", "tokens2", "shop")).toBe(false);
-        expect(await rejects(records.tables("alice").apply("tokens2", [put("A", "01", "aa")]))).toMatch(/^unavailable: /);
+        expect(await records.vouches.has(CHAIN, "alice", "tokens", "shop")).toBe(false);
+        expect(await rejects(records.tables("alice").apply("tokens", [put("A", "01", "aa")]))).toMatch(/^unavailable: /);
     });
 });

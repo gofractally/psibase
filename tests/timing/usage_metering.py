@@ -15,8 +15,8 @@ of the machine affects both alike:
 
   1. starts a fresh single-producer psinode in a temporary directory,
      listening on a loopback TCP port, with `usage-metering` on or off;
-  2. boots a chain (Minimal, Explorer, TokenUsers), gives `alice` a real
-     key and tokens, and logs her in;
+  2. boots a chain (Minimal, Explorer, TestUsers: `alice` and `bob` hold
+     token 1), gives `alice` a real key, and logs her in;
   3. runs psibase-load against it: signed transfers alice -> bob pushed
      anonymously, the same pushed with alice's login token, and a GET-only
      run of /common/tapos/head (--get-identities one: all connections are
@@ -120,7 +120,6 @@ def main():
                     '--manifest-path', os.path.join(SOURCE_DIR, 'rust', 'Cargo.toml'),
                     '--target-dir', os.path.join(build, 'rust')], check=True)
 
-    faucet = {"token_id": 1, "creditor": "faucet-tok", "amount": {"value": 1000000000}, "memo": ""}
     work = tempfile.mkdtemp(prefix='usage-metering-')
 
     def load(port, label, extra):
@@ -144,8 +143,7 @@ def main():
         node.start()
         results = []
         try:
-            node.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
-            node.push_action('alice', 'tokens', 'debit', faucet)
+            node.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
             node.wait(new_block())
             key = PrivateKey()
             AuthSig(node).set_key('alice', key)

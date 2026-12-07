@@ -77,6 +77,27 @@ interface types {
         /// Whether the signed-in user's balance covers it now.
         affordable: bool,
     }
+
+    /// What an account has to spend on resources, and where it is
+    /// (gofractally/psibase#2408). Amounts are decimals of the billing
+    /// token ("24.4150").
+    record fuel-balance {
+        /// The billing token (of the `tokens` service).
+        token: u32,
+        /// All of it: `credit` and `waiting` together.
+        total: string,
+        /// The account's credit with the billing service: what its
+        /// transactions are charged to. No token moves when it is spent.
+        credit: string,
+        /// What waits in the account's fuel escrow in the token service,
+        /// where fuel that is bought arrives. The billing service takes
+        /// it, all at once, into the credit when the credit runs low.
+        waiting: string,
+        /// The account's choice of billing events: 0, told as it happens
+        /// and nothing kept; 1, a record kept in the history as well,
+        /// which the account pays for; 2, not told at all.
+        billing-events: u8,
+    }
 }
 
 interface admin {
@@ -88,7 +109,7 @@ interface admin {
     /// Parameters:
     /// * `fee-receiver` - The account that will receive the billing fees. It
     ///   should accept the token, or its fees wait for it as pending transfers.
-    /// * `token-id` - The token (of the token service on `tokens2`) that
+    /// * `token-id` - The token (of the token service on `tokens`) that
     ///   resources are billed in
     init-billing: func(fee-receiver: string, token-id: u32) -> result<_, error>;
 
@@ -133,7 +154,20 @@ interface admin {
 
 interface billing {
     use host:types/types.{error};
-    use types.{fuel-quote};
+    use types.{fuel-quote, fuel-balance};
+
+    /// What the signed-in user has to spend on resources: its credit with
+    /// the billing service and what waits in its fuel escrow, each told.
+    /// None while billing has not been set up. For the pages that show an
+    /// account its own fuel (the wallet, the home page), not for any app.
+    fuel: func() -> result<option<fuel-balance>, error>;
+
+    /// The signed-in user's choice of billing events: 0, a live notice of
+    /// what each transaction cost and nothing kept (the default); 1, a
+    /// record of each kept in the history as well, which the user pays
+    /// for (for an account used from several devices, or one that needs
+    /// a record); 2, no notice at all.
+    set-billing-events: func(events: u8) -> result<_, error>;
 
     /// Fills the user's gas tank to its full capacity, allowing them to continue to transact
     /// on the server.

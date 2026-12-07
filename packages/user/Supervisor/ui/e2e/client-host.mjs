@@ -7,7 +7,7 @@
 // the node's `/common/common-lib.js` and use `clientPlugin()`, as any page
 // does. So the chain needs: the Supervisor package built with host/ and
 // `supervisor.wasm` in it, common-lib with client-plugin.ts, and
-// `/client-plugin.wasm` on the sites of tokens2 and symbol.
+// `/client-plugin.wasm` on the sites of tokens and symbol.
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
 //   node client-host.mjs <port> [name]
@@ -15,7 +15,7 @@
 // Every step asserts what it says and prints PASS or FAIL.
 //
 // ON A NETWORK THAT BILLS (a chain booted from the Genesis package, as
-// tools/tokens2-demo/demo-chain.sh boots one) it also proves what is SIGNED
+// tools/tokens-demo/demo-chain.sh boots one) it also proves what is SIGNED
 // when the account's fuel is below its auto-fill threshold, by reading the
 // transaction that is PUSHED (the body of the POST to /push_transaction,
 // unpacked here by a reader of its own, not the host's): see "FUEL" below.
@@ -252,7 +252,7 @@ const pushedClaims = (body) => {
     const proofs = items(body.subarray(4 + u32(body, 8)));
     return { claims, proofs };
 };
-/** tokens2's transfer(token_id, from, to, amount, memo, data, requireAck), from its packed arguments. */
+/** tokens's transfer(token_id, from, to, amount, memo, data, flags, terms), from its packed arguments. */
 const transferArgs = (d) => {
     const at = (i) => 4 + u32(d, 8 + 4 * i); // from, to, amount, memo, data
     const address = (from, to) => {
@@ -266,7 +266,8 @@ const transferArgs = (d) => {
         amount: u64(d, at(2) + 1),
         memo: d.subarray(at(3), at(4)).toString("utf8"),
         data: d.subarray(at(4)),
-        requireAck: d[28] !== 0,
+        flags: d[28],
+        terms: d[29],
     };
 };
 // An account's name as the chain's number (rust/psibase_names; the same arithmetic as the chain's).
@@ -294,7 +295,7 @@ const accountNumber = (name) => {
 };
 // Method numbers as the Rust type gave them (src/host/transaction.fixture.json).
 const METHOD = { transfer: 885881747009n, refresh_res: 67632748937170514n };
-const SERVICES = Object.fromEntries(["tokens2", "vserver", "symbol", "transact", "accounts", "auth-sig"].map((name) => [accountNumber(name), name]));
+const SERVICES = Object.fromEntries(["tokens", "vserver", "symbol", "transact", "accounts", "auth-sig"].map((name) => [accountNumber(name), name]));
 /** Every transaction pushed by any page, frame or worker of this browser, in order. */
 const pushes = [];
 context.on("request", (request) => {
@@ -335,10 +336,10 @@ context.on("response", (response) => {
 const told = (a, user) => {
     const service = SERVICES[a.service] ?? `service#${a.service}`;
     const method = Object.entries(METHOD).find(([, n]) => n === a.method)?.[0] ?? `method#${a.method}`;
-    if (service !== "tokens2" || method !== "transfer") return `${service}.${method}`;
+    if (service !== "tokens" || method !== "transfer") return `${service}.${method}`;
     const t = transferArgs(a.data);
-    const fuel = t.to.trustee === accountNumber("vserver") && t.to.beneficiary === accountNumber(user) && t.to.kind === 2;
-    return `tokens2.transfer(${fuel ? `to ${user}'s own fuel` : "to another account"}, ${t.amount} units, memo "${t.memo}")`;
+    const fuel = t.to.trustee === accountNumber("vserver") && t.to.beneficiary === accountNumber(user) && t.to.kind === 31;
+    return `tokens.transfer(${fuel ? `to ${user}'s own fuel` : "to another account"}, ${t.amount} units, memo "${t.memo}")`;
 };
 
 let failed = 0;
@@ -405,7 +406,7 @@ const legacyPluginRequests = () => requests.filter((u) => /\/plugin\.wasm|\/[a-z
 await step(`${A}: an account made in the browser with a passkey`, async () => {
     // Sign-up on this branch: the provider first, then the username,
     // then its passkey on the vault's page (sign-in/signup.ts).
-    await page.goto(`https://tokens2.${root}/`);
+    await page.goto(`https://tokens.${root}/`);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 60000 });
     await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
     // The sign-up service's own pages (gofractally/psibase#2390): the ways it offers, its provider, then the name.
@@ -418,7 +419,7 @@ await step(`${A}: an account made in the browser with a passkey`, async () => {
     if ((await page.inputValue("#name")) !== A) await page.fill("#name", A);
     await page.waitForSelector("#create:not([disabled])", { timeout: 30000 });
     await page.click("#create");
-    await page.waitForURL((u) => u.host === `tokens2.${root}` && u.pathname === "/", { timeout: 60000 });
+    await page.waitForURL((u) => u.host === `tokens.${root}` && u.pathname === "/", { timeout: 60000 });
     await page.waitForTimeout(1500);
 });
 
@@ -428,7 +429,7 @@ const legacyBundleRequests = () => requests.filter((u) => /\/assets\/(main|super
 
 await step("a page that only uses clientPlugin() gets the HOST-ONLY frame: live as the user with none of the legacy supervisor loaded (the token is read directly from the key store's record)", async () => {
     requests.length = 0;
-    await harness("tokens2");
+    await harness("tokens");
     const state = await page.evaluate(() => window.live());
     expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
     const frames = await frameList();
@@ -439,13 +440,32 @@ await step("a page that only uses clientPlugin() gets the HOST-ONLY frame: live 
     return `${requests.length} requests by the page and its frame, 0 of the legacy supervisor's`;
 });
 
-await step("a page of tokens2 reaches its client plugin: the state is live, as the user", async () => {
-    await harness("tokens2");
+await step("a page of tokens reaches its client plugin: the state is live, as the user", async () => {
+    await harness("tokens");
     const state = await page.evaluate(() => window.live());
     expect(state.status === "live", `the state is ${JSON.stringify(state)}`);
-    expect(state.user === A && state.service === "tokens2", `it is ${state.user} at ${state.service}`);
+    expect(state.user === A && state.service === "tokens", `it is ${state.user} at ${state.service}`);
     expect(state.session > 0, "no session number");
     return `session ${state.session}`;
+});
+
+// A SIGN-UP ACCEPTS NOTHING FOR THE ACCOUNT (gofractally/psibase#2404): its
+// 100.0000 PSI wait, held by genesis, and its own balance is 0 until the
+// user accepts PSI and claims them. Here the user does so with the wallet
+// plugin's own command (`accept`: the acceptance of the token and the claim,
+// one transaction), which is this harness's hand; Tokens/ui/e2e/wallet.mjs
+// walks the same on the wallet's page. NOT RUN since the welcome waits.
+await step("a new account has no PSI of its own: 100.0000 waits from genesis; the user accepts PSI and claims it through the wallet's plugin, and takes PSI in automatically from then on", async () => {
+    const before = await page.evaluate(() => window.plugin.call("balances", window.page1));
+    const own = before.edges.find((e) => e.node.token.id === 1)?.node;
+    expect(!own || /^0(\.0+)?$/.test(own.amount), `PSI is ${own?.amount} before anything was accepted`);
+    await page.waitForFunction(async () => (await window.plugin.call("waiting", window.page1)).edges.some((e) => e.node.incoming && e.node.creditor === "genesis"), null, { timeout: 30000, polling: 500 });
+    const waits = (await page.evaluate(() => window.plugin.call("waiting", window.page1))).edges.map((e) => e.node).filter((n) => n.incoming && n.creditor === "genesis");
+    expect(waits.length === 1 && waits[0].amount === "100.0000" && waits[0].memo === "Welcome", `what waits from genesis is ${JSON.stringify(waits)}`);
+    await page.evaluate((w) => window.plugin.call("accept", { token: w.token_id, creditor: "genesis", tag: w.tag, memo: "" }), waits[0]);
+    await page.evaluate(() => window.plugin.call("set_token_state", { token: 1, state: "accept" }));
+    await page.waitForFunction(async () => (await window.plugin.call("balances", window.page1)).edges.find((e) => e.node.token.id === 1)?.node.amount === "100.0000", null, { timeout: 30000, polling: 500 });
+    return "100.0000 PSI claimed";
 });
 
 await step("balances: 100.0000 PSI, read at a block, from the plugin", async () => {
@@ -587,7 +607,7 @@ const reloadedAfterWrite = async (expected) => {
     const record = await supFrame().evaluate((name) => window.localStorage.getItem(name), `psibase-client-host-floor:${await page.evaluate(async () => (await fetch("/common/chainid")).json())}:${A}`);
     expect(JSON.parse(record ?? "{}").floor === receipt.block, `the record of the last transaction's block is ${record}, the receipt names block ${receipt.block}`);
     // At once: nothing is waited for between the receipt and the navigation.
-    await harness("tokens2");
+    await harness("tokens");
     const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
     const state = await page.evaluate(() => window.live());
     expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
@@ -611,7 +631,7 @@ await step("the same with the host IN THE FRAME (no SharedWorker: every reload e
             return supFrame()?.url() ?? "no frame of the supervisor's";
         };
         const inFrame = (address) => address.startsWith("https://") && new URL(address).search === "?host=frame";
-        await harness("tokens2");
+        await harness("tokens");
         const first = await frameAddress();
         expect(inFrame(first), `the supervisor's frame is at ${first}`);
         await page.evaluate(() => window.live());
@@ -624,7 +644,7 @@ await step("the same with the host IN THE FRAME (no SharedWorker: every reload e
 
 await step("loaded again, the page is live as the user and answered (the token is read from the key store each start: nothing of it is at rest)", async () => {
     requests.length = 0;
-    await harness("tokens2");
+    await harness("tokens");
     const state = await page.evaluate(() => window.live());
     expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
     await page.evaluate(() => window.plugin.call("balances", window.page1));
@@ -648,7 +668,7 @@ await step("a second tab of the same user is served by the SAME host: one sessio
     const other = await context.newPage();
     watch(other);
     requests.length = 0;
-    await harness("tokens2", other);
+    await harness("tokens", other);
     const [mine, theirs] = [await page.evaluate(() => window.live()), await other.evaluate(() => window.live())];
     await other.evaluate(() => window.plugin.call("balances", window.page1));
     // The host already has the user's token: the second tab reads no key
@@ -679,7 +699,7 @@ await step("a tab that JOINS a live host right after a write in another tab read
     const other = await context.newPage();
     watch(other);
     try {
-        await harness("tokens2", other);
+        await harness("tokens", other);
         const got = await other.evaluate(() => window.plugin.call("balances", window.page1));
         const theirs = await other.evaluate(() => window.live());
         expect(theirs.session === mine.session, `two hosts: sessions ${mine.session} and ${theirs.session}`);
@@ -744,8 +764,8 @@ await step("clearHostState() clears the host's record of standing permissions: o
         await other.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
         const chain = (await (await other.request.get(`https://${root}/common/chainid`)).text()).replace(/"/g, "");
         const keys = [
-            [chain, A, "tokens2", "shop"],
-            [chain, A, "tokens2", "market"],
+            [chain, A, "tokens", "shop"],
+            [chain, A, "tokens", "market"],
             [chain, A, "symbol", "shop"],
             [chain, "somebody", "symbol", "market"],
         ];
@@ -772,7 +792,7 @@ await step("clearHostState() clears the host's record of standing permissions: o
         // One app: what involves it goes, as the service that vouched or as the app vouched for.
         await other.evaluate(() => window.clearHostState("shop"));
         const afterOne = await rows([]);
-        expect(JSON.stringify(afterOne.sort()) === JSON.stringify([`${A} tokens2 market`, "somebody symbol market"].sort()), `after clearHostState("shop") the records are ${JSON.stringify(afterOne)}`);
+        expect(JSON.stringify(afterOne.sort()) === JSON.stringify([`${A} tokens market`, "somebody symbol market"].sort()), `after clearHostState("shop") the records are ${JSON.stringify(afterOne)}`);
         await other.evaluate(() => window.clearHostState());
         const afterAll = await rows([]);
         expect(afterAll.length === 0, `after clearHostState() the records are ${JSON.stringify(afterAll)}`);
@@ -782,7 +802,7 @@ await step("clearHostState() clears the host's record of standing permissions: o
     }
 });
 
-await step("a page of another app reaches that app's plugin, not tokens2's", async () => {
+await step("a page of another app reaches that app's plugin, not tokens's", async () => {
     await harness("symbol");
     const state = await page.evaluate(() => window.live());
     expect(state.service === "symbol", `it is at ${state.service}`);
@@ -790,7 +810,7 @@ await step("a page of another app reaches that app's plugin, not tokens2's", asy
         const a = await window.plugin.attempt("balances", window.page1);
         return a.ok ? "ok" : `${a.error.source}/${a.error.code}`;
     });
-    expect(r !== "ok", "symbol's page was answered tokens2's balances");
+    expect(r !== "ok", "symbol's page was answered tokens's balances");
     return r;
 });
 
@@ -814,7 +834,7 @@ await step("an app with no client plugin: the state says so and a call is `unava
 
 await step("a supervisor with no host-only frame (what answers at host.html loads and says nothing, as an address that is not there does): the page uses the legacy frame and is answered", async () => {
     await hostFrame("absent", async () => {
-        await harness("tokens2");
+        await harness("tokens");
         const state = await page.evaluate(() => window.live());
         expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
         const frames = await frameList();
@@ -827,7 +847,7 @@ await step("a supervisor with no host-only frame (what answers at host.html load
 await step("a host-only frame that speaks other messages: the same, at once", async () => {
     return hostFrame("other-protocol", async () => {
         const began = Date.now();
-        await harness("tokens2");
+        await harness("tokens");
         const state = await page.evaluate(() => window.live());
         expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
         const frames = await frameList();
@@ -841,7 +861,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     // legacy page has been seen to keep its tab from navigating on for 30 s and more.)
     const wallet = await context.newPage();
     try {
-        await wallet.goto(`https://tokens2.${root}/`);
+        await wallet.goto(`https://tokens.${root}/`);
         await wallet.waitForFunction(() => /98\.[05]/.test(document.body.innerText), null, { timeout: 60000 });
     } finally {
         await wallet.close();
@@ -857,12 +877,12 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
 {
     const SIGN_IN_PAGE = `https://supervisor.${root}/sign-in.html`;
     const VSERVER = accountNumber("vserver");
-    const TOKENS2 = accountNumber("tokens2");
+    const TOKENS = accountNumber("tokens");
     const ME = accountNumber(A);
     const isRefill = (a) => {
-        if (a.service !== TOKENS2 || a.method !== METHOD.transfer) return false;
+        if (a.service !== TOKENS || a.method !== METHOD.transfer) return false;
         const t = transferArgs(a.data);
-        return t.to.trustee === VSERVER && t.to.beneficiary === ME && t.to.kind === 2;
+        return t.to.trustee === VSERVER && t.to.beneficiary === ME && t.to.kind === 31;
     };
     const isRefresh = (a) => a.service === VSERVER && a.method === METHOD.refresh_res;
     /** Runs `act` and answers the transactions pushed meanwhile, once the node has answered each. */
@@ -902,11 +922,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     const hostSend = (memo) =>
         pushedBy(() => page.evaluate((memo) => window.plugin.call("send", { token: 1, to: "prod", amount: "0.1000", memo, require_ack: false }), memo));
     const legacySend = async (memo) => {
-        await page.goto(`https://tokens2.${root}${LEGACY_HARNESS_PATH}`);
+        await page.goto(`https://tokens.${root}${LEGACY_HARNESS_PATH}`);
         await page.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
         return pushedBy(() =>
             page.evaluate(
-                (memo) => window.legacy("tokens2", "transfer", "send", [1, "prod", "0.1000", memo, false]),
+                (memo) => window.legacy("tokens", "transfer", "send", [1, "prod", "0.1000", memo, false]),
                 memo,
             ),
         );
@@ -958,7 +978,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
 
             await step("FUEL (a): with fuel below the threshold, a page's own transaction through the host is signed with EXACTLY the two pinned fuel actions and then the page's action, and applies", async () => {
                 const low = await fuelNow();
-                await harness("tokens2");
+                await harness("tokens");
                 await page.evaluate(() => window.live());
                 const psi = async () => (await page.evaluate(() => window.plugin.call("balances", window.page1))).edges.find((e) => e.node.token.id === 1)?.node.amount;
                 const had = await psi();
@@ -968,18 +988,18 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 const actions = sent[0].actions;
                 expect(actions.length === 3, `the pushed transaction has ${actions.length} actions: ${words(sent)}`);
                 expect(actions.every((a) => a.sender === ME), "an action is sent by another account");
-                // 1. tokens2.transfer from the user's own balance into the user's own fuel, as the check pins it.
+                // 1. tokens.transfer from the user's own balance into the user's own fuel, as the check pins it.
                 const refill = transferArgs(actions[0].data);
-                expect(actions[0].service === TOKENS2 && actions[0].method === METHOD.transfer, `the first action is ${told(actions[0], A)}`);
+                expect(actions[0].service === TOKENS && actions[0].method === METHOD.transfer, `the first action is ${told(actions[0], A)}`);
                 expect(refill.from.trustee === ME && refill.from.beneficiary === ME && refill.from.kind === 0 && refill.from.tag === "", `it is not from the user's own balance: ${JSON.stringify(refill.from, (_, v) => (typeof v === "bigint" ? String(v) : v))}`);
-                expect(refill.to.trustee === VSERVER && refill.to.beneficiary === ME && refill.to.kind === 2 && refill.to.tag === "", "it is not to the user's own fuel");
-                expect(refill.token === low.token && refill.memo === "Refilling resource buffer" && refill.data.length === 0 && refill.requireAck === false, `the refill is ${told(actions[0], A)}, token ${refill.token}`);
+                expect(refill.to.trustee === VSERVER && refill.to.beneficiary === ME && refill.to.kind === 31 && refill.to.tag === "", "it is not to the user's own fuel");
+                expect(refill.token === low.token && refill.memo === "Refilling resource buffer" && refill.data.length === 0 && refill.flags === 0, `the refill is ${told(actions[0], A)}, token ${refill.token}`);
                 expect(refill.amount > 0n && refill.amount <= BigInt(low.capacity), `the refill of ${refill.amount} is not within the capacity ${low.capacity}`);
                 // 2. vserver.refresh_res with no arguments: the one byte 00.
                 expect(isRefresh(actions[1]) && actions[1].data.length === 1 && actions[1].data[0] === 0, `the second action is ${told(actions[1], A)} with ${actions[1].data.toString("hex")}`);
-                // 3. the page's own action: tokens2.transfer to another account.
+                // 3. the page's own action: tokens.transfer to another account.
                 const send = transferArgs(actions[2].data);
-                expect(actions[2].service === TOKENS2 && actions[2].method === METHOD.transfer && !isRefill(actions[2]) && send.memo === "with a refill" && send.amount === 1000n, `the third action is ${told(actions[2], A)}`);
+                expect(actions[2].service === TOKENS && actions[2].method === METHOD.transfer && !isRefill(actions[2]) && send.memo === "with a refill" && send.amount === 1000n, `the third action is ${told(actions[2], A)}`);
                 expect(applied(sent[0]), `the node answered ${sent[0].status}: ${JSON.stringify(sent[0].error)}`);
                 // It applied: the balance is less by what was sent and by what went into the fuel.
                 const units = (text) => BigInt(text.replace(".", ""));
@@ -1008,7 +1028,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(sent.length === 1 && applied(sent[0]), `pushed ${sent.length}: ${JSON.stringify(sent.map((p) => [p.status, p.error]))}`);
                 const actions = sent[0].actions;
                 expect(actions.filter(isRefill).length === 1 && actions.filter(isRefresh).length === 1, `the legacy transaction has no refill: ${words(sent)}`);
-                expect(actions.some((a) => a.service === TOKENS2 && !isRefill(a) && transferArgs(a.data).memo === "legacy, with its refill"), `the legacy transaction has no send: ${words(sent)}`);
+                expect(actions.some((a) => a.service === TOKENS && !isRefill(a) && transferArgs(a.data).memo === "legacy, with its refill"), `the legacy transaction has no send: ${words(sent)}`);
                 await resourcesPage();
                 const now = await fuelNow();
                 expect(BigInt(now.balance) > BigInt(low.balance), `the fuel did not rise: ${low.balance} -> ${now.balance}`);
@@ -1024,7 +1044,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(setting.length === 1 && setting[0].actions.length === 1, `the setting's transaction is ${words(setting)}`);
                 const low = await fuelNow();
                 expect(low.threshold_percent === 0 && BigInt(low.balance) * 100n < BigInt(low.capacity) * 60n, `the setting is ${JSON.stringify(low)}`);
-                await harness("tokens2");
+                await harness("tokens");
                 await page.evaluate(() => window.live());
                 const host = await hostSend("no auto-fill");
                 expect(host.result.ok, `the send failed: ${host.result.error}`);
@@ -1057,7 +1077,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     // so the shop is clpsi's test plugin (rust/clpsi/tests/echo-plugin: its
     // `shop_*` methods call the wallet's `pay`), served as the
     // `/client-plugin.wasm` of a throwaway app account this script makes as
-    // tools/tokens2-demo/store.sh makes one. It needs the node's own client
+    // tools/tokens-demo/store.sh makes one. It needs the node's own client
     // and that plugin built:
     //   cargo build --release --target wasm32-unknown-unknown \
     //       --manifest-path rust/clpsi/tests/echo-plugin/Cargo.toml --target-dir <dir>
@@ -1114,7 +1134,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                     }),
                 remove,
             );
-        const RECORD = `${A} tokens2 ${SHOP}`;
+        const RECORD = `${A} tokens ${SHOP}`;
         const walletTab = await context.newPage();
         const shopTab = await context.newPage();
         watch(walletTab);
@@ -1145,11 +1165,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 ),
             );
         /** The id in the wallet's refusal "the user has to decide": 128 random bits, hex. */
-        const idOf = (result) => /needs-user: tokens2 ([0-9a-f]{32}): /.exec(String(result.error))?.[1];
+        const idOf = (result) => /needs-user: tokens ([0-9a-f]{32}): /.exec(String(result.error))?.[1];
         /** The payment in a pushed transaction: the wallet's transfer from the user's own balance to the shop's. */
         const payment = (sent) => {
             const rest = sent[0].actions.filter((a) => !isRefill(a) && !isRefresh(a));
-            if (rest.length !== 1 || rest[0].service !== TOKENS2 || rest[0].method !== METHOD.transfer || rest[0].sender !== ME) return undefined;
+            if (rest.length !== 1 || rest[0].service !== TOKENS || rest[0].method !== METHOD.transfer || rest[0].sender !== ME) return undefined;
             const t = transferArgs(rest[0].data);
             return t.from.trustee === ME && t.from.beneficiary === ME && t.from.kind === 0 && t.to.trustee === SHOP_N && t.to.beneficiary === SHOP_N && t.to.kind === 0 ? t : undefined;
         };
@@ -1175,11 +1195,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             } catch (e) {
                 throw new Error(`${app} could not be funded (was the chain booted by demo-chain.sh?): ${String(e.stderr ?? e).slice(0, 300)}`);
             }
-            // Its page's files are paid from its own fuel: more of it, from the treasury (as tools/tokens2-demo/fuel.sh).
+            // Its page's files are paid from its own fuel: more of it, from the treasury (as tools/tokens-demo/fuel.sh).
             const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
             const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
-            const fuel = { trustee: "vserver", beneficiary: app, kind: 2, tag: "" };
-            P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: own, to: fuel, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", requireAck: false } }]));
+            const fuel = { trustee: "vserver", beneficiary: app, kind: 31, tag: "" };
+            P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own, to: fuel, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
             P(["upload", "-S", app, "-t", "application/wasm", shopPlugin, "/client-plugin.wasm"]);
             const served = await context.request.get(`https://${app}.${root}/client-plugin.wasm`);
             // (A network that lets nobody in unidentified answers 401 to a request with no token: the file is there.)
@@ -1194,7 +1214,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
 
             await step(`STANDING: ${A} is entered at the shop too, and the wallet's own page and the shop's page are open (one host: the wallet's plugin is loaded because its page is open)`, async () => {
                 await enter(SHOP, HARNESS_PATH);
-                await harness("tokens2", walletTab);
+                await harness("tokens", walletTab);
                 await harness(SHOP, shopTab);
                 const [wallet, shop] = [await walletTab.evaluate(() => window.live()), await shopTab.evaluate(() => window.live())];
                 expect(wallet.status === "live" && wallet.user === A, `the wallet's page is ${JSON.stringify(wallet)}`);
@@ -1230,7 +1250,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             });
 
             await step("STANDING: the HOST's record is what counts: with it removed (the wallet's plugin still holds the permission) the payment is refused where it is signed, and nothing is pushed", async () => {
-                const rows = await vouches([chain, A, "tokens2", SHOP]);
+                const rows = await vouches([chain, A, "tokens", SHOP]);
                 expect(!rows.includes(RECORD), "the record could not be removed");
                 const { result, sent } = await charge("with no record of the host");
                 expect(!result.ok && /holds no standing permission the host saw/.test(result.error), `the payment ${result.ok ? "was applied" : `failed with: ${said(result)}`}`);
@@ -1243,7 +1263,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
 
             await step("STANDING: with the WALLET logged out in this browser (one app's log-out; the shop stays entered) the payment is refused: a kept grant needs its app's session", async () => {
                 await page.bringToFront();
-                await page.goto(`${SIGN_IN_PAGE}?step=account&intent=guest&app=tokens2&path=${encodeURIComponent("/")}`);
+                await page.goto(`${SIGN_IN_PAGE}?step=account&intent=guest&app=tokens&path=${encodeURIComponent("/")}`);
                 // (The address only asks: the press logs out. sign-in/main.ts `intent=guest`.)
                 await page.click("#leave-go", { timeout: 30000 });
                 walletLoggedOut = true;
@@ -1255,7 +1275,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(sent.length === 0, `a transaction was pushed: ${words(sent)}`);
                 const why = said(result);
                 // Entered again, as before.
-                await enter("tokens2", HARNESS_PATH);
+                await enter("tokens", HARNESS_PATH);
                 walletLoggedOut = false;
                 await walletTab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 });
                 expect(/not-signed-in|not entered as/.test(result.error), `it was refused, but with: ${why}`);
@@ -1303,19 +1323,19 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return why;
             });
 
-            await step("VOUCH: what the shop's plugin CAN say from its own page is about its OWN service (vouch_as of the wallet: [user, shop, tokens2]): no record whose service is tokens2 appears, and the shop's payment is still refused", async () => {
+            await step("VOUCH: what the shop's plugin CAN say from its own page is about its OWN service (vouch_as of the wallet: [user, shop, tokens]): no record whose service is tokens appears, and the shop's payment is still refused", async () => {
                 const before = await vouches();
-                const [accepted, why] = pair(await shopTab.evaluate(() => window.plugin.call("vouch_as", { app: "tokens2" })));
+                const [accepted, why] = pair(await shopTab.evaluate(() => window.plugin.call("vouch_as", { app: "tokens" })));
                 const rows = await vouches();
-                const own = `${A} ${SHOP} tokens2`;
+                const own = `${A} ${SHOP} tokens`;
                 expect(accepted && rows.includes(own), `the vouch was ${accepted ? "taken" : `refused (${why})`}; the host's records are ${JSON.stringify(rows)}`);
                 const added = rows.filter((r) => !before.includes(r));
                 expect(added.length === 1 && added[0] === own, `records added: ${JSON.stringify(added)}`);
-                expect(!rows.some((r) => r.startsWith(`${A} tokens2 `)), `a record of the WALLET's service appeared: ${JSON.stringify(rows)}`);
+                expect(!rows.some((r) => r.startsWith(`${A} tokens `)), `a record of the WALLET's service appeared: ${JSON.stringify(rows)}`);
                 const { result, sent } = await charge("after the shop vouched for itself");
                 expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
                 // (Removed: the steps after this one expect no record.)
-                await vouches([chain, A, SHOP, "tokens2"]);
+                await vouches([chain, A, SHOP, "tokens"]);
                 return `the one record added: [${own}]; the payment: ${said(result)}`;
             });
 
@@ -1431,11 +1451,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // Every tab on a page of the wallet leaves it (this step's own tab is opened again below).
                 const left = [];
                 for (const tab of context.pages()) {
-                    if (new URL(tab.url()).host !== `tokens2.${root}`) continue;
+                    if (new URL(tab.url()).host !== `tokens.${root}`) continue;
                     left.push([tab, tab.url()]);
                     await tab.goto("about:blank");
                 }
-                expect(left.length >= 1 && !context.pages().some((tab) => tab.url().startsWith(`https://tokens2.${root}`)), `the pages of the wallet that were open: ${JSON.stringify(left.map(([, url]) => url))}`);
+                expect(left.length >= 1 && !context.pages().some((tab) => tab.url().startsWith(`https://tokens.${root}`)), `the pages of the wallet that were open: ${JSON.stringify(left.map(([, url]) => url))}`);
                 const { result, sent, took } = await buy("0.3500", "with no page of the wallet open").finally(async () => {
                     // (Each tab goes back to where it was, whatever came of the call: the steps after this one find them there.)
                     for (const [tab, url] of left) if (tab !== walletTab) await go(tab, url).catch(() => undefined);
@@ -1445,7 +1465,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(took < AT_ONCE_MS, `the refusal came after ${took} ms`);
                 expect(sent.length === 0, `a transaction was pushed: ${words(sent)}`);
                 expect(id !== firstRequest, "another purchase was given the first one's id");
-                await harness("tokens2", walletTab);
+                await harness("tokens", walletTab);
                 const wallet = await walletTab.evaluate(() => window.live());
                 expect(wallet.status === "live" && wallet.user === A, `the wallet's page is ${JSON.stringify(wallet)}`);
                 const record = await waiting(walletTab, id);
@@ -1505,8 +1525,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                     // signs with no key). On a chain that bills, its sender pays: fuel for it from the treasury first, as the shop got.
                     const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
                     const treasury = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
-                    const fuel = { trustee: "vserver", beneficiary: "setcode", kind: 2, tag: "" };
-                    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens2", method: "transfer", data: { token_id: token, from: treasury, to: fuel, amount: { value: 5000000 }, memo: "fuel from the treasury", data: "", requireAck: false } }]));
+                    const fuel = { trustee: "vserver", beneficiary: "setcode", kind: 31, tag: "" };
+                    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: treasury, to: fuel, amount: { value: 5000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
                     P(["push", "-"], JSON.stringify([{ sender: "setcode", service: "setcode", method: "setFlags", data: { service: SHOP, flags: IS_VERIFY } }]));
                 }
                 const { result, sent } = await prove(SHOP, CLAIM, PROOF);
@@ -1546,7 +1566,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             await step("EVIDENCE: a verify service that is not the app's by the chain (the wallet's account), one of the chain's key verifiers, and a claim out of bounds are refused, and NOTHING is pushed", async () => {
                 const refused = [];
                 for (const [verify, claim, why] of [
-                    ["tokens2", "c0ffee", /tokens2 is not a verify service of/],
+                    ["tokens", "c0ffee", /tokens is not a verify service of/],
                     ["verify-sig", "c0ffee", /checks the signatures of accounts/],
                     [SHOP, "", /a claim is 1 to 64 bytes|claim/],
                     [SHOP, "00".repeat(65), /a claim is 1 to 64 bytes|claim/],
@@ -1561,7 +1581,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             // ------------------------------------------------------------------
             // APPROVE: the wallet's approval page, /approve.html, against the real wallet plugin and this host.
             //
-            // WHOSE: these steps are the wallet's page's (packages/user/Tokens2/ui: approve.html and src/approve/),
+            // WHOSE: these steps are the wallet's page's (packages/user/Tokens/ui: approve.html and src/approve/),
             // kept here because they need exactly this harness: the passkey, the shop on the chain, `pushedBy`.
             // They use this script's helpers and declare nothing outside their own block.
             //
@@ -1574,20 +1594,20 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             // asker's page sends the browser to the wallet's page with the id and the user, the user decides
             // there, the page goes back to the path the asker named, and the shop asks again.
             //
-            // Skipped, with a NOTE, when this chain's wallet does not serve the page (an older Tokens2 package).
+            // Skipped, with a NOTE, when this chain's wallet does not serve the page (an older Tokens package).
             const approvePage = await context.request
-                .get(`https://tokens2.${root}/approve.html`)
+                .get(`https://tokens.${root}/approve.html`)
                 .then(async (r) => ({ status: r.status(), served: r.status() === 200 && (await r.text()).includes('data-testid="approve-yes"') }), (e) => ({ status: String(e.message).slice(0, 80), served: false }));
             if (!approvePage.served)
-                console.log(`     NOTE APPROVE: this chain's wallet did not serve its approval page to this browser (/approve.html answered ${approvePage.status}; a Tokens2 package from before the page has none): the APPROVE steps are SKIPPED`);
+                console.log(`     NOTE APPROVE: this chain's wallet did not serve its approval page to this browser (/approve.html answered ${approvePage.status}; a Tokens package from before the page has none): the APPROVE steps are SKIPPED`);
             else
             {
                 const BACK = `${HARNESS_PATH}?from=approve`;
                 const buy = (memo, more = {}) => ({ token: 1, amount: "0.2500", to: "prod", memo, method: "anything", data: "", standing: false, back: BACK, ...more });
                 const within = (promise, ms, what) => Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error(`${what}: no answer in ${ms / 1000} s`)), ms))]);
                 const ask = (tab, args) => pushedBy(() => within(tab.evaluate((args) => window.plugin.call("shop_buy", args), args), 45000, "shop_buy"));
-                const idOf = (result) => /needs-user: tokens2 ([0-9a-f]{32})/.exec(String(result.error))?.[1];
-                const approveUrl = (id, user) => `https://tokens2.${root}/approve.html?request=${id}${user ? `&user=${user}` : ""}`;
+                const idOf = (result) => /needs-user: tokens ([0-9a-f]{32})/.exec(String(result.error))?.[1];
+                const approveUrl = (id, user) => `https://tokens.${root}/approve.html?request=${id}${user ? `&user=${user}` : ""}`;
                 const shown = async (tab) => (await tab.locator("main").innerText()).replace(/\s+/g, " ").trim();
                 const settled = (tab) => tab.waitForFunction(() => document.getElementById("wait")?.hidden === true, null, { timeout: 45000 });
                 /** What the wallet's OWN view is answered for an id: the record, or the failure's words. */
@@ -1609,7 +1629,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // These steps ask with NO page of the wallet open, as a person coming from a shop usually is: the wallet's
                 // harness page is taken away before each NEW request. The last step asks with one open.
                 const walletAway = () => walletTab.goto("about:blank");
-                const walletHere = () => harness("tokens2", walletTab);
+                const walletHere = () => harness("tokens", walletTab);
                 let id, tab, before;
                 try {
                     await step("APPROVE: the shop asks the wallet for a payment nothing covers: it is told needs-user with the request's id, and nothing is pushed", async () => {
@@ -1773,7 +1793,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             }
         } finally {
             // (A step failed while the wallet was logged out: the steps after these need it entered.)
-            if (walletLoggedOut) await enter("tokens2", HARNESS_PATH).catch((e) => console.log(`     the wallet could not be entered again: ${String(e.message).slice(0, 200)}`));
+            if (walletLoggedOut) await enter("tokens", HARNESS_PATH).catch((e) => console.log(`     the wallet could not be entered again: ${String(e.message).slice(0, 200)}`));
             await Promise.all([sup, walletTab, shopTab, otherTab].map((p) => p?.close().catch(() => undefined)));
         }
     }
@@ -1786,12 +1806,12 @@ const B = `hosb${rand()}`;
 const SIGN_IN = `https://supervisor.${root}/sign-in.html`;
 const sessionOf = (p = page) => p.evaluate(() => window.plugin.session());
 const notAnswered = () => log.filter((l) => /the session is not answered here/.test(l));
-const onTokens2 = (p) => p.waitForURL((u) => u.host === `tokens2.${root}` && u.pathname === "/", { timeout: 60000 });
+const onTokens = (p) => p.waitForURL((u) => u.host === `tokens.${root}` && u.pathname === "/", { timeout: 60000 });
 /** The page's state says `user`, and it is no longer starting. */
 const enteredAs = (user, p = page) =>
     p.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status !== "starting" && window.plugin.state().session !== 0, user, { timeout: 30000 });
 const legacyAnswers = async (p) => {
-    await p.goto(`https://tokens2.${root}${LEGACY_HARNESS_PATH}`);
+    await p.goto(`https://tokens.${root}${LEGACY_HARNESS_PATH}`);
     await p.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
     return p.evaluate(async () => ({ user: (await window.accounts("api", "getCurrentUser")) ?? null, accounts: await window.accounts("activeApp", "getConnectedAccounts") }));
 };
@@ -1805,7 +1825,7 @@ const otherLoadedLegacy = () => otherRequests.filter((u) => /\/assets\/(main|sup
 await step("session(): who the app is entered as and the accounts connected to it, answered by the host-only frame with none of the legacy supervisor loaded; the same as the legacy calls answer", async () => {
     requests.length = 0;
     log.length = 0;
-    await harness("tokens2");
+    await harness("tokens");
     await page.evaluate(() => window.live());
     const session = await sessionOf();
     expect(JSON.stringify(session) === JSON.stringify({ user: A, accounts: [A] }), `session() is ${JSON.stringify(session)}`);
@@ -1835,21 +1855,21 @@ await step("account.links: the addresses of the rounds, for this page's own app"
         return { switchTo: u.switchTo(b, "/"), connect: u.switchTo(undefined, "/"), logOut: u.signOut(), manage: u.manage("/"), profile: u.profile() };
     }, B);
     const want = {
-        switchTo: `${SIGN_IN}?step=account&switch=${B}&app=tokens2&path=%2F`,
-        connect: `${SIGN_IN}?step=account&app=tokens2&path=%2F`,
-        logOut: `${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`,
-        manage: `${SIGN_IN}?step=manage&app=tokens2&path=%2F`,
-        profile: `https://homepage.${root}/?account=profile`,
+        switchTo: `${SIGN_IN}?step=account&switch=${B}&app=tokens&path=%2F`,
+        connect: `${SIGN_IN}?step=account&app=tokens&path=%2F`,
+        logOut: `${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F`,
+        manage: `${SIGN_IN}?step=manage&app=tokens&path=%2F`,
+        profile: `https://profiles.${root}/`,
     };
     expect(JSON.stringify(urls) === JSON.stringify(want), `they are ${JSON.stringify(urls)}`);
 });
 
 // From here the page that is WATCHED is in the second tab, and the first tab is where the visitor
 // acts (it has the passkey: the virtual authenticator is the first tab's).
-await step("the watched page: a host-only page of tokens2 in the second tab", async () => {
+await step("the watched page: a host-only page of tokens in the second tab", async () => {
     otherRequests.length = 0;
     log.length = 0;
-    await harness("tokens2", other);
+    await harness("tokens", other);
     const state = await other.evaluate(() => window.live());
     expect(state.status === "live" && state.user === A, `the state is ${JSON.stringify(state)}`);
 });
@@ -1861,7 +1881,7 @@ await step(`another account (${B}) is made and entered in ANOTHER tab: this tab'
     await page.bringToFront();
     // (A second account of the same visitor, made through the sign-up service as every account is: an account is no
     // longer made BY another. The accounts' "Create an account", then the service's pages, then the vault's.)
-    await page.goto(`${SIGN_IN}?step=account&app=tokens2&path=/`);
+    await page.goto(`${SIGN_IN}?step=account&app=tokens&path=/`);
     await page.click('#acct-list button[data-signup="provider"]', { timeout: 60000 });
     await page.waitForSelector("#providers button", { timeout: 60000 });
     await page.click("#providers button >> nth=0");
@@ -1872,7 +1892,7 @@ await step(`another account (${B}) is made and entered in ANOTHER tab: this tab'
     if ((await page.inputValue("#name")) !== B) await page.fill("#name", B);
     await page.waitForSelector("#create:not([disabled])", { timeout: 30000 });
     await page.click("#create");
-    await onTokens2(page);
+    await onTokens(page);
     await enteredAs(B, other);
     const state = await other.evaluate(() => window.plugin.state());
     expect(state.session !== before.session, "the page is still on the first user's host");
@@ -1895,7 +1915,7 @@ await step(`switched back to ${A} in the other tab, by account.links.switchTo: t
     await page.waitForURL((u) => u.pathname === "/switch.html", { timeout: 60000 });
     await page.waitForSelector("#ask-switch:not([disabled])", { timeout: 30000 });
     await page.click("#ask-switch");
-    await onTokens2(page);
+    await onTokens(page);
     await enteredAs(A, other);
     const session = await sessionOf(other);
     expect(JSON.stringify(session) === JSON.stringify({ user: A, accounts: [A, B] }), `session() is ${JSON.stringify(session)}`);
@@ -1907,7 +1927,7 @@ await step(`switched back to ${A} in the other tab, by account.links.switchTo: t
 await step(`${B} is disconnected from the app in the other tab (the user stays ${A}): the page is told session-changed, is NOT moved to another host, and session() has the shorter list`, async () => {
     await other.evaluate(() => { window.sessions.length = 0; window.changes = 0; });
     const before = await other.evaluate(() => window.plugin.state().session);
-    await page.goto(`https://tokens2.${root}${LEGACY_HARNESS_PATH}`);
+    await page.goto(`https://tokens.${root}${LEGACY_HARNESS_PATH}`);
     await page.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
     await page.evaluate((b) => window.accounts("activeApp", "disconnect", [b]), B);
     await other.waitForFunction(() => window.changes > 0, null, { timeout: 20000 });
@@ -1934,7 +1954,7 @@ await step("logged out of the app in the other tab, by account.links.signOut: th
 
 await step("in the legacy supervisor's frame session() is `unavailable` and networkName() is refused as unavailable: such a page asks the legacy supervisor", async () => {
     await hostFrame("absent", async () => {
-        await harness("tokens2");
+        await harness("tokens");
         await page.evaluate(() => window.live());
         const session = await sessionOf();
         expect(JSON.stringify(session) === JSON.stringify({ unavailable: true }), `session() is ${JSON.stringify(session)}`);

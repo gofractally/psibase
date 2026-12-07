@@ -144,8 +144,8 @@ on macOS and thread CPU on Linux; it is not portable pure CPU time.
 
 The exact-production-source Rust host runner is
 [test_stops.py](../../packages/user/Exchange/test_stops.py). The observed
-[host report](../../demo/stop-host-tests.json) and
-[log](../../demo/stop-host-tests.log) record **25 passed, 0 failed** and four
+[host report](../../packages/deprecated/ExchangeDemo/stop-host-tests.json) and
+[log](../../packages/deprecated/ExchangeDemo/stop-host-tests.log) record **25 passed, 0 failed** and four
 detected targeted mutations: ignored seed minimum output, missed exact trigger
 boundary, incorrect common claim denominator, and omitted refund-backing debit.
 The report records source SHA-256 hashes; all six recorded source/test hashes

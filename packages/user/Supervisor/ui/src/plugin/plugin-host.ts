@@ -13,7 +13,7 @@ import {
 } from "../host-interface";
 import { guestBearerFor, isNetworkUrl } from "../guest-session";
 import { Supervisor } from "../supervisor";
-import { chainId, networkName } from "../utils";
+import { chainId } from "../utils";
 import { RecoverableErrorPayload } from "./errors";
 
 function convert(
@@ -212,20 +212,6 @@ export class PluginHost implements HostInterface {
             : localStorage;
     }
 
-    // The supervisor maps network name subdomains to "homepage",
-    // this reverses that mapping on the way out so are sending
-    // requests meant for the homepage to the correct subdomain.
-    private rewriteUriHook(uri: string): string {
-        if (!networkName) return uri;
-        const url = new URL(uri);
-        const root = new URL(this.supervisor.getRootDomain());
-        if (url.host === `homepage.${root.host}`) {
-            url.host = `${networkName}.${root.host}`;
-            return url.toString();
-        }
-        return uri;
-    }
-
     private binaryStringToBytes(data: string): Uint8Array {
         const bytes = new Uint8Array(data.length);
         for (let i = 0; i < data.length; i++) {
@@ -244,7 +230,7 @@ export class PluginHost implements HostInterface {
     ): HttpResponse {
         // A client plugin's transaction is being signed: what leaves is what was checked, or nothing (Supervisor.hostSubmit).
         this.supervisor.checkOutgoing(req);
-        const cacheKey = queryCacheKey(req, this.rewriteUriHook(req.uri));
+        const cacheKey = queryCacheKey(req, req.uri);
         if (cacheKey && thisRound) {
             // The same question at the same place in a call made again.
             const asked = thisRound.get(cacheKey) ?? [];
@@ -281,7 +267,7 @@ export class PluginHost implements HostInterface {
             const xhr = new XMLHttpRequest();
             xhr.open(
                 req.method.toString(),
-                this.rewriteUriHook(req.uri),
+                req.uri,
                 false,
             );
             // To another host of this network, the visitor's billing cookie

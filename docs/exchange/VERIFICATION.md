@@ -73,14 +73,14 @@ CSS pixels and narrow mobile widths were checked for overflow. The visible
 Chrome tab was left open on Alice's BTC/USD book #1. The interface has no
 browser console warnings or errors from these interactions.
 
-`demo/persistence-verification.json` contains the four financial snapshot
+`packages/deprecated/ExchangeDemo/persistence-verification.json` contains the four financial snapshot
 digests verified before and after a controlled native-node and wallet restart.
 The restarted application remains running; startup does not reset balances.
 
 A separate sample of 20 warm authenticated HTTP snapshot requests on the
 two-book demo measured median 7.518 ms, p95 7.663 ms, maximum 8.599 ms.
 These are local read-only HTTP wall times, **not matcher CPU costs, gas costs,
-or a production throughput benchmark**. `demo/query-latency.json` records the
+or a production throughput benchmark**. `packages/deprecated/ExchangeDemo/query-latency.json` records the
 measurement scope.
 
 ## Scope of the result
@@ -139,7 +139,7 @@ responses can span live trading blocks. Complete table/risk-schedule audits
 remain in the native tests.
 
 Polling now uses exclusive incremental history cursors. Measurements are in
-`demo/polling-before.json`, `polling-after.json`, `polling-live-cadence.json`,
+`packages/deprecated/ExchangeDemo/polling-before.json`, `polling-after.json`, `polling-live-cadence.json`,
 and the UI profile. Actual two-trade deltas were about 515 bytes versus about
 20KB for the previous 100-trade refresh. The browser measured approximately
 4.2ms synchronous state rendering and 3.9ms per actual chart rebuild; unchanged

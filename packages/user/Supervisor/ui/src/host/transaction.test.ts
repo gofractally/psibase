@@ -18,7 +18,7 @@ describe("a packed transaction", () => {
     it("is read from the bytes the Rust types packed: every action, in order", () => {
         const actions = actionsOf(fromHex(fixture.tx));
         expect(actions.map((a) => [a.sender, a.service, a.method])).toEqual([
-            [n("alice"), n("tokens2"), methodNumber("transfer")],
+            [n("alice"), n("tokens"), methodNumber("transfer")],
             [n("alice"), n("vserver"), methodNumber("refresh_res")],
             [n("alice"), n("symbol"), methodNumber("create")],
         ]);
@@ -27,7 +27,7 @@ describe("a packed transaction", () => {
         expect([...actions[2].data]).toEqual([9, 8, 7]);
     });
     it("is packed to the same bytes as the Rust types pack (no claims)", () => {
-        expect(toHex(packTransaction([{ sender: "alice", service: "tokens2", method: "burn", data: new Uint8Array(0) }]))).toBe(fixture.tx_min);
+        expect(toHex(packTransaction([{ sender: "alice", service: "tokens", method: "burn", data: new Uint8Array(0) }]))).toBe(fixture.tx_min);
         // And with a tapos, what it packs is read back as the same actions.
         const actions = actionsOf(fromHex(fixture.tx));
         const again = packTransaction(actions, { expiration: 1_800_000_000n, refBlockSuffix: 7, flags: 0, refBlockIndex: 3 });
@@ -99,22 +99,23 @@ describe("a packed transaction", () => {
     });
 });
 
-describe("tokens2's transfer arguments", () => {
+describe("tokens's transfer arguments", () => {
     it("are read from the bytes the Rust types packed", () => {
         expect(transferOf(fromHex(fixture.transfer))).toEqual({
             token: 1,
             from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: "" },
-            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 2, tag: "" },
+            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: "" },
             amount: 801n,
             memo: "Refilling resource buffer",
             data: new Uint8Array(0),
-            requireAck: false,
+            flags: 0,
+            terms: 0,
         });
         expect(transferOf(fromHex(fixture.transfer_big))).toMatchObject({ amount: 2n ** 64n - 2n, memo: "", from: { trustee: n("bob-2") } });
         expect(transferOf(fromHex(fixture.transfer_data))).toMatchObject({
             to: { kind: 16, tag: "00112233445566778899aabbccddeeff" },
             data: Uint8Array.of(1, 2),
-            requireAck: true,
+            flags: 1,
             memo: "m",
         });
     });

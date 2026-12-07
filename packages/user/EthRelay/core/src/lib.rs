@@ -403,7 +403,7 @@ mod tests {
     use super::*;
     fn fixture() -> serde_json::Value {
         serde_json::from_str(include_str!(
-            "../../../../../demo/ethbridge/relay-fixture.json"
+            "../fixtures/relay-fixture.json"
         ))
         .unwrap()
     }
@@ -470,11 +470,11 @@ mod mainnet_tests {
     #[test]
     fn saved_mainnet_fulu_bls_and_execution_roots() {
         let bootstrap: Witness = serde_json::from_str(include_str!(
-            "../../../../../demo/ethbridge/mainnet-bootstrap.json"
+            "../fixtures/mainnet-bootstrap.json"
         ))
         .unwrap();
         let update: Witness = serde_json::from_str(include_str!(
-            "../../../../../demo/ethbridge/mainnet-finality.json"
+            "../fixtures/mainnet-finality.json"
         ))
         .unwrap();
         let Fact::Bootstrap(b) = bootstrap.check().unwrap() else {

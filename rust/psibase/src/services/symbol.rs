@@ -3,7 +3,6 @@ use async_graphql::{InputObject, SimpleObject};
 
 
 use crate::services::nft;
-use crate::services::token_types::TID;
 use crate::AccountNumber;
 use nft::NID;
 
@@ -44,29 +43,10 @@ pub struct SymbolRecord {
     pub ownerNft: NID,
 }
 
-#[derive(
-    Debug,
-    Copy,
-    Clone,
-    SimpleObject,
-    InputObject,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::PsszView,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-pub struct Mapping {
-    pub tokenId: TID,
-    pub symbolId: AccountNumber,
-}
-
 #[crate::service(name = "symbol", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
 pub mod Service {
-    use crate::services::symbol::{Mapping, SymbolLength, SymbolRecord, SID};
-    use crate::services::token_types::TID;
+    use crate::services::symbol::{SymbolLength, SymbolRecord, SID};
     use crate::services::token_types::{Precision, Quantity};
     use crate::AccountNumber;
 
@@ -106,27 +86,7 @@ pub mod Service {
     }
 
     #[action]
-    fn getByToken(token_id: TID) -> Option<Mapping> {
-        unimplemented!()
-    }
-
-    #[action]
-    fn getMapBySym(symbol: AccountNumber) -> Option<Mapping> {
-        unimplemented!()
-    }
-
-    #[action]
-    fn getTokenSym(token_id: TID) -> SID {
-        unimplemented!()
-    }
-
-    #[action]
     fn getPrice(length: u8) -> Quantity {
-        unimplemented!()
-    }
-
-    #[action]
-    fn mapSymbol(token_id: TID, symbol: AccountNumber) {
         unimplemented!()
     }
 

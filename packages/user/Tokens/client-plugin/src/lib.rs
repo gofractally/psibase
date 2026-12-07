@@ -1,0 +1,51 @@
+//! The token wallet's client plugin: `tokens`'s `/client-plugin.wasm`.
+//!
+//! The app's whole client side, the same bytes under any client (a
+//! browser's supervisor, `clpsi`): the user's holdings as tables kept
+//! current by the service's events, the reads a view shows, and the
+//! commands a user gives. A view draws and asks; it holds no logic.
+//!
+//! - [`state`]: the tables, and keeping them current. One query on the
+//!   node's event socket is answered at a block and followed by the
+//!   service's events; `logic` (the legacy plugin's, reused unchanged)
+//!   folds them into a `View`, and what changed is written to the tables
+//!   and told to the views.
+//! - [`plugin`]: the methods of the interface (`tokens-client-api`).
+//! - [`show`]: the wallet's words (amounts, sentences, rows, liveness,
+//!   links), and [`ticket`]: its forms. Both are functions of what they
+//!   are given, with no host, so that every view says the same and
+//!   `tests/view-cases.json` can write it down.
+//!
+//! What needs no host is `logic.rs`, included by path from `../plugin/src`
+//! so that there is one copy of the query text, the parsing and the fold.
+
+#[path = "../../plugin/src/errors.rs"]
+pub mod errors;
+#[path = "../../plugin/src/logic.rs"]
+pub mod logic;
+/// The rules of a standing permission: the legacy plugin's, unedited.
+#[path = "../../plugin/src/standing.rs"]
+pub mod standing;
+
+pub mod pages;
+pub mod plugin;
+pub mod show;
+pub mod state;
+pub mod ticket;
+
+pub use tokens_client_api as api;
+
+impl From<errors::ErrorType> for psibase_client_plugin::Error {
+    fn from(error: errors::ErrorType) -> Self {
+        psibase_client_plugin::Error::new(error.to_string())
+    }
+}
+
+psibase_client_plugin::export! {
+    interfaces: [api::api::Tag, api::events::api::Tag],
+    tables: [state::Token, state::Balance, state::Waiting, state::HeldRow, state::Sync, state::RequestRow, state::Watched,
+        state::Issued, state::StandingRow, state::Reader, state::Asked, state::SubName, state::StandingTo, state::Approved],
+    dispatch: |m: psibase_client_plugin::Incoming| async move {
+        api::api_dispatch(&plugin::Tokens, &m.method, &m.body).await
+    },
+}

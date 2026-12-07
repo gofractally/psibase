@@ -39,7 +39,7 @@ const join = (...parts: Uint8Array[]) => Uint8Array.from(parts.flatMap((p) => [.
 /** A store as the legacy path leaves it for an app, with what a test changes. `null`: no such record. */
 const made = async (change: { user?: Uint8Array | null; accounts?: Uint8Array | null; app?: string } = {}) => {
     const w = await writer(KEY);
-    const app = change.app ?? "tokens2";
+    const app = change.app ?? "tokens";
     const local: Record<string, string> = {};
     const un = await w.name(`${CHAIN}:non-trx:host:logged_in_user:${app}`);
     const an = await w.name(`${CHAIN}:non-trx:host:connected_accounts:${app}`);
@@ -116,31 +116,31 @@ describe("the session reader is read-only in fact", () => {
         const m = await made({ accounts: words(8, 4) });
         const before = JSON.stringify(m.local);
         const { env, trace } = stores({ local: m.local, clientKey: KEY });
-        expect(await why(readSession("tokens2", CHAIN, env))).toMatch(/another layout/);
+        expect(await why(readSession("tokens", CHAIN, env))).toMatch(/another layout/);
         expect(JSON.stringify(m.local)).toBe(before);
         expect(trace.filter((t) => t.startsWith("local."))).toEqual(["local.getItem", "local.getItem"]);
         expect(trace.some((t) => /createObjectStore|database-made|readwrite|put|delete/.test(t))).toBe(false);
     });
     it("does not make the key store when there is none, and makes no key: nobody and no accounts, as the legacy path would find", async () => {
         const { env, trace } = stores({ local: {}, clientKey: undefined, noDatabase: true });
-        expect(await readSession("tokens2", CHAIN, env)).toEqual({ ok: true, session: { user: null, accounts: [] }, names: undefined });
+        expect(await readSession("tokens", CHAIN, env)).toEqual({ ok: true, session: { user: null, accounts: [] }, names: undefined });
         expect(trace).toContain("idb.abort-upgrade");
         expect(trace.some((t) => /createObjectStore|database-made|readwrite|put|delete/.test(t))).toBe(false);
         expect(trace.some((t) => t.startsWith("local."))).toBe(false);
     });
     it("a key store with no key in it: the same, and no key is made", async () => {
         const { env, trace } = stores({ local: {}, clientKey: undefined });
-        expect(await readSession("tokens2", CHAIN, env)).toEqual({ ok: true, session: { user: null, accounts: [] }, names: undefined });
+        expect(await readSession("tokens", CHAIN, env)).toEqual({ ok: true, session: { user: null, accounts: [] }, names: undefined });
         expect(trace.some((t) => /readwrite|put|delete/.test(t))).toBe(false);
     });
     it("keeps nothing between calls: what changed in the store is what the next call answers", async () => {
         const m = await made();
         const s = stores({ local: m.local, clientKey: KEY });
-        expect(await readSession("tokens2", CHAIN, s.env)).toMatchObject({ ok: true, session: { user: "alice", accounts: ["alice", "bob"] } });
+        expect(await readSession("tokens", CHAIN, s.env)).toMatchObject({ ok: true, session: { user: "alice", accounts: ["alice", "bob"] } });
         delete m.local[m.un];
-        expect(await readSession("tokens2", CHAIN, s.env)).toMatchObject({ ok: true, session: { user: null, accounts: ["alice", "bob"] } });
-        m.local[m.an] = (await m.w.seal(`${CHAIN}:non-trx:host:connected_accounts:tokens2`, pssz(["bob"])))[1];
-        expect(await readSession("tokens2", CHAIN, s.env)).toMatchObject({ ok: true, session: { user: null, accounts: ["bob"] } });
+        expect(await readSession("tokens", CHAIN, s.env)).toMatchObject({ ok: true, session: { user: null, accounts: ["alice", "bob"] } });
+        m.local[m.an] = (await m.w.seal(`${CHAIN}:non-trx:host:connected_accounts:tokens`, pssz(["bob"])))[1];
+        expect(await readSession("tokens", CHAIN, s.env)).toMatchObject({ ok: true, session: { user: null, accounts: ["bob"] } });
     });
     it("derives keys that cannot be exported", async () => {
         const derived: CryptoKey[] = [];
@@ -155,7 +155,7 @@ describe("the session reader is read-only in fact", () => {
                     : (target as any)[property].bind(target),
         });
         const { env } = stores({ local: (await made()).local, clientKey: KEY });
-        expect((await readSession("tokens2", CHAIN, { ...env, subtle: watching })).ok).toBe(true);
+        expect((await readSession("tokens", CHAIN, { ...env, subtle: watching })).ok).toBe(true);
         expect(derived.map((k) => [k.algorithm.name, k.extractable, k.usages])).toEqual([
             ["HMAC", false, ["sign"]],
             ["AES-GCM", false, ["decrypt"]],
@@ -164,7 +164,7 @@ describe("the session reader is read-only in fact", () => {
 });
 
 describe("the session reader answers each state of the store", () => {
-    const session = async (change: Parameters<typeof made>[0], app = "tokens2") => {
+    const session = async (change: Parameters<typeof made>[0], app = "tokens") => {
         const read = await readSession(app, CHAIN, stores({ local: (await made(change)).local, clientKey: KEY }).env);
         return read.ok ? read.session : read.why;
     };
@@ -181,13 +181,13 @@ describe("the session reader answers each state of the store", () => {
         expect(await session({}, "symbol")).toEqual({ user: null, accounts: [] });
     });
     it("another chain's records are not this chain's", async () => {
-        const read = await readSession("tokens2", CHAIN.toLowerCase(), stores({ local: (await made()).local, clientKey: KEY }).env);
+        const read = await readSession("tokens", CHAIN.toLowerCase(), stores({ local: (await made()).local, clientKey: KEY }).env);
         expect(read.ok && read.session).toEqual({ user: null, accounts: [] });
     });
 });
 
 describe("the session reader fails closed", () => {
-    const fails = async (options: Parameters<typeof stores>[0], pattern: RegExp, app = "tokens2", chain = CHAIN) => {
+    const fails = async (options: Parameters<typeof stores>[0], pattern: RegExp, app = "tokens", chain = CHAIN) => {
         const { env, trace } = stores(options);
         expect(await why(readSession(app, chain, env))).toMatch(pattern);
         return trace;
@@ -212,7 +212,7 @@ describe("the session reader fails closed", () => {
     it("nothing to read for (no app, no chain)", async () => {
         const { local } = await made();
         expect(await fails({ local, clientKey: KEY }, /nothing to read for/, "")).toEqual([]);
-        expect(await fails({ local, clientKey: KEY }, /nothing to read for/, "tokens2", "")).toEqual([]);
+        expect(await fails({ local, clientKey: KEY }, /nothing to read for/, "tokens", "")).toEqual([]);
     });
     it("a record that is not base64, is too short, or has one byte changed", async () => {
         for (const which of ["un", "an"] as const) {
@@ -273,7 +273,7 @@ describe("the session reader fails closed", () => {
     it("a store that throws", async () => {
         const { env } = stores({ local: (await made()).local, clientKey: KEY });
         const throwing = { ...env, local: { getItem: () => { throw new Error("storage refused"); } } };
-        expect(await why(readSession("tokens2", CHAIN, throwing))).toMatch(/unexpected: storage refused/);
+        expect(await why(readSession("tokens", CHAIN, throwing))).toMatch(/unexpected: storage refused/);
     });
 });
 
@@ -287,7 +287,7 @@ describe("leftover sealed records in localStorage with NO client key", () => {
         const before = JSON.stringify(local);
         const names = Object.keys(local);
         const { env, trace } = stores({ local, clientKey: undefined, ...options });
-        expect(await readSession("tokens2", CHAIN, env)).toEqual({ ok: true, session: { user: null, accounts: [] }, names: undefined });
+        expect(await readSession("tokens", CHAIN, env)).toEqual({ ok: true, session: { user: null, accounts: [] }, names: undefined });
         // Byte for byte: the same items, in the same order, with the same text.
         expect(JSON.stringify(local)).toBe(before);
         expect(Object.keys(local)).toEqual(names);
@@ -313,7 +313,7 @@ describe("`neverWritten` arises only from exactly \"no key store\" and \"a store
             return `unavailable: ${(e as Error).message}`;
         }
         // And the session reader says the same of it: only `neverWritten` is answered as "nobody".
-        const session = await readSession("tokens2", CHAIN, stores(options).env);
+        const session = await readSession("tokens", CHAIN, stores(options).env);
         expect(session.ok).toBe(o.ok || o.neverWritten === true);
         return o.ok ? "opened" : o.neverWritten ? "neverWritten" : `unavailable: ${o.why}`;
     };
@@ -345,11 +345,11 @@ describe("`neverWritten` arises only from exactly \"no key store\" and \"a store
         // put under this key's name it is a record that does not open.
         const m = await made();
         const other = await writer(Buffer.alloc(32, 8).toString("base64url"));
-        const [, sealedByOther] = await other.seal(`${CHAIN}:non-trx:host:logged_in_user:tokens2`, text.encode("alice"));
+        const [, sealedByOther] = await other.seal(`${CHAIN}:non-trx:host:logged_in_user:tokens`, text.encode("alice"));
         const local = { ...m.local, [m.un]: sealedByOther };
-        const read = await readSession("tokens2", CHAIN, stores({ local, clientKey: KEY }).env);
+        const read = await readSession("tokens", CHAIN, stores({ local, clientKey: KEY }).env);
         expect(read).toEqual({ ok: false, why: "the record of who the app is entered as does not open" });
-        const list = await readSession("tokens2", CHAIN, stores({ local: { ...m.local, [m.an]: "AAAA" }, clientKey: KEY }).env);
+        const list = await readSession("tokens", CHAIN, stores({ local: { ...m.local, [m.an]: "AAAA" }, clientKey: KEY }).env);
         expect(list).toEqual({ ok: false, why: "the record of the connected accounts does not open" });
     });
 });

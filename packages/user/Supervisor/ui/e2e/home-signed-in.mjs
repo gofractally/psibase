@@ -32,7 +32,7 @@ if (!/^\d+$/.test(port ?? "")) {
     process.exit(2);
 }
 const A = process.argv[3] ?? `ha${rand()}1`;
-const wallet = process.env.WALLET ?? "tokens2";
+const wallet = process.env.WALLET ?? "tokens";
 // The network's host name: each test network has its own (PSIBASE_HOST).
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;
@@ -190,8 +190,9 @@ await step(`${A} signs up on the way to the wallet`, async () => {
     check((await sessionSub(wallet)) === A, `the wallet's session is ${await sessionSub(wallet)}`);
 });
 
-// Where the home page is served: the host `homepage` redirects to.
-let home = "homepage";
+// Where the home page is served: the host the root host redirects to
+// (`www`, unless the network chose another front page).
+let home = "www";
 
 await step("the network link (the root host) opens the home page: no passkey, no question", async () => {
     await page.goto(`${S}://${root}/`);
@@ -200,7 +201,7 @@ await step("the network link (the root host) opens the home page: no passkey, no
     await page.waitForFunction(
         (suffix) =>
             (location.host.endsWith(suffix) &&
-                !["homepage", "supervisor"].includes(location.host.split(".")[0])) ||
+                location.host.split(".")[0] !== "supervisor") ||
             ["welcome", "account", "refused"].some((v) => {
                 const el = document.getElementById(`view-${v}`);
                 return el && !el.hidden;

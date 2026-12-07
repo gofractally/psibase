@@ -105,9 +105,9 @@ const setup = () => {
 
 describe("an app's name", () => {
     it("is an account's name: nothing that could read as a view's address, and the broker's rule", () => {
-        for (const name of ["a/view", "tokens2/view", "", "a/b", "Tokens2", "tokens2 ", "-a", "a-", "1a", "a.b", "abcdefghijk", "abcdefghijklmnopqr", "a--b", "a+1", "x-events", "x-admin", "x-"])
+        for (const name of ["a/view", "tokens/view", "", "a/b", "Tokens", "tokens ", "-a", "a-", "1a", "a.b", "abcdefghijk", "abcdefghijklmnopqr", "a--b", "a+1", "x-events", "x-admin", "x-"])
             expect(validApp(name), name).toBe(false);
-        for (const name of ["a", "tokens2", "auth-sig", "x", "xa-b", "abcdefghij", "common-api", "a-b-c"]) expect(validApp(name), name).toBe(true);
+        for (const name of ["a", "tokens", "auth-sig", "x", "xa-b", "abcdefghij", "common-api", "a-b-c"]) expect(validApp(name), name).toBe(true);
     });
 });
 
@@ -115,19 +115,19 @@ describe("who a transaction is signed for", () => {
     const channel = (app: string) => ({ app, send: () => undefined }) as Channel;
     const open = (...calls: [number, Channel][]) => new Map(calls.map(([n, c]) => [n, { channel: c }]));
     it("is the page whose own open call is at the root, also when another page of the app has a call open", () => {
-        const [a, b] = [channel("tokens2"), channel("tokens2")];
+        const [a, b] = [channel("tokens"), channel("tokens")];
         const calls = open([5, a], [9, b]);
-        expect(pageThatAsked(calls, 9, "tokens2")).toBe(b);
-        expect(pageThatAsked(calls, 5, "tokens2")).toBe(a);
+        expect(pageThatAsked(calls, 9, "tokens")).toBe(b);
+        expect(pageThatAsked(calls, 5, "tokens")).toBe(a);
     });
     it("is nobody when the call at the root is another app's page's: B's page starts a call whose transaction claims origin A", () => {
-        const calls = open([5, channel("symbol")], [6, channel("tokens2")]);
-        expect(pageThatAsked(calls, 5, "tokens2")).toMatch(/a page of symbol asked, and the transaction is said to start at tokens2/);
+        const calls = open([5, channel("symbol")], [6, channel("tokens")]);
+        expect(pageThatAsked(calls, 5, "tokens")).toMatch(/a page of symbol asked, and the transaction is said to start at tokens/);
     });
     it("is nobody when no page's call is at the root, or that call is no longer open", () => {
-        const calls = open([6, channel("tokens2")]);
-        expect(pageThatAsked(calls, 0, "tokens2")).toMatch(/no page asked/);
-        expect(pageThatAsked(calls, 7, "tokens2")).toMatch(/no longer open/);
+        const calls = open([6, channel("tokens")]);
+        expect(pageThatAsked(calls, 0, "tokens")).toMatch(/no page asked/);
+        expect(pageThatAsked(calls, 7, "tokens")).toMatch(/no longer open/);
     });
 });
 
@@ -136,7 +136,7 @@ describe("a shared host", () => {
         const s = setup();
         const a = s.frame(hello("alice", "lock-a"));
         const b = s.frame(hello("alice", "lock-b"));
-        const pa = s.page("tokens2");
+        const pa = s.page("tokens");
         const pb = s.page("symbol");
         a.host.attach(pa.channel);
         b.host.attach(pb.channel);
@@ -144,8 +144,8 @@ describe("a shared host", () => {
         b.host.call(pb.channel, 7, "price", "{}");
         await turns();
         expect(s.made()).toBe(1);
-        expect(s.fake().attached.map((c) => c.app)).toEqual(["tokens2", "symbol"]);
-        expect(pa.got).toEqual([{ kind: "reply", id: 7, ok: true, json: JSON.stringify({ method: "balances", args: "{}", app: "tokens2" }) }]);
+        expect(s.fake().attached.map((c) => c.app)).toEqual(["tokens", "symbol"]);
+        expect(pa.got).toEqual([{ kind: "reply", id: 7, ok: true, json: JSON.stringify({ method: "balances", args: "{}", app: "tokens" }) }]);
         expect(JSON.parse((pb.got[0] as { json: string }).json).app).toBe("symbol");
     });
 
@@ -154,7 +154,7 @@ describe("a shared host", () => {
         s.frame(hello("alice", "lock-a"));
         const bob = s.frame(hello("bob", "lock-b"));
         const elsewhere = s.frame(hello("alice", "lock-c", "another-chain"));
-        const pb = s.page("tokens2");
+        const pb = s.page("tokens");
         bob.host.attach(pb.channel);
         bob.host.call(pb.channel, 1, "balances", "{}");
         await turns();
@@ -169,8 +169,8 @@ describe("a shared host", () => {
         const signed: string[] = [];
         const a = s.frame(hello("alice", "lock-a"), async () => (signed.push("a"), { id: "from-a" }));
         const b = s.frame(hello("alice", "lock-b"), async (r) => (signed.push(`b for its own page: ${r.channel === pb.channel}`), { id: "from-b" }));
-        const pa = s.page("tokens2");
-        const pb = s.page("tokens2");
+        const pa = s.page("tokens");
+        const pb = s.page("tokens");
         a.host.attach(pa.channel);
         await turns();
         b.host.attach(pb.channel);
@@ -184,21 +184,21 @@ describe("a shared host", () => {
         const signed: string[] = [];
         const a = s.frame(hello("alice", "lock-a"), async () => (signed.push("a"), { id: "from-a" }));
         const b = s.frame(hello("alice", "lock-b"), async () => (signed.push("b"), { id: "from-b" }));
-        a.host.attach(s.page("tokens2").channel);
+        a.host.attach(s.page("tokens").channel);
         await turns();
-        b.host.attach(s.page("tokens2").channel);
+        b.host.attach(s.page("tokens").channel);
         await turns();
         const asked = s.hostChannel(1); // b's page asked
         s.gone.get("lock-b")!();
-        await expect(s.fake().services.submit(request(asked))).rejects.toThrow(/the page of tokens2 that asked for this is gone/);
+        await expect(s.fake().services.submit(request(asked))).rejects.toThrow(/the page of tokens that asked for this is gone/);
         expect(signed).toEqual([]);
     });
 
     it("does not sign for a page that was never attached", async () => {
         const s = setup();
-        s.frame(hello("alice", "lock-a")).host.attach(s.page("tokens2").channel);
+        s.frame(hello("alice", "lock-a")).host.attach(s.page("tokens").channel);
         await turns();
-        const stranger = { app: "tokens2", send: () => undefined } as Channel;
+        const stranger = { app: "tokens", send: () => undefined } as Channel;
         await expect(s.fake().services.submit(request(stranger))).rejects.toThrow(/is gone/);
     });
 
@@ -207,7 +207,7 @@ describe("a shared host", () => {
         const a = s.frame(hello("alice", "lock-a"), async () => {
             throw new Error("chain: insufficient balance");
         });
-        a.host.attach(s.page("tokens2").channel);
+        a.host.attach(s.page("tokens").channel);
         await turns();
         await expect(s.fake().services.submit(request(s.hostChannel(0)))).rejects.toThrow("chain: insufficient balance");
     });
@@ -215,20 +215,20 @@ describe("a shared host", () => {
     it("forgets a frame that is gone: its pages are detached and what it was signing has an unknown outcome", async () => {
         const s = setup();
         const a = s.frame(hello("alice", "lock-a"), () => new Promise(() => undefined));
-        a.host.attach(s.page("tokens2").channel);
+        a.host.attach(s.page("tokens").channel);
         await turns();
         const pending = s.fake().services.submit(request(s.hostChannel(0)));
         await turns();
         s.gone.get("lock-a")!();
         await expect(pending).rejects.toThrow(/unknown-outcome/);
         await turns();
-        expect(s.fake().detached.map((c) => c.app)).toEqual(["tokens2"]);
+        expect(s.fake().detached.map((c) => c.app)).toEqual(["tokens"]);
     });
 
     it("detaches a page that closes and does not answer it afterwards", async () => {
         const s = setup();
         const a = s.frame(hello("alice", "lock-a"));
-        const p = s.page("tokens2");
+        const p = s.page("tokens");
         a.host.attach(p.channel);
         await turns();
         a.host.detach(p.channel);
@@ -243,7 +243,7 @@ describe("a shared host", () => {
         let asked = 0;
         const read = async () => (++asked, "from-the-key-store");
         const a = s.frame({ ...hello("alice", "lock-a"), token: undefined }, undefined, read);
-        const pa = s.page("tokens2");
+        const pa = s.page("tokens");
         a.host.attach(pa.channel);
         a.host.call(pa.channel, 1, "balances", "{}");
         await turns();
@@ -253,7 +253,7 @@ describe("a shared host", () => {
         expect(pa.got.map((p) => p.kind)).toEqual(["reply"]);
         // A second tab of the same user: served with what the host holds.
         const b = s.frame({ ...hello("alice", "lock-b"), token: undefined }, undefined, read);
-        const pb = s.page("tokens2");
+        const pb = s.page("tokens");
         b.host.attach(pb.channel);
         b.host.call(pb.channel, 1, "balances", "{}");
         await turns();
@@ -266,7 +266,7 @@ describe("a shared host", () => {
         const s = setup();
         let asked = 0;
         const a = s.frame(hello("alice", "lock-a", "c", "old"), undefined, async () => (++asked, "new"));
-        a.host.attach(s.page("tokens2").channel);
+        a.host.attach(s.page("tokens").channel);
         await turns();
         expect(s.fake().services.token()).toBe("old");
         s.fake().services.refused();
@@ -285,7 +285,7 @@ describe("a shared host", () => {
         const s = setup();
         let asked = 0;
         const a = s.frame(hello("alice", "lock-a", "c", "retired"), undefined, async () => (++asked, "retired"));
-        const pa = s.page("tokens2");
+        const pa = s.page("tokens");
         a.host.attach(pa.channel);
         await turns();
         for (let i = 0; i < 20; ++i) s.fake().services.refused();
@@ -308,7 +308,7 @@ describe("a shared host", () => {
     it("recovers without a reload: after the session ended, a frame that states another token starts a new host that serves every page still attached", async () => {
         const s = setup();
         const a = s.frame(hello("alice", "lock-a", "c", "retired"), undefined, async () => "retired");
-        const pa = s.page("tokens2");
+        const pa = s.page("tokens");
         a.host.attach(pa.channel);
         await turns();
         s.fake().services.refused();
@@ -328,7 +328,7 @@ describe("a shared host", () => {
         expect(s.made()).toBe(2);
         expect(s.fake().services.token()).toBe("fresh");
         // The first tab's page is attached to the new host, with no reload.
-        expect(s.fake().attached.map((x) => x.app).sort()).toEqual(["symbol", "tokens2"]);
+        expect(s.fake().attached.map((x) => x.app).sort()).toEqual(["symbol", "tokens"]);
         a.host.call(pa.channel, 10, "balances", "{}");
         await turns();
         expect(pa.got[pa.got.length - 1]).toMatchObject({ kind: "reply", id: 10, ok: true });
@@ -337,7 +337,7 @@ describe("a shared host", () => {
     it("answers the network's name on the channel of the page that asked, and says why not once the session is over", async () => {
         const s = setup();
         const f = s.frame(hello("alice", "f1"));
-        const [a, b] = [s.page("tokens2"), s.page("symbol")];
+        const [a, b] = [s.page("tokens"), s.page("symbol")];
         f.host.attach(a.channel);
         f.host.attach(b.channel);
         f.host.networkName(b.channel, 4);
@@ -361,7 +361,7 @@ describe("a shared host", () => {
     it("ends the session when no frame can state a token at all", async () => {
         const s = setup();
         const a = s.frame({ ...hello("alice", "lock-a"), token: undefined }, undefined, async () => undefined);
-        const pa = s.page("tokens2");
+        const pa = s.page("tokens");
         a.host.attach(pa.channel);
         a.host.call(pa.channel, 1, "balances", "{}");
         await turns();

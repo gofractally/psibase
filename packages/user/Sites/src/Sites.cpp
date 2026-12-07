@@ -97,7 +97,7 @@ namespace SystemService
           * `'self'` covers the app's own /graphql and RPC endpoints, the
             same-origin /common endpoints, and same-origin websockets
           * `profiles.{{root}}` and `tokens.{{root}}` are granted by default
-            because the shared UI hooks (useProfile, useSystemToken) fetch
+            because shared UI pieces (profiles, token icons) fetch
             them from nearly every app; both expose only public data and
             writes require signed transactions.
             Apps that fetch any other service's subdomain directly must opt

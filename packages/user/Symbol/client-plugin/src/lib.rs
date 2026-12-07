@@ -17,7 +17,7 @@ use serde::Deserialize;
 
 struct Symbol;
 
-/// The nft and tokens2 plugins' methods this one calls, declared here so
+/// The nft and tokens plugins' methods this one calls, declared here so
 /// that this crate does not link theirs: a method is its name and its
 /// packed arguments.
 mod others {
@@ -29,7 +29,7 @@ mod others {
         }
     }
     interface! {
-        pub trait Wallet = "tokens2" {
+        pub trait Wallet = "tokens" {
             fn deposit_into(tx: u64, token: u32, kind: u8, amount_units: String, memo: String);
         }
     }
@@ -100,11 +100,11 @@ fn from_a_plugin() -> Result<String> {
 
 /// The wallet's app. Its plugin is the one other reader of what the user
 /// holds and was offered: its `symbols` list is this plugin's answer.
-const WALLET: &str = "tokens2";
+const WALLET: &str = "tokens";
 
 /// The wallet's plugin, serving a request the wallet's own view started.
-/// The broker writes both words: the sender (`tokens2` is that app's
-/// plugin, `tokens2/view` one of its views, and a view reaches only its
+/// The broker writes both words: the sender (`tokens` is that app's
+/// plugin, `tokens/view` one of its views, and a view reaches only its
 /// own app's plugin) and the origin (the app whose view started the chain
 /// of requests).
 fn the_wallet_for_its_own_view(sender: &str, origin: &str) -> bool {
@@ -371,7 +371,7 @@ impl ApiHandler for Symbol {
         let tx = host::open_transaction().await?;
         // The payment is the wallet's to add: a deposit from the user's
         // balance into what this service holds for them.
-        others::wallet::Proxy(Remote::new("tokens2"))
+        others::wallet::Proxy(Remote::new("tokens"))
             .deposit_into(tx.handle(), quote.token_id, api::PAYMENT, max.to_string(), format!("symbol {lower}"))
             .await?;
         let action = Service::pack().buyFor(token, symbol, Quantity::new(max));

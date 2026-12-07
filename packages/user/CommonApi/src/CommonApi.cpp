@@ -242,7 +242,8 @@ namespace SystemService
              // (As a meta: Referrer-Policy is not a header http-server lets a
              // service's reply carry.)
              "<meta name=\"referrer\" content=\"no-referrer\">"
-             "<title>Signing in</title></head><body data-root=\"" +
+             "<title>Signing in</title>"
+             "<link rel=\"stylesheet\" href=\"/common/enter.css\"></head><body data-root=\"" +
              htmlAttr(e.root) + "\" data-app=\"" + htmlAttr(e.app) + "\" data-path=\"" +
              htmlAttr(e.path) + "\"";
          if (e.returning)
@@ -252,9 +253,13 @@ namespace SystemService
          // The status line is in the page from the start, empty (it takes no
          // room): a live region is announced when its text changes while it
          // is there, and one that appears with its text can be missed.
-         page += "><p id=\"status\" role=\"status\"></p>"
+         // (The mark turns only while the status line says something and no
+         // choice is offered: an ordinary pass through this page shows
+         // nothing, so nothing flickers. All of it is the stylesheet's.)
+         page += "><main><div class=\"mark\" aria-hidden=\"true\"></div>"
+                 "<p id=\"status\" role=\"status\"></p>"
                  "<p id=\"ways\" hidden><a id=\"again\">Try again</a> &middot; "
-                 "<a id=\"on\">Go on without it</a></p>"
+                 "<a id=\"on\">Go on without it</a></p></main>"
                  "<script src=\"/common/enter.js\"></script></body></html>";
          headers.push_back({"Cache-Control", "no-store"});
          // (No connect-src: the page makes no request of its own.)
@@ -262,7 +267,7 @@ namespace SystemService
                             // (The supervisor's frame is held only for a visitor who
                             // arrives with a new account from the vault's own page:
                             // gofractally/psibase#2390.)
-                            "default-src 'none'; script-src 'self'; frame-src vault." + e.root +
+                            "default-src 'none'; script-src 'self'; style-src 'self'; frame-src vault." + e.root +
                                 " supervisor." + e.root +
                                 "; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"});
          headers.push_back({"X-Content-Type-Options", "nosniff"});
@@ -277,6 +282,39 @@ namespace SystemService
       // and the page's `id`; the page speaks only to the vault's origin and
       // hears only the frame's own window at that origin, one answer a
       // question; anything else is ignored.
+      // The page's looks: one small sheet of its own, served from this host
+      // (the page's policy allows nothing else, and no inline style). The
+      // network's own pages cannot lend theirs: another origin's.
+      constexpr std::string_view enteringStyle = R"css(:root { color-scheme: light dark; }
+html, body { height: 100%; margin: 0; }
+body {
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: #fafafa; color: #18181b;
+  display: flex; align-items: center; justify-content: center;
+}
+main { max-width: 26rem; padding: 1.5rem; text-align: center; }
+#status { margin: 0; font-size: 1.0625rem; }
+#status:empty { display: none; }
+#ways { margin: 1rem 0 0; font-size: 0.9375rem; color: #52525b; }
+a { color: #2563eb; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+a:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; border-radius: 2px; }
+.mark {
+  width: 1.75rem; height: 1.75rem; margin: 0 auto 1rem; border-radius: 50%;
+  border: 3px solid #d4d4d8; border-top-color: #2563eb;
+  animation: turn 0.9s linear infinite;
+}
+main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: none; }
+@keyframes turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .mark { animation-duration: 3s; } }
+@media (prefers-color-scheme: dark) {
+  body { background: #09090b; color: #fafafa; }
+  #ways { color: #a1a1aa; }
+  a { color: #60a5fa; }
+  a:focus-visible { outline-color: #60a5fa; }
+  .mark { border-color: #3f3f46; border-top-color: #60a5fa; }
+}
+)css";
+
       constexpr std::string_view enteringScript = R"js("use strict";
 (() => {
   const d = document.body.dataset;
@@ -712,6 +750,14 @@ namespace SystemService
          return HttpReply{.status  = HttpStatus::noContent,
                           .headers = {setCookieHeader(name, value, kind.seconds, true),
                                       {"Cache-Control", "no-store"}}};
+      }
+      if (request.target == "/common/enter.css" &&
+          (request.method == "GET" || request.method == "HEAD"))
+      {
+         return HttpReply{.contentType = "text/css",
+                          .body = std::vector(enteringStyle.begin(), enteringStyle.end()),
+                          .headers = {{"Cache-Control", "no-cache"},
+                                      {"X-Content-Type-Options", "nosniff"}}};
       }
       if (request.target == "/common/enter.js" &&
           (request.method == "GET" || request.method == "HEAD"))

@@ -505,7 +505,7 @@ export class Supervisor {
 
     /**
      * Asks the supervisor to fetch ahead what `apps` (host names:
-     * "tokens2") are made of, for someone likely to open them next: their
+     * "tokens") are made of, for someone likely to open them next: their
      * permanent files into the browser's cache, their plugins prepared.
      *
      * The supervisor does it only for someone signed in to an account, only

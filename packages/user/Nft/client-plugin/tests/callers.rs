@@ -58,7 +58,7 @@ fn the_nft_apps_own_view_is_answered() {
 #[test]
 fn any_other_caller_is_refused_in_words_and_the_node_is_not_asked() {
     start();
-    for (n, (origin, from)) in [("shop", "shop"), ("nft", "shop"), ("tokens2", "tokens2"), ("symbol", "symbol"), ("", HOST), ("www", "www")].into_iter().enumerate() {
+    for (n, (origin, from)) in [("shop", "shop"), ("nft", "shop"), ("tokens", "tokens"), ("symbol", "symbol"), ("", HOST), ("www", "www")].into_iter().enumerate() {
         let (answer, queries) = offers(origin, from, 1 + n as u64);
         let words = answer.expect_err("refused");
         assert!(words.contains(from) && words.contains("may not read the NFTs offered to you or by you"), "{origin} {from}: {words}");

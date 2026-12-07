@@ -65,7 +65,7 @@ class TestCallLimits(unittest.TestCase):
                 self.assertNotIn(fault, text)
 
     def boot(self, a):
-        a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
         a.install(sources=[testutil.test_packages()], packages=['Nest'])
         a.wait(new_block())
 

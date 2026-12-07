@@ -15,7 +15,6 @@ import { QualifiedPluginId, siblingUrl } from "@psibase/common-lib";
 
 import { guestBearerFor } from "../guest-session";
 import { currentVersions, fileKey, keepFile, keepsAny, keptFile } from "./file-cache";
-import { networkName } from "../utils";
 
 const KEY = "psibase.plugin-graph.v1";
 const LIMIT = 120;
@@ -32,11 +31,7 @@ const read = (): Stored => {
 
 /** Where a plugin's file is served. */
 export const pluginUrl = ({ service, plugin }: QualifiedPluginId): string => {
-    // The homepage service is served from the configured network name's
-    // subdomain. Fetching it via the "homepage" alias would redirect,
-    // which breaks authenticated (preflighted) requests.
-    const host = service === "homepage" && networkName ? networkName : service;
-    return siblingUrl(null, host, `/${plugin}.wasm`);
+    return siblingUrl(null, service, `/${plugin}.wasm`);
 };
 
 const isHost = (service: string) => service === "wasi" || service === "supervisor";
@@ -137,16 +132,11 @@ export const warm = (
     for (const key of read()[forApp] ?? []) {
         const [service, plugin] = key.split(":");
         if (!service || !plugin || isHost(service)) continue;
-        // Its address is only known once the network's name is.
-        if (service === "homepage" && !networkName) continue;
         wanted.push({ service, plugin, key });
     }
-    // One question for all of them. (The homepage's files are stored under
-    // the network's name, which `pluginUrl` knows; it is simply fetched.)
+    // One question for all of them.
     const versions = currentVersions(
-        wanted
-            .filter((w) => w.service !== "homepage")
-            .map((w) => ({ service: w.service, path: `/${w.plugin}.wasm` })),
+        wanted.map((w) => ({ service: w.service, path: `/${w.plugin}.wasm` })),
     );
     for (const { service, plugin, key } of wanted) {
         const url = pluginUrl({ service, plugin });

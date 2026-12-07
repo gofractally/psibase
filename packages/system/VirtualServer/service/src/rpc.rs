@@ -2,7 +2,7 @@ use crate::{
     math_utils::ppm_to_pct,
     resource_type::ResourceType,
     tables::tables::{
-        BillingConfig, BillingConfigTable, CapacityPricing, InitRow, NetworkSpecs,
+        BillingConfig, BillingConfigTable, CapacityPricing, Credit, InitRow, NetworkSpecs,
         NetworkSpecsTable, NetworkVariables, RateLimitPricing, ResourceProvider,
         ResourceProviderTable, ServerSpecs as InternalServerSpecs, UserSettings,
     },
@@ -20,49 +20,116 @@ use psibase::{
 use serde::Deserialize;
 use serde_aux::field_attributes::deserialize_number_from_string;
 
-#[derive(Deserialize, SimpleObject)]
-#[graphql(complex)]
-pub struct ConsumptionEvent {
+/// What one transaction cost an account that has its billing kept in the
+/// history (`set_billing_events`).
+#[derive(Deserialize)]
+pub struct BilledEvent {
     account: AccountNumber,
-    #[graphql(skip)]
     #[serde(deserialize_with = "deserialize_number_from_string")]
-    resource: u8,
-    #[graphql(skip)]
+    reserve: u8,
     #[serde(deserialize_with = "deserialize_number_from_string")]
-    amount: i64,
-    #[graphql(skip)]
+    net_bytes: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    cpu_ns: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_bytes: i64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    net_cost: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    cpu_cost: u64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    disk_cost: i64,
     #[serde(deserialize_with = "deserialize_number_from_string")]
     cost: i64,
+    #[serde(deserialize_with = "deserialize_number_from_string")]
+    credit: u64,
 }
 
-#[ComplexObject]
-impl ConsumptionEvent {
-    pub async fn resource(&self) -> &'static str {
-        ResourceType::from_id(self.resource).name()
+fn signed_decimal(units: i64) -> String {
+    let abs = Decimal::new(Quantity::new(units.unsigned_abs()), BillingConfig::precision());
+    if units < 0 {
+        format!("-{abs}")
+    } else {
+        abs.to_string()
+    }
+}
+
+#[Object]
+impl BilledEvent {
+    pub async fn account(&self) -> AccountNumber {
+        self.account
     }
 
-    pub async fn amount(&self) -> i64 {
-        match ResourceType::from_id(self.resource) {
-            // Convert ns to ms
-            ResourceType::Cpu => (self.amount as u64).div_ceil(1_000_000) as i64,
-            ResourceType::Net | ResourceType::Disk => self.amount,
+    /// Whether it was charged to one of the account's named reserves.
+    pub async fn reserve(&self) -> bool {
+        self.reserve != 0
+    }
+
+    /// The transaction's size, in bytes.
+    pub async fn net_bytes(&self) -> u64 {
+        self.net_bytes
+    }
+
+    /// The time the transaction ran, in milliseconds, rounded up.
+    pub async fn cpu_ms(&self) -> u64 {
+        self.cpu_ns.div_ceil(1_000_000)
+    }
+
+    /// The objective state it wrote less what it freed, in bytes.
+    pub async fn disk_bytes(&self) -> i64 {
+        self.disk_bytes
+    }
+
+    /// What its bytes cost.
+    pub async fn net_cost(&self) -> String {
+        if BillingConfig::get().is_none() {
+            return "0".to_string();
         }
+        signed_decimal(self.net_cost as i64)
     }
 
-    pub async fn unit(&self) -> &'static str {
-        ResourceType::from_id(self.resource).measurement_unit()
+    /// What its time cost.
+    pub async fn cpu_cost(&self) -> String {
+        if BillingConfig::get().is_none() {
+            return "0".to_string();
+        }
+        signed_decimal(self.cpu_cost as i64)
     }
 
+    /// What it was charged for the state it wrote, less what it was
+    /// refunded for the state it freed.
+    pub async fn disk_cost(&self) -> String {
+        if BillingConfig::get().is_none() {
+            return "0".to_string();
+        }
+        signed_decimal(self.disk_cost)
+    }
+
+    /// What it cost in all (with the price of this record); negative when
+    /// more was refunded than charged.
     pub async fn cost(&self) -> String {
         if BillingConfig::get().is_none() {
             return "0".to_string();
         }
-        let abs = Decimal::new(Quantity::new(self.cost.unsigned_abs()), BillingConfig::precision());
-        if self.cost < 0 {
-            format!("-{abs}")
-        } else {
-            abs.to_string()
+        signed_decimal(self.cost)
+    }
+
+    /// `cost` as a whole number of the billing token's smallest unit.
+    pub async fn cost_units(&self) -> String {
+        self.cost.to_string()
+    }
+
+    /// The credit that remained after it.
+    pub async fn credit(&self) -> String {
+        if BillingConfig::get().is_none() {
+            return "0".to_string();
         }
+        Decimal::new(Quantity::new(self.credit), BillingConfig::precision()).to_string()
+    }
+
+    /// `credit` as a whole number of the billing token's smallest unit.
+    pub async fn credit_units(&self) -> String {
+        self.credit.to_string()
     }
 }
 
@@ -109,8 +176,18 @@ pub struct ServerSpecs {
 
 #[derive(SimpleObject)]
 pub struct UserResources {
-    /// Balance of the user's resource buffer
+    /// What the account has to spend on resources: `credit` and `escrow`
+    /// together.
     balance: Decimal,
+
+    /// The account's credit with the billing service: what its
+    /// transactions are charged to. No token moves when it is spent.
+    credit: Decimal,
+
+    /// What waits in the account's fuel escrow in the token service, where
+    /// what is bought for it arrives. It is taken whole into the credit
+    /// when the credit runs low.
+    escrow: Decimal,
 
     /// The capacity of the user's resource buffer
     buffer_capacity: Decimal,
@@ -120,8 +197,19 @@ pub struct UserResources {
     /// depend on how a decimal is written.
     balance_units: String,
 
+    /// `credit` in the same unit and form.
+    credit_units: String,
+
+    /// `escrow` in the same unit and form.
+    escrow_units: String,
+
     /// `buffer_capacity` in the same unit and form.
     buffer_capacity_units: String,
+
+    /// The account's choice of billing events: 0, a UI event for each
+    /// transaction and nothing kept; 1, a history event as well, which it
+    /// pays for; 2, none.
+    billing_events: u8,
 
     /// The percentage at which client-side tooling should attempt to refill the user's
     /// resource buffer. A value of 0 means that the client should not auto refill.
@@ -264,39 +352,42 @@ impl Query {
 
         let settings = UserSettings::get(account);
 
-        let balance = UserSettings::get_resource_balance(account, None);
+        let row = Credit::get(account, &None);
+        let credit = row.as_ref().map_or(0, |r| r.credit);
+        let escrow = UserSettings::get_escrow(account, &None);
+        let balance = Quantity::new(credit.saturating_add(escrow));
 
         Ok(UserResources {
             balance: Decimal::new(balance, p),
+            credit: Decimal::new(Quantity::new(credit), p),
+            escrow: Decimal::new(Quantity::new(escrow), p),
             buffer_capacity: Decimal::new(Quantity::from(settings.buffer_capacity), p),
             balance_units: balance.value.to_string(),
+            credit_units: credit.to_string(),
+            escrow_units: escrow.to_string(),
+            billing_events: row.map_or(0, |r| r.events),
             buffer_capacity_units: settings.buffer_capacity.to_string(),
             auto_fill_threshold_percent: settings.auto_fill_threshold_percent,
         })
     }
 
-    /// Returns the history of resource-consumption events for the specified account.
+    /// What each transaction cost the specified account, newest last: the
+    /// records kept for an account that has its billing kept in the history
+    /// (`set_billing_events`), from when it turned that on. Empty for an
+    /// account that has not: its record is the one its own client keeps.
     /// The specified account must have authorized the query.
-    async fn consumed_history(
+    async fn billed_history(
         &self,
         account: AccountNumber,
-        resource: Option<ResourceType>,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
-    ) -> async_graphql::Result<EventConnection<ConsumptionEvent>> {
+    ) -> async_graphql::Result<EventConnection<BilledEvent>> {
         self.check_user_auth(account)?;
 
-        let mut conditions = vec!["account = ?".to_string()];
-        let params = vec![account.to_string()];
-
-        if let Some(r) = resource {
-            conditions.push(format!("resource = {}", r.as_id()));
-        }
-
-        EventQuery::new("history.vserver.consumed")
-            .condition_with_params(conditions.join(" AND "), params)
+        EventQuery::new("history.vserver.billed")
+            .condition_with_params("account = ?".to_string(), vec![account.to_string()])
             .first(first)
             .last(last)
             .before(before)

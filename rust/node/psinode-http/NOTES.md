@@ -381,7 +381,7 @@ without them. Clippy `-D warnings`: clean for the three crates.
 ## The reference is newer than this tree
 
 The reference build was rebuilt on 2026-12-02 from a tree that has
-gofractally/psibase#2357 (`/Users/dlarimer/psibase-tokens2`, HEAD
+gofractally/psibase#2357 (`/Users/dlarimer/psibase-tokens`, HEAD
 `7583f1608`): every reply of a service carries `Psibase-Block` and
 `Psibase-Block-Id`. This worktree's C++ sources do not have it
 (`libraries/psibase_http/handle_request.cpp`, `Socket.{hpp,cpp}`,

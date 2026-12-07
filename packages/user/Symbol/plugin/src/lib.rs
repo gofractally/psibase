@@ -10,7 +10,7 @@ use bindings::transact::plugin::api::add_action_to_transaction;
 use psibase::define_trust;
 
 use crate::errors::ErrorType;
-use crate::graphql::{fetch_assigned, fetch_free_symbol, fetch_free_symbols, fetch_quote, fetch_symbol_owner_nft};
+use crate::graphql::{fetch_assigned, fetch_free_symbol, fetch_free_symbols, fetch_quote};
 
 mod errors;
 mod graphql;
@@ -23,20 +23,19 @@ define_trust! {
             - Purchase new symbols",
         High => "
         High trust grants the abilities of the Medium trust level, plus these abilities:
-            - Map symbols to tokens.
             - Put a symbol you hold on a token you own, and take it off.
             - Buy a symbol for a token you own, with what you have paid in to the symbol service.",
     }
     functions {
         Medium => [create],
-        High => [map_symbol, assign, unassign, buy_for_token],
+        High => [assign, unassign, buy_for_token],
         Max => [sell_length, del_length],
     }
 }
 
 /// The token wallet: the one app whose page is handed the symbols a user
 /// has been offered (its page lists what the user can put on a token).
-const WALLET_APP: &str = "tokens2";
+const WALLET_APP: &str = "tokens";
 
 struct SymbolPlugin;
 
@@ -54,7 +53,7 @@ impl Api for SymbolPlugin {
             return Err(ErrorType::BillingTokenNotSet.into());
         }
         if deposit.chars().any(|c| ('1'..='9').contains(&c)) {
-            bindings::tokens2::plugin::transfer::deposit(
+            bindings::tokens::plugin::transfer::deposit(
                 sale_token,
                 &symbol::Wrapper::SERVICE.to_string(),
                 symbol::PAYMENT,
@@ -67,23 +66,6 @@ impl Api for SymbolPlugin {
             symbol: symbol.parse().unwrap(),
         });
         add_action_to_transaction(<symbol::action_structs::create as psio::interface::Method>::NAME, &packed_args)
-    }
-
-    fn map_symbol(token_id: u32, symbol: String) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::map_symbol)?;
-
-        let nft_id = fetch_symbol_owner_nft(symbol.parse().unwrap())?;
-        bindings::nft::plugin::user::credit(
-            nft_id,
-            &symbol::SERVICE.to_string(),
-            "symbol mapping".into(),
-        )?;
-
-        let map_args = psio::to_pssz(&symbol::action_structs::mapSymbol {
-            token_id,
-            symbol: symbol.parse().unwrap(),
-        });
-        add_action_to_transaction(<symbol::action_structs::mapSymbol as psio::interface::Method>::NAME, &map_args)
     }
 
     // The symbols an account OWNS are public (who owns an NFT is), so this
@@ -185,7 +167,7 @@ impl Admin for SymbolPlugin {
         floor_price: u64,
     ) -> Result<(), Error> {
         trust::assert_authorized_with_whitelist(
-            trust::FunctionName::map_symbol,
+            trust::FunctionName::sell_length,
             vec!["config".to_string()],
         )?;
 

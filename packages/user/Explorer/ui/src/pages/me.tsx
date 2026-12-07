@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 
-import { siblingUrl } from "@psibase/common-lib";
+import { account as signIn, siblingUrl } from "@psibase/common-lib";
 
 import { AccountLink } from "@/components/account-link";
 import { MethodChip } from "@/components/action-chips";
@@ -26,11 +26,7 @@ import { CopyIcon } from "@/components/hash";
 import { ConsumptionBreakdown } from "@/components/me/consumption-breakdown";
 import { ResourceBuffer, formatUnits } from "@/components/me/resource-buffer";
 import { ResourcePrices } from "@/components/me/resource-prices";
-import {
-    PendingTransfers,
-    RecentTransfers,
-    TokenBalances,
-} from "@/components/me/token-panels";
+import { TokenBalances } from "@/components/me/token-panels";
 import { UserActivityChart } from "@/components/me/user-activity-chart";
 import { KeyValue, Panel } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
@@ -39,11 +35,10 @@ import { TransactionsTable } from "@/components/transactions-table";
 
 import {
     useConsumedHistory,
-    usePendingTransfers,
     useResourcePricing,
     useResourcesStatus,
-    useTokenTransfers,
     useUserActivity,
+    useUserBalances,
     useUserResources,
 } from "@/hooks/use-user-dashboard";
 import { colorFor } from "@/lib/colors";
@@ -62,10 +57,6 @@ import {
 import { Avatar } from "@shared/components/avatar";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { useProfile } from "@shared/hooks/use-profile";
-import {
-    getSystemTokenBalance,
-    useUserTokenBalances,
-} from "@shared/hooks/use-user-token-balances";
 import { Badge } from "@shared/shadcn/ui/badge";
 import { Button } from "@shared/shadcn/ui/button";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
@@ -129,19 +120,11 @@ const Dashboard = ({ user }: { user: string }) => {
 
     // Private, user-authorized data
     const status = useResourcesStatus();
-    const symbol = status.systemToken?.symbol ?? "";
-    const precision = status.systemToken?.precision ?? 4;
+    const symbol = status.billingToken?.symbol ?? "";
+    const precision = status.billingToken?.precision ?? 4;
     const resources = useUserResources(user, status.resourcesAvailable);
     const consumed = useConsumedHistory(user, status.resourcesAvailable);
-    const balances = useUserTokenBalances(user, {
-        enabled: status.hasSystemToken,
-    });
-    const pending = usePendingTransfers(user, status.hasSystemToken);
-    const transfers = useTokenTransfers(
-        user,
-        status.systemToken?.id,
-        status.hasSystemToken,
-    );
+    const balances = useUserBalances(user);
     const pricing = useResourcePricing(status.resourcesAvailable);
 
     // Live-window activity
@@ -156,10 +139,15 @@ const Dashboard = ({ user }: { user: string }) => {
     );
     const displayName = profile.data?.profile?.displayName?.trim() || "";
     const bio = profile.data?.profile?.bio?.trim() || "";
-    const systemBalance = status.systemToken
-        ? getSystemTokenBalance(balances.data, status.systemToken.id)
-        : undefined;
-    const settingsUrl = siblingUrl(null, null, "/settings");
+    const billingTokenId = status.billingToken?.id ?? null;
+    const billingBalance = balances.data?.find(
+        (b) => String(b.id) === billingTokenId,
+    )?.balance;
+    // The sign-in page's account management, the wallet (which shows the
+    // account's fuel) and the Profiles app's own page.
+    const manageUrl = signIn.links.manage(location.pathname);
+    const walletUrl = siblingUrl(null, "tokens");
+    const profileUrl = signIn.links.profile();
     // The VirtualServer plugin only answers user-scoped queries for first-party
     // apps; when it refuses Explorer we point at Settings instead of erroring.
     const resourcesRefused = resources.isError;
@@ -261,7 +249,7 @@ const Dashboard = ({ user }: { user: string }) => {
                             className="h-8"
                         >
                             <a
-                                href={settingsUrl}
+                                href={manageUrl}
                                 target="_blank"
                                 rel="noreferrer"
                             >
@@ -385,7 +373,7 @@ const Dashboard = ({ user }: { user: string }) => {
                             }
                         />
                     )}
-                    {status.hasSystemToken ? (
+                    {status.hasBillingToken ? (
                         <StatCard
                             label={`${symbol} balance`}
                             icon={Coins}
@@ -398,16 +386,12 @@ const Dashboard = ({ user }: { user: string }) => {
                                         unavailable
                                     </span>
                                 ) : (
-                                    (systemBalance?.format({
+                                    (billingBalance?.format({
                                         includeLabel: false,
                                     }) ?? "0")
                                 )
                             }
-                            sub={
-                                pending.data && pending.data.length > 0
-                                    ? `${pending.data.length} pending ${pending.data.length === 1 ? "credit" : "credits"}`
-                                    : "liquid balance · system token"
-                            }
+                            sub="liquid balance · billing token"
                         />
                     ) : (
                         <StatCard
@@ -477,7 +461,7 @@ const Dashboard = ({ user }: { user: string }) => {
                                 className="h-7 text-xs"
                             >
                                 <a
-                                    href={settingsUrl}
+                                    href={walletUrl}
                                     target="_blank"
                                     rel="noreferrer"
                                 >
@@ -533,7 +517,7 @@ const Dashboard = ({ user }: { user: string }) => {
                                 className="h-7 text-xs"
                             >
                                 <a
-                                    href={siblingUrl(null, null, "/tokens")}
+                                    href={siblingUrl(null, "tokens")}
                                     target="_blank"
                                     rel="noreferrer"
                                 >
@@ -544,17 +528,9 @@ const Dashboard = ({ user }: { user: string }) => {
                     >
                         <TokenBalances
                             balances={balances.data}
-                            systemTokenId={status.systemToken?.id ?? null}
+                            billingTokenId={billingTokenId}
                             isPending={balances.isPending}
                             isError={balances.isError}
-                        />
-                        <div className="text-muted-foreground border-t px-4 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wider">
-                            Pending
-                        </div>
-                        <PendingTransfers
-                            user={user}
-                            pending={pending.data}
-                            isPending={pending.isPending}
                         />
                     </Panel>
                 </div>
@@ -601,8 +577,8 @@ const Dashboard = ({ user }: { user: string }) => {
                 </div>
             )}
 
-            {/* Tokens without billing: still show the wallet panel */}
-            {status.hasSystemToken && !status.resourcesAvailable && (
+            {/* Tokens without billing: still show the balances panel */}
+            {!status.resourcesAvailable && (
                 <div className="grid gap-4 xl:grid-cols-3">
                     <Panel
                         title="Your tokens"
@@ -611,20 +587,9 @@ const Dashboard = ({ user }: { user: string }) => {
                     >
                         <TokenBalances
                             balances={balances.data}
-                            systemTokenId={status.systemToken?.id ?? null}
+                            billingTokenId={billingTokenId}
                             isPending={balances.isPending}
                             isError={balances.isError}
-                        />
-                    </Panel>
-                    <Panel
-                        title="Pending credits"
-                        description="Open lines of credit involving you"
-                        className="xl:col-span-2"
-                    >
-                        <PendingTransfers
-                            user={user}
-                            pending={pending.data}
-                            isPending={pending.isPending}
                         />
                     </Panel>
                 </div>
@@ -762,25 +727,6 @@ const Dashboard = ({ user }: { user: string }) => {
                 </div>
             )}
 
-            {status.hasSystemToken && (
-                <Panel
-                    title={`Recent ${symbol} transfers`}
-                    description="Credits and debits of the system token involving your account"
-                >
-                    <RecentTransfers
-                        transfers={transfers.data}
-                        symbol={symbol}
-                        isPending={transfers.isPending}
-                        isError={transfers.isError}
-                        errorMessage={
-                            transfers.error
-                                ? (transfers.error as Error).message
-                                : undefined
-                        }
-                    />
-                </Panel>
-            )}
-
             {/* -------------------------------------------------------- identity */}
             <div className="grid gap-4 xl:grid-cols-2">
                 <Panel title="Identity & keys">
@@ -829,7 +775,7 @@ const Dashboard = ({ user }: { user: string }) => {
                             </span>
                         ) : (
                             <a
-                                href={settingsUrl}
+                                href={profileUrl}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="text-primary inline-flex items-center gap-1 text-xs hover:underline"
@@ -933,9 +879,7 @@ const Dashboard = ({ user }: { user: string }) => {
                 recent blocks.
                 {status.resourcesAvailable
                     ? " Resource and token data is read directly from the network with your authorization."
-                    : status.hasSystemToken
-                      ? " Resource billing is not configured on this network."
-                      : " This network has no system token, so resource and token panels are hidden."}
+                    : " Resource billing is not configured on this network, so resource panels are hidden."}
             </div>
         </div>
     );

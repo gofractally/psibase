@@ -157,7 +157,7 @@ impl Authorized for NftPlugin {
     fn graphql(query: String) -> Result<String, Error> {
         trust::assert_authorized_with_whitelist(
             trust::FunctionName::graphql,
-            vec!["homepage".into(), "accounts".into()],
+            vec!["accounts".into()],
         )?;
 
         post_graphql_get_json(&query)

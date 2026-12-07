@@ -14,7 +14,7 @@ const sender = (pathname = "/switch.html", origin = ORIGIN, top = true) => {
     return w as unknown as Window;
 };
 const event = (data: unknown, source: Window | null = sender(), origin = ORIGIN) => ({ data, source, origin }) as unknown as MessageEvent;
-const message = (more: object = {}) => ({ type: ENTERED, v: 1, id: "1", app: "tokens2", ...more });
+const message = (more: object = {}) => ({ type: ENTERED, v: 1, id: "1", app: "tokens", ...more });
 /** This frame is under a page (it has a parent that is not itself). */
 const framed = () => vi.spyOn(window, "parent", "get").mockReturnValue({} as Window);
 
@@ -23,15 +23,15 @@ describe("the switching page's message to a supervisor frame", () => {
 
     it("is taken from this origin's switching page, for a frame that serves the app", () => {
         framed();
-        expect(enteredMessage(event(message({ statement: "s1.abc" })), () => ["tokens2"])).toEqual({ id: "1", app: "tokens2", statement: "s1.abc" });
-        expect(enteredMessage(event(message()), () => ["tokens2"])).toEqual({ id: "1", app: "tokens2", statement: undefined });
+        expect(enteredMessage(event(message({ statement: "s1.abc" })), () => ["tokens"])).toEqual({ id: "1", app: "tokens", statement: "s1.abc" });
+        expect(enteredMessage(event(message()), () => ["tokens"])).toEqual({ id: "1", app: "tokens", statement: undefined });
     });
 
     it("is not taken from another origin, from a page of this origin that is not the switching page, from a frame, or from this frame's own page", () => {
         const parent = {} as Window;
         vi.spyOn(window, "parent", "get").mockReturnValue(parent);
-        const serves = () => ["tokens2"];
-        expect(enteredMessage(event(message(), sender(), "https://tokens2.example"), serves)).toBeUndefined();
+        const serves = () => ["tokens"];
+        expect(enteredMessage(event(message(), sender(), "https://tokens.example"), serves)).toBeUndefined();
         expect(enteredMessage(event(message(), sender("/switch.html", "https://evil.example")), serves)).toBeUndefined();
         expect(enteredMessage(event(message(), sender("/sign-in.html")), serves)).toBeUndefined();
         expect(enteredMessage(event(message(), sender("/switch.html", ORIGIN, false)), serves)).toBeUndefined();
@@ -43,14 +43,14 @@ describe("the switching page's message to a supervisor frame", () => {
     });
 
     it("is not taken by a page that is not framed, for another app than the frame serves, or in any other form", () => {
-        expect(enteredMessage(event(message()), () => ["tokens2"])).toBeUndefined();
+        expect(enteredMessage(event(message()), () => ["tokens"])).toBeUndefined();
         framed();
         expect(enteredMessage(event(message()), () => ["btcwallet"])).toBeUndefined();
-        expect(enteredMessage(event(message({ v: 2 })), () => ["tokens2"])).toBeUndefined();
-        expect(enteredMessage(event(message({ app: "Tokens2!" })), () => ["Tokens2!"])).toBeUndefined();
-        expect(enteredMessage(event(message({ id: 7 })), () => ["tokens2"])).toBeUndefined();
-        expect(enteredMessage(event({ type: "psibase/other", v: 1, id: "1", app: "tokens2" }), () => ["tokens2"])).toBeUndefined();
+        expect(enteredMessage(event(message({ v: 2 })), () => ["tokens"])).toBeUndefined();
+        expect(enteredMessage(event(message({ app: "Tokens!" })), () => ["Tokens!"])).toBeUndefined();
+        expect(enteredMessage(event(message({ id: 7 })), () => ["tokens"])).toBeUndefined();
+        expect(enteredMessage(event({ type: "psibase/other", v: 1, id: "1", app: "tokens" }), () => ["tokens"])).toBeUndefined();
         // Something too long to be a statement is not handed on.
-        expect(enteredMessage(event(message({ statement: "s1." + "a".repeat(500) })), () => ["tokens2"])?.statement).toBeUndefined();
+        expect(enteredMessage(event(message({ statement: "s1." + "a".repeat(500) })), () => ["tokens"])?.statement).toBeUndefined();
     });
 });

@@ -141,7 +141,7 @@ def c10_browser_sign_in(t, alice):
     check('signed in as ' + name in result.stderr and name + ' on' in dora.clpsi('whoami') and name in dora.clpsi('key', 'list').split(),
           'the terminal is signed in as dora at once, her key in its vault: no code was involved')
     check(refused(port, sealed, nonce), 'a second request after the first: nobody listens any more')
-    receipt = dora.call('tokens2', 'send', {'token': 1, 'to': 'alice', 'amount': '1', 'memo': 'from the browser', 'require_ack': False})
+    receipt = dora.call('tokens', 'send', {'token': 1, 'to': 'alice', 'amount': '1', 'memo': 'from the browser', 'require_ack': False})
     check(len(receipt['transaction']) == 64, 'and a transaction signed with the handed-off secp256k1 key is applied')
     dora.clpsi('logout')
 
@@ -202,7 +202,7 @@ def c10_browser_sign_in(t, alice):
     replaced = set_active(new_public)
     check(replaced.returncode == 0, 'the account\'s active key is replaced, with the owner key, as the browser does it ' + replaced.stderr.strip()[-200:])
     args = json.dumps({'token': 1, 'to': 'alice', 'amount': '1', 'memo': '', 'require_ack': False})
-    told = dora.clpsi('call', 'tokens2', 'send', args, ok=False)
+    told = dora.clpsi('call', 'tokens', 'send', args, ok=False)
     check(told.returncode != 0 and "this account's key was replaced; sign in again" in told.stderr,
           'the account\'s key was replaced: the terminal says so, in those words: ' + told.stderr.strip()[:120])
     check(told.stderr.strip().startswith('clpsi: key-replaced:'), 'with a kind of its own: key-replaced')
@@ -241,7 +241,7 @@ def c10_browser_sign_in(t, alice):
     def locked_send(env=None):
         """A transfer by a clpsi with no terminal, the vault process ended first: the key is locked."""
         subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)
-        return subprocess.run([t.CLPSI, *dora.node, *dora.dev, 'call', 'tokens2', 'send', small], env=env or dora.env,
+        return subprocess.run([t.CLPSI, *dora.node, *dora.dev, 'call', 'tokens', 'send', small], env=env or dora.env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
 
     def written(result):
@@ -267,7 +267,7 @@ def c10_browser_sign_in(t, alice):
               'the passphrase clpsi made is kept: one file, 0600, in a directory that is 0700 (32 random bytes, base64url)')
         check(first is not None and first not in written(result) and 'in a file only you can read' in result.stderr,
               'it is on no screen, in no log and not in the link; that it rests in a file is said once more when the session is over')
-        dora.call('profiles', 'grant', {'app': 'tokens2'})
+        dora.call('profiles', 'grant', {'app': 'tokens'})
         # A second start with the same home: the key is locked, nobody is there to ask, nothing is given.
         sent = locked_send()
         check(sent.returncode == 0 and 'transaction' in sent.stdout, 'a second clpsi on that home, the key locked and no passphrase given: it signs, unasked ' + sent.stderr.strip()[-120:])

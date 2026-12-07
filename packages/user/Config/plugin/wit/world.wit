@@ -55,29 +55,11 @@ interface transact {
     graphql: func(query: string) -> result<string, error>;
 }
 
-interface name-market {
-    use host:types/types.{error};
-    use name-market:plugin/market-admin.{market-config};
-    use name-market:plugin/types.{markets-overview};
-
-    /// Batch create or update name markets.
-    /// * For lengths with no existing market: creates the market; `initial-price` must be set.
-    /// * For existing markets: updates params and enabled status; `initial-price` is ignored.
-    /// * Skips entries whose params match current on-chain state (no-op).
-    configure-markets: func(configs: list<market-config>) -> result<_, error>;
-
-    get-markets-overview: func() -> result<markets-overview, error>;
-    graphql: func(query: string) -> result<string, error>;
-}
-
 interface settings {
     use host:types/types.{error};
 
     /// Set snapshot interval period network wide
     set-snapshot-time: func(seconds: u32) -> result<_, error>;
-
-    /// Set system token
-    set-system-token: func(token-id: u32) -> result<_, error>;
 }
 
 interface producers {
@@ -141,7 +123,7 @@ interface virtual-server {
     /// Parameters:
     /// * `fee-receiver` - The account that will receive the billing fees. It
     ///   should accept the token, or its fees wait for it as pending transfers.
-    /// * `token-id` - The token (of the token service on `tokens2`) that
+    /// * `token-id` - The token (of the token service on `tokens`) that
     ///   resources are billed in
     init-billing: func(fee-receiver: string, token-id: u32) -> result<_, error>;
 
@@ -153,8 +135,7 @@ interface virtual-server {
     set-network-variables: func(variables: network-variables) -> result<_, error>;
 
     /// Enable the billing system.
-    /// This must be called after the billing system has been initialized and the
-    /// system token has been set.
+    /// This must be called after the billing system has been initialized.
     enable-billing: func() -> result<_, error>;
 
     /// Set the virtual server specs
@@ -192,9 +173,10 @@ interface virtual-server {
 
 interface tokens {
     use host:types/types.{error};
-    use tokens:plugin/types.{system-token-info};
+    use tokens:plugin/types.{token-info};
 
-    get-system-token: func() -> result<option<system-token-info>, error>;
+    /// A token's public details, by its number.
+    get-token: func(token-id: u32) -> result<option<token-info>, error>;
 }
 
 interface accounts {
@@ -216,7 +198,6 @@ interface accounts {
 }
 
 world imports {
-    import name-market;
     import producers;
     import branding;
     import packaging;

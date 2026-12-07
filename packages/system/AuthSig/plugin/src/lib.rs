@@ -118,8 +118,6 @@ impl KeyVault for AuthSig {
                 "host".into(),
                 "x-admin".into(),
                 "invite".into(),
-                "namemarket".into(),
-                "homepage".into(),
             ],
         )?;
         HostCrypto::import_key(&private_key)
@@ -130,7 +128,7 @@ impl Actions for AuthSig {
     fn set_key(public_key: Pem) -> Result<(), HostTypes::Error> {
         assert_authorized_with_whitelist(
             FunctionName::set_key,
-            vec!["host".into(), "namemarket".into(), "homepage".into()],
+            vec!["host".into()],
         )?;
 
         // This plugin holds one key per account: it is both the owner and
@@ -224,9 +222,9 @@ fn account_number(name: &str) -> Result<psibase::AccountNumber, HostTypes::Error
     Ok(psibase::AccountNumber::from_exact(name).map_err(|_| ErrorType::InvalidAccountName(name))?)
 }
 
-/// The recovery-partner page lives in homepage; this plugin's own app may call too.
+/// Only this plugin's own app may call.
 fn partner_callers() -> Vec<String> {
-    vec!["homepage".into(), "auth-sig".into()]
+    vec!["auth-sig".into()]
 }
 
 impl Partner for AuthSig {

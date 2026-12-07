@@ -120,12 +120,12 @@ describe("a token the node retired while the host held it, found out by a third 
     it("NO page is told `stale` or `lost`: the pages that were live are `starting` while the socket is made again as the new token says, and the new page is `starting` until it is live", async () => {
         const h = made();
         // 1. the wallet's page and the shop's, live; the wallet's plugin follows its service on the socket.
-        const wallet = h.page("tokens2");
+        const wallet = h.page("tokens");
         const shop = h.page("echo");
         h.host.attach(wallet.channel);
         h.host.attach(shop.channel);
         await turns();
-        h.subscribe("tokens2");
+        h.subscribe("tokens");
         h.connections[0].onopen({});
         h.connections[0].onmessage({ data: new ArrayBuffer(1) });
         expect(wallet.states().at(-1)).toBe("live");

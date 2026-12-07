@@ -20,7 +20,7 @@ use bindings::exports::{
 };
 use bindings::{
     aes::plugin as aes, base64::plugin as base64, credentials::plugin as credentials,
-    tokens2::plugin as tokens, transact::plugin as transact,
+    tokens::plugin as tokens, transact::plugin as transact,
 };
 use invite::plugin::{
     authorized::Guest as Authorized,
@@ -256,7 +256,7 @@ fn get_invite_cost(num_accounts: u16) -> Result<String, Error> {
 }
 
 impl Inviter for InvitePlugin {
-    #[psibase_plugin::authorized(Medium, whitelist = ["homepage"])]
+    #[psibase_plugin::authorized(Medium)]
     fn generate_invite() -> Result<String, Error> {
         const NUM_ACCOUNTS: u16 = 1;
         let i = prepare_new_invite_impl(NUM_ACCOUNTS, Invite::SERVICE.to_string())?;

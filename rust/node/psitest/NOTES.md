@@ -9,7 +9,7 @@ wherever one is expected (CTest's `./psitest -v X-test.wasm -s`,
 
 "Verified" below means compared with the C++ `psitest` 0.29.0 of
 `/Users/dlarimer/psibase-cpp-reference` (run in place, never written to;
-its sources are `/Users/dlarimer/psibase-tokens2`, whose
+its sources are `/Users/dlarimer/psibase-tokens`, whose
 `programs/psitest/main.cpp` is byte-identical to this tree's). Everything ran
 on arm64 macOS, rustc 1.100.0, offline.
 
@@ -287,7 +287,7 @@ Result of the last run (release build of the committed code):
 | `Subgroups-test.wasm` | 1 | 1 | 0 | 0 | 0/0 | 0.0/0.0 | 0/0 | 0 | 0 | 0 | 0 |
 | `Symbol-test.wasm` | 4 | 4 | 0 | 0 | 0/0 | 2.6/2.8 | 902/898 | 178 | 4 | 0 | 0 |
 | `Tokens-test.wasm` | 15 | 15 | 0 | 0 | 0/0 | 4.8/6.6 | 2884/2867 | 177 | 17 | 0 | 0 |
-| `Tokens2-test.wasm` | 1 | 1 | 0 | 0 | 0/0 | 0.0/0.0 | 0/0 | 0 | 0 | 0 | 0 |
+| `Tokens-test.wasm` | 1 | 1 | 0 | 0 | 0/0 | 0.0/0.0 | 0/0 | 0 | 0 | 0 | 0 |
 | `Transact-test.wasm` | 9 | 9 | 0 | 0 | 0/0 | 5.6/5.5 | 897/890 | 179 | 4 | 3 | 0 |
 | `TransferBench-test.wasm` | 2 | 2 | 0 | 2 | 0/0 | 6.3/9.0 | 782/782 | 178 | 0 | 0 | 0 |
 | `VirtualServer-test.wasm` | 1 | 1 | 0 | 0 | 0/0 | 0.0/0.0 | 0/0 | 0 | 0 | 0 | 0 |

@@ -9,7 +9,7 @@ import { account } from "@psibase/common-lib/account";
 
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 
-const page = (app = "tokens2") => {
+const page = (app = "tokens") => {
     const got: Payload[] = [];
     return { channel: { app, send: (p: Payload) => void got.push(p) } as Channel, got };
 };
@@ -69,18 +69,18 @@ describe("the addresses of the sign-in pages", () => {
     const SIGN_IN = "https://supervisor.psibase.example:8443/sign-in.html";
 
     it("are these six, each spelled once", () => {
-        at("https://tokens2.psibase.example:8443/history?tab=2#row-5");
+        at("https://tokens.psibase.example:8443/history?tab=2#row-5");
         const back = encodeURIComponent("/history?tab=2#row-5");
-        expect(account.links.switchTo("bob")).toBe(`${SIGN_IN}?step=account&switch=bob&app=tokens2&path=${back}`);
-        expect(account.links.switchTo()).toBe(`${SIGN_IN}?step=account&app=tokens2&path=${back}`);
-        expect(account.links.signIn()).toBe(`${SIGN_IN}?app=tokens2&path=${back}`);
-        expect(account.links.signOut()).toBe(`${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`);
-        expect(account.links.manage()).toBe(`${SIGN_IN}?step=manage&app=tokens2&path=${back}`);
-        expect(account.links.profile()).toBe("https://homepage.psibase.example:8443/?account=profile");
+        expect(account.links.switchTo("bob")).toBe(`${SIGN_IN}?step=account&switch=bob&app=tokens&path=${back}`);
+        expect(account.links.switchTo()).toBe(`${SIGN_IN}?step=account&app=tokens&path=${back}`);
+        expect(account.links.signIn()).toBe(`${SIGN_IN}?app=tokens&path=${back}`);
+        expect(account.links.signOut()).toBe(`${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F`);
+        expect(account.links.manage()).toBe(`${SIGN_IN}?step=manage&app=tokens&path=${back}`);
+        expect(account.links.profile()).toBe("https://profiles.psibase.example:8443/");
         expect(Object.keys(account.links).sort()).toEqual(["manage", "profile", "signIn", "signOut", "switchTo"]);
     });
     it("come back to the path given, and logging out always to the app's first page", () => {
-        at("https://tokens2.psibase.example:8443/history");
+        at("https://tokens.psibase.example:8443/history");
         expect(new URL(account.links.switchTo("bob", "/")).searchParams.get("path")).toBe("/");
         expect(new URL(account.links.switchTo(undefined, "/a?b=c")).searchParams.get("path")).toBe("/a?b=c");
         expect(new URL(account.links.manage("/keys")).searchParams.get("path")).toBe("/keys");
@@ -89,12 +89,12 @@ describe("the addresses of the sign-in pages", () => {
     });
     it("name THIS page's app and no other: nothing a caller passes becomes the app", () => {
         at("https://symbol.psibase.example:8443/");
-        for (const url of [account.links.switchTo("bob&app=tokens2"), account.links.switchTo(undefined, "/?app=tokens2"), account.links.signIn("/?app=tokens2"), account.links.manage("/&app=tokens2"), account.links.signOut()]) {
+        for (const url of [account.links.switchTo("bob&app=tokens"), account.links.switchTo(undefined, "/?app=tokens"), account.links.signIn("/?app=tokens"), account.links.manage("/&app=tokens"), account.links.signOut()]) {
             const params = new URL(url).searchParams;
             expect(params.getAll("app")).toEqual(["symbol"]);
             expect(new URL(url).origin + new URL(url).pathname).toBe(SIGN_IN);
         }
         // An account's name is a value, whatever is in it.
-        expect(new URL(account.links.switchTo("bob&app=tokens2")).searchParams.get("switch")).toBe("bob&app=tokens2");
+        expect(new URL(account.links.switchTo("bob&app=tokens")).searchParams.get("switch")).toBe("bob&app=tokens");
     });
 });

@@ -75,16 +75,38 @@ impl UserSettings {
         }
     }
 
-    /// What is in the account's fuel escrow, or in its reserve named
-    /// `sub_account`. An escrow nobody has paid into holds nothing.
-    pub fn get_resource_balance(account: AccountNumber, sub_account: Option<String>) -> Quantity {
+    /// The account's credit, or that of its reserve named `sub_account`:
+    /// what it can spend without the token service being entered.
+    pub fn get_credit(account: AccountNumber, sub_account: &Option<String>) -> u64 {
+        Credit::get(account, sub_account).map_or(0, |row| row.credit)
+    }
+
+    /// What waits in the account's fuel escrow, or in that of its reserve
+    /// named `sub_account`, to be taken into its credit. An escrow nobody
+    /// has paid into holds nothing.
+    pub fn get_escrow(account: AccountNumber, sub_account: &Option<String>) -> u64 {
         let token = BillingConfig::get_assert().token;
-        Quantity::new(fuel::balance(token, fuel::fuel(account, &sub_account)))
+        fuel::balance(token, fuel::fuel(account, sub_account))
+    }
+
+    /// What the account has to spend on resources: its credit and what
+    /// waits in its escrow (or those of its reserve named `sub_account`).
+    pub fn get_resource_balance(account: AccountNumber, sub_account: Option<String>) -> Quantity {
+        Quantity::new(
+            Self::get_credit(account, &sub_account)
+                .saturating_add(Self::get_escrow(account, &sub_account)),
+        )
+    }
+
+    /// What a large transaction costs at the prices of now: the default
+    /// of the floor under which a payer's escrow is looked at.
+    pub fn get_large_tx_cost() -> u64 {
+        simple_action_cost() * LARGE_TX_MULTIPLIER as u64
     }
 
     pub fn get_min_buffer_capacity() -> u64 {
         // Ensures that the large tx could still be submitted when at the refill threshold
-        let large_tx_cost = simple_action_cost() * LARGE_TX_MULTIPLIER as u64;
+        let large_tx_cost = Self::get_large_tx_cost();
         large_tx_cost * 100 / (DEFAULT_AUTO_FILL_THRESHOLD_PERCENT as u64)
     }
 

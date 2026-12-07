@@ -15,5 +15,21 @@
         "data": {
             "isPublic": true
         }
+    },
+    {
+        "sender": "accounts",
+        "service": "accounts",
+        "method": "preapproveAcc",
+        "data": {
+            "name": "network"
+        }
+    },
+    {
+        "sender": "branding",
+        "service": "branding",
+        "method": "setNetworkName",
+        "data": {
+            "name": "network"
+        }
     }
 ]

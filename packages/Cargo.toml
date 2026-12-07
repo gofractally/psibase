@@ -17,9 +17,6 @@ members = [
     "user/ClientData/plugin",
     "user/Config/plugin",
     "user/Explorer/plugin",
-    "user/FractalCore/plugin",
-    "user/Homepage/plugin/homepage",
-    "user/Homepage/plugin/explorer",
     "user/Host/plugin/accounts",
     "user/Host/plugin/auth",
     "user/Host/plugin/crypto",
@@ -42,6 +39,7 @@ members = [
 resolver = "2"
 
 exclude = [
+    "deprecated",
     "user/CommonApi/common/packages/component-parser",
     "local/XAdmin/ui/wasm",
     # other excludes

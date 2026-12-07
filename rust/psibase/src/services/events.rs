@@ -130,16 +130,16 @@ fn group_members_in_an_install_script_are_lists_of_numbers() {
     schemas.insert(SERVICE, std::sync::Arc::new(Wrapper::schema()));
     let pack = |members: &str| {
         let text = format!(
-            r#"{{"sender":"tokens2","service":"events","method":"addGroupIndex","data":{{"db":0,"service":"tokens2","event":"activity","name":"any_address","members":{members},"second":0}}}}"#
+            r#"{{"sender":"tokens","service":"events","method":"addGroupIndex","data":{{"db":0,"service":"tokens","event":"transferred","name":"any_address","members":{members},"second":0}}}}"#
         );
         let action: crate::PrettyAction = psio::from_ijson(&text).unwrap();
         action.to_action(&schemas)
     };
-    let action = pack("[[2,3,6,8],[4,5,7,9]]").unwrap();
+    let action = pack("[[1,2,5,7],[3,4,6,8]]").unwrap();
     let args = psio::from_pssz::<action_structs::addGroupIndex>(&action.rawData).unwrap();
-    assert_eq!(args.members, vec![vec![2u16, 3, 6, 8], vec![4, 5, 7, 9]]);
+    assert_eq!(args.members, vec![vec![1u16, 2, 5, 7], vec![3, 4, 6, 8]]);
     assert_eq!(args.name, "any_address");
     assert_eq!(args.second, 0);
     // Hex text is bytes' form, and these are not bytes: refused
-    assert!(pack(r#"["02030608","04050709"]"#).is_err());
+    assert!(pack(r#"["01020507","03040608"]"#).is_err());
 }

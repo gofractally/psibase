@@ -6,15 +6,15 @@ mod query;
 use errors::ErrorType;
 
 use bindings::exports::virtual_server::plugin as Exports;
-use Exports::types::{CpuPricingParams, NetPricingParams, NetworkVariables, FuelQuote, ServerSpecs};
+use Exports::types::{CpuPricingParams, FuelBalance, FuelQuote, NetPricingParams, NetworkVariables, ServerSpecs};
 use Exports::{
     admin::Guest as Admin, authorized::Guest as Authorized, billing::Guest as Billing,
     transact::Guest as TransactInterface,
 };
 
 use bindings::host::accounts as HostAccounts;
-use bindings::tokens2::plugin as TokensPlugin;
-use psibase::services::tokens2::KIND_FUEL;
+use bindings::tokens::plugin as TokensPlugin;
+use psibase::services::virtual_server::KIND_FUEL;
 use psibase::AccountNumber;
 use psibase_plugin::*;
 
@@ -188,9 +188,41 @@ fn refill_to_capacity(capacity: Option<u64>, force: bool, at_most: Option<u64>) 
 }
 
 impl Billing for VirtualServerPlugin {
+    fn fuel() -> Result<Option<FuelBalance>, Error> {
+        // An account's fuel is its own: told to the pages that show an
+        // account what it has, not to any app.
+        assert_caller(
+            &["config", "explorer", "tokens", &host::client::get_receiver()],
+            "fuel",
+        );
+        let Some(user) = HostAccounts::api::get_current_user() else {
+            return Ok(None);
+        };
+        let Some(token) = query::get_billing_config()?.token else {
+            return Ok(None);
+        };
+        let fuel = query::get_fuel(&user)?;
+        Ok(Some(FuelBalance {
+            token,
+            total: fuel.balance.to_string(),
+            credit: fuel.credit.to_string(),
+            waiting: fuel.escrow.to_string(),
+            billing_events: fuel.billing_events,
+        }))
+    }
+
+    fn set_billing_events(events: u8) -> Result<(), Error> {
+        assert_caller(
+            &["config", "tokens", &host::client::get_receiver()],
+            "set_billing_events",
+        );
+        VirtualServer::add_to_tx().set_billing_events(events);
+        Ok(())
+    }
+
     fn fill_gas_tank() -> Result<(), Error> {
         assert_caller(
-            &["homepage", "config", &host::client::get_receiver()],
+            &["config", &host::client::get_receiver()],
             "fill_gas_tank",
         );
 
@@ -199,7 +231,7 @@ impl Billing for VirtualServerPlugin {
 
     fn resize_and_fill_gas_tank(new_capacity: String) -> Result<(), Error> {
         assert_caller(
-            &["homepage", &host::client::get_receiver()],
+            &[&host::client::get_receiver()],
             "resize_and_fill_gas_tank",
         );
 
@@ -259,7 +291,7 @@ impl Billing for VirtualServerPlugin {
 
     fn donate_gas(user: String, amount: String) -> Result<(), Error> {
         assert_caller(
-            &["homepage", &host::client::get_receiver()],
+            &[&host::client::get_receiver()],
             "fill_gas_tank_for",
         );
 
@@ -280,7 +312,7 @@ impl Billing for VirtualServerPlugin {
 impl VirtualServerPlugin {
     // The pages on which an account creates another: the sign-in page calls
     // auth-sig's plugin, which calls this.
-    const ACCOUNT_CREATORS: [&'static str; 4] = ["auth-sig", "accounts", "supervisor", "homepage"];
+    const ACCOUNT_CREATORS: [&'static str; 3] = ["auth-sig", "accounts", "supervisor"];
 }
 
 impl TransactInterface for VirtualServerPlugin {
@@ -304,7 +336,7 @@ impl TransactInterface for VirtualServerPlugin {
 impl Authorized for VirtualServerPlugin {
     fn graphql(query: String) -> Result<String, Error> {
         assert_caller(
-            &["homepage", "config", "explorer", &virtual_server::SERVICE.to_string()],
+            &["config", "explorer", &virtual_server::SERVICE.to_string()],
             "authorized::graphql",
         );
 
@@ -313,7 +345,7 @@ impl Authorized for VirtualServerPlugin {
 
     fn get_billing_config() -> Result<Exports::types::BillingConfig, Error> {
         assert_caller(
-            &["homepage", "config", &virtual_server::SERVICE.to_string()],
+            &["config", &virtual_server::SERVICE.to_string()],
             "authorized::get_billing_config",
         );
 

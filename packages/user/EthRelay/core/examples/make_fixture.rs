@@ -110,7 +110,7 @@ pub(crate) fn update(
 }
 fn main() {
     let evm: Value = serde_json::from_str(
-        &std::fs::read_to_string("demo/ethbridge/vault-fixture.json").unwrap(),
+        &std::fs::read_to_string("packages/deprecated/EthBridge/demo/vault-fixture.json").unwrap(),
     )
     .unwrap();
     let network = Network {
@@ -183,7 +183,7 @@ fn main() {
             json!({"witness":witness,"fact":fact,"claim":hex(fact.commitment())});
     }
     std::fs::write(
-        "demo/ethbridge/relay-fixture.json",
+        "packages/user/EthRelay/core/fixtures/relay-fixture.json",
         serde_json::to_string_pretty(&result).unwrap() + "\n",
     )
     .unwrap();

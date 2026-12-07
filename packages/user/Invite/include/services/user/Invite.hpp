@@ -8,7 +8,7 @@
 #include <services/system/CommonTables.hpp>
 #include <services/user/InviteErrors.hpp>
 #include <services/user/InviteTables.hpp>
-#include <services/user/Tokens2.hpp>
+#include <services/user/Tokens.hpp>
 #include <services/user/tokenTypes.hpp>
 
 namespace UserService
@@ -52,11 +52,11 @@ namespace UserService
          /// (`VirtualServer::get_billing_token`). An inviter pays for invites by
          /// transferring into it; `createInvite` draws on it, what an invite did not
          /// use comes back to it, and the inviter withdraws from it when they like.
-         static constexpr std::uint8_t kindDeposit = UserService::Tokens2::Kind::firstFree;
+         static constexpr std::uint8_t kindDeposit = UserService::Tokens::Kind::firstFree;
          /// The escrow type of what is held for one invite's new accounts:
          /// `invite.<inviter>.<kindHeld>.<tag of the invite id>`. Only this service
          /// moves it.
-         static constexpr std::uint8_t kindHeld = UserService::Tokens2::Kind::firstFree + 1;
+         static constexpr std::uint8_t kindHeld = UserService::Tokens::Kind::firstFree + 1;
 
          /// Publishes this service's offers for the two escrow types in the token
          /// resources are billed in, so that an inviter's transfer into their

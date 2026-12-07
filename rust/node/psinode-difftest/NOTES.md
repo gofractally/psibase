@@ -117,7 +117,7 @@ one. The work directory is deleted on success.
    and syncs: `relay-b-a.p2pcap` holds both directions.
 5. Workload: three accounts; an account with a secp256k1 key and a
    transaction signed with it (claims and proofs in a block); `psibase install
-   Symbol` (on-chain `setCode`, sites data; pulls in `Tokens2`, `DiffAdjust`);
+   Symbol` (on-chain `setCode`, sites data; pulls in `Tokens`, `DiffAdjust`);
    faucet tokens debited; a token created and minted; transfers.
 6. `a`'s producer key is rotated (a second `newConsensus`, joint consensus).
 7. More accounts, another signed transaction, then a transfer about every
@@ -386,7 +386,7 @@ types (subjective, T27); `usage.hpp` beyond the row types.
 9. **`to_string` is `log_string` / `to_log_string`** in Rust (clippy objects to
    an inherent `to_string`).
 10. **`external/psio`** was cloned from the local checkout
-    `/Users/dlarimer/psibase-tokens2/external/psio` at the pinned commit
+    `/Users/dlarimer/psibase-tokens/external/psio` at the pinned commit
     `88cc025` (the directory is git-ignored). The checkout at
     `/Users/dlarimer/gofractally/psio` is newer (`7e1d35b`) and was not used.
 11. Blocks are produced about once a second, so "a few hundred blocks" costs

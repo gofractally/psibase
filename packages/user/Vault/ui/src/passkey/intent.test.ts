@@ -8,7 +8,7 @@ import { NOTED, intended, noteOf, readIntent, slotOf } from "./intent";
 
 const raw = (o: object) => toB64Url(new TextEncoder().encode(JSON.stringify(o)));
 const query = (o: Record<string, string>) => new URLSearchParams(o);
-const SIGN_IN = "https://supervisor.net.test/sign-in.html?app=tokens2&path=%2F&pk_state=0123";
+const SIGN_IN = "https://supervisor.net.test/sign-in.html?app=tokens&path=%2F&pk_state=0123";
 
 describe("the note of what the vault's passkey page is asked for", () => {
     const at = 1_000_000;
@@ -36,7 +36,7 @@ describe("the note of what the vault's passkey page is asked for", () => {
         expect(intended(good, query({ ...takeover, ask: "1" }), at + 1)).toBe(false);
         expect(intended(good, query({ ...takeover, credential: "AAAA" }), at + 1)).toBe(false);
         // The way back: another page of the sign-in page's, or the same with another query.
-        expect(intended(good, query({ ...takeover, return: SIGN_IN.replace("app=tokens2", "app=evil") }), at + 1)).toBe(false);
+        expect(intended(good, query({ ...takeover, return: SIGN_IN.replace("app=tokens", "app=evil") }), at + 1)).toBe(false);
         expect(intended(good, query({ ...takeover, return: SIGN_IN.replace("pk_state=0123", "pk_state=4567") }), at + 1)).toBe(false);
         // A parameter nobody has thought of yet is bound too: the whole address is.
         expect(intended(good, query({ ...takeover, later: "1" }), at + 1)).toBe(false);

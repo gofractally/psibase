@@ -1,5 +1,5 @@
-// A network that is renamed: the app under the network's name, old
-// addresses and the front page (gofractally/psibase#2275).
+// A network that is renamed: the host named after the network (which serves
+// the network's home, `www`), old addresses and the front page (gofractally/psibase#2275).
 //
 // IT RENAMES THE NETWORK AND CANNOT NAME IT BACK (see the end): run it only
 // against a chain that is thrown away afterwards, never one others use.
@@ -9,7 +9,7 @@
 //   node renamed-network.mjs <port>
 //
 // Run from a tree that has signin-lib.mjs beside it and
-// ../../../Tokens2/ui/e2e/chain-cli.mjs (or name that with CHAIN_CLI).
+// ../../../Tokens/ui/e2e/chain-cli.mjs (or name that with CHAIN_CLI).
 import os from "node:os";
 import path from "node:path";
 
@@ -23,10 +23,10 @@ const idle = (page) => page.waitForLoadState("networkidle", { timeout: 8000 }).c
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 // The command-line client, pointed at the node under test through its socket.
-//   PSIBASE    the client (default ~/psibase-tokens2-build/rust/release/psibase)
+//   PSIBASE    the client (default ~/psibase-tokens-build/rust/release/psibase)
 //   CHAIN_DIR  the node's directory, which holds its `socket`
-const psibase = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens2-build/rust/release/psibase");
-const chainDir = process.env.CHAIN_DIR ?? "/tmp/tokens2-chain-c";
+const psibase = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens-build/rust/release/psibase");
+const chainDir = process.env.CHAIN_DIR ?? "/tmp/tokens-chain-c";
 fs.mkdirSync("/tmp/pw-signin", { recursive: true });
 const rename = (name) => {
     const f = "/tmp/pw-signin/rename.json";
@@ -65,8 +65,7 @@ const entersHome = async (p, page, from, name, account) => {
     return `at ${at.host} as ${sub}`;
 };
 // The network's bare name is its front page, `www`, whatever the network
-// is called: the app that lives under the network's name is the older
-// homepage, reached by that name.
+// is called; the host named after the network serves the same pages.
 const frontPage = async (page) => {
     await page.goto(`${S}://${root}/`);
     await page.waitForURL((u) => u.host === `www.${root}`, { timeout: 60000 });
@@ -76,12 +75,12 @@ const frontPage = async (page) => {
 // (governance, in a real network): on a network that bills it needs fuel
 // for that, which the script gives it. The helper is beside the wallet's
 // scripts; CHAIN_CLI names it when this one is run from a copy.
-const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens2/ui/e2e/chain-cli.mjs", import.meta.url).href);
+const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
 findCli(port)?.fuel("branding");
 const a = await newAccount("A", A);
 console.log(`ok   ${A} signs up`);
 try {
-    await step(a, "a network that was never named: the app under the network's name is entered at its host and stays entered", async (page) => {
+    await step(a, "a network that was never named: the host named after the network is entered at its host and stays entered", async (page) => {
         const landed = await entersHome(a, page, `${S}://supervisor.${root}/sign-in.html?app=network&path=/`, "network", A);
         return `${landed}; ${await frontPage(page)}`;
     });
@@ -90,14 +89,14 @@ try {
         if (out.startsWith("FAILED")) throw new Error(out);
         await page.waitForTimeout(2500);
         const landed = await entersHome(a, page, `${S}://supervisor.${root}/sign-in.html?app=network&path=/`, "renamed1", A);
-        return `${landed}; homepage -> ${redirectOf("homepage")}; network -> ${redirectOf("network")}`;
+        return `${landed}; network -> ${redirectOf("network")}`;
     });
     await step(a, "renamed again: the first new name leads to the newest host, entered as the account, and the bare name is still the front page", async (page) => {
         const out = rename("renamed2");
         if (out.startsWith("FAILED")) throw new Error(out);
         await page.waitForTimeout(2500);
         const old = await entersHome(a, page, `${S}://supervisor.${root}/sign-in.html?app=renamed1&path=/`, "renamed2", A);
-        return `by the first new name: ${old}; ${await frontPage(page)}; homepage -> ${redirectOf("homepage")}; renamed1 -> ${redirectOf("renamed1")}`;
+        return `by the first new name: ${old}; ${await frontPage(page)}; renamed1 -> ${redirectOf("renamed1")}`;
     });
 } finally {
     // The name the chain started under cannot be given back: a name set

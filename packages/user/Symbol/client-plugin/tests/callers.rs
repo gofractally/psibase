@@ -98,7 +98,7 @@ fn the_symbol_apps_own_view_is_answered() {
 #[test]
 fn the_wallets_plugin_is_answered_on_a_request_of_the_wallets_own_view() {
     start("alice");
-    let asked = free_symbols("tokens2", "tokens2", 1);
+    let asked = free_symbols("tokens", "tokens", 1);
     assert_eq!(listed(&asked), [("cat".to_string(), false), ("gift".to_string(), true)]);
 }
 
@@ -107,7 +107,7 @@ fn another_apps_plugin_is_refused_in_words_and_the_node_is_not_asked() {
     start("alice");
     // Another app's plugin, on its own view's chain; and on a chain this
     // app's own view started (a plugin this one called, calling back).
-    for (n, (origin, from)) in [("shop", "shop"), ("symbol", "shop"), ("tokens2", "shop"), ("nft", "nft")].into_iter().enumerate() {
+    for (n, (origin, from)) in [("shop", "shop"), ("symbol", "shop"), ("tokens", "shop"), ("nft", "nft")].into_iter().enumerate() {
         let asked = free_symbols(origin, from, 1 + n as u64);
         let words = asked.answer.expect_err("refused");
         assert!(words.contains(from) && words.contains("may not read the symbols you hold or were offered"), "{origin} {from}: {words}");
@@ -118,9 +118,9 @@ fn another_apps_plugin_is_refused_in_words_and_the_node_is_not_asked() {
 #[test]
 fn the_wallets_plugin_is_refused_on_a_request_another_apps_view_started() {
     start("alice");
-    let asked = free_symbols("shop", "tokens2", 1);
+    let asked = free_symbols("shop", "tokens", 1);
     let words = asked.answer.expect_err("refused");
-    assert!(words.contains("tokens2") && words.contains("a request shop started"), "{words}");
+    assert!(words.contains("tokens") && words.contains("a request shop started"), "{words}");
     assert!(asked.queries.is_empty());
 }
 
@@ -182,7 +182,7 @@ fn assign_is_refused_to_another_apps_plugin_before_anything_is_read_or_sent() {
     // that is no symbol at all: the same words, and nothing asked of
     // anybody, whoever started the chain of requests.
     let mut request = 0;
-    for (origin, from) in [("shop", "shop"), ("symbol", "shop"), ("tokens2", "shop"), ("nft", "nft"), ("shop", "tokens2"), ("symbol", "tokens2")] {
+    for (origin, from) in [("shop", "shop"), ("symbol", "shop"), ("tokens", "shop"), ("nft", "nft"), ("shop", "tokens"), ("symbol", "tokens")] {
         let mut words = Vec::new();
         for name in ["cat", "gift", "zebra", "x1"] {
             request += 1;
@@ -199,7 +199,7 @@ fn assign_is_refused_to_another_apps_plugin_before_anything_is_read_or_sent() {
 #[test]
 fn assign_is_refused_to_views_the_host_and_the_landing_page() {
     start("alice");
-    for (n, (origin, from)) in [("symbol", "symbol/view"), ("tokens2", "tokens2/view"), ("", HOST), ("www", "www"), ("www", "www/view")].into_iter().enumerate() {
+    for (n, (origin, from)) in [("symbol", "symbol/view"), ("tokens", "tokens/view"), ("", HOST), ("www", "www"), ("www", "www/view")].into_iter().enumerate() {
         let asked = assign(origin, from, 1 + n as u64, "cat");
         assert!(sent_on(&asked).is_empty(), "{origin} {from}: the plugin sent {:?}", sent_on(&asked));
         assert!(asked.answer.expect_err("refused").contains("may not put a symbol of yours on a token"), "{origin} {from}");
@@ -221,7 +221,7 @@ fn the_wallets_plugin_assigns_on_a_request_of_the_wallets_own_view() {
     // A name she does not hold: the wallet is told so (after the node was
     // asked for that one symbol, by its key).
     node_answers(r#"{"data":{"freeSymbol":null}}"#);
-    let asked = assign("tokens2", "tokens2", 1, "zebra");
+    let asked = assign("tokens", "tokens", 1, "zebra");
     assert_eq!(asked.queries.len(), 1);
     assert!(asked.queries[0].contains(r#"freeSymbol(user: "alice", symbol: "zebra")"#), "{}", asked.queries[0]);
     assert!(asked.answer.expect_err("not hers").contains("you do not hold the symbol zebra"));
@@ -234,8 +234,8 @@ fn the_wallets_plugin_assigns_on_a_request_of_the_wallets_own_view() {
     let envelope = Envelope {
         instance: rt::instance(),
         request: 1,
-        from: "tokens2".to_string(),
-        origin: Some("tokens2".to_string()),
+        from: "tokens".to_string(),
+        origin: Some("tokens".to_string()),
         method: "assign".to_string(),
         body: psio::to_pssz(&(5u64, 3u32, "cat".to_string())),
         ..Envelope::default()
@@ -289,9 +289,9 @@ fn a_chain_that_predates_the_record_is_a_failure_in_the_services_words_not_an_em
     let asked = free_symbols("symbol", "symbol/view", 1);
     assert_eq!(asked.answer.expect_err("a failure, not an empty list"), PREDATES);
     // The wallet's plugin is told the same; and `assign`, which reads one row.
-    assert_eq!(free_symbols("tokens2", "tokens2", 2).answer.unwrap_err(), PREDATES);
+    assert_eq!(free_symbols("tokens", "tokens", 2).answer.unwrap_err(), PREDATES);
     node_answers(&format!(r#"{{"data":null,"errors":[{{"message":"{PREDATES}"}}]}}"#));
-    let asked = ask("tokens2", "tokens2", 3, "assign", psio::to_pssz(&(1u64, 7u32, "gift".to_string())));
+    let asked = ask("tokens", "tokens", 3, "assign", psio::to_pssz(&(1u64, 7u32, "gift".to_string())));
     assert_eq!(asked.answer.unwrap_err(), PREDATES);
     // The landing page's card stays a card: the line about them is left out.
     let card: psibase_client_plugin::card::Card = psio::from_pssz(&ask("www", "www", 5, "card", psio::to_pssz(&())).answer.expect("a card")).unwrap();
@@ -305,7 +305,7 @@ fn a_chain_that_predates_the_record_is_a_failure_in_the_services_words_not_an_em
 fn assign_reads_the_one_symbol_by_its_key_not_from_a_list() {
     start("alice");
     node_answers(r#"{"data":{"freeSymbol":null}}"#);
-    let asked = ask("tokens2", "tokens2", 1, "assign", psio::to_pssz(&(1u64, 7u32, "GIFT".to_string())));
+    let asked = ask("tokens", "tokens", 1, "assign", psio::to_pssz(&(1u64, 7u32, "GIFT".to_string())));
     assert_eq!(asked.queries.len(), 1);
     assert!(asked.queries[0].contains(r#"freeSymbol(user: "alice", symbol: "gift")"#) && !asked.queries[0].contains("freeSymbols"), "{}", asked.queries[0]);
     assert!(asked.answer.unwrap_err().contains("you do not hold the symbol gift"));
@@ -318,8 +318,8 @@ fn asked_of_nft_while_assigning(name: &str) -> Vec<(String, u64, u32)> {
     let envelope = Envelope {
         instance: rt::instance(),
         request: 1,
-        from: "tokens2".to_string(),
-        origin: Some("tokens2".to_string()),
+        from: "tokens".to_string(),
+        origin: Some("tokens".to_string()),
         method: "assign".to_string(),
         body: psio::to_pssz(&(5u64, 3u32, name.to_string())),
         ..Envelope::default()

@@ -1,5 +1,5 @@
 use crate::Error;
-use crate::bindings::tokens2::plugin as TokensPlugin;
+use crate::bindings::tokens::plugin as TokensPlugin;
 use crate::errors::ErrorType;
 use psibase::services::token_types::Decimal;
 use psibase_plugin::host::server;
@@ -24,6 +24,48 @@ struct UserResources {
     balance: Decimal,
     buffer_capacity: Decimal,
     auto_fill_threshold_percent: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FuelResponse {
+    data: FuelData,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FuelData {
+    user_resources: Fuel,
+}
+
+/// What an account has to spend on resources: its credit with the billing
+/// service and what waits in its fuel escrow.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fuel {
+    pub balance: Decimal,
+    pub credit: Decimal,
+    pub escrow: Decimal,
+    pub billing_events: u8,
+}
+
+pub fn get_fuel(account: &str) -> Result<Fuel, Error> {
+    let query = format!(
+        r#"query {{
+            userResources(account: "{}") {{
+                balance
+                credit
+                escrow
+                billingEvents
+            }}
+        }}"#,
+        account
+    );
+    let response_str = server::post_graphql_get_json(&query)?;
+    let response: FuelResponse = serde_json::from_str(&response_str).map_err(|e| -> Error {
+        ErrorType::QueryError(format!("Failed to parse GraphQL response: {}", e)).into()
+    })?;
+    Ok(response.data.user_resources)
 }
 
 pub fn get_user_resources(account: &str) -> Result<(u64, u64, u64), Error> {

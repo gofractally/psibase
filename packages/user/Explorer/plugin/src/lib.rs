@@ -20,7 +20,7 @@ use psibase_plugin::{
     trust::{Capabilities, TrustConfig},
     Error,
 };
-use tokens::plugin::types::{SystemTokenInfo, UserBalance};
+use tokens::plugin::types::{TokenInfo, UserBalance};
 
 fn assert_caller_self() {
     assert_eq!(
@@ -45,7 +45,7 @@ impl TrustConfig for ExplorerPlugin {
 }
 
 impl BlockLog for ExplorerPlugin {
-    #[psibase_plugin::authorized(High, whitelist = ["homepage"])]
+    #[psibase_plugin::authorized(High)]
     fn get_blocks(range: BlockRange) -> Result<String, Error> {
         block_log::get_blocks(range)
     }
@@ -77,7 +77,7 @@ impl BlockLog for ExplorerPlugin {
 }
 
 impl Authorized for ExplorerPlugin {
-    #[psibase_plugin::authorized(High, whitelist = ["homepage"])]
+    #[psibase_plugin::authorized(High)]
     fn graphql(query: String) -> Result<String, Error> {
         host::http::api::post_graphql_get_json(&query)
     }
@@ -128,19 +128,14 @@ impl Network for ExplorerPlugin {
 }
 
 impl Tokens for ExplorerPlugin {
-    fn get_system_token() -> Result<Option<SystemTokenInfo>, Error> {
+    fn get_token(token_id: u32) -> Result<Option<TokenInfo>, Error> {
         assert_caller_self();
-        tokens::plugin::helpers::get_system_token()
+        tokens::plugin::queries::token(token_id)
     }
 
-    fn get_user_balances(user: String) -> Result<Vec<UserBalance>, Error> {
+    fn get_user_balances() -> Result<Vec<UserBalance>, Error> {
         assert_caller_self();
-        tokens::plugin::helpers::get_user_balances(&user)
-    }
-
-    fn graphql(query: String) -> Result<String, Error> {
-        assert_caller_self();
-        tokens::plugin::authorized::graphql(&query)
+        tokens::plugin::helpers::get_user_balances()
     }
 }
 

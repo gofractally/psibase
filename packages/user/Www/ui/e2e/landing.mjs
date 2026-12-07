@@ -1,15 +1,27 @@
 // The network's front page for a visitor and for an account
-// (gofractally/psibase#2329). In Chromium with a virtual passkey, against a
+// (gofractally/psibase#2329; the landing page's content,
+// gofractally/psibase#2422). In Chromium with a virtual passkey, against a
 // running node that requires an identity, with `www` installed and the
-// bare name pointed at it (tools/tokens2-demo/demo-chain.sh), whose
-// sign-up service uses the development provider or a stand-in with a page
-// (#login, #approve).
+// bare name pointed at it (tools/tokens-demo/demo-chain.sh), whose
+// sign-up service uses the development provider, a stand-in with a page
+// (#login, #approve) or pages of its own (x-signup).
 //
-//   NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node landing.mjs <port> [name]
+//   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<its CA>/ca.pem \
+//   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
+//   node landing.mjs <port> [name]
 //
 // The rules it holds the pages to:
 //   - a visitor who is not signed in gets the landing page at www and at
-//     the network's bare name: no sign-in page, no supervisor, no error;
+//     the network's bare name: no sign-in page, no supervisor, no error,
+//     nothing refused by the content policy and nothing asked of a host
+//     outside the network;
+//   - the landing page shows every part it has, each with its heading; its
+//     stories take turns, stand still when paused and go on when played,
+//     and stand still for someone who asked for less motion; the
+//     permission example answers each of its four buttons, for each app;
+//   - Sign in and Create your account lead to sign-in from the bar, the
+//     hero and the closing; the featured apps lead to the apps;
+//   - the signing case files (/signing.html) open from it and lead back;
 //   - someone signed in on this browser who comes by the network's name
 //     gets their home page with no prompt (Supervisor e2e/home-signed-in.mjs);
 //   - an app that did not make itself public still sends them to sign in;
@@ -17,12 +29,16 @@
 //     their home page, which then shows first on every visit;
 //   - signing out of the browser brings the landing page back.
 //
-// SHOTS=<dir> also saves pictures of the landing page, wide and narrow.
-// Every step prints "ok" or "FAIL"; the first failure ends the run.
-import { chromium } from "playwright-core";
+// SHOTS=<dir> also saves pictures of the landing page and of the case
+// files, wide and narrow. Every step prints "ok" or "FAIL"; the first
+// failure ends the run.
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+
+const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
+const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
 
 const S = "https";
 const rand = () =>
@@ -48,19 +64,34 @@ const exe =
         "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
         "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     );
+const WIDE = { width: 1440, height: 900 };
+const NARROW = { width: 390, height: 844 };
 const browser = await chromium.launch({ executablePath: exe, headless: true });
-const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-const page = await context.newPage();
 const log = [];
 const visited = [];
 const asked = [];
-page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
-page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
-page.on("request", (r) => asked.push(r.url()));
-page.on("response", (r) => {
-    if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
-});
-page.on("framenavigated", (f) => f === page.mainFrame() && visited.push(f.url()));
+// What a page says, asks for and is refused, kept for the step that is running.
+const watch = async (context) => {
+    // What the content policy refuses is told to the page; kept for refused().
+    await context.addInitScript(() => {
+        window.__refused = [];
+        document.addEventListener("securitypolicyviolation", (e) =>
+            window.__refused.push(`${e.violatedDirective} ${e.blockedURI}`),
+        );
+    });
+    context.on("page", (page) => {
+        page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
+        page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
+        page.on("request", (r) => asked.push(r.url()));
+        page.on("response", (r) => {
+            if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
+        });
+        page.on("framenavigated", (f) => f === page.mainFrame() && visited.push(f.url()));
+    });
+    return context;
+};
+const context = await watch(await browser.newContext({ viewport: WIDE }));
+let page = await context.newPage();
 const cdp = await context.newCDPSession(page);
 await cdp.send("WebAuthn.enable");
 await cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -107,6 +138,25 @@ const T = 30000;
 const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
 const session = async () => (await (await context.request.get(`${WWW}/common/whoami`)).json()).account;
 const errors = () => log.filter((l) => l.startsWith("[pageerror]") || l.startsWith("[console.error]") || l.startsWith("[http"));
+/** What the content policy refused on the page showing. */
+const refused = () => page.evaluate(() => window.__refused ?? []);
+/** What was asked of a host that is not the network's. */
+const outside = () =>
+    asked.filter((u) => {
+        if (!/^https?:/.test(u)) return false;
+        const host = new URL(u).host;
+        return host !== root && !host.endsWith(`.${root}`);
+    });
+/** Words as they show: one line, single spaces. */
+const words = async (sel) => ((await page.locator(sel).first().innerText()) ?? "").replace(/\s+/g, " ").trim();
+/** No error, nothing refused, nothing asked outside the network. */
+const clean = async () => {
+    check(errors().length === 0, `errors: ${errors().join(" | ")}`);
+    const no = await refused();
+    check(no.length === 0, `the content policy refused: ${no.join(" | ")}`);
+    check(outside().length === 0, `asked of another host: ${outside().join(" ")}`);
+};
+const SIGN_IN = `${S}://supervisor.${root}/sign-in.html?`;
 
 await step("a visitor gets the landing page at www: no sign-in page, no supervisor, no error", async () => {
     const started = Date.now();
@@ -126,27 +176,339 @@ await step("a visitor gets the landing page at www: no sign-in page, no supervis
     });
     check(fromSupervisor.some((u) => u.endsWith("/signed-in.html")), "the page did not ask whether this browser is signed in");
     check(heavy.length === 0, `the supervisor was loaded for a visitor: ${heavy.join(" ")}`);
-    check(errors().length === 0, `errors: ${errors().join(" | ")}`);
+    await clean();
     check((await session()) === null, `the session says ${await session()}`);
     const href = await page.getAttribute("#landing [data-sign-in]", "href");
-    check(href?.startsWith(`${S}://supervisor.${root}/sign-in.html?`), `the call to action goes to ${href}`);
+    check(href?.startsWith(SIGN_IN), `the call to action goes to ${href}`);
+    // Its one script is the app's own file: none is written into the page
+    // but the one that asks who the session is for.
+    const scripts = await page.evaluate(() => [...document.scripts].map((s) => s.src || "inline"));
+    check(scripts.filter((s) => s === "inline").length === 1, `scripts in the page: ${scripts.join(" ")}`);
+    check((await page.locator("#landing [onclick], #landing iframe, #landing img[src^='http']").count()) === 0, "the landing page has a handler, a frame or a picture from elsewhere written into it");
     const requests = asked.filter((u) => !u.startsWith("data:")).length;
     return `${took} ms to load, ${requests} requests`;
 });
 
+// Every part of the page, in the order it is read, with the heading it shows.
+const PARTS = [
+    ["#story", "h2", "Why Psinet"],
+    ["#overview", "h2", "The whole app. On every node."],
+    ["#signing-solution", "h2", "Your chat app can’t become your wallet."],
+    ["#signing-solution", ".signing-sharing-head h3", "They ask. You decide."],
+    ["#promises", "h2", "Build together. Move together."],
+    ["#capabilities", "h2", "More than hosting."],
+    ["#problem-bridge", "h2", "Why keep the screen with the app?"],
+    ["#signing-evidence", "h2", "A contract can be correct. The screen can lie."],
+    ["#comparison", "h2", "How Psinet compares."],
+    ["#comparison", ".comparison-ipfs h3", "A saved page is not a living app."],
+    ["#platform", "h2", "A nano server for every app."],
+    ["#featured-apps", "h2", "Already running on Psinet."],
+    [".closing", "h2", "Apps that belong to the people who use them."],
+];
+
+await step("the landing page shows every part with its heading, each arriving as it is scrolled to", async () => {
+    const bar = await words("#landing nav");
+    for (const entry of ["psinet", "Why Psinet", "Signing", "Competitors", "How it works", "Sign in"])
+        check(bar.includes(entry), `the bar lacks "${entry}": ${bar}`);
+    check((await words("#landing h1")) === "Psinet: the whole app on every node", `the page's heading is "${await words("#landing h1")}"`);
+    const order = await page.evaluate(() => [...document.querySelectorAll("#landing main > section")].map((s) => (s.id ? `#${s.id}` : `.${s.className}`)));
+    const expected = [...new Set(PARTS.map(([part]) => part))];
+    check(order.join(" ") === expected.join(" "), `the parts are ${order.join(" ")}`);
+    for (const [part, heading, text] of PARTS) {
+        const at = page.locator(`#landing ${part} ${heading}`).first();
+        await at.scrollIntoViewIfNeeded();
+        check(await at.isVisible(), `${part} does not show its heading`);
+        const shown = ((await at.innerText()) ?? "").replace(/\s+/g, " ").trim();
+        check(shown === text, `${part} is headed "${shown}", not "${text}"`);
+        // A part that arrives on scroll has arrived: it is not left faint.
+        await page.waitForFunction(
+            (el) => {
+                const part = el.closest(".reveal");
+                return !part || (part.classList.contains("visible") && getComputedStyle(part).opacity === "1");
+            },
+            await at.elementHandle(),
+            { timeout: 5000 },
+        );
+    }
+    const foot = await words("#landing > footer");
+    check(foot.includes("Psinet · A complete app on the network"), `the foot of the page reads "${foot}"`);
+    // The sources are plain links that open apart and tell the other site nothing.
+    const sources = await page.locator('#landing a[href^="http"]:not([data-sign-in]):not([data-app-link])').evaluateAll((links) =>
+        links.map((a) => ({ href: a.href, host: a.host, target: a.target, rel: a.rel })),
+    );
+    const away = sources.filter((a) => a.host !== root && !a.host.endsWith(`.${root}`));
+    check(away.length >= 20, `only ${away.length} links to sources`);
+    const loose = away.filter((a) => a.target !== "_blank" || !a.rel.includes("noopener") || !a.rel.includes("noreferrer"));
+    check(loose.length === 0, `links that do not open apart: ${loose.map((a) => a.href).join(" ")}`);
+    const pinned = away.filter((a) => /github\.com\/gofractally\/psibase\/blob\/[0-9a-f]{40}\//.test(a.href));
+    check(pinned.length === 4, `${pinned.length} links into the project's code at a fixed commit`);
+    await clean();
+    return `${expected.length} parts, ${away.length} links to sources`;
+});
+
 await step("pictures of the landing page, wide and narrow", async () => {
     // Everything that arrives on scroll is brought in first.
-    await page.evaluate(() => document.querySelectorAll("#landing .reveal").forEach((el) => el.classList.add("in")));
+    await page.evaluate(() => document.querySelectorAll("#landing .reveal").forEach((el) => el.classList.add("visible")));
+    await page.evaluate(() => scrollTo(0, 0));
     await page.waitForTimeout(900);
     await page.screenshot({ path: `${shots}/landing-wide.png`, fullPage: true });
     await page.screenshot({ path: `${shots}/landing-hero.png` });
-    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize(NARROW);
     await page.waitForTimeout(300);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     await page.screenshot({ path: `${shots}/landing-narrow.png`, fullPage: true });
-    await page.setViewportSize({ width: 1280, height: 900 });
+    // On a narrow screen the way in is still in the bar.
+    check(await visible("#landing nav [data-sign-in]"), "the bar's Sign in does not show on a narrow screen");
+    const bar = await page.locator("#landing nav").boundingBox();
+    const signIn = await page.locator("#landing nav [data-sign-in]").boundingBox();
+    check(signIn.x >= 0 && signIn.x + signIn.width <= NARROW.width && signIn.y >= bar.y && signIn.y + signIn.height <= bar.y + bar.height, `the bar's Sign in is at ${JSON.stringify(signIn)}`);
+    await page.setViewportSize(WIDE);
     check(overflow <= 0, `the narrow page is ${overflow}px wider than the screen`);
     return shots;
+});
+
+// The stories, in a browser whose clock this script moves: they take turns
+// every 14 seconds, which is not waited for.
+const STORIES = [
+    ["Full Stack", "The interface is the smart contract."],
+    ["Many domains", "Decentralized interface for decentralized contracts."],
+    ["Signing", "Your chat app can’t become your wallet."],
+    ["Privacy", "Practical privacy."],
+    ["Viral", "Go viral, not bankrupt."],
+    ["Beloved apps", "New life for beloved apps."],
+    ["Secure Integration", "Use the feature. Don’t inherit the code."],
+];
+const storyPage = async (options) => {
+    const timed = await watch(await browser.newContext({ viewport: WIDE, ...options }));
+    const visitor = page;
+    page = await timed.newPage();
+    await page.clock.install();
+    await page.goto(`${WWW}/`, { waitUntil: "load" });
+    await page.waitForSelector("#landing #story .story-slide.is-active");
+    return async () => {
+        await timed.close();
+        page = visitor;
+    };
+};
+/** The story showing: the one slide that is not hidden, and the tab marked as chosen. */
+const story = async () => {
+    const showing = await page.locator("#story .story-slide:visible h3").evaluateAll((all) => all.map((h) => h.innerText.replace(/\s+/g, " ").trim()));
+    check(showing.length === 1, `${showing.length} stories show at once: ${showing.join(" | ")}`);
+    const tab = await page.locator('#story .story-tab[aria-selected="true"]').evaluateAll((all) => all.map((t) => t.innerText.trim()));
+    check(tab.length === 1, `${tab.length} tabs are marked as chosen`);
+    const at = STORIES.findIndex(([name, title]) => name === tab[0] && title === showing[0]);
+    check(at >= 0, `the story "${showing[0]}" shows under the tab "${tab[0]}"`);
+    return at;
+};
+const pauseReads = () => words("#pause-story");
+const turning = () => page.locator("#story .story-progress").evaluate((bar) => bar.classList.contains("playing"));
+
+await step("the stories take turns, stand still when paused and go on when played", async () => {
+    const done = await storyPage({});
+    try {
+        check((await story()) === 0, `the first story showing is ${await story()}`);
+        check((await pauseReads()) === "Pause" && (await turning()), `at first the button reads "${await pauseReads()}"`);
+        check((await page.locator("#story .story-tab").count()) === 7 && (await page.locator("#story .story-slide").count()) === 7, "there are not seven stories");
+        // It moves by itself.
+        await page.clock.fastForward(13000);
+        check((await story()) === 0, "the story changed before its turn was over");
+        await page.clock.fastForward(1500);
+        check((await story()) === 1, `after one turn the story showing is ${await story()}`);
+        // Paused: it stays, however long.
+        await page.click("#pause-story");
+        check((await pauseReads()) === "Play", `paused, the button reads "${await pauseReads()}"`);
+        check((await page.getAttribute("#pause-story", "aria-pressed")) === "true" && !(await turning()), "paused, the button is not marked pressed or the bar still runs");
+        await page.clock.fastForward(60000);
+        check((await story()) === 1, `paused for a minute, the story showing is ${await story()}`);
+        // Played: it goes on.
+        await page.click("#pause-story");
+        check((await pauseReads()) === "Pause" && (await turning()), `played, the button reads "${await pauseReads()}"`);
+        check((await page.getAttribute("#pause-story", "aria-pressed")) === "false", "played, the button is still marked pressed");
+        await page.clock.fastForward(14500);
+        check((await story()) === 2, `played for one turn, the story showing is ${await story()}`);
+        // By hand: Next, Previous, a tab; each says which story it is for a screen reader.
+        await page.click("#next-story");
+        check((await story()) === 3, `Next showed story ${await story()}`);
+        check((await words("#story-announcement")) === "Practical privacy", `Next announced "${await words("#story-announcement")}"`);
+        // The reader's hand is in the stories: they wait for it.
+        check((await pauseReads()) === "Play", "the stories did not wait while the reader was in them");
+        await page.clock.fastForward(30000);
+        check((await story()) === 3, "the story changed while the reader was in the stories");
+        await page.click("#prev-story");
+        check((await story()) === 2, `Previous showed story ${await story()}`);
+        for (const [at, [name]] of STORIES.entries()) {
+            await page.click(`#story .story-tab:has-text("${name}")`);
+            check((await story()) === at, `the tab "${name}" showed story ${await story()}`);
+        }
+        await page.keyboard.press("ArrowLeft");
+        check((await story()) === 5, `the left arrow showed story ${await story()}`);
+        await page.locator("#story .story-slide:visible").screenshot({ path: `${shots}/landing-story.png` });
+        await clean();
+    } finally {
+        await done();
+    }
+});
+
+await step("for someone who asked for less motion the stories do not turn by themselves, and nothing waits to slide in", async () => {
+    const done = await storyPage({ reducedMotion: "reduce" });
+    try {
+        check((await story()) === 0, `the first story showing is ${await story()}`);
+        check(!(await turning()), "the bar runs");
+        await page.clock.fastForward(60000);
+        check((await story()) === 0, `after a minute the story showing is ${await story()}`);
+        await page.click("#next-story");
+        check((await story()) === 1, `Next showed story ${await story()}`);
+        const faint = await page.locator("#landing .reveal").evaluateAll((all) => all.filter((el) => getComputedStyle(el).opacity !== "1").length);
+        check(faint === 0, `${faint} parts wait to arrive`);
+        await clean();
+    } finally {
+        await done();
+    }
+});
+
+await step("the permission example: each app's question takes Allow once, Until revoked, Revoke access and Deny", async () => {
+    await page.goto(`${WWW}/`, { waitUntil: "load" });
+    await page.locator("#landing .signing-demo").scrollIntoViewIfNeeded();
+    const ANSWERS = [
+        ["Allow once", "Allowed for one read. No other access.", false],
+        ["Until revoked", "Allowed until revoked. Read-only access.", true],
+        ["Deny", "Denied. No data shared.", false],
+    ];
+    const APPS = [
+        ["Exchange", ["Let Exchange see your token balances?"]],
+        ["Chat", ["Let Chat see selected contacts?", "Let Chat use your name and photo?"]],
+    ];
+    let answered = 0;
+    for (const [app, questions] of APPS) {
+        await page.click(`#landing .signing-demo-tab:has-text("${app}")`);
+        check((await page.getAttribute(`#landing .signing-demo-tab:has-text("${app}")`, "aria-selected")) === "true", `the tab ${app} is not marked as chosen`);
+        const shown = await page.locator("#landing .signing-demo-panel:visible").count();
+        check(shown === 1, `${shown} examples show at once`);
+        const grants = page.locator("#landing .signing-demo-panel:visible .signing-grant");
+        check((await grants.count()) === questions.length, `${app} asks ${await grants.count()} questions`);
+        for (const [i, question] of questions.entries()) {
+            const grant = grants.nth(i);
+            const status = async () => ((await grant.locator(".signing-grant-status").innerText()) ?? "").trim();
+            const pressed = () => grant.locator('[data-grant][aria-pressed="true"]').evaluateAll((all) => all.map((b) => b.innerText.trim()));
+            const revoke = grant.getByRole("button", { name: "Revoke access" });
+            check(((await grant.locator("h4").innerText()) ?? "").trim() === question, `${app} asks "${await grant.locator("h4").innerText()}"`);
+            check((await status()) === "No permission granted.", `before any answer ${app} says "${await status()}"`);
+            check(!(await revoke.isVisible()), "Revoke access shows before anything was allowed");
+            for (const [button, says, revocable] of ANSWERS) {
+                await grant.getByRole("button", { name: button, exact: true }).click();
+                check((await status()) === says, `${app}, ${button}: "${await status()}"`);
+                check((await pressed()).join() === button, `${app}, ${button}: pressed is ${await pressed()}`);
+                check((await revoke.isVisible()) === revocable, `${app}, ${button}: Revoke access ${revocable ? "does not show" : "shows"}`);
+                answered++;
+            }
+            // Revoke access: offered only for what was allowed until revoked.
+            await grant.getByRole("button", { name: "Until revoked", exact: true }).click();
+            await revoke.click();
+            check((await status()) === "Revoked. No data shared.", `${app}, Revoke access: "${await status()}"`);
+            check((await pressed()).length === 0 && !(await revoke.isVisible()), `${app}, Revoke access: a button is still pressed or Revoke still shows`);
+            answered++;
+        }
+        // One question's answer is not another's.
+        if (questions.length > 1) {
+            await grants.nth(0).getByRole("button", { name: "Deny", exact: true }).click();
+            const other = ((await grants.nth(1).locator(".signing-grant-status").innerText()) ?? "").trim();
+            check(other === "Revoked. No data shared.", `answering one question changed the other: "${other}"`);
+        }
+    }
+    await page.locator("#landing .signing-demo").screenshot({ path: `${shots}/landing-permission.png` });
+    // The example changed the picture and nothing else: nothing was asked of the node.
+    const since = asked.filter((u) => !/\/(common\/|assets\/|signed-in\.html)|^data:/.test(u) && new URL(u).pathname !== "/");
+    check(since.length === 0, `the example asked for ${since.join(" ")}`);
+    await clean();
+    return `${answered} answers`;
+});
+
+await step("the featured apps lead to the apps", async () => {
+    await page.goto(`${WWW}/`, { waitUntil: "load" });
+    const apps = await page.locator("#landing #featured-apps [data-app-link]").evaluateAll((links) =>
+        links.map((a) => ({ app: a.dataset.appLink, href: a.href, name: a.querySelector("h3").innerText.trim(), host: a.querySelector("small").innerText.trim() })),
+    );
+    const expected = [
+        ["exchange", "Exchange"],
+        ["tokens", "Wallet"],
+        ["btcbridge", "Bitcoin bridge"],
+        ["ethbridge", "Ethereum bridge"],
+    ];
+    check(apps.length === expected.length, `${apps.length} featured apps`);
+    const name = root.replace(/:\d+$/, "");
+    for (const [i, [app, title]] of expected.entries()) {
+        check(apps[i].app === app && apps[i].name === title, `featured app ${i} is ${apps[i].app} "${apps[i].name}"`);
+        check(apps[i].href === `${S}://${app}.${root}/`, `${title} leads to ${apps[i].href}`);
+        check(apps[i].host === `${app}.${name}`, `${title} says it is at "${apps[i].host}"`);
+    }
+    await page.locator("#landing #featured-apps").scrollIntoViewIfNeeded();
+    await page.locator("#landing #featured-apps").screenshot({ path: `${shots}/landing-apps.png` });
+    await clean();
+    // Pressed: the wallet's own host (which asks a visitor to sign in).
+    await page.click('#landing [data-app-link="tokens"]');
+    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+    check(visited.some((u) => new URL(u).host === `tokens.${root}`) || page.url().includes("app=tokens"), `Wallet led to ${visited.join(" -> ")}`);
+});
+
+await step("the signing case files open from the landing page, show every part, fetch nothing from elsewhere and lead back", async () => {
+    await page.goto(`${WWW}/`, { waitUntil: "networkidle" });
+    await page.click('#landing #signing-evidence a:has-text("Read the cross-chain case files")');
+    await page.waitForSelector("header.hero h1", { timeout: T });
+    check(page.url() === `${WWW}/signing.html`, `it opened ${page.url()}`);
+    check((await words("header.hero h1")) === "One contract. Many interfaces. Which one do you trust?", `it is headed "${await words("header.hero h1")}"`);
+    const headings = await page.locator("main section h2").evaluateAll((all) => all.map((h) => h.innerText.replace(/\s+/g, " ").trim()));
+    const expected = [
+        "Who is speaking for the contract?",
+        "Different chains. The same broken handoff.",
+        "This is bigger than one wallet or VM.",
+        "Let the app explain itself. Make that explanation accountable.",
+        "Why these prompts look ordinary.",
+        "The interface should answer for the request.",
+    ];
+    check(headings.join(" | ") === expected.join(" | "), `its parts are headed ${headings.join(" | ")}`);
+    check((await page.locator("article.incident").count()) === 7, `${await page.locator("article.incident").count()} case files`);
+    // The other publishers' pictures are not fetched: each is a link to where it is.
+    check((await page.locator("img").count()) === 0, "the page has a picture from elsewhere written into it");
+    const absent = await page.locator("a.screen-image .screen-absent").evaluateAll((all) => all.map((el) => el.closest("a").href));
+    check(absent.length === 4 && absent.every((href) => /^https:\/\//.test(href)), `the pictures' places: ${absent.join(" ")}`);
+    const links = await page.locator('a[href^="http"]').evaluateAll((all) => all.filter((a) => a.host !== location.host).map((a) => ({ href: a.href, target: a.target, rel: a.rel })));
+    const loose = links.filter((a) => a.target !== "_blank" || !a.rel.includes("noopener") || !a.rel.includes("noreferrer"));
+    check(links.length >= 25 && loose.length === 0, `${links.length} links to sources, ${loose.length} that do not open apart`);
+    // How far the reader is: the line under the bar grows on the way down.
+    const line = () => page.locator("#reading-progress").evaluate((el) => el.getBoundingClientRect().width);
+    check((await line()) === 0, `at the top the line is ${await line()}px`);
+    await page.evaluate(() => scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
+    await page.waitForFunction(() => document.getElementById("reading-progress").getBoundingClientRect().width > innerWidth - 2);
+    await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+    await page.waitForTimeout(500);
+    const scripts = await page.evaluate(() => [...document.scripts].map((s) => s.src || "inline"));
+    check(scripts.length === 1 && scripts[0].startsWith(`${WWW}/assets/`), `its scripts: ${scripts.join(" ")}`);
+    // A page for anyone, with nothing to ask: its file and its script.
+    // (What the landing page had asked for before the link was pressed is not this page's.)
+    const fetched = asked.slice(asked.indexOf(`${WWW}/signing.html`)).filter((u) => !u.startsWith("data:")).map((u) => new URL(u).pathname);
+    check(fetched.length === 2 && fetched[0] === "/signing.html" && fetched[1].startsWith("/assets/signing-"), `it asked for ${fetched.join(" ")}`);
+    await clean();
+    await page.screenshot({ path: `${shots}/signing-wide.png`, fullPage: true });
+    await page.setViewportSize(NARROW);
+    await page.waitForTimeout(300);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    await page.screenshot({ path: `${shots}/signing-narrow.png`, fullPage: true });
+    await page.setViewportSize(WIDE);
+    check(overflow <= 0, `the narrow page is ${overflow}px wider than the screen`);
+    // Back, three ways: the name, "Homepage", and the closing's button.
+    const back = [
+        ["nav a.back", "/#signing-evidence", "#landing #signing-evidence h2"],
+        ["nav a.brand", "/#top", "#landing h1"],
+        [".closing a.button", "/#story", "#landing #story .story-slide.is-active h3"],
+    ];
+    for (const [link, where, shows] of back) {
+        if (!page.url().endsWith("/signing.html")) await page.goto(`${WWW}/signing.html`, { waitUntil: "load" });
+        await page.click(link);
+        await page.waitForSelector(shows, { state: "visible", timeout: T });
+        check(page.url() === `${WWW}${where}`, `${link} led to ${page.url()}`);
+        check(await visible("#landing h1"), `${link}: the landing page is not showing`);
+    }
+    return `${links.length} links to sources`;
 });
 
 await step("the network's bare name arrives at the landing page", async () => {
@@ -156,9 +518,39 @@ await step("the network's bare name arrives at the landing page", async () => {
 });
 
 await step("an app that did not make itself public still sends a visitor to sign in", async () => {
-    await page.goto(`${S}://tokens2.${root}/`);
+    await page.goto(`${S}://tokens.${root}/`);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-    check(page.url().includes("/sign-in.html?app=tokens2"), `it arrived at ${page.url()}`);
+    check(page.url().includes("/sign-in.html?app=tokens"), `it arrived at ${page.url()}`);
+});
+
+// Where the page offers the way in: the bar, the hero, the closing.
+const WAYS_IN = [
+    ["the bar", "#landing nav", ["Sign in"]],
+    ["the hero", "#landing .lp-hero", ["Create your account", "Sign in"]],
+    ["the closing", "#landing .closing", ["Create your account", "Sign in"]],
+];
+
+await step("Sign in and Create your account lead to sign-in for this app from the bar, the hero and the closing", async () => {
+    await page.goto(`${WWW}/`, { waitUntil: "load" });
+    const every = await page.locator("#landing [data-sign-in]").count();
+    check(every === 5, `${every} links to sign in`);
+    let pressed = 0;
+    for (const [place, within, names] of WAYS_IN)
+        for (const name of names) {
+            if (new URL(page.url()).host !== `www.${root}`) await page.goto(`${WWW}/`, { waitUntil: "load" });
+            const link = page.locator(within).getByRole("link", { name, exact: true });
+            check((await link.count()) === 1, `${place} has ${await link.count()} links named "${name}"`);
+            await link.scrollIntoViewIfNeeded();
+            check(await link.isVisible(), `${place}: "${name}" does not show`);
+            const href = await link.getAttribute("href");
+            check(href?.startsWith(SIGN_IN) && href.includes("app=www"), `${place}: "${name}" goes to ${href}`);
+            await link.click();
+            await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+            check(page.url().startsWith(SIGN_IN) && page.url().includes("app=www"), `${place}: "${name}" led to ${page.url()}`);
+            pressed++;
+        }
+    check((await session()) === null, `the session says ${await session()}`);
+    return `${pressed} links pressed`;
 });
 
 await step(`the call to action signs ${A} up and brings them back to their home page`, async () => {
@@ -183,6 +575,19 @@ await step(`the call to action signs ${A} up and brings them back to their home 
                 await page.click("#approve");
             });
         else if (await visible("#acct-name-form:not([hidden]) #acct-create:not([disabled])")) await once("create", () => page.click("#acct-create"));
+        // A sign-up service with pages of its own (gofractally/psibase#2390):
+        // the ways it offers, of which the first is taken; then the username
+        // and the button that goes on to the passkey; and, for a passkey
+        // that gives no secret, its password, shown once.
+        else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible("#providers button")))
+            await once("way", () => page.click("#providers button >> nth=0"));
+        else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create")))
+            await once("name", async () => {
+                if ((await page.inputValue("#name")) !== A) await page.fill("#name", A);
+                await page.waitForSelector("#create:not([disabled])", { timeout: T });
+                await page.click("#create");
+            });
+        else if (await visible("#fb-keep:not([hidden]) #fb-kept")) await once("kept", () => page.click("#fb-kept"));
         await page.waitForTimeout(300);
     }
     await page.waitForSelector("#home #account-button", { timeout: T });
@@ -226,7 +631,7 @@ await step("Log out in the account menu ends at the landing page, not at a reque
 });
 
 await step("signing in again from the landing page needs no passkey: the browser is still signed in", async () => {
-    await page.click("#landing .lp-hero [data-sign-in]");
+    await page.locator("#landing .lp-hero").getByRole("link", { name: "Sign in", exact: true }).click();
     const end = Date.now() + T;
     while (new URL(page.url()).host !== `www.${root}` || !(await visible("#account-button"))) {
         if (Date.now() > end) throw new Error(`still at ${page.url()}`);

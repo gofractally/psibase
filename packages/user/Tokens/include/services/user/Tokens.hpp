@@ -1,405 +1,336 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <psibase/Memo.hpp>
 #include <psibase/psibase.hpp>
 
-#include <services/system/CommonTables.hpp>
-#include <services/user/symbolTables.hpp>
-#include <services/user/tokenErrors.hpp>
-#include <services/user/tokenTables.hpp>
 #include <services/user/tokenTypes.hpp>
+
+// The token service of gofractally/psibase#2404, `tokens`, as C++ code calls
+// it. The service is written in Rust (packages/user/Tokens/service); this is
+// its declaration only, and Tokens-test fails if the two stop agreeing.
+//
+// Every amount of a token is at one address `{trustee, beneficiary, kind,
+// tag}`, and one action, `transfer`, moves funds between addresses. An
+// account's own balance is the address with the account as both parties, kind
+// 0 and no tag (TokensAddress::own). Mint and burn are that transfer from the
+// issuer's unissued address and to its retired address. The service knows no
+// caller: a service that holds funds for others does so in escrows of kinds of
+// its own, from Kind::firstFree up, on terms it offers (setOffer).
+//
+// Amounts are Quantity, a token's decimal places a Precision (at most 8) and a
+// memo a psibase::Memo (at most 80 bytes). There is no token of the network's
+// here: a service that takes payment names the token it takes in its own
+// settings.
 
 namespace UserService
 {
+   /// Where funds are. The trustee holds them for the beneficiary.
+   struct TokensAddress
+   {
+      psibase::AccountNumber trustee;
+      psibase::AccountNumber beneficiary;
+      /// The escrow's type: one of Tokens::Kind, or from Kind::firstFree up
+      /// whatever the trustee means by it.
+      std::uint8_t kind = 0;
+      /// Empty, or the 32 hex digits of a 16-byte tag.
+      std::string tag;
+
+      /// An account's own balance.
+      static TokensAddress own(psibase::AccountNumber account)
+      {
+         return {account, account, 0, {}};
+      }
+      /// What `trustee` holds for `beneficiary` under `kind`, with no tag.
+      static TokensAddress held(psibase::AccountNumber trustee,
+                                 psibase::AccountNumber beneficiary,
+                                 std::uint8_t           kind)
+      {
+         return {trustee, beneficiary, kind, {}};
+      }
+   };
+   PSIO_REFLECT(TokensAddress, trustee, beneficiary, kind, attr(tag, utf8))
+
+   /// A token, as `getToken` returns it.
+   struct TokensToken
+   {
+      std::uint32_t id         = 0;
+      std::uint8_t  precision  = 0;
+      std::uint8_t  flags      = 0;
+      /// The groups of actions the token routes to its issuer's service now
+      /// (Proxy bits), and those it may still come to route.
+      std::uint8_t  proxies    = 0;
+      std::uint8_t  may_proxy  = 0;
+      /// The token's issuer: the account that created it, for good.
+      psibase::AccountNumber issuer;
+      /// Issued, retired (destroyed) and authorized.
+      std::uint64_t issued     = 0;
+      std::uint64_t retired    = 0;
+      std::uint64_t max_issued = 0;
+      /// The symbol the symbol service has put on the token; the account
+      /// number 0 for none.
+      psibase::AccountNumber symbol;
+      /// 0, or the issuance is cancelled and this is the time (seconds) from
+      /// which anyone may sweep what is left of it.
+      std::uint32_t cancelled  = 0;
+   };
+   PSIO_REFLECT(TokensToken, id, precision, flags, proxies, may_proxy, issuer, issued, retired, max_issued, symbol, cancelled)
+
+   /// What is at an address, as `getEscrow` answers it: the row.
+   struct TokensEscrow
+   {
+      Quantity     amount;
+      /// The row's terms and its orders.
+      std::uint8_t terms  = 0;
+      std::uint8_t orders = 0;
+      /// Whether a row is stored at the address at all.
+      bool         exists = false;
+   };
+   PSIO_REFLECT(TokensEscrow, amount, terms, orders, exists)
+
+   /// The key of an offer, as `sweep` takes it.
+   struct TokensOfferKey
+   {
+      psibase::AccountNumber trustee;
+      std::uint8_t           kind = 0;
+   };
+   PSIO_REFLECT(TokensOfferKey, trustee, kind)
+
    class Tokens : public psibase::Service
    {
      public:
-      using Tables = psibase::ServiceTables<TokensInitTable, TokenTable>;
+      static constexpr auto service = psibase::AccountNumber("tokens");
 
-      using Memo = psibase::Memo;
+      /// An address's kind (TokensAddress::kind). Below firstFree are only
+      /// the kinds the token rule itself needs.
+      struct Kind
+      {
+         static constexpr std::uint8_t none = 0;
+         /// The temporary escrow of a transfer that waits.
+         static constexpr std::uint8_t pending = 1;
+         /// `{issuer, issuer, unissued}`: what may still be issued.
+         static constexpr std::uint8_t unissued = 2;
+         /// `{issuer, issuer, retired}`: what was destroyed.
+         static constexpr std::uint8_t retired = 3;
+         /// From here up a trustee gives the kinds its own meaning.
+         static constexpr std::uint8_t firstFree = 16;
+      };
 
-      static constexpr auto service  = psibase::AccountNumber("tokens");
-      static constexpr auto sysToken = TID{1};
+      /// The terms of an escrow (setOffer, setOrder).
+      struct Terms
+      {
+         static constexpr std::uint8_t trusteeWithdraws     = 0x01;
+         static constexpr std::uint8_t beneficiaryWithdraws = 0x02;
+         /// Somebody other than the trustee and the beneficiary may deposit.
+         static constexpr std::uint8_t anyoneDeposits = 0x04;
+         static constexpr std::uint8_t keepZero       = 0x20;
+         /// Funds leave it only as the whole amount.
+         static constexpr std::uint8_t allOrNothing = 0x40;
+      };
 
-      static constexpr uint8_t untransferable = 0;
-      static constexpr uint8_t unrecallable   = 1;
-      static constexpr uint8_t autoDebit      = 0;
+      /// A transfer's flags.
+      struct Flag
+      {
+         /// A merkle event for this transfer.
+         static constexpr std::uint8_t prove = 0x01;
+         /// Wait for the receiver's acknowledgement.
+         static constexpr std::uint8_t wait = 0x02;
+      };
 
-      Tokens(psio::shared_pssz<psibase::Action> action);
+      /// A token's settings (`TokensToken::flags`), as bits; `setTokenConf`
+      /// takes the bit's number.
+      struct TokenFlag
+      {
+         static constexpr std::uint8_t unrecallable    = 1 << 0;
+         static constexpr std::uint8_t unfreezable     = 1 << 1;
+         /// The issuer gave up cancelling the issuance.
+         static constexpr std::uint8_t uncancellable   = 1 << 2;
+         /// The issuer may read every balance and transfer of the token:
+         /// given when the token is created (`createWith`) or never.
+         static constexpr std::uint8_t issuerSeesAll   = 1 << 4;
+      };
+
+      /// Issuer overrides: the groups of actions a token routes to its
+      /// issuer's service (`TokensToken::proxies`, `may_proxy`).
+      struct Proxy
+      {
+         /// `transfer` and `burn`.
+         static constexpr std::uint8_t transfer = 0x01;
+         /// `accept`: the issuer approves its holders. A token without this
+         /// bit in `may_proxy` is open to all.
+         static constexpr std::uint8_t accept   = 0x02;
+         /// `setOrder` and `setOffer`.
+         static constexpr std::uint8_t setUp    = 0x04;
+         /// `getBalance` and `getEscrow`.
+         static constexpr std::uint8_t read     = 0x08;
+      };
+
+      /// What a token's issuer has recorded for an account (`setHolder`).
+      struct Holder
+      {
+         static constexpr std::uint8_t none     = 0;
+         static constexpr std::uint8_t approved = 1;
+         static constexpr std::uint8_t rejected = 2;
+      };
+
+      /// What happens to strangers' deposits of a token into an account's
+      /// balance.
+      struct State
+      {
+         static constexpr std::uint8_t ask    = 0;
+         static constexpr std::uint8_t accept = 1;
+         static constexpr std::uint8_t reject = 2;
+      };
 
       void init();
 
-      /// Create a new token
-      ///
-      /// # Arguments
-      /// * `precision` - Amount of decimal places in the token, 4 = 1.0000. 8 = 1.00000000
-      /// * `max_issued_supply` - The permanent max issued supply of the token
-      ///
-      /// Returns the unique token identifier aka TID (u32)
-      TID create(Precision precision, Quantity max_issued_supply);
+      /// Creates a token and gives its number. The sender is its issuer,
+      /// for good. The token starts with no setting.
+      std::uint32_t create(Precision precision, Quantity max_issued);
+      /// `create`, with the settings the token starts with (TokenFlag bits;
+      /// `issuerSeesAll` is given here or never) and the groups of actions
+      /// its issuer may come to proxy (Proxy bits; given here or never). A
+      /// token that may be proxied keeps the issuer's rights to take, to
+      /// freeze and to cancel, and lets its issuer see all.
+      std::uint32_t createWith(Precision    precision,
+                               Quantity     max_issued,
+                               std::uint8_t settings,
+                               std::uint8_t may_proxy);
+      /// The same as `transfer` from `{sender, sender, unissued}` to the
+      /// sender's own balance: only the token's issuer can.
+      void mint(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
+      /// The same as `transfer` from the sender's own balance to `{issuer,
+      /// issuer, retired}`, which nothing leaves.
+      void burn(std::uint32_t token_id, Quantity amount, psibase::Memo memo);
+      /// Moves `amount` of a token from one address to another: the one rule
+      /// by which funds move. `flags` are Flag bits. `terms`: the terms the
+      /// sender expects of the escrow it pays into, 0 for nothing stated;
+      /// stated, the transfer is refused where `to` is an escrow in somebody
+      /// else's namespace whose terms are not exactly these. Proxied where
+      /// the token routes transfers to its issuer's service.
+      void transfer(std::uint32_t             token_id,
+                    TokensAddress            from,
+                    TokensAddress            to,
+                    Quantity                  amount,
+                    psibase::Memo             memo,
+                    std::vector<std::uint8_t> data,
+                    std::uint8_t              flags,
+                    std::uint8_t              terms);
+      /// The base actions: the built-in rule, never proxied, for the token's
+      /// issuer only (sender == issuer is the whole authentication) and only
+      /// while the token proxies the action's group.
+      void baseTransfer(std::uint32_t             token_id,
+                        TokensAddress            from,
+                        TokensAddress            to,
+                        Quantity                  amount,
+                        psibase::Memo             memo,
+                        std::vector<std::uint8_t> data,
+                        std::uint8_t              flags,
+                        std::uint8_t              terms);
+      void baseSetOrder(std::uint32_t               token_id,
+                        TokensAddress              address,
+                        bool                        on,
+                        std::optional<std::uint8_t> terms);
+      void baseSetOffer(std::uint32_t token_id, std::uint8_t kind, std::optional<std::uint8_t> terms);
+      TokensEscrow baseGetEscrow(std::uint32_t token_id, TokensAddress address);
+      /// The issuer's own account of a movement of a token whose transfers
+      /// its service runs: emitted as this service's transfer event with
+      /// flag 128. Changes nothing stored; never a merkle event.
+      void issuerEvent(std::uint32_t             token_id,
+                       TokensAddress            from,
+                       TokensAddress            to,
+                       Quantity                  amount,
+                       psibase::Memo             memo,
+                       std::vector<std::uint8_t> data);
+      /// What the token proxies (Proxy bits), within what it may proxy.
+      void setProxies(std::uint32_t token_id, std::uint8_t proxies);
+      /// The issuer gives up, for good, the right to proxy these groups.
+      void giveUpProxy(std::uint32_t token_id, std::uint8_t bits);
+      /// Cancels the issuance, for good: every action of the token is refused
+      /// from now on, and what is stored of it is swept, by the issuer at
+      /// once and by anyone after `days` (0 to 30).
+      void cancel(std::uint32_t token_id, std::uint8_t days);
+      /// Removes what is stored of a cancelled token: at most 32 things.
+      void sweep(std::uint32_t                       token_id,
+                 std::vector<TokensAddress>         rows,
+                 std::vector<TokensOfferKey>        offers,
+                 std::vector<psibase::AccountNumber> holders,
+                 bool                                record);
+      /// Sets or clears the sender's own standing order for merkle events on
+      /// an address it is a party of; where the address has no row, its
+      /// trustee's call opens it, empty, with `terms`.
+      void setOrder(std::uint32_t               token_id,
+                    TokensAddress              address,
+                    bool                        on,
+                    std::optional<std::uint8_t> terms);
+      /// The token's issuer freezes or unfreezes an address.
+      void freeze(std::uint32_t token_id, TokensAddress address, bool frozen);
+      /// Accepting a token: the sender agrees to the terms of the token's
+      /// issuer and may hold the token from now on (its own balance, which
+      /// this opens, and what it holds for others). Fails where the issuer
+      /// rejected the sender in advance, or proxies `accept` and its service
+      /// (`onAccept(token_id, account)` on the issuer's account) refuses.
+      void accept(std::uint32_t token_id);
+      /// The token's issuer records, in advance of an account's accepting the
+      /// token, that it is approved or rejected, or takes the record away:
+      /// one of Holder.
+      void setHolder(std::uint32_t token_id, psibase::AccountNumber account, std::uint8_t holder);
+      /// What happens to strangers' deposits of this token into the sender's
+      /// balance from now on: one of State. For an account that has accepted
+      /// the token.
+      void setState(std::uint32_t token_id, std::uint8_t state);
+      /// The terms the sender, as trustee, offers for escrows of `kind`;
+      /// nothing withdraws the offer.
+      void setOffer(std::uint32_t token_id, std::uint8_t kind, std::optional<std::uint8_t> terms);
+      void setTokenConf(std::uint32_t token_id, std::uint8_t index, bool enabled);
+      /// The token's icon: the hash of a file kept by `sites`.
+      void setIcon(std::uint32_t token_id, psibase::Checksum256 hash, std::uint8_t kind);
+      void removeIcon(std::uint32_t token_id);
+      /// Only the symbol service: the symbol that is on a token now.
+      void setSymbol(std::uint32_t token_id, std::optional<psibase::AccountNumber> symbol);
 
-      /// Mint / Issue new tokens into existence
-      ///
-      /// Only the token owner can mint new tokens, and only if the total issuance
-      /// does not exceed the max issued supply.
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `amount`   - Amount of tokens to mint
-      /// * `memo`     - Memo
-      void mint(TID token_id, Quantity amount, Memo memo);
+      std::optional<TokensToken> getToken(std::uint32_t token_id);
+      /// What `account` can spend itself; answered to the account, and to the
+      /// issuer of a token created with `issuerSeesAll`, and to nobody else.
+      Quantity                    getBalance(std::uint32_t token_id, psibase::AccountNumber account);
+      /// What is at an address; answered to its trustee and its beneficiary,
+      /// and to the issuer of a token created with `issuerSeesAll`.
+      TokensEscrow getEscrow(std::uint32_t token_id, TokensAddress address);
+      /// `getEscrow` asked for `asker`: only this service's query service.
+      TokensEscrow readAs(std::uint32_t token_id, psibase::AccountNumber asker, TokensAddress address);
+      std::optional<std::uint8_t> getOffer(std::uint32_t          token_id,
+                                           psibase::AccountNumber account,
+                                           std::uint8_t           kind);
 
-      /// Burn's the specified amount of the sender's specified tokens
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `amount`   - Amount of tokens to burn
-      /// * `memo`     - Memo
-      void burn(TID token_id, Quantity amount, Memo memo);
-
-      /// Set user global configuration of sender
-      ///
-      /// # Arguments
-      /// * `index`    - Index of the configuration flag
-      ///                Valid values: [0,8)
-      ///                See `Configurations` for details
-      /// * `enabled`  - A `bool` indicating the intended value of the specified configuration flag
-      ///
-      /// Configurations:
-      /// * 0: auto_debit       - If enabled, any credits of this token will be automatically debited by
-      ///                           the receiver.
-      /// * 1: keep_zero_balances - If enabled, records with a balance of zero will still be kept in the
-      ///                           balance table, and will not need to be recreated on the next deposit.
-      void setUserConf(uint8_t index, bool enabled);
-
-      /// Set user's token-specific balance configuration
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `index`    - Index of the configuration flag
-      ///                Valid values: [0,8)
-      ///                See `Configurations` for details
-      /// * `enabled`  - A `bool` indicating the intended value of the specified configuration flag
-      ///
-      /// Configurations:
-      /// * 0: auto_debit       - If enabled, any credits of this token will be automatically debited by
-      ///                           the receiver.
-      /// * 1: keep_zero_balances - If enabled, records with a balance of zero will still be kept in the
-      ///                           balance table, and will not need to be recreated on the next deposit.
-      void setBalConf(TID token_id, uint8_t index, bool enabled);
-
-      /// Delete the user's token-specific balance configuration
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier.
-      void delBalConf(TID token_id);
-
-      /// Set token configuration. Only the token owner can set the configuration.
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `index`    - Index of the configuration flag
-      ///                Valid values: [0,8)
-      ///                See `Configurations` for details
-      /// * `enabled`  - A `bool` indicating whether the specified configuration flag is enabled.
-      ///
-      /// Configurations:
-      /// * 0: Untransferrable - If enabled, the token cannot be transferred
-      /// * 1: Unrecallable    - If enabled, the token cannot be recalled
-      void setTokenConf(TID token_id, uint8_t index, bool enabled);
-
-      /// Sets the icon of a token. Only the token owner can set the icon.
-      ///
-      /// The icon is served at `/icon/<token_id>` on the tokens subdomain.
-      ///
-      /// # Arguments
-      /// * `tokenId`     - Unique token identifier
-      /// * `image`       - Image bytes, at most 32 KiB
-      /// * `contentType` - Image type: 0 = PNG, 1 = JPEG, 2 = WebP
-      void setIcon(TID token_id, std::vector<char> image, uint8_t contentType);
-
-      /// Removes the icon of a token. Only the token owner can remove the icon.
-      ///
-      /// # Arguments
-      /// * `tokenId` - Unique token identifier
-      void removeIcon(TID token_id);
-
-      /// Credit tokens to a debitor (recipient).
-      ///
-      /// On credit, tokens are typically placed in the shared balance and debited by the debitor. However,
-      /// if the debitor has enabled `auto_debit`, then the tokens will be debited automatically.
-      ///
-      /// # Shared balance mechanics
-      /// When in the shared balance, the tokens can be:
-      /// * uncredited (transfer cancelled) by the creditor
-      /// * debited (transfer accepted) by the debitor
-      /// * rejected (transfer rejected) by the debitor
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `debitor`  - Debitor / recipient
-      /// * `amount`   - Amount to credit
-      /// * `memo`     - Memo
-      void credit(TID token_id, psibase::AccountNumber debitor, Quantity amount, Memo memo);
-
-      /// Uncredit tokens that were credited into a shared balance
-      ///
-      /// On credit, tokens are typically placed in the shared balance and debited by the debitor. However,
-      /// if the debitor has enabled `auto_debit`, then the tokens will be debited automatically.
-      ///
-      /// # Shared balance mechanics
-      /// When in the shared balance, the tokens can be:
-      /// * uncredited (transfer cancelled) by the creditor
-      /// * debited (transfer accepted) by the debitor
-      /// * rejected (transfer rejected) by the debitor
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `debitor`  - Debitor / recipient
-      /// * `amount`   - Amount to uncredit
-      /// * `memo`     - Memo
-      void uncredit(TID token_id, psibase::AccountNumber debitor, Quantity amount, Memo memo);
-
-      /// Rejects the shared balance between a creditor and a debitor
-      ///
-      /// On credit, tokens are typically placed in the shared balance and debited by the debitor. However,
-      /// if the debitor has enabled `auto_debit`, then the tokens will be debited automatically.
-      ///
-      /// # Shared balance mechanics
-      /// When in the shared balance, the tokens can be:
-      /// * uncredited (transfer cancelled) by the creditor
-      /// * debited (transfer accepted) by the debitor
-      /// * rejected (transfer rejected) by the debitor
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `creditor`  - User who credited the tokens
-      /// * `memo`     - Memo
-      void reject(TID token_id, psibase::AccountNumber creditor, Memo memo);
-
-      /// Debit tokens that were credited into a shared balance
-      ///
-      /// On credit, tokens are typically placed in the shared balance and debited by the debitor. However,
-      /// if the debitor has enabled `auto_debit`, then the tokens will be debited automatically.
-      ///
-      /// # Shared balance mechanics
-      /// When in the shared balance, the tokens can be:
-      /// * uncredited (transfer cancelled) by the creditor
-      /// * debited (transfer accepted) by the debitor
-      /// * rejected (transfer rejected) by the debitor
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `creditor` - User who credited the tokens
-      /// * `amount`   - Amount to debit
-      /// * `memo`     - Memo
-      void debit(TID token_id, psibase::AccountNumber creditor, Quantity amount, Memo memo);
-
-      /// Recalls an amount of tokens from a user's primary or sub-account balance and burns them
-      ///
-      /// Only the token owner can recall tokens, and only if the token is not marked as unrecallable.
-      ///
-      /// # Arguments
-      /// * `token_id`    - Unique token identifier
-      /// * `from`        - User account from which to recall
-      /// * `amount`      - Amount of tokens to recall
-      /// * `memo`        - Memo
-      /// * `subAccount`  - If specified, recall from this sub-account of `from`
-      void recall(TID                        token_id,
-                  psibase::AccountNumber     from,
-                  Quantity                   amount,
-                  Memo                       memo,
-                  std::optional<std::string> sub_account);
-
-      /// Recalls an amount of tokens from a shared balance and burns them
-      ///
-      /// Only the token owner can recall tokens, and only if the token is not marked as unrecallable.
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `creditor` - Account that credited the tokens
-      /// * `debitor`  - Account that received the credit
-      /// * `amount`   - Amount of tokens to recall
-      /// * `memo`     - Memo
-      void recallShared(TID                    token_id,
-                        psibase::AccountNumber creditor,
-                        psibase::AccountNumber debitor,
-                        Quantity               amount,
-                        Memo                   memo);
-
-      /// Sends tokens from an account's primary balance into a "sub-account" balance
-      ///
-      /// The sub-account will be created if it does not exist.
-      ///
-      /// If a sub-account is created in this way, it will be deleted automatically when
-      /// it has no token balances. To persist the sub-account until manually deleted, use
-      /// `createSub`.
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `sub_account` - Sub-account key
-      /// * `amount`   - Amount of tokens to send
-      void toSub(TID token_id, std::string sub_account, Quantity amount);
-
-      /// Returns tokens from a "sub-account" balance into the account's primary balance
-      ///
-      /// If the subaccount was created using `toSub`, then it will be automatically deleted if this action
-      /// results in the sub-account having no token balances.
-      ///
-      /// If the subaccount was created manually, then it must be deleted manually using `deleteSub`.
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `sub_account` - Sub-account key
-      /// * `amount`   - Amount of tokens to return
-      void fromSub(TID token_id, std::string sub_account, Quantity amount);
-
-      /// Creates a new "sub-account" with an empty balance
-      ///
-      /// A sub-account created manually in this way must be deleted manually using
-      /// `deleteSub`.
-      ///
-      /// This action will fail if the sub-account was already manually created. This action
-      /// will succeed if the sub-account was created automatically using `toSub`, in which
-      /// case the sub-account is updated to require manual deletion using `deleteSub`.
-      ///
-      /// # Arguments
-      /// * `sub_account` - Sub-account key
-      void createSub(std::string sub_account);
-
-      /// Deletes a "sub-account" balance
-      ///
-      /// This action will fail if any sub-account balances are non-zero.
-      ///
-      /// # Arguments
-      /// * `sub_account` - Sub-account key
-      void deleteSub(std::string sub_account);
-
-      // Read-only interface:
-
-      /// Lookup token details
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      ///
-      /// Returns token information including current, burned supply and precision
-      TokenRecord getToken(TID token_id);
-
-      /// Get user token balance
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `user` - User account
-      ///
-      /// Returns quantity of tokens in the user's balance
-      Quantity getBalance(TID token_id, psibase::AccountNumber user);
-
-      /// Get shared balance between a creditor and debitor
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `creditor` - Creditor account
-      /// * `debitor` - Debitor account
-      ///
-      /// Returns quantity of tokens in the shared balance
-      Quantity getSharedBal(TID                    token_id,
-                            psibase::AccountNumber creditor,
-                            psibase::AccountNumber debitor);
-
-      /// Get user's token-specific balance configuration
-      ///
-      /// # Arguments
-      /// * `account`  - User account
-      /// * `token_id` - Unique token identifier
-      /// * `index`    - Index of the configuration flag
-      ///                Valid values: [0,8)
-      ///                See `Configurations` for details
-      ///
-      /// Configurations:
-      /// * 0: auto_debit       - If enabled, any credits of this token will be automatically debited by
-      ///                           the receiver.
-      /// * 1: keep_zero_balances - If enabled, records with a balance of zero will still be kept in the
-      ///                           balance table, and will not need to be recreated on the next deposit.
-      ///
-      /// Returns a `bool` indicating whether the specified configuration flag is enabled.
-      bool getBalConf(psibase::AccountNumber account, TID token_id, uint8_t index);
-
-      /// Get user's global configuration.
-      ///
-      /// Settings apply to all tokens without a specific balance configuration.
-      ///
-      /// # Arguments
-      /// * `account`  - User account
-      /// * `index`    - Index of the configuration flag
-      ///                Valid values: [0,8)
-      ///                See `Configurations` for details
-      ///
-      /// Configurations:
-      /// * 0: auto_debit       - If enabled, any credits of this token will be automatically debited by
-      ///                           the receiver.
-      /// * 1: keep_zero_balances - If enabled, records with a balance of zero will still be kept in the
-      ///                           balance table, and will not need to be recreated on the next deposit.
-      ///
-      /// Returns a `bool` indicating whether the specified configuration flag is enabled.
-      bool getUserConf(psibase::AccountNumber account, uint8_t index);
-
-      /// Get token configuration
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `index`    - Index of the configuration flag
-      ///                Valid values: [0,8)
-      ///                See `Configurations` for details
-      ///
-      /// Configurations:
-      /// * 0: Untransferrable - If enabled, the token cannot be transferred
-      /// * 1: Unrecallable    - If enabled, the token cannot be recalled
-      ///
-      /// Returns a `bool` indicating whether the specified configuration flag is enabled
-      bool getTokenConf(TID token_id, uint8_t index);
-
-      /// Sets the system token
-      ///
-      /// # Arguments
-      /// * `tokenId` - Identifier of a previously created token
-      ///
-      /// # Notes
-      /// * Only the service account can set the system token
-      /// * The system token can only be set once (changing system token is not yet supported)
-      void setSysToken(TID tokenId);
-
-      /// Gets the system token details (if set), otherwise returns `None`
-      std::optional<TokenRecord> getSysToken();
-
-      /// Get the token balance of the sender's specified sub-account
-      ///
-      /// # Arguments
-      /// * `token_id` - Unique token identifier
-      /// * `sub_account` - Sub-account key
-      ///
-      /// Returns the token balance of the sender's specified sub-account
-      /// or `None` if the sub-account does not exist
-      std::optional<Quantity> getSubBal(TID token_id, std::string sub_account);
-
-     private:
-      void checkAccountValid(psibase::AccountNumber account);
-      bool isSenderIssuer(TID tokenId);
-
-     public:
+      // clang-format off
       struct Events
       {
          using Account = psibase::AccountNumber;
-         using Memo    = psibase::Memo;
-
-         // clang-format off
          struct History
          {
-            void configured(TID token_id, std::string action, Memo memo) {}
-            void supplyChanged(TID token_id, Account actor, std::string action, std::string amount, Memo memo) {}
-            void balChanged(TID token_id, Account account, Account counter_party, std::string action, std::string amount, Memo memo) {}
+            void transferred(std::uint32_t token_id,
+                             Account a, Account b, Account c, Account d,
+                             std::uint8_t from_kind, std::uint8_t to_kind,
+                             std::string from_tag, std::string to_tag,
+                             std::uint64_t amount, std::uint8_t flags,
+                             std::string memo, std::vector<std::uint8_t> data,
+                             Account by) {}
+            void tokenLog(std::uint32_t token_id, std::uint8_t kind,
+                          std::uint64_t value, Account account) {}
+            void accepted(std::uint32_t token_id, Account account) {}
+         };
+         struct Merkle
+         {
+            void proven(std::uint32_t token_id,
+                        Account a, Account b, Account c, Account d,
+                        std::uint8_t from_kind, std::uint8_t to_kind,
+                        std::string from_tag, std::string to_tag,
+                        std::uint64_t amount,
+                        std::string memo, std::vector<std::uint8_t> data) {}
          };
       };
       // clang-format on
@@ -408,41 +339,44 @@ namespace UserService
    // clang-format off
    PSIO_REFLECT(Tokens,
       method(init),
-      method(create, precision, max_issued_supply),
+      method(create, precision, max_issued),
+      method(createWith, precision, max_issued, settings, may_proxy),
       method(mint, token_id, amount, memo),
       method(burn, token_id, amount, memo),
-      method(setBalConf, token_id, index, enabled),
-      method(delBalConf, token_id),
-      method(setUserConf, index, enabled),
+      method(transfer, token_id, from, to, amount, memo, data, flags, terms),
+      method(baseTransfer, token_id, from, to, amount, memo, data, flags, terms),
+      method(baseSetOrder, token_id, address, on, terms),
+      method(baseSetOffer, token_id, kind, terms),
+      method(baseGetEscrow, token_id, address),
+      method(issuerEvent, token_id, from, to, amount, memo, data),
+      method(setProxies, token_id, proxies),
+      method(giveUpProxy, token_id, bits),
+      method(cancel, token_id, days),
+      method(sweep, token_id, rows, offers, holders, record),
+      method(setOrder, token_id, address, on, terms),
+      method(freeze, token_id, address, frozen),
+      method(accept, token_id),
+      method(setHolder, token_id, account, holder),
+      method(setState, token_id, state),
+      method(setOffer, token_id, kind, terms),
       method(setTokenConf, token_id, index, enabled),
-      method(setIcon, token_id, image, contentType),
+      method(setIcon, token_id, hash, kind),
       method(removeIcon, token_id),
-      method(credit, token_id, debitor, amount, memo),
-      method(uncredit, token_id, debitor, amount, memo),
-      method(reject, token_id, creditor, memo),
-      method(toSub, token_id, attr(sub_account, utf8), amount),
-      method(fromSub, token_id, attr(sub_account, utf8), amount),
-      method(createSub, attr(sub_account, utf8)),
-      method(deleteSub, attr(sub_account, utf8)),
-      method(debit, token_id, creditor, amount, memo),
-      method(recall, token_id, from, amount, memo, attr(sub_account, utf8)),
-      method(recallShared, token_id, creditor, debitor, amount, memo),
+      method(setSymbol, token_id, symbol),
       method(getToken, token_id),
-      method(getUserConf, account, index),
-      method(setSysToken, tokenId),
-      method(getSysToken),
-      method(getSubBal, token_id, attr(sub_account, utf8)),
-      method(getBalance, token_id, user),
-      method(getSharedBal, token_id, creditor, debitor),
-      method(getBalConf, account, token_id, index),
-      method(getTokenConf, token_id, index),
-    );
-   PSIBASE_REFLECT_HISTORY_EVENTS(Tokens,
-      method(configured, token_id, attr(action, utf8), memo),
-      method(supplyChanged, token_id, actor, attr(action, utf8), attr(amount, utf8), memo),
-      method(balChanged, token_id, account, counter_party, attr(action, utf8), attr(amount, utf8), memo),
+      method(getBalance, token_id, account),
+      method(getEscrow, token_id, address),
+      method(readAs, token_id, asker, address),
+      method(getOffer, token_id, account, kind),
    );
-   PSIBASE_REFLECT_TABLES(Tokens, Tokens::Tables)
+   PSIBASE_REFLECT_HISTORY_EVENTS(Tokens,
+      method(transferred, token_id, a, b, c, d, from_kind, to_kind, attr(from_tag, utf8), attr(to_tag, utf8), amount, flags, attr(memo, utf8), data, by),
+      method(tokenLog, token_id, kind, value, account),
+      method(accepted, token_id, account),
+   );
+   PSIBASE_REFLECT_MERKLE_EVENTS(Tokens,
+      method(proven, token_id, a, b, c, d, from_kind, to_kind, attr(from_tag, utf8), attr(to_tag, utf8), amount, attr(memo, utf8), data),
+   );
    // clang-format on
 
 }  // namespace UserService

@@ -1,0 +1,20 @@
+[package]
+name = "escrow-core"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+description = "The escrow's state machine over the token ledger, with no dependency on the chain"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# The token ledger's address and its constants: the escrow is written in
+# the token rule's own words.
+tokens-core = { path = "../../Tokens/core", version = "0.29.0" }
+psio = { workspace = true, features = ["pjson"] }
+
+[dev-dependencies]
+# THE REAL RULE in the native tests: the in-memory ledger of tokens.
+tokens-core = { path = "../../Tokens/core", version = "0.29.0", features = ["model"] }

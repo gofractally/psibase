@@ -246,9 +246,8 @@ export const choiceFor = (app: string): string | undefined => {
 
 /**
  * The apps that are entered without asking which account: the network's
- * own pages, which are its wallet and its home page (`homepage` is what
- * this page calls the app served under the network's name, and `www` is
- * the home page that shows the user's apps). With no account of its own
+ * own pages, which are its wallet and its home page (`www`, which shows
+ * the user's apps). With no account of its own
  * yet, one of them is entered as the current user: someone signed in on
  * this browser who opens it is not asked who they are. (The wallet is
  * also shown by the home page without having been opened:
@@ -256,9 +255,7 @@ export const choiceFor = (app: string): string | undefined => {
  * account only after the visitor chose one for it.
  */
 const ENTERED_AS_CURRENT_USER: ReadonlySet<string> = new Set([
-    "tokens2",
     "tokens",
-    "homepage",
     "www", // live/home-page.ts HOME_PAGE_APP
 ]);
 

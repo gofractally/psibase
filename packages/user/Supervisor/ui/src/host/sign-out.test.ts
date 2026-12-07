@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { leftIn, signOutOf } from "./sign-out";
 
-const NET = "https://tokens2.net.test";
+const NET = "https://tokens.net.test";
 const MINE = "https://supervisor.net.test";
 
 const doors = (record: string | null, logout: (origin: string) => Promise<void> = async () => undefined) => {
@@ -25,10 +25,10 @@ const doors = (record: string | null, logout: (origin: string) => Promise<void> 
 
 describe("the frame's sign-out", () => {
     it("is for the app of the origin that asked: the key store's part, then the sign-in pages' record that the app was left", async () => {
-        const { done, doors: d } = doors(JSON.stringify({ current: "alice", accounts: [{ name: "alice" }], apps: { tokens2: "alice", btcwallet: "alice" } }));
+        const { done, doors: d } = doors(JSON.stringify({ current: "alice", accounts: [{ name: "alice" }], apps: { tokens: "alice", btcwallet: "alice" } }));
         expect(await signOutOf(NET, d, MINE)).toBe(true);
         expect(done.logout).toEqual([NET]);
-        expect(done.written.map((r) => JSON.parse(r))).toEqual([{ current: "alice", accounts: [{ name: "alice" }], apps: { tokens2: "", btcwallet: "alice" } }]);
+        expect(done.written.map((r) => JSON.parse(r))).toEqual([{ current: "alice", accounts: [{ name: "alice" }], apps: { tokens: "", btcwallet: "alice" } }]);
         expect(done.noted).toEqual([]);
     });
 
@@ -36,7 +36,7 @@ describe("the frame's sign-out", () => {
         const { done, doors: d } = doors(null);
         expect(await signOutOf(NET, d, MINE)).toBe(true);
         expect(done.written).toEqual([]);
-        expect(done.noted).toEqual(["tokens2"]);
+        expect(done.noted).toEqual(["tokens"]);
     });
 
     it("a record that is not one is not written over: the app is noted", async () => {
@@ -44,7 +44,7 @@ describe("the frame's sign-out", () => {
             const { done, doors: d } = doors(bad);
             expect(await signOutOf(NET, d, MINE)).toBe(true);
             expect(done.written).toEqual([]);
-            expect(done.noted).toEqual(["tokens2"]);
+            expect(done.noted).toEqual(["tokens"]);
         }
     });
 
@@ -61,8 +61,8 @@ describe("the frame's sign-out", () => {
         const { done, doors: d } = doors("{}");
         expect(await signOutOf("null", d, MINE)).toBe(false);
         expect(await signOutOf("not an origin", d, MINE)).toBe(false);
-        expect(await signOutOf("https://tokens2.other.test", d, MINE)).toBe(false);
-        expect(await signOutOf("http://tokens2.net.test", d, MINE)).toBe(false);
+        expect(await signOutOf("https://tokens.other.test", d, MINE)).toBe(false);
+        expect(await signOutOf("http://tokens.net.test", d, MINE)).toBe(false);
         expect(done.logout).toEqual([]);
     });
 

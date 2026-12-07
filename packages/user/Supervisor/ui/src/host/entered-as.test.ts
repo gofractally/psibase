@@ -25,54 +25,54 @@ describe("who an app is entered as, from the sealed record and the device's", ()
         return { ask, lines, reads };
     };
     it("the sealed record is the answer when it can be read; the device's is read too", () => {
-        const { ask, lines, reads } = made({ tokens2: "alice" });
-        expect(ask("tokens2", readable("alice"))).toBe("alice");
-        expect(reads).toEqual(["tokens2"]);
+        const { ask, lines, reads } = made({ tokens: "alice" });
+        expect(ask("tokens", readable("alice"))).toBe("alice");
+        expect(reads).toEqual(["tokens"]);
         expect(lines).toEqual([]);
     });
     it("the device's record is the answer only where the sealed one cannot be read, and nothing is logged of it", () => {
-        const { ask, lines } = made({ tokens2: "bob", symbol: undefined, nft: "" });
-        expect(ask("tokens2", unreadable)).toBe("bob");
+        const { ask, lines } = made({ tokens: "bob", symbol: undefined, nft: "" });
+        expect(ask("tokens", unreadable)).toBe("bob");
         expect(ask("symbol", unreadable)).toBe("");
         expect(ask("nft", unreadable)).toBe("");
         expect(lines).toEqual([]);
     });
     it("nobody in both (no record, a guest, no choice) is no disagreement", () => {
-        const { ask, lines } = made({ tokens2: "", symbol: undefined });
-        expect(ask("tokens2", readable(null))).toBe("");
+        const { ask, lines } = made({ tokens: "", symbol: undefined });
+        expect(ask("tokens", readable(null))).toBe("");
         expect(ask("symbol", readable(null))).toBe("");
         expect(lines).toEqual([]);
     });
     it("a disagreement: the answer stays the sealed record's, and it is logged naming the app and NOT the accounts", () => {
-        const { ask, lines } = made({ tokens2: "bobaccount" });
-        expect(ask("tokens2", readable("aliceaccount"))).toBe("aliceaccount");
+        const { ask, lines } = made({ tokens: "bobaccount" });
+        expect(ask("tokens", readable("aliceaccount"))).toBe("aliceaccount");
         expect(lines).toHaveLength(1);
-        expect(lines[0]).toContain("tokens2");
+        expect(lines[0]).toContain("tokens");
         expect(lines[0]).toMatch(/differ/);
         expect(lines[0]).not.toContain("aliceaccount");
         expect(lines[0]).not.toContain("bobaccount");
         // Also when one side is nobody.
-        expect(ask("tokens2", readable(null))).toBe("");
+        expect(ask("tokens", readable(null))).toBe("");
         expect(lines).toHaveLength(2);
         expect(lines[1]).not.toContain("bobaccount");
     });
     it("is logged ONCE per (app, pair of values): again for another pair, again for another app, never twice for the same", () => {
-        const device: Record<string, string | undefined> = { tokens2: "bob", symbol: "bob" };
+        const device: Record<string, string | undefined> = { tokens: "bob", symbol: "bob" };
         const { ask, lines } = made(device);
-        for (let i = 0; i < 5; ++i) ask("tokens2", readable("alice"));
+        for (let i = 0; i < 5; ++i) ask("tokens", readable("alice"));
         expect(lines).toHaveLength(1);
         ask("symbol", readable("alice"));
         expect(lines).toHaveLength(2);
         expect(lines[1]).toContain("symbol");
-        device.tokens2 = "carol";
-        ask("tokens2", readable("alice"));
-        ask("tokens2", readable("alice"));
+        device.tokens = "carol";
+        ask("tokens", readable("alice"));
+        ask("tokens", readable("alice"));
         expect(lines).toHaveLength(3);
         // The two agree for a while, then the first pair comes back: it was said already.
-        device.tokens2 = "alice";
-        ask("tokens2", readable("alice"));
-        device.tokens2 = "bob";
-        ask("tokens2", readable("alice"));
+        device.tokens = "alice";
+        ask("tokens", readable("alice"));
+        device.tokens = "bob";
+        ask("tokens", readable("alice"));
         expect(lines).toHaveLength(3);
     });
 });
@@ -87,10 +87,10 @@ describe("a disagreement repairs nothing", () => {
             ["logged_in_user", text.encode("alice")],
             ["connected_accounts", Uint8Array.from([4, 0, 0, 0, 4, 0, 0, 0])],
         ] as const) {
-            const [name, stored] = await w.seal(`${CHAIN}:non-trx:host:${bucket}:tokens2`, value);
+            const [name, stored] = await w.seal(`${CHAIN}:non-trx:host:${bucket}:tokens`, value);
             sealed[name] = stored;
         }
-        const device = JSON.stringify({ accounts: [{ name: "alice" }, { name: "bob" }], current: "alice", apps: { tokens2: "bob" } });
+        const device = JSON.stringify({ accounts: [{ name: "alice" }, { name: "bob" }], current: "alice", apps: { tokens: "bob" } });
         window.localStorage.setItem(DEVICE_RECORD, device);
         const sealedBefore = JSON.stringify(sealed);
         const all = () => JSON.stringify(Object.keys(window.localStorage).map((k) => [k, window.localStorage.getItem(k)]));
@@ -100,7 +100,7 @@ describe("a disagreement repairs nothing", () => {
         const { env, trace } = stores({ local: sealed, clientKey: KEY });
         const lines: string[] = [];
         const ask = enteredAs(accountFor, (line) => lines.push(line));
-        for (let i = 0; i < 3; ++i) expect(ask("tokens2", await readSession("tokens2", CHAIN, env))).toBe("alice");
+        for (let i = 0; i < 3; ++i) expect(ask("tokens", await readSession("tokens", CHAIN, env))).toBe("alice");
 
         expect(lines).toHaveLength(1);
         expect(lines[0]).not.toMatch(/alice|bob/);

@@ -1,7 +1,7 @@
 // The strip a page shows while it waits for the supervisor (common-lib
 // progress-strip.ts, from the supervisor's reports: Supervisor progress.ts).
 // In Chromium with a virtual passkey, against a running node with the home
-// page (`www`) and the wallet (`tokens2`) installed, and the development
+// page (`www`) and the wallet (`tokens`) installed, and the development
 // sign-up provider.
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node progress.mjs <port>

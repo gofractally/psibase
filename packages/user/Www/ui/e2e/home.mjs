@@ -1,5 +1,5 @@
 // The network's home page (www.<root>) end to end, in Chromium with virtual
-// passkeys, against a running node that has the Www, Tokens2 and XEvents
+// passkeys, against a running node that has the Www, Tokens and XEvents
 // packages installed and the identity gate on (tools/page-load/boot-chain.sh).
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
-import { findCli } from "../../../Tokens2/ui/e2e/chain-cli.mjs";
+import { findCli } from "../../../Tokens/ui/e2e/chain-cli.mjs";
 
 const pwHome =
     process.env.PLAYWRIGHT_CORE ??
@@ -42,7 +42,7 @@ const B = process.argv[4] ?? `hmb${rand()}`;
 // The network's host name: each test network has its own (PSIBASE_HOST).
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const HOME = `https://www.${root}`;
-const WALLET = `https://tokens2.${root}`;
+const WALLET = `https://tokens.${root}`;
 const SUPERVISOR_HOST = `supervisor.${root}`;
 const shots = process.env.SHOTS ?? "/tmp/www-shots";
 fs.mkdirSync(shots, { recursive: true });
@@ -87,7 +87,7 @@ const person = async (label, colorScheme = "light") => {
         let state;
         let doing = "";
         const look = () => {
-            const s = document.querySelector('#apps [data-app="tokens2"]')?.getAttribute("data-state") ?? null;
+            const s = document.querySelector('#apps [data-app="tokens"]')?.getAttribute("data-state") ?? null;
             if (s !== state) window.__states.push((state = s));
             const d = document.getElementById("status-doing")?.textContent ?? "";
             if (d !== doing && d) window.__doing.push(d);
@@ -240,7 +240,7 @@ const enter = async (page, url, name, host = new URL(url).host) => {
     }
 };
 
-// The wallet's pages (as Tokens2/ui/e2e/wallet.mjs drives them).
+// The wallet's pages (as Tokens/ui/e2e/wallet.mjs drives them).
 const T = 30000;
 const main = (page) => page.locator("main");
 const see = (page, text, timeout = T) => main(page).getByText(text, { exact: false }).first().waitFor({ timeout });
@@ -305,7 +305,7 @@ const send = async (page, to, amount, memo) => {
 };
 
 // The home page's parts.
-const tokensCard = (page) => page.locator('#apps [data-app="tokens2"]');
+const tokensCard = (page) => page.locator('#apps [data-app="tokens"]');
 const notices = (page) => page.locator("#activity li.notice:not(.skeleton)");
 const featured = (page, app) => page.locator(`#featured [data-app="${app}"]`);
 const statesSince = (page, from = 0) => page.evaluate((n) => window.__states.slice(n), from);
@@ -340,7 +340,7 @@ if (
 // On a network that bills from its boot, somebody who signs up starts with
 // 100.0000 of the network's token and a buffer of fuel. The two people of
 // this script are given more fuel from the treasury, so that it tests the
-// page and not what fuel costs (Tokens2/ui/e2e/chain-cli.mjs).
+// page and not what fuel costs (Tokens/ui/e2e/chain-cli.mjs).
 const cli = findCli(port);
 if (cli?.networkToken()) {
     cli.fuel(A);
@@ -406,7 +406,7 @@ await step("i", "B makes a second account at the home page: the wallet, which ha
     await walletAs(B2);
     // Switched at the wallet, it is the first; the home page is not touched.
     const w = await b.newPage();
-    await visit(w, `${signIn}?step=account&app=tokens2&path=/`);
+    await visit(w, `${signIn}?step=account&app=tokens&path=/`);
     await w.click(`text=Continue as ${B}`);
     await w.waitForURL((u) => u.host === new URL(WALLET).host, { timeout: 60000 });
     await see(w, "Your tokens", 60000);
@@ -528,7 +528,7 @@ await step("a", "the shell is painted BEFORE the supervisor's frame has loaded: 
             appsBusy: document.getElementById("apps").hasAttribute("aria-busy"),
             activityPlaceholders: document.querySelectorAll("#activity .skeleton").length,
             featured: [...document.querySelectorAll("#featured h3")].filter(visible).map((h) => h.textContent),
-            install: document.querySelector('#featured [data-app="tokens2"] button').disabled,
+            install: document.querySelector('#featured [data-app="tokens"] button').disabled,
             cards: document.querySelectorAll("#apps [data-app]").length,
             frames: [...document.querySelectorAll("iframe")].map((f) => f.src),
         };
@@ -596,8 +596,15 @@ await step("b4", "B accepts it in the wallet tab: the home page's card shows the
     // the transfer is accepted.
     await nav(bWallet, "Wallet");
     await main(bWallet).locator('[data-testid="banner"]').click();
-    await main(bWallet).locator('[data-testid="waiting-for-you"]').getByRole("button", { name: "Accept" }).click();
-    await toast(bWallet, "Accepted");
+    // (What waits is a row under HELD FOR YOU on the token's screen; its
+    // button is "Claim", or for a token not accepted yet "Accept <token>'s
+    // terms to claim"; either opens the wallet's form, whose button does it.)
+    const waitingRow = main(bWallet).locator('[data-testid="group"][data-group="held-for-you"] [data-testid="address-row"][data-what="waiting"]').first();
+    await waitingRow.getByRole("button", { name: /^(Claim|Accept .+'s terms to claim)$/ }).click();
+    const claim = bWallet.getByRole("dialog").locator('[data-testid="form-submit"]');
+    await claim.waitFor({ timeout: T });
+    await claim.click();
+    await toast(bWallet, "It is in your balance");
     const line = tokensCard(page).locator(".line", { hasText: `Token #${token}` });
     await line.waitFor({ timeout: 60000 });
     check((await line.locator("dd").innerText()).trim() === "25.5000", `the card says ${await line.innerText()}`);
@@ -610,7 +617,7 @@ await step("c", "Remove: the card goes, Featured offers Install again, and no no
     await tokensCard(page).getByRole("button", { name: "Remove Tokens" }).click();
     await tokensCard(page).waitFor({ state: "detached", timeout: T });
     await page.locator("#apps .empty").waitFor({ timeout: T });
-    const install = featured(page, "tokens2").getByRole("button", { name: "Install", exact: true });
+    const install = featured(page, "tokens").getByRole("button", { name: "Install", exact: true });
     await install.waitFor({ timeout: T });
     check(await install.isEnabled(), "Install is not offered");
     const before = await notices(page).count();
@@ -624,13 +631,13 @@ await step("c", "Remove: the card goes, Featured offers Install again, and no no
 
 await step("d", "Install from Featured: the card returns through a loading state and fills in (the balance, and the transfer that came meanwhile); Featured says Installed; notices arrive again", b, async (page) => {
     const from = (await statesSince(page)).length;
-    await featured(page, "tokens2").getByRole("button", { name: "Install", exact: true }).click();
+    await featured(page, "tokens").getByRole("button", { name: "Install", exact: true }).click();
     await tokensCard(page).and(page.locator('[data-state="ready"][data-filled]')).waitFor({ timeout: 60000 });
     const states = await statesSince(page, from);
     check(states.slice(0, states.indexOf("ready")).some((s) => ["installing", "loading plugin", "querying"].includes(s)), `states: ${states.join(" -> ")}`);
     const text = (await tokensCard(page).innerText()).replace(/\s+/g, " ");
     check(text.includes("25.5000") && /Waiting for you 1/.test(text), `the card says: ${text}`);
-    const button = featured(page, "tokens2").getByRole("button", { name: "Installed" });
+    const button = featured(page, "tokens").getByRole("button", { name: "Installed" });
     await button.waitFor({ timeout: T });
     check(await button.isDisabled(), "Installed can be pressed");
     await send(a.page, B, "1", "after install");
@@ -704,7 +711,7 @@ const fromApp = (page, intf, method, params) =>
         async ({ intf, method, params }) => {
             const lib = await import("/common/common-lib.js");
             try {
-                return { ok: await lib.getSupervisor().functionCall({ service: "tokens2", plugin: "plugin", intf, method, params }) };
+                return { ok: await lib.getSupervisor().functionCall({ service: "tokens", plugin: "plugin", intf, method, params }) };
             } catch (e) {
                 return { error: String(e?.message ?? e) };
             }
@@ -890,7 +897,7 @@ await step("w1", "the wallet's session cookie is lost while its page is open: th
     } finally {
         bWallet.off("framenavigated", seen);
         // Leave the wallet with a session, whatever happened above.
-        await visit(bWallet, `https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=tokens2&path=/&switch=${B}`).catch(() => {});
+        await visit(bWallet, `https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=tokens&path=/&switch=${B}`).catch(() => {});
         await bWallet.waitForURL((u) => u.host === walletHost, { timeout: 20000 }).catch(() => {});
     }
 });
@@ -935,7 +942,7 @@ await step("w2", "the wallet's cookie names another account while its page shows
         return `whoami said ${A}; entered again by way of ${SUPERVISOR_HOST}; whoami says ${B}`;
     } finally {
         bWallet.off("framenavigated", seen);
-        await visit(bWallet, `https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=tokens2&path=/&switch=${B}`).catch(() => {});
+        await visit(bWallet, `https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=tokens&path=/&switch=${B}`).catch(() => {});
         await bWallet.waitForURL((u) => u.host === walletHost, { timeout: 20000 }).catch(() => {});
     }
 });

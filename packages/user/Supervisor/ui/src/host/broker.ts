@@ -11,7 +11,7 @@ import type { PluginModule } from "./wasm-module";
 /** Something the host must do for a plugin. `json` is the arguments by name. */
 export type HostCall = {
     id: number;
-    /** The module that asked (`tokens2`). */
+    /** The module that asked (`tokens`). */
     from: string;
     /** The app that module belongs to. */
     app: string;
@@ -37,7 +37,7 @@ export type HostCall = {
 
 /** What goes to a page: a reply (`inReplyTo`) or an event. */
 export type Outside = {
-    /** `tokens2/view`. */
+    /** `tokens/view`. */
     to: string;
     from: string;
     inReplyTo: number | null;
@@ -70,6 +70,9 @@ type Exports = {
     /** (A broker built before evidence has neither.) */
     host_lists_verifiers?(): void;
     set_verifiers?(app: number, appLen: number, json: number, jsonLen: number, now: bigint): bigint;
+    /** (A broker built before a plugin was loaded for being addressed has neither.) */
+    host_loads_plugins?(): void;
+    plugin_loaded?(app: number, appLen: number, added: number, now: bigint): bigint;
     call(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     host_reply(id: bigint, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     tick(now: bigint, pausedMs: bigint): bigint;
@@ -192,6 +195,25 @@ export class Broker {
         const [a, al] = this.put(app);
         const [j, jl] = this.put(JSON.stringify(list ?? null));
         return this.outcome(this.exports.set_verifiers!(a, al, j, jl, BigInt(Math.floor(now))));
+    }
+
+    /**
+     * Says that this host answers the host call `load_plugin`: it adds the
+     * client plugin of an app that a module ADDRESSED and that is not
+     * started (no page of that app is open), and says so with
+     * `pluginLoaded`. The calls to that app wait until then. False: this
+     * broker cannot (an older one: such a call is refused at once).
+     */
+    loadsPlugins(): boolean {
+        if (!this.exports.host_loads_plugins || !this.exports.plugin_loaded) return false;
+        this.exports.host_loads_plugins();
+        return true;
+    }
+
+    /** The answer to `load_plugin` for `app`: its plugin was added (`addPlugin`, before this), or it has none here. */
+    pluginLoaded(app: string, added: boolean, now: number): Outcome {
+        const [a, al] = this.put(app);
+        return this.outcome(this.exports.plugin_loaded!(a, al, added ? 1 : 0, BigInt(Math.floor(now))));
     }
 
     /** A view of `app` calls its own app's plugin. `request` numbers its reply. */

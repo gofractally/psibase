@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use anyhow::{anyhow, Context};
 
-use psibase::services::tokens::{Quantity, Wrapper as Tokens};
+use psibase::services::token_types::Quantity;
+use psibase::services::tokens::{Address, Wrapper as Tokens, STATE_ACCEPT};
 use psibase::{
     new_account_action, preapprove_action, ActionFormatter, AnyPrivateKey, HttpSchemaFetcher,
     PackageList, ServiceWrapper, TraceFormat,
@@ -26,17 +27,6 @@ fn quota_exhausted() -> bool {
     ERROR_COUNT.load(Ordering::Relaxed) >= MAX_ERRORS
 }
 
-mod faucet_tok {
-    #[psibase::service(name = "faucet-tok", dispatch = false)]
-    #[allow(non_snake_case, unused_variables)]
-    mod service {
-        #[action]
-        fn dispense(account: psibase::AccountNumber) {
-            unimplemented!()
-        }
-    }
-}
-
 fn parse_api_endpoint(api_str: &str) -> Result<url::Url, anyhow::Error> {
     if let Ok(api_url) = url::Url::parse(api_str) {
         Ok(api_url)
@@ -46,7 +36,13 @@ fn parse_api_endpoint(api_str: &str) -> Result<url::Url, anyhow::Error> {
     }
 }
 
-/// Randomly push transfers to a blockchain in bursts
+/// Randomly push transfers to a blockchain in bursts.
+///
+/// The transfers are of one token of the `tokens` service, between the own
+/// balances of accounts this tool creates. Each new account accepts the
+/// token and takes deposits of it at once, and is funded by --funder, which
+/// must hold the token (on a test chain: the TestUsers package gives `alice`
+/// token 1).
 #[derive(clap::Parser, Debug)]
 #[clap(author, version, about, long_about = None)]
 struct Args {
@@ -64,14 +60,22 @@ struct Args {
     #[clap(short = 's', long, value_name = "KEY")]
     sign: Vec<AnyPrivateKey>,
 
-    /// Token symbol
+    /// Token id
     #[clap(required = true)]
-    #[arg(value_parser = psibase::AccountNumber::from_exact)]
-    symbol: psibase::AccountNumber,
+    token_id: u32,
 
     /// Number of random accounts to create and use as transfer participants
     #[clap(required = true)]
     account_count: usize,
+
+    /// Account that holds the token and funds each new account (signs with --sign)
+    #[clap(long, value_name = "ACCOUNT", default_value = "alice", value_parser = psibase::AccountNumber::from_exact)]
+    funder: psibase::AccountNumber,
+
+    /// Amount of the token (in its smallest unit) each new account is given;
+    /// every transfer moves 1
+    #[clap(long, default_value_t = 1000000)]
+    fund: u64,
 
     /// Number of transactions in each burst
     #[clap(short = 'b', long, default_value_t = 1)]
@@ -106,15 +110,11 @@ struct TokenQuery {
     token: Option<TokenRecord>,
 }
 
-async fn lookup_token(
-    api: &url::Url,
-    symbol_id: &str,
-) -> Result<Option<TokenRecord>, anyhow::Error> {
-    let token_id = serde_json::to_string(symbol_id)?;
+async fn lookup_token(api: &url::Url, token_id: u32) -> Result<Option<TokenRecord>, anyhow::Error> {
     let body = format!("query {{ token(tokenId: {}) {{ id }} }}", token_id);
     let mut client = reqwest::Client::new();
     Ok(
-        psibase::gql_query::<TokenQuery>(api, &mut client, psibase::account!("tokens"), body)
+        psibase::gql_query::<TokenQuery>(api, &mut client, Tokens::SERVICE, body)
             .await?
             .token,
     )
@@ -165,8 +165,36 @@ async fn push_setup(
         }
         actions.push(new_account_action(sender, *account));
     }
+    let trx = build_transaction(actions, ref_block);
+
+    psibase::push_transaction(
+        &args.api,
+        client.clone(),
+        psio::to_pssz(&psibase::sign_transaction(trx, &args.sign)?),
+        args.trace,
+        args.console,
+        None,
+        &afmt,
+    )
+    .await?;
+
+    // The accounts exist now. Each accepts the token and takes deposits of
+    // it at once, so that what it is sent lands in its balance; then the
+    // funder pays it.
+    let mut actions = Vec::new();
     for account in new_accounts {
-        actions.push(faucet_tok::Wrapper::pack_from(sender).dispense(*account));
+        actions.push(Tokens::pack_from(*account).accept(args.token_id));
+        actions.push(Tokens::pack_from(*account).setState(args.token_id, STATE_ACCEPT));
+        actions.push(Tokens::pack_from(args.funder).transfer(
+            args.token_id,
+            Address::own(args.funder),
+            Address::own(*account),
+            Quantity::from(args.fund),
+            "burst-transfer".into(),
+            Vec::new(),
+            0,
+            0,
+        ));
     }
 
     let trx = build_transaction(actions, ref_block);
@@ -203,11 +231,15 @@ async fn transfer_impl(
             "memo {}",
             counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
         );
-        actions.push(Tokens::pack_from(from).credit(
+        actions.push(Tokens::pack_from(from).transfer(
             token_id,
-            to,
+            Address::own(from),
+            Address::own(to),
             Quantity::from(1u64),
             memo.try_into()?,
+            Vec::new(),
+            0,
+            0,
         ));
     }
     let trx = build_transaction(actions, ref_block);
@@ -268,18 +300,18 @@ async fn main() -> Result<(), anyhow::Error> {
     let installed = PackageList::installed(&args.api, &mut client)
         .await
         .context("Failed to list installed packages")?;
-    if !installed.contains_package("FaucetTok") {
+    if !installed.contains_package("Tokens") {
         return Err(anyhow!(
-            "burst-transfer depends on the FaucetTok package; install it before running"
+            "burst-transfer depends on the Tokens package; install it before running"
         ));
     }
 
-    let tok = match lookup_token(&args.api, &args.symbol.to_string())
+    let tok = match lookup_token(&args.api, args.token_id)
         .await
-        .context("Failed to look up tokens")?
+        .context("Failed to look up the token")?
     {
         Some(tok) => tok,
-        None => return Err(anyhow!("Can not find tokens with symbol {}", args.symbol)),
+        None => return Err(anyhow!("Can not find token {}", args.token_id)),
     };
 
     let afmt = ActionFormatter::new(HttpSchemaFetcher {
@@ -288,8 +320,8 @@ async fn main() -> Result<(), anyhow::Error> {
     });
 
     println!(
-        "burst-transfer | api: {} | token: {} #{} | accounts: {} | burst: {} tx x {} actions | delay: {}ms",
-        args.api, args.symbol, tok.id, args.account_count, args.burst_size, args.actions, args.delay
+        "burst-transfer | api: {} | token: #{} | funder: {} | accounts: {} | burst: {} tx x {} actions | delay: {}ms",
+        args.api, tok.id, args.funder, args.account_count, args.burst_size, args.actions, args.delay
     );
 
     let counter = AtomicI32::new(0);

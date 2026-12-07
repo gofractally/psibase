@@ -1,0 +1,488 @@
+// What the wallet's approval page shows of a request another app made of
+// the wallet, and how it words it. Pure: no page, no plugin. The page
+// (main.ts) reads a request from the wallet's client plugin by its id and
+// draws what these functions say.
+//
+// The flow is the owner's (.claude/skills/psibase-app/SKILL.md, "Asking
+// another app for something"). What matters here:
+//   - Everything shown comes from the RECORD the plugin kept when the
+//     request was made. The address carries the id and nothing else.
+//   - Who is asking is the app the supervisor stamped, never a name
+//     somebody typed. It is the largest thing on the page and it is on the
+//     button.
+//   - Whether this user approved that app before is the plugin's own
+//     record of the user's press (`first_time`, `first_approved`). This
+//     page never works it out from anything else.
+
+/** Where funds are, as the token service addresses them. */
+export type Address = {
+    trustee: string;
+    beneficiary: string;
+    kind: number;
+    /** Empty, or 32 hex digits. */
+    tag: string;
+    /** The tag as the name it is, when it is one (the plugin's word); else empty. */
+    name: string;
+};
+
+/** The limits of a standing permission, as an app proposed them. */
+export type Limits = { each: string; total: string; days: number };
+
+/** A request as the wallet's plugin answers it to the wallet's own view (`request(id)`). */
+export type Requested = {
+    id: string;
+    /** The app whose view started it, and the app whose plugin sent it: the host's stamps. */
+    asker: string;
+    sender: string;
+    /** The account it was made as. */
+    user: string;
+    /** "payment", "permission", "balances". */
+    what: string;
+    token: number;
+    /** For a payment: the amount with the token's places, and the same in the smallest unit. */
+    amount: string;
+    units: string;
+    /** For a payment: where the funds are taken from and where they go. */
+    from: Address;
+    to: Address;
+    memo: string;
+    /**
+     * While pending: whether the asker also asked to do the like in future,
+     * and the limits it proposed. Once decided it is no longer what was
+     * asked: it is the permission the USER gave with the decision, with the
+     * user's limits, or nothing when none was given.
+     */
+    standing?: Limits | null;
+    /** Seconds since 1970. */
+    made: number;
+    expires: number;
+    /** "pending", "approved", "declined". */
+    state: string;
+    /** Nothing was approved for this app and this destination by this user on this device before. */
+    first_time: boolean;
+    /** When the first approval was given: seconds since 1970. */
+    first_approved?: number | null;
+    /** Once decided: a path on the asking app's own site to return to. */
+    back?: string | null;
+};
+
+/** A request with the label of its token ("PSI", "#7"), which the page reads from the plugin. */
+export type Asking = Requested & { label: string };
+
+/** How a token is called: its symbol in capitals, or "#7" for one without. */
+export const labelOf = (
+    token: { symbol: string } | null | undefined,
+    id: number,
+): string => (token?.symbol ? token.symbol.toUpperCase() : `#${id}`);
+
+/** What the page shows. */
+export type Screen =
+    /** No id in the address, or nothing can be shown or decided under it here. */
+    | { kind: "unknown" }
+    /** A request of a kind this page does not show. */
+    | { kind: "unsupported"; app: string }
+    /**
+     * Made as another account than the wallet is open as. `askedOf` is
+     * that account when this device knows it (it is connected to the
+     * wallet here); otherwise nothing is named.
+     */
+    | { kind: "another-user"; askedOf: string | null; openAs: string | null }
+    /** To be decided. */
+    | { kind: "decide"; ask: Asking }
+    /** Decided, or its time ran out while this page had it. */
+    | { kind: "over"; ask: Asking; how: "approved" | "declined" | "expired" };
+
+/**
+ * Whether a failure of the plugin is its ONE answer for an id nothing can
+ * be shown or decided under here (never asked, used, expired, withdrawn,
+ * another account's): its message begins `no-request: `. Any other failure
+ * is "no answer", which is never shown as "no such request".
+ */
+export const isNoRequest = (message: string): boolean =>
+    message.startsWith("no-request: ");
+
+/**
+ * The id the address names: `?request=<id>`. An id is the plugin's; this
+ * only refuses what could not be one. Nothing of the REQUEST is read from
+ * the address but this.
+ */
+export function requestId(search: string): string | undefined {
+    const id = new URLSearchParams(search).get("request") ?? "";
+    return /^[A-Za-z0-9_-]{8,128}$/.test(id) ? id : undefined;
+}
+
+/**
+ * The account the asking app says it ran as: `&user=<account>` (the
+ * owner's design: the app the user comes from may be open as another
+ * account than the wallet, so it says which). It is a HINT for one thing:
+ * which account to offer to switch the wallet to. It decides nothing. The
+ * request is read only after the wallet is open as that account, and then
+ * the plugin's record under that account is the truth.
+ */
+export function requestUser(search: string): string | undefined {
+    const user = new URLSearchParams(search).get("user") ?? "";
+    return /^[a-z0-9][a-z0-9-]{0,17}$/.test(user) ? user : undefined;
+}
+
+/**
+ * Whether the wallet has to be switched before anything is read, from the
+ * address's hint: the screen to show, or nothing when the wallet is open
+ * as the hinted account (or no account was hinted). The account is named
+ * on the screen only if it is one of those connected to the wallet on
+ * this device: a name the device does not know is not repeated from a
+ * link, and the user chooses in the ordinary chooser.
+ */
+export function switchFirst(
+    hinted: string | undefined,
+    openAs: string | null,
+    connected: string[],
+): Screen | undefined {
+    if (!hinted || hinted === openAs) return undefined;
+    return {
+        kind: "another-user",
+        askedOf: connected.includes(hinted) ? hinted : null,
+        openAs,
+    };
+}
+
+/**
+ * Which screen a plugin's answer leads to, for the account the wallet is
+ * open as. The plugin answers only for that account; a record of another
+ * is shown as nothing all the same.
+ */
+export function screenFor(
+    ask: Asking | null | undefined,
+    openAs: string | null,
+    nowSeconds: number,
+): Screen {
+    if (!ask || !openAs || ask.user !== openAs) return { kind: "unknown" };
+    // THE READ GRANT (APP-READ-GRANT.md): an app asks to read the user's
+    // balances and accepted tokens. It is decided here like a payment;
+    // once decided the plugin keeps the answer and not the request.
+    if (isReadAsk(ask))
+        return ask.state !== "pending"
+            ? { kind: "unknown" }
+            : ask.expires && nowSeconds >= ask.expires
+              ? { kind: "over", ask, how: "expired" }
+              : { kind: "decide", ask };
+    // A kind this page does not know is never shown as a payment.
+    if (ask.what !== "payment" || !ask.amount || !ask.to || !ask.from)
+        return { kind: "unsupported", app: asker(ask) };
+    if (ask.state === "pending")
+        return ask.expires && nowSeconds >= ask.expires
+            ? { kind: "over", ask, how: "expired" }
+            : { kind: "decide", ask };
+    if (ask.state === "approved" || ask.state === "declined")
+        return { kind: "over", ask, how: ask.state };
+    return { kind: "unknown" };
+}
+
+/** A request for the read grant: no token, no amount, nothing moves. */
+export const isReadAsk = (ask: Requested): boolean => ask.what === "balances";
+
+/**
+ * What a read grant shares, in plain words: what is shared and with
+ * whom. It does not say the data stays on the device: the wallet cannot
+ * hold the app to that.
+ */
+export const READ_SCOPE =
+    "your balances; which tokens you have accepted or rejected";
+
+/** What the page says once the user has decided about a read grant. */
+export function readDecidedWords(ask: Requested, allowed: boolean): Words {
+    const who = name(asker(ask));
+    return allowed
+        ? [
+              who,
+              ` can now read, on this device: ${READ_SCOPE}. You take this back in the wallet's Settings, under "Apps that can read your balances".`,
+          ]
+        : [
+              who,
+              " reads nothing of yours. It is not asked about again until you have the wallet forget your answer, in Settings.",
+          ];
+}
+
+/**
+ * The app the user has to read: the one whose view started the request,
+ * as the supervisor stamped it. When another app's plugin sent it, that
+ * app is named too (`sender`).
+ */
+export const asker = (ask: Requested): string => ask.asker || ask.sender;
+export const sender = (ask: Requested): string | undefined =>
+    ask.sender && ask.asker && ask.sender !== ask.asker
+        ? ask.sender
+        : undefined;
+
+/** An account's own balance: itself as both, no type, no tag. */
+const isOwn = (a: Address) =>
+    a.trustee === a.beneficiary && a.kind === 0 && a.tag === "";
+
+/**
+ * How a sub-account is called. Its name is its tag (the owner's rule: the
+ * name is kept where the hash would be), and the PLUGIN says which tags
+ * are names (`name`): one rule, in one place. A tag that is no name is
+ * told apart by its first digits.
+ */
+const called = (a: Address): string =>
+    a.name ? ` “${a.name}”` : a.tag ? ` ${a.tag.slice(0, 8)}…` : "";
+
+/**
+ * A sentence in which the account names are marked, so that the page shows
+ * each one as a name (the `@` mark and the one style every account name
+ * has) and never as plain text. Only names the PROGRAM writes are marked:
+ * what a user or an app wrote (a memo) is never one of these.
+ */
+export type Words = (string | { account: string })[];
+const name = (account: string) => ({ account });
+
+/** The same sentence as plain text, each name with its mark: "to @shop". */
+export const plain = (words: Words): string =>
+    words.map((w) => (typeof w === "string" ? w : `@${w.account}`)).join("");
+
+/** Where funds are, in a person's words, for the user `me`. */
+export function placeWords(a: Address, me: string): Words {
+    if (isOwn(a))
+        return a.trustee === me ? ["your balance"] : [name(a.trustee)];
+    if (a.trustee === me && a.beneficiary === me)
+        return [`your account${called(a)}`];
+    if (a.beneficiary === me)
+        return [`your account${called(a)} at `, name(a.trustee)];
+    if (a.trustee === a.beneficiary)
+        return [`the account${called(a)} of `, name(a.trustee)];
+    return [
+        `the account${called(a)} `,
+        name(a.trustee),
+        " holds for ",
+        name(a.beneficiary),
+    ];
+}
+
+/** Whether the funds are still the user's afterwards (held for them). */
+export const staysMine = (ask: Requested, me: string): boolean =>
+    !!ask.to && ask.to.beneficiary === me;
+
+/** The account that has the funds afterwards, when it is not the user. */
+export const receiver = (ask: Requested, me: string): string | undefined =>
+    ask.to && ask.to.beneficiary !== me ? ask.to.beneficiary : undefined;
+
+/** "5.0000 PSI" */
+export const amountText = (ask: Asking): string =>
+    `${ask.amount} ${ask.label}`.trim();
+
+/** What is asked, in one sentence. */
+export function askWords(ask: Asking, me: string): Words {
+    if (isReadAsk(ask))
+        return [
+            name(asker(ask)),
+            ` wants to read, on this device: ${READ_SCOPE}.`,
+        ];
+    if (!ask.from || !ask.to) return [];
+    return [
+        `Move ${amountText(ask)} from `,
+        ...placeWords(ask.from, me),
+        " to ",
+        ...placeWords(ask.to, me),
+        ".",
+    ];
+}
+
+/**
+ * What it means for the user, under the sentence. A name is never put in
+ * the possessive: the sentence is turned so that the name stands whole.
+ */
+export function meaningWords(ask: Requested, me: string): Words {
+    if (isReadAsk(ask))
+        return [
+            "Nothing is moved, and it cannot move anything. It is told your own balances, not what others hold for you. It reads them without asking again until you take this back in the wallet's Settings.",
+        ];
+    if (!ask.to) return [];
+    if (staysMine(ask, me)) {
+        return ask.to.trustee === me
+            ? ["It stays yours."]
+            : [
+                  "It stays yours: ",
+                  name(ask.to.trustee),
+                  " holds it for you and gives it back under its own rules.",
+              ];
+    }
+    return [name(ask.to.beneficiary), " will own it."];
+}
+
+/** The button that approves: who and what, so that it cannot be pressed unread. */
+export const approveLabel = (ask: Asking): string =>
+    isReadAsk(ask)
+        ? `Let @${asker(ask)} read these`
+        : `Approve ${amountText(ask)} for @${asker(ask)}`;
+
+/** The quiet line about earlier approvals, from the plugin's record alone. */
+export function historyWords(ask: Requested, locale?: string): Words {
+    const who = name(asker(ask));
+    if (ask.first_time || !ask.first_approved)
+        return [
+            "You have not approved anything for ",
+            who,
+            " on this device before.",
+        ];
+    const day = new Date(ask.first_approved * 1000).toLocaleDateString(locale, {
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+    });
+    return ["You first approved ", who, ` here on ${day}.`];
+}
+
+/**
+ * When the app also asked to do the like in future without asking: said,
+ * so that nothing asked is hidden, and not given here. This page approves
+ * the one payment as it was asked.
+ */
+export function standingWords(ask: Requested): Words {
+    // Only while it waits is `standing` what the app asked.
+    if (!ask.standing || ask.state !== "pending") return [];
+    return [
+        name(asker(ask)),
+        " also asked to make payments like this one without asking again. That is not given here: you approve this one payment.",
+    ];
+}
+
+/**
+ * The same asking, worded as an offer, for the page that may give it: the
+ * limits are the app's proposal. The permission is for this app, this
+ * token and this destination.
+ */
+export function standingOffer(ask: Asking): Words {
+    if (!ask.standing || ask.state !== "pending") return [];
+    const { each, total, days } = ask.standing;
+    return [
+        name(asker(ask)),
+        ` also asks to make payments like this one without asking again: up to ${each} ${ask.label} each, and ${total} ${ask.label} in any ${days === 1 ? "one day" : `${days} days`}.`,
+    ];
+}
+
+/** The button that approves the payment and gives that permission as proposed. */
+export const standingLabel = (ask: Asking): string =>
+    `Approve, and allow @${asker(ask)} this in future`;
+
+/**
+ * How long Approve is not live after the request comes on screen, and
+ * again each time the page comes back into view or regains focus.
+ */
+export const SETTLE_MS = 1000;
+
+/**
+ * Milliseconds until that time is over at `now`; 0 when it is. All three
+ * are readings of one clock. A request that is not on screen (`shownAt`
+ * null) has the whole time ahead of it.
+ */
+export function settleLeft(
+    now: number,
+    shownAt: number | null,
+    focusedAt: number,
+): number {
+    if (shownAt === null) return SETTLE_MS;
+    return Math.max(0, SETTLE_MS - (now - Math.max(shownAt, focusedAt)));
+}
+
+/**
+ * Whether Approve may act at `now`.
+ *
+ * A person reaches this page by a navigation the ASKING app starts, at a
+ * moment of its choosing. It can get two quick presses out of somebody on
+ * its own page (a button that needs two taps, a game): the first leads
+ * here and the second lands where Approve is. So Approve is not live until
+ * the request has been on screen for a moment, and the moment starts again
+ * whenever the page comes back into view or regains focus, since putting
+ * another window in front and taking it away is the same trick. Never
+ * while the page is not visible.
+ *
+ * Decline is not held: a decline nobody meant costs one more question.
+ */
+export const mayApprove = (
+    now: number,
+    shownAt: number | null,
+    focusedAt: number,
+    visible: boolean,
+): boolean =>
+    visible && shownAt !== null && settleLeft(now, shownAt, focusedAt) === 0;
+
+/** Whole minutes left to decide; 0 when it is over. */
+export function minutesLeft(ask: Requested, nowSeconds: number): number {
+    return Math.max(0, Math.ceil((ask.expires - nowSeconds) / 60));
+}
+
+/**
+ * Where the page sends the user back to: the PATH the plugin kept, on the
+ * asking app's own site and nowhere else. The plugin takes only a path
+ * when the request is made; the page still builds the address itself and
+ * goes only if it is on that site, whatever it is told.
+ */
+export function backAddress(
+    back: string | null | undefined,
+    app: string,
+    pageHost: string,
+): string | undefined {
+    if (!back || !app) return undefined;
+    // One slash and then no second one (nor a backslash, which a browser
+    // reads as a slash): "//host" names another site.
+    if (!/^\/(?![/\\])/.test(back)) return undefined;
+    const root = pageHost.split(".").slice(1).join(".");
+    if (root === "") return undefined;
+    const site = `https://${app}.${root}`;
+    let url: URL;
+    try {
+        url = new URL(back, `${site}/`);
+    } catch {
+        return undefined;
+    }
+    return url.origin === new URL(site).origin ? url.href : undefined;
+}
+
+/** The asking app's own site, for a link the user follows themselves. */
+export const siteOf = (app: string, pageHost: string): string =>
+    `https://${app}.${pageHost.split(".").slice(1).join(".")}/`;
+
+/** A decimal with exactly `precision` places as a count of the smallest unit. */
+export function units(amount: string, precision: number): bigint | undefined {
+    const match = /^(\d+)(?:\.(\d+))?$/.exec(amount.trim());
+    if (!match) return undefined;
+    const frac = match[2] ?? "";
+    if (frac.length > precision) return undefined;
+    return BigInt(match[1] + frac.padEnd(precision, "0"));
+}
+
+/** The reverse: a count as a decimal with `precision` places. */
+export function decimal(count: bigint, precision: number): string {
+    const digits = count.toString().padStart(precision + 1, "0");
+    return precision === 0
+        ? digits
+        : `${digits.slice(0, -precision)}.${digits.slice(-precision)}`;
+}
+
+/**
+ * What the user has and what is left, when the payment comes out of their
+ * own balance: "You have 12.0000 PSI. After this: 7.0000 PSI." Or that it
+ * cannot be paid. Nothing when the balance is not known.
+ */
+export function balanceText(
+    ask: Asking,
+    me: string,
+    balance: string | undefined,
+    precision: number | undefined,
+): { text: string; enough: boolean } | undefined {
+    if (!ask.from || !isOwn(ask.from) || ask.from.trustee !== me)
+        return undefined;
+    if (balance === undefined || precision === undefined) return undefined;
+    const have = units(balance, precision);
+    // What moves is the count the plugin recorded, not a reading of the decimal.
+    const want = /^\d+$/.test(ask.units) ? BigInt(ask.units) : undefined;
+    if (have === undefined || want === undefined) return undefined;
+    if (want > have)
+        return {
+            text: `You have ${balance} ${ask.label}: not enough for this.`,
+            enough: false,
+        };
+    return {
+        text: `You have ${balance} ${ask.label}. After this: ${decimal(have - want, precision)} ${ask.label}.`,
+        enough: true,
+    };
+}

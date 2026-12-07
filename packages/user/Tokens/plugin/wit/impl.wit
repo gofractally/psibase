@@ -1,23 +1,21 @@
 package tokens:plugin;
 
-/// Tokens' own confirmation UI. Foreign apps cannot invoke these methods.
-interface transfer-admin {
-    use host:types/types.{error};
-    get-context: func() -> result<string, error>;
-    approve: func(request-id: string, remember: bool) -> result<_, error>;
-    deny: func(request-id: string) -> result<_, error>;
-}
-
 world impl {
     include host:accounts/imports;
-    include transact:plugin/hook-pre-publish;
+    include transact:plugin/imports;
+    // A plugin can add actions on its own service only: an icon's file
+    // goes to `sites` through its plugin.
+    include sites:plugin/imports;
+
     export types;
-    export issuer;
-    export user;
+    export live;
     export transfer;
-    export transfer-admin;
-    export user-config;
+    export settings;
+    export issuer;
+    export queries;
     export helpers;
-    export admin;
+    export standing;
     export authorized;
+    // For a home page: a card and notices, from the same view.
+    export host:home/view@0.1.0;
 }

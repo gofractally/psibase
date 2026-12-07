@@ -1,0 +1,1158 @@
+//! The plugin's state: tables, as a service has them, and the task that
+//! keeps them current.
+//!
+//! Transient tables mirror the service's rows for the signed-in user. They
+//! are filled from the answer to one query on the event socket and kept
+//! current by the events that follow it; nothing here polls. `Watched` is
+//! persistent: kept by the host, for this device.
+//!
+//! The fold itself (`View`, `apply_bodies`) is the legacy plugin's
+//! `logic.rs`. After every step the view is written out as rows
+//! (`logic::wallet`), compared with what the tables hold, and only what
+//! changed is written and told to the views.
+
+use crate::api::{self, events, sync};
+use crate::logic::{self, WalletData};
+use psibase_client_plugin::{self as pcp, host, table, Batch, Notify, Page, Result, Signal, Table};
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use tokens_core::view::View;
+
+// ---------------------------------------------------------------------
+// Tables
+
+/// A token something of the user's mentions, or that is watched.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Token {
+    pub id: u32,
+    pub info: api::TokenInfo,
+}
+table!(Token, transient, u32, |row| row.id);
+
+/// The user's figures for one token. Amounts are decimal text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Balance {
+    pub token_id: u32,
+    pub amount: String,
+    pub held_for_me: String,
+    pub held_for_others: String,
+    pub state: String,
+    pub frozen: bool,
+    /// The user has accepted the token: this is a balance, not only a
+    /// line for something that waits or is held.
+    pub accepted: bool,
+}
+table!(Balance, transient, u32, |row| row.token_id);
+
+/// A transfer that waits to be accepted: sent to the user, or by the user.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Waiting {
+    pub token_id: u32,
+    pub creditor: String,
+    pub debitor: String,
+    pub tag: String,
+    pub amount: String,
+    pub memo: String,
+    pub frozen: bool,
+}
+table!(Waiting, transient, (u32, String, String, String), |row| (
+    row.token_id,
+    row.creditor.clone(),
+    row.debitor.clone(),
+    row.tag.clone()
+));
+
+/// What another account holds for the user (not a waiting transfer).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct HeldRow {
+    pub token_id: u32,
+    pub custodian: String,
+    pub kind: u8,
+    pub tag: String,
+    pub amount: String,
+    pub withdrawable: bool,
+    pub whole_only: bool,
+    pub frozen: bool,
+}
+table!(HeldRow as "Held", transient, (u32, String, u8, String), |row| (
+    row.token_id,
+    row.custodian.clone(),
+    row.kind,
+    row.tag.clone()
+));
+
+/// One row: whether what the tables say is current.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Sync {
+    pub id: u8,
+    pub user: String,
+    pub block: u32,
+    /// `api::sync::*`
+    pub status: String,
+    pub reason: String,
+}
+table!(Sync, transient, u8, |row| row.id);
+
+/// What the user asked for and what became of it. Keyed so that the newest
+/// comes first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RequestRow {
+    pub newest_first: u64,
+    pub request: api::Request,
+}
+table!(RequestRow as "Request", transient, u64, |row| row.newest_first);
+
+impl RequestRow {
+    pub fn of(request: api::Request) -> RequestRow {
+        RequestRow { newest_first: u64::MAX - request.id, request }
+    }
+}
+
+/// Tokens shown though none is held. Kept by the host, for this device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Watched {
+    pub token: u32,
+}
+table!(Watched, persistent, u32, |row| row.token);
+
+/// A token the user issues: one it created (a token's issuer never
+/// changes). The list changes only by the user's own `create`: it is read
+/// once, and again when the service says the user created a token.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Issued {
+    pub token_id: u32,
+    pub info: api::TokenInfo,
+}
+table!(Issued, transient, u32, |row| row.token_id);
+
+/// A standing permission: the legacy plugin's `Permission` (its rules are
+/// `standing.rs`, reused), packed. Kept by the host, for this device and
+/// this user: the chain holds nothing of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct StandingRow {
+    pub app: String,
+    pub token_id: u32,
+    pub permission: Vec<u8>,
+}
+table!(StandingRow as "Standing", persistent, (String, u32), |row| (row.app.clone(), row.token_id));
+
+/// THE READ GRANT (`../APP-READ-GRANT.md`): an app one user was asked about
+/// reading their balances and which tokens they have accepted or
+/// rejected, and the answer. One row for a user and an app: what one
+/// account of this device allowed says nothing for another.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Reader {
+    pub user: String,
+    pub app: String,
+    pub allowed: bool,
+}
+table!(Reader, persistent, (String, String), |row| (row.user.clone(), row.app.clone()));
+
+/// What this device recorded of a sub-account when it was made or named
+/// here, by its tag: its type (the chain forgets an emptied one), and its
+/// name. The name is needed only for a tag that is not the name itself
+/// (one an older wallet made by hashing the name): today the name IS the
+/// tag (`api::tag_of_name`) and is read back from the ledger.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SubName {
+    pub tag: String,
+    pub name: String,
+    pub kind: u8,
+}
+table!(SubName, persistent, String, |row| row.tag.clone());
+
+/// What another app asked that the user decides in the wallet's own view.
+/// Kept by the host, so that it is still there if the program (or a
+/// browser's page) is not the same when the user decides, and when the
+/// app that asked comes back for the answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Asked {
+    pub id: String,
+    pub app: String,
+    pub origin: String,
+    /// `api::what::*`
+    pub what: String,
+    /// `api::decision::*`
+    pub status: String,
+    pub token_id: u32,
+    pub each: String,
+    pub total: String,
+    pub days: u32,
+    pub asked_at: u64,
+    // (Added later: trailing optionals. A row written before has neither.)
+    /// The account it was asked of.
+    pub user: Option<String>,
+    /// Until when it can be decided, seconds since 1970.
+    pub decide_by: Option<u64>,
+    /// For `what::PAYMENT`: exactly what was asked.
+    pub payment: Option<PaymentAsked>,
+    /// The limits of the standing permission the USER gave with the
+    /// decision, as the permission holds them: never what was asked
+    /// (`each` / `total` / `days` above, `payment.standing`), which stays
+    /// as asked because the asker's retry is matched against it.
+    pub given: Option<api::Limits>,
+}
+table!(Asked, persistent, String, |row| row.id.clone());
+
+/// An address as a row keeps it: the chain's text for each part.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Place {
+    pub trustee: String,
+    pub beneficiary: String,
+    pub kind: u8,
+    pub tag: String,
+}
+
+impl Place {
+    /// One text for a key: "trustee.beneficiary.kind.tag".
+    pub fn key(&self) -> String {
+        format!("{}.{}.{}.{}", self.trustee, self.beneficiary, self.kind, self.tag)
+    }
+}
+
+/// A payment another app asked for: what the user is shown, what an
+/// approval covers, and what the wallet's action will carry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct PaymentAsked {
+    /// With the token's places, and in the smallest unit.
+    pub amount: String,
+    pub units: u64,
+    pub from: Place,
+    pub to: Place,
+    pub memo: String,
+    /// The standing permission asked for with it.
+    pub standing: Option<api::Limits>,
+    /// Where the user returns: a path on the asker's origin, or empty.
+    pub back: String,
+}
+
+/// A standing permission given on a payment request: for one app, one
+/// token and one destination (`to`: `Place::key`). The rules and the
+/// packing are `StandingRow`'s (`standing.rs`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct StandingTo {
+    pub app: String,
+    pub token_id: u32,
+    pub to: String,
+    pub place: Place,
+    pub permission: Vec<u8>,
+}
+table!(StandingTo, persistent, (String, u32, String), |row| (row.app.clone(), row.token_id, row.to.clone()));
+
+/// That the user approved something here for (asker, sender, destination),
+/// and when they first did. Written ONLY by an approval given in the
+/// wallet's own view, in the same write as the decision: never by a
+/// request, a decline, or a screen being opened. It is what an approval
+/// screen's "you have not approved anything for <name> on this device
+/// before" is read from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Approved {
+    pub user: String,
+    pub asker: String,
+    pub sender: String,
+    /// `Place::key` of the destination; empty for a request without one.
+    pub to: String,
+    /// Seconds since 1970.
+    pub first: u64,
+}
+table!(Approved, persistent, (String, String, String, String), |row| (
+    row.user.clone(),
+    row.asker.clone(),
+    row.sender.clone(),
+    row.to.clone()
+));
+
+pub fn decisions_changed() {
+    emit().decisions_changed();
+}
+
+// ---------------------------------------------------------------------
+// What is held outside the tables: the fold's own state
+
+#[derive(Default)]
+struct State {
+    started: bool,
+    /// The view the events are folded into. `None` until the first answer.
+    view: Option<View>,
+    /// What the senders of the view's waiting transfers said: in no row,
+    /// read from the history when the view is read, and from each
+    /// transfer's own event after that.
+    memos: logic::Memos,
+    /// The view as rows, as the tables now hold it.
+    shown: Option<WalletData>,
+    status: &'static str,
+    reason: String,
+    /// Announced whenever the tables have been brought up to a block.
+    synced: Signal,
+    open_requests: u32,
+    next_request: u64,
+    /// The tokens the user issues are to be read again.
+    issued_stale: bool,
+    /// They were read at least once.
+    issued_read: bool,
+    /// The user issues more tokens than the first page, which the table holds.
+    issued_more: bool,
+    /// The highest block the subscription brought, and when it last
+    /// brought anything, by this device's clock (ms; 0: never).
+    head: u32,
+    heard_ms: u64,
+    /// The liveness the views were last told (`api::live::*`).
+    told: &'static str,
+    /// The task that waits for a silence is running.
+    watching: bool,
+    /// The plugin's FLOOR: the block below which what the tables say is
+    /// known to be behind the chain, because one of the user's own
+    /// commands was applied in it (`applied`). 0: none yet.
+    floor: u32,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State { status: sync::STARTING, told: api::live::STARTING, ..State::default() });
+}
+
+fn emit() -> events::api::Proxy<Notify> {
+    events::api::Proxy(Notify::views())
+}
+
+// ---------------------------------------------------------------------
+// Liveness: from what the host gives (the subscription's updates), and a
+// local clock for how long ago. Nothing is asked of the node for it.
+
+/// The liveness now, in words.
+pub fn liveness() -> api::Liveness {
+    STATE.with(|s| {
+        let s = s.borrow();
+        crate::show::liveness(s.status, &s.reason, s.head, s.view.as_ref().map_or(0, |v| v.block), s.heard_ms, pcp::now_ms())
+    })
+}
+
+/// THE BASIS OF A REFUSAL BEFORE SIGNING. The block the tables are current
+/// as of, when a form may refuse on what they say (a balance, what an
+/// account holds): only while the subscription is LIVE (followed by
+/// events and heard from within `api::live::STALL_MS`), the tables hold
+/// everything it has brought (`head`), and that is at or past the floor
+/// (the block of the user's own last applied command). `None` otherwise
+/// (not yet answered, ended and being asked for again, a snapshot, open
+/// and silent, behind its own last command): what is held is only what
+/// was HEARD, nothing is refused on it, and the chain's refusal is the truth.
+pub fn basis() -> Option<u32> {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let block = s.shown.as_ref().map_or(0, |shown| shown.block);
+        let quiet = if s.heard_ms == 0 { 0 } else { pcp::now_ms().saturating_sub(s.heard_ms) };
+        let live = crate::show::live_state(s.status, quiet, s.heard_ms != 0) == api::live::LIVE;
+        (live && block > 0 && block >= s.head && block >= s.floor).then_some(block)
+    })
+}
+
+/// One of the user's own commands was applied: nothing is refused on the
+/// tables until they are as of its block. Where the host named no block
+/// the tables must at least have moved on from where they are now (the
+/// contract says no more: the host's own floor is then the reply's stamp,
+/// which a plugin is not told).
+pub fn applied(block: Option<u32>) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let at = block.filter(|b| *b > 0).unwrap_or_else(|| s.head.saturating_add(1));
+        s.floor = s.floor.max(at);
+    });
+}
+
+/// Tells the views the liveness if its state is not the one they were
+/// last told (never for a block alone).
+fn tell_liveness() {
+    let now = liveness();
+    let changed = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let state = crate::show::live_state(s.status, now.quiet_ms, s.heard_ms != 0);
+        std::mem::replace(&mut s.told, state) != state
+    });
+    if changed {
+        emit().liveness_changed(now);
+    }
+}
+
+/// The subscription brought something of `block`. A silence is waited
+/// for by ONE sleeping task (the host's clock: nothing is asked of the
+/// node), which ends when it has told of one and starts again with the
+/// next news.
+fn heard(block: u32) {
+    let watch = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.head = s.head.max(block);
+        s.heard_ms = pcp::now_ms();
+        !std::mem::replace(&mut s.watching, true)
+    });
+    if watch {
+        pcp::spawn(watch_for_silence());
+    }
+}
+
+async fn watch_for_silence() -> Result<()> {
+    loop {
+        let (heard, quiet) = STATE.with(|s| {
+            let s = s.borrow();
+            (s.heard_ms, pcp::now_ms().saturating_sub(s.heard_ms))
+        });
+        // ONE-SHOT PER NEWS ARRIVAL, never a timer: each sleep below is for news that came (the first, or
+        // news that arrived during the sleep before); when a sleep ends and nothing came, the task ENDS.
+        let slept = quiet <= api::live::STALL_MS && host::sleep((api::live::STALL_MS - quiet + 100) as u32).await.is_ok();
+        let news = slept && STATE.with(|s| s.borrow().heard_ms != heard);
+        if !news {
+            // Silent for a stall's length (or a host without a clock to
+            // wait by: a view's own clock says). Told once; the next news
+            // starts the one wait again (`heard`).
+            let live = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.watching = false;
+                s.status == sync::LIVE
+            });
+            if live {
+                tell_liveness();
+            }
+            return Ok(());
+        }
+    }
+}
+
+/// What the tables hold, as rows: the first page of each of the user's
+/// lists, current as of `block()`. `None` before the first answer.
+pub fn shown() -> Option<WalletData> {
+    STATE.with(|s| s.borrow().shown.clone())
+}
+
+/// Every row the view holds, by token: its address as text and its
+/// amount as the token writes it. For the three figures of each token
+/// (`figures`); the rows are the first page of each of the user's lists,
+/// kept current by events.
+pub fn rows_by_token() -> BTreeMap<u32, Vec<(api::Address, String)>> {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let mut rows: BTreeMap<u32, Vec<(api::Address, String)>> = BTreeMap::new();
+        let Some(view) = &s.view else { return rows };
+        for ((token, addr), row) in &view.rows {
+            let precision = view.tokens.get(token).map_or(0, |info| info.precision);
+            let address = api::Address {
+                trustee: logic::account_name(addr.trustee),
+                beneficiary: logic::account_name(addr.beneficiary),
+                kind: addr.kind,
+                tag: logic::tag_text(addr.tag),
+                name: String::new(),
+            };
+            rows.entry(*token).or_default().push((address, tokens_core::decimal::format(row.amount, precision)));
+        }
+        rows
+    })
+}
+
+pub fn token_info(details: &logic::TokenDetails) -> api::TokenInfo {
+    api::TokenInfo {
+        id: details.id,
+        precision: details.precision,
+        symbol: details.symbol.clone(),
+        unrecallable: details.unrecallable,
+        issued: details.issued.clone(),
+        retired: details.retired.clone(),
+        max_issued: details.max_issued.clone(),
+        icon_hash: details.icon_hash.clone(),
+        unfreezable: details.unfreezable,
+        issuer: details.issuer.clone(),
+        approves_holders: details.approves_holders,
+        open_to_all: details.open_to_all,
+        issuer_sees_all: details.issuer_sees_all,
+        uncancellable: details.uncancellable,
+        proxies: details.proxies,
+        may_proxy: details.may_proxy,
+        cancelled: details.cancelled,
+    }
+}
+
+pub fn state_name(state: tokens_core::State) -> &'static str {
+    match state {
+        tokens_core::State::Ask => api::state::ASK,
+        tokens_core::State::Accept => api::state::ACCEPT,
+        tokens_core::State::Reject => api::state::REJECT,
+    }
+}
+
+fn balance_row(line: &logic::BalanceLine) -> Balance {
+    Balance {
+        token_id: line.token_id,
+        amount: line.amount.clone(),
+        held_for_me: line.held_for_me.clone(),
+        held_for_others: line.held_for_others.clone(),
+        state: state_name(line.state).to_string(),
+        frozen: line.frozen,
+        accepted: line.accepted,
+    }
+}
+
+fn waiting_row(line: &logic::PendingLine) -> Waiting {
+    Waiting {
+        token_id: line.token_id,
+        creditor: line.creditor.clone(),
+        debitor: line.debitor.clone(),
+        tag: line.tag.clone(),
+        amount: line.amount.clone(),
+        memo: line.memo.clone(),
+        frozen: line.frozen,
+    }
+}
+
+fn held_row(line: &logic::HeldLine) -> HeldRow {
+    HeldRow {
+        token_id: line.token_id,
+        custodian: line.custodian.clone(),
+        kind: line.kind,
+        tag: line.tag.clone(),
+        amount: line.amount.clone(),
+        withdrawable: line.withdrawable,
+        whole_only: line.whole_only,
+        frozen: line.frozen,
+    }
+}
+
+pub fn balance_line(balance: &Balance, token: api::TokenInfo) -> api::BalanceLine {
+    api::BalanceLine {
+        token,
+        amount: balance.amount.clone(),
+        held_for_me: balance.held_for_me.clone(),
+        held_for_others: balance.held_for_others.clone(),
+        state: balance.state.clone(),
+        frozen: balance.frozen,
+    }
+}
+
+/// The signed-in account as the chain numbers it; 0 for nobody.
+pub fn me() -> Result<u64> {
+    Ok(logic::account_value(&host::user())?)
+}
+
+/// Rows of one kind by their key, to compare two states of the view.
+fn keyed<R: pcp::Row + Clone>(rows: impl Iterator<Item = R>) -> BTreeMap<Vec<u8>, R> {
+    rows.map(|row| (psio::to_key(&row.key()), row)).collect()
+}
+
+/// Queues the writes that turn `old` into `new`. Returns the rows that are
+/// new or different, and those that are gone.
+fn changes<R: pcp::Row + Clone + PartialEq>(
+    batch: Batch,
+    old: &BTreeMap<Vec<u8>, R>,
+    new: &BTreeMap<Vec<u8>, R>,
+) -> (Batch, Vec<R>, Vec<R>) {
+    let mut batch = batch;
+    let (mut changed, mut gone) = (Vec::new(), Vec::new());
+    for (key, row) in new {
+        if old.get(key) != Some(row) {
+            batch = batch.put(row);
+            changed.push(row.clone());
+        }
+    }
+    for (key, row) in old {
+        if !new.contains_key(key) {
+            batch = batch.erase::<R>(&row.key());
+            gone.push(row.clone());
+        }
+    }
+    (batch, changed, gone)
+}
+
+/// Writes the view out to the tables: what changed since the last time, as
+/// one group of writes, then the events that say so.
+async fn publish(block: u32) -> Result<()> {
+    let Some((new, old)) = STATE.with(|s| {
+        let s = s.borrow();
+        s.view.as_ref().map(|view| (logic::wallet(view, &s.memos), s.shown.clone()))
+    }) else {
+        return Ok(());
+    };
+    // Nothing shown yet: an empty wallet of the same user. (The rest by
+    // default, so that a member added to the record needs nothing here.)
+    let old = old.unwrap_or_else(|| WalletData { user: new.user.clone(), ..WalletData::default() });
+    let tokens = |data: &WalletData| keyed(data.tokens.iter().map(|t| Token { id: t.id, info: token_info(t) }));
+    let (batch, tokens_changed, _) = changes(Batch::new(), &tokens(&old), &tokens(&new));
+    let balances = |data: &WalletData| keyed(data.balances.iter().map(balance_row));
+    let (batch, balances_changed, balances_gone) = changes(batch, &balances(&old), &balances(&new));
+    let waiting = |data: &WalletData| keyed(data.pending.iter().map(waiting_row));
+    let (batch, waiting_changed, waiting_gone) = changes(batch, &waiting(&old), &waiting(&new));
+    let held = |data: &WalletData| keyed(data.held_for_me.iter().map(held_row));
+    let (batch, held_changed, held_gone) = changes(batch, &held(&old), &held(&new));
+    // (The block the tables are current as of is bookkeeping: written with
+    // every block, and not by itself a change anybody is told of.)
+    let batch = batch.put_bookkeeping(&Sync {
+        id: 0,
+        user: host::user(),
+        block,
+        status: sync::LIVE.to_string(),
+        reason: String::new(),
+    });
+    batch.commit().await?;
+
+    let info = |id: u32| {
+        new.tokens.iter().chain(old.tokens.iter()).find(|t| t.id == id).map(token_info).unwrap_or_else(|| {
+            api::TokenInfo { id, ..api::TokenInfo::default() }
+        })
+    };
+    // The wallet took a movement: the history may have changed.
+    let moved = (old.since, old.moves) != (new.since, new.moves);
+    // (The list of the tokens the user issues changes only when the user
+    // creates one, `issued_set`; a token's changed details are put into
+    // its row here, with no read.)
+    for token in &tokens_changed {
+        if let Some(mut row) = Table::<Issued>::new().get(&token.id).await? {
+            if row.info != token.info {
+                row.info = token.info.clone();
+                Table::<Issued>::new().put(&row).await?;
+                emit().issued_changed();
+            }
+        }
+    }
+    let _ = moved;
+    if moved && old.block != 0 {
+        emit().history_changed(new.since, new.moves);
+    }
+    for token in tokens_changed {
+        emit().token_changed(token.info);
+    }
+    for balance in &balances_changed {
+        emit().balance_changed(balance_line(balance, info(balance.token_id)));
+    }
+    for balance in &balances_gone {
+        let zero =
+            Balance { amount: "0".into(), held_for_me: "0".into(), held_for_others: "0".into(), frozen: false, ..balance.clone() };
+        emit().balance_changed(balance_line(&zero, info(balance.token_id)));
+    }
+    let escrow_tokens: BTreeSet<u32> = waiting_changed
+        .iter()
+        .chain(&waiting_gone)
+        .map(|w| w.token_id)
+        .chain(held_changed.iter().chain(&held_gone).map(|h| h.token_id))
+        .collect();
+    for token_id in escrow_tokens {
+        emit().escrow_changed(token_id);
+    }
+    let synced = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.shown = Some(new);
+        s.status = sync::LIVE;
+        s.reason.clear();
+        s.synced.clone()
+    });
+    emit().synced(block);
+    tell_liveness();
+    synced.notify_all();
+    Ok(())
+}
+
+/// What the senders of these waiting transfers said: ONE query of the
+/// history for all of them. Nothing for a transfer whose sending event
+/// could not be read.
+pub async fn sent_memos(user: &str, waiting: &[logic::Waiting]) -> logic::Memos {
+    let Ok(Some(query)) = logic::sent_memos_query(user, waiting) else {
+        return logic::Memos::new();
+    };
+    match host::query(query).await {
+        Ok(answer) => logic::sent_memos_from_json(&answer, waiting).unwrap_or_default(),
+        Err(error) => {
+            pcp::log(&format!("the memos of the waiting transfers could not be read: {error}"));
+            logic::Memos::new()
+        }
+    }
+}
+
+/// Reads the details of the tokens the view has come to mention and does
+/// not hold. (A separate query: they may be of a later block than the view.)
+async fn supply_missing() -> Result<()> {
+    let missing = STATE.with(|s| s.borrow().view.as_ref().map(|v| v.missing_tokens()).unwrap_or_default());
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let answer = host::query(logic::tokens_query(&missing)).await?;
+    let tokens = logic::tokens_from_json(&answer)?;
+    STATE.with(|s| {
+        if let Some(view) = s.borrow_mut().view.as_mut() {
+            for (id, info) in tokens {
+                view.supply_token(id, info);
+            }
+        }
+    });
+    Ok(())
+}
+
+/// The tokens the user chose to watch, from the host's storage.
+async fn watch_list() -> Result<Vec<u32>> {
+    let mut ids = Vec::new();
+    let mut page = Page::first(pcp::page::MAX_PAGE);
+    loop {
+        let rows = Table::<Watched>::new().range(page).await?;
+        ids.extend(rows.nodes().map(|w| w.token));
+        if !rows.page_info.has_next_page || ids.len() >= logic::MAX_IDS {
+            break;
+        }
+        page = Page::after(pcp::page::MAX_PAGE, rows.page_info.end_cursor);
+    }
+    Ok(logic::watch_list(&ids)?)
+}
+
+/// One subscription, from its query's answer to its end. Returns why it
+/// ended. `answered` is set once the query was answered.
+async fn follow(answered: &mut bool) -> Result<String> {
+    let user = host::user();
+    let me = me()?;
+    let watch = watch_list().await?;
+    let query = logic::snapshot_query(Some(user.as_str()).filter(|u| !u.is_empty()), &watch)?;
+    let mut updates = host::subscribe(query);
+    while let Some(update) = updates.next().await {
+        let update = match update {
+            Ok(update) => update,
+            Err(error) => return Ok(error.to_string()),
+        };
+        heard(update.block);
+        match &update.answer {
+            Some(answer) => {
+                // The answer is the service's bytes; that they are JSON is
+                // `logic`'s to know (the one module of query text and parsing).
+                let answer = std::str::from_utf8(answer).map_err(|_| pcp::Error::new("the wallet's answer is not text"))?;
+                // An answer that cannot be read (the service says the
+                // query is not one of its: its shape changed) is no answer:
+                // the stream is let go of, and the failure is the reason.
+                let view = logic::view_from_snapshot(answer, me, update.block, &watch)
+                    .map_err(|e| pcp::Error::of(pcp::kind::REFUSED, e.to_string()))?;
+                *answered = true;
+                // What the senders of the transfers that already wait
+                // said is in no row: ONE query of the history for all of
+                // them. A history that cannot be read (its index of
+                // addresses is still being built) leaves them without a
+                // memo and does not fail the wallet.
+                let memos = sent_memos(&user, &logic::waiting_in(&view)).await;
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.view = Some(view);
+                    s.memos = memos;
+                    s.issued_stale = true;
+                });
+            }
+            None => {
+                // What somebody else did that concerns the user, in words,
+                // from the events as they are (before they are folded in:
+                // a view forgets a token nothing mentions any more).
+                let told = STATE.with(|s| match s.borrow().view.as_ref() {
+                    Some(view) => logic::block_events(view, update.block, &update.events)
+                        .map(|events| logic::notices(me, &logic::precisions(view), &events))
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                });
+                for notice in told {
+                    emit().notice(if notice.text.is_empty() { notice.title } else { format!("{}: {}", notice.title, notice.text) });
+                }
+                // A token the user created is in the list of the tokens
+                // they issue from now on: the service says who created it
+                // (`TokenCreated`), and the table follows.
+                let created: Vec<u32> = STATE.with(|s| match s.borrow().view.as_ref() {
+                    Some(view) => logic::block_events(view, update.block, &update.events)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|event| match event {
+                            tokens_core::events::Event::TokenCreated { token, issuer, .. } if issuer == me && me != 0 => Some(token),
+                            _ => None,
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                });
+                issued_set(created, update.block).await?;
+                let complete = STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let s = &mut *s;
+                    let Some(view) = s.view.as_mut() else { return true };
+                    // (A block the view already covers changes nothing.)
+                    let Some(events) = logic::block_events(view, update.block, &update.events) else { return true };
+                    let complete = view.apply_block(update.block, &events);
+                    // A transfer that was just sent says its memo itself.
+                    logic::keep_memos(&mut s.memos, view, &events);
+                    complete
+                });
+                if !complete {
+                    return Ok("an event took more than the wallet held".to_string());
+                }
+            }
+        }
+        supply_missing().await?;
+        let block = STATE.with(|s| s.borrow().view.as_ref().map_or(update.block, |v| v.block));
+        publish(block).await?;
+        if STATE.with(|s| std::mem::take(&mut s.borrow_mut().issued_stale)) {
+            // Not the wallet's own state, and a query of its own: read in
+            // a task of its own, so that the events that follow are not
+            // kept waiting for it. A failure is tried again at the next
+            // change and does not end the subscription.
+            pcp::spawn(async {
+                if let Err(error) = refresh_issued().await {
+                    pcp::log(&format!("the tokens the user issues could not be read: {error}"));
+                    STATE.with(|s| s.borrow_mut().issued_stale = true);
+                }
+                Ok(())
+            });
+        }
+    }
+    Ok("the subscription ended".to_string())
+}
+
+/// Keeps the tables current for as long as the instance lives: subscribe,
+/// follow, and when that can no longer be trusted say so and start again.
+/// The host answers the next subscription when the node is reachable, so
+/// this waits on the host and never on a timer: also when the node refuses
+/// the query itself (the state then says `failed` with the node's word,
+/// reads that wait for a first answer fail, and the host asks again on its
+/// schedule).
+async fn keep_current() -> Result<()> {
+    loop {
+        let mut answered = false;
+        let reason = match follow(&mut answered).await {
+            Ok(reason) => reason,
+            Err(error) => error.to_string(),
+        };
+        let (kind, text) = pcp::failure_parts(&reason);
+        let (kind, text) = (kind.to_string(), text.to_string());
+        // How the stream ended is the node's own word (the host passes it
+        // on). `no-place`: the node answered and sends no events: what was
+        // read stands and is shown, as a snapshot. Anything else: what is
+        // held can no longer be trusted to be complete.
+        let refused = !answered
+            && (kind == pcp::kind::REFUSED
+                || ![pcp::kind::NO_PLACE, pcp::kind::LOST, pcp::kind::TOO_SLOW, pcp::kind::RESET, pcp::kind::HOST].contains(&kind.as_str()));
+        let status = if kind == pcp::kind::NO_PLACE && answered {
+            sync::ANSWERED
+        } else if refused {
+            sync::FAILED
+        } else {
+            sync::STALE
+        };
+        if refused {
+            // Asked again at once: the HOST holds the next subscription
+            // back on its schedule (as it does after a lost connection or
+            // a full node), for every plugin. Nothing spins, and nothing
+            // here keeps a timer.
+            pcp::log(&format!("the wallet could not be read: {reason}"));
+        }
+        let (had_view, waiting) = STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            // Before the first answer there is nothing to call stale; a
+            // query the node refuses is said either way.
+            if s.view.is_some() || refused {
+                s.status = status;
+            }
+            s.reason = text.clone();
+            (s.view.is_some(), s.synced.clone())
+        });
+        if refused {
+            // The reads that wait for the first answer: there is none.
+            waiting.notify_all();
+        }
+        if had_view {
+            if let Some(mut row) = Table::<Sync>::new().get(&0).await? {
+                row.status = status.to_string();
+                row.reason = text.clone();
+                Table::<Sync>::new().put(&row).await?;
+            }
+        }
+        if status == sync::ANSWERED {
+            emit().answered(block(), text);
+        } else {
+            emit().stale(text);
+        }
+        tell_liveness();
+    }
+}
+
+/// From `login`: starts the task that keeps the tables current. Once.
+pub fn start() {
+    let first = STATE.with(|s| !std::mem::replace(&mut s.borrow_mut().started, true));
+    if first {
+        pcp::spawn(keep_current());
+    }
+}
+
+/// Returns once the tables have been filled a first time: a read that
+/// arrives before the first answer simply awaits it.
+///
+/// Fails (`refused`, with the node's word) if the node refused the
+/// wallet's query and nothing was ever read: there is no answer to wait
+/// for. (The query is asked again, on the client's schedule; a read made
+/// after it was answered succeeds.)
+pub async fn ready() -> Result<()> {
+    loop {
+        let waiting = STATE.with(|s| {
+            let s = s.borrow();
+            if s.shown.is_none() && s.status == sync::FAILED {
+                return Err(pcp::Error::of(pcp::kind::REFUSED, s.reason.clone()));
+            }
+            Ok((s.shown.is_none()).then(|| s.synced.wait()))
+        })?;
+        match waiting {
+            Some(waiting) => waiting.await,
+            None => return Ok(()),
+        }
+    }
+}
+
+/// Returns once the tables are current as of `block` or later.
+pub async fn reached(block: u32) {
+    loop {
+        let waiting = STATE.with(|s| {
+            let s = s.borrow();
+            (s.view.as_ref().map_or(0, |v| v.block) < block).then(|| s.synced.wait())
+        });
+        match waiting {
+            Some(waiting) => waiting.await,
+            None => return,
+        }
+    }
+}
+
+pub fn summary() -> api::Summary {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let user = host::user();
+        let (mut balances, mut for_me, mut from_me, mut held) = (0, 0, 0, 0);
+        if let Some(shown) = &s.shown {
+            balances = shown.balances.len() as u32;
+            for_me = shown.pending.iter().filter(|p| p.debitor == user).count() as u32;
+            from_me = shown.pending.len() as u32 - for_me;
+            held = shown.held_for_me.len() as u32;
+        }
+        api::Summary {
+            user,
+            block: s.view.as_ref().map_or(0, |v| v.block),
+            status: s.status.to_string(),
+            reason: s.reason.clone(),
+            balances,
+            waiting_for_me: for_me,
+            waiting_from_me: from_me,
+            held_for_me: held,
+            open_requests: s.open_requests,
+            // The tables hold the first page of each list: where the
+            // service said there are more, the counts are of that page.
+            more_balances: s.shown.as_ref().map_or(false, |w| w.more_balances),
+            more_waiting: s.shown.as_ref().map_or(false, |w| w.more_pending),
+            more_held: s.shown.as_ref().map_or(false, |w| w.more_held),
+        }
+    })
+}
+
+/// The block the tables are current as of.
+pub fn block() -> u32 {
+    STATE.with(|s| s.borrow().view.as_ref().map_or(0, |v| v.block))
+}
+
+/// Shows a token though none is held, from now on and after a restart.
+pub async fn watch(token: u32, on: bool) -> Result<()> {
+    if on {
+        Table::<Watched>::new().put(&Watched { token }).await?;
+    } else {
+        Table::<Watched>::new().erase(&token).await?;
+    }
+    let changed = STATE.with(|s| match s.borrow_mut().view.as_mut() {
+        Some(view) => {
+            if on {
+                view.watch(token)
+            } else {
+                view.unwatch(token)
+            }
+            true
+        }
+        None => false,
+    });
+    if changed {
+        supply_missing().await?;
+        publish(block()).await?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Requests
+
+/// Records a command as asked. Returns its row.
+pub async fn request_asked(what: String) -> Result<api::Request> {
+    let id = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.next_request += 1;
+        s.open_requests += 1;
+        s.next_request
+    });
+    let request = api::Request {
+        id,
+        what,
+        status: api::status::ASKED.to_string(),
+        error: String::new(),
+        transaction: String::new(),
+        at: pcp::now_ms(),
+        kind: String::new(),
+    };
+    Table::<RequestRow>::new().put(&RequestRow::of(request.clone())).await?;
+    emit().request_changed(request.clone());
+    Ok(request)
+}
+
+/// Records what became of a command.
+pub async fn request_done(mut request: api::Request, outcome: &Result<host::Applied>) -> Result<()> {
+    match outcome {
+        Ok(applied) => {
+            request.status = api::status::CONFIRMED.to_string();
+            request.transaction = applied.id.clone();
+        }
+        Err(error) => {
+            request.status = api::status::FAILED.to_string();
+            request.error = error.text().to_string();
+            request.kind = error.kind().to_string();
+        }
+    }
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.open_requests = s.open_requests.saturating_sub(1);
+    });
+    Table::<RequestRow>::new().put(&RequestRow::of(request.clone())).await?;
+    emit().request_changed(request);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// The tokens the user issues
+
+async fn all_rows<R: pcp::Row + Clone>() -> Result<Vec<R>> {
+    let mut rows = Vec::new();
+    let mut page = Page::first(pcp::page::MAX_PAGE);
+    loop {
+        let got = Table::<R>::new().range(page).await?;
+        rows.extend(got.nodes().cloned());
+        if !got.page_info.has_next_page || rows.len() >= 10_000 {
+            return Ok(rows);
+        }
+        page = Page::after(pcp::page::MAX_PAGE, got.page_info.end_cursor);
+    }
+}
+
+/// Reads the tokens the user issues from the node and brings the `Issued`
+/// table to it. True if anything changed (and the views were told).
+pub async fn refresh_issued() -> Result<bool> {
+    let user = host::user();
+    if user.is_empty() {
+        return Ok(false);
+    }
+    // The first page: what the table holds. What is after it is read
+    // from the node when a view asks for it (`issued_page`).
+    let answer = host::query(logic::issued_tokens_query(&user)?).await?;
+    let page = logic::issued_page_from_json(&answer)?;
+    let new = keyed(page.tokens.into_iter().map(issued_row));
+    let old = keyed(all_rows::<Issued>().await?.into_iter());
+    let more_changed = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.issued_read = true;
+        std::mem::replace(&mut s.issued_more, page.more) != page.more
+    });
+    let (batch, changed, gone) = changes(Batch::new(), &old, &new);
+    if changed.is_empty() && gone.is_empty() {
+        if more_changed {
+            emit().issued_changed();
+        }
+        return Ok(false);
+    }
+    batch.commit().await?;
+    emit().issued_changed();
+    Ok(true)
+}
+
+fn issued_row((token_id, info): (u32, tokens_core::view::TokenInfo)) -> Issued {
+    Issued { token_id, info: token_info(&logic::token_details(token_id, &info)) }
+}
+
+/// Whether the user issues more tokens than the table holds.
+pub fn issued_more() -> bool {
+    STATE.with(|s| s.borrow().issued_more)
+}
+
+/// A page of the tokens the user issues after the token `after`, from the
+/// node: a read at a block, not kept.
+pub async fn issued_page(first: usize, after: &str) -> Result<(Vec<Issued>, bool)> {
+    let answer = host::query(logic::issued_tokens_page_query(&host::user(), first as u32, after)?).await?;
+    let page = logic::issued_page_from_json(&answer)?;
+    Ok((page.tokens.into_iter().map(issued_row).collect(), page.more))
+}
+
+/// Whether the service said the user has more rows of a list than the
+/// tables hold.
+pub fn more_of(list: logic::List) -> bool {
+    held_through(list).is_some()
+}
+
+/// The service's cursor of the last key the plugin's view holds of a
+/// list; none if it holds the list whole (or holds nothing yet).
+pub fn held_through(list: logic::List) -> Option<String> {
+    STATE.with(|s| s.borrow().view.as_ref().and_then(|view| logic::held_through(view, list)))
+}
+
+pub fn balance_of(line: &logic::BalanceLine) -> Balance {
+    balance_row(line)
+}
+pub fn waiting_of(line: &logic::PendingLine) -> Waiting {
+    waiting_row(line)
+}
+pub fn held_of(line: &logic::HeldLine) -> HeldRow {
+    held_row(line)
+}
+
+/// Tells the views a standing permission was given, changed, used or
+/// taken back.
+pub fn permission_changed(app: &str, token: u32) {
+    emit().permission_changed(app.to_string(), token);
+}
+
+/// Puts the tokens the service said the user created (`TokenCreated`
+/// with the user as the issuer) into the table of the tokens the user
+/// issues. Nothing else changes that list: a token's issuer is the account
+/// that created it, for good, so no row ever leaves it and nothing is read
+/// again on a timer. (Before the list was read a first time there is
+/// nothing to keep current: the first read will have it.)
+///
+/// `block`: the block the events are of. The new token is asked of the
+/// node for its details BECAUSE of that event, so the read is of that
+/// block or later (`host::read_at`): an answer of an earlier block, which
+/// would not know a token made in this one, is asked for again by the
+/// client.
+async fn issued_set(created: Vec<u32>, block: u32) -> Result<()> {
+    if created.is_empty() || !STATE.with(|s| s.borrow().issued_read) {
+        return Ok(());
+    }
+    let table = Table::<Issued>::new();
+    let mut changed = false;
+    for token_id in created {
+        if table.get(&token_id).await?.is_some() {
+            continue;
+        }
+        let answer = match host::read_at(logic::token_query(token_id), block).await {
+            Ok(answer) => String::from_utf8(answer.body).map_err(|_| pcp::Error::new("the wallet's answer is not text"))?,
+            // (A client without that service: the plain read.)
+            Err(_) => host::query(logic::token_query(token_id)).await?,
+        };
+        match logic::token_from_json(&answer)? {
+            Some((id, info)) => table.put(&issued_row((id, info))).await?,
+            None => {
+                pcp::log(&format!("token {token_id} was created by the user in block {block}, and the node does not know it"));
+                continue;
+            }
+        }
+        changed = true;
+    }
+    if changed {
+        emit().issued_changed();
+    }
+    Ok(())
+}
+
+/// The tokens the user issues, read a first time if they were not yet.
+pub async fn issued_ready() -> Result<()> {
+    if !STATE.with(|s| s.borrow().issued_read) {
+        refresh_issued().await?;
+    }
+    Ok(())
+}

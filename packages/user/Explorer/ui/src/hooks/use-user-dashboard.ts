@@ -8,11 +8,10 @@ import { useMemo } from "react";
 import { parseChainTime } from "@/lib/format";
 import {
     fetchBillingConfig,
+    fetchBillingToken,
     fetchConsumedHistory,
-    fetchPendingTransfers,
     fetchResourcePricing,
-    fetchSystemToken,
-    fetchTokenTransfers,
+    fetchUserBalances,
     fetchUserResources,
 } from "@/lib/user-queries";
 
@@ -20,33 +19,35 @@ const meKey = (user: string | null | undefined, ...rest: unknown[]) =>
     ["me", user ?? "", ...rest] as const;
 
 /**
- * Whether the network has a system token and resource billing configured.
- * Either being absent hides the resources/tokens sections of the dashboard.
+ * Whether resource billing is configured, and the token it bills in.
+ * Without it the resources sections of the dashboard are hidden.
  * Both facts are public, so they are read without prompting the user.
  */
 export const useResourcesStatus = () => {
-    const systemToken = useQuery({
-        queryKey: ["me", "network", "system-token"],
-        queryFn: fetchSystemToken,
-        staleTime: 5 * 60_000,
-    });
     const billing = useQuery({
         queryKey: ["me", "network", "billing-config"],
         queryFn: fetchBillingConfig,
         staleTime: 60_000,
     });
-    const hasSystemToken = !!systemToken.data;
-    const billingInited = !!billing.data;
+    const tokenId = billing.data?.token;
+    const billingToken = useQuery({
+        queryKey: ["me", "network", "billing-token", tokenId ?? null],
+        queryFn: () => fetchBillingToken(tokenId!),
+        enabled: tokenId !== undefined,
+        staleTime: 5 * 60_000,
+    });
+    const hasBillingToken = !!billingToken.data;
     return {
-        systemToken: systemToken.data ?? null,
-        hasSystemToken,
-        billingInited,
+        billingToken: billingToken.data ?? null,
+        hasBillingToken,
         billingEnabled: !!billing.data?.enabled,
         feeReceiver: billing.data?.feeReceiver ?? null,
-        resourcesAvailable: hasSystemToken && billingInited,
+        resourcesAvailable: hasBillingToken,
         isPending:
-            (systemToken.isPending && !systemToken.isError) ||
-            (billing.isPending && !billing.isError),
+            (billing.isPending && !billing.isError) ||
+            (tokenId !== undefined &&
+                billingToken.isPending &&
+                !billingToken.isError),
     };
 };
 
@@ -92,27 +93,14 @@ export const useConsumedHistory = (
         refetchInterval: pollUnlessRefused(20_000),
     });
 
-export const useTokenTransfers = (
-    user: string | null | undefined,
-    tokenId: string | number | null | undefined,
-    enabled = true,
-) =>
+/** The signed-in user's token balances; the token service asks the user first. */
+export const useUserBalances = (user: string | null | undefined) =>
     useQuery({
-        queryKey: meKey(user, "transfers", tokenId ?? ""),
-        queryFn: () => fetchTokenTransfers(user!, tokenId!, 25),
-        enabled: !!user && tokenId !== null && tokenId !== undefined && enabled,
-        refetchInterval: 20_000,
-    });
-
-export const usePendingTransfers = (
-    user: string | null | undefined,
-    enabled = true,
-) =>
-    useQuery({
-        queryKey: meKey(user, "pending"),
-        queryFn: () => fetchPendingTransfers(user!),
-        enabled: !!user && enabled,
-        refetchInterval: 20_000,
+        queryKey: meKey(user, "balances"),
+        queryFn: fetchUserBalances,
+        enabled: !!user,
+        retry: false,
+        refetchInterval: pollUnlessRefused(20_000),
     });
 
 // ---------------------------------------------------------------------------

@@ -63,7 +63,7 @@ const SAFARI = process.env.VAULT_PARTITIONED === "1" && process.env.FRAMES_PARTI
 const MODE = SAFARI ? "safari" : "normal";
 /** A pair `[as any browser, as Safari]`, or one value for both. */
 const mode = (v) => (Array.isArray(v) ? v[SAFARI ? 1 : 0] : v);
-const home = process.env.HOME_APP ?? "www";
+const home = "www";
 const WALLET = `${S}://${wallet}.${root}`;
 const btcwallet = process.env.BTC_WALLET ?? "btcwallet";
 const BTC_WALLET = `${S}://${btcwallet}.${root}`;
@@ -1569,7 +1569,7 @@ await flow("x4-stale-tab-call", async (r) => {
                 // A command, which ends in a transaction: where the tab's frame has not heard of the
                 // switch (as Safari) it is the signing that refuses it. (What it asks for is what a
                 // new account has already: the network's token, accepted. Nothing would change.)
-                const value = await window.lib.account.call("tokens2", "set_token_state", { token: 1, state: "accept" });
+                const value = await window.lib.account.call("tokens", "set_token_state", { token: 1, state: "accept" });
                 return { before, made: true, value: JSON.stringify(value).slice(0, 80) };
             } catch (e) {
                 return { before, name: e.name, code: e.code ?? e.cause?.code, why: e.cause?.message, expected: e.expected, current: e.current, message: e.message, now: window.lib.account.current, told: window.told };

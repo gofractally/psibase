@@ -57,29 +57,29 @@ const made = (user: string, known: string[], over: Partial<HostDeps> = {}) => {
 
 describe("the connection opened ahead of a plugin's first subscription", () => {
     it("is opened while the plugin's file is on its way, for an app whose plugin subscribed last time", async () => {
-        const { host, connections } = made("alice", ["tokens2"]);
-        void host.plugin("tokens2");
+        const { host, connections } = made("alice", ["tokens"]);
+        void host.plugin("tokens");
         await turns();
         expect(connections.length).toBe(1);
     });
 
     it("is NOT opened for an app nothing is known of, nor for one known not to subscribe: no connection for a plugin that will not use it", async () => {
-        const { host, connections } = made("alice", ["tokens2"]);
+        const { host, connections } = made("alice", ["tokens"]);
         void host.plugin("profiles");
         await turns();
         expect(connections.length).toBe(0);
     });
 
     it("is not opened for a guest, whatever is remembered (a guest is told of blocks only)", async () => {
-        const { host, connections } = made("", ["tokens2"]);
-        void host.plugin("tokens2");
+        const { host, connections } = made("", ["tokens"]);
+        void host.plugin("tokens");
         await turns();
         expect(connections.length).toBe(0);
     });
 
     it("is not opened once the host is over", async () => {
-        const { host, connections } = made("alice", ["tokens2"]);
-        void host.plugin("tokens2");
+        const { host, connections } = made("alice", ["tokens"]);
+        void host.plugin("tokens");
         host.end();
         await turns();
         expect(connections.length).toBe(0);
@@ -87,16 +87,16 @@ describe("the connection opened ahead of a plugin's first subscription", () => {
 
     it("a plugin's subscription to its service is what is remembered: the app, and nothing else", async () => {
         const { subscribed, subscribe, connections } = made("alice", []);
-        subscribe("tokens2");
+        subscribe("tokens");
         await turns();
-        expect(subscribed.all()).toEqual(["tokens2"]);
+        expect(subscribed.all()).toEqual(["tokens"]);
         // (And that subscription made the one connection, as before.)
         expect(connections.length).toBe(1);
     });
 
     it("a guest's subscription is refused and nothing is remembered of it", async () => {
         const { subscribed, subscribe } = made("", []);
-        subscribe("tokens2");
+        subscribe("tokens");
         await turns();
         expect(subscribed.all()).toEqual([]);
     });
@@ -116,7 +116,7 @@ describe("a subscription of a host told the block of the user's transaction of a
         const { seen, over } = node([59, 59, 60]);
         const { host, subscribe, connections } = made("alice", [], over);
         host.notBelow(60);
-        subscribe("tokens2");
+        subscribe("tokens");
         expect(connections).toHaveLength(0);
         await turns();
         expect(seen.stamps).toBe(3);
@@ -125,7 +125,7 @@ describe("a subscription of a host told the block of the user's transaction of a
     it("is asked for at once where no block was stated: the node is asked nothing first", async () => {
         const { seen, over } = node([59]);
         const { subscribe, connections } = made("alice", [], over);
-        subscribe("tokens2");
+        subscribe("tokens");
         expect(connections).toHaveLength(1);
         expect(seen.stamps).toBe(0);
     });
@@ -133,7 +133,7 @@ describe("a subscription of a host told the block of the user's transaction of a
         const { seen, over } = node([59]);
         const { host, subscribe, connections } = made("alice", [], over);
         host.notBelow(60);
-        subscribe("tokens2");
+        subscribe("tokens");
         for (let i = 0; i < 20 && !connections.length; ++i) await turns();
         expect(connections).toHaveLength(1);
         expect(seen.stamps).toBeGreaterThan(30);

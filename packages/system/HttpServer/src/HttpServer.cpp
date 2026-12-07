@@ -693,13 +693,13 @@ namespace SystemService
          sendReplyImpl(HttpServer::service, sock, std::move(reply));
       };
 
-      // If the root host is requested directly, redirect to the homepage
+      // If the root host is requested directly, redirect to the front page
       if (!service_opt)
       {
          // To the app the network chose for its bare name (setFrontPage)
          auto front =
              Tables(HttpServer::service, KvMode::read).open<FrontPageTable>().get({});
-         redirect(front ? front->app : homepageService);
+         redirect(front ? front->app : frontPageDefault);
          return;
       }
 

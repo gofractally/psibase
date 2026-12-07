@@ -1172,10 +1172,12 @@ namespace
                     .rawData = psio::to_pssz(std::tuple{name, owner, active})};
       std::vector<Action> actions{std::move(create)};
       // On a network that funds its new accounts (gofractally/psibase#2331), the
-      // sponsor has the account funded in the transaction that creates it: PSI
-      // in its balance and fuel, so that it can act from the start. If the funds
-      // for new accounts are used up, that action fails, and the account is not
-      // created.
+      // sponsor has the account funded in the transaction that creates it: fuel,
+      // so that it can act from the start, and PSI that WAITS for it, held by
+      // the genesis service, until the account itself accepts PSI and claims it
+      // (nothing is accepted for an account: gofractally/psibase#2404). If the
+      // funds for new accounts are used up, that action fails, and the account
+      // is not created.
       if (funded)
          actions.push_back(Action{.sender  = sponsor,
                                   .service = Genesis::service,
@@ -1963,9 +1965,13 @@ namespace
 
    // What the service's two pages may do: load this host's scripts and
    // styles and ask this host, and nothing else. They are framed by nobody
-   // and post no forms.
+   // and post no forms. (`img-src data:` is for the pages' own empty icon,
+   // `<link rel="icon" href="data:,">`, which keeps a browser from asking
+   // for /favicon.ico: without it every load of either page logged a
+   // policy violation. An image from a data: address loads nothing from
+   // anywhere.)
    constexpr auto pagePolicy =
-       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; "
        "form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
 
    // The pages and what they load (ui/src, written into SignupPages.hpp by

@@ -2,10 +2,10 @@
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::{connection::Connection, *};
-    use psibase::{services::token_types::TID, *};
+    use psibase::*;
     use serde::Deserialize;
     use serde_aux::prelude::*;
-    use symbol::tables::{Assigned, Held, HeldTable, Mapping, Symbol, SymbolLength};
+    use symbol::tables::{Assigned, Held, HeldTable, Symbol, SymbolLength};
 
     /// The most symbols one page of a list holds.
     const MAX_LIST: i32 = 100;
@@ -43,7 +43,7 @@ mod service {
         /// digits. It moves with demand: a purchase names the most it
         /// will pay.
         price: String,
-        /// The token of the `tokens2` service that symbols are sold for,
+        /// The token of the `tokens` service that symbols are sold for,
         /// which the price is in; 0 if the symbol service has named none.
         token: u32,
         /// The symbol service takes payment in that token.
@@ -75,7 +75,6 @@ mod service {
         pub async fn action(&self) -> String {
             match self.action {
                 symbol::service::CREATED => "created".to_string(),
-                symbol::service::MAPPED => "mapped".to_string(),
                 _ => "unknown".to_string(),
             }
         }
@@ -99,12 +98,7 @@ mod service {
             Symbol::get(symbol.parse().unwrap())
         }
 
-        /// Fetch a mapping of a symbol by token ID
-        async fn mapping(&self, token_id: TID) -> Option<Mapping> {
-            Mapping::get(token_id)
-        }
-
-        /// The symbols `user` could put on a token of the `tokens2`
+        /// The symbols `user` could put on a token of the `tokens`
         /// service, that are on no token: a connection, of at most 100 a
         /// page, those it owns first and those it has been offered after.
         ///
@@ -165,7 +159,7 @@ mod service {
         async fn quote(&self, symbol: String) -> Quote {
             let token = symbol::tables::SaleRow::token();
             let open = token != 0
-                && tokens2::Wrapper::call()
+                && tokens::Wrapper::call()
                     .getOffer(token, symbol::SERVICE, symbol::PAYMENT)
                     .is_some();
             let well_formed = !symbol.is_empty() && symbol.chars().all(|c| c.is_ascii_lowercase());
@@ -181,7 +175,7 @@ mod service {
             }
         }
 
-        /// The symbol on a token of the `tokens2` service, with the NFT
+        /// The symbol on a token of the `tokens` service, with the NFT
         /// the symbol service holds for it; null if the token has none.
         async fn assigned(&self, token_id: u32) -> Option<HeldSymbol> {
             let row = Assigned::of_token(token_id)?;

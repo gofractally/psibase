@@ -191,7 +191,7 @@ impl State {
     fn host_call(&mut self, call: HostCall) -> HostCallOut {
         let json = if call.method == SUBMIT {
             psio::from_pssz::<Submit>(&call.body).map(|s| psio::to_json(&s)).map_err(|e| e.to_string())
-        } else if call.method == crate::broker::LOAD_FUEL || call.method == crate::broker::VERIFIERS {
+        } else if call.method == crate::broker::LOAD_FUEL || call.method == crate::broker::VERIFIERS || (call.method == crate::broker::LOAD_PLUGIN && call.from == psibase_client_plugin::envelope::HOST) {
             psio::from_pssz::<String>(&call.body).map(|app| format!("{{\"app\":{}}}", quoted(&app))).map_err(|e| e.to_string())
         } else if call.method == crate::broker::VOUCH || call.method == crate::broker::UNVOUCH {
             psio::from_pssz::<crate::broker::Vouch>(&call.body).map(|v| psio::to_json(&v)).map_err(|e| e.to_string())
@@ -353,6 +353,32 @@ pub extern "C" fn fuel_loaded(added: u32, now: u64) -> u64 {
     with(|state| {
         state.broker.set_now(now);
         state.broker.fuel_loaded(added != 0);
+        state.settle(now, Outcome::default())
+    })
+}
+
+/// This host adds the client plugin of an app a module addresses, when the
+/// broker asks (the host call `load_plugin`, a notification from `host`
+/// whose `app` is the app), and answers with `plugin_loaded`. A host that
+/// does not call this is never asked, and a call to a plugin that is not
+/// started is refused at once. (`Broker::set_host_loads_plugins`.)
+#[no_mangle]
+pub extern "C" fn host_loads_plugins() {
+    STATE.with(|state| {
+        if let Some(state) = state.borrow_mut().as_mut() {
+            state.broker.set_host_loads_plugins(true);
+        }
+    });
+}
+
+/// The answer to `load_plugin` for `app`: its plugin was added
+/// (`add_plugin`, before this) or it has none here. What waited goes on.
+#[no_mangle]
+pub unsafe extern "C" fn plugin_loaded(app: *const u8, app_len: usize, added: u32, now: u64) -> u64 {
+    let app = text(app, app_len);
+    with(|state| {
+        state.broker.set_now(now);
+        state.broker.plugin_loaded(&app, added != 0);
         state.settle(now, Outcome::default())
     })
 }

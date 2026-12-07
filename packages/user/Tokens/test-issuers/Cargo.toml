@@ -1,0 +1,34 @@
+[package]
+name = "test-issuers-pkg"
+description = "Example and test issuer services for tokens's issuer overrides (proxied tokens). Not part of a default boot."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[package.metadata.psibase]
+package-name = "TestIssuers"
+services = ["ti-approve", "fee-issuer", "ti-allow", "bk-issuer", "ti-hostile", "ti-fuzz", "ti-hold"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+Tokens = "0.29.0"
+Transact = "0.29.0"
+HttpServer = "0.29.0"
+Sites = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+ti-approve = { path = "approve", version = "0.29.0" }
+fee-issuer = { path = "fee", version = "0.29.0" }
+ti-allow = { path = "allow", version = "0.29.0" }
+bk-issuer = { path = "books", version = "0.29.0" }
+ti-hostile = { path = "hostile", version = "0.29.0" }
+ti-fuzz = { path = "fuzz", version = "0.29.0" }
+ti-hold = { path = "hold", version = "0.29.0" }
+r-ti-hold = { path = "hold-query", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true

@@ -9,6 +9,11 @@ publish.workspace = true
 
 [package.metadata.psibase]
 flags = ["isPrivileged"]
+# This service answers its own host: the terms page of the network's token
+# (`/token/psi/terms`). Everything else on the host is its site's.
+server = "genesis"
+# The site: the issuer's own text for its token, which the terms page shows.
+data = [{ src = "site", dst = "/" }]
 # Each step runs as the service whose authority it needs.
 postinstall = [
     { sender = "genesis", service = "genesis", method = "create_token" },
@@ -18,9 +23,7 @@ postinstall = [
 # At the end of a boot, once every package is installed and the system
 # accounts exist: the bare network name is pointed at the landing page, the
 # accounts that act are funded, and billing is switched on. The bare name is
-# moved with the http service's own setting and not with a redirect on
-# `homepage`: a redirect would take that app's whole host with it, and its
-# pages (recovery, invites, settings) are still served there.
+# moved with the http service's own setting.
 postboot = [
     { sender = "http", service = "http", method = "setFrontPage", data = { app = "www" } },
     { sender = "vserver", service = "genesis", method = "start" },
@@ -32,15 +35,16 @@ psibase.workspace = true
 psibase_service.workspace = true
 psibase-user-workspace-hack.workspace = true
 serde.workspace = true
+tokens-terms = { path = "../../Tokens/terms", version = "0.29.0" }
 
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
-Homepage = "0.29.0"
 HttpServer = "0.29.0"
 Nft = "0.29.0"
 Producers = "0.29.0"
+Sites = "0.29.0"
 Symbol = "0.29.0"
-Tokens2 = "0.29.0"
+Tokens = "0.29.0"
 Transact = "0.29.0"
 TransactService = "0.29.0"
 VirtualServer = "0.29.0"

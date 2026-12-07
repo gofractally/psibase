@@ -296,7 +296,7 @@ class TestSites(unittest.TestCase):
         """Switching accounts in place (gofractally/psibase#2390): the supervisor's frame posts
         the entering form to the top window with mode=switch."""
         a = cluster.complete(*testutil.generate_names(1))[0]
-        a.boot(packages=['Minimal', 'Explorer', 'Sites', 'TokenUsers'])
+        a.boot(packages=['Minimal', 'Explorer', 'Sites', 'TestUsers'])
         apps = TestPackage('Apps', '1.0.0').depends('Sites')
         apps.service('foo', data={'index.html': 'foo home', 'about.html': 'foo about'})
         apps.service('bar', data={'index.html': 'bar home'})
@@ -563,7 +563,7 @@ class TestSites(unittest.TestCase):
         with a.get('/about.html', 'foo', allow_redirects=False) as reply:
             self.assertEqual(reply.status_code, 401)
 
-        policy = ("default-src 'none'; script-src 'self'; frame-src vault.%s supervisor.%s; "
+        policy = ("default-src 'none'; script-src 'self'; style-src 'self'; frame-src vault.%s supervisor.%s; "
                   "frame-ancestors 'none'; base-uri 'none'; form-action 'none'") % (a.hostname, a.hostname)
         # The app's own policy does not reach the page
         with a.get('/common/enter?path=%2Fabout.html%3Fx%3D1', 'foo', headers=visit) as reply:
@@ -664,21 +664,21 @@ class TestSites(unittest.TestCase):
                 headers['Cookie'] = cookie
             return a.request(method, '/common/transit/' + path, 'vault', data=data, headers=headers)
         for kind, age, most in [('otk', 1800, 256), ('keys', 600, 1024), ('login', 300, 1024)]:
-            with slot('PUT', kind + '/tokens2', data='v' * most) as reply:
+            with slot('PUT', kind + '/tokens', data='v' * most) as reply:
                 self.assertEqual(reply.status_code, 204, reply.text)
                 cookie = reply.headers['Set-Cookie']
-                self.assertTrue(cookie.startswith('__Host-TRANSIT-%s-tokens2=%s;' % (kind, 'v' * most)), cookie)
+                self.assertTrue(cookie.startswith('__Host-TRANSIT-%s-tokens=%s;' % (kind, 'v' * most)), cookie)
                 for part in ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/', 'Max-Age=%d' % age]:
                     self.assertIn(part, cookie)
-            with slot('PUT', kind + '/tokens2', data='v' * (most + 1)) as reply:
+            with slot('PUT', kind + '/tokens', data='v' * (most + 1)) as reply:
                 self.assertEqual(reply.status_code, 400, kind)
-            with slot('POST', kind + '/tokens2/take', cookie='__Host-TRANSIT-%s-tokens2=mine; __Host-TRANSIT-%s-www=theirs' % (kind, kind)) as reply:
+            with slot('POST', kind + '/tokens/take', cookie='__Host-TRANSIT-%s-tokens=mine; __Host-TRANSIT-%s-www=theirs' % (kind, kind)) as reply:
                 self.assertEqual((reply.status_code, reply.text), (200, 'mine'))
-                self.assertIn('__Host-TRANSIT-%s-tokens2=;' % kind, reply.headers['Set-Cookie'])
+                self.assertIn('__Host-TRANSIT-%s-tokens=;' % kind, reply.headers['Set-Cookie'])
                 self.assertNotIn('www', reply.headers['Set-Cookie'])
-            with slot('POST', kind + '/tokens2/take') as reply:
+            with slot('POST', kind + '/tokens/take') as reply:
                 self.assertEqual(reply.status_code, 404)
-            with slot('POST', kind + '/tokens2/peek', cookie='__Host-TRANSIT-%s-tokens2=mine' % kind) as reply:
+            with slot('POST', kind + '/tokens/peek', cookie='__Host-TRANSIT-%s-tokens=mine' % kind) as reply:
                 if kind == 'otk':
                     self.assertEqual((reply.status_code, reply.text), (200, 'mine'))
                     self.assertNotIn('Set-Cookie', reply.headers)
@@ -687,37 +687,37 @@ class TestSites(unittest.TestCase):
                     self.assertNotIn('mine', reply.text)
             # only this host's own pages
             for who in [{}, {'Origin': origin('foo')}, {'Origin': origin('supervisor')}, {'Origin': 'http://evil.example'}]:
-                with slot('PUT', kind + '/tokens2', data='v', who=who) as reply:
+                with slot('PUT', kind + '/tokens', data='v', who=who) as reply:
                     self.assertEqual(reply.status_code, 403, (kind, who))
                     self.assertNotIn('Set-Cookie', reply.headers)
-                with slot('POST', kind + '/tokens2/take', cookie='__Host-TRANSIT-%s-tokens2=mine' % kind, who=who) as reply:
+                with slot('POST', kind + '/tokens/take', cookie='__Host-TRANSIT-%s-tokens=mine' % kind, who=who) as reply:
                     self.assertEqual(reply.status_code, 403, (kind, who))
                     self.assertNotIn('mine', reply.text)
         # an app is named as a host spells it; a kind is one of the three
-        for bad in ['otk/', 'otk/Tokens', 'otk/a_b', 'otk/' + 'a' * 19, 'other/tokens2', 'otk/a/b', 'key/tokens2']:
+        for bad in ['otk/', 'otk/Tokens', 'otk/a_b', 'otk/' + 'a' * 19, 'other/tokens', 'otk/a/b', 'key/tokens']:
             with slot('PUT', bad, data='v') as reply:
                 self.assertEqual(reply.status_code, 404, bad)
         with slot('PUT', 'otk/a-b-9', data='v') as reply:
             self.assertEqual(reply.status_code, 204)
         # What is in transit on a host at once is bounded: the slots ride on every request to it
         full = '; '.join('__Host-TRANSIT-keys-app%d=%s' % (n, 'k' * 1000) for n in range(4))
-        with slot('PUT', 'otk/tokens2', data='v' * 200, cookie=full) as reply:
+        with slot('PUT', 'otk/tokens', data='v' * 200, cookie=full) as reply:
             self.assertEqual(reply.status_code, 409, reply.text)
             self.assertNotIn('Set-Cookie', reply.headers)
-        with slot('PUT', 'otk/tokens2', data='v' * 90, cookie=full) as reply:
+        with slot('PUT', 'otk/tokens', data='v' * 90, cookie=full) as reply:
             self.assertEqual(reply.status_code, 204, reply.text)
         # ... and replacing a slot counts what it will hold, not what it held
         with slot('PUT', 'keys/app0', data='k' * 1024, cookie=full) as reply:
             self.assertEqual(reply.status_code, 204, reply.text)
         # other cookies of the host are not in transit and are not counted
-        with slot('PUT', 'otk/tokens2', data='v' * 90, cookie=full + '; __Host-SESSION=' + 's' * 900) as reply:
+        with slot('PUT', 'otk/tokens', data='v' * 90, cookie=full + '; __Host-SESSION=' + 's' * 900) as reply:
             self.assertEqual(reply.status_code, 204, reply.text)
 
         # Signing out leaves nothing of a sign-in in flight on that host
-        with a.post('/common/end-session', 'vault', headers={'Origin': origin('supervisor'), 'Cookie': '__Host-TRANSIT-key=abc; __Host-TRANSIT-chosen=def; __Host-TRANSIT-otk-tokens2=jkl; __Host-TRANSIT-login-a-b-9=mno; __Host-OTHER=ghi'}) as reply:
+        with a.post('/common/end-session', 'vault', headers={'Origin': origin('supervisor'), 'Cookie': '__Host-TRANSIT-key=abc; __Host-TRANSIT-chosen=def; __Host-TRANSIT-otk-tokens=jkl; __Host-TRANSIT-login-a-b-9=mno; __Host-OTHER=ghi'}) as reply:
             self.assertEqual(reply.status_code, 200, reply.text)
             cleared = reply.headers['Set-Cookie']
-            for name in ['__Host-TRANSIT-key=;', '__Host-TRANSIT-chosen=;', '__Host-TRANSIT-otk-tokens2=;', '__Host-TRANSIT-login-a-b-9=;', '__Host-SESSION=;']:
+            for name in ['__Host-TRANSIT-key=;', '__Host-TRANSIT-chosen=;', '__Host-TRANSIT-otk-tokens=;', '__Host-TRANSIT-login-a-b-9=;', '__Host-SESSION=;']:
                 self.assertIn(name, cleared)
             self.assertNotIn('__Host-OTHER', cleared)
 
@@ -752,22 +752,6 @@ class TestSites(unittest.TestCase):
         with a.post('/common/accept-session', 'foo', data=form, headers={'Origin': origin('supervisor')}) as reply:
             self.assertEqual(reply.status_code, 200)
             self.assertIn('__Host-SESSION=abc.def.ghi', reply.headers['Set-Cookie'])
-
-    @testutil.psinode_test
-    def test_tokens_transfer_prompt(self, cluster):
-        # An app's transfer is confirmed on a page of the tokens site, shown by the supervisor
-        a = cluster.complete(*testutil.generate_names(1))[0]
-        a.boot(packages=['DevDefault'])
-        a.wait(new_block())
-        for path in ['/plugin/web/prompt/transfer', '/plugin/web/prompt/transfer/index.html']:
-            with a.get(path, 'tokens') as reply:
-                reply.raise_for_status()
-                self.assertIn('wallet-assets/transfer.mjs', reply.text)
-                policy = reply.headers['Content-Security-Policy']
-                self.assertRegex(policy, r"frame-ancestors 'self' supervisor\.[^;{]+;", path)
-        for path in ['/wallet-assets/transfer.mjs', '/wallet-assets/transfer.css', '/wallet-assets/common-lib.js']:
-            with a.get(path, 'tokens') as reply:
-                reply.raise_for_status()
 
     # What a site's configuration row does to a file as served: single-page
     # routing, the site-wide policy, the caching switch and the proxy, alone

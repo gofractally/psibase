@@ -37,7 +37,11 @@ export async function getServiceMap(service: string): Promise<ServiceMap | null>
         if (isSignInRequired(e)) requestSignIn();
         throw e;
     });
-    if (result.data.depsFor) {
+    // An answer WITHOUT `data` (the dependency service refused the question, or does not
+    // know the name: `{ errors }`) is "no map", as an answer whose `depsFor` is null is:
+    // read as it was, it threw a TypeError here, and the plugin it was for then stayed
+    // half-made in the supervisor's set (missing-plugin.test.ts).
+    if (result?.data?.depsFor) {
         const map = new Object() as ServiceMap;
         for (const { name, service } of result.data.depsFor.deps) {
             map[name] = service;
@@ -93,8 +97,15 @@ export class ServiceContext {
         );
     }
 
+    // A plugin that COULD NOT BE LOADED (its file was not there, or was not a plugin) is
+    // left out: it stays in this set for as long as the supervisor lives, and started with
+    // the others it failed every entry after it, whichever plugin that entry called
+    // ("Plugin either invalid or called before ready." for every call of a page:
+    // missing-plugin.test.ts). Whoever calls THAT plugin is told, by the call itself
+    // (`Plugin.call`), which plugin and which address. Nothing else is skipped: a plugin
+    // that is still on its way fails here as before.
     async instantiateAll(): Promise<void> {
-        await Promise.all(this.plugins.map((p) => p.instantiate()));
+        await Promise.all(this.plugins.filter((p) => !p.failed).map((p) => p.instantiate()));
     }
 
     disposeAll(): string[] {

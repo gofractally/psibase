@@ -1,0 +1,148 @@
+/* A token's terms page: the same on every issuer's host. */
+:root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --fg: #18181b;
+    --muted: #52525b;
+    --border: #d4d4d8;
+    --panel: #f4f4f5;
+    --link: #1d4ed8;
+    --go: #4f46e5;
+    --go-fg: #ffffff;
+    --bad: #b91c1c;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #09090b;
+        --fg: #fafafa;
+        --muted: #a1a1aa;
+        --border: #27272a;
+        --panel: #18181b;
+        --link: #60a5fa;
+        --go: #6366f1;
+        --bad: #f87171;
+    }
+}
+* {
+    box-sizing: border-box;
+}
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.6;
+}
+main {
+    max-width: 40rem;
+    margin: 0 auto;
+    padding: 3rem 1.5rem 4rem;
+}
+.eyebrow {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.875rem;
+    font-weight: 500;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+h1 {
+    margin: 0.25rem 0 1rem;
+    font-size: 2.25rem;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+}
+h2 {
+    margin: 2rem 0 0.5rem;
+    font-size: 1.125rem;
+}
+p {
+    margin: 0.5rem 0;
+    overflow-wrap: anywhere;
+}
+ul {
+    margin: 0.5rem 0;
+    padding-left: 1.25rem;
+}
+li {
+    margin: 0.35rem 0;
+}
+li[data-held="true"] {
+    font-weight: 600;
+}
+dl {
+    margin: 0.5rem 0;
+}
+dl div {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.35rem 0;
+    border-bottom: 1px solid var(--border);
+}
+dt {
+    color: var(--muted);
+}
+dd {
+    margin: 0;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+a {
+    color: var(--link);
+}
+code {
+    padding: 0.1em 0.35em;
+    border-radius: 0.25rem;
+    background: var(--panel);
+    font-size: 0.95em;
+}
+.muted {
+    color: var(--muted);
+    font-size: 0.9rem;
+}
+[data-testid="terms-text"] {
+    padding: 0.5rem 1rem;
+    border-left: 3px solid var(--border);
+    background: var(--panel);
+}
+[data-testid="terms-choice"] {
+    padding: 1rem;
+    border: 1px solid var(--border);
+    border-radius: 0.75rem;
+}
+.buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 0.75rem 0;
+}
+button {
+    padding: 0.5rem 1.25rem;
+    border: 1px solid var(--border);
+    border-radius: 0.6rem;
+    background: var(--panel);
+    color: var(--fg);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+button#accept,
+button#sign-in {
+    border-color: var(--go);
+    background: var(--go);
+    color: var(--go-fg);
+}
+button:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+[hidden] {
+    display: none !important;
+}
+#error {
+    color: var(--bad);
+}
+button.quiet {
+    font-weight: 400;
+}

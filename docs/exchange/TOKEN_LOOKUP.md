@@ -10,7 +10,7 @@ upgrade a running chain, or claim to provide a completed migration.
 `shared_bal_id`. The caller usually knows `(creditor, debitor, token_id)`, not
 that allocated ID. Upstream had no index for that tuple.
 
-The original checkout's `packages/user/Tokens/service/src/tables.rs:441`
+The original checkout's `packages/deprecated/Tokens/service/src/tables.rs:441`
 therefore does this:
 
 1. Range-read every `UserPendingTable` row for `(creditor, token_id)` and collect
@@ -34,7 +34,7 @@ The issue is the chosen index, not whether the database is native or in memory.
 
 ## The implemented fix in this checkout
 
-`packages/user/Tokens/service/src/tables.rs:475` adds a native unique secondary
+`packages/deprecated/Tokens/service/src/tables.rs:475` adds a native unique secondary
 key:
 
 ```
@@ -184,11 +184,11 @@ runtime, CPU limit and resource-billing behavior must be established first.
 
 ## Observed validation of the fresh-deployment fix
 
-`packages/user/Tokens/service/src/tests.rs:58` exercises tuple separation,
+`packages/deprecated/Tokens/service/src/tests.rs:58` exercises tuple separation,
 unchanged IDs on repeated existing-balance lookups and top-ups, native
 revocation deleting both primary/secondary entries, unrelated-row preservation,
 and recreation with a new ID. The actual-chain run passed **1/1**, with six
-unrelated tests filtered out, in `demo/token-index-tests.log`.
+unrelated tests filtered out, in `packages/deprecated/ExchangeDemo/token-index-tests.log`.
 
 This verifies the implemented fresh-deployment index and lazy constructor.
 It does not establish the unimplemented existing-chain migration above.

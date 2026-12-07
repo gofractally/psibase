@@ -2133,7 +2133,7 @@ pub(crate) mod tests {
     #[test]
     fn an_apps_verify_services_are_its_own_account_and_its_owners_package_with_it_owned_by_that_owner_now() {
         let installed = [
-            package("root", &["tokens2", "r-tokens2"]),
+            package("root", &["tokens", "r-tokens"]),
             package("bridgeco", &["ethbridge", "r-ethbridge", "ethrelay", "verify-eth"]),
             // Anybody may record a package under their OWN name that lists
             // somebody else's app beside a verify service of theirs.
@@ -2176,7 +2176,7 @@ pub(crate) mod tests {
         // ...and with no owners read at all, only the app itself is left.
         assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &[]), ["ethbridge"]);
         // An owner read for an account the package does not list gives nothing.
-        let stray = owned(&[("verify-btc", "bridgeco"), ("tokens2", "bridgeco")]);
+        let stray = owned(&[("verify-btc", "bridgeco"), ("tokens", "bridgeco")]);
         assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &stray), ["ethbridge"]);
     }
 

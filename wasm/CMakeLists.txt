@@ -233,10 +233,10 @@ install(FILES ${DEP_PREFIX}/lib/libcrypto.a ${DEP_PREFIX}/lib/libz.a TYPE LIB CO
 # instances without it. Engines other than wasmtime ignore the variable.
 if(BUILD_RELEASE_WASM)
     add_test(
-        NAME t-Tokens-test-one-pool-slot
+        NAME t-TransferBench-test-one-pool-slot
         WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-        COMMAND ./psitest Tokens-test.wasm -s
+        COMMAND ./psitest TransferBench-test.wasm -s
     )
-    set_tests_properties(t-Tokens-test-one-pool-slot PROPERTIES
+    set_tests_properties(t-TransferBench-test-one-pool-slot PROPERTIES
         ENVIRONMENT "NODE_PATH=dist;PSIBASE_WASMTIME_POOL=1")
 endif()

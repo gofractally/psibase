@@ -138,7 +138,7 @@ host must tell them apart:
 
 Reads a plugin does not keep (a page of history) are `host.query`, which returns the answer's
 text. The plugin must know what block such an answer was read at, to tell whether it is behind
-what its tables have reached: a service's query says so itself (tokens2 answers a root field
+what its tables have reached: a service's query says so itself (tokens answers a root field
 `headBlock` beside `history`, and the plugin reads the page again while that is behind). A
 transaction is one push; its effect arrives as events. See [Events](events.md) and
 gofractally/psibase#2311.
@@ -222,7 +222,7 @@ A network bills every transaction to the account that sends it, from that accoun
 resource app's own: **before a transaction is signed the broker asks the fuel app's client
 plugin** (`top_up(tx)`) whether it adds anything. If the user has auto-fill and their fuel is
 low, that plugin adds its service's `refresh_res` and has the wallet's plugin add the transfer
-into the user's fuel (`tokens2.refuel`: a plugin adds only its own service's actions), both to
+into the user's fuel (`tokens.refuel`: a plugin adds only its own service's actions), both to
 a handle the broker holds; they go first in the transaction. *Which app is asked* is a host
 setting (the resource service's name, `vserver`; `clpsi`: `$CLPSI_FUEL_APP`), not something a
 plugin or a view can say. *The user is not asked about what is added:* their auto-fill setting
@@ -399,7 +399,7 @@ arguments, whoever made them:
 
 | # | service | method | arguments (pssz) | what is required |
 |---|---|---|---|---|
-| 1 | `tokens2` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, requireAck: bool`, with `Address { trustee: Account, beneficiary: Account, kind: u8, tag: String }` | `from` = `{ u, u, 0, "" }` (the user's own balance); `to` = `{ vserver, u, 2, "" }` (the user's OWN fuel escrow); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `memo` EXACTLY `Refilling resource buffer` (the text the resource app's plugin writes: no text a page chose); `data` empty; `requireAck` false; the bytes are the canonical packing of those arguments |
+| 1 | `tokens` | `transfer` | `token_id: u32, from: Address, to: Address, amount: Quantity { value: u64 }, memo: String (max 80), data: bytes, flags: u8` (1 a merkle event is asked for, 2 the transfer waits), with `Address { trustee: Account, beneficiary: Account, kind: u8, tag: String }` | `from` = `{ u, u, 0, "" }` (the user's own balance); `to` = `{ vserver, u, 31, "" }` (the user's OWN fuel: the billing service's kind for it); `0 < amount <= bufferCapacity` of the user's own auto-fill setting on the chain, which must be ON (`autoFillThresholdPercent` not 0); `token_id` = the network's billing token; `memo` EXACTLY `Refilling resource buffer` (the text the resource app's plugin writes: no text a page chose); `data` empty; `flags` 0; the bytes are the canonical packing of those arguments |
 | 2 | `vserver` | `refresh_res` | none: the one byte `00` that packing no arguments gives | exactly that byte |
 
 Exactly these two, in this order, each sent by `u`; and no other action of `vserver` later
@@ -1043,7 +1043,7 @@ A persistent table is kept by the host in IndexedDB, per user and app, unless it
 to an adapter (`createTableStore(...).bind(app, table, adapter)`, `host/tables.ts`): three
 calls (`rows`, `get`, `put`) over records that already exist elsewhere, read and written in
 place. It is how a client plugin and a legacy plugin of one app share ONE store with no copy
-and no migration. The case it is for: tokens2's standing permissions, which are `host:db`
+and no migration. The case it is for: tokens' standing permissions, which are `host:db`
 records in the supervisor origin's `localStorage` (HMAC-named, AES-GCM, under the device's
 client key). The adapter lives in the supervisor's frame, because only a document there can
 read that storage; a host in a worker reaches it through the frame. A read-modify-write of
@@ -1122,7 +1122,7 @@ On `bytemaster/head` as of 2 December 2026:
   an app's verify services, the key verifiers refused, the app's own transaction only) with
   tests; `clpsi` reads the list from `packages` and `auth-delg`, puts the claims after
   the key's claim and the proofs after the signature, and says what a transaction carried;
-  `rust/clpsi/tests/evidence_test.py` publishes an ETH bridge deposit with its proof from a
+  `packages/deprecated/EthBridge/tests/evidence_test.py` (out of the build with the bridge) publishes an ETH bridge deposit with its proof from a
   client plugin against a node. *The browser host's side (a candidate):* `supervisor.wasm`
   exports `host_lists_verifiers` and `set_verifiers` and hands the host call `verifiers`
   (`{"app"}`) and a submit's `evidence` to the host as JSON; the host reads the list from
@@ -1148,8 +1148,8 @@ On `bytemaster/head` as of 2 December 2026:
   test service `VerifyMirror` (`packages/psibase_tests`, a service carrying the verify
   flag) deployed on the test app's account it shows a transaction with evidence APPLIED
   through the browser host and a wrong proof refused by the chain.
-- `rust/psibase_client_plugin` (runtime), `rust/clpsi` (terminal host), the tokens2 client
-  plugin and terminal view (`packages/user/Tokens2/client-plugin`, `cli-view`): live balances,
+- `rust/psibase_client_plugin` (runtime), `rust/clpsi` (terminal host), the tokens client
+  plugin and terminal view (`packages/user/Tokens/client-plugin`, `cli-view`): live balances,
   paged lists, history, sending and settling transfers, tested against a node by
   `rust/clpsi/tests/wallet_test.py` (not in ctest).
 - `rust/psibase_broker`: the broker as its own crate, linked by `clpsi` and built as
@@ -1174,7 +1174,7 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
 - `clientPlugin()` in common-lib: calls, events, state, sessions, `onPresent`.
 - **Logging one app out does not clear what its plugin keeps on this device** (the user's
   kept choices survive signing back in). Some of what is kept are grants another app relies
-  on: tokens2's standing permissions, profiles' Permission table. That is safe only because
+  on: tokens' standing permissions, profiles' Permission table. That is safe only because
   a grant is honoured only while the user is signed in to the app that keeps it. For a
   TRANSACTION under a kept grant that is enforced where it is signed (the check, STANDING:
   the granting app must be entered as the same user, and the host must hold its own record
@@ -1236,7 +1236,7 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
 - **Consent step one (on head since 806d30335, 2 December 2026; the plugins' side and the standing-permission steps since dbf0298eb):** the check above in
   host.ts, frame.ts and `Supervisor.hostSubmit`; the host's record of vouches; the broker's
   `under`, `fuel`, `vouch` / `unvouch`; in the browser the broker asks the fuel app's plugin,
-  having the host load `vserver`'s and `tokens2`'s plugins when a transaction first needs
+  having the host load `vserver`'s and `tokens`'s plugins when a transaction first needs
   them. *Since that commit, what is signed for a client plugin through the browser host is
   what was checked, on a network that bills too.* (Before it, the legacy `finish-tx` asked
   the legacy resource plugin for a refill, `auto-fill-gas-tank`, and appended its actions
@@ -1252,16 +1252,16 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   browser; and CONFIRMED (the user is asked by the host) is not built: such a transaction
   is refused, not sent unasked.
   The plugins' side: `host::vouch` / `host::unvouch` in `rust/psibase_client_plugin`;
-  tokens2's plugin vouches where a standing permission is written on a request its own
+  tokens' plugin vouches where a standing permission is written on a request its own
   view started and unvouches when the last one of an app is taken back or given up;
   Profiles' plugin the same for its `Permission` table. Neither plugin removes a permission
-  for expiry or exhaustion today (tokens2's limits are counted over days and a permission
+  for expiry or exhaustion today (tokens' limits are counted over days and a permission
   stays), so there is no such unvouch. `clpsi` is unchanged: its broker keeps no such
   record and answers both itself.
 - **What step two owes for a standing permission to work without a tab of the app that
   keeps it: loading a plugin no page has opened.** Today the shop's payment starts only
   while a page of the wallet is open in the same browser (`e2e/client-host.mjs` keeps one
-  open and says so); otherwise the shop is answered "no client plugin tokens2". The design,
+  open and says so); otherwise the shop is answered "no client plugin tokens". The design,
   the same as the fuel app's path today (`load_fuel` / `fuel_loaded`): when a request is
   addressed to an app whose plugin is not loaded, the broker PARKS that request (a bounded
   number, for a bounded time) and tells the host by the notification host call `load`
@@ -1287,7 +1287,7 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
 
 - Client plugins for symbol, nft, sites and profiles, each in `packages/user/<App>/client-plugin`
   (interface in `api/`), and terminal views for symbol and profiles (`cli-view`).
-- The tokens2 client plugin complete: the issuer's commands, a symbol bought in one transaction
+- The tokens client plugin complete: the issuer's commands, a symbol bought in one transaction
   with its payment (through symbol's plugin), an icon (through sites'), ownership (through
   nft's), deposits and withdrawals, standing permissions for other apps with payments under
   them, another app's read of balances; and its terminal view with a screen or a command for
@@ -1313,12 +1313,12 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
 On the branch `claude/clpsi-next` (terminal only; each covered by `wallet_test.py` and native
 tests):
 
-- tokens2's `request_permission` and `balances_of_user` are redirects to the wallet's own view
+- tokens' `request_permission` and `balances_of_user` are redirects to the wallet's own view
   (the same mechanism as profiles: a persistent request table, `host.present`, `needs-user`,
   the broker delivering the caller's request once more). The wallet's view explains the limits
   and takes the decision; a request can be decided in another run of the program; a decision
-  waits on record until the app that asked has heard it. Nothing of tokens2 uses `host.ask`.
-- tokens2's `request_payment` is the same redirect for a movement of the user's tokens into a
+  waits on record until the app that asked has heard it. Nothing of tokens uses `host.ask`.
+- tokens' `request_payment` is the same redirect for a movement of the user's tokens into a
   transaction the ASKING app opened (`tx_open` / `tx_add` / `tx_submit`): approved once (the
   approval covers exactly the recorded request and is used up by the asker's retry) or with a
   standing permission scoped to (app, token, destination), the wallet's plugin adds its own
@@ -1327,9 +1327,9 @@ tests):
   for every id nothing is under). *What is not yet so:* the host's check knows nothing of an
   approval given in the owning app's view, so `clpsi` still asks its own question ("Sign this
   transaction?") for such a transaction, after the wallet's screen; and a browser host
-  refuses it (CONFIRMED is not built). See `packages/user/Tokens2/client-plugin/README.md`.
+  refuses it (CONFIRMED is not built). See `packages/user/Tokens/client-plugin/README.md`.
 - The landing page as an app: `packages/user/Www/client-plugin` and `cli-view`; `card()` in
-  the tokens2, profiles and symbol client plugins; `clpsi` with no app opens `www`, F1 comes
+  the tokens, profiles and symbol client plugins; `clpsi` with no app opens `www`, F1 comes
   back to it, Enter on a card opens the app; the head block ticks with nobody signed in. The
   host's sign-in screen (`rust/clpsi/src/signin.rs`): an account whose key is in the vault
   (the passphrase asked by the host), or an account name and a key file; a key that is not
@@ -1355,7 +1355,7 @@ tests):
   import` / `export [--pem|--wif]`. Signing in is signed through the broker like everything
   else (`Broker::sign_in`: for the broker's user, once). The exception had been made because
   no module is part of signing in; that is no reason for the vault to be reached any other way.
-- Fuel: `packages/system/VirtualServer/client-plugin` (`fuel()`, `top_up(tx)`), tokens2's
+- Fuel: `packages/system/VirtualServer/client-plugin` (`fuel()`, `top_up(tx)`), tokens'
   `refuel`, the broker's question to the fuel app before a transaction is signed
   (`Broker::set_fuel_app`), and the failure kind `out-of-fuel`. On a chain with billing an
   account whose fuel is below its threshold has it refilled in the same transaction, whatever
@@ -1366,14 +1366,14 @@ tests):
   as a new instance that rebuilds from the node, its view is started again, and the frame
   says so.
 
-- tokens2's node queries are connections (landed in e74e0cce0 and 6dc0f9d60): `holdings`,
-  `heldForMe`, `waitingForMe`, `waitingFromMe` and `ownedTokens`, with stored keys token-first;
+- tokens' node queries are connections (landed in e74e0cce0 and 6dc0f9d60): `mine`,
+  `heldByMe` and `ownedTokens`, with stored keys token-first;
   a view holds the first page of each list and knows how far it reaches. The client plugin's
   subscription is that first page, kept current by events; what is beyond it is read with
   `host.query` from the same connections. Two known shortcuts: a live view does not yet read
   past its first page (rows beyond it are a read at a block, asked again when a movement is
   taken, not folded with events), and `ownedTokens` still finds its rows by a bounded scan of
-  nft, awaiting the decision on how tokens2 learns who owns a token.
+  nft, awaiting the decision on how tokens learns who owns a token.
 
 - The way home and pointing (see "Finding the way"): the client's home key with a way back,
   Esc as the view's "back" with the client leaving a view that ignores it, the bar's own
@@ -1412,40 +1412,40 @@ tests):
   the tables and its history take their block from `host.read`'s stamp, and a receipt says
   the block its transaction is in. `www` still keeps the head by a subscription that asks
   no service, and waits 2 s before asking again when that ends.
-- For other apps' plugins, tokens2's client plugin also has `withdraw_from(tx, token, kind,
+- For other apps' plugins, tokens' client plugin also has `withdraw_from(tx, token, kind,
   amount_units, memo)` (the mirror of `deposit_into`: out of what the CALLING app holds for
   the user, to the user's own balance; the custodian is never an argument) and
   `balance_of_user(token)` (one balance, under the same decision as `balances_of_user`).
   `sub_accounts_of(token, page)` lists one token's sub-accounts with the service's
-  `heldForMe(user, tokenId, trustee: user)`; a sub-account is looked up with `escrow(...)`.
+  `mine(user, tokenId, trustee: user)`; a sub-account is looked up with `address(...)`.
 - An app whose plugin holds no subscription is not said to be "connecting": the title bar
   says nothing of a connection until one is opened. `exchange` is among the apps the
   landing page lists where its modules exist (a candidate without modules is not listed).
 - Sub-accounts in the wallet (the client plugin's `sub_accounts`, `create_sub_account`,
   `sub_deposit`, `sub_withdraw`, `sub_move`, `name_sub_account`, `set_offer`; the terminal
   wallet's screen 7): an amount set apart under a name is an escrow the user holds for
-  themselves. With it every write action of tokens2's service has a client method and a
-  screen: the table is in `packages/user/Tokens2/client-plugin/README.md`.
+  themselves. With it every write action of tokens' service has a client method and a
+  screen: the table is in `packages/user/Tokens/client-plugin/README.md`.
 
-- The exchange's reads (`packages/user/Exchange/client-plugin`, `cli-view`; terminal only,
-  covered by `rust/clpsi/tests/exchange_test.py` against a node and by native tests): markets,
-  a market opened with both sides of its book at one block, the book's pages with running
-  totals, executions, bars drawn as characters, the user's positions; tabs, rows, levels and
-  the chart's controls as hit regions. It is NOT live and has no commands: the exchange
-  service streams no event (its events have no audience), which is a gap in the service, so
-  the plugin reads when a view opens, on a page, and when the user asks; and its reads need
-  the query service's GraphQL (`claude/exchange-query-entry`, a candidate, not on head). The
-  commands follow the service's port to `tokens2`.
-
-- The ETH bridge (`packages/user/EthBridge/client-plugin`, `cli-view`; tested against a node by
-  `rust/clpsi/tests/bridge_test.py`, not in ctest): the bridge's state, deposits, withdrawals
-  and batches as connections read at a block, cancel / make a batch / gather, and the three
-  transactions that happen on Ethereum DESCRIBED (to, value, data, a command line) for the
-  user's own Ethereum wallet: a plugin has no network and holds no Ethereum key. It is NOT
-  live: `ethbridge`, `ethrelay` and `signhash` emit no event (a gap in the services; the events
-  come with the bridge's move to tokens2). Not built: asking for a withdrawal (it moves
-  tokens of the legacy ledger), and proofs (a client plugin cannot attach evidence, a verify
-  service's claim and its proof, to a transaction yet).
+- The exchange (`packages/user/Exchange/client-plugin`, `cli-view`, and its web page
+  `ui/`, a view of the same plugin through the host-only frame; covered by
+  `rust/clpsi/tests/exchange_test.py` against a node, by native tests and, for the page, by
+  `packages/user/Exchange/e2e/page.mjs` in a browser; a CANDIDATE stack with the service's
+  port to `tokens`, not on head). The build makes `Exchange.psi` with the page and both
+  modules (`/client-plugin.wasm`, `/cli.view.wasm`) on the exchange's site; the package is
+  in the index, so it can be installed, and in none of the sets a chain boots with. What
+  the plugin does: an opened market followed by
+  the service's events (relay, book, the user's trading balances), every action a command,
+  and tickets: a command as a person fills it in, with the plugin's estimate before it is
+  sent (`estimate`, `place`). The terminal view has a ticket or a key for each, every one
+  also a hit region (a level of the book opens a limit ticket at its price), and says
+  "applied in block N" from the receipt; what changed arrives by events. The user's
+  positions are read once and then kept from `positionChanged`, `levelsChanged` and
+  `stopBatch` (an order is folded entirely by the crate the service shares,
+  `exchange_core::owner::Orders`); a new stop, a new loan and a liquidated loan are read
+  again at the event's block, because no event carries the pool's trigger or the cohort's
+  units (the plugin's README says what would). Deposits and withdrawals are one
+  transaction the wallet's plugin adds its transfer to, asked of the user by the client.
 
 Built but not exercised by any host: `supervisor.wasm`'s interface for a host that is not Rust
 (`rust/psibase_broker/src/wasm.rs`); it does not yet carry `Broker::sign` or
@@ -1468,7 +1468,7 @@ Known shortcuts and gaps in the prototype:
   inert WASI imports because the `psibase` crate needs them.
 - Standing permissions have two stores while both kinds of plugin exist: the legacy plugin's (the
   browser) and the client plugin's persistent table (`clpsi`).
-- The tokens2 client plugin keeps the first page of each list current by events; rows beyond
+- The tokens client plugin keeps the first page of each list current by events; rows beyond
   it are read from the node at a block and not folded with events. A list goes on after the
   last key the plugin's view holds of it (its reach), one query a call. Its table of owned tokens
   is read again on a token's change, a movement and the user's own commands, not on a change

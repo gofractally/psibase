@@ -43,7 +43,7 @@ pub mod tables {
     #[serde(rename_all = "camelCase")]
     #[graphql(complex)]
     pub struct BillingConfig {
-        /// The `tokens2` token resources are billed in
+        /// The `tokens` token resources are billed in
         pub token: TID,
 
         /// Account number that receives all resource billing fees
@@ -51,6 +51,24 @@ pub mod tables {
 
         /// Whether the resource billing system is enabled
         pub enabled: bool,
+
+        /// The credit below which a payer's fuel escrow is looked at before
+        /// its transaction runs, and taken whole into its credit if it
+        /// holds anything: what a large transaction costs, in the billing
+        /// token's smallest unit. A payer whose credit is at or above it
+        /// is billed without a read of the token service's rows.
+        pub floor: u64,
+
+        /// What an account that has its billing kept in the history
+        /// (`BILLING_HISTORY`) pays for each transaction's record, in the
+        /// billing token's smallest unit. It is part of the charge the
+        /// record reports, and goes to the fee receiver.
+        pub history_price: u64,
+
+        /// What is taken off the bandwidth and CPU charges of an account
+        /// that asked to be sent no billing event at all (`BILLING_QUIET`),
+        /// in parts per million. 0: nothing.
+        pub quiet_discount_ppm: u32,
     }
     impl BillingConfig {
         #[primary_key]
@@ -273,9 +291,46 @@ pub mod tables {
         pub receiver: AccountNumber,
         pub amount: u64,
     }
+
+    /// A payer's prepaid credit (gofractally/psibase#2408): what it can
+    /// still spend on resources without the token service being entered.
+    /// One row for an account's main fuel (`reserve` empty) and one for
+    /// each of its named reserves in use (`reserve` is the reserve's tag,
+    /// `psibase::services::virtual_server::res_sub_tag`).
+    ///
+    /// The tokens are in this service's own balance: they arrived when the
+    /// payer's fuel escrow was last taken whole. A transaction lowers the
+    /// figure by what it cost, in one write of this row at its end; what
+    /// is deposited since waits in the escrow until the credit runs low.
+    /// What the payer has is this figure plus what waits in its escrow.
+    ///
+    /// The row is of one size for as long as it exists (its key decides
+    /// it), so that writing it at the end of a transaction allocates
+    /// nothing. An account's main row is kept at zero; a named reserve's
+    /// row goes when its credit reaches zero.
+    #[table(name = "CreditTable", index = 10)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Credit {
+        pub account: AccountNumber,
+        /// Empty for the account's main fuel; else the reserve's tag.
+        pub reserve: String,
+        /// In the billing token's smallest unit.
+        pub credit: u64,
+        /// Which billing events the account is sent (`BILLING_HISTORY`,
+        /// `BILLING_QUIET`): the account's choice, read from its main row
+        /// and nowhere else.
+        pub events: u8,
+    }
+    impl Credit {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, String) {
+            (self.account, self.reserve.clone())
+        }
+    }
 }
 
 mod billing_config;
+pub(crate) mod credit;
 pub(crate) mod capacity_limit_pricing;
 mod network_specs;
 mod network_variables;

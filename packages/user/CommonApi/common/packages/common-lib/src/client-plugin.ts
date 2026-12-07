@@ -6,7 +6,7 @@
 // draws what the plugin answers and tells the plugin what the user did.
 // This file is everything a view has:
 //
-//     const tokens = clientPlugin<Tokens2Methods, Tokens2Events>();
+//     const tokens = clientPlugin<TokensMethods, TokensEvents>();
 //     const page = await tokens.call("balances", { page: { first: 20 } });
 //     const off = tokens.on("balance_changed", ({ balance }) => redraw(balance));
 //     tokens.onState((s) => banner(s.status, s.reason));

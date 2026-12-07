@@ -53,7 +53,7 @@ struct TestService : psibase::Service
    // Rows [first, first + count) of the ledger table (ledgerRow)
    void fillLedger(std::uint32_t first, std::uint32_t count);
 
-   // A table with the columns of tokens2's `activity`, and the rows of an
+   // A table with the columns of tokens's `activity`, and the rows of an
    // account that is paid a fee by every billed transaction: `fees` is in
    // d of every row (and in c too of every other), fifty thousand of
    // them of token 1 and five of token 2. alice is in one row in 97, of
@@ -132,7 +132,7 @@ struct TestService : psibase::Service
                    std::string            to_tag,
                    std::string            memo);
 
-   // A table with exactly the columns of tokens2's `activity`: the address
+   // A table with exactly the columns of tokens's `activity`: the address
    // funds left is (a, b, from_kind, from_tag), the address they are at
    // now (c, d, to_kind, to_tag). One escrow address, `escrowAddress`, is
    // in rows on the from side, on the to side and on both; other rows

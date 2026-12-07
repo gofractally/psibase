@@ -98,14 +98,14 @@ const systemPlugins: Array<QualifiedPluginId> = [
     pluginId("clientdata", "plugin"),
 ];
 
-// The homepage is served from the network name's subdomain, but its plugins are
-//   registered (e.g. in dyn-ld) under the "homepage" service.
-const toHomepageAlias = async <T extends { service: string }>(
+// The host named after the network serves the network's home, `www`: its
+//   plugins are those of the "www" service.
+const toHomeAlias = async <T extends { service: string }>(
     id: T,
 ): Promise<T> => {
     const network = await networkNamePromise;
     return network && id.service === network
-        ? { ...id, service: "homepage" }
+        ? { ...id, service: "www" }
         : id;
 };
 
@@ -208,7 +208,7 @@ export class Supervisor implements AppInterface {
 
         if (service === networkName) {
             this.parentOrigination = {
-                app: "homepage",
+                app: "www",
                 origin: callerOrigin,
             };
         } else {
@@ -698,7 +698,7 @@ export class Supervisor implements AppInterface {
             try {
                 progressFor(callerOrigin);
                 await networkNamePromise;
-                plugin = await toHomepageAlias(plugin);
+                plugin = await toHomeAlias(plugin);
                 this.setParentOrigination(callerOrigin);
                 await this.preload([plugin]);
                 const json = this.plugins.getPlugin(plugin).plugin.getJson();
@@ -728,7 +728,7 @@ export class Supervisor implements AppInterface {
                 progressFor(callerOrigin);
                 await networkNamePromise;
                 this.setParentOrigination(callerOrigin);
-                await this.preload(await Promise.all(plugins.map(toHomepageAlias)));
+                await this.preload(await Promise.all(plugins.map(toHomeAlias)));
             } catch (e) {
                 result = e;
             } finally {
@@ -831,7 +831,7 @@ export class Supervisor implements AppInterface {
             () => undefined,
         );
         const loader = new PluginLoader(plugins);
-        loader.trackPlugins(await Promise.all(roots.map(toHomepageAlias)));
+        loader.trackPlugins(await Promise.all(roots.map(toHomeAlias)));
         await loader.processPlugins();
         await loader.awaitReady();
         noteFor(app, seen);
@@ -972,7 +972,7 @@ export class Supervisor implements AppInterface {
             await networkNamePromise;
             // (The app as the plugins know it: `setParentOrigination`, which the call below sets for this origin itself.)
             const service = serviceFromOrigin(callerOrigin);
-            const app = service === networkName ? "homepage" : service;
+            const app = service === networkName ? "www" : service;
             if (!app) throw new Error("not an app's page");
             await this.lockedEntry(
                 window.origin,
@@ -1797,7 +1797,7 @@ export class Supervisor implements AppInterface {
             // call, `seedFromVault`: no page asked for it and there is nobody to tell.)
             if (!id.startsWith(OWN_CALL)) progressFor(callerOrigin, since);
             await networkNamePromise;
-            args = await toHomepageAlias(args);
+            args = await toHomeAlias(args);
             this.setParentOrigination(callerOrigin);
 
             // This is the time-intensive step. It includes: downloading, parsing, and transpiling the

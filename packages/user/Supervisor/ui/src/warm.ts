@@ -1,6 +1,6 @@
 // Fetching ahead what an app is made of, for someone about to open it.
 //
-// A page asks (common-lib `getSupervisor().warm(["tokens2"])`); what is done,
+// A page asks (common-lib `getSupervisor().warm(["tokens"])`); what is done,
 // and whether anything is, is decided here.
 //
 // WHO. Only someone signed in to an account. Nothing is ever fetched ahead

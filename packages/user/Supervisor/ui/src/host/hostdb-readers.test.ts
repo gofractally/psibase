@@ -18,7 +18,7 @@ import { type ReaderEnv, bareName, readIdentity } from "./token-reader";
 
 const CHAIN = "00000002FB957AC2042A1865BF8B492EBECBBEF8CF4927442928319D4203B57E";
 const KEY = Buffer.alloc(32, 7).toString("base64url");
-const APP = "tokens2";
+const APP = "tokens";
 const jwt = (sub: string) => `${Buffer.from('{"typ":"JWT"}').toString("base64url")}.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.c2ln`;
 /** `ConnectedAccounts { accounts }` as psio writes it (the layout stated in session-reader.ts). */
 const pssz = (names: string[]) => {

@@ -5,7 +5,7 @@ by the native Sites service under the exchange account's subdomain. The native
 Psibase node listens on **127.0.0.1:8089**. Signing, account connections and
 cross-app transfer consent use the native Supervisor, Host and Tokens plugins.
 The retired development wallet HTTP server on 8090 is stopped and is not started
-by `demo/run.py`. The bot uses the native CLI independently of the browser.
+by `packages/deprecated/ExchangeDemo/run.py`. The bot uses the native CLI independently of the browser.
 All orders, fills, market makers, lending positions, collateral and repayments
 execute in native Psibase services and persist in its database.
 
@@ -24,15 +24,15 @@ and [the security review](SECURITY.md).
 
 ```
 cd /Users/dlarimer/psibase-exchange
-python3 demo/run.py start
-python3 demo/run.py status
-python3 demo/run.py stop
+python3 packages/deprecated/ExchangeDemo/run.py start
+python3 packages/deprecated/ExchangeDemo/run.py status
+python3 packages/deprecated/ExchangeDemo/run.py stop
 ```
 
 To publish a changed UI through the same native account:
 
 ```sh
-python3 demo/publish_ui.py
+python3 packages/deprecated/ExchangeDemo/publish_ui.py
 ```
 
 The Exchange package also contains its UI files under the native Sites data
@@ -42,13 +42,13 @@ returns `None` for static asset paths so HttpServer can apply its standard
 Sites fallback; it retains the native action-schema developer endpoints.
 The demo publishing script grants the native Supervisor frame access; it grants
 no development-wallet endpoint. Rebuilding the native client stack uses
-`demo/build_native_wallet.py` and `demo/publish_native_wallet.py`; component
+`packages/deprecated/ExchangeDemo/build_native_wallet.py` and `packages/deprecated/ExchangeDemo/publish_native_wallet.py`; component
 files, dependency links and native prompt routes must match, rather than mixing
 client protocols from different SDK revisions.
 
 `start` retains existing chain state and starts the native node independently
 of a terminal. It does not reset balances or issue more tokens. PIDs and logs
-are under `demo/`; the database is `demo/chain/`. PID checks refuse to stop a
+are under `demo/`; the database is `packages/deprecated/ExchangeDemo/chain/`. PID checks refuse to stop a
 reused PID belonging to another program. Do not run two nodes against the same
 database directory.
 
@@ -89,10 +89,10 @@ demo interactions change those balances normally; they are not reset on reload.
 ### Dense book and background trading
 
 ```sh
-python3 demo/market_activity.py seed
-python3 demo/market_activity.py start
-python3 demo/market_activity.py status
-python3 demo/market_activity.py stop
+python3 packages/deprecated/ExchangeDemo/market_activity.py seed
+python3 packages/deprecated/ExchangeDemo/market_activity.py start
+python3 packages/deprecated/ExchangeDemo/market_activity.py status
+python3 packages/deprecated/ExchangeDemo/market_activity.py stop
 ```
 
 The additional fixture funds three dedicated maker accounts and one taker from
@@ -100,7 +100,7 @@ the existing liquidity wallet, using existing native tokens. It initially adds
 96 funded limit orders across 24 bid and 24 ask prices; most prices contain
 orders from two wallets. Re-running it tops up missing maker inventory instead
 of resetting other users' orders or balances. Maker and taker setup is recorded
-in `demo/market-activity.json`.
+in `packages/deprecated/ExchangeDemo/market-activity.json`.
 
 The current fixture sizes each maker contribution at 0.0480–0.2596 BTC and
 rotates bounded replenishment through the three dedicated makers every four
@@ -132,8 +132,8 @@ along that path; balances are not rewritten. The dedicated makers' former
 quotes are canceled and replaced around the live price.
 
 Only native exchange data reaches the browser. Feed source, timestamps and bot
-status stay in `demo/market-activity.log` and `demo/market-activity-status.json`.
-Stopping the bot retains funded orders. `demo/run.py stop` also stops the
+status stay in `packages/deprecated/ExchangeDemo/market-activity.log` and `packages/deprecated/ExchangeDemo/market-activity-status.json`.
+Stopping the bot retains funded orders. `packages/deprecated/ExchangeDemo/run.py stop` also stops the
 background trader before the native node; `start` starts the native node,
 and the trader can be started explicitly using the command above.
 
@@ -224,7 +224,7 @@ Accounts, Invite/RInvite, Tokens, NFT, Symbol, DiffAdjust, NameMarket,
 VirtualServer and Credentials. The overlay also translates old package
 initialization arguments from `requireMatch` to the current account `mode`.
 The exchange package is copied into the overlay, freezing its chosen build.
-Hashes are recorded in `demo/artifacts/source-artifacts.json` and its package
+Hashes are recorded in `packages/deprecated/ExchangeDemo/artifacts/source-artifacts.json` and its package
 `index.json`.
 
 The token tuple-index change must exist from the first shared-balance write.
@@ -241,9 +241,9 @@ npm --prefix packages/user/Exchange/ui test
 python3 -m unittest discover -s demo -p 'test_*.py' -v
 python3 packages/user/Exchange/test_stops.py
 python3 experiments/stop-cascade/test_reference_model.py
-python3 demo/verify_exchange.py test
-python3 demo/verify_exchange.py package
-python3 demo/check_live.py
+python3 packages/deprecated/ExchangeDemo/verify_exchange.py test
+python3 packages/deprecated/ExchangeDemo/verify_exchange.py package
+python3 packages/deprecated/ExchangeDemo/check_live.py
 ```
 
 `verify_exchange.py` builds an isolated snapshot of the committed workspace
@@ -265,15 +265,15 @@ Native test cases perform independent cash, ownership, share,
 unit and complete liquidation-schedule audits, including rejected-transaction
 rollback and the historical-recall isolation attack. The live checker is
 read-only and checks the deployed snapshots; it does not replace the tests'
-complete escrow audit. `demo/persistence-verification.json` records a successful
+complete escrow audit. `packages/deprecated/ExchangeDemo/persistence-verification.json` records a successful
 controlled restart: all four complete financial snapshots were identical
 before and after stopping and restarting both the native node and wallet.
 
-`demo/accounts-build/build.py` and `demo/invite-build/build.py` reproduce the
+`packages/deprecated/ExchangeDemo/accounts-build/build.py` and `packages/deprecated/ExchangeDemo/invite-build/build.py` reproduce the
 C++ service builds using the installed macOS WASI compiler and current headers.
-`demo/prepare_packages.py` builds the fresh-boot overlay. `demo/seed.py` issues
+`packages/deprecated/ExchangeDemo/prepare_packages.py` builds the fresh-boot overlay. `packages/deprecated/ExchangeDemo/seed.py` issues
 and funds the demo only on a fresh initialized chain and refuses to run once
-`demo/seed.json` exists. It is not a balance-reset endpoint.
+`packages/deprecated/ExchangeDemo/seed.json` exists. It is not a balance-reset endpoint.
 
 Native private snapshots require the HTTP server's authenticated user. The
 wallet obtains a native login bearer token and keeps it only in memory.

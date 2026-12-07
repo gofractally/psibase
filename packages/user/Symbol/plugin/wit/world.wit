@@ -12,7 +12,7 @@ interface api {
         /// The price of the moment, in the smallest unit of the token
         /// `token-id`, as digits. It moves with demand.
         price: string,
-        /// The token of the `tokens2` service that symbols are sold for,
+        /// The token of the `tokens` service that symbols are sold for,
         /// which the price is in; 0 if the symbol service has named none.
         token-id: u32,
         /// The symbol service takes payment in that token.
@@ -23,7 +23,7 @@ interface api {
     /// is offered to the user, who accepts it to hold the symbol.
     ///
     /// The price is taken from what the user has paid in to the symbol
-    /// service, in the token of the `tokens2` service it sells for.
+    /// service, in the token of the `tokens` service it sells for.
     ///
     /// Parameters:
     /// * `symbol` - The symbol to buy
@@ -33,35 +33,28 @@ interface api {
     ///   service, to withdraw.
     create: func(symbol: string, deposit: string) -> result<_, error>;
 
-    /// Maps a symbol to a token ID. This mapping is permanent (The ownership NFT will be burned).
-    ///
-    /// Parameters:
-    /// * `token-id` - The token ID to map the symbol to
-    /// * `symbol` - The symbol to map
-    map-symbol: func(token-id: u32, symbol: string) -> result<_, error>;
-
-    /// The symbols `user` could put on a token of the `tokens2` service,
+    /// The symbols `user` could put on a token of the `tokens` service,
     /// that are on no token: those it owns, which anybody is told, and, for
     /// the token wallet's own page asking for the user signed in there,
     /// those it has been offered and has not accepted yet. The first
     /// hundred.
     free-symbols: func(user: string) -> result<list<string>, error>;
 
-    /// Puts a symbol the user holds on a `tokens2` token the user owns.
+    /// Puts a symbol the user holds on a `tokens` token the user owns.
     /// One transaction: the symbol's NFT is accepted if it was only
     /// offered, then offered to the symbol service, which takes it and
     /// holds it while the symbol is on the token. The token is known by
     /// the symbol from then on, wherever it is named.
     assign: func(token-id: u32, symbol: string) -> result<_, error>;
 
-    /// Takes the symbol off a `tokens2` token the user owns, and takes
+    /// Takes the symbol off a `tokens` token the user owns, and takes
     /// the symbol's NFT back, so that it can be put on another token.
     unassign: func(token-id: u32) -> result<_, error>;
 
     /// What `symbol` would cost to buy now, and whether it can be bought.
     quote: func(symbol: string) -> result<price-quote, error>;
 
-    /// Buys `symbol` and puts it on a `tokens2` token the user owns, for
+    /// Buys `symbol` and puts it on a `tokens` token the user owns, for
     /// at most `max-price` (digits, in the smallest unit of the network's
     /// token). The price is taken from what the user has paid in to the
     /// symbol service (a deposit the wallet makes first, with the token

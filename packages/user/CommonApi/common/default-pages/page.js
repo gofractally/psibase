@@ -7,7 +7,7 @@ const siblingUrl = (subdomain, path = "/") =>
     `${location.protocol}//${subdomain}.${rootHost}${port}${path}`;
 
 const links = {
-    homepage: siblingUrl("homepage"),
+    home: siblingUrl("www"),
     workshop: siblingUrl("workshop"),
     docs: siblingUrl("docs", "/development/"),
 };

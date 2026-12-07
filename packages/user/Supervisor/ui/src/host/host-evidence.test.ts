@@ -118,12 +118,12 @@ describe("the broker asks which verify services an app's plugin may name (`verif
     });
     it("WHOSE LIST is the broker's stamp on the call, never a name in its arguments", async () => {
         // Whatever the arguments say (another app; text that is no name; nothing), the list read and set is the stamped app's.
-        for (const args of [{ app: "tokens2" }, { app: 'bridge") { owner } evil: owner(account: "x' }, {}]) {
+        for (const args of [{ app: "tokens" }, { app: 'bridge") { owner } evil: owner(account: "x' }, {}]) {
             const h = made();
             asks(h, "bridge", args);
             await turns();
             expect(h.listed, JSON.stringify(args)).toEqual([{ app: "bridge", list: ["bridge", "bridgev"] }]);
-            expect(h.asked.every((a) => !a.query.includes("tokens2") && !a.query.includes("evil"))).toBe(true);
+            expect(h.asked.every((a) => !a.query.includes("tokens") && !a.query.includes("evil"))).toBe(true);
         }
     });
     it("A PLUGIN that sends a host call of this name gets a new read of ITS OWN app's list and nothing else: not another app's, no answer as a request, one read at a time", async () => {
@@ -183,7 +183,7 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
             [[piece("soldv")], /soldv is not a verify service of bridge's/],
             // Its row at auth-delg still names the app's owner; its auth service is no longer auth-delg.
             [[piece("movedv")], /movedv is not a verify service of bridge's/],
-            [[piece("tokens2")], /tokens2 is not a verify service of bridge's/],
+            [[piece("tokens")], /tokens is not a verify service of bridge's/],
             [[piece("verify-sig")], /a key verifier checks signatures, not evidence/],
             [[piece("bridgev", "")], /a claim is 1 to 64 bytes/],
             [Array.from({ length: 9 }, () => piece("bridgev")), /at most 8 pieces/],
@@ -205,7 +205,7 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
         const h = made();
         h.page("bridge", 7);
         const evidence = [{ verify_service: "bridgev", claim: "07", proof: "09" }];
-        const under = await h.answerTo(h.call("submit", OWN, deposit(evidence), { under: "tokens2" }));
+        const under = await h.answerTo(h.call("submit", OWN, deposit(evidence), { under: "tokens" }));
         expect(under?.json).toMatch(/another service|not signed under a standing permission/);
         const confirm = await h.answerTo(h.call("submit", OWN, deposit(evidence), { confirm: true }));
         expect(confirm?.json).toMatch(/evidence: a transaction with evidence is the app's own/);

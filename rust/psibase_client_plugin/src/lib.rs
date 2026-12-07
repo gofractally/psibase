@@ -103,7 +103,7 @@ pub mod kind {
     pub const HOST: &str = "host";
     /// The user has to decide something first, in the answering app's own
     /// view. The text begins with that app and the request's id
-    /// (`profiles tokens2-17…: …`). See [`crate::host::present`]. A caller
+    /// (`profiles tokens-17…: …`). See [`crate::host::present`]. A caller
     /// (or a view) that gets this asks again after the user decided.
     pub const NEEDS_USER: &str = "needs-user";
     /// How a subscription ended ([`crate::host::Update`]): the node has no
@@ -297,8 +297,8 @@ mod tests {
         assert_eq!((own.kind(), own.text()), (kind::PLUGIN, "bob: not an account"));
         // No reply: nothing is known of what became of it.
         assert_eq!(Error::timeout().kind(), kind::UNKNOWN_OUTCOME);
-        let chain = Error::new("chain: service 'tokens2' aborted with message: insufficient balance");
-        assert_eq!((chain.kind(), chain.text()), (kind::CHAIN, "service 'tokens2' aborted with message: insufficient balance"));
+        let chain = Error::new("chain: service 'tokens' aborted with message: insufficient balance");
+        assert_eq!((chain.kind(), chain.text()), (kind::CHAIN, "service 'tokens' aborted with message: insufficient balance"));
     }
 
     #[test]
@@ -316,8 +316,8 @@ mod tests {
         for other in [
             Error::of(kind::DECLINED, "you did not approve the transaction"),
             Error::of(kind::DECLINED, "no-terminal: said by nobody"),
-            Error::needs_user("tokens2", "tokens2-17", "decide in the wallet"),
-            Error::needs_user("tokens2", "tokens2-17", "no-terminal: a sentence of the plugin's"),
+            Error::needs_user("tokens", "tokens-17", "decide in the wallet"),
+            Error::needs_user("tokens", "tokens-17", "no-terminal: a sentence of the plugin's"),
             Error::of(kind::NEEDS_USER, "no-terminal"),
             Error::of(kind::NEEDS_USER, "no-terminals: here"),
             Error::of(kind::HOST, "no-terminal: the key is locked"),
@@ -326,6 +326,6 @@ mod tests {
         ] {
             assert!(!other.is_no_terminal(), "{other}");
         }
-        assert!(Error::needs_user("tokens2", "tokens2-17", "decide in the wallet").needed().is_some());
+        assert!(Error::needs_user("tokens", "tokens-17", "decide in the wallet").needed().is_some());
     }
 }

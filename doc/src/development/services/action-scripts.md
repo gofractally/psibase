@@ -17,49 +17,43 @@ In psibase blockchains, an Action Script may be written to bundle all the action
 Consider an app that wants to create a new token with a symbol. A user is presented with a form that lets them select the properties of the new token, the name of the symbol, and a button labeled, "Create."
 
 To accomplish this, the following steps would be required:
-1. create@tokens: Create a new token
-2. Look up the nft created by the token contract that represents ownership of the new token
-3. debit@nft: Debit the token nft
-4. Look up how much a new symbol costs
-5. credit@tokens: Send the cost of a new symbol to the symbol contract
-6. create@symbol: Tell the symbol contract to create a new symbol (it will debit the tokens sent in the previous step)
-7. Look up the NFT generated that represents the ownership of the new symbol
-8. debit@nft: Debit the symbol NFT
-9. credit@nft: Transfer the symbol NFT back to the symbol contract
-10. Look up the ID of the newly created token
-11. mapToken@symbol: Map the symbol to the new token ID
+1. Look up how much the symbol costs
+2. transfer@tokens: Pay the price in to what the symbol service holds for the user
+3. create@symbol: Buy the symbol (its NFT is offered to the user)
+4. debit@nft: Accept the symbol's NFT
+5. create@tokens: Create a new token, of which the user is the issuer
+6. Look up the number of the newly created token
+7. credit@nft: Offer the symbol's NFT to the symbol service
+8. assign@symbol: Put the symbol on the new token, by its number
 
-Notice that the lookup in steps 2 and 7 each require that prior actions were completed, and are required to run the rest of the actions in this sequence. Regardless of any arrangement of these actions and operations, the minimum number of transactions required to run this sequence without Action Scripts would be 2. The second transaction could not even be constructed until the first one completed. This delay means various user errors could result in partial execution of the sequence, leaving the user with a token without a symbol, or a symbol without a token.
+Notice that the lookup in step 6 requires that prior actions were completed, and is required to run the rest of the actions in this sequence. Regardless of any arrangement of these actions and operations, the minimum number of transactions required to run this sequence without Action Scripts would be 2. The second transaction could not even be constructed until the first one completed. This delay means various user errors could result in partial execution of the sequence, leaving the user with a token without a symbol, or a symbol without a token.
 
 With Action Scripts, the entire sequence can be shrunk down to:
-1. Look up how much a new symbol costs
-2. credit@tokens: Send the cost of a new symbol to the symbol contract
-3. create@symbol: Create a new symbol
-4. createAndMap@tokenService: Creates a new token, and map it to the newly created symbol
+1. Look up how much the symbol costs
+2. transfer@tokens: Pay the price in to what the symbol service holds for the user
+3. create@symbol: Buy the symbol
+4. debit@nft: Accept the symbol's NFT
+5. newToken@symbol: Creates a new token, and puts the symbol on it
 
-This sequence contains only three actions which can be fit in a single transaction which will execute atomically. 
+This sequence contains only actions whose arguments are known in advance, so it fits in a single transaction which will execute atomically.
 
-To implement the createAndMap@tokenService Action Script, the c++ code would be significantly simpler, due to the ability to receive action return values.
+To implement the newToken@symbol Action Script, the c++ code would be significantly simpler, due to the ability to receive action return values.
 
 ```cpp
-// tokenService.cpp (pseudocode)
+// Symbol.cpp (pseudocode)
 
-void Tokens::createAndMap(Precision p, Quantity maxSupply, SID symbolId)
+uint32_t Symbol::newToken(SID symbolId, Precision p, Quantity maxIssued)
 {
-    // Create new token, and give ownership to sender
-    auto tid = create(p, maxSupply);
-    auto tokenNft = getToken(tid).ownerNft;
-    senderAt<Nft>().debit(tokenNft, "Debit token ownership NFT");
+    // Create new token as the sender, who is its issuer
+    auto tid = senderAt<Tokens>().create(p, maxIssued);
 
-    // Create new symbol
-    auto cost = to<Symbol>().getCost(symbolId.str().size());
-    senderAt<Symbol>().create(symbolId, cost);
-    auto symbolNft = to<Symbol>().getSymbol(symbolId).ownerNft;
-    senderAt<Nft>().debit(symbolNft, "Take ownership of new symbol");
-
-    // Map symbol to token
+    // Offer the symbol's NFT to the symbol service
+    auto symbolNft = getSymbol(symbolId).ownerNft;
     senderAt<Nft>().credit(symbolNft, Symbol::service, "Give symbol to symbol");
-    senderAt<Symbol>().mapToken(tid, symbolId);
+
+    // Put the symbol on the token
+    assign(tid, symbolId);
+    return tid;
 }
 
 ```

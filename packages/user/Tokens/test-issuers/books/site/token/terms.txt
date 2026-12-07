@@ -1,0 +1,9 @@
+This is an example token for trying out a token that keeps its own books.
+
+Every action of this token is answered by the bk-issuer contract: accepting it, transfers, and reading a balance. The balances are rows of that contract's own table, not of the network's token service. The network guarantees that the token answers the same calls as any other; it guarantees nothing of the accounting behind them.
+
+Only payments between accounts' own balances are taken, and burns. It has no escrows and no standing orders, and transfers of it cannot be proven to another chain.
+
+bk-issuer keeps every right an issuer can have: it can take this token from any address, freeze any address, cancel the token, and see every balance and transfer of it. The contract can be changed by whoever controls the bk-issuer account.
+
+It is a test token and stands for nothing.

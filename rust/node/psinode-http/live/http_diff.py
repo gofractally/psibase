@@ -44,6 +44,9 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
 ROOT = 'psibase.localhost'
+# The token service: the app whose host most cases ask (the raw requests
+# below name its host in full)
+SERVICE = 'tokens'
 EXCLUDED_HEADERS = ('server', 'date')
 
 
@@ -165,7 +168,7 @@ def normalized(resp, volatile=False, own=None, trace=False):
 
 # ---- the corpus --------------------------------------------------------------
 
-SERVICES = ['accounts', 'auth-any', 'auth-sig', 'auth-delegate', 'tokens', 'symbol', 'nft', 'producers',
+SERVICES = ['accounts', 'auth-any', 'auth-sig', 'auth-delegate', SERVICE, 'symbol', 'nft', 'producers',
             'transact', 'transact+1', 'setcode', 'packages', 'sites', 'explorer', 'events', 'invite',
             'staged-tx', 'common-api', 'homepage', 'supervisor', 'chainmail', 'cpu-limit', 'virtual-server',
             'x-admin', 'x-http', 'x-peers', 'x-packages', 'x-transact', 'x-run', 'x-db', 'x-sites', 'x-usage',
@@ -174,9 +177,9 @@ SERVICES = ['accounts', 'auth-any', 'auth-sig', 'auth-delegate', 'tokens', 'symb
 GRAPHQL = {
     'accounts': ['{ getAccount(accountName: "alice") { accountNum authService } }',
                  '{ getAccount(accountName: "nobodyhere") { accountNum } }'],
-    'tokens': ['{ token(tokenId: "1") { id precision } }',
-               '{ userBalances(user: "alice") { edges { node { tokenId balance } } } }',
-               '{ nosuchfield }', '{ token(tokenId: "1") { id '],
+    SERVICE: ['{ token(tokenId: 1) { id precision } }',
+              '{ address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "") { amount } }',
+              '{ nosuchfield }', '{ token(tokenId: 1) { id '],
     'producers': ['query { producers { name } nextProducers { name } }'],
     'explorer': ['{ blocks(last: 3) { edges { node { header { blockNum previous producer } } } } }',
                  '{ __schema { queryType { name } } }'],
@@ -258,10 +261,10 @@ def corpus():
     for target in ['/common/rootdomain', '/common/thisservice', '/common/tapos/head', '/common/common-lib.js',
                    '/common/chainid', '/common/nosuch', '/common/', '/common']:
         add('root %s' % target, 'GET', target)
-        add('tokens %s' % target, 'GET', target, 'tokens')
+        add('%s %s' % (SERVICE, target), 'GET', target, SERVICE)
         add('x-admin %s' % target, 'GET', target, 'x-admin')
-    add('common pack/Transaction, malformed', 'POST', '/common/pack/Transaction', 'tokens', headers=JSON, body=b'{')
-    add('common pack/SignedTransaction, empty object', 'POST', '/common/pack/SignedTransaction', 'tokens',
+    add('common pack/Transaction, malformed', 'POST', '/common/pack/Transaction', SERVICE, headers=JSON, body=b'{')
+    add('common pack/SignedTransaction, empty object', 'POST', '/common/pack/SignedTransaction', SERVICE,
         headers=JSON, body=b'{}')
 
     # -- every service: /, a missing file, its GraphQL endpoint
@@ -278,30 +281,28 @@ def corpus():
                 body=json.dumps({'query': query}).encode())
             add('%s graphql %d (graphql)' % (service, i), 'POST', '/graphql', service,
                 headers=[('Content-Type', 'application/graphql')], body=query.encode())
-    add('tokens graphql by GET', 'GET', '/graphql?query=%7B%20__typename%20%7D', 'tokens')
-    add('tokens graphql, malformed JSON', 'POST', '/graphql', 'tokens', headers=JSON, body=b'{"query": ')
-    add('tokens graphql, JSON without query', 'POST', '/graphql', 'tokens', headers=JSON, body=b'{}')
-    add('tokens graphql, wrong content type', 'POST', '/graphql', 'tokens',
+    add('token service graphql by GET', 'GET', '/graphql?query=%7B%20__typename%20%7D', SERVICE)
+    add('token service graphql, malformed JSON', 'POST', '/graphql', SERVICE, headers=JSON, body=b'{"query": ')
+    add('token service graphql, JSON without query', 'POST', '/graphql', SERVICE, headers=JSON, body=b'{}')
+    add('token service graphql, wrong content type', 'POST', '/graphql', SERVICE,
         headers=[('Content-Type', 'text/plain')], body=b'{ __typename }')
-    add('tokens graphql, empty body', 'POST', '/graphql', 'tokens', headers=JSON)
+    add('token service graphql, empty body', 'POST', '/graphql', SERVICE, headers=JSON)
 
     # -- pack_action and schema helpers
-    credit = json.dumps({'token_id': 1, 'debitor': 'bob', 'amount': {'value': 7}, 'memo': 'x'}).encode()
-    add('tokens pack_action/credit', 'POST', '/pack_action/credit', 'tokens', headers=JSON, body=credit)
-    add('tokens pack_action/credit, malformed', 'POST', '/pack_action/credit', 'tokens', headers=JSON, body=b'{"token_id":')
-    add('tokens pack_action/credit, missing member', 'POST', '/pack_action/credit', 'tokens', headers=JSON, body=b'{}')
-    add('tokens pack_action/nosuch', 'POST', '/pack_action/nosuch', 'tokens', headers=JSON, body=b'{}')
-    add('tokens pack_action/credit by GET', 'GET', '/pack_action/credit', 'tokens')
     add('accounts pack_action/newAccount', 'POST', '/pack_action/newAccount', 'accounts', headers=JSON,
         body=json.dumps({'name': 'zed', 'authService': 'auth-any', 'mode': 2}).encode())
-    for service in ['tokens', 'accounts', 'transact', 'nosuchsvc']:
+    add('accounts pack_action/newAccount, malformed', 'POST', '/pack_action/newAccount', 'accounts', headers=JSON, body=b'{"name":')
+    add('accounts pack_action/newAccount, missing member', 'POST', '/pack_action/newAccount', 'accounts', headers=JSON, body=b'{}')
+    add('accounts pack_action/nosuch', 'POST', '/pack_action/nosuch', 'accounts', headers=JSON, body=b'{}')
+    add('accounts pack_action/newAccount by GET', 'GET', '/pack_action/newAccount', 'accounts')
+    for service in [SERVICE, 'accounts', 'transact', 'nosuchsvc']:
         add('packages /schema?service=%s' % service, 'GET', '/schema?service=%s' % service, 'packages')
         add('%s /schema' % service, 'GET', '/schema', service)
 
     # -- static content, with what a browser sends
     BROWSER = [('Accept', 'text/html,application/xhtml+xml'), ('Accept-Encoding', 'gzip, deflate, br'),
                ('Sec-Fetch-Dest', 'document'), ('Sec-Fetch-Mode', 'navigate'), ('Sec-Fetch-Site', 'none')]
-    for service in ['homepage', 'supervisor', 'x-admin', 'explorer', 'tokens', 'docs', 'chainmail']:
+    for service in ['homepage', 'supervisor', 'x-admin', 'explorer', SERVICE, 'docs', 'chainmail']:
         add('%s / as a browser' % service, 'GET', '/', service, headers=BROWSER)
     add('x-admin /index.html', 'GET', '/index.html', 'x-admin')
     add('x-admin /favicon.svg', 'GET', '/favicon.svg', 'x-admin')
@@ -317,38 +318,38 @@ def corpus():
     add('no Host header', 'GET', '/', host=False)
     add('no Host header, HTTP/1.0', 'GET', '/common/rootdomain', host=False, version='1.0')
     add('unknown root host', 'GET', '/', host='example.com')
-    add('unknown root host, service', 'GET', '/', host='tokens.example.com')
+    add('unknown root host, service', 'GET', '/', host=SERVICE + '.example.com')
     add('root host with a port', 'GET', '/common/rootdomain', host=ROOT + ':8080')
-    add('service host with a port', 'GET', '/common/thisservice', host='tokens.%s:8080' % ROOT)
-    add('host in upper case', 'GET', '/common/thisservice', host='TOKENS.' + ROOT.upper())
-    add('two-level subdomain', 'GET', '/', host='a.tokens.' + ROOT)
+    add('service host with a port', 'GET', '/common/thisservice', host='%s.%s:8080' % (SERVICE, ROOT))
+    add('host in upper case', 'GET', '/common/thisservice', host=SERVICE.upper() + '.' + ROOT.upper())
+    add('two-level subdomain', 'GET', '/', host='a.' + SERVICE + '.' + ROOT)
     add('empty Host', 'GET', '/', host='')
     add('Host that is not UTF-8', 'GET', '/', host='tok\xffens.' + ROOT)
-    add('Content-Type that is not UTF-8', 'POST', '/graphql', 'tokens', headers=[('Content-Type', 'text/\xff')], body=b'x')
-    add('absolute-form target', 'GET', 'http://tokens.%s/common/thisservice' % ROOT, host='ignored.example')
-    add('absolute-form target, https, userinfo', 'GET', 'https://u:p@tokens.%s/common/thisservice' % ROOT, host=ROOT)
-    add('absolute-form target without a path', 'GET', 'http://tokens.%s' % ROOT, host=ROOT)
-    add('asterisk-form', 'OPTIONS', '*', 'tokens')
-    add('target that is neither', 'GET', 'tokens/x', 'tokens')
-    add('authority-form', 'CONNECT', 'tokens.%s:80' % ROOT, 'tokens')
+    add('Content-Type that is not UTF-8', 'POST', '/graphql', SERVICE, headers=[('Content-Type', 'text/\xff')], body=b'x')
+    add('absolute-form target', 'GET', 'http://%s.%s/common/thisservice' % (SERVICE, ROOT), host='ignored.example')
+    add('absolute-form target, https, userinfo', 'GET', 'https://u:p@%s.%s/common/thisservice' % (SERVICE, ROOT), host=ROOT)
+    add('absolute-form target without a path', 'GET', 'http://%s.%s' % (SERVICE, ROOT), host=ROOT)
+    add('asterisk-form', 'OPTIONS', '*', SERVICE)
+    add('target that is neither', 'GET', SERVICE + '/x', SERVICE)
+    add('authority-form', 'CONNECT', '%s.%s:80' % (SERVICE, ROOT), SERVICE)
 
     # -- methods
     for method in ['PUT', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH', 'TRACE', 'FOO', 'get']:
-        add('%s /common/thisservice' % method, method, '/common/thisservice', 'tokens')
+        add('%s /common/thisservice' % method, method, '/common/thisservice', SERVICE)
         add('%s /native/admin/status' % method, method, '/native/admin/status', 'x-admin')
 
     # -- CORS: a page of one service asks another
-    add('preflight from a sibling', 'OPTIONS', '/graphql', 'tokens',
+    add('preflight from a sibling', 'OPTIONS', '/graphql', SERVICE,
         headers=[('Origin', 'http://accounts.' + ROOT), ('Access-Control-Request-Method', 'POST'),
                  ('Access-Control-Request-Headers', 'content-type, authorization')])
-    add('query from a sibling', 'POST', '/graphql', 'tokens',
+    add('query from a sibling', 'POST', '/graphql', SERVICE,
         headers=[('Origin', 'http://accounts.' + ROOT), ('Content-Type', 'application/graphql')], body=b'{ __typename }')
-    add('query from a stranger', 'POST', '/graphql', 'tokens',
+    add('query from a stranger', 'POST', '/graphql', SERVICE,
         headers=[('Origin', 'http://evil.example'), ('Content-Type', 'application/graphql')], body=b'{ __typename }')
     add('query from a sibling to a local service', 'GET', '/peers', 'x-peers', headers=[('Origin', 'http://accounts.' + ROOT)])
-    add('query with Origin null', 'GET', '/common/thisservice', 'tokens', headers=[('Origin', 'null')])
-    add('private header is not forwarded', 'GET', '/common/thisservice', 'tokens', headers=[('Proxy-Authorization', 'Basic eDp5')])
-    add('cookies and authorization', 'GET', '/common/thisservice', 'tokens',
+    add('query with Origin null', 'GET', '/common/thisservice', SERVICE, headers=[('Origin', 'null')])
+    add('private header is not forwarded', 'GET', '/common/thisservice', SERVICE, headers=[('Proxy-Authorization', 'Basic eDp5')])
+    add('cookies and authorization', 'GET', '/common/thisservice', SERVICE,
         headers=[('Cookie', '__Host-SESSION=abc'), ('Authorization', 'Bearer abc')])
 
     # -- transactions refused before they run
@@ -529,18 +530,22 @@ def transactions(capture, b):
             t = psibase.SignedTransaction(b.pack_transaction(t), list(proofs))
         return b.pack_signed_transaction(t)
 
+    def own(account):
+        return {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': ''}
+
     key = {'service': 'verify-k1', 'rawData': '00' * 33}
-    nosuch = psibase.Action('alice', 'tokens', 'nosuchmethod', rawData=b'')
+    nosuch = psibase.Action('alice', SERVICE, 'nosuchmethod', rawData=b'')
     cases.append(('claim without proof (RTransact: proofs and claims must have same size)',
                   packed(trx([nosuch], [key]), [])))
     cases.append(('proof without claim', packed(trx([nosuch]), [b'\x11' * 64])))
     cases.append(('action on a missing service', packed(trx([psibase.Action('alice', 'missingsvc', 'frob', rawData=b'')]))))
     cases.append(('missing method', packed(trx([nosuch]))))
     cases.append(('insufficient balance',
-                  packed(trx([psibase.Action('carolcapa', 'tokens', 'credit',
-                                             {'token_id': 1, 'debitor': 'bob', 'amount': {'value': 1000000000000},
-                                              'memo': 'too much'})]))))
-    cases.append(('unknown sender', packed(trx([psibase.Action('nobodyhere', 'tokens', 'credit', rawData=b'')]))))
+                  packed(trx([psibase.Action('carolcapa', SERVICE, 'transfer',
+                                             {'token_id': 1, 'from': own('carolcapa'), 'to': own('bob'),
+                                              'amount': {'value': 1000000000000}, 'memo': 'too much',
+                                              'data': '', 'flags': 0, 'terms': 0})]))))
+    cases.append(('unknown sender', packed(trx([psibase.Action('nobodyhere', SERVICE, 'transfer', rawData=b'')]))))
     cases.append(('bad signature', packed(trx([nosuch], [key]), [b'\x11' * 64])))
     cases.append(('no actions', packed(trx([]))))
     expired = psibase.Transaction(b.get_tapos(), [nosuch], [])
@@ -923,7 +928,7 @@ def limits(cpp_sock, rust_sock, results, measurements):
         compare('malformed: %s' % name, raw, {'section': 'limits'}, cpp_sock, rust_sock, results)
     # Pipelining: three requests in one write, three replies in order.
     one = request('GET', '/native/admin/status', 'x-admin.' + ROOT)
-    two = request('GET', '/common/thisservice', 'tokens.' + ROOT)
+    two = request('GET', '/common/thisservice', SERVICE + '.' + ROOT)
     for which, sock in (('cpp', cpp_sock), ('rust', rust_sock)):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(20)

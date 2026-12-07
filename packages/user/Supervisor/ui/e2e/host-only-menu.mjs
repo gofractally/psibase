@@ -58,7 +58,7 @@ const B = process.argv[4] ?? `hb${rand()}1`;
 const C = process.argv[5] ?? `hc${rand()}1`;
 // The app whose page is made to use only the host: one that has a client
 // plugin and the shared account menu in its top bar. The wallet.
-const app = process.env.WALLET ?? "tokens2";
+const app = process.env.WALLET ?? "tokens";
 // The network's host name: each test network has its own (PSIBASE_HOST).
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;

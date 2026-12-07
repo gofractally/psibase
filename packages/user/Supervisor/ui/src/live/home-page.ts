@@ -22,11 +22,11 @@ import { networkNamePromise, serviceFromOrigin } from "../utils";
  * app that may use the feed without the user being asked, and the only one
  * that may take another app's access away. This is the one place the
  * supervisor writes the name. Plugins that open their reads to the home
- * page name it too (for tokens2: `HOME_PAGE_APP` in
- * Tokens2/plugin/src/logic.rs).
+ * page name it too (for tokens: `HOME_PAGE_APP` in
+ * Tokens/plugin/src/logic.rs).
  *
- * The older `homepage` app, which is served under the network's own name,
- * is NOT this app.
+ * The host named after the network serves this same app (the branding
+ * service makes it a proxy of `www`).
  */
 export const HOME_PAGE_APP = "www";
 
@@ -37,7 +37,7 @@ export const HOME_PAGE_APP = "www";
  * after the user signed in to it on this device. What such an app's plugin
  * tells the home page is still that plugin's decision.
  */
-export const KNOWS_EVERY_USER: ReadonlySet<string> = new Set(["tokens2"]);
+export const KNOWS_EVERY_USER: ReadonlySet<string> = new Set(["tokens"]);
 
 /** The interface an app's plugin exports for the feed (host:home/view). */
 export const VIEW_PLUGIN = "plugin";
@@ -55,7 +55,7 @@ export const VIEW_INTERFACE = "view";
  *
  * This is the same reading `Supervisor.setParentOrigination` makes for
  * plugin calls: the first label of the host under this network's root (the
- * network's own name standing for the older `homepage` app). A page that
+ * network's own name standing for `www`, which it serves). A page that
  * is not under this network's root is no app, and is refused before
  * anything is done for it.
  */
@@ -64,7 +64,7 @@ export const appOfOrigin = async (
 ): Promise<string | undefined> => {
     const network = await networkNamePromise;
     const service = serviceFromOrigin(origin);
-    return service === network ? "homepage" : service;
+    return service === network ? HOME_PAGE_APP : service;
 };
 
 /**

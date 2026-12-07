@@ -73,7 +73,7 @@ describes each step. One `run`:
    packages) from the C++ build's packages, so the same service wasm on both.
 3. 16 accounts with one secp256k1 key (auth-sig, verify-k1). The dev chain
    bills resources, so each gets 500,000 PSI of fuel from the producer's
-   treasury (a `tokens2` transfer to `vserver.<account>.fuel`). The first
+   treasury (a `tokens` transfer to `vserver.<account>.fuel`). The first
    creates a token of the `tokens` service, takes its NFT, mints, and credits
    the others, who debit.
 4. `psibase-load --mode push --duration 78 -c 16 --ring --signers 4`: signed
@@ -121,7 +121,7 @@ Judgment calls: 16 connections because both nodes are on their plateau there
 signed with it; `service-threads = 4`, though the C++ default without a
 config file is 1 (4 runs of 20 s each: 393 to 495 replies/s with 1, 336 to
 420 with 4: no gain from 4, if anything a loss inside the noise); the
-`tokens` service's `credit`, as asked, not `tokens2::transfer`, which is
+`tokens` service's `credit`, as asked, not `tokens::transfer`, which is
 what moves the chain's own token; a fourth pair of runs after the third C++
 run came out at 260 (its follower was also at half speed: the machine, not
 the node).

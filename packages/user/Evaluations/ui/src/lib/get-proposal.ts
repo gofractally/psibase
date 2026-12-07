@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { EVALUATIONS_SERVICE } from "@shared/domains/fractal/lib/constants";
+import { EVALUATIONS_SERVICE } from "@/lib/constants";
 import { supervisor } from "@shared/lib/supervisor";
 
 export const getProposal = async (

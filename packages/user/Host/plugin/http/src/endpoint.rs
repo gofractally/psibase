@@ -62,7 +62,7 @@ mod tests {
             "common/end-session",
             "common/accept-session",
             "common/enter",
-            "common/transit/otk/tokens2",
+            "common/transit/otk/tokens",
             "common",
             "common/",
             "common?x",

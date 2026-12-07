@@ -626,7 +626,7 @@ export const runManageStep = async (ctx: PageContext) => {
         const home = `${window.location.protocol}//${window.location.host.split(".").slice(1).join(".")}/`;
         const toApp = () => window.location.assign(net.siblingOrigin(ctx.app) + ctx.path);
         setLinks($("mg-below"), [
-            ...(ctx.app === "homepage"
+            ...(ctx.app === "www"
                 ? [{ label: `Home (${ctx.rootName})`, run: toApp }]
                 : [
                       { label: `Return to ${ctx.app}`, run: toApp },

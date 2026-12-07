@@ -1,0 +1,667 @@
+//! The view's invariant, and what of the service is not the transfer
+//! rule (the rule's own tests are in `rules`).
+//!
+//! `query(n+1) == apply(query(n), events(n+1))`, for every account and
+//! for a reader who is not signed in, over long random sequences of
+//! actions, with the events taken through their bytes and through the
+//! same audience check a node makes. And at every block the token's
+//! invariants (`MemLedger::check`): nothing is made or lost by moving it.
+
+use crate::actions::Action;
+use crate::events::{self, Audience, Event, Kind};
+use crate::ledger::{mine_key, Addr, IconType, Ledger, LedgerRead, Slice};
+use crate::{proxy, token_flag};
+use crate::model::fuzz::{handler, likely_action, random_action, Cast, Rng, EXCHANGE_TERMS, FUEL, FUEL_TERMS, SAVINGS, TRADING};
+use crate::model::{MemLedger, SERVICE, SYMBOLS};
+use crate::view::{read_token, snapshot, snapshot_first, snapshot_within, Reach, View};
+use crate::{flag, kind, orders, terms, Account, Amount, Error, State, Tid};
+use core::ops::Bound;
+use std::collections::BTreeSet;
+
+const ALICE: Account = 10;
+const BOB: Account = 11;
+const CAROL: Account = 12;
+const DAVE: Account = 13;
+const USERS: [Account; 4] = [ALICE, BOB, CAROL, DAVE];
+const EXCHANGE: Account = 20;
+const VSERVER: Account = 21;
+const NOBODY: Account = 99; // does not exist
+
+const CAST: Cast = Cast {
+    users: USERS,
+    service: SERVICE,
+    symbols: SYMBOLS,
+    exchange: EXCHANGE,
+    vserver: VSERVER,
+    nobody: NOBODY,
+    data: &[1, 2, 3],
+};
+
+fn ledger() -> MemLedger {
+    let mut l = MemLedger::default();
+    l.accounts.extend(USERS);
+    l.accounts.extend([SERVICE, SYMBOLS, EXCHANGE, VSERVER]);
+    l.files.insert([1; 32], 1000);
+    l.files.insert([2; 32], 32 * 1024);
+    l.files.insert([3; 32], 32 * 1024 + 1);
+    l
+}
+
+/// A token of `owner`'s with `amount` minted to the owner.
+fn token(l: &mut MemLedger, owner: Account, amount: Amount) -> Tid {
+    let id = l.push(owner, &Action::Create { precision: 4, max_issued: 1_000_000, flags: 0, may_proxy: 0 }).unwrap().unwrap();
+    if amount > 0 {
+        l.push(owner, &Action::Mint { token: id, amount, memo: "m".into() }).unwrap();
+    }
+    id
+}
+
+/// A ledger with one token of alice's, 1000 minted, and the offers of an
+/// exchange and of the resource service.
+fn world() -> (MemLedger, Tid) {
+    let mut l = ledger();
+    let t = token(&mut l, ALICE, 1000);
+    for account in [BOB, CAROL, DAVE, EXCHANGE, VSERVER] {
+        l.push(account, &Action::Accept { token: t }).unwrap();
+    }
+    l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(EXCHANGE_TERMS) }).unwrap();
+    l.push(VSERVER, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }).unwrap();
+    (l, t)
+}
+
+fn send(l: &mut MemLedger, sender: Account, token: Tid, from: Addr, to: Addr, amount: Amount) -> crate::Result<Option<Tid>> {
+    l.push(sender, &Action::Transfer { token, from, to, amount, memo: "memo".into(), data: vec![1, 2], flags: 0 , terms: 0 })
+}
+
+fn own(account: Account) -> Addr {
+    Addr::own(account)
+}
+
+fn mine_of(emitted: &[(Audience, Event)], reader: Account) -> Vec<Event> {
+    emitted.iter().filter(|(audience, _)| audience.includes(Some(reader))).map(|(_, e)| e.clone()).collect()
+}
+
+#[test]
+fn a_memo_is_at_most_80_bytes_and_data_at_most_256_of_pjson() {
+    let (mut l, t) = world();
+    let with = |memo: &str, data: Vec<u8>| Action::Transfer {
+        token: t,
+        from: own(ALICE),
+        to: own(BOB),
+        amount: 1,
+        memo: memo.into(),
+        data,
+        flags: 0, terms: 0 };
+    // 80 bytes, which is fewer than 80 characters of this text.
+    let text = "é".repeat(40);
+    assert_eq!(text.len(), 80);
+    l.push(ALICE, &with(&text, Vec::new())).unwrap();
+    assert_eq!(l.push(ALICE, &with(&"é".repeat(41), Vec::new())), Err(Error::MemoTooLong));
+    l.push(ALICE, &with("", vec![5; 256])).unwrap();
+    assert_eq!(l.push(ALICE, &with("", vec![5; 257])), Err(Error::DataTooLong));
+    // The model's "not pjson" starts with 0xff.
+    assert_eq!(l.push(ALICE, &with("", vec![0xff, 1])), Err(Error::BadData));
+    l.check(t);
+}
+
+#[test]
+fn icons_and_the_system_token() {
+    let mut l = ledger();
+    let t = token(&mut l, ALICE, 0);
+    let icon = |hash: u8| Action::SetIcon { token: t, hash: [hash; 32], kind: IconType::Png };
+    assert_eq!(l.push(BOB, &icon(1)), Err(Error::NotOwner));
+    assert_eq!(l.push(ALICE, &icon(9)), Err(Error::IconMissing));
+    assert_eq!(l.push(ALICE, &icon(3)), Err(Error::IconTooLarge));
+    l.push(ALICE, &icon(2)).unwrap();
+    assert_eq!(l.icon(t), Some([2; 32]));
+    l.push(ALICE, &Action::RemoveIcon { token: t }).unwrap();
+    assert_eq!(l.push(ALICE, &Action::RemoveIcon { token: t }), Err(Error::NoIcon));
+}
+
+#[test]
+fn packed_events_carry_their_readers_and_read_back() {
+    let (mut l, t) = world();
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 30).unwrap();
+    send(&mut l, ALICE, t, own(ALICE), Addr::escrow(VSERVER, CAROL, FUEL), 3).unwrap();
+    let emitted = l.take_events();
+    assert!(emitted.len() >= 6);
+    for (audience, event) in &emitted {
+        let packed = events::pack(audience, event);
+        let (read_audience, body) = events::unpack(&packed).expect("it unpacks");
+        assert_eq!(&read_audience, audience);
+        let (service, read) = events::unpack_body(body).expect("the body reads");
+        assert_eq!((service, &read), (0, event));
+        assert_eq!(Event::from_data(event.index(), &event.data()).as_ref(), Some(event));
+        // One byte more or less is not that event.
+        let data = event.data();
+        assert_eq!(Event::from_data(event.index(), &data[..data.len() - 1]), None);
+        let mut longer = data.clone();
+        longer.push(0);
+        assert_eq!(Event::from_data(event.index(), &longer), None);
+    }
+    // A movement is for the accounts of both addresses, and nobody else.
+    let fuel = emitted.iter().rev().find(|(_, e)| matches!(e, Event::Transferred { .. })).unwrap();
+    assert_eq!(fuel.0, Audience::of(&[ALICE, CAROL, VSERVER]));
+    // The largest event fits what a node carries.
+    let largest = Event::Transferred {
+        token: t,
+        from: Addr::tagged(1, 2, 3, u128::MAX),
+        from_terms: u8::MAX,
+        to: Addr::tagged(4, 5, 6, u128::MAX),
+        to_terms: u8::MAX,
+        amount: u64::MAX,
+        flags: flag::ALL,
+        memo: "é".repeat(40),
+        data: vec![7; 256],
+        by: u64::MAX,
+    };
+    assert!(largest.data().len() <= events::MAX_EVENT_DATA, "{} bytes", largest.data().len());
+}
+
+#[test]
+fn a_tokens_symbol_is_what_the_symbol_service_says_and_everybody_is_told() {
+    let (mut l, t) = world();
+    let cfe = 0xCFE;
+    // Nobody else names a token: not its owner, not this service.
+    for sender in [ALICE, BOB, SERVICE] {
+        assert_eq!(l.push(sender, &Action::SetSymbol { token: t, symbol: cfe }), Err(Error::Unauthorized));
+    }
+    assert_eq!(l.push(SYMBOLS, &Action::SetSymbol { token: 99, symbol: cfe }), Err(Error::TokenNotFound));
+    l.take_events();
+
+    // A reader who holds the token, and one who is not signed in and
+    // watches it, both follow.
+    let mut holder = snapshot(&l, ALICE, 0, &BTreeSet::new());
+    let mut public = snapshot(&l, 0, 0, &BTreeSet::from([t]));
+    assert_eq!(holder.tokens[&t].symbol, 0);
+
+    l.push(SYMBOLS, &Action::SetSymbol { token: t, symbol: cfe }).unwrap();
+    assert_eq!(l.token(t).unwrap().symbol, cfe);
+    let emitted = l.take_events();
+    assert_eq!(emitted, vec![(Audience::Public, Event::SymbolSet { token: t, symbol: cfe })]);
+    for view in [&mut holder, &mut public] {
+        deliver(view, 1, &emitted, &l);
+        assert_eq!(view.tokens[&t].symbol, cfe);
+        assert_eq!(*view, View { since: view.since, moves: view.moves, ..snapshot(&l, view.me, 1, &view.watched) });
+    }
+
+    // Saying the same again changes nothing and tells nobody.
+    l.push(SYMBOLS, &Action::SetSymbol { token: t, symbol: cfe }).unwrap();
+    assert!(l.take_events().is_empty());
+
+    // Taken off: the token is known by its number again.
+    l.push(SYMBOLS, &Action::SetSymbol { token: t, symbol: 0 }).unwrap();
+    let emitted = l.take_events();
+    assert_eq!(emitted, vec![(Audience::Public, Event::SymbolSet { token: t, symbol: 0 })]);
+    deliver(&mut holder, 2, &emitted, &l);
+    assert_eq!(holder.tokens[&t].symbol, 0);
+    l.check(t);
+}
+
+#[test]
+fn a_view_takes_the_blocks_after_the_one_it_was_read_at_each_in_as_many_parts_as_it_comes() {
+    let mut l = ledger();
+    let t = token(&mut l, ALICE, 100);
+    l.take_events();
+    // Read at block 5: that block is in it whole.
+    let mut bob = snapshot(&l, BOB, 5, &BTreeSet::new());
+    assert!(!bob.takes(4) && !bob.takes(5), "a view takes events of the block it was read at");
+    assert!(bob.takes(6));
+    // Two transfers to bob in block 6, sent as two parts.
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 3).unwrap();
+    let first = l.take_events();
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 4).unwrap();
+    let second = l.take_events();
+    let mine = |emitted: &[(Audience, Event)]| -> Vec<Event> {
+        emitted.iter().filter(|(audience, _)| audience.includes(Some(BOB))).map(|(_, e)| e.clone()).collect()
+    };
+    assert!(bob.apply_block(6, &mine(&first)));
+    // The view has come to block 6, and the block's next part is still taken.
+    assert_eq!(bob.block, 6);
+    assert!(bob.takes(6), "the second part of a block is refused");
+    assert!(bob.apply_block(6, &mine(&second)));
+    for id in bob.missing_tokens() {
+        bob.supply_token(id, read_token(&l, id).unwrap());
+    }
+    // Two movements named bob; a view read afresh has taken none.
+    assert_eq!(bob.moves, 2);
+    assert_eq!(bob, View { since: 5, moves: 2, ..snapshot(&l, BOB, 6, &BTreeSet::new()) });
+    // Held as bytes between parts, it still knows where it was read.
+    let held = View::from_bytes(&bob.to_bytes()).unwrap();
+    assert_eq!(held, bob);
+    assert!(!held.takes(5) && held.takes(6) && held.takes(7));
+    // On to block 7: nothing more of block 6 is taken.
+    assert!(bob.apply_block(7, &[]));
+    assert!(!bob.takes(6) && bob.takes(7) && bob.takes(8));
+}
+
+#[test]
+fn a_view_counts_every_movement_that_names_its_reader_whatever_it_changes() {
+    let (mut l, t) = world();
+    l.push(EXCHANGE, &Action::SetOffer { token: t, kind: SAVINGS, terms: Some(EXCHANGE_TERMS) }).unwrap();
+    // Bob accepts the token and deposits 20 with the exchange.
+    l.push(BOB, &Action::SetState { token: t, state: State::Accept }).unwrap();
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 50).unwrap();
+    send(&mut l, BOB, t, own(BOB), Addr::escrow(EXCHANGE, BOB, TRADING), 20).unwrap();
+    l.take_events();
+
+    let mine = |who: Account, emitted: &[(Audience, Event)]| -> Vec<Event> {
+        emitted.iter().filter(|(audience, _)| audience.includes(Some(who))).map(|(_, e)| e.clone()).collect()
+    };
+    let mut exchange = snapshot(&l, EXCHANGE, 5, &BTreeSet::new());
+    let mut bob = snapshot(&l, BOB, 5, &BTreeSet::new());
+    let mut carol = snapshot(&l, CAROL, 5, &BTreeSet::new());
+    assert_eq!((exchange.moves, bob.moves), (0, 0));
+
+    // The exchange moves 5 of what it holds for bob from one of its
+    // holdings to another. For the exchange no figure changes: it holds
+    // 20 for others before and after. It is a movement all the same, and
+    // an entry in the history of both.
+    let shown = |view: &View| {
+        let h = view.holding(t);
+        (h.own, h.held_for_others, h.held_for_me)
+    };
+    let before = shown(&exchange);
+    send(&mut l, EXCHANGE, t, Addr::escrow(EXCHANGE, BOB, TRADING), Addr::escrow(EXCHANGE, BOB, SAVINGS), 5).unwrap();
+    let moved = l.take_events();
+    assert!(exchange.apply_block(6, &mine(EXCHANGE, &moved)));
+    assert!(bob.apply_block(6, &mine(BOB, &moved)));
+    assert!(carol.apply_block(6, &mine(CAROL, &moved)));
+    assert_eq!(shown(&exchange), before, "the exchange's figures moved");
+    assert_eq!((exchange.moves, bob.moves, carol.moves), (1, 1, 0));
+
+    // A setting is not a movement.
+    l.push(BOB, &Action::SetState { token: t, state: State::Ask }).unwrap();
+    let set = l.take_events();
+    assert!(bob.apply_block(7, &mine(BOB, &set)));
+    assert_eq!(bob.moves, 1);
+
+    // The count is kept with the view between calls, and starts again
+    // with a view read anew.
+    assert_eq!(View::from_bytes(&bob.to_bytes()).unwrap().moves, 1);
+    assert_eq!(snapshot(&l, BOB, 7, &BTreeSet::new()).moves, 0);
+    l.check(t);
+}
+
+#[test]
+fn a_state_is_the_accounts_own_and_is_told_to_it_alone() {
+    let (mut l, t) = world();
+    l.take_events();
+    l.push(BOB, &Action::SetState { token: t, state: State::Reject }).unwrap();
+    assert_eq!(
+        l.take_events(),
+        vec![(Audience::of(&[BOB]), Event::StateSet { account: BOB, token: t, state: State::Reject })]
+    );
+    // It is the arrival bits of the account's own address, and a row
+    // with nothing but a state in it is kept.
+    assert_eq!(l.row(t, &own(BOB)).unwrap(), crate::ledger::Row { amount: 0, terms: terms::OWN | terms::REFUSES, orders: 0 });
+    // The same again: nothing changes, nobody is told.
+    l.push(BOB, &Action::SetState { token: t, state: State::Reject }).unwrap();
+    assert!(l.take_events().is_empty());
+    // Back to ask: the row has nothing in it and stays, as the record
+    // that bob accepted the token.
+    l.push(BOB, &Action::SetState { token: t, state: State::Ask }).unwrap();
+    assert_eq!(l.row(t, &own(BOB)), Some(crate::ledger::Row::own()));
+    // A state is set on a balance, which an account that has not accepted
+    // the token has not.
+    assert_eq!(l.push(BOB, &Action::SetState { token: 99, state: State::Accept }), Err(Error::TokenNotFound));
+    let other = token(&mut l, ALICE, 0);
+    assert_eq!(l.push(BOB, &Action::SetState { token: other, state: State::Accept }), Err(Error::NotAccepted));
+    l.check(t);
+}
+
+#[test]
+fn a_view_sums_what_its_reader_holds_and_what_is_held_for_it_from_the_rows() {
+    let (mut l, t) = world();
+    l.push(BOB, &Action::SetState { token: t, state: State::Accept }).unwrap();
+    send(&mut l, ALICE, t, own(ALICE), own(BOB), 50).unwrap();
+    send(&mut l, BOB, t, own(BOB), Addr::escrow(EXCHANGE, BOB, TRADING), 20).unwrap();
+    send(&mut l, BOB, t, own(BOB), Addr::escrow(VSERVER, BOB, FUEL), 5).unwrap();
+    send(&mut l, BOB, t, own(BOB), own(CAROL), 4).unwrap(); // waits: bob holds it for carol
+    let bob = snapshot(&l, BOB, 1, &BTreeSet::new()).holding(t);
+    // Fuel is held for bob and he cannot withdraw it: not in "for me".
+    assert_eq!((bob.own, bob.held_for_others, bob.held_for_me, bob.state), (21, 4, 20, State::Accept));
+    let exchange = snapshot(&l, EXCHANGE, 1, &BTreeSet::new()).holding(t);
+    assert_eq!((exchange.own, exchange.held_for_others, exchange.held_for_me), (0, 20, 0));
+    let carol = snapshot(&l, CAROL, 1, &BTreeSet::new()).holding(t);
+    assert_eq!((carol.own, carol.held_for_others, carol.held_for_me), (0, 0, 4));
+}
+
+#[test]
+fn a_view_that_holds_part_of_a_list_takes_the_events_inside_it_and_leaves_the_rest() {
+    let mut l = ledger();
+    // Four tokens of alice's. Bob accepts the first, the third and the
+    // fourth and has some of each; of the second he has nothing and has
+    // said nothing. (Alice accepts the fourth, to be paid back in it.)
+    let tokens: Vec<Tid> = (0..4).map(|_| token(&mut l, ALICE, 1000)).collect();
+    for t in [tokens[0], tokens[2], tokens[3]] {
+        l.push(BOB, &Action::Accept { token: t }).unwrap();
+        l.push(BOB, &Action::SetState { token: t, state: State::Accept }).unwrap();
+        send(&mut l, ALICE, t, own(ALICE), own(BOB), 10).unwrap();
+    }
+    l.push(ALICE, &Action::SetState { token: tokens[3], state: State::Accept }).unwrap();
+    l.take_events();
+    let settle = |view: &mut View, l: &MemLedger| {
+        for id in view.missing_tokens() {
+            view.supply_token(id, read_token(l, id).unwrap());
+        }
+    };
+
+    // Pages of two: bob's balances in the first and the third token, and
+    // the view knows it holds his rows through the third.
+    let mut bob = snapshot_first(&l, BOB, 1, &BTreeSet::new(), 2);
+    assert_eq!(bob.holdings().keys().copied().collect::<Vec<_>>(), vec![tokens[0], tokens[2]]);
+    assert_eq!(bob.reach.mine, Some(mine_key(tokens[2], &own(BOB))));
+    // One that reads a hundred rows holds all three and says so.
+    let whole = snapshot(&l, BOB, 1, &BTreeSet::new());
+    assert_eq!((whole.holdings().len(), whole.reach), (3, Reach::default()));
+
+    // A payment in a token the view holds: applied.
+    send(&mut l, ALICE, tokens[0], own(ALICE), own(BOB), 5).unwrap();
+    // One in a token inside what it holds, of which bob had nothing: it
+    // had nothing, so this is all of it. (It waits: bob asks for this
+    // token.)
+    send(&mut l, ALICE, tokens[1], own(ALICE), own(BOB), 7).unwrap();
+    // One in the fourth token, past what it holds: nothing here changes,
+    // though it is a movement of bob's all the same.
+    send(&mut l, ALICE, tokens[3], own(ALICE), own(BOB), 9).unwrap();
+    assert!(bob.apply_block(2, &mine_of(&l.take_events(), BOB)));
+    settle(&mut bob, &l);
+    assert_eq!(bob.holding(tokens[0]).own, 15);
+    assert_eq!(bob.holding(tokens[1]).held_for_me, 7);
+    assert!(!bob.holdings().contains_key(&tokens[3]));
+    assert_eq!(bob.moves, 3);
+    assert_eq!(bob, View { since: 1, moves: 3, ..snapshot_within(&l, BOB, 2, &BTreeSet::new(), &bob.reach) });
+
+    // Out of the fourth token and gone: the view never held it and is
+    // not told it missed anything.
+    send(&mut l, BOB, tokens[3], own(BOB), own(ALICE), 19).unwrap();
+    assert!(bob.apply_block(3, &mine_of(&l.take_events(), BOB)));
+    assert_eq!(bob, View { since: 1, moves: 4, ..snapshot_within(&l, BOB, 3, &BTreeSet::new(), &bob.reach) });
+
+    // The list of what an account holds for others has its own reach.
+    // Alice sent carol three transfers that wait; a view of alice's with
+    // pages of two holds the first two of them.
+    for t in &tokens[..3] {
+        send(&mut l, ALICE, *t, own(ALICE), own(CAROL), 1).unwrap();
+        // (Carol accepts each token, to take what waits for her.)
+        l.push(CAROL, &Action::Accept { token: *t }).unwrap();
+    }
+    l.take_events();
+    let mut alice = snapshot_first(&l, ALICE, 3, &BTreeSet::new(), 2);
+    let held: Vec<_> = alice.escrows().map(|(key, _)| *key).collect();
+    assert_eq!(held.len(), 2);
+    assert_eq!(alice.reach.held, Some(crate::ledger::held_key(held[1].0, &held[1].1)));
+    // Carol takes the third, which that view does not hold, then the
+    // first, which it does: that one goes.
+    let waiting = |l: &MemLedger, t: Tid| {
+        l.state.rows.keys().find(|key| key.0 == t && key.1.is_pending() && key.1.beneficiary == CAROL).unwrap().1
+    };
+    let third = waiting(&l, tokens[2]);
+    send(&mut l, CAROL, tokens[2], third, own(CAROL), 1).unwrap();
+    let first = waiting(&l, tokens[0]);
+    send(&mut l, CAROL, tokens[0], first, own(CAROL), 1).unwrap();
+    assert!(alice.apply_block(4, &mine_of(&l.take_events(), ALICE)), "an event past the view's reach was taken for a gap");
+    assert_eq!(alice.escrows().count(), 1);
+    assert_eq!(alice, View { since: 3, moves: 2, ..snapshot_within(&l, ALICE, 4, &BTreeSet::new(), &alice.reach) });
+    // Held as bytes, it still knows how far it reaches.
+    assert_eq!(View::from_bytes(&alice.to_bytes()).unwrap(), alice);
+}
+
+/// THE TOKENS AN ACCOUNT ISSUES are a list by issuer, written once when
+/// each is created, read a page at a time; and the accounts that hold a
+/// token whose issuer sees all are a list by token.
+#[test]
+fn the_tokens_an_account_issues_are_listed_from_their_creation() {
+    let mut l = ledger();
+    let mine: Vec<Tid> = (0..5).map(|i| token(&mut l, if i % 2 == 0 { ALICE } else { BOB }, 0)).collect();
+    let numbers = |l: &MemLedger, account: Account, slice: &Slice<Tid>| {
+        let page = l.issued_by(account, slice);
+        (page.rows.iter().map(|row| row.0).collect::<Vec<_>>(), page.more)
+    };
+    assert_eq!(numbers(&l, ALICE, &Slice::first(100)), (vec![mine[0], mine[2], mine[4]], false));
+    assert_eq!(numbers(&l, BOB, &Slice::first(1)), (vec![mine[1]], true));
+    assert_eq!(numbers(&l, ALICE, &Slice::after(mine[0], 1)), (vec![mine[2]], true));
+    let last = Slice { from: Bound::Unbounded, to: Bound::Unbounded, limit: 2, from_end: true };
+    assert_eq!(numbers(&l, ALICE, &last), (vec![mine[2], mine[4]], true));
+    assert_eq!(numbers(&l, CAROL, &Slice::first(100)), (vec![], false));
+    // Holders, of a token whose issuer sees all; of another, nobody.
+    let seen = l.push(ALICE, &Action::Create { precision: 0, max_issued: 5, flags: token_flag::ISSUER_SEES_ALL, may_proxy: 0 }).unwrap().unwrap();
+    for account in [CAROL, BOB] {
+        l.push(account, &Action::Accept { token: seen }).unwrap();
+        l.push(account, &Action::Accept { token: mine[0] }).unwrap();
+    }
+    let holders = |l: &MemLedger, token: Tid| l.holders_of(token, &Slice::first(100)).rows.iter().map(|row| row.0).collect::<Vec<_>>();
+    assert_eq!(holders(&l, seen), vec![ALICE, BOB, CAROL]);
+    assert_eq!(holders(&l, mine[0]), Vec::<Account>::new());
+}
+
+// ---- the invariant ----
+
+/// Gives a view the events of one block that its reader may read, through
+/// their bytes, as a node would.
+fn deliver(view: &mut View, block: u32, emitted: &[(Audience, Event)], l: &MemLedger) {
+    let reader = (view.me != 0).then_some(view.me);
+    let received: Vec<Event> = emitted
+        .iter()
+        .filter(|(audience, _)| audience.includes(reader))
+        .map(|(audience, event)| {
+            let packed = events::pack(audience, event);
+            let (_, body) = events::unpack(&packed).unwrap();
+            events::unpack_body(body).unwrap().1
+        })
+        .collect();
+    // As a node sends them: in parts, a transaction at a time, while the
+    // block is being built. Where the cut falls differs from block to
+    // block and from reader to reader; a part may be empty.
+    let cut = (block as usize * 7 + view.me as usize) % (received.len() + 1);
+    for part in [&received[..cut], &received[cut..]] {
+        assert!(view.takes(block), "{} does not take a part of block {block}", view.me);
+        assert!(view.apply_block(block, part), "{} was sent an event it could not apply", view.me);
+    }
+    assert!(!view.takes(block - 1), "{} takes a block it has gone past", view.me);
+    for id in view.missing_tokens() {
+        // (A row of a cancelled token whose record was swept mentions a
+        // token there is no longer anything to read of.)
+        if let Some(info) = read_token(l, id) {
+            view.supply_token(id, info);
+        }
+    }
+}
+
+fn run(seed: u64, blocks: u32, counts: &mut std::collections::BTreeMap<String, usize>) -> usize {
+    let mut r = Rng(seed);
+    let mut l = ledger();
+    // EVERY USER'S ACCOUNT IS A SERVICE that answers for the tokens it
+    // issues (`fuzz::handler`), and one of the tokens may be proxied in
+    // every way, and proxies transfers from the start.
+    for user in USERS {
+        l.issuer_services.insert(user, handler());
+    }
+    let proxied = l
+        .push(CAROL, &Action::Create { precision: 2, max_issued: 1_000_000, flags: token_flag::ISSUER_SEES_ALL, may_proxy: proxy::ALL })
+        .unwrap()
+        .unwrap();
+    l.push(CAROL, &Action::Mint { token: proxied, amount: 500, memo: "m".into() }).unwrap();
+    let mut tokens = vec![token(&mut l, ALICE, 500), token(&mut l, BOB, 500), token(&mut l, ALICE, 500), proxied];
+    for t in tokens.clone() {
+        for trustee in [EXCHANGE, VSERVER] {
+            l.push(trustee, &Action::Accept { token: t }).unwrap();
+        }
+        // The users accept it, and two of them let payments land.
+        for user in USERS {
+            l.push(user, &Action::Accept { token: t }).unwrap();
+        }
+        for user in [BOB, CAROL] {
+            l.push(user, &Action::SetState { token: t, state: State::Accept }).unwrap();
+        }
+        l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(EXCHANGE_TERMS) }).unwrap();
+        l.push(VSERVER, &Action::SetOffer { token: t, kind: FUEL, terms: Some(FUEL_TERMS) }).unwrap();
+    }
+    l.push(CAROL, &Action::SetProxies { token: proxied, proxies: proxy::TRANSFER }).unwrap();
+    l.take_events();
+
+    // Each account, twice (one also watching a token it may not hold),
+    // the two services, and a reader who is not signed in.
+    let mut views: Vec<View> = Vec::new();
+    for user in USERS {
+        views.push(snapshot(&l, user, 0, &BTreeSet::new()));
+        views.push(snapshot(&l, user, 0, &BTreeSet::from([tokens[1]])));
+    }
+    views.push(snapshot(&l, EXCHANGE, 0, &BTreeSet::new()));
+    views.push(snapshot(&l, VSERVER, 0, &BTreeSet::new()));
+    views.push(snapshot(&l, 0, 0, &tokens.iter().copied().collect()));
+    views.push(snapshot(&l, 0, 0, &BTreeSet::new()));
+
+    let mut accepted = 0;
+    for block in 1..=blocks {
+        for _ in 0..=r.below(4) {
+            let (sender, action) = match (r.below(3) != 0).then(|| likely_action(&mut r, &CAST, &l)).flatten() {
+                Some(chosen) => chosen,
+                None => random_action(&mut r, &CAST, &tokens),
+            };
+            if let Ok(done) = l.push(sender, &action) {
+                accepted += 1;
+                let name = format!("{action:?}");
+                *counts.entry(name.split([' ', '{']).next().unwrap().to_string()).or_default() += 1;
+                if let Some(id) = done {
+                    if tokens.len() < 7 {
+                        tokens.push(id);
+                    }
+                }
+            }
+        }
+        let emitted = l.take_events();
+        *counts.entry("asked".to_string()).or_default() += std::mem::take(&mut l.asked).len();
+
+        for (audience, event) in &emitted {
+            match event {
+                Event::Swept { .. } => *counts.entry("swept".to_string()).or_default() += 1,
+                Event::TokenRemoved { .. } => *counts.entry("removed".to_string()).or_default() += 1,
+                _ => {}
+            }
+            match audience {
+                Audience::Public => assert!(event.parties().is_empty(), "{event:?} is public"),
+                Audience::Accounts(readers) => {
+                    assert!(!readers.is_empty(), "{event:?} is to nobody");
+                    assert!(readers.len() <= 64);
+                    // The readers of an event are exactly the accounts
+                    // it is about.
+                    let parties = event.parties();
+                    for reader in readers {
+                        // (And, for a transfer, the issuer of a token
+                        // that lets its issuer see all.)
+                        let sees = matches!(event, Event::Transferred { token, .. } if {
+                            l.token(*token).is_some_and(|t| t.issuer == *reader && t.flags & token_flag::ISSUER_SEES_ALL != 0)
+                        });
+                        assert!(parties.contains(reader) || sees, "{event:?} to {reader}");
+                    }
+                    for party in parties {
+                        assert!(readers.contains(&party), "{event:?} not to {party}");
+                    }
+                }
+            }
+            assert!(event.data().len() <= events::MAX_EVENT_DATA);
+            assert_eq!(event.kind() == Kind::History, events::HISTORY.contains(&event.index()));
+            if let Event::Transferred { flags, .. } = event {
+                if flags & flag::BY_ISSUER != 0 {
+                    *counts.entry("by-issuer".to_string()).or_default() += 1;
+                }
+            }
+            if let Event::Transferred { from, to, .. } = event {
+                let label = match (from.is_own(), to.is_own(), to.is_pending(), from.is_pending()) {
+                    _ if from.kind == kind::UNISSUED => "minted",
+                    _ if to.kind == kind::RETIRED => "retired",
+                    (true, true, _, _) => "landed",
+                    (true, false, true, _) => "waits",
+                    (_, true, _, true) => "left-waiting",
+                    (false, true, _, _) => "withdrawn",
+                    (true, false, false, _) => "deposited",
+                    _ => "between-escrows",
+                };
+                *counts.entry(format!("moved:{label}")).or_default() += 1;
+            }
+            if let Event::OrdersSet { orders, .. } = event {
+                if *orders & orders::FROZEN != 0 {
+                    *counts.entry("frozen".to_string()).or_default() += 1;
+                }
+                if *orders & orders::PROVES != 0 {
+                    *counts.entry("ordered".to_string()).or_default() += 1;
+                }
+            }
+        }
+        // Every merkle event is of a transfer that happened in this block.
+        for proof in std::mem::take(&mut l.proofs) {
+            assert!(emitted.iter().any(|(_, e)| matches!(e, Event::Transferred { token, from, to, amount, .. }
+                if (*token, *from, *to, *amount) == (proof.0, proof.1, proof.2, proof.3))));
+            *counts.entry("proven".to_string()).or_default() += 1;
+        }
+
+        for view in &mut views {
+            deliver(view, block, &emitted, &l);
+            // The same but for the block it was read at: what the view
+            // holds, read afresh as far as the view reaches.
+            let fresh = View {
+                since: view.since,
+                moves: view.moves,
+                ..snapshot_within(&l, view.me, block, &view.watched, &view.reach)
+            };
+            assert_eq!(*view, fresh, "seed {seed} block {block} reader {}", view.me);
+            // Held as bytes between blocks, as a page holds it.
+            *view = View::from_bytes(&view.to_bytes()).expect("a view reads its own bytes");
+            assert_eq!(*view, fresh);
+        }
+        for id in &tokens {
+            l.check(*id);
+        }
+        // Readers who start now with pages of one row and of two: by now
+        // most accounts have more than that, so these views hold part of
+        // their lists and must leave the rest alone.
+        if [20, 60, 120].contains(&block) {
+            for user in USERS.into_iter().chain([EXCHANGE, VSERVER]) {
+                for limit in [1, 2] {
+                    let view = snapshot_first(&l, user, block, &BTreeSet::new(), limit);
+                    if view.reach != Reach::default() {
+                        *counts.entry("partial-views".to_string()).or_default() += 1;
+                    }
+                    views.push(view);
+                }
+            }
+        }
+    }
+    accepted
+}
+
+#[test]
+fn query_plus_events_is_the_next_query() {
+    let mut counts = std::collections::BTreeMap::new();
+    let mut accepted = 0;
+    for seed in 1..=400 {
+        accepted += run(seed * 0x9E37_79B9_7F4A_7C15, 200, &mut counts);
+    }
+    // The sequences must actually do things, not only be refused: every
+    // kind of action has to have succeeded many times, and funds have to
+    // have moved in every way they can.
+    assert!(accepted > 20_000, "only {accepted} actions were accepted");
+    for kind in [
+        "Create", "Mint", "Burn", "Transfer", "SetState", "SetOffer", "SetTokenConf", "SetIcon", "RemoveIcon",
+        "SetSymbol", "Freeze", "SetOrder", "Accept", "SetHolder", "SetProxies", "GiveUpProxy", "BaseTransfer",
+        "BaseSetOrder", "BaseSetOffer", "IssuerEvent", "Cancel", "Sweep",
+    ] {
+        let n = counts.get(kind).copied().unwrap_or(0);
+        assert!(n >= 20, "{kind} succeeded only {n} times: {counts:?}");
+    }
+    // And many of the views held only part of what their reader had.
+    let partial = counts.get("partial-views").copied().unwrap_or(0);
+    assert!(partial >= 2_000, "only {partial} views held part of a list: {counts:?}");
+    let removed = counts.get("removed").copied().unwrap_or(0);
+    assert!(removed >= 20, "only {removed} records were swept: {counts:?}");
+    for what in ["frozen", "ordered", "proven", "by-issuer", "asked", "swept"] {
+        let n = counts.get(what).copied().unwrap_or(0);
+        assert!(n >= 100, "{what} only {n} times: {counts:?}");
+    }
+    for way in ["minted", "retired", "landed", "waits", "left-waiting", "withdrawn", "deposited", "between-escrows"] {
+        let n = counts.get(&format!("moved:{way}")).copied().unwrap_or(0);
+        assert!(n >= 300, "funds {way} only {n} times: {counts:?}");
+    }
+}

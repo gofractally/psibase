@@ -16,24 +16,24 @@ const note = (n: object) => toB64Url(new TextEncoder().encode(JSON.stringify(n))
 
 describe("the note that an account was chosen for an app", () => {
     const now = 1_800_000_000_000;
-    const good = { v: 1, app: "tokens2", account: "alice", at: now - 5_000 };
+    const good = { v: 1, app: "tokens", account: "alice", at: now - 5_000 };
     it("stands for that app and that account, for two minutes", () => {
-        expect(stands(readChosen(note(good)), "tokens2", "alice", now)).toBe(true);
-        expect(stands(readChosen(note({ ...good, at: now - 120_000 })), "tokens2", "alice", now)).toBe(true);
+        expect(stands(readChosen(note(good)), "tokens", "alice", now)).toBe(true);
+        expect(stands(readChosen(note({ ...good, at: now - 120_000 })), "tokens", "alice", now)).toBe(true);
     });
     it("does not stand when it is absent, for another app, for another account, too old, or from the future", () => {
-        expect(stands(readChosen(undefined), "tokens2", "alice", now)).toBe(false);
+        expect(stands(readChosen(undefined), "tokens", "alice", now)).toBe(false);
         expect(stands(readChosen(note(good)), "exchange", "alice", now)).toBe(false);
-        expect(stands(readChosen(note(good)), "tokens2", "bob", now)).toBe(false);
-        expect(stands(readChosen(note({ ...good, at: now - 120_001 })), "tokens2", "alice", now)).toBe(false);
-        expect(stands(readChosen(note({ ...good, at: now + 1 })), "tokens2", "alice", now)).toBe(false);
+        expect(stands(readChosen(note(good)), "tokens", "bob", now)).toBe(false);
+        expect(stands(readChosen(note({ ...good, at: now - 120_001 })), "tokens", "alice", now)).toBe(false);
+        expect(stands(readChosen(note({ ...good, at: now + 1 })), "tokens", "alice", now)).toBe(false);
     });
     it("is not read when it is not one", () => {
         expect(readChosen("")).toBeUndefined();
         expect(readChosen("not base64 !")).toBeUndefined();
         expect(readChosen(note({ ...good, v: 2 }))).toBeUndefined();
-        expect(readChosen(note({ v: 1, app: "tokens2", at: now }))).toBeUndefined();
-        expect(readChosen(note({ v: 1, app: "tokens2", account: "alice", at: "now" }))).toBeUndefined();
+        expect(readChosen(note({ v: 1, app: "tokens", at: now }))).toBeUndefined();
+        expect(readChosen(note({ v: 1, app: "tokens", account: "alice", at: "now" }))).toBeUndefined();
         expect(readChosen(toB64Url(new TextEncoder().encode("[1]")))).toBeUndefined();
     });
 });

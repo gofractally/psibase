@@ -15,7 +15,7 @@
 //! here until Rust declares it.
 #![allow(non_upper_case_globals)]
 
-use psibase::services::tokens::{Decimal, Precision, Quantity};
+use psibase::services::token_types::{Decimal, Precision, Quantity};
 use psibase::*;
 use psio::pssz::schema_ir::{self, schema_for, AnyType, AnyValue as V, ToPsszSchema};
 use std::collections::BTreeSet;
@@ -725,7 +725,7 @@ fn rust_and_cpp_declare_the_same_services() {
     arguments!(sites: storeSys);
     arguments!(producers: setProducers);
     arguments!(http_server: registerServer);
-    arguments!(tokens: credit, recall);
+    arguments!(tokens: transfer, setOrder);
     arguments!(nft: mint);
     arguments!(x_proxy: onError);
     arguments!(x_peers: errP2P);

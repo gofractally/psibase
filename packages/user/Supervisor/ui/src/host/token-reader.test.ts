@@ -9,11 +9,11 @@ import { readIdentity } from "./token-reader";
 const CHAIN = "00000002FB957AC2042A1865BF8B492EBECBBEF8CF4927442928319D4203B57E";
 const KEY = Buffer.alloc(32, 7).toString("base64url");
 const jwt = (sub: string) => `${Buffer.from('{"typ":"JWT"}').toString("base64url")}.${Buffer.from(JSON.stringify({ sub, aud: "psibase.localhost" })).toString("base64url")}.c2ln`;
-/** A store as the legacy path leaves it for alice at tokens2, with what a test changes. */
+/** A store as the legacy path leaves it for alice at tokens, with what a test changes. */
 const made = async (change: { user?: Uint8Array; token?: Uint8Array; tokenFor?: string; app?: string } = {}) => {
     const w = await writer(KEY);
-    const userName = `${CHAIN}:non-trx:host:logged_in_user:${change.app ?? "tokens2"}`;
-    const tokenName = `${CHAIN}:non-trx:host:query_tokens-${change.tokenFor ?? "alice"}:${change.app ?? "tokens2"}`;
+    const userName = `${CHAIN}:non-trx:host:logged_in_user:${change.app ?? "tokens"}`;
+    const tokenName = `${CHAIN}:non-trx:host:query_tokens-${change.tokenFor ?? "alice"}:${change.app ?? "tokens"}`;
     const [un, uv] = await w.seal(userName, change.user ?? text.encode("alice"));
     const [tn, tv] = await w.seal(tokenName, change.token ?? text.encode(jwt("alice")));
     return { local: { [un]: uv, [tn]: tv } as Record<string, string>, un, tn, w, userName, tokenName };
@@ -39,7 +39,7 @@ describe("the direct reader answers what the legacy path wrote", () => {
     });
     it("answers { user, token } for a store made the same way", async () => {
         const { local } = await made();
-        const read = await readIdentity("tokens2", "alice", CHAIN, stores({ local, clientKey: KEY }).env);
+        const read = await readIdentity("tokens", "alice", CHAIN, stores({ local, clientKey: KEY }).env);
         expect(read).toEqual({ ok: true, identity: { user: "alice", token: jwt("alice") } });
     });
 });
@@ -68,9 +68,9 @@ describe("the direct reader is read-only in fact", () => {
     it("keeps nothing between calls: a record that is gone is not answered from memory", async () => {
         const { local, tn } = await made();
         const s = stores({ local, clientKey: KEY });
-        expect((await readIdentity("tokens2", "alice", CHAIN, s.env)).ok).toBe(true);
+        expect((await readIdentity("tokens", "alice", CHAIN, s.env)).ok).toBe(true);
         delete local[tn];
-        expect(await why(readIdentity("tokens2", "alice", CHAIN, s.env))).toMatch(/no record of a token/);
+        expect(await why(readIdentity("tokens", "alice", CHAIN, s.env))).toMatch(/no record of a token/);
     });
     it("derives keys that cannot be exported", async () => {
         const derived: CryptoKey[] = [];
@@ -86,7 +86,7 @@ describe("the direct reader is read-only in fact", () => {
         });
         const { local } = await made();
         const { env } = stores({ local, clientKey: KEY });
-        expect((await readIdentity("tokens2", "alice", CHAIN, { ...env, subtle: watching })).ok).toBe(true);
+        expect((await readIdentity("tokens", "alice", CHAIN, { ...env, subtle: watching })).ok).toBe(true);
         expect(derived.map((k) => [k.algorithm.name, k.extractable, k.usages])).toEqual([
             ["HMAC", false, ["sign"]],
             ["AES-GCM", false, ["decrypt"]],
@@ -96,7 +96,7 @@ describe("the direct reader is read-only in fact", () => {
 });
 
 describe("the direct reader fails closed", () => {
-    const fails = async (options: Parameters<typeof stores>[0], pattern: RegExp, app = "tokens2", user = "alice", chain = CHAIN) => {
+    const fails = async (options: Parameters<typeof stores>[0], pattern: RegExp, app = "tokens", user = "alice", chain = CHAIN) => {
         const { env, trace } = stores(options);
         expect(await why(readIdentity(app, user, chain, env))).toMatch(pattern);
         return trace;
@@ -163,12 +163,12 @@ describe("the direct reader fails closed", () => {
     it("a record moved under another name (the name is the associated data)", async () => {
         // bob's token, valid in itself, put where alice's is looked for.
         const m = await made();
-        const [, bobs] = await m.w.seal(`${CHAIN}:non-trx:host:query_tokens-bob:tokens2`, text.encode(jwt("alice")));
+        const [, bobs] = await m.w.seal(`${CHAIN}:non-trx:host:query_tokens-bob:tokens`, text.encode(jwt("alice")));
         m.local[m.tn] = bobs;
         await fails({ local: m.local, clientKey: KEY }, /token does not open/);
     });
     it("a user that is not the one the frame's page is entered as", async () => {
-        // The store says bob is at tokens2 and holds a token under alice's name too: alice is not answered.
+        // The store says bob is at tokens and holds a token under alice's name too: alice is not answered.
         const m = await made({ user: text.encode("bob") });
         await fails({ local: m.local, clientKey: KEY }, /another account/);
     });
@@ -178,7 +178,7 @@ describe("the direct reader fails closed", () => {
     });
     it("another chain", async () => {
         const { local } = await made();
-        await fails({ local, clientKey: KEY }, /no record/, "tokens2", "alice", CHAIN.toLowerCase());
+        await fails({ local, clientKey: KEY }, /no record/, "tokens", "alice", CHAIN.toLowerCase());
     });
     it("a user record that is not an account's name", async () => {
         await fails({ local: (await made({ user: new Uint8Array([0xff, 0xfe]) })).local, clientKey: KEY }, /not an account's name/);
@@ -204,13 +204,13 @@ describe("the direct reader fails closed", () => {
     it("nothing to read for (no app, nobody expected, no chain)", async () => {
         const { local } = await made();
         expect(await fails({ local, clientKey: KEY }, /nothing to read for/, "")).toEqual([]);
-        expect(await fails({ local, clientKey: KEY }, /nothing to read for/, "tokens2", "")).toEqual([]);
-        expect(await fails({ local, clientKey: KEY }, /nothing to read for/, "tokens2", "alice", "")).toEqual([]);
+        expect(await fails({ local, clientKey: KEY }, /nothing to read for/, "tokens", "")).toEqual([]);
+        expect(await fails({ local, clientKey: KEY }, /nothing to read for/, "tokens", "alice", "")).toEqual([]);
     });
     it("a store that throws", async () => {
         const { local } = await made();
         const { env } = stores({ local, clientKey: KEY });
         const throwing = { ...env, local: { getItem: () => { throw new Error("storage refused"); } } };
-        expect(await why(readIdentity("tokens2", "alice", CHAIN, throwing))).toMatch(/unexpected: storage refused/);
+        expect(await why(readIdentity("tokens", "alice", CHAIN, throwing))).toMatch(/unexpected: storage refused/);
     });
 });

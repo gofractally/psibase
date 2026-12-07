@@ -7,7 +7,7 @@ integrated. This document is not an independent audit of the Psibase runtime.
 
 ## Native token custody
 
-`packages/user/Tokens/service/src/lib.rs` and `tables.rs` implement three
+`packages/deprecated/Tokens/service/src/lib.rs` and `tables.rs` implement three
 distinct forms of native balance:
 
 * A primary balance belongs to an account and is spendable by that account.
@@ -407,7 +407,7 @@ category, not an alternate proof of deployed behavior.
 Runner results, expected WASM panic-test skips, package fingerprints and
 measured native performance belong in [VERIFICATION.md](VERIFICATION.md).
 Earlier spot-only frozen-package results do not establish that a later
-stop-capable package passed. `demo/check_live.py` separately
+stop-capable package passed. `packages/deprecated/ExchangeDemo/check_live.py` separately
 checks live native snapshots for relay products, the full active credit
 schedule, debt totals, claim arithmetic and free shared-balance sums without
 mutating economic state. It is not a substitute for the actual-chain tests'

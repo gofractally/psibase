@@ -20,7 +20,7 @@ register(
     `)}`,
 );
 
-const ORIGIN = "https://tokens2.psibase.example:8443";
+const ORIGIN = "https://tokens.psibase.example:8443";
 const SUPERVISOR = "https://supervisor.psibase.example:8443";
 const VAULT = "https://vault.psibase.example:8443";
 const SIGN_IN = `${SUPERVISOR}/sign-in.html`;
@@ -66,8 +66,8 @@ const page = async ({ whoami = [{ account: null }], session = store(), path = "/
         location: {
             origin: ORIGIN,
             protocol: "https:",
-            host: "tokens2.psibase.example:8443",
-            hostname: "tokens2.psibase.example",
+            host: "tokens.psibase.example:8443",
+            hostname: "tokens.psibase.example",
             pathname: path.split(/[?#]/)[0],
             search: path.includes("?") ? `?${path.split("?")[1].split("#")[0]}` : "",
             hash: path.includes("#") ? `#${path.split("#")[1]}` : "",
@@ -237,17 +237,17 @@ const back = encodeURIComponent("/issuer?a=1#top");
 
 test("the addresses of the rounds, for this page's own app", async () => {
     const { account } = await page();
-    assert.equal(account.links.signIn(), `${SIGN_IN}?app=tokens2&path=${back}`);
-    assert.equal(account.links.switchTo(), `${SIGN_IN}?step=account&app=tokens2&path=${back}`);
-    assert.equal(account.links.switchTo("bob"), `${SIGN_IN}?step=account&switch=bob&app=tokens2&path=${back}`);
-    assert.equal(account.links.signOut(), `${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`);
-    assert.equal(account.links.manage(), `${SIGN_IN}?step=manage&app=tokens2&path=${back}`);
-    assert.equal(account.links.profile(), "https://homepage.psibase.example:8443/?account=profile");
+    assert.equal(account.links.signIn(), `${SIGN_IN}?app=tokens&path=${back}`);
+    assert.equal(account.links.switchTo(), `${SIGN_IN}?step=account&app=tokens&path=${back}`);
+    assert.equal(account.links.switchTo("bob"), `${SIGN_IN}?step=account&switch=bob&app=tokens&path=${back}`);
+    assert.equal(account.links.signOut(), `${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F`);
+    assert.equal(account.links.manage(), `${SIGN_IN}?step=manage&app=tokens&path=${back}`);
+    assert.equal(account.links.profile(), "https://profiles.psibase.example:8443/");
     assert.equal(new URL(account.links.signIn("/a?b=c")).searchParams.get("path"), "/a?b=c");
     assert.equal(account.links.signOut.length, 0, "signing out takes no path");
     // No argument can name another app: what is given is one parameter's value.
     for (const address of [account.links.switchTo("bob&app=other"), account.links.signIn("/?app=other"), account.links.manage("/&app=other")])
-        assert.deepEqual(new URL(address).searchParams.getAll("app"), ["tokens2"]);
+        assert.deepEqual(new URL(address).searchParams.getAll("app"), ["tokens"]);
 });
 
 test("a round leaves with the request the vault's frame gives", async () => {
@@ -275,7 +275,7 @@ test("a round leaves with the request the vault's frame gives", async () => {
 
     p.answer(frame, VAULT, { v: 1, id: asked.id, type: "enter/begun", request: "abc.DEF_123~-" });
     await left;
-    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&app=tokens2&path=${back}&enter=abc.DEF_123%7E-`]]);
+    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&app=tokens&path=${back}&enter=abc.DEF_123%7E-`]]);
 });
 
 test("when the vault's frame does not answer, the round leaves without a request", async () => {
@@ -289,7 +289,7 @@ test("when the vault's frame does not answer, the round leaves without a request
     assert.deepEqual(p.went, [], "waited for");
     mock.timers.tick(1);
     await left;
-    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?app=tokens2&path=%2F`]]);
+    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?app=tokens&path=%2F`]]);
     // An answer that comes after is nothing.
     p.answer(p.frames[0], VAULT, { v: 1, id: p.frames[0].posted[0][0].id, type: "enter/begun", request: "late" });
     await settle();
@@ -305,7 +305,7 @@ test("an answer that is not a request, a policy that refuses the frame, a framed
         p.frames[0].fire("load");
         p.answer(p.frames[0], VAULT, { v: 1, id: p.frames[0].posted[0][0].id, ...data });
         await left;
-        assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&app=tokens2&path=${back}`]]);
+        assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&app=tokens&path=${back}`]]);
     }
 
     const refused = await page();
@@ -317,12 +317,12 @@ test("an answer that is not a request, a policy that refuses the frame, a framed
     assert.deepEqual(refused.went, []);
     refused.doc.fire("securitypolicyviolation", { effectiveDirective: "frame-src", blockedURI: `${VAULT}/enter.html` });
     await left;
-    assert.deepEqual(refused.went, [["assign", `${SIGN_IN}?step=account&app=tokens2&path=${back}`]]);
+    assert.deepEqual(refused.went, [["assign", `${SIGN_IN}?step=account&app=tokens&path=${back}`]]);
 
     const framed = await page({ framed: true });
     await framed.account.switchTo();
     assert.equal(framed.frames.length, 0, "the vault's frame answers a top-level page only");
-    assert.deepEqual(framed.went, [["assign", `${SIGN_IN}?step=account&app=tokens2&path=${back}`]]);
+    assert.deepEqual(framed.went, [["assign", `${SIGN_IN}?step=account&app=tokens&path=${back}`]]);
 });
 
 test("signing out asks the supervisor's frame, and visits no address for it; where the frame cannot, the sign-in page, which asks", async () => {
@@ -343,7 +343,7 @@ test("signing out asks the supervisor's frame, and visits no address for it; whe
         const out = await page();
         await out.account.signOut();
         assert.equal(out.frames.length, 0);
-        assert.deepEqual(out.went, [["assign", `${SIGN_IN}?step=account&intent=guest&app=tokens2&path=%2F`]]);
+        assert.deepEqual(out.went, [["assign", `${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F`]]);
     }
     globalThis.__plugin = undefined;
 });
@@ -353,7 +353,7 @@ test("the accounts' page leaves at once", async () => {
     const keys = await page();
     await keys.account.manage();
     assert.equal(keys.frames.length, 0);
-    assert.deepEqual(keys.went, [["assign", `${SIGN_IN}?step=manage&app=tokens2&path=${back}`]]);
+    assert.deepEqual(keys.went, [["assign", `${SIGN_IN}?step=manage&app=tokens&path=${back}`]]);
 
     const twice = await page();
     const first = twice.account.signIn();
@@ -384,7 +384,7 @@ test("a named account is switched to only on the visitor's press", async () => {
         p.frames[0].fire("load");
         p.answer(p.frames[0], VAULT, { v: 1, id: p.frames[0].posted[0][0].id, type: "enter/begun", request: "r" });
         await left;
-        assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&switch=bob&app=tokens2&path=%2F&enter=r`]]);
+        assert.deepEqual(p.went, [["assign", `${SIGN_IN}?step=account&switch=bob&app=tokens&path=%2F&enter=r`]]);
     } finally {
         if (real) Object.defineProperty(globalThis, "navigator", real);
         else delete globalThis.navigator;
@@ -431,7 +431,7 @@ quiet("the quiet entry: a browser signed in elsewhere is entered, once per tab",
     request.fire("load");
     p.answer(request, VAULT, { v: 1, id: request.posted[0][0].id, type: "enter/begun", request: "r" });
     await settle();
-    assert.deepEqual(p.went, [["replace", `${SIGN_IN}?app=tokens2&path=${encodeURIComponent("/?x=1")}&quiet=1&enter=r`]], "in place of the page, and said to be quiet");
+    assert.deepEqual(p.went, [["replace", `${SIGN_IN}?app=tokens&path=${encodeURIComponent("/?x=1")}&quiet=1&enter=r`]], "in place of the page, and said to be quiet");
 
     // The same tab, back on the page with nobody signed in still: not tried again.
     const again = await page({ whoami: [{ account: null }], session: tab });
@@ -497,7 +497,7 @@ quiet("a press while a quiet entry is on its way is the round that leaves", asyn
     p.frames[2].fire("load");
     p.answer(p.frames[2], VAULT, { v: 1, id: p.frames[2].posted[0][0].id, type: "enter/begun", request: "second" });
     await left;
-    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?app=tokens2&path=%2F&enter=second`]]);
+    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?app=tokens&path=%2F&enter=second`]]);
 });
 
 // ---------------------------------------------------------------------
@@ -519,7 +519,7 @@ const hostError = (code, message) => Object.assign(new Error(message), { name: "
 test("a call is this app's client plugin's, and no other's", async () => {
     const { account } = await page();
     const calls = plugin(() => "done");
-    await assert.rejects(account.call("tokens", "credit", {}), /its own app's client plugin \(tokens2\)/);
+    await assert.rejects(account.call("symbol", "credit", {}), /its own app's client plugin \(tokens\)/);
     assert.deepEqual(calls, []);
 });
 
@@ -527,19 +527,19 @@ test("a call is made as the account the page was shown", async () => {
     const p = await page({ whoami: [{ account: "alice" }] });
     const calls = plugin((as, method, args) => ({ as, method, args }));
     await p.account.ready;
-    assert.deepEqual(await p.account.call("tokens2", "credit", { to: "carol", amount: "1" }), { as: "alice", method: "credit", args: { to: "carol", amount: "1" } });
+    assert.deepEqual(await p.account.call("tokens", "credit", { to: "carol", amount: "1" }), { as: "alice", method: "credit", args: { to: "carol", amount: "1" } });
     assert.deepEqual(calls, [["alice", "credit", { to: "carol", amount: "1" }]]);
 
     // Before anything was reported: as the first answer. As nobody for nobody.
     const early = await page({ whoami: [{ account: "bob" }] });
-    assert.equal((await early.account.call("tokens2", "balances")).as, "bob");
+    assert.equal((await early.account.call("tokens", "balances")).as, "bob");
     const guest = await page({ whoami: [{ account: null }] });
-    assert.equal((await guest.account.call("tokens2", "balances")).as, null);
+    assert.equal((await guest.account.call("tokens", "balances")).as, null);
 
     // The node did not say who: nothing is sent as anybody.
     const unknown = await page({ whoami: [nodeSays({}, 500)] });
     const none = plugin(() => "done");
-    await assert.rejects(unknown.account.call("tokens2", "credit", {}), /did not say who is signed in/);
+    await assert.rejects(unknown.account.call("tokens", "credit", {}), /did not say who is signed in/);
     assert.deepEqual(none, []);
 });
 
@@ -555,7 +555,7 @@ test("the account is fixed when the page calls, not read again later", async () 
     const told = [];
     p.account.on("change", (who) => told.push(who));
     await settle();
-    const made = p.account.call("tokens2", "credit", { to: "carol", amount: "1" });
+    const made = p.account.call("tokens", "credit", { to: "carol", amount: "1" });
     void p.account.refresh(); // asked meanwhile, and answered before the call goes out
     const error = await made.then(
         () => undefined,
@@ -577,7 +577,7 @@ test("a call refused for the account's sake is an error the page can show; any o
     plugin(async () => {
         throw hostError("another-account", "this app is entered as nobody, not as alice: nothing was done");
     });
-    const gone = await out.account.call("tokens2", "credit", {}).catch((e) => e);
+    const gone = await out.account.call("tokens", "credit", {}).catch((e) => e);
     assert.equal(gone.name, "AccountChangedError");
     assert.equal(gone.current, null);
     assert.equal(gone.message, "You are no longer signed in. Nothing was done.");
@@ -588,7 +588,7 @@ test("a call refused for the account's sake is an error the page can show; any o
     plugin(async () => {
         throw hostError("another-account", "this app is entered as bob, not as alice: nothing was done");
     });
-    const same = await apart.account.call("tokens2", "credit", {}).catch((e) => e);
+    const same = await apart.account.call("tokens", "credit", {}).catch((e) => e);
     assert.equal(same.name, "AccountChangedError");
     assert.equal(same.message, "This app is no longer open as alice. Nothing was done.");
 
@@ -599,13 +599,13 @@ test("a call refused for the account's sake is an error the page can show; any o
         plugin(async () => {
             throw failure;
         });
-        const changed = await moved.account.call("tokens2", "credit", {}).catch((e) => e);
+        const changed = await moved.account.call("tokens", "credit", {}).catch((e) => e);
         assert.equal(changed.name, "AccountChangedError");
         assert.equal(changed.current, "bob");
 
         const still = await page({ whoami: [{ account: "alice" }] });
         await still.account.ready;
-        assert.equal(await still.account.call("tokens2", "credit", {}).catch((e) => e), failure, "the same account: the failure as it came");
+        assert.equal(await still.account.call("tokens", "credit", {}).catch((e) => e), failure, "the same account: the failure as it came");
     }
 
     // The plugin's own refusal is the plugin's, and the node is not asked for it.
@@ -615,7 +615,7 @@ test("a call refused for the account's sake is an error the page can show; any o
     plugin(async () => {
         throw no;
     });
-    assert.equal(await p.account.call("tokens2", "credit", {}).catch((e) => e), no);
+    assert.equal(await p.account.call("tokens", "credit", {}).catch((e) => e), no);
     assert.equal(p.fetched.length, 1);
 });
 
@@ -631,18 +631,18 @@ test("a view that names the account it was drawn for is called as that one, what
         if (as !== "bob") throw hostError("another-account", `this app is entered as bob, not as ${as}: nothing was done`);
         return "done";
     });
-    const error = await p.account.callAs("alice", "tokens2", "send", { to: "carol", amount: "1" }).catch((e) => e);
+    const error = await p.account.callAs("alice", "tokens", "send", { to: "carol", amount: "1" }).catch((e) => e);
     assert.deepEqual(calls, [["alice", "send", { to: "carol", amount: "1" }]]);
     assert.equal(error.name, "AccountChangedError");
     assert.equal(error.expected, "alice");
     assert.equal(error.message, "You are now signed in as bob. Nothing was done.");
 
     // As the account the app is entered as, it is made; and as nobody for a view drawn for nobody.
-    assert.equal(await p.account.callAs("bob", "tokens2", "send", {}), "done");
+    assert.equal(await p.account.callAs("bob", "tokens", "send", {}), "done");
     plugin((as) => as);
-    assert.equal(await p.account.callAs(null, "tokens2", "summary"), null);
+    assert.equal(await p.account.callAs(null, "tokens", "summary"), null);
     // Its own app's plugin only, as `call`.
-    await assert.rejects(p.account.callAs("bob", "tokens", "credit", {}), /its own app's client plugin \(tokens2\)/);
+    await assert.rejects(p.account.callAs("bob", "symbol", "credit", {}), /its own app's client plugin \(tokens\)/);
 });
 
 // ---------------------------------------------------------------------
@@ -827,7 +827,7 @@ test("a switch to another of the app's accounts opens the switching page in a wi
     assert.equal(`${address.origin}${address.pathname}`, SWITCH);
     // Names and a value of one use; the request is not in the address.
     assert.deepEqual([...address.searchParams.keys()], ["app", "account", "path", "n", "popup"]);
-    assert.equal(address.searchParams.get("app"), "tokens2");
+    assert.equal(address.searchParams.get("app"), "tokens");
     assert.equal(address.searchParams.get("account"), "bob");
     assert.equal(address.searchParams.get("path"), "/issuer?a=1#top");
     assert.match(address.searchParams.get("n"), /^[0-9a-f]{24}$/);
@@ -959,7 +959,7 @@ test("no window (the browser gave none, or opening throws): the switching page i
     assert.equal(p.went.at(-1)[0], "assign");
     assert.equal(`${to.origin}${to.pathname}`, SWITCH);
     assert.deepEqual([...to.searchParams.keys()], ["app", "account", "path", "n", "enter"]);
-    assert.equal(to.searchParams.get("app"), "tokens2");
+    assert.equal(to.searchParams.get("app"), "tokens");
     assert.equal(to.searchParams.get("account"), "bob");
     assert.equal(to.searchParams.get("path"), "/issuer?a=1#top");
     assert.equal(to.searchParams.get("enter"), "r");

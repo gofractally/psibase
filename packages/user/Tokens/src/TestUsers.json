@@ -1,0 +1,22 @@
+[
+    {
+        "sender": "accounts",
+        "service": "accounts",
+        "method": "newAccount",
+        "data": {
+            "name": "alice",
+            "authService": "auth-any",
+            "mode": 1
+        }
+    },
+    {
+        "sender": "accounts",
+        "service": "accounts",
+        "method": "newAccount",
+        "data": {
+            "name": "bob",
+            "authService": "auth-any",
+            "mode": 1
+        }
+    }
+]

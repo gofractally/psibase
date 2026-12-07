@@ -28,7 +28,7 @@ const NOT_ALLOWED = {
     text: "This app does not share anything with this page.",
 };
 const PLUGIN_ERROR = { code: "plugin-error", text: "The app's plugin could not be used." };
-const TOKENS2 = accountNumber("tokens2");
+const TOKENS = accountNumber("tokens");
 const CHAT = accountNumber("chat");
 const TRANSACT = accountNumber("transact");
 
@@ -37,19 +37,19 @@ const toHex = (bytes: Uint8Array) =>
 
 // What Python psio (the node tests' client, test_ui_events.py) packs:
 //   Request(token='', subscribe=[Filter(transact, 1 << 55, 1)])
-//   Request(token='tok', query=Query(7, tokens2, '/graphql', None, None,
+//   Request(token='tok', query=Query(7, tokens, '/graphql', None, None,
 //                                    '{ wallet }', 5, 2))
-//   Request(unsubscribe=[tokens2])
+//   Request(unsubscribe=[tokens])
 const PYTHON = {
     first:
         "0c0000000c0000000d0000000e000000010001040000000a00" +
         "8c95ac26bcac0d0a12000000000000800001",
     query:
         "100000001000000014000000150000001600000001746f6b0000240000000700" +
-        "0000002b798cfa07a40d240000002c0000002d0000002e000000390000004100" +
+        "000000342d8afa07a40d240000002c0000002d0000002e000000390000004100" +
         "00002f6772617068716c0000017b2077616c6c6574207d0500000000000000" +
         "02",
-    unsubscribe: "0800000008000000090000000001002b798cfa07a40d",
+    unsubscribe: "080000000800000009000000000100342d8afa07a40d",
 };
 
 // The node's messages, laid out as own-events.test.ts holds them against
@@ -193,11 +193,11 @@ const FIRST =
     "0c0000000c0000001d0000001e00000001" +
     toHex(new TextEncoder().encode(ADMISSION)) +
     "0001040000000a008c95ac26bcac0d0a12000000000000800001";
-const TOKENS: Record<string, string> = {
-    "tokens2:alice": "SECRET-alice-tokens2",
+const SESSION_TOKENS: Record<string, string> = {
+    "tokens:alice": "SECRET-alice-tokens",
     "chat:alice": "SECRET-alice-chat",
     "www:alice": "SECRET-alice-www",
-    "tokens2:bob": "SECRET-bob-tokens2",
+    "tokens:bob": "SECRET-bob-tokens",
 };
 
 const setUp = () => {
@@ -212,7 +212,7 @@ const setUp = () => {
 
     const world = {
         user: "alice" as string | undefined,
-        plugins: { tokens2: plugin("{ wallet }"), chat: plugin("{ inbox }") } as Record<
+        plugins: { tokens: plugin("{ wallet }"), chat: plugin("{ inbox }") } as Record<
             string,
             Plugin
         >,
@@ -231,7 +231,7 @@ const setUp = () => {
         if (app && !world.plugins[app]) throw new Error("Plugin download failed.");
         // The page's app, as the supervisor reads its origin.
         const first = new URL(origin).hostname.split(".")[0];
-        const caller = first === "net" ? "homepage" : first;
+        const caller = first === "net" ? "www" : first;
         return run({
             caller,
             // Where the fake keeps who is signed in.
@@ -243,7 +243,7 @@ const setUp = () => {
             },
             user: world.user,
             admission: () => ADMISSION,
-            token: (world.user && app && TOKENS[`${app}:${world.user}`]) || undefined,
+            token: (world.user && app && SESSION_TOKENS[`${app}:${world.user}`]) || undefined,
             loadMs: 3,
             view: (method, params) => {
                 if (world.distrusts[app!]?.includes(caller)) throw new NotAllowed();
@@ -335,7 +335,7 @@ describe("the packed requests", () => {
                     token: "tok",
                     query: {
                         sub: 7,
-                        service: TOKENS2,
+                        service: TOKENS,
                         target: "/graphql",
                         body: "{ wallet }",
                         mask: 5n,
@@ -344,7 +344,7 @@ describe("the packed requests", () => {
                 }),
             ),
         ).toBe(PYTHON.query);
-        expect(toHex(pack({ unsubscribe: [TOKENS2] }))).toBe(PYTHON.unsubscribe);
+        expect(toHex(pack({ unsubscribe: [TOKENS] }))).toBe(PYTHON.unsubscribe);
     });
 
     it("reads the node's block event, and nothing else as one", async () => {
@@ -358,14 +358,14 @@ describe("the packed requests", () => {
         // another service; bytes that are no block event; no body at all.
         const data = blockEvent(41, 5).slice(20);
         expect(at(body(TRANSACT, UI | 1n, ...data))).toBeUndefined();
-        expect(at(body(TOKENS2, UI | (1n << 55n), ...data))).toBeUndefined();
+        expect(at(body(TOKENS, UI | (1n << 55n), ...data))).toBeUndefined();
         expect(at(body(TRANSACT, UI | (1n << 55n), 1, 2, 3))).toBeUndefined();
         expect(at([1, 2, 3])).toBeUndefined();
     });
 });
 
 describe("who may use it", () => {
-    const WALLET = "https://tokens2.psibase.localhost";
+    const WALLET = "https://tokens.psibase.localhost";
     const once = async (t: ReturnType<typeof setUp>, origin: string, action: any, app?: string) => {
         const id = `q${t.posted.length}-${action}`;
         t.ask(origin, id, action, app);
@@ -379,20 +379,18 @@ describe("who may use it", () => {
         const t = setUp();
         expect(HOME_PAGE_APP).toBe("www");
         expect(await once(t, HOME, "granted")).toEqual({ kind: "granted", apps: ["www"] });
-        expect(await once(t, HOME, "list")).toEqual({ kind: "apps", apps: ["tokens2"] });
+        expect(await once(t, HOME, "list")).toEqual({ kind: "apps", apps: ["tokens"] });
         // Whatever port it is served on.
         expect(await once(t, "https://www.psibase.localhost:8573", "list")).toEqual({
             kind: "apps",
-            apps: ["tokens2"],
+            apps: ["tokens"],
         });
         const stored = localStorage.length;
 
         for (const origin of [
             WALLET,
             "https://supervisor.psibase.localhost",
-            // The older homepage app, under its own name and the network's.
-            "https://homepage.psibase.localhost",
-            "https://net.psibase.localhost",
+            "https://mail.psibase.localhost",
         ])
             for (const action of ["subscribe", "list", "install", "remove", "granted", "revoke"])
                 expect(await once(t, origin, action, "chat")).toEqual({ kind: "not-granted" });
@@ -418,19 +416,19 @@ describe("who may use it", () => {
         const t = setUp();
         // Asking: the user has to decide. Nothing is granted meanwhile.
         expect(await once(t, WALLET, "access")).toEqual({ kind: "prompt" });
-        expect(t.world.asked).toEqual([{ caller: "tokens2", words: ACCESS_WORDS }]);
+        expect(t.world.asked).toEqual([{ caller: "tokens", words: ACCESS_WORDS }]);
         expect(await once(t, WALLET, "list")).toEqual({ kind: "not-granted" });
         expect(await once(t, WALLET, "access")).toEqual({ kind: "prompt" });
         expect(await once(t, HOME, "granted")).toEqual({ kind: "granted", apps: ["www"] });
 
         // The user approved on the prompt page; the page asks again.
-        t.world.approved.add("tokens2");
+        t.world.approved.add("tokens");
         expect(await once(t, WALLET, "access")).toEqual({ kind: "access" });
         expect(await once(t, HOME, "granted")).toEqual({
             kind: "granted",
-            apps: ["www", "tokens2"],
+            apps: ["www", "tokens"],
         });
-        expect(await once(t, WALLET, "list")).toEqual({ kind: "apps", apps: ["tokens2"] });
+        expect(await once(t, WALLET, "list")).toEqual({ kind: "apps", apps: ["tokens"] });
         // Having it already: not asked again.
         const asked = t.world.asked.length;
         expect(await once(t, WALLET, "access")).toEqual({ kind: "access" });
@@ -457,29 +455,29 @@ describe("who may use it", () => {
         // Its feed: the plugin calls are made as the granted page, here
         // the wallet's own, and its queries carry the user's token.
         const socket = await subscribed(t, "wallet-feed", WALLET);
-        expect(t.world.turns.at(-1)).toEqual({ origin: WALLET, app: "tokens2" });
+        expect(t.world.turns.at(-1)).toEqual({ origin: WALLET, app: "tokens" });
         expect(socket.read(1)).toMatchObject([
-            { token: "SECRET-alice-tokens2", query: { service: TOKENS2 } },
+            { token: "SECRET-alice-tokens", query: { service: TOKENS } },
         ]);
         expect(t.posted.filter((p) => p.data.id === "wallet-feed").every((p) => p.target === WALLET)).toBe(true);
     });
 
     it("lets the home page revoke: the app's feed ends and it cannot ask again", async () => {
         const t = setUp();
-        t.world.approved.add("tokens2");
+        t.world.approved.add("tokens");
         expect(await once(t, WALLET, "access")).toEqual({ kind: "access" });
         const socket = await subscribed(t, "wallet-feed", WALLET);
         say(socket, result(1, 40, 200, "{}"));
         await run();
-        expect(states(t.feeds().at(-1))).toEqual({ tokens2: "ready" });
+        expect(states(t.feeds().at(-1))).toEqual({ tokens: "ready" });
 
         // The home page cannot revoke itself.
         expect((await once(t, HOME, "revoke", "www")).kind).toBe("error");
-        expect(await once(t, HOME, "revoke", "tokens2")).toEqual({ kind: "granted", apps: ["www"] });
+        expect(await once(t, HOME, "revoke", "tokens")).toEqual({ kind: "granted", apps: ["www"] });
         // The running feed: the next event is not given to any plugin, the
         // page is told, and the socket is closed.
         const calls = t.world.calls.length;
-        say(socket, events(41, 1, body(TOKENS2, UI | 2n, 1)));
+        say(socket, events(41, 1, body(TOKENS, UI | 2n, 1)));
         say(socket, blockDone(41, 1000));
         await run();
         expect(t.world.calls).toHaveLength(calls);
@@ -503,47 +501,47 @@ describe("who may use it", () => {
         const t = setUp();
         localStorage.setItem(
             "psibase.live-apps.installed.v1:alice",
-            JSON.stringify(["tokens2", "chat"]),
+            JSON.stringify(["tokens", "chat"]),
         );
-        // The user granted "mail" the feed; tokens2's plugin trusts the
+        // The user granted "mail" the feed; tokens's plugin trusts the
         // home page for reading, not mail. chat's plugin trusts both.
         t.world.approved.add("mail");
-        t.world.distrusts.tokens2 = ["mail"];
+        t.world.distrusts.tokens = ["mail"];
         const MAIL = "https://mail.psibase.localhost";
         expect(await once(t, MAIL, "access")).toEqual({ kind: "access" });
         const socket = await subscribed(t, "mail-feed", MAIL);
         expect(t.feeds().at(-1).apps).toEqual([
-            { app: "tokens2", state: "failed", error: NOT_ALLOWED },
+            { app: "tokens", state: "failed", error: NOT_ALLOWED },
             { app: "chat", state: "querying" },
         ]);
-        // Nothing of tokens2 was asked of the node for mail.
+        // Nothing of tokens was asked of the node for mail.
         expect(socket.read(1).map((r) => r.query?.service)).toEqual([CHAT]);
         expect(socket.sent.map((b) => new TextDecoder().decode(b)).join()).not.toContain(
-            "SECRET-alice-tokens2",
+            "SECRET-alice-tokens",
         );
-        // The home page, at the same time, is trusted by tokens2.
+        // The home page, at the same time, is trusted by tokens.
         vi.useRealTimers();
         const home = await subscribed(t, "home-feed", HOME);
         expect(t.feeds().at(-1).apps).toMatchObject([
-            { app: "tokens2", state: "querying" },
+            { app: "tokens", state: "querying" },
             { app: "chat", state: "querying" },
         ]);
-        expect(home.read(1).map((r) => r.query?.service)).toEqual([TOKENS2, CHAT]);
+        expect(home.read(1).map((r) => r.query?.service)).toEqual([TOKENS, CHAT]);
     });
 });
 
 describe("the installed list", () => {
-    it("starts as tokens2, is kept per user, and survives a reload", async () => {
+    it("starts as tokens, is kept per user, and survives a reload", async () => {
         const t = setUp();
         const apps = async (id: string, action: "list" | "install" | "remove", app?: string) => {
             t.ask(HOME, id, action, app);
             return (await t.answer(id)) as { kind: string; apps?: string[]; message?: string };
         };
-        expect((await apps("1", "list")).apps).toEqual(["tokens2"]);
-        expect((await apps("2", "install", "chat")).apps).toEqual(["tokens2", "chat"]);
+        expect((await apps("1", "list")).apps).toEqual(["tokens"]);
+        expect((await apps("2", "install", "chat")).apps).toEqual(["tokens", "chat"]);
         // Again changes nothing.
-        expect((await apps("3", "install", "chat")).apps).toEqual(["tokens2", "chat"]);
-        expect((await apps("4", "remove", "tokens2")).apps).toEqual(["chat"]);
+        expect((await apps("3", "install", "chat")).apps).toEqual(["tokens", "chat"]);
+        expect((await apps("4", "remove", "tokens")).apps).toEqual(["chat"]);
         expect((await apps("5", "list")).apps).toEqual(["chat"]);
 
         // What cannot be installed: not an account name; the service
@@ -556,8 +554,8 @@ describe("the installed list", () => {
 
         // Another user has their own list; alice's is as she left it.
         t.world.user = "bob";
-        expect((await apps("10", "list")).apps).toEqual(["tokens2"]);
-        expect((await apps("11", "install", "chat")).apps).toEqual(["tokens2", "chat"]);
+        expect((await apps("10", "list")).apps).toEqual(["tokens"]);
+        expect((await apps("11", "install", "chat")).apps).toEqual(["tokens", "chat"]);
         t.world.user = "alice";
         expect((await apps("12", "list")).apps).toEqual(["chat"]);
 
@@ -586,7 +584,7 @@ describe("each installed app", () => {
         const t = setUp();
         localStorage.setItem(
             "psibase.live-apps.installed.v1:alice",
-            JSON.stringify(["tokens2", "chat"]),
+            JSON.stringify(["tokens", "chat"]),
         );
         expect(FakeSocket.all).toEqual([]);
         t.ask(HOME, "feed", "subscribe");
@@ -600,7 +598,7 @@ describe("each installed app", () => {
             // The account's name, for the page to show.
             user: "alice",
             apps: [
-                { app: "tokens2", state: "installing" },
+                { app: "tokens", state: "installing" },
                 { app: "chat", state: "installing" },
             ],
             notices: [],
@@ -616,12 +614,12 @@ describe("each installed app", () => {
         // Then each app's query, with THAT app's token in the same message.
         expect(socket.read(1)).toEqual([
             {
-                token: "SECRET-alice-tokens2",
+                token: "SECRET-alice-tokens",
                 unsubscribe: null,
                 subscribe: null,
                 query: {
                     sub: 1,
-                    service: TOKENS2,
+                    service: TOKENS,
                     target: "/graphql",
                     method: null,
                     contentType: null,
@@ -640,19 +638,19 @@ describe("each installed app", () => {
         // Every plugin call was made as the home page that asked.
         expect(t.world.turns.every((turn) => turn.origin === HOME)).toBe(true);
         expect(t.world.calls.map((c) => `${c.app}.${c.method}`)).toEqual([
-            "tokens2.query",
+            "tokens.query",
             "chat.query",
         ]);
         // The states the page saw on the way.
         expect(t.feeds().map((f) => `${f.connection} ${JSON.stringify(states(f))}`)).toEqual([
-            'idle {"tokens2":"installing"}',
-            'idle {"tokens2":"installing","chat":"installing"}',
-            'connecting {"tokens2":"installing","chat":"installing"}',
-            'open {"tokens2":"installing","chat":"installing"}',
-            'open {"tokens2":"loading plugin","chat":"installing"}',
-            'open {"tokens2":"querying","chat":"installing"}',
-            'open {"tokens2":"querying","chat":"loading plugin"}',
-            'open {"tokens2":"querying","chat":"querying"}',
+            'idle {"tokens":"installing"}',
+            'idle {"tokens":"installing","chat":"installing"}',
+            'connecting {"tokens":"installing","chat":"installing"}',
+            'open {"tokens":"installing","chat":"installing"}',
+            'open {"tokens":"loading plugin","chat":"installing"}',
+            'open {"tokens":"querying","chat":"installing"}',
+            'open {"tokens":"querying","chat":"loading plugin"}',
+            'open {"tokens":"querying","chat":"querying"}',
         ]);
 
         // The answers: each plugin opens its own, and gives its card.
@@ -664,12 +662,12 @@ describe("each installed app", () => {
             opened.map((c) => [c.app, new TextDecoder().decode(c.params[0] as Uint8Array), c.params[1]]),
         ).toEqual([
             ["chat", '{"data":"chat"}', 40],
-            ["tokens2", '{"data":"tokens"}', 40],
+            ["tokens", '{"data":"tokens"}', 40],
         ]);
         expect(t.feeds().at(-1)).toMatchObject({
             connection: "open",
             apps: [
-                { app: "tokens2", state: "ready", card: card(new Uint8Array([0])) },
+                { app: "tokens", state: "ready", card: card(new Uint8Array([0])) },
                 { app: "chat", state: "ready", card: card(new Uint8Array([0])) },
             ],
         });
@@ -679,7 +677,7 @@ describe("each installed app", () => {
             events: 0,
             blocks: 0,
             plugins: [
-                { app: "tokens2", loadMs: 3, calls: 3 },
+                { app: "tokens", loadMs: 3, calls: 3 },
                 { app: "chat", loadMs: 3, calls: 3 },
             ],
         });
@@ -691,7 +689,7 @@ describe("each installed app", () => {
         const t = setUp();
         localStorage.setItem(
             "psibase.live-apps.installed.v1:alice",
-            JSON.stringify(["tokens2", "chat"]),
+            JSON.stringify(["tokens", "chat"]),
         );
         const socket = await subscribed(t);
         say(socket, result(1, 40, 200, "{}"));
@@ -699,12 +697,12 @@ describe("each installed app", () => {
         await run();
         const before = t.posted.length;
 
-        // Block 41: two events of tokens2 (and one of another service,
+        // Block 41: two events of tokens (and one of another service,
         // which its plugin is not given), one of chat, then the block.
         const T = 1_700_000_041_000;
         say(
             socket,
-            events(41, 1, body(TOKENS2, UI | 2n, 7), body(CHAT, UI | 2n, 9), body(TOKENS2, UI | 4n, 8)),
+            events(41, 1, body(TOKENS, UI | 2n, 7), body(CHAT, UI | 2n, 9), body(TOKENS, UI | 4n, 8)),
         );
         say(socket, events(41, 2, body(CHAT, UI | 1n, 5)));
         say(socket, blockDone(41, T));
@@ -714,7 +712,7 @@ describe("each installed app", () => {
 
         const applied = t.world.calls.filter((c) => c.method === "apply");
         expect(applied.map((c) => [c.app, c.params[1], (c.params[2] as Uint8Array[]).length])).toEqual([
-            ["tokens2", 41, 2],
+            ["tokens", 41, 2],
             ["chat", 41, 1],
         ]);
         // One message per block, each the whole picture.
@@ -727,12 +725,12 @@ describe("each installed app", () => {
                 block: 41,
                 time: T,
                 apps: [
-                    { app: "tokens2", state: "ready", card: card(new Uint8Array([2])) },
+                    { app: "tokens", state: "ready", card: card(new Uint8Array([2])) },
                     { app: "chat", state: "ready", card: card(new Uint8Array([1])) },
                 ],
                 notices: [
-                    { app: "tokens2", title: "event 7 of block 41", text: "memo", link: "/", block: 41, time: T },
-                    { app: "tokens2", title: "event 8 of block 41", text: "memo", link: "/", block: 41, time: T },
+                    { app: "tokens", title: "event 7 of block 41", text: "memo", link: "/", block: 41, time: T },
+                    { app: "tokens", title: "event 8 of block 41", text: "memo", link: "/", block: 41, time: T },
                     { app: "chat", title: "event 5 of block 41", text: "memo", link: "/", block: 41, time: T },
                 ],
                 counters: expect.objectContaining({ events: 3, blocks: 2, queries: 2 }),
@@ -753,19 +751,19 @@ describe("each installed app", () => {
 
         // Before the answer: this subscription's events wait. Another
         // number's events, answer and gap are dropped for good.
-        say(socket, events(41, 1, body(TOKENS2, UI | 2n, 1)));
-        say(socket, events(41, 9, body(TOKENS2, UI | 2n, 2)));
+        say(socket, events(41, 1, body(TOKENS, UI | 2n, 1)));
+        say(socket, events(41, 9, body(TOKENS, UI | 2n, 2)));
         say(socket, result(9, 40, 200, "not this one"));
         say(socket, gap(9, 3));
         say(socket, blockDone(41, 1000));
         await run();
         expect(t.world.calls.map((c) => c.method)).toEqual(["query"]);
-        expect(states(t.feeds().at(-1))).toEqual({ tokens2: "querying" });
+        expect(states(t.feeds().at(-1))).toEqual({ tokens: "querying" });
 
         // The answer, then an event that came after it: the held one is
         // applied first.
         say(socket, result(1, 40, 200, "{}"));
-        say(socket, events(42, 1, body(TOKENS2, UI | 2n, 3)));
+        say(socket, events(42, 1, body(TOKENS, UI | 2n, 3)));
         say(socket, blockDone(42, 2000));
         await run();
         expect(
@@ -774,7 +772,7 @@ describe("each installed app", () => {
         const last = t.feeds().at(-1);
         expect(last).toMatchObject({
             block: 42,
-            apps: [{ app: "tokens2", state: "ready", card: card(new Uint8Array([2])) }],
+            apps: [{ app: "tokens", state: "ready", card: card(new Uint8Array([2])) }],
         });
         // The notice of block 41 is given that block's time, which was seen.
         expect(last.notices.map((n: any) => [n.title, n.block, n.time])).toEqual([
@@ -790,7 +788,7 @@ describe("each installed app", () => {
         const ready = async () => {
             say(socket, result(sub, 40, 200, "{}"));
             await run();
-            expect(states(t.feeds().at(-1))).toEqual({ tokens2: "ready" });
+            expect(states(t.feeds().at(-1))).toEqual({ tokens: "ready" });
         };
         /**
          * After `cause`: not ready, then asked again under the next
@@ -801,18 +799,18 @@ describe("each installed app", () => {
             const sent = socket.sent.length;
             cause();
             await run();
-            expect(states(t.feeds().at(-1))).toEqual({ tokens2: "querying" });
+            expect(states(t.feeds().at(-1))).toEqual({ tokens: "querying" });
             if (wait) {
                 // Not at once: after a wait.
                 expect(socket.sent).toHaveLength(sent);
                 await run(wait);
             }
             expect(socket.read(sent)).toMatchObject([
-                { token: "SECRET-alice-tokens2", query: { sub: sub + 1, service: TOKENS2 } },
+                { token: "SECRET-alice-tokens", query: { sub: sub + 1, service: TOKENS } },
             ]);
             // What still arrives under the old number is dropped.
             const calls = t.world.calls.length;
-            say(socket, events(50, sub, body(TOKENS2, UI | 2n, 1)));
+            say(socket, events(50, sub, body(TOKENS, UI | 2n, 1)));
             say(socket, result(sub, 50, 200, "{}"));
             await run();
             expect(t.world.calls).toHaveLength(calls);
@@ -831,10 +829,10 @@ describe("each installed app", () => {
         await asksAgain(() => say(socket, reset(42)), 0);
         await ready();
         // An event that does not fit the view: the plugin says restart.
-        await asksAgain(() => say(socket, events(41, sub, body(TOKENS2, UI | 2n, 0xff))));
+        await asksAgain(() => say(socket, events(41, sub, body(TOKENS, UI | 2n, 0xff))));
         await ready();
         // The plugin fails on an event.
-        await asksAgain(() => say(socket, events(41, sub, body(TOKENS2, UI | 2n, 0xee))));
+        await asksAgain(() => say(socket, events(41, sub, body(TOKENS, UI | 2n, 0xee))));
         // The node answers the query with an error.
         await asksAgain(() => say(socket, result(sub, 41, 500, "no")), 2000);
         await ready();
@@ -847,7 +845,7 @@ describe("each installed app", () => {
         const t = setUp();
         localStorage.setItem(
             "psibase.live-apps.installed.v1:alice",
-            JSON.stringify(["tokens2", "chat"]),
+            JSON.stringify(["tokens", "chat"]),
         );
         const socket = await subscribed(t);
         say(socket, result(2, 40, 200, "{}"));
@@ -858,11 +856,11 @@ describe("each installed app", () => {
             sub = socket
                 .read()
                 .reverse()
-                .find((r) => r.query?.service === TOKENS2)!.query!.sub;
+                .find((r) => r.query?.service === TOKENS)!.query!.sub;
         }
         expect(t.feeds().at(-1).apps).toMatchObject([
             {
-                app: "tokens2",
+                app: "tokens",
                 state: "failed",
                 error: {
                     code: "query-failed",
@@ -880,29 +878,29 @@ describe("each installed app", () => {
         const t = setUp();
         localStorage.setItem(
             "psibase.live-apps.installed.v1:alice",
-            JSON.stringify(["tokens2", "chat", "nowhere"]),
+            JSON.stringify(["tokens", "chat", "nowhere"]),
         );
         t.world.plugins.chat.query = () => {
             throw new NotAllowed();
         };
         const socket = await subscribed(t);
         expect(t.feeds().at(-1).apps).toEqual([
-            { app: "tokens2", state: "querying" },
+            { app: "tokens", state: "querying" },
             { app: "chat", state: "failed", error: NOT_ALLOWED },
             { app: "nowhere", state: "failed", error: PLUGIN_ERROR },
         ]);
         // Nothing was sent for the refused app: no token, no query.
-        expect(socket.read(1).map((r) => r.query?.service)).toEqual([TOKENS2]);
+        expect(socket.read(1).map((r) => r.query?.service)).toEqual([TOKENS]);
         expect(socket.sent.map(toHex).join()).not.toContain(toHex(new TextEncoder().encode("SECRET-alice-chat")));
 
         // A plugin that refuses later (the user took the permission back).
-        t.world.plugins.tokens2.open = () => {
+        t.world.plugins.tokens.open = () => {
             throw new NotAllowed();
         };
         say(socket, result(1, 40, 200, "{}"));
         await run();
         expect(t.feeds().at(-1).apps[0]).toEqual({
-            app: "tokens2",
+            app: "tokens",
             state: "failed",
             error: NOT_ALLOWED,
         });
@@ -911,7 +909,7 @@ describe("each installed app", () => {
     it("is not queried without the user's token for it", async () => {
         const t = setUp();
         // Alice never signed in to "mail" on this device: there is a token
-        // for the home page and for tokens2, and neither is used for it.
+        // for the home page and for tokens, and neither is used for it.
         localStorage.setItem(
             "psibase.live-apps.installed.v1:alice",
             JSON.stringify(["mail"]),
@@ -934,14 +932,14 @@ describe("each installed app", () => {
 
     it("refuses what a plugin returns that is not a query, a view or a card", async () => {
         const t = setUp();
-        t.world.plugins.tokens2.query = () => ({ target: "https://evil.example/graphql", body: "{}" });
+        t.world.plugins.tokens.query = () => ({ target: "https://evil.example/graphql", body: "{}" });
         let socket = await subscribed(t);
         expect(t.feeds().at(-1).apps[0]).toMatchObject({ state: "failed" });
         expect(socket.sent).toHaveLength(1);
 
         // A card whose link leaves the app.
-        t.world.plugins.tokens2 = plugin("{ wallet }");
-        t.world.plugins.tokens2.summary = () => ({ title: "x", lines: [], link: "//evil.example/" });
+        t.world.plugins.tokens = plugin("{ wallet }");
+        t.world.plugins.tokens.summary = () => ({ title: "x", lines: [], link: "//evil.example/" });
         vi.useRealTimers();
         socket = await subscribed(t, "feed2");
         say(socket, result(socket.read(1)[0].query!.sub, 40, 200, "{}"));
@@ -957,27 +955,27 @@ describe("what a plugin cannot do", () => {
         const t = setUp();
         const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
         vi.spyOn(console, "warn").mockImplementation(() => {});
-        t.world.plugins.tokens2.query = () => {
+        t.world.plugins.tokens.query = () => {
             throw new Error("PLUGIN-TEXT from before any check");
         };
         const socket = await subscribed(t);
         expect(t.feeds().at(-1).apps).toEqual([
-            { app: "tokens2", state: "failed", error: PLUGIN_ERROR },
+            { app: "tokens", state: "failed", error: PLUGIN_ERROR },
         ]);
         // The plugin's words are in the console, for whoever debugs it.
         expect(quiet.mock.calls.flat().join(" ")).toContain("PLUGIN-TEXT");
 
         // The same when it fails on events, again and again.
-        t.world.plugins.tokens2 = plugin("{ wallet }");
-        t.world.plugins.tokens2.apply = () => {
-            throw { name: "ComponentError", message: "PLUGIN-TEXT", payload: { code: 7, message: "PLUGIN-TEXT in a payload", producer: { service: "tokens2", plugin: "plugin" } } };
+        t.world.plugins.tokens = plugin("{ wallet }");
+        t.world.plugins.tokens.apply = () => {
+            throw { name: "ComponentError", message: "PLUGIN-TEXT", payload: { code: 7, message: "PLUGIN-TEXT in a payload", producer: { service: "tokens", plugin: "plugin" } } };
         };
-        t.ask(HOME, "r", "retry", "tokens2");
+        t.ask(HOME, "r", "retry", "tokens");
         for (let round = 0; round < 7; ++round) {
             await run(60_000);
             const sub = socket.read().reverse().find((r) => r.query)!.query!.sub;
             say(socket, result(sub, 40, 200, "{}"));
-            say(socket, events(41 + round, sub, body(TOKENS2, UI | 2n, 1)));
+            say(socket, events(41 + round, sub, body(TOKENS, UI | 2n, 1)));
             await run();
         }
         for (const { data } of t.posted) expect(JSON.stringify(data)).not.toContain("PLUGIN-TEXT");
@@ -1010,12 +1008,12 @@ describe("what a plugin cannot do", () => {
             vi.spyOn(console, "error").mockImplementation(() => {});
             localStorage.setItem(
                 "psibase.live-apps.installed.v1:alice",
-                JSON.stringify(["tokens2", "chat"]),
+                JSON.stringify(["tokens", "chat"]),
             );
-            t.world.plugins.tokens2.query = () => query;
+            t.world.plugins.tokens.query = () => query;
             const socket = await subscribed(t, `feed${n}`);
             expect(t.feeds().at(-1).apps, JSON.stringify(query, (_k, v) => (typeof v === "bigint" ? `${v}n` : v)).slice(0, 80)).toEqual([
-                { app: "tokens2", state: "failed", error: PLUGIN_ERROR },
+                { app: "tokens", state: "failed", error: PLUGIN_ERROR },
                 { app: "chat", state: "querying" },
             ]);
             // Only chat's query went out; the socket is as it was.
@@ -1025,10 +1023,10 @@ describe("what a plugin cannot do", () => {
         // What is within bounds is sent as it is.
         vi.useRealTimers();
         const t = setUp();
-        t.world.plugins.tokens2.query = () => ({ ...wallet, kinds: 3, mask: (1n << 56n) - 1n });
+        t.world.plugins.tokens.query = () => ({ ...wallet, kinds: 3, mask: (1n << 56n) - 1n });
         const socket = await subscribed(t, "ok");
         expect(socket.read(1)).toMatchObject([
-            { query: { service: TOKENS2, kinds: 3, mask: (1n << 56n) - 1n } },
+            { query: { service: TOKENS, kinds: 3, mask: (1n << 56n) - 1n } },
         ]);
     });
 
@@ -1038,7 +1036,7 @@ describe("what a plugin cannot do", () => {
             const t = setUp();
             vi.spyOn(console, "error").mockImplementation(() => {});
             vi.spyOn(console, "warn").mockImplementation(() => {});
-            t.world.plugins.tokens2.summary = () => ({ title: "x", lines: [], link });
+            t.world.plugins.tokens.summary = () => ({ title: "x", lines: [], link });
             const socket = await subscribed(t, "feed" + link.length + link.charCodeAt(1));
             say(socket, result(socket.read(1)[0].query!.sub, 40, 200, "{}"));
             await run();
@@ -1061,8 +1059,8 @@ describe("one app at a time", () => {
         // Two blocks of events: the first is given a turn (which waits for
         // the plugins), the second waits in the queue behind it. Then the
         // node says events were lost: the subscription is replaced.
-        say(socket, events(41, 1, body(TOKENS2, UI | 2n, 1)));
-        say(socket, events(42, 1, body(TOKENS2, UI | 2n, 2)));
+        say(socket, events(41, 1, body(TOKENS, UI | 2n, 1)));
+        say(socket, events(42, 1, body(TOKENS, UI | 2n, 2)));
         say(socket, gap(1, 30));
         await run();
         // Neither was applied, and the one in the queue cost no turn.
@@ -1070,8 +1068,8 @@ describe("one app at a time", () => {
         expect(t.world.turns).toHaveLength(turns + 1);
         // The app is asked again and starts from a clean view.
         await run(1000);
-        expect(socket.read().at(-1)).toMatchObject({ query: { sub: 2, service: TOKENS2 } });
-        say(socket, events(43, 2, body(TOKENS2, UI | 2n, 3)));
+        expect(socket.read().at(-1)).toMatchObject({ query: { sub: 2, service: TOKENS } });
+        say(socket, events(43, 2, body(TOKENS, UI | 2n, 3)));
         await run();
         expect(t.world.calls.filter((c) => c.method === "apply")).toEqual([]);
         say(socket, result(2, 42, 200, "{}"));
@@ -1102,7 +1100,7 @@ describe("one app at a time", () => {
         const before = chatCalls();
 
         // The user signs in to mail elsewhere; the page asks for it again.
-        TOKENS["mail:alice"] = "SECRET-alice-mail";
+        SESSION_TOKENS["mail:alice"] = "SECRET-alice-mail";
         t.ask(HOME, "again", "retry", "mail");
         await run();
         expect(t.posted.find((p) => p.data.id === "again")!.data.payload).toEqual({
@@ -1119,10 +1117,10 @@ describe("one app at a time", () => {
         say(socket, result(2, 41, 200, "{}"));
         await run();
         expect(states(t.feeds().at(-1))).toEqual({ mail: "ready", chat: "ready" });
-        delete TOKENS["mail:alice"];
+        delete SESSION_TOKENS["mail:alice"];
 
         // Not for a page that has no access, and not an app that is not installed.
-        t.ask("https://tokens2.psibase.localhost", "no", "retry", "chat");
+        t.ask("https://tokens.psibase.localhost", "no", "retry", "chat");
         t.ask(HOME, "none", "retry", "nowhere");
         await run();
         expect(t.posted.find((p) => p.data.id === "no")!.data.payload).toEqual({ kind: "not-granted" });
@@ -1136,7 +1134,7 @@ describe("the signed-in user", () => {
         localStorage.setItem("fake.current-user", "alice");
         const socket = await subscribed(t);
         say(socket, result(1, 40, 200, "{}"));
-        say(socket, events(41, 1, body(TOKENS2, UI | 2n, 7)));
+        say(socket, events(41, 1, body(TOKENS, UI | 2n, 7)));
         say(socket, blockDone(41, 1000));
         await run();
         expect(t.feeds().at(-1)).toMatchObject({ user: "alice", block: 41 });
@@ -1177,7 +1175,7 @@ describe("the signed-in user", () => {
         }
         second.onopen!();
         await vi.waitFor(() =>
-            expect(second.read(1)).toMatchObject([{ token: "SECRET-bob-tokens2" }]),
+            expect(second.read(1)).toMatchObject([{ token: "SECRET-bob-tokens" }]),
         );
     });
 
@@ -1210,14 +1208,14 @@ describe("the connection", () => {
         // and closes it saying why.
         say(first, result(1, 40, 200, "{}"));
         await run();
-        expect(states(t.feeds().at(-1))).toEqual({ tokens2: "ready" });
+        expect(states(t.feeds().at(-1))).toEqual({ tokens: "ready" });
         const card = t.feeds().at(-1).apps[0].card;
         first.onclose!({ code: 1013 });
         await run();
         expect(first.closed).toBe(true);
         expect(t.feeds().at(-1)).toMatchObject({
             connection: "full",
-            apps: [{ app: "tokens2", state: "ready", card }],
+            apps: [{ app: "tokens", state: "ready", card }],
         });
         // Not after a second, as when it is lost: after half a minute or more.
         await run(29_000);
@@ -1228,7 +1226,7 @@ describe("the connection", () => {
         second.onopen!();
         await run();
         expect(second.read(1)).toMatchObject([
-            { token: "SECRET-alice-tokens2", query: { sub: 2, service: TOKENS2 } },
+            { token: "SECRET-alice-tokens", query: { sub: 2, service: TOKENS } },
         ]);
         // For the page it is not live for as long as the node sends nothing.
         expect(t.feeds().at(-1).connection).toBe("full");
@@ -1236,7 +1234,7 @@ describe("the connection", () => {
         await run();
         expect(t.feeds().at(-1)).toMatchObject({
             connection: "full",
-            apps: [{ app: "tokens2", state: "ready" }],
+            apps: [{ app: "tokens", state: "ready" }],
         });
         second.onclose!({ code: 1013 });
         await run();
@@ -1257,7 +1255,7 @@ describe("the connection", () => {
         await run();
         expect(t.feeds().at(-1)).toMatchObject({
             connection: "lost",
-            apps: [{ app: "tokens2", state: "installing" }],
+            apps: [{ app: "tokens", state: "installing" }],
         });
     });
 
@@ -1271,7 +1269,7 @@ describe("the connection", () => {
         expect(first.closed).toBe(true);
         expect(t.feeds().at(-1)).toMatchObject({
             connection: "lost",
-            apps: [{ app: "tokens2", state: "installing" }],
+            apps: [{ app: "tokens", state: "installing" }],
         });
         await run(1000);
         expect(FakeSocket.all).toHaveLength(2);
@@ -1280,7 +1278,7 @@ describe("the connection", () => {
         await run();
         expect(second.sent.map(toHex)[0]).toBe(FIRST);
         expect(second.read(1)).toMatchObject([
-            { token: "SECRET-alice-tokens2", query: { sub: 2, service: TOKENS2 } },
+            { token: "SECRET-alice-tokens", query: { sub: 2, service: TOKENS } },
         ]);
         // What the first socket still says is not listened to.
         expect(first.onmessage).toBeNull();
@@ -1309,7 +1307,7 @@ describe("the connection", () => {
         // him, and nothing of alice's view is continued or shown.
         t.world.user = "bob";
         const applies = () => t.world.calls.filter((c) => c.method === "apply").length;
-        say(first, events(41, 1, body(TOKENS2, UI | 2n, 1)));
+        say(first, events(41, 1, body(TOKENS, UI | 2n, 1)));
         await run();
         expect(applies()).toBe(0);
         expect(first.closed).toBe(true);
@@ -1318,7 +1316,7 @@ describe("the connection", () => {
         second.onopen!();
         await vi.waitFor(() =>
             expect(second.read(1)).toMatchObject([
-                { token: "SECRET-bob-tokens2", query: { service: TOKENS2 } },
+                { token: "SECRET-bob-tokens", query: { service: TOKENS } },
             ]),
         );
         expect(t.feeds().at(-1).apps[0].card).toBeUndefined();
@@ -1345,13 +1343,13 @@ describe("what the page is sent", () => {
         const t = setUp();
         localStorage.setItem(
             "psibase.live-apps.installed.v1:alice",
-            JSON.stringify(["tokens2", "chat"]),
+            JSON.stringify(["tokens", "chat"]),
         );
         const socket = await subscribed(t);
         say(socket, result(1, 40, 200, '{"data":"ANSWER-BODY"}'));
         say(socket, result(2, 40, 500, "ANSWER-BODY"));
         // "EVENT" as an event's data.
-        say(socket, events(41, 1, body(TOKENS2, UI | 2n, 0x45, 0x56, 0x45, 0x4e, 0x54)));
+        say(socket, events(41, 1, body(TOKENS, UI | 2n, 0x45, 0x56, 0x45, 0x4e, 0x54)));
         say(socket, blockDone(41, 1000));
         await run(1000);
         t.ask(HOME, "x", "install", "mail");
@@ -1365,13 +1363,13 @@ describe("what the page is sent", () => {
         expect(t.posted.length).toBeGreaterThan(10);
         // The tokens reached the node...
         const wire = socket.sent.map((b) => new TextDecoder().decode(b)).join("\n");
-        expect(wire).toContain("SECRET-alice-tokens2");
+        expect(wire).toContain("SECRET-alice-tokens");
         expect(wire).toContain("SECRET-alice-chat");
         // ...and only the token of the app each query is for.
         for (const sent of socket.read(1)) {
             if (!sent.query) continue;
-            const app = sent.query.service === TOKENS2 ? "tokens2" : "chat";
-            expect(sent.token).toBe(TOKENS[`${app}:alice`]);
+            const app = sent.query.service === TOKENS ? "tokens" : "chat";
+            expect(sent.token).toBe(SESSION_TOKENS[`${app}:alice`]);
         }
         expect(wire).not.toContain("SECRET-alice-www");
         expect(wire).not.toContain("SECRET-bob");

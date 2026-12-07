@@ -37,10 +37,9 @@ mod service {
     /// yet exist as an account, or exist but be owned by the "branding"
     /// account (using auth-delegate).
     ///
-    /// The new name's subdomain reverse-proxies the homepage service, and
-    /// the homepage's subdomain is redirected to it. If a previous network
-    /// name was set, that name's subdomain is also redirected to the new
-    /// one.
+    /// The new name's subdomain reverse-proxies `www`, the network's home.
+    /// If a previous network name was set, that name's subdomain is
+    /// redirected to the new one.
     #[action]
     #[allow(non_snake_case)]
     fn setNetworkName(name: String) {
@@ -60,7 +59,7 @@ mod service {
         if !created {
             HttpServer::call_as(account).clearRedirect();
         }
-        Sites::call_as(account).setProxy(account!("homepage"));
+        Sites::call_as(account).setProxy(account!("www"));
 
         let table = NetworkNameTable::new();
         if let Some(prev) = table.get_index_pk().get(&()) {

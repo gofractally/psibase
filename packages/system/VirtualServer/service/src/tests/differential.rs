@@ -10,7 +10,7 @@
 //! transaction trace, every event.
 //!
 //! THE OLD SERVICE is not in the repository. It is this crate at commit
-//! 950038802 (the parent of the first #2402 change, e38905be1), built by
+//! 16dccc3d3, built by
 //! `tools/vserver-baseline.sh <build-dir>`, which prints the file's path;
 //! the test is given that path in the environment variable
 //! `VSERVER_BASELINE_WASM` and checks the file against `BASELINE_SHA256`
@@ -24,6 +24,66 @@
 //! just before the next change that is meant to alter nothing, in one
 //! commit that says so.
 //!
+//! REPLACED ON PURPOSE for gofractally/psibase#2404 (the baseline was
+//! 950038802, the parent of the first #2402 change). #2404 changes what
+//! billing does: its fuel is an escrow of a kind of its own, on terms it
+//! offers; it reads a payer's fuel row itself where it asked the token
+//! service; it accepts its token at `init_billing`. The service of
+//! 950038802 cannot run against the token service of #2404 at all (other
+//! actions, other terms), so there is nothing to compare it with. The
+//! baseline is now the service as #2404 left it, 06a1c6685: the guard is
+//! armed for the next change that is meant to alter nothing. (It is one
+//! commit after the change and not the same commit: a commit cannot name
+//! its own hash.)
+//!
+//! WHAT #2404 CHANGED IN THE BILLING OF ONE AND THE SAME TRANSACTION, none
+//! of which this test can show any more, since it now compares the branch
+//! with itself: (1) billing enters the token service once a transaction
+//! where it entered twice (the check before the run is a read of one
+//! row), so the measured CPU a transaction is charged is less; (2) fuel is
+//! at kind 31 of this service where it was at the token service's kind 2;
+//! (3) the token service's rows have other sizes (an address row is 96
+//! bytes with its key; a transfer that waits writes 182 bytes where it
+//! wrote 263; an escrow opened by a deposit 182 where it was 110), so the
+//! disk charged to a transaction that opens rows differs.
+//!
+//! REPLACED ONCE MORE for the acceptance change of #2404 (the baseline
+//! was 06a1c6685): `init_billing` now ACCEPTS the billing token (`accept`,
+//! with its event) before it sets its deposits to land and before its
+//! offers, since a trustee holds only a token it has accepted; and every
+//! transfer of the token service reads the token's record, so the CPU a
+//! settlement is measured at differs. The service of 06a1c6685 cannot run
+//! against that token service (its offers are refused: it has not
+//! accepted). The baseline is the service as that change left it,
+//! e29c4f83a.
+//!
+//! REPLACED ONCE MORE for proxied tokens and cancelling (#2404; the
+//! baseline was e29c4f83a): the token service's `transfer` has an eighth
+//! argument (`terms`, which this service passes as 0), so the service of
+//! e29c4f83a cannot call it; and `init_billing` now takes only a token
+//! that may not be proxied and whose issuer gave up taking, freezing AND
+//! cancelling. The baseline is the service as that change left it,
+//! 6aa0d821c.
+//!
+//! REPLACED ONCE MORE for prepaid credit (gofractally/psibase#2408; the
+//! baseline was 6aa0d821c). #2408 changes what billing does on purpose, in
+//! every transaction: a payer's fuel is a credit in this service's own
+//! table, lowered by one write of that row at settlement, where it was a
+//! token transfer out of the payer's escrow; the escrow is taken whole,
+//! in one transfer, only when the credit runs low; the service reads no
+//! row of the token service before a run whose credit is at or above the
+//! floor; the three `consumed` history events of every transaction are
+//! gone, and a UI event (and, for an account that asked, one history
+//! event) says what it cost. So against the service of 6aa0d821c every
+//! billed transaction differs in its trace, its rows and its events, as
+//! it is meant to; what the change does is held by tests/credit.rs. The
+//! baseline is the service as that change left it, 16dccc3d3: the guard is
+//! armed for the next change that is meant to alter nothing.
+//!
+//! A LANDING RUN sets `VSERVER_BASELINE_REQUIRED=1` beside
+//! `VSERVER_BASELINE_WASM`: without the baseline the test then FAILS
+//! where it otherwise says so and does nothing.
+//!
 //! THE CLOCK: a transaction is billed for the CPU time it took, which is
 //! never the same twice. Both copies run the mock `cpu-limit` service of
 //! the tree's tests (packages/psibase_tests/src/MockCpuLimit.cpp), which
@@ -32,11 +92,11 @@
 //! directory (found from the tester's data directory, or named in
 //! `MOCK_CPU_LIMIT_WASM`).
 
-use super::helpers::{buy_fuel, initial_setup, send, Tokens2, FEES};
+use super::helpers::{buy_fuel, initial_setup, send, Tokens, FEES};
 use super::query::{get_disk_state, get_network_vars, get_server_specs};
 use crate::tables::tables::BufferConfig;
 use crate::Wrapper;
-use psibase::services::tokens2::Address;
+use psibase::services::tokens::Address;
 use psibase::services::token_types::{Quantity, TID};
 use psibase::services::virtual_server::fuel_address;
 use psibase::{
@@ -48,8 +108,8 @@ use psibase::{
 
 /// The commit the baseline is built from and the sha256 of the build
 /// (`tools/vserver-baseline.sh`).
-const BASELINE_COMMIT: &str = "950038802";
-const BASELINE_SHA256: &str = "01D4D0DE2DA59E35B94775A5695B48B86EBFE7EBFE7AB42698ED08CB8FE3DB96";
+const BASELINE_COMMIT: &str = "16dccc3d3";
+const BASELINE_SHA256: &str = "1D8BAA39DE753D337826CBA634451EF663758E61CEAA20F9077BF5E78E0D4A7B";
 
 /// The old service and the mock clock, or why the test cannot run.
 fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
@@ -57,7 +117,13 @@ fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
         format!(
             "VSERVER_BASELINE_WASM is not set (the service at {BASELINE_COMMIT}, built by tools/vserver-baseline.sh)"
         )
-    })?;
+    });
+    // A LANDING RUN sets VSERVER_BASELINE_REQUIRED=1: then the test may
+    // not be skipped for want of the baseline, it fails.
+    if let (Err(why), Ok(strict)) = (&baseline, std::env::var("VSERVER_BASELINE_REQUIRED")) {
+        assert!(strict != "1", "{why}; and VSERVER_BASELINE_REQUIRED=1 says this run may not skip it");
+    }
+    let baseline = baseline?;
     // From here on the test was asked for: what is wrong is an error.
     let old = std::fs::read(&baseline)
         .unwrap_or_else(|e| panic!("VSERVER_BASELINE_WASM={baseline}: {e}"));
@@ -197,14 +263,15 @@ fn push_all(chain: &Chain, actions: Vec<psibase::Action>) -> TransactionTrace {
 }
 
 fn transfer(token: TID, from: AccountNumber, to: Address, amount: u64) -> psibase::Action {
-    Tokens2::pack_from(from).transfer(
+    Tokens::pack_from(from).transfer(
         token,
         Address::own(from),
         to,
         amount.into(),
         "".into(),
         vec![],
-        false,
+        0,
+        0,
     )
 }
 
@@ -261,8 +328,8 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     let games = fuel_address(alice, Some("games"));
     did(
         "fund a reserve",
-        Tokens2::push_from(chain, PRODUCER_ACCOUNT)
-            .transfer(token, Address::own(PRODUCER_ACCOUNT), games, 500_0000u64.into(), "".into(), vec![], false)
+        Tokens::push_from(chain, PRODUCER_ACCOUNT)
+            .transfer(token, Address::own(PRODUCER_ACCOUNT), games, 500_0000u64.into(), "".into(), vec![], 0, 0)
             .trace,
         None,
     );
@@ -290,8 +357,8 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     // Emptied while it is the one being billed.
     did(
         "refund a reserve",
-        Tokens2::push_from(chain, PRODUCER_ACCOUNT)
-            .transfer(token, Address::own(PRODUCER_ACCOUNT), fuel_address(alice, Some("games")), 500_0000u64.into(), "".into(), vec![], false)
+        Tokens::push_from(chain, PRODUCER_ACCOUNT)
+            .transfer(token, Address::own(PRODUCER_ACCOUNT), fuel_address(alice, Some("games")), 500_0000u64.into(), "".into(), vec![], 0, 0)
             .trace,
         None,
     );

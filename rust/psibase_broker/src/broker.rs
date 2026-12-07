@@ -140,6 +140,16 @@ pub const DISMISS: &str = "dismiss";
 /// transaction that waits for it goes on: its body is the packed name of
 /// the fuel app. The host answers with [`Broker::fuel_loaded`].
 pub const LOAD_FUEL: &str = "load_fuel";
+/// The host call, a notification from the broker itself, that asks a host
+/// which adds plugins in its own time ([`Broker::set_host_loads_plugins`])
+/// to add the client plugin of the app a module ADDRESSED and that is not
+/// started: its body is that app's name. The host answers with
+/// [`Broker::plugin_loaded`]; the calls to that app wait until then.
+pub const LOAD_PLUGIN: &str = "load_plugin";
+/// How many calls may wait, in all, for plugins the host was asked to add.
+/// One more is refused: a module cannot have the broker keep without end
+/// what it sends to names that are being looked for.
+pub const MAX_LOAD_WAITS: usize = 64;
 
 /// The host services by which a plugin that keeps standing permissions
 /// says so to the host: `vouch(app: String)`, "the user, in my own app's
@@ -220,6 +230,17 @@ struct FuelWait {
     confirm: bool,
     handle: u64,
     evidence: Vec<Evidence>,
+}
+
+/// A call to an app whose plugin the host was asked to add
+/// ([`LOAD_PLUGIN`]): who sent it and what, as it came, and the request
+/// the sender was serving when it sent it, if any.
+struct LoadWait {
+    app: String,
+    sender: String,
+    envelope: Envelope,
+    serving: Option<u64>,
+    deadline: u64,
 }
 
 /// A loaded module: one envelope in, the envelopes it sent out.
@@ -369,6 +390,10 @@ pub struct Broker {
     /// the transactions that wait for it to have added the fuel app's.
     host_loads: bool,
     fuel_parked: Vec<FuelWait>,
+    /// The host adds the plugin of an app a module addresses, when asked
+    /// ([`Broker::set_host_loads_plugins`]), and the calls that wait for it.
+    host_loads_plugins: bool,
+    load_parked: Vec<LoadWait>,
     /// The host keeps a record of who vouched for which app ([`Broker::set_vouching`]).
     vouching: bool,
     /// The host shows an app's view only for a chain that app's own view
@@ -410,6 +435,8 @@ impl Broker {
             fuel_waits: HashMap::new(),
             host_loads: false,
             fuel_parked: Vec::new(),
+            host_loads_plugins: false,
+            load_parked: Vec::new(),
             vouching: false,
             presents_own_only: false,
             allowed_verifiers: HashMap::new(),
@@ -458,6 +485,85 @@ impl Broker {
     /// ([`Broker::fuel_loaded`]).
     pub fn set_host_loads(&mut self, loads: bool) {
         self.host_loads = loads;
+    }
+
+    /// The host adds the client plugin of an app when a module first
+    /// ADDRESSES it, in its own time (a browser: nothing is loaded
+    /// synchronously there, and a plugin is otherwise started only for an
+    /// app a page of which is open). Where there is no loader, a call to an
+    /// app whose plugin is not started then WAITS: the host is asked once
+    /// for that app ([`LOAD_PLUGIN`]) and says when it has added it, or
+    /// that it cannot ([`Broker::plugin_loaded`]). A host says this only
+    /// if it answers: one that does not is never asked, and such a call is
+    /// refused at once ("no client plugin <app>"), as it always was.
+    ///
+    /// WHAT DOES NOT CHANGE: the call that waited is ROUTED AGAIN, by the
+    /// same rules as a call to a plugin that was there (a view reaches only
+    /// its own app's plugin; the name must be an account's), and it is the
+    /// broker that stamps it for the callee, as always: `from` is the
+    /// module that sent it, `origin` the app whose view started the chain
+    /// it is served for. A waiting call says nothing about itself that the
+    /// callee is told. A call made while serving a request that has ENDED
+    /// by the time the plugin is there is refused, not delivered with
+    /// another origin.
+    pub fn set_host_loads_plugins(&mut self, loads: bool) {
+        self.host_loads_plugins = loads;
+    }
+
+    /// The host's answer to [`LOAD_PLUGIN`] for `app`: its plugin was added
+    /// ([`Broker::add_plugin`], before this), or the app has none here
+    /// (`false`). The calls that waited for it go on, in the order they
+    /// were made, or are refused. Carried by the next [`Broker::pump`].
+    pub fn plugin_loaded(&mut self, app: &str, added: bool) {
+        let there = added && self.has(app);
+        let (waited, rest): (Vec<LoadWait>, Vec<LoadWait>) = std::mem::take(&mut self.load_parked).into_iter().partition(|w| w.app == app);
+        self.load_parked = rest;
+        for wait in waited {
+            // Only what the current start of the sender said counts (as in `pump`).
+            let instance = wait.envelope.instance;
+            if !self.members.get(&wait.sender).map_or(false, |m| !m.dead && m.instance == instance) {
+                self.counters.refused += 1;
+                continue;
+            }
+            if !there {
+                self.refuse(&wait.sender, instance, &wait.envelope, &format!("no client plugin {app}"));
+                continue;
+            }
+            // The request it was made for must still be the sender's to
+            // serve: its origin is read from that request when it is routed.
+            if let Some(served) = wait.serving {
+                if !self.pending.get(&served).map_or(false, |p| p.callee == wait.sender) {
+                    self.refuse(&wait.sender, instance, &wait.envelope, &format!("the request this call was made for ended while {app}'s client plugin was loaded"));
+                    continue;
+                }
+            }
+            self.queue.push_back((wait.sender, wait.envelope));
+        }
+    }
+
+    /// A call to an app whose plugin the host adds: kept until the host
+    /// says ([`Broker::plugin_loaded`]); the host is asked once for an app.
+    fn await_plugin(&mut self, sender: &str, instance: u64, to: String, serving: Option<u64>, envelope: Envelope) {
+        if self.load_parked.len() >= MAX_LOAD_WAITS {
+            return self.refuse(sender, instance, &envelope, "too many calls wait for a client plugin to be loaded");
+        }
+        if !self.load_parked.iter().any(|w| w.app == to) {
+            self.host_calls.push(HostCall {
+                id: 0,
+                from: HOST.to_string(),
+                app: to.clone(),
+                kind: Kind::Plugin,
+                origin: to.clone(),
+                root: 0,
+                method: LOAD_PLUGIN.to_string(),
+                body: psio::to_pssz(&to),
+                notification: true,
+                confirm: false,
+                under: None,
+                fuel: 0,
+            });
+        }
+        self.load_parked.push(LoadWait { app: to, sender: sender.to_string(), envelope, serving, deadline: self.now + REQUEST_TIMEOUT_MS });
     }
 
     /// The host's answer to [`LOAD_FUEL`]: the fuel app's plugin (and what
@@ -1003,6 +1109,12 @@ impl Broker {
             // Before anything is fetched for a name a module gave: it must be an account's.
             if !valid_app(&to) {
                 return self.refuse(sender, instance, &envelope, &format!("{to:?} is not an account's name"));
+            }
+            // A host that adds plugins in its own time is asked, and the call waits
+            // (`set_host_loads_plugins`). Only for an app nothing was ever started
+            // for: a plugin that stopped is not started again by being addressed.
+            if self.loader.is_none() && self.host_loads_plugins && !self.members.contains_key(&to) {
+                return self.await_plugin(sender, instance, to, serving, envelope);
             }
             // Loaded when first addressed.
             let loaded = match self.loader.as_mut() {
@@ -1710,11 +1822,20 @@ impl Broker {
         for id in late {
             self.fail(id, "timed out");
         }
+        // A call that waits for a plugin the host never said anything of has a request's time.
+        for wait in &mut self.load_parked {
+            wait.deadline += paused_ms;
+        }
+        let (late, rest): (Vec<LoadWait>, Vec<LoadWait>) = std::mem::take(&mut self.load_parked).into_iter().partition(|w| now_ms >= w.deadline);
+        self.load_parked = rest;
+        for wait in late {
+            self.refuse(&wait.sender, wait.envelope.instance, &wait.envelope, "timed out");
+        }
     }
 
     /// When the next request times out, if any is timed.
     pub fn next_deadline(&self) -> Option<u64> {
-        self.pending.values().filter(|p| p.deadline != 0).map(|p| p.deadline).min()
+        self.pending.values().filter(|p| p.deadline != 0).map(|p| p.deadline).chain(self.load_parked.iter().map(|w| w.deadline)).min()
     }
 
     pub fn take_outside(&mut self) -> Vec<Outside> {
@@ -1834,14 +1955,14 @@ mod tests {
     fn login_is_the_first_message_and_says_user_service_chain() {
         let mut broker = Broker::new("alice", "c0ffee");
         let plugin = Fake::default();
-        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
         let first = &plugin.seen()[0];
         assert_eq!((first.from.as_str(), first.method.as_str()), ("host", "login"));
         assert_eq!(
             psio::from_pssz::<(String, String, String)>(&first.body).unwrap(),
-            ("alice".to_string(), "tokens2".to_string(), "c0ffee".to_string())
+            ("alice".to_string(), "tokens".to_string(), "c0ffee".to_string())
         );
-        assert_eq!(first.instance, broker.instance_of("tokens2").unwrap());
+        assert_eq!(first.instance, broker.instance_of("tokens").unwrap());
         assert_eq!(plugin.seen().len(), 1);
     }
 
@@ -1849,18 +1970,18 @@ mod tests {
     fn a_request_is_stamped_with_its_sender_and_its_reply_finds_the_way_back() {
         let mut broker = Broker::new("alice", "c");
         let (view, plugin) = (Fake::default(), Fake::echo());
-        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
         // The view claims to be somebody else.
-        view.send_next(Envelope { from: "symbol".into(), ..request("tokens2", "summary", 5) });
-        broker.add_view("tokens2", Box::new(view.clone()));
+        view.send_next(Envelope { from: "symbol".into(), ..request("tokens", "summary", 5) });
+        broker.add_view("tokens", Box::new(view.clone()));
         assert!(broker.pump().is_empty());
         let got = plugin.last();
-        assert_eq!((got.from.as_str(), got.method.as_str()), ("tokens2/view", "summary"));
-        assert_eq!(got.origin.as_deref(), Some("tokens2"));
+        assert_eq!((got.from.as_str(), got.method.as_str()), ("tokens/view", "summary"));
+        assert_eq!(got.origin.as_deref(), Some("tokens"));
         // The reply reaches the view under the number the view chose, from
         // the plugin (not from "host", as the plugin wrote).
         let reply = view.last();
-        assert_eq!((reply.in_reply_to, reply.from.as_str(), reply.body.as_slice()), (Some(5), "tokens2", &[7u8][..]));
+        assert_eq!((reply.in_reply_to, reply.from.as_str(), reply.body.as_slice()), (Some(5), "tokens", &[7u8][..]));
         assert_eq!(broker.open_requests(), 0);
     }
 
@@ -1870,7 +1991,7 @@ mod tests {
         let (view, symbol) = (Fake::default(), Fake::echo());
         broker.add_plugin("symbol", Box::new(symbol.clone()));
         view.send_next(request("symbol", "price", 1));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         assert_eq!(symbol.seen().len(), 1, "only its login");
         let reply = view.last();
@@ -1878,7 +1999,7 @@ mod tests {
         assert!(psio::from_pssz::<String>(&reply.body).unwrap().contains("only to its own app"));
         // Nor may a view send an event, or call another view.
         view.send_next(Envelope { to: "view".into(), method: "balance_changed".into(), ..Envelope::default() });
-        broker.notify("tokens2/view", "key", vec![]);
+        broker.notify("tokens/view", "key", vec![]);
         broker.pump();
         assert_eq!(broker.counters.refused, 2);
     }
@@ -1887,24 +2008,24 @@ mod tests {
     fn a_plugin_reaches_another_and_the_origin_is_the_view_that_started_it() {
         let mut broker = Broker::new("alice", "c");
         let (view, tokens, symbol) = (Fake::default(), Fake::default(), Fake::echo());
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
         broker.add_plugin("symbol", Box::new(symbol.clone()));
-        view.send_next(request("tokens2", "buy_symbol", 1));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        view.send_next(request("tokens", "buy_symbol", 1));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         let incoming = tokens.last();
-        // tokens2 asks symbol while serving the view's request...
+        // tokens asks symbol while serving the view's request...
         tokens.send_next(Envelope { on_behalf_of: Some(incoming.request), ..request("symbol", "price", 9) });
-        broker.notify("tokens2", "poke", vec![]);
+        broker.notify("tokens", "poke", vec![]);
         broker.pump();
         let at_symbol = symbol.seen()[1].clone();
-        assert_eq!((at_symbol.from.as_str(), at_symbol.origin.as_deref()), ("tokens2", Some("tokens2")));
+        assert_eq!((at_symbol.from.as_str(), at_symbol.origin.as_deref()), ("tokens", Some("tokens")));
         // ...and on its own account when it names no request (or one that
         // is not its to serve).
         tokens.send_next(Envelope { on_behalf_of: Some(9999), ..request("symbol", "price", 10) });
-        broker.notify("tokens2", "poke", vec![]);
+        broker.notify("tokens", "poke", vec![]);
         broker.pump();
-        assert_eq!(symbol.last().origin.as_deref(), Some("tokens2"));
+        assert_eq!(symbol.last().origin.as_deref(), Some("tokens"));
 
         // A different app's view starts a chain through its own plugin.
         let (shop_view, shop) = (Fake::default(), Fake::default());
@@ -1923,13 +2044,13 @@ mod tests {
     fn a_plugins_event_goes_to_its_own_views_only() {
         let mut broker = Broker::new("alice", "c");
         let (tokens, tokens_view, shop_view) = (Fake::default(), Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
-        broker.add_view("tokens2", Box::new(tokens_view.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_view("tokens", Box::new(tokens_view.clone()));
         broker.add_view("shop", Box::new(shop_view.clone()));
         tokens.send_next(Envelope { to: "view".into(), method: "synced".into(), ..Envelope::default() });
-        broker.notify("tokens2", "poke", vec![]);
+        broker.notify("tokens", "poke", vec![]);
         broker.pump();
-        assert_eq!((tokens_view.last().from.as_str(), tokens_view.last().method.as_str()), ("tokens2", "synced"));
+        assert_eq!((tokens_view.last().from.as_str(), tokens_view.last().method.as_str()), ("tokens", "synced"));
         assert_eq!(shop_view.seen().len(), 1);
     }
 
@@ -1937,9 +2058,9 @@ mod tests {
     fn a_request_times_out_and_the_late_reply_is_dropped() {
         let mut broker = Broker::new("alice", "c");
         let (view, plugin) = (Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(plugin.clone()));
-        view.send_next(request("tokens2", "history", 4));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
+        view.send_next(request("tokens", "history", 4));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         let asked = plugin.last();
         broker.expire(REQUEST_TIMEOUT_MS - 1, 0);
@@ -1953,7 +2074,7 @@ mod tests {
         assert_eq!(psio::from_pssz::<String>(&reply.body).unwrap(), "timed out");
         // The plugin answers after all.
         plugin.send_next(Envelope { in_reply_to: Some(asked.request), method: "ok".into(), ..Envelope::default() });
-        broker.notify("tokens2", "poke", vec![]);
+        broker.notify("tokens", "poke", vec![]);
         broker.pump();
         assert_eq!(view.seen().len(), 2);
         assert_eq!(broker.counters.stale_replies, 1);
@@ -1963,22 +2084,22 @@ mod tests {
     fn what_an_ended_instance_asked_is_never_answered_to_its_successor() {
         let mut broker = Broker::new("alice", "c");
         let (view, plugin) = (Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(plugin.clone()));
-        view.send_next(request("tokens2", "history", 4));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
+        view.send_next(request("tokens", "history", 4));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         let asked = plugin.last();
         // The view is started again (an upgrade): a new instance.
         let view2 = Fake::default();
-        broker.add_view("tokens2", Box::new(view2.clone()));
+        broker.add_view("tokens", Box::new(view2.clone()));
         plugin.send_next(Envelope { in_reply_to: Some(asked.request), method: "ok".into(), ..Envelope::default() });
-        broker.notify("tokens2", "poke", vec![]);
+        broker.notify("tokens", "poke", vec![]);
         broker.pump();
         assert_eq!(view2.seen().len(), 1, "only its login");
         assert_eq!(broker.counters.stale_replies, 1);
         // And a message that names an old instance is not carried.
-        view2.send_next(Envelope { instance: 1, ..request("tokens2", "summary", 1) });
-        broker.notify("tokens2/view", "key", vec![]);
+        view2.send_next(Envelope { instance: 1, ..request("tokens", "summary", 1) });
+        broker.notify("tokens/view", "key", vec![]);
         broker.pump();
         assert_eq!(broker.counters.refused, 1);
     }
@@ -1987,14 +2108,14 @@ mod tests {
     fn a_module_that_traps_fails_the_requests_it_was_to_answer() {
         let mut broker = Broker::new("alice", "c");
         let (view, plugin) = (Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
         plugin.0.borrow_mut().trap = true;
-        view.send_next(request("tokens2", "summary", 2));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        view.send_next(request("tokens", "summary", 2));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         let reply = view.last();
         assert_eq!((reply.in_reply_to, reply.method.as_str()), (Some(2), "error"));
-        assert!(!broker.has("tokens2"));
+        assert!(!broker.has("tokens"));
     }
 
     #[test]
@@ -2002,10 +2123,10 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         let plugin = Fake::default();
         plugin.send_next(request("host", "subscribe", 3));
-        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
         let calls = broker.pump();
         assert_eq!(calls.len(), 1);
-        assert_eq!((calls[0].from.as_str(), calls[0].method.as_str(), calls[0].kind), ("tokens2", "subscribe", Kind::Plugin));
+        assert_eq!((calls[0].from.as_str(), calls[0].method.as_str(), calls[0].kind), ("tokens", "subscribe", Kind::Plugin));
         broker.host_reply(calls[0].id, "next", vec![1]);
         broker.host_reply(calls[0].id, "next", vec![2]);
         assert_eq!(plugin.seen().len(), 3);
@@ -2021,18 +2142,18 @@ mod tests {
     fn a_plugins_changed_state_is_told_to_the_landing_pages_plugin_and_to_nobody_else() {
         let mut broker = Broker::new("alice", "c");
         let (tokens, www, shop) = (Fake::default(), Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
         broker.add_plugin("shop", Box::new(shop.clone()));
         let changed = || Envelope { to: "host".into(), method: "card_changed".into(), ..Envelope::default() };
         // No landing page runs: it goes nowhere, and is no host call.
         tokens.send_next(changed());
-        assert!(poke(&mut broker, "tokens2").is_empty());
+        assert!(poke(&mut broker, "tokens").is_empty());
         broker.add_plugin("www", Box::new(www.clone()));
         tokens.send_next(changed());
-        assert!(poke(&mut broker, "tokens2").is_empty(), "the driver is not asked anything");
+        assert!(poke(&mut broker, "tokens").is_empty(), "the driver is not asked anything");
         let told = www.last();
-        assert_eq!((told.from.as_str(), told.method.as_str(), told.request), ("tokens2", "card_changed", 0));
-        assert_eq!(psio::from_pssz::<(String,)>(&told.body).unwrap().0, "tokens2", "which app: the broker's word");
+        assert_eq!((told.from.as_str(), told.method.as_str(), told.request), ("tokens", "card_changed", 0));
+        assert_eq!(psio::from_pssz::<(String,)>(&told.body).unwrap().0, "tokens", "which app: the broker's word");
         assert!(shop.seen().iter().all(|e| e.method != "card_changed"));
         // The landing page's own changes are not told to itself.
         let before = www.seen().len();
@@ -2047,15 +2168,15 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         let plugin = Fake::default();
         plugin.send_next(request("host", "subscribe", 3));
-        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
         let calls = broker.pump();
         let subscription = calls[0].id;
         // Somebody else's number, or a number that is nobody's: nothing.
         plugin.send_next(Envelope { to: "host".into(), method: "cancel".into(), body: psio::to_pssz(&99u64), ..Envelope::default() });
-        assert!(poke(&mut broker, "tokens2").is_empty());
+        assert!(poke(&mut broker, "tokens").is_empty());
         assert!(broker.is_open(subscription));
         plugin.send_next(Envelope { to: "host".into(), method: "cancel".into(), body: psio::to_pssz(&3u64), ..Envelope::default() });
-        let calls = poke(&mut broker, "tokens2");
+        let calls = poke(&mut broker, "tokens");
         assert_eq!((calls[0].method.as_str(), calls[0].id, calls[0].notification), (CANCELLED, subscription, true));
         assert!(!broker.is_open(subscription));
         // What the host still sends for it is dropped.
@@ -2070,22 +2191,22 @@ mod tests {
         let log = loaded.clone();
         broker.set_loader(Box::new(move |service| {
             log.borrow_mut().push(service.to_string());
-            if service == "tokens2" {
+            if service == "tokens" {
                 Ok(Box::new(Fake::echo()) as Box<dyn ModuleIo>)
             } else {
                 anyhow::bail!("{service} has no client plugin")
             }
         }));
-        let id = broker.request_as("tokens2/view", "tokens2", "summary", vec![1]);
+        let id = broker.request_as("tokens/view", "tokens", "summary", vec![1]);
         broker.pump();
         let out = broker.take_outside();
         assert_eq!((out[0].in_reply_to, out[0].method.as_str(), out[0].body.as_slice()), (Some(id), "ok", &[1u8][..]));
         // As a view it reaches its own app only.
-        let id = broker.request_as("tokens2/view", "nosuch", "x", vec![]);
+        let id = broker.request_as("tokens/view", "nosuch", "x", vec![]);
         broker.pump();
         let out = broker.take_outside();
         assert_eq!((out[0].in_reply_to, out[0].method.as_str()), (Some(id), "error"));
-        assert_eq!(*loaded.borrow(), ["tokens2"]);
+        assert_eq!(*loaded.borrow(), ["tokens"]);
     }
 
     // ---- transactions ----
@@ -2110,18 +2231,18 @@ mod tests {
     fn a_users_own_view_on_its_own_service_is_not_asked_and_the_service_is_the_brokers() {
         let mut broker = Broker::new("alice", "c");
         let (view, tokens) = (Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
-        view.send_next(request("tokens2", "send", 1));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        view.send_next(request("tokens", "send", 1));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         let serving = tokens.last().request;
         tokens.send_next(host_request("submit", 7, psio::to_pssz(&(action("credit"),)), serving));
-        let calls = poke(&mut broker, "tokens2");
+        let calls = poke(&mut broker, "tokens");
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].method, SUBMIT);
         assert!(!calls[0].confirm, "signed in is the approval");
         let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
-        assert_eq!(submit.actions, [TxAction { service: "tokens2".into(), method: "credit".into(), data: vec![1, 2] }]);
+        assert_eq!(submit.actions, [TxAction { service: "tokens".into(), method: "credit".into(), data: vec![1, 2] }]);
     }
 
     // ---- evidence: `submit_with` ----
@@ -2341,54 +2462,54 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         // A plugin under a name of a view's form would be taken for a view,
         // and its requests for a page's.
-        for name in ["a/view", "tokens2/view", "", "a/b", "Tokens2", "tokens2 ", "-a", "a-", "1a", "a.b", "abcdefghijk", "abcdefghijklmnopqr", "a--b", "a+1", "x-events", "x-admin", "x-"] {
+        for name in ["a/view", "tokens/view", "", "a/b", "Tokens", "tokens ", "-a", "a-", "1a", "a.b", "abcdefghijk", "abcdefghijklmnopqr", "a--b", "a+1", "x-events", "x-admin", "x-"] {
             assert!(!valid_app(name), "{name:?}");
             assert!(!broker.add_plugin(name, Box::new(Fake::default())), "plugin {name:?}");
             assert!(!broker.add_view(name, Box::new(Fake::default())), "view {name:?}");
             assert!(!broker.has(name) && !broker.has(&envelope::view_address(name)));
         }
-        for name in ["a", "tokens2", "auth-sig", "x", "xa-b", "abcdefghij", "common-api", "a-b-c"] {
+        for name in ["a", "tokens", "auth-sig", "x", "xa-b", "abcdefghij", "common-api", "a-b-c"] {
             assert!(valid_app(name), "{name:?}");
         }
-        assert!(broker.add_plugin("tokens2", Box::new(Fake::default())));
-        assert!(broker.add_view("tokens2", Box::new(Fake::default())));
-        assert!(broker.has("tokens2") && broker.has("tokens2/view"));
+        assert!(broker.add_plugin("tokens", Box::new(Fake::default())));
+        assert!(broker.add_view("tokens", Box::new(Fake::default())));
+        assert!(broker.has("tokens") && broker.has("tokens/view"));
     }
 
     #[test]
     fn a_host_call_names_the_views_request_at_the_root_of_its_chain() {
         let mut broker = Broker::new("alice", "c");
         let (tokens, symbol) = (Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
         broker.add_plugin("symbol", Box::new(symbol.clone()));
         broker.pump();
         // Two requests from outside, as two pages of one app make them.
-        let first = broker.request_as("tokens2/view", "tokens2", "send", vec![]);
+        let first = broker.request_as("tokens/view", "tokens", "send", vec![]);
         broker.pump();
         let serving_first = tokens.last().request;
-        let second = broker.request_as("tokens2/view", "tokens2", "send", vec![]);
+        let second = broker.request_as("tokens/view", "tokens", "send", vec![]);
         broker.pump();
         let serving_second = tokens.last().request;
         assert_ne!(first, second);
         // The plugin submits for the SECOND while the first is still open:
         // the host call says which of them it answers.
         tokens.send_next(host_request("submit", 7, psio::to_pssz(&(action("credit"),)), serving_second));
-        let calls = poke(&mut broker, "tokens2");
-        assert_eq!((calls[0].method.as_str(), calls[0].root, calls[0].origin.as_str()), (SUBMIT, second, "tokens2"));
+        let calls = poke(&mut broker, "tokens");
+        assert_eq!((calls[0].method.as_str(), calls[0].root, calls[0].origin.as_str()), (SUBMIT, second, "tokens"));
         tokens.send_next(host_request("submit", 8, psio::to_pssz(&(action("credit"),)), serving_first));
-        let calls = poke(&mut broker, "tokens2");
+        let calls = poke(&mut broker, "tokens");
         assert_eq!(calls[0].root, first);
         // Through another plugin the root is still the view's request.
         tokens.send_next(Envelope { on_behalf_of: Some(serving_first), ..request("symbol", "price", 9) });
-        poke(&mut broker, "tokens2");
+        poke(&mut broker, "tokens");
         let at_symbol = symbol.last().request;
         symbol.send_next(host_request("query", 3, psio::to_pssz(&(psibase_client_plugin::host::Query::default(),)), at_symbol));
         let calls = poke(&mut broker, "symbol");
-        assert_eq!((calls[0].method.as_str(), calls[0].root, calls[0].origin.as_str()), ("query", first, "tokens2"));
+        assert_eq!((calls[0].method.as_str(), calls[0].root, calls[0].origin.as_str()), ("query", first, "tokens"));
         // Of its own accord (serving nothing, or naming a request that is
         // not its to serve): no root.
         tokens.send_next(host_request("submit", 10, psio::to_pssz(&(action("credit"),)), 0));
-        let calls = poke(&mut broker, "tokens2");
+        let calls = poke(&mut broker, "tokens");
         assert_eq!(calls[0].root, 0);
         symbol.send_next(host_request("query", 4, psio::to_pssz(&(psibase_client_plugin::host::Query::default(),)), serving_first));
         let calls = poke(&mut broker, "symbol");
@@ -2400,36 +2521,36 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         let (shop_view, shop, tokens) = (Fake::default(), Fake::default(), Fake::default());
         broker.add_plugin("shop", Box::new(shop.clone()));
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
         shop_view.send_next(request("shop", "checkout", 1));
         broker.add_view("shop", Box::new(shop_view.clone()));
         broker.pump();
-        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("tokens2", "pay", 2) });
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("tokens", "pay", 2) });
         poke(&mut broker, "shop");
         let serving = tokens.last().request;
         assert_eq!(tokens.last().origin.as_deref(), Some("shop"));
         tokens.send_next(host_request("submit", 7, psio::to_pssz(&(action("credit"),)), serving));
-        let calls = poke(&mut broker, "tokens2");
+        let calls = poke(&mut broker, "tokens");
         assert!(calls[0].confirm, "it crosses apps");
-        assert_eq!((calls[0].app.as_str(), calls[0].origin.as_str()), ("tokens2", "shop"));
+        assert_eq!((calls[0].app.as_str(), calls[0].origin.as_str()), ("tokens", "shop"));
         // Nobody signed in: no transaction at all.
         let mut nobody = Broker::new("", "c");
         let plugin = Fake::default();
         plugin.send_next(Envelope { to: "host".into(), method: "submit".into(), request: 1, body: psio::to_pssz(&(action("credit"),)), ..Envelope::default() });
-        nobody.add_plugin("tokens2", Box::new(plugin.clone()));
+        nobody.add_plugin("tokens", Box::new(plugin.clone()));
         assert!(nobody.pump().is_empty());
         assert_eq!(psio::from_pssz::<String>(&plugin.last().body).unwrap(), "not-signed-in: sign in first");
     }
 
     /// symbol's view asks symbol to buy a name; symbol opens a transaction,
-    /// adds its action and hands the handle to tokens2 for the payment.
+    /// adds its action and hands the handle to tokens for the payment.
     struct Purchase {
         broker: Broker,
         view: Fake,
         symbol: Fake,
         tokens: Fake,
         handle: u64,
-        /// The view's request as symbol sees it, and symbol's as tokens2 does.
+        /// The view's request as symbol sees it, and symbol's as tokens does.
         at_symbol: u64,
         at_tokens: u64,
     }
@@ -2438,7 +2559,7 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         let (view, symbol, tokens) = (Fake::default(), Fake::default(), Fake::default());
         broker.add_plugin("symbol", Box::new(symbol.clone()));
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
         view.send_next(request("symbol", "buy", 1));
         broker.add_view("symbol", Box::new(view.clone()));
         broker.pump();
@@ -2449,7 +2570,7 @@ mod tests {
         assert_eq!(opened.method, "ok");
         let handle: u64 = psio::from_pssz(&opened.body).unwrap();
         symbol.send_next(host_request("tx_add", 2, psio::to_pssz(&(handle, action("create"))), at_symbol));
-        symbol.send_next(Envelope { on_behalf_of: Some(at_symbol), ..request("tokens2", "pay_into", 3) });
+        symbol.send_next(Envelope { on_behalf_of: Some(at_symbol), ..request("tokens", "pay_into", 3) });
         poke(&mut broker, "symbol");
         let at_tokens = tokens.last().request;
         Purchase { broker, view, symbol, tokens, handle, at_symbol, at_tokens }
@@ -2462,11 +2583,11 @@ mod tests {
     #[test]
     fn one_transaction_across_plugins_each_adds_its_own_service_and_the_opener_submits() {
         let mut p = purchase();
-        // tokens2, serving symbol's request, adds the payment.
+        // tokens, serving symbol's request, adds the payment.
         p.tokens.send_next(host_request("tx_add", 5, psio::to_pssz(&(p.handle, action("credit"))), p.at_tokens));
         // It cannot submit what it did not open.
         p.tokens.send_next(host_request("tx_submit", 6, psio::to_pssz(&(p.handle,)), p.at_tokens));
-        assert!(poke(&mut p.broker, "tokens2").is_empty());
+        assert!(poke(&mut p.broker, "tokens").is_empty());
         assert_eq!(answer_to(&p.tokens, 5).method, "ok");
         let refused = answer_to(&p.tokens, 6);
         assert_eq!(refused.method, "error");
@@ -2478,7 +2599,7 @@ mod tests {
         assert_eq!(calls.len(), 1);
         let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
         let named: Vec<(&str, &str)> = submit.actions.iter().map(|a| (a.service.as_str(), a.method.as_str())).collect();
-        assert_eq!(named, [("symbol", "create"), ("tokens2", "credit")]);
+        assert_eq!(named, [("symbol", "create"), ("tokens", "credit")]);
         assert!(calls[0].confirm, "another app's actions are in it");
         assert_eq!((calls[0].app.as_str(), calls[0].origin.as_str()), ("symbol", "symbol"));
         assert_eq!(p.broker.open_transactions(), 0);
@@ -2506,11 +2627,11 @@ mod tests {
             assert_eq!(answer.method, "error");
             assert!(psio::from_pssz::<String>(&answer.body).unwrap().contains("not yours to add to"));
         }
-        // And tokens2 itself, once it has answered symbol, no longer can.
+        // And tokens itself, once it has answered symbol, no longer can.
         p.tokens.send_next(Envelope { in_reply_to: Some(p.at_tokens), method: "ok".into(), ..Envelope::default() });
-        poke(&mut p.broker, "tokens2");
+        poke(&mut p.broker, "tokens");
         p.tokens.send_next(host_request("tx_add", 8, psio::to_pssz(&(p.handle, action("credit"))), p.at_tokens));
-        poke(&mut p.broker, "tokens2");
+        poke(&mut p.broker, "tokens");
         assert_eq!(answer_to(&p.tokens, 8).method, "error");
         p.symbol.send_next(host_request("tx_submit", 9, psio::to_pssz(&(p.handle,)), p.at_symbol));
         let calls = poke(&mut p.broker, "symbol");
@@ -2546,28 +2667,28 @@ mod tests {
         // emitted before, before.
         let mut broker = Broker::new("alice", "c");
         let plugin = Fake::default();
-        broker.add_plugin("tokens2", Box::new(plugin.clone()));
-        broker.listen("tokens2");
-        let id = broker.request_as("tokens2/view", "tokens2", "balances", vec![]);
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
+        broker.listen("tokens");
+        let id = broker.request_as("tokens/view", "tokens", "balances", vec![]);
         broker.pump();
         let asked = plugin.last().request;
         let event = |name: &str| Envelope { to: "view".into(), method: name.into(), ..Envelope::default() };
         plugin.send_next(event("before"));
         plugin.send_next(Envelope { in_reply_to: Some(asked), method: "ok".into(), ..Envelope::default() });
         plugin.send_next(event("after"));
-        poke(&mut broker, "tokens2");
+        poke(&mut broker, "tokens");
         let out: Vec<(Option<u64>, String)> = broker.take_outside().into_iter().map(|m| (m.in_reply_to, m.method)).collect();
         assert_eq!(out, [(None, "before".to_string()), (Some(id), "ok".to_string()), (None, "after".to_string())]);
         // The same to a view that is a module.
         let view = Fake::default();
-        view.send_next(request("tokens2", "balances", 5));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        view.send_next(request("tokens", "balances", 5));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         let asked = plugin.last().request;
         plugin.send_next(event("before"));
         plugin.send_next(Envelope { in_reply_to: Some(asked), method: "ok".into(), ..Envelope::default() });
         plugin.send_next(event("after"));
-        poke(&mut broker, "tokens2");
+        poke(&mut broker, "tokens");
         let got: Vec<String> = view.seen().into_iter().skip(1).map(|e| e.method).collect();
         assert_eq!(got, ["before", "ok", "after"]);
     }
@@ -2577,22 +2698,22 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         let (shop_view, shop, tokens) = (Fake::default(), Fake::default(), Fake::default());
         broker.add_plugin("shop", Box::new(shop.clone()));
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
         shop_view.send_next(request("shop", "checkout", 1));
         broker.add_view("shop", Box::new(shop_view.clone()));
         broker.pump();
-        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("tokens2", "pay", 2) });
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("tokens", "pay", 2) });
         poke(&mut broker, "shop");
         let serving = tokens.last().request;
         let body = psio::to_pssz(&(action("transfer"), "shop: 5 PSI a payment".to_string()));
         tokens.send_next(host_request("submit_under", 7, body, serving));
-        let calls = poke(&mut broker, "tokens2");
+        let calls = poke(&mut broker, "tokens");
         assert_eq!(calls[0].method, SUBMIT);
-        assert!(!calls[0].confirm, "the user said so before, to tokens2");
-        assert_eq!(calls[0].under.as_deref(), Some("tokens2"), "the host is told who vouched: the broker's word, the plugin's own app");
+        assert!(!calls[0].confirm, "the user said so before, to tokens");
+        assert_eq!(calls[0].under.as_deref(), Some("tokens"), "the host is told who vouched: the broker's word, the plugin's own app");
         assert_eq!(calls[0].fuel, 0);
         let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
-        assert_eq!(submit.actions[0].service, "tokens2", "and it is tokens2's own action, nobody else's");
+        assert_eq!(submit.actions[0].service, "tokens", "and it is tokens's own action, nobody else's");
         assert!(broker.log.iter().any(|line| line.contains("shop: 5 PSI a payment")));
     }
 
@@ -2609,9 +2730,9 @@ mod tests {
         plugin.send_next(request("vault", "sign", 1));
         // A notification too: nothing is delivered, nothing is answered.
         plugin.send_next(Envelope { to: "vault".into(), method: "export".into(), ..Envelope::default() });
-        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
         view.send_next(request("vault", "sign", 2));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.add_view("tokens", Box::new(view.clone()));
         assert!(broker.pump().is_empty(), "nothing for the host to do");
         for (module, local) in [(&plugin, 1), (&view, 2)] {
             let reply = answer_to(module, local);
@@ -2627,7 +2748,7 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         let plugin = Fake::default();
         plugin.send_next(Envelope { to: "host".into(), method: "submit".into(), request: 4, body: psio::to_pssz(&(action("credit"),)), ..Envelope::default() });
-        broker.add_plugin("tokens2", Box::new(plugin.clone()));
+        broker.add_plugin("tokens", Box::new(plugin.clone()));
         let calls = broker.pump();
         let submit = calls[0].id;
         assert!(broker.sign(submit + 100, vec![0; 32]).is_err(), "not a transaction of the broker's");
@@ -2640,7 +2761,7 @@ mod tests {
         assert!(broker.sign(submit, vec![9; 32]).is_err());
         // Nor is a host call that is not a transaction.
         plugin.send_next(request("host", "query", 5));
-        let calls = poke(&mut broker, "tokens2");
+        let calls = poke(&mut broker, "tokens");
         assert!(broker.sign(calls[0].id, vec![9; 32]).is_err());
     }
 
@@ -2660,12 +2781,12 @@ mod tests {
     /// action. Returns what came out of the pump, and the wallet's request.
     fn a_send(broker: &mut Broker) -> (Fake, Fake, Vec<HostCall>) {
         let (view, tokens) = (Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
-        view.send_next(request("tokens2", "send", 1));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        view.send_next(request("tokens", "send", 1));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         tokens.send_next(host_request("submit", 4, psio::to_pssz(&(action("transfer"),)), tokens.last().request));
-        let calls = poke(broker, "tokens2");
+        let calls = poke(broker, "tokens");
         (view, tokens, calls)
     }
 
@@ -2689,12 +2810,12 @@ mod tests {
         let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
         // It asks the wallet's plugin for the transfer (the wallet adds its
         // own service's action), and adds its own.
-        vserver.send_next(Envelope { on_behalf_of: Some(asked.request), ..request("tokens2", "refuel", 7) });
+        vserver.send_next(Envelope { on_behalf_of: Some(asked.request), ..request("tokens", "refuel", 7) });
         poke(&mut broker, "vserver");
         let at_tokens = tokens.last();
         assert_eq!((at_tokens.from.as_str(), at_tokens.method.as_str(), at_tokens.origin.as_deref()), ("vserver", "refuel", Some("vserver")));
         tokens.send_next(host_request("tx_add", 5, psio::to_pssz(&(handle, action("transfer"))), at_tokens.request));
-        poke(&mut broker, "tokens2");
+        poke(&mut broker, "tokens");
         assert_eq!(answer_to(&tokens, 5).method, "ok");
         vserver.send_next(host_request("tx_add", 8, psio::to_pssz(&(handle, action("refresh_res"))), asked.request));
         // A plugin that was not asked for this transaction adds nothing.
@@ -2710,7 +2831,7 @@ mod tests {
         // the user is not asked (their own view, their own service: what
         // was added for fuel does not count).
         assert_eq!(calls.len(), 1);
-        assert_eq!(submitted(&calls[0]), ["tokens2.transfer", "vserver.refresh_res", "tokens2.transfer"]);
+        assert_eq!(submitted(&calls[0]), ["tokens.transfer", "vserver.refresh_res", "tokens.transfer"]);
         assert!(!calls[0].confirm);
         // The host is told how many lead, and that nobody vouched.
         assert_eq!((calls[0].fuel, calls[0].under.as_deref()), (2, None));
@@ -2734,7 +2855,7 @@ mod tests {
         vserver.send_next(host_request("tx_add", 8, psio::to_pssz(&(handle, action("refresh_res"))), asked.request));
         vserver.send_next(Envelope { in_reply_to: Some(asked.request), method: "error".into(), body: psio::to_pssz(&"the node did not answer".to_string()), ..Envelope::default() });
         let calls = poke(&mut broker, "vserver");
-        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+        assert_eq!(submitted(&calls[0]), ["tokens.transfer"]);
 
         // It does not answer: after a few seconds the transaction goes on.
         let mut broker = Broker::new("alice", "c");
@@ -2747,7 +2868,7 @@ mod tests {
         assert!(broker.pump().is_empty());
         broker.expire(FUEL_TIMEOUT_MS + 1, 0);
         let calls = broker.pump();
-        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+        assert_eq!(submitted(&calls[0]), ["tokens.transfer"]);
         // Its late answer is nobody's.
         vserver.send_next(Envelope { in_reply_to: Some(vserver.last().request), method: "ok".into(), ..Envelope::default() });
         assert!(poke(&mut broker, "vserver").is_empty());
@@ -2759,7 +2880,7 @@ mod tests {
         broker.add_plugin("vserver", Box::new(vserver.clone()));
         vserver.0.borrow_mut().trap = true;
         let (_view, _tokens, calls) = a_send(&mut broker);
-        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+        assert_eq!(submitted(&calls[0]), ["tokens.transfer"]);
     }
 
     #[test]
@@ -2784,35 +2905,35 @@ mod tests {
             anyhow::bail!("{service} has no client plugin")
         }));
         let (_view, tokens, calls) = a_send(&mut broker);
-        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+        assert_eq!(submitted(&calls[0]), ["tokens.transfer"]);
         assert_eq!(broker.fuel_app(), None);
         assert_eq!(broker.log.iter().filter(|line| line.contains("fuel is not kept up")).count(), 1);
         tokens.send_next(host_request("submit", 6, psio::to_pssz(&(action("transfer"),)), 0));
-        let calls = poke(&mut broker, "tokens2");
+        let calls = poke(&mut broker, "tokens");
         assert_eq!(calls.len(), 1);
         assert_eq!(*loads.borrow(), 1);
 
         // No fuel app named: as before.
         let mut broker = Broker::new("alice", "c");
         let (_view, _tokens, calls) = a_send(&mut broker);
-        assert_eq!(submitted(&calls[0]), ["tokens2.transfer"]);
+        assert_eq!(submitted(&calls[0]), ["tokens.transfer"]);
     }
 
     // ---- a decision in another app's own view ----
 
-    /// tokens2's view asks tokens2, which asks profiles; profiles has no
+    /// tokens's view asks tokens, which asks profiles; profiles has no
     /// permission on record, asks for its view to be presented and answers
     /// `needs-user` at once.
     fn asked() -> (Broker, Fake, Fake, Fake, u64, HostCall) {
         let mut broker = Broker::new("bob", "c");
         let (view, tokens, profiles) = (Fake::default(), Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
         broker.add_plugin("profiles", Box::new(profiles.clone()));
-        view.send_next(request("tokens2", "profile_of", 1));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        view.send_next(request("tokens", "profile_of", 1));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         tokens.send_next(Envelope { on_behalf_of: Some(tokens.last().request), ..request("profiles", "profile", 2) });
-        poke(&mut broker, "tokens2");
+        poke(&mut broker, "tokens");
         let at_profiles = profiles.last().request;
         profiles.send_next(host_request("present", 1, psio::to_pssz(&("request".to_string(), "r7".to_string())), at_profiles));
         profiles.send_next(Envelope {
@@ -2834,7 +2955,7 @@ mod tests {
         let shown: Presentation = psio::from_pssz(&call.body).unwrap();
         assert_eq!(
             shown,
-            Presentation { app: "profiles".into(), route: "request".into(), request: "r7".into(), asker: "tokens2".into(), origin: "tokens2".into() },
+            Presentation { app: "profiles".into(), route: "request".into(), request: "r7".into(), asker: "tokens".into(), origin: "tokens".into() },
             "whose view, and for whom: the broker's own record, not a claim"
         );
         // The caller has no answer yet: its request waits for the decision.
@@ -2852,7 +2973,7 @@ mod tests {
         let calls = poke(&mut broker, "profiles");
         assert_eq!(calls.iter().map(|c| c.method.as_str()).collect::<Vec<_>>(), [DISMISS]);
         let again = profiles.seen().into_iter().rev().find(|e| e.method == "profile").unwrap();
-        assert_eq!((again.request, again.from.as_str(), again.origin.as_deref(), again.body.as_slice()), (at_profiles, "tokens2", Some("tokens2"), &[7u8][..]));
+        assert_eq!((again.request, again.from.as_str(), again.origin.as_deref(), again.body.as_slice()), (at_profiles, "tokens", Some("tokens"), &[7u8][..]));
         assert_eq!(profiles.seen().iter().filter(|e| e.method == "profile").count(), 2);
         // Its answer now is the caller's answer.
         profiles.send_next(Envelope { in_reply_to: Some(at_profiles), method: "ok".into(), body: vec![42], ..Envelope::default() });
@@ -2908,18 +3029,18 @@ mod tests {
     }
     const NEEDS_R7: &str = "needs-user: profiles r7: decide in Profiles";
 
-    /// tokens2's view asks tokens2, which asks profiles (as [`asked`]),
+    /// tokens's view asks tokens, which asks profiles (as [`asked`]),
     /// and profiles has asked for nothing yet. Returns the request
     /// profiles serves.
     fn asking(broker: &mut Broker) -> (Fake, Fake, Fake, u64) {
         let (view, tokens, profiles) = (Fake::default(), Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
         broker.add_plugin("profiles", Box::new(profiles.clone()));
-        view.send_next(request("tokens2", "profile_of", 1));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        view.send_next(request("tokens", "profile_of", 1));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         tokens.send_next(Envelope { on_behalf_of: Some(tokens.last().request), ..request("profiles", "profile", 2) });
-        poke(broker, "tokens2");
+        poke(broker, "tokens");
         let at_profiles = profiles.last().request;
         (view, tokens, profiles, at_profiles)
     }
@@ -3014,21 +3135,21 @@ mod tests {
         assert_eq!(answer_to(&tokens, 2).body, [42]);
     }
 
-    /// shop's view asks shop's plugin, which asks tokens2's (a payment):
-    /// a chain that ANOTHER app's view started. Returns what tokens2 serves.
+    /// shop's view asks shop's plugin, which asks tokens's (a payment):
+    /// a chain that ANOTHER app's view started. Returns what tokens serves.
     fn across(broker: &mut Broker) -> (Fake, Fake, Fake, u64) {
         let (shop_view, shop, tokens) = (Fake::default(), Fake::default(), Fake::default());
         broker.add_plugin("shop", Box::new(shop.clone()));
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
         shop_view.send_next(request("shop", "buy", 1));
         broker.add_view("shop", Box::new(shop_view.clone()));
         broker.pump();
-        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("tokens2", "request_payment", 2) });
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("tokens", "request_payment", 2) });
         poke(broker, "shop");
         let at_tokens = tokens.last().request;
         (shop_view, shop, tokens, at_tokens)
     }
-    const NEEDS_R9: &str = "needs-user: tokens2 r9: shop asks a payment";
+    const NEEDS_R9: &str = "needs-user: tokens r9: shop asks a payment";
     fn present_r9(serving: u64) -> Envelope {
         host_request("present", 1, psio::to_pssz(&("request".to_string(), "r9".to_string())), serving)
     }
@@ -3048,14 +3169,14 @@ mod tests {
                 if refuses_first {
                     tokens.send_next(refusal(NEEDS_R9, at_tokens));
                 }
-                let calls = poke(&mut broker, "tokens2");
-                // The host is TOLD (to tell open views of tokens2 that a request waits): nothing to answer.
+                let calls = poke(&mut broker, "tokens");
+                // The host is TOLD (to tell open views of tokens that a request waits): nothing to answer.
                 assert_eq!(calls.len(), 1, "{case}");
                 let told = &calls[0];
-                assert_eq!((told.method.as_str(), told.id, told.notification, told.app.as_str(), told.origin.as_str()), (PRESENT, 0, true, "tokens2", "shop"), "{case}");
+                assert_eq!((told.method.as_str(), told.id, told.notification, told.app.as_str(), told.origin.as_str()), (PRESENT, 0, true, "tokens", "shop"), "{case}");
                 assert_eq!(
                     psio::from_pssz::<Presentation>(&told.body).unwrap(),
-                    Presentation { app: "tokens2".into(), route: "request".into(), request: "r9".into(), asker: "shop".into(), origin: "shop".into() },
+                    Presentation { app: "tokens".into(), route: "request".into(), request: "r9".into(), asker: "shop".into(), origin: "shop".into() },
                     "{case}: who asked is the broker's own record"
                 );
                 // The plugin heard at once that its view was not shown.
@@ -3081,10 +3202,10 @@ mod tests {
                     }
                     _ => {}
                 }
-                poke(&mut broker, "tokens2");
+                poke(&mut broker, "tokens");
                 if !refuses_first {
                     tokens.send_next(refusal(NEEDS_R9, at_tokens));
-                    poke(&mut broker, "tokens2");
+                    poke(&mut broker, "tokens");
                 }
                 assert_eq!(about(&shop, 2), ["error"], "{case}: the asker is answered, and was never told to wait");
                 assert_eq!(psio::from_pssz::<String>(&answer_to(&shop, 2).body).unwrap(), NEEDS_R9, "{case}");
@@ -3093,9 +3214,9 @@ mod tests {
                 // No time of a decision anywhere: the page's call has a request's time, no more.
                 broker.expire(REQUEST_TIMEOUT_MS + 1, 0);
                 assert_eq!(psio::from_pssz::<String>(&answer_to(&shop_view, 1).body).unwrap(), "timed out", "{case}");
-                // The user decides later in tokens2's own page: its `dismiss` is harmless.
+                // The user decides later in tokens's own page: its `dismiss` is harmless.
                 tokens.send_next(dismiss("r9"));
-                let calls = poke(&mut broker, "tokens2");
+                let calls = poke(&mut broker, "tokens");
                 assert_eq!(calls.iter().map(|c| (c.method.as_str(), c.notification)).collect::<Vec<_>>(), [(DISMISS, true)], "{case}");
                 assert_eq!(tokens.seen().iter().filter(|e| e.method == "request_payment").count(), 1, "{case}");
             }
@@ -3108,23 +3229,23 @@ mod tests {
         let mut broker = Broker::new("bob", "c");
         broker.set_presents_own_only(true);
         let (view, tokens) = (Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
-        view.send_next(request("tokens2", "withdraw", 1));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        view.send_next(request("tokens", "withdraw", 1));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         let at_tokens = tokens.last().request;
         tokens.send_next(present_r9(at_tokens));
-        let calls = poke(&mut broker, "tokens2");
-        assert_eq!((calls[0].method.as_str(), calls[0].notification, calls[0].origin.as_str()), (PRESENT, false, "tokens2"));
+        let calls = poke(&mut broker, "tokens");
+        assert_eq!((calls[0].method.as_str(), calls[0].notification, calls[0].origin.as_str()), (PRESENT, false, "tokens"));
         broker.host_reply(calls[0].id, "ok", vec![]);
-        poke(&mut broker, "tokens2");
-        tokens.send_next(refusal("needs-user: tokens2 r9: decide", at_tokens));
-        poke(&mut broker, "tokens2");
+        poke(&mut broker, "tokens");
+        tokens.send_next(refusal("needs-user: tokens r9: decide", at_tokens));
+        poke(&mut broker, "tokens");
         assert_eq!(about(&view, 1), ["held"]);
         broker.expire(10 * 60_000, 0);
         assert_eq!(about(&view, 1), ["held"]);
         tokens.send_next(dismiss("r9"));
-        poke(&mut broker, "tokens2");
+        poke(&mut broker, "tokens");
         assert_eq!(tokens.seen().iter().filter(|e| e.method == "withdraw").count(), 2, "decided: delivered once more");
 
         // A host that did not say so (a terminal brings the view to the front): across apps it is a presentation, held.
@@ -3132,7 +3253,7 @@ mod tests {
         let (shop_view, shop, tokens, at_tokens) = across(&mut broker);
         tokens.send_next(present_r9(at_tokens));
         tokens.send_next(refusal(NEEDS_R9, at_tokens));
-        let calls = poke(&mut broker, "tokens2");
+        let calls = poke(&mut broker, "tokens");
         assert_eq!((calls[0].method.as_str(), calls[0].notification), (PRESENT, false));
         assert_eq!((about(&shop, 2), about(&shop_view, 1)), (vec!["held".to_string()], vec!["held".to_string()]));
     }
@@ -3142,7 +3263,7 @@ mod tests {
         let mut broker = Broker::new("bob", "c");
         let view = Fake::default();
         view.send_next(host_request("present", 1, psio::to_pssz(&("request".to_string(), "r1".to_string())), 0));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.add_view("tokens", Box::new(view.clone()));
         assert!(broker.pump().is_empty());
         assert_eq!(answer_to(&view, 1).method, "error");
 
@@ -3156,10 +3277,10 @@ mod tests {
     #[test]
     fn a_question_open_anywhere_moves_what_waits_and_never_the_life_of_what_was_offered() {
         let (mut broker, view, tokens, _profiles, _at_profiles, _call) = asked();
-        // Beside what waits for the decision, a plain wait: tokens2 asks
+        // Beside what waits for the decision, a plain wait: tokens asks
         // profiles something else.
         tokens.send_next(request("profiles", "other", 3));
-        poke(&mut broker, "tokens2");
+        poke(&mut broker, "tokens");
         // A question was open, on some terminal, for all of 31 minutes.
         let long = PRESENTATION_TIMEOUT_MS + 60_000;
         broker.expire(long - 2 * 60_000, long - 2 * 60_000);
@@ -3181,19 +3302,19 @@ mod tests {
     fn while_the_user_decides_no_caller_in_the_chain_times_out_and_afterwards_each_is_timed_again() {
         let (mut broker, view, tokens, profiles, at_profiles, call) = asked();
         broker.host_reply(call.id, "ok", vec![]);
-        // The user takes ten minutes. Neither tokens2's request to
-        // profiles nor the view's request to tokens2 (which is not parked
-        // itself: it waits for tokens2) is failed.
+        // The user takes ten minutes. Neither tokens's request to
+        // profiles nor the view's request to tokens (which is not parked
+        // itself: it waits for tokens) is failed.
         broker.expire(10 * 60_000, 0);
         assert!(view.seen().iter().chain(tokens.seen().iter()).all(|e| e.method != "error"), "nobody timed out");
-        // Decided: delivered once more; profiles answers; tokens2 answers its view.
+        // Decided: delivered once more; profiles answers; tokens answers its view.
         broker.set_now(10 * 60_000);
         profiles.send_next(Envelope { to: "host".into(), method: "dismiss".into(), body: psio::to_pssz(&("r7".to_string(),)), ..Envelope::default() });
         poke(&mut broker, "profiles");
         profiles.send_next(Envelope { in_reply_to: Some(at_profiles), method: "ok".into(), body: vec![42], ..Envelope::default() });
         poke(&mut broker, "profiles");
         assert_eq!(answer_to(&tokens, 2).body, [42]);
-        // The view's request is a request between modules again: tokens2
+        // The view's request is a request between modules again: tokens
         // has a request's time from the decision on, no more.
         broker.expire(10 * 60_000 + REQUEST_TIMEOUT_MS - 1, 0);
         assert!(view.seen().iter().all(|e| e.method != "error"));
@@ -3203,16 +3324,16 @@ mod tests {
 
     // ---- what the host is told for its own check: `under`, `fuel`, `vouch` ----
 
-    /// shop's view asks shop's plugin, which asks tokens2's, which is
-    /// now serving `pay`. Returns the request tokens2 serves.
+    /// shop's view asks shop's plugin, which asks tokens's, which is
+    /// now serving `pay`. Returns the request tokens serves.
     fn a_checkout(broker: &mut Broker) -> (Fake, Fake, Fake, u64) {
         let (shop_view, shop, tokens) = (Fake::default(), Fake::default(), Fake::default());
         broker.add_plugin("shop", Box::new(shop.clone()));
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
         shop_view.send_next(request("shop", "checkout", 1));
         broker.add_view("shop", Box::new(shop_view.clone()));
         broker.pump();
-        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("tokens2", "pay", 2) });
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("tokens", "pay", 2) });
         poke(broker, "shop");
         let serving = tokens.last().request;
         (shop_view, shop, tokens, serving)
@@ -3228,20 +3349,20 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         let (_v, _shop, tokens, serving) = a_checkout(&mut broker);
         tokens.send_next(host_request("submit", 7, psio::to_pssz(&(action("transfer"),)), serving));
-        let calls = poke(&mut broker, "tokens2");
+        let calls = poke(&mut broker, "tokens");
         assert_eq!((calls[0].confirm, calls[0].under.as_deref()), (true, None));
         // `submit_under` from the plugin's own app's view, its own
         // service's actions: it would not have been asked anyway, so it is
         // an own transaction to the host, not one under a permission.
         let mut broker = Broker::new("alice", "c");
         let (view, tokens) = (Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
-        view.send_next(request("tokens2", "send", 1));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        view.send_next(request("tokens", "send", 1));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         let body = psio::to_pssz(&(action("transfer"), "mine".to_string()));
         tokens.send_next(host_request("submit_under", 4, body, tokens.last().request));
-        let calls = poke(&mut broker, "tokens2");
+        let calls = poke(&mut broker, "tokens");
         assert_eq!((calls[0].confirm, calls[0].under.as_deref()), (false, None));
     }
 
@@ -3252,12 +3373,12 @@ mod tests {
         // The permission's text names another service: it is text for the user's eyes, nothing more.
         let body = psio::to_pssz(&(action("transfer"), "auth-sig".to_string()));
         tokens.send_next(host_request("submit_under", 7, body, serving));
-        let calls = poke(&mut broker, "tokens2");
-        assert_eq!(calls[0].under.as_deref(), Some("tokens2"));
-        assert_eq!((calls[0].app.as_str(), calls[0].origin.as_str()), ("tokens2", "shop"));
+        let calls = poke(&mut broker, "tokens");
+        assert_eq!(calls[0].under.as_deref(), Some("tokens"));
+        assert_eq!((calls[0].app.as_str(), calls[0].origin.as_str()), ("tokens", "shop"));
         assert!(!calls[0].confirm);
         let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
-        assert!(submit.actions.iter().all(|a| a.service == "tokens2"));
+        assert!(submit.actions.iter().all(|a| a.service == "tokens"));
     }
 
     #[test]
@@ -3269,7 +3390,7 @@ mod tests {
         let (_v, _shop, tokens, serving) = a_checkout(&mut broker);
         let body = psio::to_pssz(&(action("transfer"), "shop: a payment".to_string()));
         tokens.send_next(host_request("submit_under", 7, body, serving));
-        assert!(poke(&mut broker, "tokens2").is_empty(), "the fuel app is asked first");
+        assert!(poke(&mut broker, "tokens").is_empty(), "the fuel app is asked first");
         let asked = vserver.last();
         // The request is the broker's own: from the host, and its origin is
         // the fuel app, not the page that asked for the transaction.
@@ -3279,13 +3400,13 @@ mod tests {
         // request (not the fuel app's), cannot add to the broker's
         // transaction; nor can the page's own plugin.
         tokens.send_next(host_request("tx_add", 8, psio::to_pssz(&(handle, action("grab"))), serving));
-        poke(&mut broker, "tokens2");
+        poke(&mut broker, "tokens");
         assert_eq!(answer_to(&tokens, 8).method, "error");
         vserver.send_next(host_request("tx_add", 3, psio::to_pssz(&(handle, action("refresh_res"))), asked.request));
         vserver.send_next(Envelope { in_reply_to: Some(asked.request), method: "ok".into(), ..Envelope::default() });
         let calls = poke(&mut broker, "vserver");
-        assert_eq!(submitted(&calls[0]), ["vserver.refresh_res", "tokens2.transfer"]);
-        assert_eq!((calls[0].fuel, calls[0].under.as_deref(), calls[0].confirm), (1, Some("tokens2"), false));
+        assert_eq!(submitted(&calls[0]), ["vserver.refresh_res", "tokens.transfer"]);
+        assert_eq!((calls[0].fuel, calls[0].under.as_deref(), calls[0].confirm), (1, Some("tokens"), false));
     }
 
     #[test]
@@ -3312,7 +3433,7 @@ mod tests {
                 vserver.send_next(Envelope { in_reply_to: Some(asked.request), method: outcome.into(), body: psio::to_pssz(&"no".to_string()), ..Envelope::default() });
                 poke(&mut broker, "vserver")
             };
-            assert_eq!(submitted(&calls[0]), ["tokens2.transfer"], "{outcome}");
+            assert_eq!(submitted(&calls[0]), ["tokens.transfer"], "{outcome}");
             assert_eq!(calls[0].fuel, 0, "{outcome}");
         }
     }
@@ -3321,12 +3442,12 @@ mod tests {
         psio::to_pssz(&(app.to_string(),))
     }
 
-    /// tokens2's own view asks its plugin (`permit`); the plugin is serving it.
+    /// tokens's own view asks its plugin (`permit`); the plugin is serving it.
     fn a_grant(broker: &mut Broker) -> (Fake, Fake, u64) {
         let (view, tokens) = (Fake::default(), Fake::default());
-        broker.add_plugin("tokens2", Box::new(tokens.clone()));
-        view.send_next(request("tokens2", "permit", 1));
-        broker.add_view("tokens2", Box::new(view.clone()));
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        view.send_next(request("tokens", "permit", 1));
+        broker.add_view("tokens", Box::new(view.clone()));
         broker.pump();
         let serving = tokens.last().request;
         (view, tokens, serving)
@@ -3338,12 +3459,12 @@ mod tests {
         broker.set_vouching(true);
         let (_view, tokens, serving) = a_grant(&mut broker);
         tokens.send_next(host_request(VOUCH, 5, vouch_body("shop"), serving));
-        let calls = poke(&mut broker, "tokens2");
+        let calls = poke(&mut broker, "tokens");
         assert_eq!(calls.len(), 1);
         let call = &calls[0];
-        assert_eq!((call.method.as_str(), call.app.as_str(), call.origin.as_str(), call.kind), (VOUCH, "tokens2", "tokens2", Kind::Plugin));
+        assert_eq!((call.method.as_str(), call.app.as_str(), call.origin.as_str(), call.kind), (VOUCH, "tokens", "tokens", Kind::Plugin));
         assert_eq!(call.root, 1, "the view's request at the root: the host knows which page");
-        assert_eq!(psio::from_pssz::<Vouch>(&call.body).unwrap(), Vouch { service: "tokens2".into(), app: "shop".into() });
+        assert_eq!(psio::from_pssz::<Vouch>(&call.body).unwrap(), Vouch { service: "tokens".into(), app: "shop".into() });
         // The host answers; the plugin's call returns then, not before.
         assert!(tokens.seen().iter().all(|e| e.in_reply_to != Some(5)));
         broker.host_reply(call.id, "ok", vec![]);
@@ -3351,21 +3472,21 @@ mod tests {
         assert_eq!(answer_to(&tokens, 5).method, "ok");
         // Said again: handed again (the host's record does not change).
         tokens.send_next(host_request(VOUCH, 6, vouch_body("shop"), serving));
-        assert_eq!(poke(&mut broker, "tokens2").len(), 1);
+        assert_eq!(poke(&mut broker, "tokens").len(), 1);
     }
 
     #[test]
     fn a_vouch_is_refused_from_a_view_for_itself_for_no_account_and_on_another_apps_chain() {
         let mut broker = Broker::new("alice", "c");
         broker.set_vouching(true);
-        // On a request shop's view started: tokens2 cannot vouch there.
+        // On a request shop's view started: tokens cannot vouch there.
         let (_v, shop, tokens, serving) = a_checkout(&mut broker);
         tokens.send_next(host_request(VOUCH, 5, vouch_body("shop"), serving));
-        assert!(poke(&mut broker, "tokens2").is_empty());
+        assert!(poke(&mut broker, "tokens").is_empty());
         let refused = answer_to(&tokens, 5);
         assert_eq!(refused.method, "error");
         assert!(psio::from_pssz::<String>(&refused.body).unwrap().contains("own view"));
-        // Nor can shop vouch for itself in tokens2's name, or for itself at all.
+        // Nor can shop vouch for itself in tokens's name, or for itself at all.
         shop.send_next(host_request(VOUCH, 6, vouch_body("shop"), shop.seen().iter().rev().find(|e| e.method == "checkout").unwrap().request));
         assert!(poke(&mut broker, "shop").is_empty());
         assert_eq!(answer_to(&shop, 6).method, "error");
@@ -3374,14 +3495,14 @@ mod tests {
         let mut broker = Broker::new("alice", "c");
         broker.set_vouching(true);
         let (view, tokens, serving) = a_grant(&mut broker);
-        for (local, body) in [(5, vouch_body("Shop/view")), (6, vouch_body("")), (7, vec![1]), (8, vouch_body("tokens2"))] {
+        for (local, body) in [(5, vouch_body("Shop/view")), (6, vouch_body("")), (7, vec![1]), (8, vouch_body("tokens"))] {
             tokens.send_next(host_request(VOUCH, local, body, serving));
-            assert!(poke(&mut broker, "tokens2").is_empty(), "{local}");
+            assert!(poke(&mut broker, "tokens").is_empty(), "{local}");
             assert_eq!(answer_to(&tokens, local).method, "error", "{local}");
         }
         // A view does not vouch.
         view.send_next(Envelope { to: "host".into(), method: VOUCH.into(), request: 9, body: vouch_body("shop"), ..Envelope::default() });
-        broker.notify("tokens2/view", "poke", vec![]);
+        broker.notify("tokens/view", "poke", vec![]);
         assert!(broker.pump().iter().all(|c| c.method != VOUCH));
     }
 
@@ -3392,22 +3513,22 @@ mod tests {
         // While serving another app's page (a permission was used up by `pay`).
         let (_v, _shop, tokens, serving) = a_checkout(&mut broker);
         tokens.send_next(host_request(UNVOUCH, 5, vouch_body("shop"), serving));
-        let calls = poke(&mut broker, "tokens2");
-        assert_eq!((calls[0].method.as_str(), calls[0].app.as_str(), calls[0].origin.as_str()), (UNVOUCH, "tokens2", "shop"));
-        assert_eq!(psio::from_pssz::<Vouch>(&calls[0].body).unwrap(), Vouch { service: "tokens2".into(), app: "shop".into() });
+        let calls = poke(&mut broker, "tokens");
+        assert_eq!((calls[0].method.as_str(), calls[0].app.as_str(), calls[0].origin.as_str()), (UNVOUCH, "tokens", "shop"));
+        assert_eq!(psio::from_pssz::<Vouch>(&calls[0].body).unwrap(), Vouch { service: "tokens".into(), app: "shop".into() });
         // Of its own accord (it ran out), and said again.
         for local in [6, 7] {
             tokens.send_next(Envelope { to: "host".into(), method: UNVOUCH.into(), request: local, body: vouch_body("shop"), ..Envelope::default() });
-            let calls = poke(&mut broker, "tokens2");
+            let calls = poke(&mut broker, "tokens");
             assert_eq!((calls[0].method.as_str(), calls[0].root), (UNVOUCH, 0));
         }
         // It names only what it keeps itself: the service is the broker's word.
-        assert_eq!(calls_service(&mut broker, &tokens), "tokens2");
+        assert_eq!(calls_service(&mut broker, &tokens), "tokens");
     }
 
     fn calls_service(broker: &mut Broker, plugin: &Fake) -> String {
         plugin.send_next(Envelope { to: "host".into(), method: UNVOUCH.into(), request: 99, body: vouch_body("symbol"), ..Envelope::default() });
-        let calls = poke(broker, "tokens2");
+        let calls = poke(broker, "tokens");
         psio::from_pssz::<Vouch>(&calls[0].body).unwrap().service
     }
 
@@ -3418,11 +3539,11 @@ mod tests {
         let (_view, tokens, serving) = a_grant(&mut broker);
         tokens.send_next(host_request(VOUCH, 5, vouch_body("shop"), serving));
         tokens.send_next(host_request(UNVOUCH, 6, vouch_body("shop"), serving));
-        assert!(poke(&mut broker, "tokens2").is_empty(), "nothing for the host to do");
+        assert!(poke(&mut broker, "tokens").is_empty(), "nothing for the host to do");
         assert_eq!((answer_to(&tokens, 5).method.as_str(), answer_to(&tokens, 6).method.as_str()), ("ok", "ok"));
         // The rules hold all the same: what would be refused is refused.
-        tokens.send_next(host_request(VOUCH, 7, vouch_body("tokens2"), serving));
-        poke(&mut broker, "tokens2");
+        tokens.send_next(host_request(VOUCH, 7, vouch_body("tokens"), serving));
+        poke(&mut broker, "tokens");
         assert_eq!(answer_to(&tokens, 7).method, "error");
     }
 
@@ -3438,7 +3559,7 @@ mod tests {
         assert_eq!(psio::from_pssz::<String>(&calls[0].body).unwrap(), "vserver");
         // A second transaction meanwhile waits too, and the host is not asked again.
         tokens.send_next(host_request("submit", 9, psio::to_pssz(&(action("burn"),)), 0));
-        assert!(poke(&mut broker, "tokens2").is_empty());
+        assert!(poke(&mut broker, "tokens").is_empty());
         // The host added it: both go on, each asking the fuel app's plugin.
         let vserver = Fake::default();
         broker.add_plugin("vserver", Box::new(vserver.clone()));
@@ -3452,8 +3573,8 @@ mod tests {
         vserver.send_next(Envelope { in_reply_to: Some(asked[1].request), method: "ok".into(), ..Envelope::default() });
         let calls = poke(&mut broker, "vserver");
         assert_eq!(calls.len(), 2);
-        assert_eq!((submitted(&calls[0]), calls[0].fuel), (vec!["vserver.refresh_res".to_string(), "tokens2.transfer".to_string()], 1));
-        assert_eq!((submitted(&calls[1]), calls[1].fuel), (vec!["tokens2.burn".to_string()], 0));
+        assert_eq!((submitted(&calls[0]), calls[0].fuel), (vec!["vserver.refresh_res".to_string(), "tokens.transfer".to_string()], 1));
+        assert_eq!((submitted(&calls[1]), calls[1].fuel), (vec!["tokens.burn".to_string()], 0));
     }
 
     #[test]
@@ -3465,11 +3586,11 @@ mod tests {
         assert_eq!(calls[0].method, LOAD_FUEL);
         broker.fuel_loaded(false);
         let calls = broker.pump();
-        assert_eq!((submitted(&calls[0]), calls[0].fuel), (vec!["tokens2.transfer".to_string()], 0));
+        assert_eq!((submitted(&calls[0]), calls[0].fuel), (vec!["tokens.transfer".to_string()], 0));
         assert_eq!(broker.fuel_app(), None, "nobody is asked again in this session");
         // The next one is handed out at once.
         tokens.send_next(host_request("submit", 9, psio::to_pssz(&(action("burn"),)), 0));
-        assert_eq!(poke(&mut broker, "tokens2")[0].method, SUBMIT);
+        assert_eq!(poke(&mut broker, "tokens")[0].method, SUBMIT);
         // Said to have been added when it was not: the same.
         let mut broker = Broker::new("alice", "c");
         broker.set_fuel_app("vserver");
@@ -3478,5 +3599,154 @@ mod tests {
         broker.fuel_loaded(true);
         assert_eq!(broker.pump()[0].method, SUBMIT);
         assert_eq!(broker.fuel_app(), None);
+    }
+
+    /// The exchange's view asks its plugin, which asks the wallet's while serving that: the two fakes and what the plugin is serving.
+    fn an_app_whose_plugin_calls_the_wallets(broker: &mut Broker) -> (Fake, u64) {
+        let (view, exchange) = (Fake::default(), Fake::default());
+        broker.add_plugin("exchange", Box::new(exchange.clone()));
+        view.send_next(request("exchange", "grant", 1));
+        broker.add_view("exchange", Box::new(view));
+        assert!(broker.pump().is_empty());
+        let serving = exchange.last().request;
+        (exchange, serving)
+    }
+
+    #[test]
+    fn a_host_that_loads_plugins_itself_is_asked_once_for_the_plugin_a_module_addressed_and_the_calls_wait() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_loads_plugins(true);
+        let (exchange, serving) = an_app_whose_plugin_calls_the_wallets(&mut broker);
+        // The wallet's plugin is not started (no page of the wallet is open): the host is asked for it.
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens", "request_read", 9) });
+        let calls = poke(&mut broker, "exchange");
+        assert_eq!(calls.len(), 1);
+        assert_eq!((calls[0].method.as_str(), calls[0].notification, calls[0].from.as_str(), calls[0].app.as_str()), (LOAD_PLUGIN, true, "host", "tokens"));
+        assert_eq!(psio::from_pssz::<String>(&calls[0].body).unwrap(), "tokens");
+        // Nothing is answered meanwhile, a second call waits too, and the host is not asked again.
+        assert!(exchange.seen().iter().all(|e| e.in_reply_to.is_none()));
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens", "acceptances", 10) });
+        assert!(poke(&mut broker, "exchange").is_empty());
+        assert!(broker.next_deadline().is_some(), "a call that waits has a request's time");
+        // The host added it: both are delivered, in order, and answered.
+        let tokens = Fake::echo();
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.plugin_loaded("tokens", true);
+        assert!(broker.pump().is_empty());
+        let got: Vec<Envelope> = tokens.seen().into_iter().filter(|e| e.request != 0).collect();
+        assert_eq!(got.iter().map(|e| e.method.as_str()).collect::<Vec<_>>(), ["request_read", "acceptances"]);
+        // WHO IS CALLING is the broker's word, as for a plugin that was there: the module that sent it, and the app whose view started it.
+        assert!(got.iter().all(|e| e.from == "exchange" && e.origin.as_deref() == Some("exchange")));
+        assert_eq!(answer_to(&exchange, 9).method, "ok");
+        assert_eq!(answer_to(&exchange, 10).method, "ok");
+        // And it is there from now on: nobody is asked.
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens", "acceptance", 11) });
+        assert!(poke(&mut broker, "exchange").is_empty());
+        assert_eq!(answer_to(&exchange, 11).method, "ok");
+    }
+
+    #[test]
+    fn a_call_that_waited_for_a_plugin_is_stamped_with_the_view_that_started_its_chain_or_is_refused() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_loads_plugins(true);
+        // The user is in the SHOP: its view asks its plugin, which asks the exchange's, which asks the wallet's.
+        let (shop_view, shop, exchange) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("exchange", Box::new(exchange.clone()));
+        shop_view.send_next(request("shop", "checkout", 1));
+        broker.add_view("shop", Box::new(shop_view));
+        broker.pump();
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("exchange", "quote", 2) });
+        poke(&mut broker, "shop");
+        let serving = exchange.last().request;
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens", "request_read", 3) });
+        assert_eq!(poke(&mut broker, "exchange")[0].method, LOAD_PLUGIN);
+        let tokens = Fake::echo();
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.plugin_loaded("tokens", true);
+        broker.pump();
+        // The wallet is told the truth of both: the exchange's plugin sent it, for a chain the shop's view started.
+        let got = tokens.last();
+        assert_eq!((got.method.as_str(), got.from.as_str(), got.origin.as_deref()), ("request_read", "exchange", Some("shop")));
+
+        // The request it was made for ENDED while the plugin was loaded: refused, not delivered as the sender's own.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_loads_plugins(true);
+        let (shop_view, shop, exchange) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("exchange", Box::new(exchange.clone()));
+        shop_view.send_next(request("shop", "checkout", 1));
+        broker.add_view("shop", Box::new(shop_view));
+        broker.pump();
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("exchange", "quote", 2) });
+        poke(&mut broker, "shop");
+        let serving = exchange.last().request;
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens", "request_read", 3) });
+        poke(&mut broker, "exchange");
+        // The exchange answers the shop: what it served is over.
+        exchange.send_next(Envelope { in_reply_to: Some(serving), method: "ok".into(), ..Envelope::default() });
+        poke(&mut broker, "exchange");
+        let tokens = Fake::echo();
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.plugin_loaded("tokens", true);
+        broker.pump();
+        assert!(tokens.seen().iter().all(|e| e.method != "request_read"), "not delivered under another origin");
+        let refused = answer_to(&exchange, 3);
+        assert_eq!(refused.method, "error");
+        assert!(psio::from_pssz::<String>(&refused.body).unwrap().contains("ended while tokens's client plugin was loaded"));
+    }
+
+    #[test]
+    fn an_app_with_no_plugin_a_late_host_and_a_flood_are_each_answered() {
+        // The host says the app has none (or says it added one and did not): what waited is refused, in the words it always was.
+        for said in [false, true] {
+            let mut broker = Broker::new("alice", "c");
+            broker.set_host_loads_plugins(true);
+            let (exchange, serving) = an_app_whose_plugin_calls_the_wallets(&mut broker);
+            exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens", "request_read", 9) });
+            assert_eq!(poke(&mut broker, "exchange")[0].method, LOAD_PLUGIN);
+            broker.plugin_loaded("tokens", said);
+            broker.pump();
+            let refused = answer_to(&exchange, 9);
+            assert_eq!((refused.method.as_str(), psio::from_pssz::<String>(&refused.body).unwrap().as_str()), ("error", "no client plugin tokens"));
+        }
+        // A host that never answers: the call has a request's time, and no more.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_loads_plugins(true);
+        let (exchange, serving) = an_app_whose_plugin_calls_the_wallets(&mut broker);
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens", "request_read", 9) });
+        poke(&mut broker, "exchange");
+        broker.expire(REQUEST_TIMEOUT_MS - 1, 0);
+        broker.pump();
+        assert!(exchange.seen().iter().all(|e| e.in_reply_to != Some(9)));
+        broker.expire(REQUEST_TIMEOUT_MS + 1, 0);
+        broker.pump();
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&exchange, 9).body).unwrap(), "timed out");
+        // Late, the host's answer finds nothing waiting.
+        broker.add_plugin("tokens", Box::new(Fake::echo()));
+        broker.plugin_loaded("tokens", true);
+        assert!(broker.pump().is_empty());
+        // A name that is not an account's is refused before the host is asked anything; so is a view's call of another app.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_loads_plugins(true);
+        let (exchange, serving) = an_app_whose_plugin_calls_the_wallets(&mut broker);
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("Tokens/../x", "request_read", 9) });
+        assert!(poke(&mut broker, "exchange").is_empty());
+        assert_eq!(answer_to(&exchange, 9).method, "error");
+        // Only so many calls wait: one more is refused at once.
+        for n in 0..MAX_LOAD_WAITS as u64 + 1 {
+            exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens", "acceptance", 100 + n) });
+        }
+        let calls = poke(&mut broker, "exchange");
+        assert_eq!(calls.iter().filter(|c| c.method == LOAD_PLUGIN).count(), 1);
+        let over = answer_to(&exchange, 100 + MAX_LOAD_WAITS as u64);
+        assert!(psio::from_pssz::<String>(&over.body).unwrap().contains("too many calls wait"));
+        assert!(exchange.seen().iter().all(|e| e.in_reply_to != Some(100)));
+        // A host that did not say it loads plugins is never asked: refused at once, as before.
+        let mut broker = Broker::new("alice", "c");
+        let (exchange, serving) = an_app_whose_plugin_calls_the_wallets(&mut broker);
+        exchange.send_next(Envelope { on_behalf_of: Some(serving), ..request("tokens", "request_read", 9) });
+        assert!(poke(&mut broker, "exchange").is_empty());
+        assert_eq!(psio::from_pssz::<String>(&answer_to(&exchange, 9).body).unwrap(), "no client plugin tokens");
     }
 }

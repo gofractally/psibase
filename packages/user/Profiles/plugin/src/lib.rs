@@ -57,21 +57,21 @@ fn user() -> Result<String, Error> {
 
 impl Contacts for ProfilesPlugin {
     fn set(contact: Contact, overwrite: bool) -> Result<(), Error> {
-        assert_authorized_with_whitelist(FunctionName::set, vec!["homepage".into()])?;
+        assert_authorized_with_whitelist(FunctionName::set, vec![])?;
         check_account_exists(&contact.account)?;
 
         ContactTable::new(user()?).set(contact, overwrite)
     }
 
     fn remove(account: String) -> Result<(), Error> {
-        assert_authorized_with_whitelist(FunctionName::remove, vec!["homepage".into()])?;
+        assert_authorized_with_whitelist(FunctionName::remove, vec![])?;
         check_account_exists(&account)?;
 
         ContactTable::new(user()?).remove(&account)
     }
 
     fn get() -> Result<Vec<Contact>, Error> {
-        assert_authorized_with_whitelist(FunctionName::get, vec!["homepage".into()])?;
+        assert_authorized_with_whitelist(FunctionName::get, vec![])?;
 
         let contacts = ContactTable::new(user()?).get_contacts();
 
@@ -89,7 +89,7 @@ impl Contacts for ProfilesPlugin {
 
 impl Api for ProfilesPlugin {
     fn set_profile(profile: PluginProfile) -> Result<(), Error> {
-        assert_authorized_with_whitelist(FunctionName::set_profile, vec!["homepage".into()])?;
+        assert_authorized_with_whitelist(FunctionName::set_profile, vec![])?;
 
         let packed_profile_args = psio::to_pssz(&profiles::action_structs::setProfile {
             display_name: profile.display_name.unwrap_or_default(),
@@ -103,7 +103,7 @@ impl Api for ProfilesPlugin {
     }
 
     fn upload_avatar(avatar: Avatar) -> Result<(), Error> {
-        assert_authorized_with_whitelist(FunctionName::upload_avatar, vec!["homepage".into()])?;
+        assert_authorized_with_whitelist(FunctionName::upload_avatar, vec![])?;
 
         if avatar.content.len() > profiles::MAX_AVATAR_SIZE {
             return Err(ErrorType::AvatarTooBig("100KB".to_string()).into());
@@ -122,7 +122,7 @@ impl Api for ProfilesPlugin {
     }
 
     fn remove_avatar() -> Result<(), Error> {
-        assert_authorized_with_whitelist(FunctionName::remove_avatar, vec!["homepage".into()])?;
+        assert_authorized_with_whitelist(FunctionName::remove_avatar, vec![])?;
 
         add_action_to_transaction(
             <profiles::action_structs::removeAvatar as psio::interface::Method>::NAME,
@@ -134,7 +134,7 @@ impl Api for ProfilesPlugin {
         permissions::plugin::api::has_auth(
             &host::client::api::get_sender(),
             permissions::plugin::types::TrustLevel::High,
-            &["homepage".into()],
+            &[],
         )
     }
 }

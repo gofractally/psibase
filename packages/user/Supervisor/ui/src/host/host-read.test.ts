@@ -52,7 +52,7 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
     };
     inner.answer = (id, method, json) => void replies.push({ id, method, json });
     let last = 100;
-    const call = (method: string, args: unknown, from = { app: "tokens2", origin: "tokens2", root: 7 }) => {
+    const call = (method: string, args: unknown, from = { app: "tokens", origin: "tokens", root: 7 }) => {
         const id = ++last;
         inner.hostCall({ id, from: from.app, notification: false, confirm: false, method, json: JSON.stringify(args), ...from } as HostCall);
         return id;
@@ -73,7 +73,7 @@ describe("a plugin's read says its block", () => {
         const h = made([{ body: text("answer"), block: 41, id: ID }]);
         const got = await h.answerTo(h.call("read", { request }));
         expect(got).toEqual({ method: "ok", value: { body: toHex(text("answer")), block: { number: 41, id: ID } } });
-        expect(h.reads).toEqual(["tokens2 application/graphql { balances }"]);
+        expect(h.reads).toEqual(["tokens application/graphql { balances }"]);
     });
     it("`read` of a node that says no block: the bytes, and no block (never block 0)", async () => {
         const h = made([{ body: text("answer"), block: 0 }]);
@@ -96,7 +96,7 @@ describe("a plugin's read says its block", () => {
         } as unknown as HostDeps);
         const replies: { method: string; json: string }[] = [];
         (refused as unknown as { answer(id: number, method: string, json: string): void }).answer = (_id, method, json) => void replies.push({ method, json });
-        (refused as unknown as { hostCall(call: HostCall): void }).hostCall({ id: 1, from: "tokens2", app: "tokens2", origin: "tokens2", root: 0, notification: false, confirm: false, method: "read", json: JSON.stringify({ request }) } as HostCall);
+        (refused as unknown as { hostCall(call: HostCall): void }).hostCall({ id: 1, from: "tokens", app: "tokens", origin: "tokens", root: 0, notification: false, confirm: false, method: "read", json: JSON.stringify({ request }) } as HostCall);
         await turns();
         expect(replies).toEqual([{ method: "error", json: JSON.stringify("refused: the node refused the query (400): bad") }]);
     });
@@ -138,8 +138,8 @@ describe("`read_at`: a read of a block or later", () => {
 
 describe("the session's floor: nothing is read below the block of its own last applied transaction", () => {
     const send = (h: ReturnType<typeof made>) => {
-        h.page("tokens2", 7);
-        return h.call("submit", { actions: [{ service: "tokens2", method: "transfer", data: "010203" }] });
+        h.page("tokens", 7);
+        return h.call("submit", { actions: [{ service: "tokens", method: "transfer", data: "010203" }] });
     };
     it("a receipt names the block the transaction is in", async () => {
         const h = made([], { id: "", block: 60 });
@@ -206,8 +206,8 @@ describe("a service the host does not have", () => {
 
 describe("the floor holds for a WRITE: a transaction is not sent while the node's head is below the block of the one before", () => {
     const send = (h: ReturnType<typeof made>) => {
-        h.page("tokens2", 7);
-        return h.call("submit", { actions: [{ service: "tokens2", method: "transfer", data: "010203" }] });
+        h.page("tokens", 7);
+        return h.call("submit", { actions: [{ service: "tokens", method: "transfer", data: "010203" }] });
     };
     it("the first transaction of a session asks nothing", async () => {
         const h = made([], { id: "", block: 60 });
@@ -267,8 +267,8 @@ describe("the floor holds for a WRITE: a transaction is not sent while the node'
 
 describe("a host told the block of the user's transaction of a moment ago (a frame's hello: the host that held the floor ended with its only tab)", () => {
     const send = (h: ReturnType<typeof made>) => {
-        h.page("tokens2", 7);
-        return h.call("submit", { actions: [{ service: "tokens2", method: "transfer", data: "010203" }] });
+        h.page("tokens", 7);
+        return h.call("submit", { actions: [{ service: "tokens", method: "transfer", data: "010203" }] });
     };
     it("holds its FIRST read while the node answers below that block, and answers when the head reaches it", async () => {
         const below = { body: text("no profile yet"), block: 59, id: ID };

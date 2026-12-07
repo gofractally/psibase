@@ -125,8 +125,8 @@ pub mod events {
 
 struct Echo;
 
-fn wallet() -> tokens2_client_api::api::Proxy<Remote> {
-    tokens2_client_api::api::Proxy(Remote::new(tokens2_client_api::SERVICE))
+fn wallet() -> tokens_client_api::api::Proxy<Remote> {
+    tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE))
 }
 
 impl ApiHandler for Echo {
@@ -197,11 +197,16 @@ impl ApiHandler for Echo {
         wallet().give_up(token).await
     }
     async fn shop_balances(&self) -> Result<Vec<String>> {
+        // The read grant is asked for first (the user decides in the
+        // wallet's own view); the read itself asks nobody.
+        if wallet().request_read().await? != tokens_client_api::read::GRANTED {
+            return Err(pcp::Error::of(pcp::kind::DECLINED, "you did not let shop see your balances"));
+        }
         let page = wallet().balances_of_user(pcp::Page::first(20)).await?;
         Ok(page.nodes().map(|b| format!("{} {}", b.balance, if b.symbol.is_empty() { format!("#{}", b.token_id) } else { b.symbol.to_uppercase() })).collect())
     }
     async fn shop_buy(&self, token: u32, amount: String, to: String, memo: String, method: String, data: Vec<u8>, standing: bool, back: String) -> Result<String> {
-        use tokens2_client_api::{Address, Limits};
+        use tokens_client_api::{Address, Limits};
         let to = match to.split('.').collect::<Vec<_>>().as_slice() {
             [account] => Address::own(*account),
             [trustee, beneficiary, kind] => Address::held(*trustee, *beneficiary, kind.parse().map_err(|_| pcp::Error::new("a type is a number"))?),

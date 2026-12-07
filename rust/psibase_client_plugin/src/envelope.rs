@@ -64,8 +64,8 @@ pub fn view_address(service: &str) -> String {
     format!("{service}/view")
 }
 
-/// The app a `from` address belongs to: `tokens2` for the plugin `tokens2`
-/// and for the view `tokens2/view`.
+/// The app a `from` address belongs to: `tokens` for the plugin `tokens`
+/// and for the view `tokens/view`.
 pub fn app_of(address: &str) -> &str {
     address.split('/').next().unwrap_or(address)
 }
@@ -102,10 +102,10 @@ mod tests {
     /// (`a_module_is_started_only_under_an_accounts_name`): the same answers.
     #[test]
     fn a_name_an_app_can_have_is_what_the_broker_takes_for_one() {
-        for name in ["a/view", "tokens2/view", "", "a/b", "Tokens2", "tokens2 ", "-a", "a-", "1a", "a.b", "abcdefghijk", "abcdefghijklmnopqr", "a--b", "a+1", "x-events", "x-admin", "x-"] {
+        for name in ["a/view", "tokens/view", "", "a/b", "Tokens", "tokens ", "-a", "a-", "1a", "a.b", "abcdefghijk", "abcdefghijklmnopqr", "a--b", "a+1", "x-events", "x-admin", "x-"] {
             assert!(!valid_app(name), "{name:?}");
         }
-        for name in ["a", "tokens2", "auth-sig", "x", "xa-b", "abcdefghij", "common-api", "a-b-c"] {
+        for name in ["a", "tokens", "auth-sig", "x", "xa-b", "abcdefghij", "common-api", "a-b-c"] {
             assert!(valid_app(name), "{name:?}");
         }
     }
