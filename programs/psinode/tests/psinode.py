@@ -910,6 +910,35 @@ class Node(API):
                 return False
             return node.get_producers() == ([producer],[])
         self.wait(isbooted)
+        if 'TestUsers' in packages:
+            self.fund_test_users()
+    def fund_test_users(self, amount=1000000000):
+        '''
+        Gives the TestUsers package's accounts something to move: alice
+        creates a token (the chain's first, number 1, on a chain booted
+        without the Genesis package), bob accepts it and takes payments of
+        it at once, and each ends with `amount` of it.
+        '''
+        own = lambda account: {"trustee": account, "beneficiary": account, "kind": 0, "tag": ""}
+        # One transaction: each action needs what the one before it did.
+        actions = [Action(sender, 'tokens2', method, data) for sender, method, data in [
+            ('alice', 'create', {"precision": 4, "max_issued": {"value": 1000000000000000}}),
+            ('alice', 'mint', {"token_id": 1, "amount": {"value": 2 * amount}, "memo": ""}),
+            ('alice', 'setState', {"token_id": 1, "state": 1}),
+            ('bob', 'accept', {"token_id": 1}),
+            ('bob', 'setState', {"token_id": 1, "state": 1}),
+            ('alice', 'transfer', {"token_id": 1, "from": own('alice'), "to": own('bob'), "amount": {"value": amount},
+                                   "memo": "", "data": "", "flags": 0, "terms": 0}),
+        ]]
+        self.push_transaction(Transaction(self.get_tapos(), actions=actions, claims=[]))
+        # In a block before the test goes on.
+        funded = datetime.datetime.now(datetime.timezone.utc)
+        def in_a_block(node):
+            timestamp = node.get_block_header()['time']
+            if timestamp.endswith('Z'):
+                timestamp = timestamp[:-1] + '+00:00'
+            return datetime.datetime.fromisoformat(timestamp) > funded
+        self.wait(in_a_block)
     def install(self, packages=[], sources=[]):
         '''installs a package'''
         self.run_psibase(['install', '-y'] + self.node_args() + ['--package-source=' + s for s in sources] + packages)

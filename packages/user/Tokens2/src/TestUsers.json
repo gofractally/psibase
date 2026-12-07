@@ -18,50 +18,5 @@
             "authService": "auth-any",
             "mode": 1
         }
-    },
-    {
-        "sender": "alice",
-        "service": "tokens2",
-        "method": "create",
-        "data": { "precision": 4, "max_issued": { "value": 1000000000000000 } }
-    },
-    {
-        "sender": "alice",
-        "service": "tokens2",
-        "method": "mint",
-        "data": { "token_id": 1, "amount": { "value": 2000000000 }, "memo": "" }
-    },
-    {
-        "sender": "alice",
-        "service": "tokens2",
-        "method": "setState",
-        "data": { "token_id": 1, "state": 1 }
-    },
-    {
-        "sender": "bob",
-        "service": "tokens2",
-        "method": "accept",
-        "data": { "token_id": 1 }
-    },
-    {
-        "sender": "bob",
-        "service": "tokens2",
-        "method": "setState",
-        "data": { "token_id": 1, "state": 1 }
-    },
-    {
-        "sender": "alice",
-        "service": "tokens2",
-        "method": "transfer",
-        "data": {
-            "token_id": 1,
-            "from": { "trustee": "alice", "beneficiary": "alice", "kind": 0, "tag": "" },
-            "to": { "trustee": "bob", "beneficiary": "bob", "kind": 0, "tag": "" },
-            "amount": { "value": 1000000000 },
-            "memo": "",
-            "data": "",
-            "flags": 0,
-            "terms": 0
-        }
     }
 ]

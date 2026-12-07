@@ -8,7 +8,7 @@ from threading import Thread
 from psinode import Action, Transaction, TransactionError, PrivateKey
 from services import Accounts, AuthSig, Tokens, Transact, transfer_args
 
-# The token service. TestUsers gives alice and bob 1000000000 each of token 1.
+# The token service. A boot with TestUsers gives alice and bob 1000000000 each of token 1.
 SERVICE = 'tokens2'
 # More than either holds
 TOO_MUCH = 10000000000

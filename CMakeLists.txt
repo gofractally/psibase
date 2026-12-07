@@ -1449,14 +1449,16 @@ psibase_package(
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/postinstall.json
 )
 
-# The funded test accounts on the token ledger: what a test boots when it
-# needs accounts that hold something (gofractally/psibase#2428).
+# The test accounts: what a test boots when it needs accounts that act. A
+# package's postinstall can only act as the package's own accounts, which
+# stay under the installer's authority, so the funds are given by the test
+# itself after the boot (gofractally/psibase#2428).
 psibase_package(
     OUTPUT ${SERVICE_DIR}/TestUsers.psi
     NAME TestUsers
     VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Creates accounts alice & bob, and a token of alice's that both hold. Not for production use."
-    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Tokens2(^${PSIBASE_VERSION}.0)"
+    DESCRIPTION "Creates accounts alice & bob for tests, which fund them on the token ledger (fund_test_users in programs/psinode/tests/psinode.py). Not for production use."
+    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "AuthAny(^${PSIBASE_VERSION}.0)" "Tokens2(^${PSIBASE_VERSION}.0)"
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Tokens2/src/TestUsers.json
 )
 

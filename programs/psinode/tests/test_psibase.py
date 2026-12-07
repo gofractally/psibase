@@ -161,9 +161,11 @@ class TestPsibase(unittest.TestCase):
         a.boot(packages=['Minimal', 'Explorer'])
         a.run_psibase(['install', '-y'] + a.node_args() + ['Symbol', 'Tokens2', 'TestUsers'])
         a.wait(new_block())
-        # TestUsers created token 1
-        result = a.graphql('tokens2', '''query { token(tokenId: 1) { id precision } }''')
-        self.assertEqual(result, {'token': {'id': 1, 'precision': 4}})
+        # The ledger answers (no token has been created), and TestUsers made its accounts
+        self.assertEqual(a.graphql('tokens2', '''query { token(tokenId: 1) { id precision } }'''), {'token': None})
+        for account in ['alice', 'bob']:
+            res = a.graphql('accounts', 'query { getAccount(accountName: "%s") { authService } }' % account)
+            self.assertEqual(res['getAccount']['authService'], 'auth-any')
         # Installing packages that are already installed should do nothing
         a.run_psibase(['install', '-y'] + a.node_args() + ['Symbol', 'Tokens2', 'TestUsers'])
 
