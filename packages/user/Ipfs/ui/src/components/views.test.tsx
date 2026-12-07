@@ -104,8 +104,8 @@ describe("dialog 2: before an upload", () => {
         const text = words(renderToStaticMarkup(<UploadSummary target='"site"' files={files} tier={0} cost={cost} />));
         expect(text).toContain("Already stored on the network: 17.4 MB (not sent)");
         expect(text).toContain("New storage: 20.8 MB");
-        expect(text).not.toContain("Cost:");
-        expect(text).not.toContain("You get it back");
+        expect(text).not.toContain("ost:");
+        expect(text).not.toContain("refunds the price");
     });
     it("kept for pages and apps, says the files' size and the storage counted, and claims nothing is stored already", () => {
         const cost = { bytes: 429, billed: false, amount: "0", complete: true };
@@ -118,8 +118,8 @@ describe("dialog 2: before an upload", () => {
     it("says the price is not available yet, and never a raw number", () => {
         const cost = { bytes: 21810381, billed: true, amount: "124830", complete: true };
         const text = words(renderToStaticMarkup(<UploadSummary target='"site"' files={files} tier={1} cost={cost} />));
-        expect(text).toContain("Cost: not available yet");
-        expect(text).toContain("You get it back when you unpin the files");
+        expect(text).toContain("Estimated cost: not available yet");
+        expect(text).toContain("Unpinning the files later refunds the price of storage on that day, less the network's fee.");
         expect(text).not.toContain("124830");
     });
     it("marks which way of keeping is chosen", () => {
@@ -156,7 +156,7 @@ describe("dialog 3: before an unpin", () => {
         expect(text).toContain("Files that nobody else keeps are removed from the network.");
         // A large folder: "at least".
         expect(text).toContain("Storage released: at least 310 MB");
-        expect(text).toContain("Refund: not available yet");
+        expect(text).toContain("Estimated refund: not available yet");
         expect(text).not.toContain("1802000");
     });
     it("says no 'at least' when the estimate is whole, and no refund where nothing is charged", () => {
@@ -165,7 +165,7 @@ describe("dialog 3: before an unpin", () => {
         expect(text).toContain('"index.html" leaves your files.');
         expect(text).toContain("Storage released: 4.1 KB");
         expect(text).not.toContain("at least");
-        expect(text).not.toContain("Refund");
+        expect(text).not.toContain("efund");
     });
     it("waits for the estimate", () => {
         expect(words(renderToStaticMarkup(<UnpinSummary name="a" kind="file" />))).toContain("Working out what comes back");
@@ -228,7 +228,7 @@ describe("the folder tree, the banner and the strip", () => {
 describe("nothing there, and nobody signed in", () => {
     it("says an account has no such folder", () => {
         expect(words(renderToStaticMarkup(<NothingThere account="bob" mine={false} folder="drafts" />))).toBe(
-            `bob has no folder "drafts". Go to bob's files`,
+            `bob has nothing named "drafts" here. Go to bob's files`,
         );
         expect(words(renderToStaticMarkup(<NothingThere account="bob" mine={false} />))).toBe("bob has no files.");
     });

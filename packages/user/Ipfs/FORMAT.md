@@ -395,27 +395,31 @@ chunk's BYTES are in one of two places, written on its row (`tier`):
   replicated tier belongs to `ipfs+1`" is therefore true of who serves it,
   not of whose key space it is in; for the rows to be `ipfs+1`'s own,
   `ipfs` would have to call an action of `ipfs+1` for every chunk.
-- What it costs on this branch: an objective byte is billed as any row
-  (key and value, to the transaction's sender; half its price is refunded
-  to whoever's transaction removes it). A WRITE-ONLY BYTE IS NOT BILLED AT ALL:
-  `vserver`'s `useDiskSys` returns at once for that database (its comment:
-  "TODO: Event billing"). And the platform's own description of that
-  database is that a node may expire or wipe it. Both have to be settled
-  before the replicated tier holds anything that matters: a price, and
-  that nodes keep it.
+- What it costs: the network bills storage once a transaction, for the
+  NET of what the transaction's rows added and removed
+  (gofractally/psibase#2437, `doc/consensus/storage-billing.md`). A row is
+  billed as `storageRowOverhead + max(key + value, storageMinObject)`
+  (128 and 128 until a chain sets them), to the transaction's payer; a
+  transaction whose net is a decrease is refunded the price of the freed
+  bytes then, less the network's refund fee (a setting of the billing
+  service, `refundFeePpm`). A WRITE-ONLY BYTE IS COUNTED AND NOT CHARGED:
+  the write-only database has no price yet. And the platform's own
+  description of that database is that a node may expire or wipe it. Both
+  have to be settled before the replicated tier holds anything that
+  matters: a price, and that nodes keep it.
 
-## What it costs, measured on a live node
+## What it costs
 
 `live/boot.sh` boots one Rust node (psinode-rs) with TestDefault and this
 package; `live/live.py` does what an uploader and a reader do, over the
 node's own doors, and `live/live.py … billing` switches billing on and
-compares the store's estimate with what the billing service charged.
-Each row, as the node reported it to the billing service (`core::cost`
-has these figures):
+compares the store's estimates with what the billing service settled.
+The key and value of each row (`core::cost` has these figures, and bills
+each as the network's two numbers say):
 
-| Row | Bytes billed |
+| Row | Key and value, bytes |
 |---|---|
-| a chunk's bytes | 42 + its size (accounted for the write-only database too, where it is not charged) |
+| a chunk's bytes | 42 + its size (counted for the write-only database too, where it is not charged) |
 | a chunk's size, count and tier | 85 |
 | a node's links | 42 + 32 for each link |
 | a node's sizes and count | 101 |
@@ -423,29 +427,27 @@ has these figures):
 | a folder's size and count | 93 |
 | an uploader's hold | 94 |
 | a piece of waiting work | 65 |
-| (not the store's: each transaction's own row) | 92 |
 
-- **The bytes are what the estimate says, to the byte.** A file of 5000
-  bytes put at a new name: estimate 5200, charged 5200 (and 184 for its
-  two transactions' own rows). A file of 2 MiB + 77 (3 chunks, 4
-  transactions): estimate 2,097,920, charged 2,097,920. Its unpin:
-  estimate 2,097,920 released, 2,097,920 released.
-- **The price is NOT the estimate's bytes times the price, and the
-  difference is this design's to answer for.** The billing service
-  charges a row when it is written and refunds half its price when it is
-  removed. Every change of an account's files removes the folders on its
-  path and writes them anew, and an upload writes holds and removes
-  them. So the small file cost 7.5% more than the price quoted for its
-  5200 bytes (a top folder of 226 bytes and a hold of 94, written and
-  removed), the large one 0.04% more; and replacing a file of 5000 bytes
-  by another of 5000 cost 57% of a new upload though no byte more is
-  stored. For a folder at the bound (366 KB) every change of one file
-  in it costs half the price of 366 KB. This is charged as designed by
-  the billing service; whether a row removed and written in ONE
-  transaction should be billed by its net is the billing service's rule
-  to make (an open question for the owner, below the folder choice
-  itself: content-addressed folders are rewritten by nature).
-- The refund of an unpin was the refund quoted (within 0.04%).
+- **Everything shown before signing is an estimate, and is worded as
+  one** ("estimated cost", "estimated refund", "about"). A transaction is
+  settled at the price of storage when it is applied; what other accounts
+  store and free between the signing and then moves that price. The
+  figures are the billing service's own quotes at the time of asking
+  (`get_disk_cost`, `disk_ref_quote`, which already takes the network's
+  refund fee): nothing here assumes a share.
+- **An upload's estimate** (`uploadPrice(kept, held)`): the price of the
+  billed bytes that stay (`kept`: the rows of the chunks and nodes the
+  store lacks, and the entry) and of the uploader's holds (`held`), less
+  the refund of the holds. A hold is written by the transaction that
+  stores a chunk or node and removed by the later one that names it in a
+  folder, so it is charged and then refunded less the fee; where a
+  removal meets additions in the same transaction only the net is billed
+  and the estimate is that much high.
+- **A change of an account's files** removes the folders on its path and
+  writes them anew in one transaction: billed by its net, the entry.
+  Replacing a file by another of the same size is a net of about nothing.
+- **An unpin's estimate** (`unpinEstimate`): the billed bytes of the rows
+  it would release and the refund quoted for them now.
 
 ## What a folder names is there
 

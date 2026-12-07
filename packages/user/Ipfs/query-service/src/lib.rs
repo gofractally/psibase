@@ -275,12 +275,12 @@ pub mod read {
         ((from..to).map(|i| core::entry_at(&view, i)).collect(), to < count, count)
     }
 
-    /// The bytes of rows that taking `cid` out of a folder nothing else
-    /// names would release (keys and values, as storage is billed),
+    /// The billed bytes of the rows that taking `cid` out of a folder
+    /// nothing else names would release (each row as `rows` bills it),
     /// reading at most `reads` rows. False: there was more than that to
     /// read, and this is a lower bound. (Something named twice under what
     /// is released is counted as kept: a lower bound there too.)
-    pub fn release_estimate(cid: &Cid, reads: &mut u32) -> (u64, bool) {
+    pub fn release_estimate(cid: &Cid, rows: &core::cost::Rows, reads: &mut u32) -> (u64, bool) {
         let mut bytes = 0;
         // What is still to look at: what this unpin would take a holder from.
         let mut blocks: Vec<Cid> = vec![*cid];
@@ -294,13 +294,13 @@ pub mod read {
             *reads -= 1;
             if cid.is_raw() {
                 if let Some(chunk) = chunks.get_index_pk().get(&cid.digest).filter(|c| c.refs == 1) {
-                    bytes += if chunk.tier == core::REPLICATED { core::cost::chunk_row() } else { core::cost::chunk_rows(chunk.size as u64) };
+                    bytes += if chunk.tier == core::REPLICATED { rows.chunk_row() } else { rows.chunk_rows(chunk.size as u64) };
                 }
             } else if let Some(node) = nodes.get_index_pk().get(&cid.digest) {
                 if node.refs != 1 {
                     continue;
                 }
-                bytes += core::cost::node_rows(node.children as usize);
+                bytes += rows.node_rows(node.children as usize);
                 // The same child twice under one node holds it twice.
                 let mut seen: Vec<[u8; 32]> = Vec::new();
                 for child in store::node_links(IPFS, &cid.digest).unwrap_or_default() {
@@ -311,7 +311,7 @@ pub mod read {
                 }
             } else if folders.get_index_pk().get(&cid.digest).is_some_and(|f| f.refs == 1) {
                 let stored = store::folder_bytes(IPFS, &cid.digest).unwrap_or_default();
-                bytes += core::cost::folder_rows(stored.len() as u64);
+                bytes += rows.folder_rows(stored.len() as u64);
                 if !stored.is_empty() {
                     let view = core::folder_view(&stored);
                     blocks.extend((0..view.len()).map(|i| core::entry_at(&view, i).cid));
@@ -325,7 +325,7 @@ pub mod read {
     /// release. None: nothing is there. If a folder on the way is named
     /// by something else too (a copy, another account), it stays as it
     /// is with everything in it, and nothing is released.
-    pub fn unpin_estimate(account: AccountNumber, names: &[&str]) -> Option<(u64, bool)> {
+    pub fn unpin_estimate(account: AccountNumber, names: &[&str], rows: &core::cost::Rows) -> Option<(u64, bool)> {
         let folders = FolderTable::with_service(IPFS);
         let (name, above) = names.split_last()?;
         let mut folder = store::root_of(IPFS, account)?;
@@ -341,20 +341,43 @@ pub mod read {
         }
         // The entry itself leaves its folder (which is made anew, that much smaller).
         let mut reads = ESTIMATE_READS;
-        let (bytes, complete) = release_estimate(&target.cid, &mut reads);
+        let (bytes, complete) = release_estimate(&target.cid, rows, &mut reads);
         Some((bytes + core::cost::entry(name.len()), complete))
     }
 
-    /// The price of storing `bytes` now and the refund for freeing them,
-    /// in the smallest unit of the network's billing token, as the
-    /// resource service quotes them. None: the network does not bill.
-    pub fn quote(bytes: u64) -> Option<(u64, u64)> {
+    /// Whether the network bills storage: the resource service is
+    /// installed and its billing is on.
+    fn billed() -> bool {
         use psibase::services::virtual_server as vserver;
         use psibase::ServiceWrapper;
         let native = psibase::KvHandle::new(psibase::DbId::Native, &[], KvMode::Read);
         let key = (psibase::CODE_TABLE, psibase::NATIVE_TABLE_PRIMARY_INDEX, vserver::SERVICE);
         let installed = psibase::kv_get::<psibase::CodeRow, _>(&native, &key).ok().flatten().is_some_and(|row| row.codeHash != psibase::Checksum256::default());
-        if !installed || !vserver::Wrapper::call().is_billing_enabled() {
+        installed && vserver::Wrapper::call().is_billing_enabled()
+    }
+
+    /// What a stored row is billed as, in force now: the chain's two
+    /// numbers, as the resource service tells them. (A network that does
+    /// not bill: the numbers a chain has until it sets them.)
+    pub fn rows() -> core::cost::Rows {
+        use psibase::services::virtual_server as vserver;
+        use psibase::ServiceWrapper;
+        let cost = if billed() { vserver::Wrapper::call().get_storage_cost() } else { vserver::StorageCost::default() };
+        core::cost::Rows { overhead: cost.row_overhead as u64, min_object: cost.min_object as u64 }
+    }
+
+    /// The price now of a transaction's net increase of `bytes` billed
+    /// bytes and the refund now, after the network's refund fee, of a net
+    /// decrease of them, in the smallest unit of the network's billing
+    /// token: both as the resource service quotes them. They are
+    /// ESTIMATES of what a transaction will be charged or refunded: the
+    /// network settles a transaction once, for its net, at the price when
+    /// it is applied, and what others store and free in between moves
+    /// that price. None: the network does not bill.
+    pub fn quote(bytes: u64) -> Option<(u64, u64)> {
+        use psibase::services::virtual_server as vserver;
+        use psibase::ServiceWrapper;
+        if !billed() {
             return None;
         }
         Some((vserver::Wrapper::call().get_disk_cost(bytes).value, vserver::Wrapper::call().disk_ref_quote(bytes).value))
@@ -417,15 +440,33 @@ mod service {
     struct Price {
         /// False: this network does not bill storage; the rest is 0.
         billed: bool,
-        /// To store that many bytes now, in the billing token's smallest unit.
+        /// An estimate: what a net increase of that many billed bytes
+        /// costs now, in the billing token's smallest unit.
         cost: String,
-        /// Returned for freeing that many bytes now, same unit.
+        /// An estimate: what a net decrease of that many billed bytes
+        /// returns now, after the network's refund fee, same unit.
         refund: String,
     }
 
     #[derive(SimpleObject)]
+    struct Rows {
+        /// The fixed bytes billed for each stored row.
+        overhead: u64,
+        /// The least a row's key and value are billed as.
+        min_object: u64,
+    }
+
+    #[derive(SimpleObject)]
+    struct UploadPrice {
+        /// False: this network does not bill storage; the cost is 0.
+        billed: bool,
+        /// An estimate, in the billing token's smallest unit.
+        cost: String,
+    }
+
+    #[derive(SimpleObject)]
     struct UnpinEstimate {
-        /// The bytes of rows the unpin would release.
+        /// The billed bytes of the rows the unpin would release.
         bytes: u64,
         /// False: the folder is larger than one estimate reads; `bytes`
         /// and `refund` are lower bounds.
@@ -547,10 +588,26 @@ mod service {
             }
         }
 
-        /// What unpinning `path` from the account's files would release. Null: nothing is there.
+        /// What a stored row is billed as on this network.
+        async fn rows(&self) -> Rows {
+            let rows = read::rows();
+            Rows { overhead: rows.overhead, min_object: rows.min_object }
+        }
+
+        /// An estimate of what an upload costs now: `kept` billed bytes
+        /// stay, and `held` more (the uploader's holds) are written by
+        /// one transaction and removed by a later one, which is charged
+        /// and then refunded less the network's refund fee.
+        async fn upload_price(&self, kept: u64, held: u64) -> UploadPrice {
+            let cost = read::quote(kept.saturating_add(held)).zip(read::quote(held)).map(|(all, held)| all.0.saturating_sub(held.1));
+            UploadPrice { billed: cost.is_some(), cost: cost.unwrap_or(0).to_string() }
+        }
+
+        /// An estimate of what unpinning `path` from the account's files
+        /// would release, and of its refund now. Null: nothing is there.
         async fn unpin_estimate(&self, account: AccountNumber, path: String) -> Option<UnpinEstimate> {
             let names = ipfs::core::split_path(&path).ok()?;
-            let (bytes, complete) = read::unpin_estimate(account, &names)?;
+            let (bytes, complete) = read::unpin_estimate(account, &names, &read::rows())?;
             let quote = read::quote(bytes);
             Some(UnpinEstimate { bytes, complete, billed: quote.is_some(), refund: quote.map_or(0, |q| q.1).to_string() })
         }

@@ -218,9 +218,11 @@ impl Host {
                 })
                 .collect();
             format!(r#"{{"stat":[{}]}}"#, rows.join(","))
-        } else if query.contains("price(") {
-            let bytes: u64 = query.split("bytes: ").nth(1).unwrap().split(')').next().unwrap().parse().unwrap();
-            format!(r#"{{"price":{{"billed":true,"cost":"{}"}}}}"#, bytes * 3)
+        } else if query.contains("rows {") {
+            r#"{"rows":{"overhead":128,"minObject":128}}"#.to_string()
+        } else if query.contains("uploadPrice(") {
+            let number = |name: &str| -> u64 { query.split(name).nth(1).unwrap().split([',', ')']).next().unwrap().trim().parse().unwrap() };
+            format!(r#"{{"uploadPrice":{{"billed":true,"cost":"{}"}}}}"#, number("kept: ") * 3 + number("held: "))
         } else if query.contains("unpinEstimate(") {
             match self.files.get(&arg(query, "path")) {
                 Some((_, size)) => format!(r#"{{"unpinEstimate":{{"bytes":{size},"complete":true,"billed":true,"refund":"{}"}}}}"#, size * 2),
@@ -502,7 +504,8 @@ fn an_upload_that_failed_is_continued_from_what_was_stored_and_its_handle_is_the
     // Its price, before a byte is sent: every chunk, the node and the entry are new.
     let cost: Cost = host.ok("estimate_upload", psio::to_pssz(&(vec![upload.id.clone()],)));
     assert!(cost.billed && cost.bytes > FILE_SIZE as u64 && cost.bytes < FILE_SIZE as u64 + 4096, "{}", cost.bytes);
-    assert_eq!(cost.amount, (cost.bytes * 3).to_string());
+    // The price is of what is kept and of the 7 holds (6 chunks and the node, a row of 256 billed bytes each) from one transaction to a later one.
+    assert_eq!(cost.amount, (cost.bytes * 3 + 7 * 256).to_string());
 
     // The first transaction (2 chunks) is applied; the second is lost.
     host.fail_after = Some(1);
@@ -644,7 +647,7 @@ fn a_file_is_kept_where_the_uploader_says_and_sent_again_only_to_be_readable_by_
     let plugin_file = host.hashed_in("/client-plugin.wasm", &wasm, "application/wasm", 1);
     assert_eq!(plugin_file.tier, 1);
     let cost: Cost = host.ok("estimate_upload", psio::to_pssz(&(vec![plugin_file.id.clone()],)));
-    assert!(cost.bytes < 1024, "{}", cost.bytes);
+    assert!(cost.bytes < 2048, "{}", cost.bytes);
     host.send(&plugin_file.id, &wasm).unwrap();
     assert_eq!((host.put.clone(), host.replicated.len()), (vec![2], 2));
 
@@ -796,7 +799,7 @@ fn a_chosen_file_of_5_mib_is_read_from_the_host_in_pieces_stored_and_kept_again_
     let estimate: ipfs_client_plugin::api::local::Estimate = host.ok("estimate_chosen", psio::to_pssz(&(vec![id.clone()],)));
     assert_eq!((estimate.total, estimate.present), (FILE_SIZE as u64, 0));
     let cost = &estimate.cost;
-    assert!(cost.billed && cost.bytes > 0 && cost.amount == (cost.bytes * 3).to_string());
+    assert!(cost.billed && cost.bytes > 0 && cost.amount.parse::<u64>().unwrap() > cost.bytes * 3);
     host.device.reads.clear();
     host.call("send_chosen", psio::to_pssz(&(vec![id.clone()],))).unwrap();
     assert!(host.submitted.is_empty(), "nothing is sent until work is asked for");
@@ -909,7 +912,7 @@ fn the_commands_upload_list_publish_and_keep_and_say_what_they_did_in_lines() {
     assert_eq!(lines[0], "@alice   2 entries");
     assert!(lines[1].starts_with("shots/") && lines[1].ends_with("folder"), "{lines:?}");
     assert!(lines[2].starts_with("big.bin") && lines[2].contains("5.0 MB"), "{lines:?}");
-    assert_eq!(host.command("cmd_ls", psio::to_pssz(&("@alice/nowhere".to_string(),))).unwrap_err().contains("alice has no folder /nowhere"), true);
+    assert_eq!(host.command("cmd_ls", psio::to_pssz(&("@alice/nowhere".to_string(),))).unwrap_err().contains("alice has nothing named /nowhere"), true);
 
     // A folder named on the command line becomes a folder of the user's files.
     host.user_chooses(&[(4, "dist/index.html", b"<p>hello</p>")]);

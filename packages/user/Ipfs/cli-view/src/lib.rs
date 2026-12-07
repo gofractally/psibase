@@ -149,13 +149,16 @@ fn parent(path: &str) -> String {
     }
 }
 
-/// The price or the refund, where the plugin gave one that can be shown.
+/// The estimated cost or refund, where the plugin gave one that can be
+/// shown. It is an estimate and is worded as one: the network settles a
+/// transaction at the price of storage when it is applied, and what
+/// others store and free before then moves that price.
 fn price(cost: &api::Cost, least: bool) -> String {
-    let least = if least { "at least " } else { "" };
+    let about = if least { "at least " } else { "about " };
     match (cost.billed, cost.amount.is_empty()) {
         (false, _) => "nothing: this network does not charge for storage".to_string(),
-        (true, true) => "price not available yet".to_string(),
-        (true, false) => format!("{least}{} (the billing token's smallest unit)", cost.amount),
+        (true, true) => "not available yet".to_string(),
+        (true, false) => format!("{about}{} (the billing token's smallest unit)", cost.amount),
     }
 }
 
@@ -275,8 +278,8 @@ fn draw(frame: &mut ratatui::Frame, b: &Book) {
         lines.push(Line::from(match (o.path.as_str(), o.mine) {
             ("/", true) => "  You have no files yet.  u: upload files   n: make a folder".to_string(),
             ("/", false) => format!("  {} has no files.", o.account),
-            (_, true) => format!("  You have no folder \"{name}\".   ← goes up"),
-            (_, false) => format!("  {} has no folder \"{name}\".   ← goes up", o.account),
+            (_, true) => format!("  You have nothing named \"{name}\" here.   ← goes up"),
+            (_, false) => format!("  {} has nothing named \"{name}\" here.   ← goes up", o.account),
         }));
     } else {
         lines.push(Line::styled(format!("    {:<name_room$} {:>10}   {}", "Name", "Size", "Type"), dim));
@@ -400,31 +403,36 @@ fn draw_dialog(frame: &mut ratatui::Frame, b: &Book, area: Rect) {
                 Some(estimate) => {
                     lines.push(Line::from(format!(" Already stored on the network:   {:>10}  (not sent)", human(estimate.present))));
                     lines.push(Line::from(format!(" New storage:                     {:>10}", human(estimate.cost.bytes))));
-                    lines.push(Line::from(format!(" Cost:                            {}", price(&estimate.cost, false))));
+                    lines.push(Line::from(format!(" Estimated cost:                  {}", price(&estimate.cost, false))));
                 }
             }
             lines.push(Line::from(""));
-            lines.push(Line::styled(" You get this back when you unpin the files, at the price of storage on that day.", dim));
+            lines.push(Line::styled(" Unpinning later refunds the price of storage on that day, less the network's fee.", dim));
             lines.push(Line::styled(if cost.is_some() { " Enter: upload      Esc: cancel" } else { " Esc: cancel" }, bold));
             term::hit(Rect::new(inner.x, inner.y + lines.len() as u16 - 1, 16, 1), "Enter");
             term::hit(Rect::new(inner.x + 16, inner.y + lines.len() as u16 - 1, 20, 1), "Esc");
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
         Some(Dialog::Unpin { name, folder, cost, .. }) => {
-            let inner = popup(frame, area, 78, 10, &format!("Unpin \"{name}\"?"));
+            let inner = popup(frame, area, 78, 12, &format!("Unpin \"{name}\"?"));
             let least = if cost.complete { "" } else { "at least " };
-            let lines = vec![
+            let mut lines = vec![
                 Line::from(""),
                 Line::from(if *folder { " The folder and everything in it leave your files." } else { " The file leaves your files." }),
                 Line::from(" Files that nobody else keeps are removed from the network."),
                 Line::from(""),
                 Line::from(format!(" Storage released:   {least}{}", human(cost.bytes))),
-                Line::from(format!(" Refund:             {}", price(cost, !cost.complete))),
-                Line::from(""),
-                Line::styled(" u: unpin      Esc: keep", bold),
+                Line::from(format!(" Estimated refund:   {}", price(cost, !cost.complete))),
             ];
-            term::hit(Rect::new(inner.x, inner.y + 7, 12, 1), "u");
-            term::hit(Rect::new(inner.x + 12, inner.y + 7, 14, 1), "Esc");
+            if cost.billed {
+                lines.push(Line::styled(" The refund is set when the unpin is applied, at the price of storage then.", dim));
+            } else {
+                lines.push(Line::from(""));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::styled(" u: unpin      Esc: keep", bold));
+            term::hit(Rect::new(inner.x, inner.y + 8, 12, 1), "u");
+            term::hit(Rect::new(inner.x + 12, inner.y + 8, 14, 1), "Esc");
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
         Some(Dialog::Link { link, by_content }) => {

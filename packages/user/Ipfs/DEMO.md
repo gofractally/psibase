@@ -73,9 +73,12 @@ PSIBASE_HOST=files.lvh.me /Users/dlarimer/agents/app/ipfs/packages/user/Ipfs/liv
   Download works.
 - **A site's file over 1 MiB** answers 501 at the website address too, for
   the same reason (SITES.md, "Limits").
-- **Prices**: the plugin gives a cost and a refund as a raw number of the
-  billing token's smallest unit, with neither its name nor its decimals. The
-  page shows "not available yet" and the bytes.
+- **Prices**: the plugin gives an estimated cost and an estimated refund
+  (the billing service's quotes when asked; a transaction is settled at
+  the price when it is applied) as a raw number of the billing token's
+  smallest unit, with neither its name nor its decimals. The page shows
+  "Estimated cost: not available yet" and the storage; the terminal view
+  shows "about" and the raw number.
 - **"Already stored on the network"** is shown only for "for contracts".
   Kept "for pages and apps", the plugin's estimate counts a small record of
   each part, not the file's bytes, so nothing can be said from it.

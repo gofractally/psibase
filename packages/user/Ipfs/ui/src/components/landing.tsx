@@ -54,14 +54,14 @@ export const NothingThere = ({
 }: {
     account: string;
     mine: boolean;
-    /** The folder's name; none: the account has no files at all. */
+    /** The name that is not there (a folder or a file); none: the account has no files at all. */
     folder?: string;
     onTop?: () => void;
 }) => (
     <div className="bg-card mx-auto mt-10 w-full max-w-md space-y-4 rounded-xl border p-6 text-sm" data-testid="nothing-there">
         <p>
             {folder
-                ? `${mine ? "You have" : `${account} has`} no folder "${folder}".`
+                ? `${mine ? "You have" : `${account} has`} nothing named "${folder}" here.`
                 : `${account} has no files.`}
         </p>
         {folder && (

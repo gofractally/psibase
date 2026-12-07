@@ -238,19 +238,27 @@ async fn failed<T>(mut row: UploadRow, error: Error) -> Result<T> {
     Err(error)
 }
 
-/// The bytes the store would newly hold for this upload: the chunks and
-/// nodes it does not have, and the file's entry in its folder (the
-/// folders on its path are made anew and the old ones removed: what is
-/// added is the entry).
-async fn new_bytes(row: &UploadRow, chunks: &UploadChunks) -> Result<u64> {
+/// What this upload would store, in billed bytes (a row is billed as the
+/// network's `rows` say): `kept`, the chunks and nodes the store does not
+/// have and the file's entry in its folder (the folders on its path are
+/// made anew and the old ones removed: what is added is the entry); and
+/// `held`, the uploader's holds on those chunks and nodes, which one
+/// transaction writes and a later one removes.
+struct NewBytes {
+    kept: u64,
+    held: u64,
+}
+
+async fn new_bytes(row: &UploadRow, chunks: &UploadChunks, rows: &core::cost::Rows) -> Result<NewBytes> {
     let list = chunks.list();
-    let mut bytes = core::cost::entry(row.upload.path.rsplit('/').next().unwrap_or("").len());
+    let mut new = NewBytes { kept: core::cost::entry(row.upload.path.rsplit('/').next().unwrap_or("").len()), held: 0 };
     let mut seen = std::collections::BTreeSet::new();
     for group in list.chunks(node::MAX_HAVE) {
         let have = node::have(&group.iter().map(|(hash, _)| Cid::raw(*hash)).collect::<Vec<_>>(), row.upload.tier).await?;
         for ((hash, size), have) in group.iter().zip(have) {
             if !have && seen.insert(*hash) {
-                bytes += if row.upload.tier == core::REPLICATED { core::cost::chunk_row() } else { core::cost::chunk_rows(*size as u64) };
+                new.kept += if row.upload.tier == core::REPLICATED { rows.chunk_row() } else { rows.chunk_rows(*size as u64) };
+                new.held += rows.hold_row();
             }
         }
     }
@@ -259,11 +267,12 @@ async fn new_bytes(row: &UploadRow, chunks: &UploadChunks) -> Result<u64> {
         let have = node::have(&group.iter().map(|n| Cid::node(n.digest)).collect::<Vec<_>>(), core::OBJECTIVE).await?;
         for (spec, have) in group.iter().zip(have) {
             if !have {
-                bytes += core::cost::node_rows(spec.children.len());
+                new.kept += rows.node_rows(spec.children.len());
+                new.held += rows.hold_row();
             }
         }
     }
-    Ok(bytes)
+    Ok(new)
 }
 
 /// Every chunk is stored: makes the nodes the store lacks and puts the
@@ -442,14 +451,19 @@ impl ApiHandler for Files {
 
     async fn estimate_upload(&self, uploads: Vec<String>) -> Result<Cost> {
         own_view()?;
-        let mut bytes = 0;
+        let rows = node::rows().await?;
+        let (mut kept, mut held) = (0, 0);
         for id in uploads.iter().take(64) {
             let row = upload_row(id).await?;
             let Some(chunks) = Table::<UploadChunks>::new().get(id).await? else { return Err(Error::new("that file is not hashed yet (or is already stored)")) };
-            bytes += new_bytes(&row, &chunks).await?;
+            let new = new_bytes(&row, &chunks, &rows).await?;
+            kept += new.kept;
+            held += new.held;
         }
-        let price = node::price(bytes).await?;
-        Ok(Cost { bytes, billed: price.billed, amount: price.cost, complete: true })
+        // An estimate: the network settles each transaction at the price
+        // of storage when it is applied, which others move meanwhile.
+        let price = node::upload_price(kept, held).await?;
+        Ok(Cost { bytes: kept, billed: price.billed, amount: price.cost, complete: true })
     }
 
     async fn estimate_unpin(&self, path: String) -> Result<Option<Cost>> {

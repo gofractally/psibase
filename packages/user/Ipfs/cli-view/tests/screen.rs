@@ -227,7 +227,7 @@ fn a_folder_that_is_not_there_says_so_and_a_long_one_is_read_on_at_its_end() {
     let asked = reply(&asked, &gone);
     let asked = reply(&one(asked, "folder"), &gone);
     assert!(reply(&one(asked, "entries"), &page(Vec::<api::Entry>::new(), false)).is_empty());
-    assert!(screen().contains("You have no folder \"a\"."), "{}", screen());
+    assert!(screen().contains("You have nothing named \"a\" here."), "{}", screen());
     // Back; this time the folder has more than a page.
     let asked = one(key("Left"), "open_folder");
     let asked = reply(&asked, &opened("alice", "/"));
@@ -323,7 +323,7 @@ fn an_unpin_shows_what_comes_back_before_anything_is_unpinned() {
     assert_eq!(psio::from_pssz::<args::estimate_unpin>(&asked.body).unwrap().path, "/photos");
     assert!(reply(&asked, &Some(api::Cost { bytes: 325_058_560, billed: true, amount: "1802000".into(), complete: false })).is_empty());
     let screen_now = screen();
-    for line in ["Unpin \"photos\"?", "The folder and everything in it leave your files.", "Files that nobody else keeps are removed from the network.", "Storage released: at least 310.0 MB", "Refund: at least 1802000 (the billing token's smallest unit)", "u: unpin Esc: keep"] {
+    for line in ["Unpin \"photos\"?", "The folder and everything in it leave your files.", "Files that nobody else keeps are removed from the network.", "Storage released: at least 310.0 MB", "Estimated refund: at least 1802000 (the billing token's smallest unit)", "The refund is set when the unpin is applied, at the price of storage then.", "u: unpin Esc: keep"] {
         assert!(screen_now.contains(line), "{line}\n{screen_now}");
     }
     assert_eq!(hint(), "u unpin   Esc keep");
@@ -332,7 +332,7 @@ fn an_unpin_shows_what_comes_back_before_anything_is_unpinned() {
     // Again, and unpinned: one call.
     let asked = one(key("x"), "estimate_unpin");
     assert!(reply(&asked, &Some(api::Cost { bytes: 100, billed: false, amount: "0".into(), complete: true })).is_empty());
-    assert!(screen().contains("Storage released: 100 B") && screen().contains("Refund: nothing: this network does not charge for storage"));
+    assert!(screen().contains("Storage released: 100 B") && screen().contains("Estimated refund: nothing: this network does not charge for storage"));
     let call = applied(key("u"), "unpin");
     assert_eq!(psio::from_pssz::<args::unpin>(&call.body).unwrap().path, "/photos");
     assert!(screen().contains("\"photos\" left your files."));
@@ -374,7 +374,7 @@ fn an_upload_is_chosen_in_the_clients_chooser_priced_in_a_dialog_and_sent_by_the
     assert!(reply(&estimate, &local::Estimate { total: 40_055_621, present: 18_245_222, cost: cost.clone() }).is_empty());
     assert!(reply(&work, &false).is_empty());
     let screen_now = screen();
-    for line in ["Already stored on the network: 17.4 MB (not sent)", "New storage: 20.8 MB", "Cost: 124830 (the billing token's smallest unit)", "You get this back when you unpin the files, at the price of storage on that day.", "Enter: upload Esc: cancel"] {
+    for line in ["Already stored on the network: 17.4 MB (not sent)", "New storage: 20.8 MB", "Estimated cost: about 124830 (the billing token's smallest unit)", "Unpinning later refunds the price of storage on that day, less the network's fee.", "Enter: upload Esc: cancel"] {
         assert!(screen_now.contains(line), "{line}\n{screen_now}");
     }
     // `t`: kept for contracts instead; the cost is asked again.
@@ -387,7 +387,7 @@ fn an_upload_is_chosen_in_the_clients_chooser_priced_in_a_dialog_and_sent_by_the
     assert!(screen().contains("( ) for pages and apps (•) for contracts"));
     // A network that bills, and a price the plugin cannot give: the bytes, and "price not available yet".
     assert!(reply(&one(asked, "estimate_chosen"), &local::Estimate { total: 40_055_621, present: 0, cost: api::Cost { amount: String::new(), ..cost } }).is_empty());
-    assert!(screen().contains("New storage: 20.8 MB") && screen().contains("Cost: price not available yet"), "{}", screen());
+    assert!(screen().contains("New storage: 20.8 MB") && screen().contains("Estimated cost: not available yet"), "{}", screen());
     // Enter: the plugin sends what was chosen; the view asks it to work until nothing remains.
     let asked = one(key("Enter"), "send_chosen");
     assert_eq!(psio::from_pssz::<local::api::args::send_chosen>(&asked.body).unwrap().uploads, ["u1", "u2"]);

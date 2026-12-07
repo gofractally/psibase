@@ -804,40 +804,84 @@ mod tests {
     }
 }
 
-/// The bytes of the rows the store writes, as storage is billed (a row's
-/// key and its value). MEASURED on a live node (`live/live.py billing`:
-/// what the billing service was told for each row), where the row does
-/// not depend on its content; nothing on chain depends on them, and what
-/// is charged is what the rows are. They are for showing a price before
-/// an upload or a refund before an unpin.
+/// The billed bytes of the rows the store writes. The network bills a
+/// row as `overhead + max(key + value, min_object)` (the two numbers of
+/// the chain's configuration, gofractally/psibase#2437), and bills a
+/// transaction once, for the net of what its rows added and removed. The
+/// keys and fixed values here were MEASURED on a live node where the row
+/// does not depend on its content; nothing on chain depends on them, and
+/// what is charged is what the rows are. They are for showing an
+/// estimated cost before an upload and an estimated refund before an
+/// unpin.
 pub mod cost {
-    /// A chunk's two rows: its bytes, and its size, count and tier.
-    pub fn chunk_rows(size: u64) -> u64 {
-        (42 + size) + chunk_row()
+    /// What a stored row is billed as on this network: the chain's two
+    /// numbers, as the resource service tells them (`get_storage_cost`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Rows {
+        /// The fixed bytes billed for each row.
+        pub overhead: u64,
+        /// The least a row's key and value are billed as.
+        pub min_object: u64,
     }
-    /// A chunk's row without its bytes: all that is billed of a chunk
-    /// whose bytes are replicated (the write-only database is not billed
-    /// on this branch).
-    pub fn chunk_row() -> u64 {
-        85
+
+    impl Rows {
+        /// One row whose key and value are `bytes` together.
+        pub fn row(&self, bytes: u64) -> u64 {
+            self.overhead + bytes.max(self.min_object)
+        }
+        /// A chunk's two rows: its bytes, and its size, count and tier.
+        pub fn chunk_rows(&self, size: u64) -> u64 {
+            self.row(42 + size) + self.chunk_row()
+        }
+        /// A chunk's row without its bytes: all that is billed of a chunk
+        /// whose bytes are replicated (the write-only database is counted
+        /// by the node and charged to nobody).
+        pub fn chunk_row(&self) -> u64 {
+            self.row(85)
+        }
+        /// A node's two rows: its links, and its sizes and count.
+        pub fn node_rows(&self, children: usize) -> u64 {
+            self.row(42 + 32 * children as u64) + self.row(101)
+        }
+        /// A folder's two rows: its stored form (`stored`: its bytes), and
+        /// its size and count.
+        pub fn folder_rows(&self, stored: u64) -> u64 {
+            self.row(42 + stored) + self.row(93)
+        }
+        /// An uploader's hold, written while an upload is in progress and
+        /// removed, in a later transaction, when a folder names what it
+        /// held: charged when written, and refunded less the network's
+        /// refund fee when removed.
+        pub fn hold_row(&self) -> u64 {
+            self.row(94)
+        }
     }
-    /// A node's two rows: its links, and its sizes and count.
-    pub fn node_rows(children: usize) -> u64 {
-        (42 + 32 * children as u64) + 101
-    }
-    /// A folder's two rows: its stored form (`stored`: its bytes), and
-    /// its size and count.
-    pub fn folder_rows(stored: u64) -> u64 {
-        (42 + stored) + 93
-    }
+
     /// What one more entry adds to its folder's stored form: its name,
-    /// its 45 bytes, and its place in the map (8).
+    /// its 45 bytes, and its place in the map (8). (A folder's row grows
+    /// by this; a folder whose row is under the least a row is billed as
+    /// is billed no more for it.)
     pub fn entry(name: usize) -> u64 {
         name as u64 + 45 + 8
     }
-    /// An uploader's hold, written while an upload is in progress and
-    /// removed when a folder names what it held.
-    pub fn hold_row() -> u64 {
-        94
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_row_is_billed_its_overhead_and_at_least_the_least_object() {
+            let rows = Rows { overhead: 128, min_object: 128 };
+            assert_eq!(rows.row(0), 256);
+            assert_eq!(rows.row(128), 256);
+            assert_eq!(rows.row(129), 257);
+            assert_eq!(rows.chunk_row(), 256);
+            assert_eq!(rows.hold_row(), 256);
+            assert_eq!(rows.chunk_rows(1000), (128 + 1042) + 256);
+            assert_eq!(rows.node_rows(3), (128 + 138) + 256);
+            assert_eq!(rows.folder_rows(10), 256 + 256);
+            let plain = Rows { overhead: 0, min_object: 0 };
+            assert_eq!(plain.chunk_rows(1000), 1042 + 85);
+        }
     }
 }

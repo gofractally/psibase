@@ -148,7 +148,7 @@ export const UploadSummary = ({
                             <Line label="Size of the files:" value={sizeOf(total)} />
                         )}
                         <Line label="New storage:" value={sizeOf(fresh)} />
-                        {price && <Line label="Cost:" value={price} />}
+                        {price && <Line label="Estimated cost:" value={price} />}
                     </dl>
                     {tier === TIER.pages && (
                         <p className="text-muted-foreground text-xs">
@@ -158,8 +158,8 @@ export const UploadSummary = ({
                     )}
                     {price && (
                         <p className="text-muted-foreground text-xs">
-                            {PRICE_NOTE} You get it back when you unpin the files, at the
-                            price of storage on that day.
+                            {PRICE_NOTE} Unpinning the files later refunds the price of
+                            storage on that day, less the network's fee.
                         </p>
                     )}
                 </>

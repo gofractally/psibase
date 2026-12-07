@@ -297,7 +297,7 @@ describe("somebody else's files", () => {
     it("says an account has no such folder, and leads to its files", async () => {
         const plugin = alice();
         await show(plugin, "/@bob/drafts/");
-        expect(text()).toContain('bob has no folder "drafts".');
+        expect(text()).toContain('bob has nothing named "drafts" here.');
         await press(button("Go to bob's files"));
         expect(window.location.pathname).toBe("/@bob/");
         expect(rows()).toEqual(["site"]);

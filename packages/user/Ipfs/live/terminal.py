@@ -88,7 +88,7 @@ def main():
     status, out, err = clpsi('ipfs', 'help')
     check('`clpsi ipfs help` says the commands and how files are named', status == 0 and 'clpsi ipfs upload <file or folder>' in out and 'your shell completes them' in out, err)
     status, out, err = clpsi('ipfs', 'ls', '@me')
-    check('`ls @me` before anything: alice has no files, said in words', status != 0 and 'alice has no folder /' in err, out + err)
+    check('`ls @me` before anything: alice has no files, said in words', status != 0 and 'alice has no files' in err, out + err)
 
     status, out, err = clpsi('ipfs', 'upload', 'notes.txt', 'big.bin', 'shots', '--to', '@me')
     lines = out.splitlines()
@@ -138,7 +138,7 @@ def main():
     check('`u` brings up clpsi\'s chooser (in clpsi\'s colours, naming the app), not a screen of the app\'s',
           'Choose files of this computer   ·   add to @alice' in out and 'clpsi, for the app ipfs' in out and '[ ] big.bin' in out and 'shots/' in out, out[:3000])
     check('  typing filters the list', 'Filter  second' in out, out[:6000])
-    check('  the dialog before the upload: what the network has, new storage, the cost', 'Add 1 file to your files' in out and 'Already stored on the network:' in out and 'New storage:' in out and 'Cost:' in out, out[-6000:])
+    check('  the dialog before the upload: what the network has, new storage, the cost', 'Add 1 file to your files' in out and 'Already stored on the network:' in out and 'New storage:' in out and 'Estimated cost:' in out, out[-6000:])
     status, listed, err = clpsi('ipfs', 'ls', '@me')
     check('  the file chosen there is in alice\'s files', 'second.txt' in listed, listed + err + out[-2500:])
     # A whole folder, marked with Space; and a typed path completed with Tab.
@@ -151,7 +151,7 @@ def main():
     # `x`: the refund is shown before anything is unpinned.
     out = screen('until:big.bin End until:▸___second.txt x until:Storage_released dump u until:left_your_files dump')
     status, listed, err = clpsi('ipfs', 'ls', '@me')
-    check('`x` shows what comes back, and `u` unpins', 'Unpin "second.txt"?' in out and 'Refund:' in out and '"second.txt" left your files.' in out and 'second.txt' not in listed, out[-3000:] + listed)
+    check('`x` shows what comes back, and `u` unpins', 'Unpin "second.txt"?' in out and 'Estimated refund:' in out and '"second.txt" left your files.' in out and 'second.txt' not in listed, out[-3000:] + listed)
     # Another account's files, read-only.
     out = screen('until:big.bin g until:Account text:alice Enter until:big.bin dump')
     check('`g alice`: the same files by name', 'big.bin' in out, out[-1500:])

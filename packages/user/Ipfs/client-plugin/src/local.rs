@@ -361,11 +361,14 @@ async fn work() -> (Vec<Line>, bool) {
 }
 
 async fn estimate(uploads: &[String]) -> Result<Estimate> {
-    let (mut bytes, mut total, mut present) = (0, 0, 0);
+    let rows = node::rows().await?;
+    let (mut bytes, mut held, mut total, mut present) = (0, 0, 0, 0);
     for id in uploads {
         let row = crate::upload_row(id).await?;
         let Some(chunks) = Table::<UploadChunks>::new().get(id).await? else { return Err(Error::new("that file is not hashed yet (or is already stored)")) };
-        bytes += crate::new_bytes(&row, &chunks).await?;
+        let new = crate::new_bytes(&row, &chunks, &rows).await?;
+        bytes += new.kept;
+        held += new.held;
         total += row.upload.size;
         // What of the file the store has where this upload would keep it.
         let list = chunks.list();
@@ -374,7 +377,7 @@ async fn estimate(uploads: &[String]) -> Result<Estimate> {
             present += group.iter().zip(have).filter(|(_, have)| *have).map(|((_, size), _)| *size as u64).sum::<u64>();
         }
     }
-    let price = node::price(bytes).await?;
+    let price = node::upload_price(bytes, held).await?;
     Ok(Estimate { total, present, cost: Cost { bytes, billed: price.billed, amount: price.cost, complete: true } })
 }
 
@@ -495,7 +498,7 @@ impl LocalHandler for Local {
         own_view()?;
         let (account, path) = place(&path)?;
         let Some(mut entries) = names_in(&account, &path).await? else {
-            return Err(Error::new(format!("{account} has no folder {path}")));
+            return Err(Error::new(if path == "/" { format!("{account} has no files") } else { format!("{account} has nothing named {path}") }));
         };
         entries.sort_by(|a, b| (b.kind == "folder").cmp(&(a.kind == "folder")).then_with(|| a.name.cmp(&b.name)));
         let width = entries.iter().map(|entry| entry.name.chars().count() + 1).max().unwrap_or(0).max(4);

@@ -173,7 +173,10 @@ export const copyName = (name: string, taken: string[]): string => {
 // ---- costs ----
 
 /**
- * The price or the refund, to show. The plugin gives it in the smallest
+ * The estimated cost or refund, to show. Either is an ESTIMATE: the
+ * network settles a transaction at the price of storage when it is
+ * applied, and what others store and free before then moves that price;
+ * the labels and notes say "estimated". The plugin gives it in the smallest
  * unit of the network's billing token, with neither the token's name nor
  * its decimals: a figure the page cannot write as a price. So it says
  * that, and never the raw number. None: this network does not charge for
@@ -182,9 +185,9 @@ export const copyName = (name: string, taken: string[]): string => {
 export const priceOf = (cost: Cost): string | null =>
     cost.billed ? "not available yet" : null;
 export const PRICE_NOTE =
-    "This network charges for storage. The page cannot show the price yet; the new storage above is what is charged for.";
+    "This network charges for storage. The page cannot show the estimated cost yet; the new storage above is what is charged for.";
 export const REFUND_NOTE =
-    "This network charges for storage, and gives it back. The page cannot show the refund yet; the storage released above is what it is for.";
+    "This network charges for storage and refunds it, less its fee, at the price of storage when the unpin is applied. The page cannot show the estimated refund yet; the storage released above is what it is for.";
 
 // ---- why something did not happen ----
 

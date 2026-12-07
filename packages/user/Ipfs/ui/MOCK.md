@@ -80,7 +80,7 @@ already has) and before anything is sent.
 |                                                              |
 |  Already stored on the network:       17.4 MB  (not sent)    |
 |  New storage:                         20.8 MB                |
-|  Cost:                                12.4830 PSI            |
+|  Estimated cost:                about 12.4830 PSI            |
 |                                                              |
 |  You get this back when you unpin the files, at the price    |
 |  of storage on that day.                                     |
@@ -110,7 +110,7 @@ already has) and before anything is sent.
 |  Files that nobody else keeps are removed from the network.  |
 |                                                              |
 |  Storage released:                    at least 310 MB        |
-|  Refund:                              at least 180.2 PSI     |
+|  Estimated refund:                    at least 180.2 PSI     |
 |                                                              |
 |                              [ Keep ]   [ Unpin ]            |
 +--------------------------------------------------------------+
@@ -148,7 +148,7 @@ row's menu is **Download · Copy link · Copy link by content**. Calls:
   ipfs.<network>/@bob/drafts/            ipfs.<network>/   (not signed in)
 
   +----------------------------------+   +--------------------------------------+
-  |  bob has no folder "drafts".     |   |  Files                               |
+  |  bob has nothing named "drafts" here. |   |  Files                               |
   |                                  |   |                                      |
   |  [ Go to bob's files ]           |   |  Keep files and a website on the     |
   +----------------------------------+   |  network.                            |

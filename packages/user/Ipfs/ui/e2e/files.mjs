@@ -149,7 +149,7 @@ const confirmUpload = async () => {
     await page.waitForFunction(() => !document.querySelector('[data-testid="confirm-upload"]')?.disabled, null, { timeout: T });
     const said = await words('[data-testid="upload-dialog"]');
     check(/New storage:/.test(said), `the dialog shows no new storage: ${said}`);
-    check(!/Cost: \d/.test(said), `the dialog shows a raw price: ${said}`);
+    check(!/ost: \d/.test(said), `the dialog shows a raw price: ${said}`);
     await page.click('[data-testid="confirm-upload"]');
     return said;
 };
@@ -347,7 +347,7 @@ await step("Unpin, through its dialog: what leaves and the storage released", as
     await page.waitForFunction(() => !document.querySelector('[data-testid="confirm-unpin"]')?.disabled, null, { timeout: T });
     const said = await words('[data-testid="unpin-dialog"]');
     check(/Unpin "notes copy\.txt"\?/.test(said) && /Storage released:/.test(said), said);
-    check(!/Refund: \d/.test(said), `the dialog shows a raw refund: ${said}`);
+    check(!/efund: \d/.test(said), `the dialog shows a raw refund: ${said}`);
     await shot("5-unpin");
     await page.click('[data-testid="confirm-unpin"]');
     await gone("notes copy.txt");
@@ -396,7 +396,7 @@ await step("and can download them", async () => {
 await step("a folder that is not there says so, and leads to the account's files", async () => {
     await page.goto(`${FILES}/@${A}/drafts/`);
     await page.waitForSelector('[data-testid="nothing-there"]', { timeout: T });
-    check(new RegExp(`${A} has no folder "drafts"`).test(await words('[data-testid="nothing-there"]')), await words('[data-testid="nothing-there"]'));
+    check(new RegExp(`${A} has nothing named "drafts" here`).test(await words('[data-testid="nothing-there"]')), await words('[data-testid="nothing-there"]'));
     await page.locator('[data-testid="nothing-there"] button').click();
     await listed("notes.txt");
 });

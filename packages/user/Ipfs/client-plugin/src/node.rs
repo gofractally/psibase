@@ -161,9 +161,18 @@ pub struct Price {
     pub cost: String,
 }
 
-pub async fn price(bytes: u64) -> Result<Price> {
-    let (data, _) = ask(format!("query {{ price(bytes: {bytes}) {{ billed cost }} }}"), None).await?;
-    let price = data.get("price").cloned().unwrap_or_default();
+/// What a stored row is billed as on this network.
+pub async fn rows() -> Result<core::cost::Rows> {
+    let (data, _) = ask("query { rows { overhead minObject } }".to_string(), None).await?;
+    let rows = data.get("rows").cloned().unwrap_or_default();
+    Ok(core::cost::Rows { overhead: number(&rows, "overhead"), min_object: number(&rows, "minObject") })
+}
+
+/// The estimated price, now, of an upload that keeps `kept` billed bytes
+/// and holds `held` more from one transaction to a later one.
+pub async fn upload_price(kept: u64, held: u64) -> Result<Price> {
+    let (data, _) = ask(format!("query {{ uploadPrice(kept: {kept}, held: {held}) {{ billed cost }} }}"), None).await?;
+    let price = data.get("uploadPrice").cloned().unwrap_or_default();
     Ok(Price { billed: price.get("billed").and_then(Value::as_bool).unwrap_or(false), cost: text(&price, "cost") })
 }
 

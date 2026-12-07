@@ -990,11 +990,12 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
     assert_ne!(after.version, found.version, "a file changed two folders down: another version of the site");
     assert_eq!(after.version, entry_at(&chain, alice, "/site").unwrap().cid.to_string());
 
-    // What an unpin would release: the file's rows; nothing, where the
+    // What an unpin would release: the file's rows as they are billed (5
+    // rows and the entry: 128 of overhead a row, and at least 128); nothing, where the
     // folder that names it is named elsewhere too.
     let estimate: serde_json::Value = chain.graphql(IPFS, r#"query { unpinEstimate(account: "alice", path: "/site/big.bin") { bytes complete billed } price(bytes: 1000) { billed cost } }"#)?;
     let bytes = estimate["data"]["unpinEstimate"]["bytes"].as_u64().unwrap();
-    assert!(bytes > CHUNK as u64 + 1 && bytes < CHUNK as u64 + 1025, "{bytes}");
+    assert!(bytes > CHUNK as u64 + 1025 && bytes < CHUNK as u64 + 2049, "{bytes}");
     assert_eq!(estimate["data"]["unpinEstimate"]["complete"], true);
     assert_eq!(estimate["data"]["price"]["billed"], false, "this test chain does not bill");
     let whole: serde_json::Value = chain.graphql(IPFS, r#"query { unpinEstimate(account: "alice", path: "/site") { bytes } }"#)?;

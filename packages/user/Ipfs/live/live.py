@@ -90,30 +90,29 @@ def push(sender, *actions, service='ipfs', trace=False):
     return run.returncode == 0, (run.stdout + run.stderr).strip()
 
 
-def disk_rows(said):
-    """The bytes the chain accounted for each row written or removed inside the store's own
-    actions, from a transaction's trace (`vserver::useDiskSys`, which the node calls for
-    every row): [(database, bytes)]."""
-    rows = []
+def storage_settled(said):
+    """What a transaction's own actions stored, net, in billed bytes, from its trace: the
+    counts `transact` gave the billing service when it settled the transaction
+    (`vserver::finishTx`, once a transaction; gofractally/psibase#2437). None: no such action
+    in the trace (billing is not installed, or the trace did not fit)."""
+    found = []
 
-    def walk(node, inside):
+    def walk(node):
         if isinstance(node, dict):
             action = node.get('action')
-            if isinstance(action, dict):
-                if action.get('service') == 'ipfs' and action.get('sender') not in (None, ''):
-                    inside = True
-                if inside and action.get('method') == 'useDiskSys':
-                    rows.append((action['data']['db_id'], action['data']['amount_bytes']))
+            if isinstance(action, dict) and action.get('service') == 'vserver' and action.get('method') == 'finishTx' and isinstance(action.get('data'), dict):
+                storage = action['data'].get('storage') or {}
+                found.append(int(storage.get('objectiveAdded', 0)) - int(storage.get('objectiveRemoved', 0)))
             for value in node.values():
-                walk(value, inside)
+                walk(value)
         elif isinstance(node, list):
             for value in node:
-                walk(value, inside)
+                walk(value)
     try:
-        walk(json.loads(said[said.index('{'):]), False)
+        walk(json.loads(said[said.index('{'):]))
     except ValueError:
         return None
-    return rows
+    return found[0] if found else None
 
 
 def must(sender, *actions):
@@ -317,16 +316,24 @@ def first_part():
 
 # ---- what it costs: the estimate, and what was charged ----
 # The rows of the store as storage is billed (key and value): core::cost.
-CHUNK_ROW, NODE_ROW, HOLD_ROW = 85, 101, 94
+def rows_of_network():
+    """What a stored row is billed as here: (overhead, the least a row's key and value are billed as)."""
+    rows = graphql('query { rows { overhead minObject } }')['rows']
+    return int(rows['overhead']), int(rows['minObject'])
 
 
-def estimate_upload(data, name, tier):
-    """What the client plugin's `estimate_upload` adds up for a file nothing of which is stored."""
+def estimate_upload(data, name, tier, rows):
+    """What the client plugin's `estimate_upload` adds up for a file nothing of which is stored:
+    (the billed bytes kept, the billed bytes of the holds one transaction writes and a later one removes)."""
+    overhead, least = rows
+    row = lambda n: overhead + max(n, least)
     parts = [data[i:i + CHUNK] for i in range(0, len(data), CHUNK)] or [b'']
-    total = sum(CHUNK_ROW + (0 if tier else 42 + len(p)) for p in parts)
+    kept = sum(row(85) + (0 if tier else row(42 + len(p))) for p in parts)
+    held = row(94) * len(parts)
     if len(parts) > 1:
-        total += 42 + 32 * len(parts) + NODE_ROW
-    return total + len(name) + 45 + 8
+        kept += row(42 + 32 * len(parts)) + row(101)
+        held += row(94)
+    return kept + len(name) + 45 + 8, held
 
 
 def billing_part():
@@ -356,77 +363,60 @@ def billing_part():
         price = graphql('query { price(bytes: %d) { billed cost refund } }' % n)['price']
         return int(price['cost']), int(price['refund'])
 
-    # Row by row, from the traces of small transactions: what each of the store's rows is billed as.
-    probe = pattern(40, 77)
-    ok, said = push('alice', ('putChunks', {'chunks': [{'hash': hashlib.sha256(probe).hexdigest(), 'data': probe.hex()}], 'tier': 0}), trace=True)
-    print(f'      putChunks of one chunk of 40 bytes, objective: rows {disk_rows(said)}   (its bytes 42 + 40, its count row, the hold)')
-    probe2 = pattern(40, 78)
-    ok, said = push('alice', ('putChunks', {'chunks': [{'hash': hashlib.sha256(probe2).hexdigest(), 'data': probe2.hex()}], 'tier': 1}), trace=True)
-    print(f'      putChunks of one chunk of 40 bytes, replicated: rows {disk_rows(said)}')
-    ids = [cid(0x55, hashlib.sha256(p).digest()) for p in (probe, probe2)]
-    ok, said = push('alice', ('putFolder', {'entries': [{'name': 'a', 'id': ids[0]}, {'name': 'b', 'id': ids[1]}]}), trace=True)
-    print(f'      putFolder of two entries (names of 1 byte): rows {disk_rows(said)}   (two holds removed, its entries, its count row, its hold)')
-    probe_id = folder_of({'a': (ids[0], 40), 'b': (ids[1], 40)})[0]
-    ok, said = push('alice', ('unhold', {'handles': [probe_id]}), trace=True)
-    print(f'      unhold of that folder: rows {disk_rows(said)}')
-    settle()
+    rows = rows_of_network()
+    fee = graphql('query { storageCost { refundFeePpm } }', 'vserver', token_of)['storageCost']['refundFeePpm']
+    print(f'      a row is billed as {rows[0]} + max(key + value, {rows[1]}); the network keeps {fee} parts per million of a refund')
 
-    # An upload of one chunk, and of three: the estimate, then the charge.
+    def pushed(*actions):
+        """One transaction of alice's; its net of billed bytes as the node counted it (None: not in the trace)."""
+        ok, said = push('alice', *actions, trace=True)
+        if not ok:
+            check(f'alice: {[m for m, _ in actions]}', False, said[-400:])
+        return storage_settled(said)
+
+    # An upload of one chunk, and of three: the estimate, then what was settled.
     # (Names and bytes of this run's own, so that nothing of them is stored or named already.)
     tag = int(time.time()) % 100000
     big_name = f'cost-big-{tag}.bin'
     for name, data in ((f'cost-small-{tag}.txt', pattern(5000, tag)), (big_name, pattern(2 * CHUNK + 77, tag + 1))):
-        estimate = estimate_upload(data, name, 0)
-        cost, _ = quote(estimate)
+        kept, held = estimate_upload(data, name, 0, rows)
+        estimate = int(graphql('query { uploadPrice(kept: %d, held: %d) { billed cost } }' % (kept, held))['uploadPrice']['cost'])
         before, credit_before = billed()
-        # The upload, one transaction at a time, with what each wrote and removed (from its
-        # trace; a transaction of 2 MiB has none that fits, and its rows are known: for each
-        # chunk its bytes, its count row and the hold).
+        # The upload, one transaction at a time, with the net each was settled for.
         handle, _, parts, node = file_of(data)
-        rows, said_of = [], {}
+        nets = []
         for i in range(0, len(parts), 2):
             chunks = [{'hash': hashlib.sha256(p).hexdigest(), 'data': p.hex()} for p in parts[i:i + 2]]
-            ok, said = push('alice', ('putChunks', {'chunks': chunks, 'tier': 0}), trace=True)
-            rows += disk_rows(said) or [('service', n) for p in parts[i:i + 2] for n in (42 + len(p), CHUNK_ROW, HOLD_ROW)]
+            nets.append(('putChunks', pushed(('putChunks', {'chunks': chunks, 'tier': 0}))))
         if node:
-            ok, said = push('alice', ('mkNode', {'hash': node[0].hex(), 'depth': 1, 'children': [h.hex() for h in node[1]]}), trace=True)
-            said_of['mkNode'] = disk_rows(said)
-            rows += said_of['mkNode']
-        ok, said = push('alice', ('setPath', {'path': f'/{name}', 'id': handle}), trace=True)
-        said_of['setPath'] = disk_rows(said)
-        rows += said_of['setPath']
+            nets.append(('mkNode', pushed(('mkNode', {'hash': node[0].hex(), 'depth': 1, 'children': [h.hex() for h in node[1]]}))))
+        nets.append(('setPath', pushed(('setPath', {'path': f'/{name}', 'id': handle}))))
         settle()
         after, credit_after = billed()
         records = after[len(before):]
         charged_bytes = sum(int(r['diskBytes']) for r in records)
         charged = sum(units(r['diskCost']) for r in records)
-        own_rows = 92 * len(records)
-        written, removed = sum(n for _, n in rows if n > 0), -sum(n for _, n in rows if n < 0)
-        expected = quote(written + own_rows)[0] - quote(removed)[1]
         print(f'      {name} ({len(data)} bytes, {len(records)} transactions):')
-        for method, found in said_of.items():
-            print(f'        rows of its {method}: {found}')
-        print(f'        estimate: {estimate} bytes, {cost} units')
-        print(f'        charged for disk: {charged_bytes} bytes net, {charged} units; of the bytes, {own_rows} are the transactions\' own rows (92 each), which the estimate does not count')
-        print(f'        written {written} bytes and removed {removed} (the uploader\'s holds, and the folder and top row made anew): at the price of a write and the refund of a removal, with the own rows, {expected} units')
+        print(f'        the net each transaction was settled for, in billed bytes: {nets}')
+        print(f'        estimate: {kept} billed bytes kept, {held} held from one transaction to a later one, {estimate} units')
+        print(f'        charged for disk: {charged_bytes} billed bytes net, {charged} units')
         print(f'        all resources (disk, network, cpu): {credit_before - credit_after} units')
-        check(f'  {name}: the bytes charged, less the transactions\' own rows, are the estimate (within 8 bytes)', abs(charged_bytes - own_rows - estimate) <= 8, f'{charged_bytes - own_rows} against {estimate}')
-        check(f'  {name}: the price charged is the price of what was written less the refund of what was removed (within 1 in 500)', abs(charged - expected) <= expected / 500 + 1, f'{charged} against {expected}')
-        print(f'        so the charge is {charged - cost} units ({100 * (charged - cost) / cost:.2f}%) over the estimate\'s price: a row written and removed is charged whole and refunded by half')
+        check(f'  {name}: one billing record a transaction', len(records) == len(nets), f'{len(records)} records, {len(nets)} transactions')
+        check(f'  {name}: the bytes charged, net, are the estimate (within one row of {rows[0] + rows[1]})', abs(charged_bytes - kept) <= rows[0] + rows[1], f'{charged_bytes} against {kept}')
+        check(f'  {name}: the price charged is the estimate (within 1 in 50: the price moves as storage is used)', abs(charged - estimate) <= estimate / 50 + 1, f'{charged} against {estimate}')
 
     # An unpin: the refund estimated, then the refund given.
     found = graphql('query { unpinEstimate(account: "alice", path: "/%s") { bytes complete billed refund } }' % big_name)['unpinEstimate']
     before, credit_before = billed()
-    must('alice', ('unpin', {'path': f'/{big_name}'}))
+    net = pushed(('unpin', {'path': f'/{big_name}'}))
     settle()
     after, credit_after = billed()
     records = after[len(before):]
     freed = -sum(int(r['diskBytes']) for r in records)
     refund = -sum(units(r['diskCost']) for r in records)
-    print(f'      unpin of /{big_name}: estimate {found["bytes"]} bytes released, refund {found["refund"]} units; billed {freed} bytes released (net of the transaction\'s own row of 92), refund {refund} units; credit went up by {credit_after - credit_before} units')
-    check('  the unpin: the bytes released are the estimate (within 8, and the transaction\'s own row)', abs(freed + 92 - found['bytes']) <= 8, f'{freed + 92} against {found["bytes"]}')
-    check('  the unpin: the refund is the refund quoted (within 1 in 100)', abs(refund - int(found['refund'])) <= int(found['refund']) / 100 + 1, f'{refund} against {found["refund"]}')
-
+    print(f'      unpin of /{big_name}: estimate {found["bytes"]} billed bytes released, refund {found["refund"]} units; settled for a net of {net}; billed {freed} bytes released, refund {refund} units; credit went up by {credit_after - credit_before} units')
+    check(f'  the unpin: the bytes released are the estimate (within one row of {rows[0] + rows[1]})', abs(freed - found['bytes']) <= rows[0] + rows[1], f'{freed} against {found["bytes"]}')
+    check('  the unpin: the refund is the estimated refund (within 1 in 50)', abs(refund - int(found['refund'])) <= int(found['refund']) / 50 + 1, f'{refund} against {found["refund"]}')
 
 
 if len(sys.argv) > 4 and sys.argv[4] == 'billing':
