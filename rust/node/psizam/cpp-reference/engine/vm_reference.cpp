@@ -171,6 +171,7 @@ namespace
          unimplemented("kvLessThan");
       }
       uint32_t kvMax(uint32_t, std::span<const char>) { unimplemented("kvMax"); }
+      uint32_t kvGetStorageUsage() { unimplemented("kvGetStorageUsage"); }
       void     checkoutSubjective() { unimplemented("checkoutSubjective"); }
       bool     commitSubjective() { unimplemented("commitSubjective"); }
       void     abortSubjective() { unimplemented("abortSubjective"); }
