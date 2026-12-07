@@ -10,3 +10,5 @@ export interface Supervisor {
     }): Promise<any>;
 }
 export function getSupervisor(): Supervisor;
+/** The account module: only the address of the network's front page is used here. */
+export const account: { links: { home(): string } };
