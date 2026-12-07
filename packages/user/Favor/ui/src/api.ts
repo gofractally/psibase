@@ -97,10 +97,12 @@ export const liveApi: Api = {
         ]);
         return { lines, requests, ...data };
     },
-    contacts: () => call("profiles", "contacts", "get"),
-    saveContact: async (contact: Contact) => {
-        await call("profiles", "contacts", "set", [contact, false]);
-    },
+    // No address book on a chain (types.ts): the list is empty and nothing
+    // is saved. The page does not offer either.
+    addressBook: false,
+    home: async () => (await import("@psibase/common-lib")).account.links.home(),
+    contacts: async () => [],
+    saveContact: async (_contact: Contact) => {},
     setLine: async (...params) => {
         await call("favor", "api", "setLine", params);
     },

@@ -1,0 +1,41 @@
+[package]
+name = "www"
+description = "The landing page's account: it serves the network's front page and answers which apps are installed on this network. It keeps nothing"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+# The site: the page (../ui), and the landing page's client plugin
+# (`/client-plugin.wasm`) and terminal view (`/cli.view.wasm`), which the
+# build puts in ../client-plugin/dist.
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+]
+server = "www"
+postinstall = [
+    # The page has one inline script, named here by its hash: the page's
+    # build (../ui/vite.config.mts) fails if the two differ. A policy is
+    # set whole.
+    { sender = "www", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self' 'sha256-PTOHUGYwbksLJJ//KyhnfhOqKCB+JEGmCyEDNyANcys=';style-src 'self' 'unsafe-inline';img-src 'self' data:;font-src 'self';connect-src 'self';frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'none';object-src 'none';" } },
+    # A public app (gofractally/psibase#2329): served to a visitor who is
+    # not signed in.
+    { sender = "www", service = "http", method = "setPublic", data = { isPublic = true } },
+    { sender = "accounts", service = "accounts", method = "preapproveAcc", data = { name = "network" } },
+    { sender = "branding", service = "branding", method = "setNetworkName", data = { name = "network" } },
+]
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+www-pkg = { path = "..", version = "0.29.0" }

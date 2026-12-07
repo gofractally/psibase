@@ -127,12 +127,25 @@ describe("the apps section", () => {
         expect(tiles()).toEqual([]);
     });
 
-    it("shows nothing when the plugin cannot be asked", async () => {
-        const { plugin, failing } = fake(ALL, { status: "live", user: "alice", session: 1 });
+    it("shows nothing when the plugin cannot be asked, and asks a few times more", async () => {
+        const { plugin, failing, calls } = fake(ALL, { status: "live", user: "alice", session: 1 });
         failing(true);
-        showApps(plugin, section, WHERE);
+        showApps(plugin, section, WHERE, [1, 1]);
+        await new Promise((done) => setTimeout(done, 30));
+        expect(section.hidden).toBe(true);
+        expect(calls).toEqual(["apps", "apps", "apps"]);
+    });
+
+    it("shows the apps when a read that failed is made again and answers", async () => {
+        const { plugin, failing, calls } = fake(ALL, { status: "live", user: "alice", session: 1 });
+        failing(true);
+        showApps(plugin, section, WHERE, [5, 5]);
         await settle();
         expect(section.hidden).toBe(true);
+        failing(false);
+        await new Promise((done) => setTimeout(done, 30));
+        expect(tiles()).toHaveLength(5);
+        expect(calls).toEqual(["apps", "apps"]);
     });
 
     it("makes no link from anything but an account's name", () => {

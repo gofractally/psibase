@@ -1,7 +1,7 @@
 //! The landing page's plugin against a played host: which of the network's
 //! apps it says are installed (gofractally/psibase#2438). No node and no
-//! broker: the host here answers the one query the plugin makes (of the
-//! service that serves `www`'s site) from a list of the sites there are.
+//! broker: the host here answers the one query the plugin makes (of its
+//! own service, `www`) from a list of the sites there are.
 
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::host::api::args;
@@ -33,21 +33,16 @@ impl Host {
         host
     }
 
-    /// `{ a0: getContentAt(account: "ipfs", path: "/index.html") { path } … }`
-    /// answered as the sites service does: the row, or null.
+    /// `{ a0: installed(account: "ipfs") … }` answered as the service does.
     fn answer(&mut self, query: &str) -> String {
         self.queries.push(query.to_string());
         if self.refuses {
             return r#"{"errors":[{"message":"no"}]}"#.to_string();
         }
         let mut fields = Vec::new();
-        for (i, part) in query.split("getContentAt(account: \"").skip(1).enumerate() {
+        for (i, part) in query.split("installed(account: \"").skip(1).enumerate() {
             let account = part.split('"').next().unwrap();
-            assert!(part.contains("path: \"/index.html\""), "the front page is what is asked for: {query}");
-            match self.sites.iter().any(|site| site == account) {
-                true => fields.push(format!(r#""a{i}":{{"path":"/index.html"}}"#)),
-                false => fields.push(format!(r#""a{i}":null"#)),
-            }
+            fields.push(format!(r#""a{i}":{}"#, self.sites.iter().any(|site| site == account)));
         }
         format!("{{\"data\":{{{}}}}}", fields.join(","))
     }

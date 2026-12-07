@@ -464,6 +464,22 @@ set_tests_properties(rust-node-ui-events
     TIMEOUT 1800
 )
 
+# A query that names the block it wants to be answered at or after
+# (gofractally/psibase#2425; programs/psinode/tests/test_at_least_block.py):
+# held until the block is published or the wait ends, eight at a time for a
+# session. The Rust node has it first: the file is not among the C++ node's
+# tests until the C++ twin is there.
+add_test(
+    NAME rust-node-at-least-block
+    COMMAND ${rust_node_python_test} --test test_at_least_block --time-limit 600
+)
+set_tests_properties(rust-node-at-least-block PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 700
+)
+
 # psinode-rs with file loggers: made to log, its files rotated by size, by
 # time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
 # The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging

@@ -26,7 +26,7 @@ verifyViteCache(appDirectory);
 // later.
 //
 // The page has one inline script, and its content policy allows scripts
-// from its own host and that one script by its hash (../postinstall.json).
+// from its own host and that one script by its hash (../service/Cargo.toml).
 // A change to the script that is not carried to the policy would be
 // refused by the browser, silently, on a deployed page: the build stops
 // instead and says what the policy must name.
@@ -48,7 +48,7 @@ const declaredUpFront = (appDirectory: string): Plugin => ({
                 ...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g),
             ].map((m) => m[1]);
             const policy = fs.readFileSync(
-                path.resolve(appDirectory, "../postinstall.json"),
+                path.resolve(appDirectory, "../service/Cargo.toml"),
                 "utf8",
             );
             for (const script of inline) {
@@ -56,7 +56,7 @@ const declaredUpFront = (appDirectory: string): Plugin => ({
                 if (!policy.includes(hash))
                     throw new Error(
                         `index.html's inline script is not the one the page's content policy allows. ` +
-                            `script-src in packages/user/Www/postinstall.json must name ${hash}`,
+                            `script-src in packages/user/Www/service/Cargo.toml must name ${hash}`,
                     );
             }
             const chunks = Object.values(bundle ?? {})

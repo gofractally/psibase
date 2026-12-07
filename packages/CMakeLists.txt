@@ -52,6 +52,8 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(Profiles)
     add_usr_cargo_psibase_test(Registry)
     add_usr_cargo_psibase_test(Subgroups)
+    # The landing page's account: which apps it says are installed.
+    add_usr_cargo_psibase_test(Www)
     # The token ledger held to its model on a simulated chain, its reads
     # for other services, and its history read from a long table.
     add_usr_cargo_psibase_test(Tokens)

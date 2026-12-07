@@ -187,6 +187,8 @@ describe("the folder tree, the banner and the strip", () => {
         const mine = renderToStaticMarkup(<SiteBanner account="alice" mine location={location} />);
         expect(words(mine)).toContain("This folder is your website. Open alice.files.lvh.me");
         expect(mine).toContain('href="https://alice.files.lvh.me:8741/"');
+        expect(words(mine)).toContain("What you put here is live at alice.files.lvh.me as soon as it is uploaded.");
+        expect(words(mine)).not.toContain("not switched on");
         expect(words(renderToStaticMarkup(<SiteBanner account="bob" mine={false} location={location} />))).toContain(
             "This folder is bob's website. Open bob.files.lvh.me",
         );

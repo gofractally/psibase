@@ -21,9 +21,18 @@ files. There is no account to sign in as: `demo` has no key (it was made by
 the command line and only holds the example site: `index.html`, `style.css`,
 `logo.png` in `site`).
 
-**The website address** (`demo.files.lvh.me`) answers **404 today**: serving
-an account's website from its `site` folder is NOT built. The banner's "Open
-…" link leads there all the same, and says so under it.
+**The website address** (`demo.files.lvh.me`) shows what is in the account's
+`site` folder: `<account>.<network>/` is `index.html` of that folder, served
+on the account's own address, where its stylesheet, scripts and pictures
+load (SITES.md). The same page opened from the Files address
+(`ipfs.files.lvh.me/@demo/site/index.html`) is shown bare, without its
+picture: there it is somebody's file on the Files app's address and is
+sandboxed on purpose. The chain above was brought to this on 2026-12-07 without a restart
+(`live/upgrade-site-serving.sh`: Ipfs, CommonApi and HttpServer installed
+again, in that order), and `demo` made its site public (`setPublic(true)` on
+the `http` service), so its website opens for a visitor who is not signed
+in. Another account's site is seen by signed-in visitors only, until it does
+the same.
 
 ## Fuel (billing is ON)
 
@@ -62,7 +71,8 @@ PSIBASE_HOST=files.lvh.me /Users/dlarimer/agents/app/ipfs/packages/user/Ipfs/liv
   501 "not implemented" from the query service: the node cannot send a file
   of several parts as one reply yet. The page adds a note to such a link.
   Download works.
-- **Website serving** from `site`: not built (above).
+- **A site's file over 1 MiB** answers 501 at the website address too, for
+  the same reason (SITES.md, "Limits").
 - **Prices**: the plugin gives a cost and a refund as a raw number of the
   billing token's smallest unit, with neither its name nor its decimals. The
   page shows "not available yet" and the bytes.

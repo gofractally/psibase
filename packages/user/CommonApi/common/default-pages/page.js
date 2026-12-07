@@ -6,9 +6,13 @@ const port = location.port ? `:${location.port}` : "";
 const siblingUrl = (subdomain, path = "/") =>
     `${location.protocol}//${subdomain}.${rootHost}${port}${path}`;
 
+// The account's site folder in the Files app (the `ipfs` service): a file
+// put there is served at this address. Built from this page's own address
+// and nothing else.
+const filesUrl = siblingUrl("ipfs", `/@${account}/site/`);
+
 const links = {
     home: siblingUrl("www"),
-    workshop: siblingUrl("workshop"),
     docs: siblingUrl("docs", "/development/"),
 };
 
@@ -31,7 +35,9 @@ const forEachMatch = (selector, apply) =>
 
 document.title = `${account} · ${document.title}`;
 forEachMatch("[data-account]", (el) => (el.textContent = account));
-forEachMatch("[data-link]", (el) => (el.href = links[el.dataset.link]));
+forEachMatch("[data-link]", (el) => {
+    if (links[el.dataset.link]) el.href = links[el.dataset.link];
+});
 
 graphql("branding", "{ networkName }")
     .then(({ networkName }) => {
@@ -43,12 +49,16 @@ graphql("branding", "{ networkName }")
     })
     .catch(console.warn);
 
+// The way to publish is shown where this network has the Files app. (A
+// link without an address is plain text.)
 graphql(
     "packages",
-    '{ installed(ge: {name: "Workshop", owner: ""}, first: 1) { edges { node { name } } } }',
+    '{ installed(ge: {name: "Ipfs", owner: ""}, first: 1) { edges { node { name } } } }',
 )
     .then(({ installed }) => {
-        if (installed.edges[0]?.node.name === "Workshop")
-            forEachMatch("[data-workshop]", (el) => (el.hidden = false));
+        if (installed.edges[0]?.node.name !== "Ipfs") return;
+        links.files = filesUrl;
+        forEachMatch('[data-link="files"]', (el) => (el.href = filesUrl));
+        forEachMatch("[data-files]", (el) => (el.hidden = false));
     })
     .catch(console.warn);
