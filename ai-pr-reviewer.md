@@ -1,0 +1,59 @@
+# AI PR reviewer
+
+An advisory reviewer for psibase pull requests. It learns from how the team actually reviews code and surfaces likely review feedback before a human reviewer sees the PR.
+
+## Scope
+
+- Advisory only. It never blocks a PR and never posts comments on its own.
+- Starts as a local, personal tool. The long-term goal is to run it on every PR.
+- Refreshed manually. A single training run is expected to be enough; there is no scheduled retraining.
+
+## Training data
+
+- Source: all PRs in the gofractally/psibase repository.
+- Input: the diff between the code as first submitted and the code as merged.
+- Labels: the review comments on that PR, attached to the changes they prompted.
+- Initial labeling is done by a cheap general model (Grok or Claude Haiku, whichever costs less). Its labels train the classifier; they are not used directly at review time.
+
+## Categories
+
+The classifier separates feedback into five labels:
+
+1. Code style
+2. Logic issues
+3. Test issues
+4. Comment style
+5. AI common mistakes
+
+The fifth label covers mistakes AI-written code tends to make. Its rules are stated positively (what correct code does) rather than as a list of past errors, and it is included in classifier training like the other four.
+
+## Classifier
+
+- Model: ZEV, a ~64M-parameter non-autoregressive decision model that scores a fixed set of candidate labels in one forward pass.
+- Runs locally through Rust/Candle or PyTorch. Review data does not leave the machine.
+- ZEV's context is limited to 1,024 tokens, so each input is a single review hunk plus its surrounding code, not a whole diff.
+
+## Severity
+
+Severity per category is derived from how often reviewers' comments in that category led to a code change before merge. Categories the team usually acts on rank higher than ones it usually ignores.
+
+## Output
+
+A ranked list of findings, one row per finding, each with its category and a confidence score. Nothing is posted to GitHub automatically.
+
+## TUI
+
+The tool ships with a terminal UI from the start.
+
+- Findings are listed in confidence order.
+- The user multi-selects rows and sends them to Claude Opus 5.5 (medium effort) to produce fixes.
+- Each accepted fix is committed immediately as its own commit and pushed to the PR branch.
+- A fix that would change code outside the selected finding's scope is not applied. It is queued in the TUI for the user to approve or reject.
+
+## Conflicting fixes
+
+When two fixes touch the same code in incompatible ways, the agents producing them get one round to reconcile. If they still conflict, both fixes are flagged in the TUI for the user to decide.
+
+## Open questions
+
+- Rules output format: whether the learned rules (including the AI-common-mistakes rules) are stored as markdown in this repository or kept outside it.
