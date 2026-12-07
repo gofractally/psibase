@@ -72,6 +72,11 @@ pub const WAIT_MARGIN: Duration = Duration::from_millis(500);
 pub const MAX_AHEAD: BlockNum = 3;
 /// Requests one session may have parked at a time, over all threads.
 pub const MAX_PER_SESSION: u32 = 8;
+/// Requests parked at a time over all sessions and threads. A session is the
+/// credential a request presents, unchecked, so a client can present as many
+/// as it likes: this bounds what they can hold together. A request over it
+/// is answered at once, counted with the session limit.
+pub const MAX_PARKED: u32 = 4096;
 /// How often a service thread that has parked requests looks at the
 /// published head and at their deadlines.
 pub const TICK: Duration = Duration::from_millis(1);
@@ -162,35 +167,39 @@ pub struct Sessions {
     /// table holds no secret, and two sessions that share a hash share a
     /// limit.
     keys: std::collections::hash_map::RandomState,
-    parked: Mutex<HashMap<Session, u32>>,
+    /// Per session, and the sum.
+    parked: Mutex<(HashMap<Session, u32>, u32)>,
 }
 
 impl Default for Sessions {
     fn default() -> Sessions {
         Sessions {
             keys: Default::default(),
-            parked: Mutex::new(HashMap::new()),
+            parked: Mutex::new((HashMap::new(), 0)),
         }
     }
 }
 
 impl Sessions {
     /// One more parked request for `session`, unless it has
-    /// [`MAX_PER_SESSION`].
+    /// [`MAX_PER_SESSION`] or [`MAX_PARKED`] are parked in all.
     fn enter(&self, session: Session) -> bool {
-        let mut parked = self.parked.lock().unwrap_or_else(|e| e.into_inner());
-        let count = parked.entry(session).or_insert(0);
-        if *count >= MAX_PER_SESSION {
+        let mut guard = self.parked.lock().unwrap_or_else(|e| e.into_inner());
+        let (parked, total) = &mut *guard;
+        if *total >= MAX_PARKED || parked.get(&session).copied().unwrap_or(0) >= MAX_PER_SESSION {
             return false;
         }
-        *count += 1;
+        *parked.entry(session).or_insert(0) += 1;
+        *total += 1;
         true
     }
 
     fn leave(&self, session: Session) {
-        let mut parked = self.parked.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.parked.lock().unwrap_or_else(|e| e.into_inner());
+        let (parked, total) = &mut *guard;
         if let Some(count) = parked.get_mut(&session) {
             *count -= 1;
+            *total -= 1;
             if *count == 0 {
                 parked.remove(&session);
             }
@@ -200,7 +209,7 @@ impl Sessions {
     /// How many requests `session` has parked now.
     pub fn parked(&self, session: Session) -> u32 {
         let parked = self.parked.lock().unwrap_or_else(|e| e.into_inner());
-        parked.get(&session).copied().unwrap_or(0)
+        parked.0.get(&session).copied().unwrap_or(0)
     }
 }
 
@@ -215,7 +224,8 @@ pub enum Wish {
     TooFar,
     /// The request has no session.
     NoSession,
-    /// The session has [`MAX_PER_SESSION`] requests parked.
+    /// The session has [`MAX_PER_SESSION`] requests parked, or
+    /// [`MAX_PARKED`] are parked in all.
     SessionLimit,
     /// To be parked until `block`. A place of the session's is taken: the
     /// caller parks the request ([`ParkingList::park`]) or gives the place
@@ -569,7 +579,7 @@ mod tests {
         assert!(out.is_empty());
         assert!(list.is_empty());
         assert_eq!(sessions.parked(session), 0);
-        assert!(sessions.parked.lock().unwrap().is_empty());
+        assert!(sessions.parked.lock().unwrap().0.is_empty());
     }
 
     #[test]
@@ -656,6 +666,23 @@ mod tests {
         assert!(out.is_empty());
         list.published(12, |what| out.push(what));
         assert_eq!(out, (0..20).collect::<Vec<_>>());
-        assert!(sessions.parked.lock().unwrap().is_empty());
+        assert!(sessions.parked.lock().unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn all_sessions_together_have_a_limit() {
+        let sessions = Sessions::default();
+        let per = MAX_PER_SESSION as u64;
+        let full = MAX_PARKED as u64 / per;
+        for n in 0..full {
+            for _ in 0..per {
+                assert!(sessions.enter(Session(n)));
+            }
+        }
+        // a session that has parked nothing is refused, until one leaves
+        assert!(!sessions.enter(Session(full)));
+        sessions.leave(Session(0));
+        assert!(sessions.enter(Session(full)));
+        assert!(!sessions.enter(Session(full + 1)));
     }
 }
