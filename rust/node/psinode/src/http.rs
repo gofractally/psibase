@@ -661,6 +661,7 @@ impl Http {
             }),
             router: psinode_native::socket::SocketRouter::new(),
             usage: system.usage.borrow().clone(),
+            block_interval: crate::producer::BLOCK_INTERVAL,
         };
         let (executor, queue) = psinode_http::node::job_queue();
         let executor = Arc::new(executor);

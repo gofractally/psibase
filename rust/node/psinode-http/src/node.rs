@@ -362,6 +362,9 @@ pub struct Node {
     /// health ring): what to do with the answer when it is posted back.
     deferred: RefCell<HashMap<u64, Deferred>>,
     next_deferred: Cell<u64>,
+    /// Every thread's counters, once the server has started (the perf
+    /// figures read them).
+    threads_status: RefCell<Option<Arc<crate::threads::ThreadsStatus>>>,
     logger: Logger,
     /// Plan T32: this is the view of a thread that is not the node thread
     /// (a service thread, a query worker, a worker of the run queue): its
@@ -489,6 +492,7 @@ impl Node {
             reply_ports: RefCell::new(None),
             deferred: RefCell::new(HashMap::new()),
             next_deferred: Cell::new(0),
+            threads_status: RefCell::new(None),
             logger,
             thread: false,
             last_socket: RefCell::new(None),
@@ -599,6 +603,7 @@ impl Node {
             reply_ports: RefCell::new(None),
             deferred: RefCell::new(HashMap::new()),
             next_deferred: Cell::new(0),
+            threads_status: RefCell::new(None),
             logger,
             thread: true,
             last_socket: RefCell::new(None),
@@ -784,6 +789,15 @@ impl Node {
             start(&client);
         }
         *self.client.borrow_mut() = Some(client);
+    }
+
+    /// The server has started: its threads' counters.
+    pub fn set_threads_status(&self, status: Arc<crate::threads::ThreadsStatus>) {
+        *self.threads_status.borrow_mut() = Some(status);
+    }
+
+    pub fn threads_status(&self) -> Option<Arc<crate::threads::ThreadsStatus>> {
+        self.threads_status.borrow().clone()
     }
 
     /// The server has started: where the replies to its threads go.

@@ -14,11 +14,17 @@
 //!            "user":<microseconds>,"system":<microseconds>,
 //!            "pageFaults":<count>,"read":<bytes>,"written":<bytes>}] | null,
 //!  "events":{"written":<count>,"published":<count>,"dispatchLapped":<count>,
-//!            "subscribers":<count>,"socketsShed":<count>,"socketsRefused":<count>} | null}
+//!            "subscribers":<count>,"socketsShed":<count>,"socketsRefused":<count>} | null,
+//!  "queryWaits":{"parked":<count>,"atBlock":<count>,"waitEnded":<count>,
+//!                "sessionLimit":<count>,"noSession":<count>,"tooFar":<count>} | null}
 //! ```
 //!
 //! `events` is the C++ `EventStats` as far as this node has the thing
 //! counted ([`EventStats`]); null when the node keeps no UI events.
+//!
+//! `queryWaits` is not in the C++ yet (gofractally/psibase#2425): the
+//! queries that named a block to be answered at or after
+//! ([`QueryWaits`]); null before the server has started.
 //!
 //! An integer of 64 bits is written by PSIO's I-JSON rule, as the C++ node
 //! writes it: a number up to 2^53 - 1, a decimal string beyond ([`I`]). A
@@ -425,13 +431,49 @@ impl EventStats {
     }
 }
 
+/// What became of the queries that named a block to be answered at or
+/// after (gofractally/psibase#2425; `parking.rs`), since the node started.
+/// Not in the C++ yet. Each number is the sum of every service thread's own
+/// counter (`ThreadStats`; relaxed loads, no thread is stopped or asked).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QueryWaits {
+    /// Requests parked. Each is answered in one of the next two ways (one
+    /// that is parked now is in neither yet).
+    pub parked: u64,
+    /// Parked, and answered when the block was published.
+    pub at_block: u64,
+    /// Parked, and answered when the wait ended without the block.
+    pub wait_ended: u64,
+    /// Not parked: the session had its limit parked already.
+    pub session_limit: u64,
+    /// Not parked: the request had no session.
+    pub no_session: u64,
+    /// Not parked: the block was too far above the head.
+    pub too_far: u64,
+}
+
+impl QueryWaits {
+    pub fn of(status: &crate::threads::ThreadsStatus) -> QueryWaits {
+        QueryWaits {
+            parked: status.sum(|s| &s.parked),
+            at_block: status.sum(|s| &s.parked_at_block),
+            wait_ended: status.sum(|s| &s.parked_wait_ended),
+            session_limit: status.sum(|s| &s.unparked_session_limit),
+            no_session: status.sum(|s| &s.unparked_no_session),
+            too_far: status.sum(|s| &s.unparked_too_far),
+        }
+    }
+}
+
 /// The body of the answer. `timestamp`: microseconds of the monotonic
-/// clock.
+/// clock. `waits`: `None` before the server has started (the member is
+/// then null).
 pub fn json(
     timestamp: u64,
     memory: Option<&MemStats>,
     tasks: Option<&[ThreadInfo]>,
     events: Option<&EventStats>,
+    waits: Option<&QueryWaits>,
 ) -> Vec<u8> {
     use std::fmt::Write;
     let mut out = String::new();
@@ -497,6 +539,22 @@ pub fn json(
                 I(e.subscribers),
                 I(e.sockets_shed),
                 I(e.sockets_refused)
+            );
+        }
+    }
+    out.push_str(r#","queryWaits":"#);
+    match waits {
+        None => out.push_str("null"),
+        Some(w) => {
+            let _ = write!(
+                out,
+                r#"{{"parked":{},"atBlock":{},"waitEnded":{},"sessionLimit":{},"noSession":{},"tooFar":{}}}"#,
+                I(w.parked),
+                I(w.at_block),
+                I(w.wait_ended),
+                I(w.session_limit),
+                I(w.no_session),
+                I(w.too_far)
             );
         }
     }
@@ -1205,20 +1263,20 @@ mod tests {
             unclassified: 6,
         };
         let tasks = [ThreadInfo { id: 7, group: "http", user: 8, system: 9, page_faults: 0, read: 0, written: 0 }];
-        let text = String::from_utf8(json(10, Some(&memory), Some(&tasks), None)).unwrap();
+        let text = String::from_utf8(json(10, Some(&memory), Some(&tasks), None, None)).unwrap();
         assert_eq!(
             text,
             concat!(
                 r#"{"timestamp":10,"memory":{"database":1,"databaseAttribution":"file-backed","#,
                 r#""code":2,"data":3,"wasmMemory":4,"wasmCode":5,"unclassified":6},"#,
                 r#""tasks":[{"id":7,"group":"http","user":8,"system":9,"pageFaults":0,"read":0,"written":0}],"#,
-                r#""events":null}"#
+                r#""events":null,"queryWaits":null}"#
             )
         );
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["tasks"][0]["id"], 7);
-        let none = String::from_utf8(json(10, None, None, None)).unwrap();
-        assert_eq!(none, r#"{"timestamp":10,"memory":null,"tasks":null,"events":null}"#);
+        let none = String::from_utf8(json(10, None, None, None, None)).unwrap();
+        assert_eq!(none, r#"{"timestamp":10,"memory":null,"tasks":null,"events":null,"queryWaits":null}"#);
         let events = EventStats {
             written: 1,
             published: 2,
@@ -1227,18 +1285,34 @@ mod tests {
             sockets_shed: 5,
             sockets_refused: 6,
         };
-        let with = String::from_utf8(json(10, None, None, Some(&events))).unwrap();
+        let with = String::from_utf8(json(10, None, None, Some(&events), None)).unwrap();
         assert_eq!(
             with,
             concat!(
                 r#"{"timestamp":10,"memory":null,"tasks":null,"events":{"written":1,"published":2,"#,
-                r#""dispatchLapped":3,"subscribers":4,"socketsShed":5,"socketsRefused":6}}"#
+                r#""dispatchLapped":3,"subscribers":4,"socketsShed":5,"socketsRefused":6},"queryWaits":null}"#
+            )
+        );
+        let waits = QueryWaits {
+            parked: 1,
+            at_block: 2,
+            wait_ended: 3,
+            session_limit: 4,
+            no_session: 5,
+            too_far: 6,
+        };
+        let with = String::from_utf8(json(10, None, None, None, Some(&waits))).unwrap();
+        assert_eq!(
+            with,
+            concat!(
+                r#"{"timestamp":10,"memory":null,"tasks":null,"events":null,"queryWaits":{"parked":1,"#,
+                r#""atBlock":2,"waitEnded":3,"sessionLimit":4,"noSession":5,"tooFar":6}}"#
             )
         );
         // The edge of what a double holds, as the C++ node's writer has it.
-        let edge = String::from_utf8(json(9007199254740991, None, None, None)).unwrap();
+        let edge = String::from_utf8(json(9007199254740991, None, None, None, None)).unwrap();
         assert!(edge.starts_with(r#"{"timestamp":9007199254740991,"#), "{edge}");
-        let over = String::from_utf8(json(9007199254740992, None, None, None)).unwrap();
+        let over = String::from_utf8(json(9007199254740992, None, None, None, None)).unwrap();
         assert!(over.starts_with(r#"{"timestamp":"9007199254740992","#), "{over}");
     }
 
@@ -1842,7 +1916,7 @@ mod linux_tests {
                 break reported;
             }
         };
-        let body = json(1, memory(Path::new("/nonexistent/db")).as_ref(), Some(&reported));
+        let body = json(1, memory(Path::new("/nonexistent/db")).as_ref(), Some(&reported), None, None);
         stop.store(true, Ordering::Relaxed);
         thread.join().unwrap();
 
