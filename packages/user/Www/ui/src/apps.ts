@@ -81,15 +81,30 @@ export const drawApps = (section: HTMLElement, apps: NetworkApp[], where: Where)
     section.hidden = tiles.length === 0;
 };
 
+/** How often a read that failed is made again, and how long after the failure, in ms. */
+const AGAIN = [2000, 5000, 10000];
+
 /**
  * Keeps the section as the plugin has it: read when the plugin is up, and
  * again when the session it answers for is another (another account, or
  * nobody). Nobody signed in: the plugin answers none, and there is no
- * section. A plugin that cannot be asked: no section either.
+ * section. A read that fails (the plugin could not be started just then)
+ * is made again a few times, then left: no section.
  */
-export const showApps = (plugin: AppsPlugin, section: HTMLElement, where: Where) => {
+export const showApps = (plugin: AppsPlugin, section: HTMLElement, where: Where, again: number[] = AGAIN) => {
     let round = 0;
     let readFor: string | undefined;
+    const read = (mine: number, tries: number) =>
+        plugin
+            .call("apps", { page: { first: 50, after: null, last: null, before: null } })
+            .then((page) => {
+                if (mine === round) drawApps(section, page.edges.map((edge) => edge.node), where);
+            })
+            .catch((error: unknown) => {
+                if (mine !== round) return;
+                if (tries < again.length) return void setTimeout(() => mine === round && void read(mine, tries + 1), again[tries]);
+                console.warn("www: the network's apps could not be read:", error instanceof Error ? error.message : error);
+            });
     return plugin.onState((state) => {
         if (state.status === "starting") return;
         const session = `${state.session} ${state.user}`;
@@ -98,15 +113,6 @@ export const showApps = (plugin: AppsPlugin, section: HTMLElement, where: Where)
         const mine = ++round;
         // What was drawn was the session before's.
         drawApps(section, [], where);
-        if (!state.user) return;
-        plugin
-            .call("apps", { page: { first: 50, after: null, last: null, before: null } })
-            .then((page) => {
-                if (mine === round) drawApps(section, page.edges.map((edge) => edge.node), where);
-            })
-            .catch(() => {
-                // Not known: asked again at the next session; nothing is shown meanwhile.
-                if (mine === round) readFor = undefined;
-            });
+        if (state.user) void read(mine, 0);
     });
 };

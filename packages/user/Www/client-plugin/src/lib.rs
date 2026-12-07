@@ -1,7 +1,6 @@
 //! The landing page's client plugin: `www`'s `/client-plugin.wasm`.
 //!
-//! `www` has no service of its own to ask (it is a site), so what it holds
-//! comes from the host and from other apps' plugins:
+//! What it holds comes from the host and from other apps' plugins:
 //!
 //! - the chain's head, from `host::subscribe_head()`: a subscription that
 //!   asks nothing of any service and needs no account;
@@ -19,12 +18,11 @@
 //! Nothing here polls.
 //!
 //! Which of the network's apps are installed here (`apps`,
-//! gofractally/psibase#2438) is asked of the network, once in a session:
-//! `www` is a site with no service of its own, so a query of `www` is
-//! answered by the service that serves its site (`sites`), and that one
-//! says whether an account's site has a front page (`getContentAt`). An
-//! app with a front page at `<app>.<network>/` is one that can be opened;
-//! there is no registry and nothing is kept between sessions.
+//! gofractally/psibase#2438) is asked of the plugin's own service (`www`,
+//! `../service`), once in a session: it says whether an account's site has
+//! a front page. An app with a front page at `<app>.<network>/` is one
+//! that can be opened; there is no registry and nothing is kept between
+//! sessions.
 
 pub use www_client_api as api;
 
@@ -175,14 +173,14 @@ fn start_cards() {
     });
 }
 
-/// The one query of the installed apps: for each candidate, the front page
-/// of its site, if it has one.
+/// The one query of the installed apps: for each candidate, whether its
+/// site has a front page.
 pub fn installed_query() -> String {
-    let fields: String = CANDIDATES.iter().enumerate().map(|(i, (app, _, _))| format!(r#" a{i}: getContentAt(account: "{app}", path: "/index.html") {{ path }}"#)).collect();
+    let fields: String = CANDIDATES.iter().enumerate().map(|(i, (app, _, _))| format!(r#" a{i}: installed(account: "{app}")"#)).collect();
     format!("query {{{fields} }}")
 }
 
-/// Which candidates the answer says have a front page, in their order.
+/// Which candidates the answer says are installed, in their order.
 /// `None`: the answer is not one (refused, or not what was asked).
 pub fn installed_of(answer: &str) -> Option<Vec<NetworkApp>> {
     let answer: serde_json::Value = serde_json::from_str(answer).ok()?;
@@ -190,8 +188,7 @@ pub fn installed_of(answer: &str) -> Option<Vec<NetworkApp>> {
     let mut apps = Vec::new();
     for (i, (app, name, about)) in CANDIDATES.iter().enumerate() {
         // Every candidate was asked about: an answer that leaves one out is not the answer.
-        let site = data.get(&format!("a{i}"))?;
-        if site.get("path").and_then(|path| path.as_str()).is_some() {
+        if data.get(&format!("a{i}"))?.as_bool()? {
             apps.push(NetworkApp { app: app.to_string(), name: name.to_string(), about: about.to_string() });
         }
     }

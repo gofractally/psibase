@@ -1182,23 +1182,18 @@ psibase_package(
     DEPENDS wasm
 )
 
-# The network's home, served at www.<root>: static files only (no
-# service), with its client plugin and its terminal view among them. `www` is one of the reserved names; installing this
-# package takes the account over from ReservedNames (same installer). The
-# bare network name leads here (the http service's default front page) and
-# this package's postinstall sets the network's name in Branding.
-psibase_package(
+# The network's home, served at www.<root>: the page, its client plugin and
+# its terminal view, and the account's service, which answers the one query
+# the plugin makes (which apps are installed: gofractally/psibase#2438).
+# `www` is one of the reserved names; installing this package takes the
+# account over from ReservedNames (same installer). The bare network name
+# leads here (the http service's default front page) and this package's
+# postinstall sets the network's name in Branding.
+cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Www.psi
-    NAME Www
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "The network's home page: your installed apps, live"
-    SERVICE www
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Www/ui/dist/*  /
-        DATA ${WWW_CLIENT_PLUGIN_FILE} /client-plugin.wasm
-        DATA ${WWW_CLI_VIEW_FILE} /cli.view.wasm
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Www/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
-    DEPENDS ${Www_js_DEP} ClientPlugins ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE}
+    PATH packages/user/Www
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Www_js_DEP} ClientPlugins
 )
 
 # The key vault, served at vault.<root> (gofractally/psibase#2334): the

@@ -92,6 +92,8 @@ members = [
     "Profiles/client-plugin",
     "Profiles/client-plugin/api",
     "Profiles/cli-view",
+    "Www",
+    "Www/service",
     "Www/client-plugin",
     "Www/client-plugin/api",
     "Www/cli-view",
