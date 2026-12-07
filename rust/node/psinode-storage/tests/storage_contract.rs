@@ -38,7 +38,7 @@ fn temporary_stores_never_adopt_a_stale_name() {
     {
         let db = Database::open(&stale, &config(), OpenMode::CreateNew).unwrap();
         let w = db.start_write_session();
-        let mut top = w.get_top_root();
+        let mut top = w.get_top_root().unwrap();
         put(&w, &mut top, b"stale", b"must survive");
         w.set_top_root(top).unwrap();
     }
@@ -54,13 +54,13 @@ fn temporary_stores_never_adopt_a_stale_name() {
             .unwrap()
             .starts_with("psibase-temporary-"));
         let w = db.start_write_session();
-        assert_eq!(get(&w, &w.get_top_root(), b"stale"), b"<missing>");
+        assert_eq!(get(&w, &w.get_top_root().unwrap(), b"stale"), b"<missing>");
     }
     assert!(!temporary.exists(), "temporary directory was not removed");
     assert!(stale.exists(), "temporary cleanup removed another store");
     let db = Database::open(&stale, &config(), OpenMode::ReadWrite).unwrap();
     let w = db.start_write_session();
-    assert_eq!(get(&w, &w.get_top_root(), b"stale"), b"must survive");
+    assert_eq!(get(&w, &w.get_top_root().unwrap(), b"stale"), b"must survive");
     assert!(db.is_slow().is_none(), "fabricated healthy pressure");
 }
 
@@ -107,14 +107,14 @@ fn owned_roots_nested_rollback_atomic_manifest_and_reopen() {
         assert_eq!(get(&w, &b, b"b"), b"before");
         a = frame[0].clone();
         assert_eq!(get(&w, &a, b"a"), b"before");
-        let mut top = w.get_top_root();
+        let mut top = w.get_top_root().unwrap();
         let roots = [a.clone(), b.clone(), SharedRoot::null()];
         w.upsert_roots(&mut top, b"revision/one", &roots).unwrap();
         w.set_top_root(top.clone()).unwrap();
         put(&w, &mut a, b"a", b"unpublished");
         w.upsert_roots(&mut top, b"revision/two", &roots).unwrap();
         assert!(
-            !w.get_into(&w.get_top_root(), b"revision/two", None, None)
+            !w.get_into(&w.get_top_root().unwrap(), b"revision/two", None, None)
                 .unwrap(),
             "unpublished metadata escaped"
         );
@@ -124,7 +124,7 @@ fn owned_roots_nested_rollback_atomic_manifest_and_reopen() {
         let w = db.start_write_session();
         let mut roots = Vec::new();
         assert!(w
-            .get_into(&w.get_top_root(), b"revision/one", None, Some(&mut roots))
+            .get_into(&w.get_top_root().unwrap(), b"revision/one", None, Some(&mut roots))
             .unwrap());
         assert!(
             roots.len() == 3 && roots[2].is_null(),
@@ -135,11 +135,11 @@ fn owned_roots_nested_rollback_atomic_manifest_and_reopen() {
         // a root list read as bytes is there, and has no byte value
         let mut value = b"junk".to_vec();
         assert!(w
-            .get_into(&w.get_top_root(), b"revision/one", Some(&mut value), None)
+            .get_into(&w.get_top_root().unwrap(), b"revision/one", Some(&mut value), None)
             .unwrap());
         assert!(value.is_empty());
         assert!(!w
-            .get_into(&w.get_top_root(), b"revision/two", None, None)
+            .get_into(&w.get_top_root().unwrap(), b"revision/two", None, None)
             .unwrap());
     }
 }
@@ -222,7 +222,7 @@ fn large_opaque_value_foreign_roots_and_read_only_reopen() {
         );
         put(&w, &mut r, b"after", b"ok");
         assert_eq!(get(&w, &r, b"after"), b"ok");
-        let mut top = w.get_top_root();
+        let mut top = w.get_top_root().unwrap();
         w.upsert_roots(&mut top, b"large-root", &[r]).unwrap();
         w.set_top_root(top).unwrap();
     }
@@ -232,7 +232,7 @@ fn large_opaque_value_foreign_roots_and_read_only_reopen() {
     let mut roots = Vec::new();
     assert!(reader
         .get_into(
-            &reader.get_top_root(),
+            &reader.get_top_root().unwrap(),
             b"large-root",
             None,
             Some(&mut roots)
@@ -279,13 +279,13 @@ fn clone_does_not_publish_or_observe_parent_changes() {
     {
         let parent = Database::open(&path, &config(), OpenMode::CreateNew).unwrap();
         let w = parent.start_write_session();
-        let mut top = w.get_top_root();
+        let mut top = w.get_top_root().unwrap();
         put(&w, &mut top, b"head", b"one");
         w.set_top_root(top.clone()).unwrap();
-        let clone = parent.clone_view();
+        let clone = parent.clone_view().unwrap();
         let cw = clone.start_write_session();
         assert!(clone.owns(&cw) && !parent.owns(&cw) && parent.owns(&w));
-        let mut copy = cw.get_top_root();
+        let mut copy = cw.get_top_root().unwrap();
         put(&cw, &mut copy, b"head", b"clone");
         cw.set_top_root(copy).unwrap();
         let mut local = cw.get_local_root();
@@ -293,7 +293,7 @@ fn clone_does_not_publish_or_observe_parent_changes() {
         let held = cw.begin_local().unwrap().expect("the clone's local root has no writer");
         cw.commit_local(held, local).unwrap();
         assert_eq!(
-            get(&w, &w.get_top_root(), b"head"),
+            get(&w, &w.get_top_root().unwrap(), b"head"),
             b"one",
             "clone published parent root"
         );
@@ -301,7 +301,7 @@ fn clone_does_not_publish_or_observe_parent_changes() {
         put(&w, &mut top, b"head", b"two");
         w.set_top_root(top).unwrap();
         assert_eq!(
-            get(&cw, &cw.get_top_root(), b"head"),
+            get(&cw, &cw.get_top_root().unwrap(), b"head"),
             b"clone",
             "clone observed parent update"
         );
@@ -310,7 +310,7 @@ fn clone_does_not_publish_or_observe_parent_changes() {
     let db = Database::open(&path, &config(), OpenMode::ReadOnly).unwrap();
     let r = db.start_write_session();
     assert_eq!(
-        get(&r, &r.get_top_root(), b"head"),
+        get(&r, &r.get_top_root().unwrap(), b"head"),
         b"two",
         "a clone's publication reached the disk"
     );
@@ -327,13 +327,13 @@ fn the_local_root_is_published_beside_the_top_root() {
         put(&w, &mut local, b"node", b"local");
         let held = w.begin_local().unwrap().expect("the local root has no writer");
         w.commit_local(held, local).unwrap();
-        assert_eq!(get(&w, &w.get_top_root(), b"node"), b"<missing>");
-        assert_eq!(get(&w, &w.get_top_root(), IDENTITY_KEY), IDENTITY);
+        assert_eq!(get(&w, &w.get_top_root().unwrap(), b"node"), b"<missing>");
+        assert_eq!(get(&w, &w.get_top_root().unwrap(), IDENTITY_KEY), IDENTITY);
     }
     let db = Database::open(&path, &config(), OpenMode::ReadWrite).unwrap();
     let w = db.start_write_session();
     assert_eq!(get(&w, &w.get_local_root(), b"node"), b"local");
-    assert_eq!(get(&w, &w.get_top_root(), IDENTITY_KEY), IDENTITY);
+    assert_eq!(get(&w, &w.get_top_root().unwrap(), IDENTITY_KEY), IDENTITY);
 }
 
 #[test]
@@ -358,9 +358,9 @@ fn the_cache_root_is_in_no_other_root_and_survives_reopen() {
         cache.erase(b"module").unwrap();
         assert_eq!(cache.get(b"module").unwrap(), None);
         // a clone of the database sees the same one
-        assert_eq!(db.clone_view().get_cache_root().sizes().unwrap().len(), 1);
+        assert_eq!(db.clone_view().unwrap().get_cache_root().sizes().unwrap().len(), 1);
         let w = db.start_write_session();
-        assert_eq!(get(&w, &w.get_top_root(), b"other"), b"<missing>");
+        assert_eq!(get(&w, &w.get_top_root().unwrap(), b"other"), b"<missing>");
         assert_eq!(get(&w, &w.get_local_root(), b"other"), b"<missing>");
     }
     {
@@ -394,7 +394,7 @@ fn an_owned_writers_tree_is_stored_in_a_root_list() {
         owned.apply(&mut tree, &changes).unwrap();
         assert_eq!(get(&w, &before, b"index/1"), b"one");
         assert_eq!(get(&w, &tree, b"index/1"), b"<missing>");
-        let mut top = w.get_top_root();
+        let mut top = w.get_top_root().unwrap();
         w.upsert_roots(&mut top, b"rev", &[SharedRoot::null(), tree])
             .unwrap();
         w.set_top_root(top).unwrap();
@@ -404,7 +404,7 @@ fn an_owned_writers_tree_is_stored_in_a_root_list() {
     let w = db.start_write_session();
     let mut roots = Vec::new();
     assert!(r
-        .get_into(&w.get_top_root(), b"rev", None, Some(&mut roots))
+        .get_into(&w.get_top_root().unwrap(), b"rev", None, Some(&mut roots))
         .unwrap());
     assert!(roots[0].is_null());
     assert_eq!(get(&r, &roots[1], b"index/2"), b"two");
@@ -423,23 +423,23 @@ fn a_tree_is_linked_whole_under_a_key() {
         let mut tree = SharedRoot::null();
         put(&w, &mut tree, b"a", b"1");
         put(&w, &mut tree, b"b", b"2");
-        let mut top = w.get_top_root();
+        let mut top = w.get_top_root().unwrap();
         w.upsert_tree(&mut top, b"entry/tree", &tree).unwrap();
         // a null root is linked as an empty tree
         w.upsert_tree(&mut top, b"entry/empty", &SharedRoot::null()).unwrap();
         put(&w, &mut top, b"entry/value", b"bytes");
         // not published yet
-        assert!(w.get_tree(&w.get_top_root(), b"entry/tree").unwrap().is_none());
+        assert!(w.get_tree(&w.get_top_root().unwrap(), b"entry/tree").unwrap().is_none());
         w.set_top_root_unflushed(top).unwrap();
         // the tree goes on being edited without changing what was linked
         put(&w, &mut tree, b"a", b"changed");
-        let linked = w.get_tree(&w.get_top_root(), b"entry/tree").unwrap().unwrap();
+        let linked = w.get_tree(&w.get_top_root().unwrap(), b"entry/tree").unwrap().unwrap();
         assert_eq!(get(&w, &linked, b"a"), b"1");
     }
     {
         let db = Database::open(&path, &config(), OpenMode::ReadOnly).unwrap();
         let r = db.start_read_session();
-        let top = db.start_write_session().get_top_root();
+        let top = db.start_write_session().get_top_root().unwrap();
         let tree = r.get_tree(&top, b"entry/tree").unwrap().expect("a linked tree");
         assert_eq!(get(&r, &tree, b"a"), b"1");
         assert_eq!(get(&r, &tree, b"b"), b"2");
@@ -452,10 +452,10 @@ fn a_tree_is_linked_whole_under_a_key() {
     }
     let db = Database::open(&path, &config(), OpenMode::ReadWrite).unwrap();
     let w = db.start_write_session();
-    let mut top = w.get_top_root();
+    let mut top = w.get_top_root().unwrap();
     w.remove_range(&mut top, b"entry/", b"entry0").unwrap();
     w.set_top_root(top).unwrap();
-    let top = w.get_top_root();
+    let top = w.get_top_root().unwrap();
     assert!(w.is_empty(&top, b"entry/", b"entry0").unwrap());
     assert_eq!(get(&w, &top, IDENTITY_KEY), IDENTITY);
 }
@@ -603,7 +603,7 @@ fn an_exact_read_answers_what_it_always_did() {
     put(&w, &mut root, b"none", b"bytes now");
     assert_eq!(read(&w, &root, b"none", true, true), (true, b"bytes now".to_vec(), vec![]));
     assert!(
-        !w.get_into(&w.get_top_root(), b"added", None, None).unwrap(),
+        !w.get_into(&w.get_top_root().unwrap(), b"added", None, None).unwrap(),
         "nothing was published"
     );
     // the reader that was open all along reads the same unpublished roots
@@ -960,7 +960,7 @@ fn read_only_open_and_rejected_opens_leave_every_file_unchanged() {
     {
         let db = Database::open(&path, &config(), OpenMode::CreateNew).unwrap();
         let w = db.start_write_session();
-        let mut top = w.get_top_root();
+        let mut top = w.get_top_root().unwrap();
         put(&w, &mut top, b"key", b"value");
         w.set_top_root(top).unwrap();
     }
@@ -971,7 +971,7 @@ fn read_only_open_and_rejected_opens_leave_every_file_unchanged() {
         let db = Database::open(&path, &config(), OpenMode::ReadOnly).unwrap();
         let r = db.start_read_session();
         let w = db.start_write_session();
-        assert_eq!(get(&r, &w.get_top_root(), b"key"), b"value");
+        assert_eq!(get(&r, &w.get_top_root().unwrap(), b"key"), b"value");
     }
     assert_eq!(digest(&path), before, "a read-only open changed the store");
     assert_eq!(
@@ -1043,7 +1043,7 @@ fn identity_and_initialization_markers() {
     {
         let db = Database::open(&interrupted, &config(), OpenMode::Create).unwrap();
         let w = db.start_write_session();
-        assert_eq!(get(&w, &w.get_top_root(), IDENTITY_KEY), IDENTITY);
+        assert_eq!(get(&w, &w.get_top_root().unwrap(), IDENTITY_KEY), IDENTITY);
     }
     assert!(!interrupted.join(INIT_FILE).exists());
     assert_eq!(
@@ -1067,19 +1067,19 @@ fn identity_and_initialization_markers() {
     {
         let db = Database::open(&interrupted, &config(), OpenMode::Create).unwrap();
         let w = db.start_write_session();
-        let mut top = w.get_top_root();
+        let mut top = w.get_top_root().unwrap();
         put(&w, &mut top, b"kept", b"yes");
         w.set_top_root(top).unwrap();
     }
     {
         let db = Database::open(&interrupted, &config(), OpenMode::Create).unwrap();
         let w = db.start_write_session();
-        assert_eq!(get(&w, &w.get_top_root(), b"kept"), b"yes");
+        assert_eq!(get(&w, &w.get_top_root().unwrap(), b"kept"), b"yes");
     }
     {
         let db = Database::open(&interrupted, &config(), OpenMode::Trunc).unwrap();
         let w = db.start_write_session();
-        assert_eq!(get(&w, &w.get_top_root(), b"kept"), b"<missing>");
+        assert_eq!(get(&w, &w.get_top_root().unwrap(), b"kept"), b"<missing>");
     }
 }
 
@@ -1130,13 +1130,13 @@ fn durability_levels() {
         {
             let db = Database::open(&path, &cfg, OpenMode::CreateNew).unwrap();
             let w = db.start_write_session();
-            let mut top = w.get_top_root();
+            let mut top = w.get_top_root().unwrap();
             put(&w, &mut top, b"key", name.as_bytes());
             w.set_top_root(top).unwrap();
         }
         let db = Database::open(&path, &cfg, OpenMode::ReadWrite).unwrap();
         let w = db.start_write_session();
-        assert_eq!(get(&w, &w.get_top_root(), b"key"), name.as_bytes());
+        assert_eq!(get(&w, &w.get_top_root().unwrap(), b"key"), name.as_bytes());
     }
 }
 
@@ -1181,12 +1181,12 @@ fn only_the_top_root_is_flushed() {
             w.set_head_cache(&tree).unwrap();
             assert_eq!(db.commit_flushes(), start, "{name}: the head cache");
             assert_eq!(get(&w, &w.get_head_cache().unwrap(), b"index/1"), b"one");
-            let mut top = w.get_top_root();
+            let mut top = w.get_top_root().unwrap();
             put(&w, &mut top, b"entry", b"block");
             w.set_top_root_unflushed(top).unwrap();
             assert_eq!(db.commit_flushes(), start, "{name}: the top root without the head");
 
-            let mut top = w.get_top_root();
+            let mut top = w.get_top_root().unwrap();
             put(&w, &mut top, b"head", b"block");
             w.set_top_root(top).unwrap();
             // (The engine counts two for one flushing commit at this pin:
@@ -1198,8 +1198,8 @@ fn only_the_top_root_is_flushed() {
         let db = Database::open(&path, &cfg, OpenMode::ReadWrite).unwrap();
         let w = db.start_write_session();
         assert_eq!(get(&w, &w.get_local_root(), b"node"), b"local");
-        assert_eq!(get(&w, &w.get_top_root(), b"head"), b"block");
-        assert_eq!(get(&w, &w.get_top_root(), b"entry"), b"block");
+        assert_eq!(get(&w, &w.get_top_root().unwrap(), b"head"), b"block");
+        assert_eq!(get(&w, &w.get_top_root().unwrap(), b"entry"), b"block");
         assert_eq!(get(&w, &w.get_head_cache().unwrap(), b"index/1"), b"one");
         assert_eq!(db.get_cache_root().get(b"module").unwrap().as_deref(), Some(&b"code"[..]));
     }
@@ -1340,7 +1340,7 @@ fn a_store_that_was_not_closed_is_recovered_by_a_read_write_open() {
     {
         let db = Database::open(&path, &config(), OpenMode::CreateNew).unwrap();
         let w = db.start_write_session();
-        let mut top = w.get_top_root();
+        let mut top = w.get_top_root().unwrap();
         put(&w, &mut top, b"key", b"value");
         w.set_top_root(top).unwrap();
     }
@@ -1355,9 +1355,120 @@ fn a_store_that_was_not_closed_is_recovered_by_a_read_write_open() {
     {
         let db = Database::open(&path, &config(), OpenMode::ReadWrite).unwrap();
         let w = db.start_write_session();
-        assert_eq!(get(&w, &w.get_top_root(), b"key"), b"value");
+        assert_eq!(get(&w, &w.get_top_root().unwrap(), b"key"), b"value");
     }
     // Closed cleanly now: a read-only open reads it.
     let db = Database::open(&path, &config(), OpenMode::ReadOnly).unwrap();
     drop(db);
+}
+
+/// The fork database has no thread of its own: every thread changes it in
+/// the root's transaction on its own session, starting from what is
+/// committed when the transaction opens. Threads that add entries at the
+/// same time all end with their entries there (a tree prepared from an
+/// earlier read and put back whole would lose the others').
+#[test]
+fn threads_each_append_to_the_fork_database() {
+    const THREADS: usize = 4;
+    const EACH: usize = 150;
+    let base = Scratch::new("threads-append");
+    let path = base.join("store");
+    {
+        let db = Database::open(&path, &config(), OpenMode::CreateNew).unwrap();
+        let opener = db.start_write_session();
+        std::thread::scope(|scope| {
+            for thread in 0..THREADS {
+                let db = &db;
+                scope.spawn(move || {
+                    let session = db.start_thread_session().unwrap();
+                    assert!(session.is_detached());
+                    for n in 0..EACH {
+                        // a tree this thread built, linked by this thread
+                        let mut tree = SharedRoot::null();
+                        put(&session, &mut tree, b"row", format!("{thread}/{n}").as_bytes());
+                        let key = format!("entry/{thread}/{n:04}");
+                        session
+                            .edit_top_root(false, |top| {
+                                session.upsert_tree(top, key.as_bytes(), &tree)?;
+                                session.upsert(top, format!("last/{thread}").as_bytes(), key.as_bytes())
+                            })
+                            .unwrap();
+                    }
+                });
+            }
+            // the opener at the same time, at the store's sync level
+            for n in 0..EACH {
+                opener
+                    .edit_top_root(true, |top| opener.upsert(top, format!("opener/{n:04}").as_bytes(), b"x"))
+                    .unwrap();
+            }
+        });
+        let top = opener.get_top_root().unwrap();
+        for thread in 0..THREADS {
+            for n in 0..EACH {
+                let tree = opener
+                    .get_tree(&top, format!("entry/{thread}/{n:04}").as_bytes())
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("the entry {n} of thread {thread} is there"));
+                assert_eq!(get(&opener, &tree, b"row"), format!("{thread}/{n}").as_bytes());
+            }
+            assert_eq!(
+                get(&opener, &top, format!("last/{thread}").as_bytes()),
+                format!("entry/{thread}/{:04}", EACH - 1).as_bytes()
+            );
+        }
+        for n in 0..EACH {
+            assert_eq!(get(&opener, &top, format!("opener/{n:04}").as_bytes()), b"x");
+        }
+        assert_eq!(get(&opener, &top, IDENTITY_KEY), IDENTITY);
+        // a change that fails commits nothing and leaves the root free
+        let failed: Result<()> = opener.edit_top_root(false, |top| {
+            opener.upsert(top, b"never", b"x")?;
+            opener.get_tree(&SharedRoot::null(), b"x")?;
+            Err(psinode_storage::Error::Io("made to fail".into(), std::io::Error::other("x")))
+        });
+        assert!(failed.is_err());
+        assert_eq!(get(&opener, &opener.get_top_root().unwrap(), b"never"), b"<missing>");
+        opener.edit_top_root(false, |top| opener.upsert(top, b"after", b"y")).unwrap();
+    }
+    // and it is all there after the store is opened again
+    let db = Database::open(&path, &config(), OpenMode::ReadOnly).unwrap();
+    let r = db.start_read_session();
+    let top = r.get_top_root().unwrap();
+    assert_eq!(get(&r, &top, b"after"), b"y");
+    assert!(r.get_tree(&top, format!("entry/{}/{:04}", THREADS - 1, EACH - 1).as_bytes()).unwrap().is_some());
+}
+
+/// The module cache and a read outside a thread session, from threads that
+/// did not open the store: each goes through an engine session of the
+/// calling thread, and each cache change is made inside the root's
+/// transaction, so threads that write at once all keep their changes.
+#[test]
+fn threads_write_the_module_cache_and_read_without_a_session() {
+    const THREADS: usize = 4;
+    const EACH: usize = 100;
+    let base = Scratch::new("threads-cache");
+    let path = base.join("store");
+    let db = Database::open(&path, &config(), OpenMode::CreateNew).unwrap();
+    let cache = db.get_cache_root();
+    std::thread::scope(|scope| {
+        for thread in 0..THREADS {
+            let (db, cache) = (&db, cache.clone());
+            scope.spawn(move || {
+                for n in 0..EACH {
+                    let key = format!("module/{thread}/{n:04}");
+                    cache.put(key.as_bytes(), key.as_bytes()).unwrap();
+                    assert_eq!(cache.get(key.as_bytes()).unwrap().as_deref(), Some(key.as_bytes()));
+                    // a read made with no thread session
+                    let reader = db.start_read_session_here().unwrap();
+                    reader.get_top_root().unwrap();
+                }
+            });
+        }
+        for n in 0..EACH {
+            let key = format!("module/opener/{n:04}");
+            cache.put(key.as_bytes(), b"x").unwrap();
+        }
+    });
+    assert_eq!(cache.sizes().unwrap().len(), (THREADS + 1) * EACH);
 }

@@ -69,7 +69,7 @@ fn the_store_has_the_v2_layout() {
         SharedDatabase::open(&dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadWrite).unwrap();
     let writer = shared.create_writer();
     assert_eq!(shared.get_head().block_id(), Some(&two));
-    assert_eq!(keys(&writer, &writer.get_top_root()), top_keys);
+    assert_eq!(keys(&writer, &writer.get_top_root().unwrap()), top_keys);
     assert_eq!(
         rows(&writer, &writer.get_head_cache().unwrap()),
         rows(&writer, &part_of(&writer, &two))
@@ -94,7 +94,7 @@ fn written(dir: &std::path::Path) -> Vec<String> {
 
     // A store with no head: the identity and nothing else. No head key.
     assert_eq!(
-        keys(&writer, &writer.get_top_root()),
+        keys(&writer, &writer.get_top_root().unwrap()),
         [hex(IDENTITY_KEY)],
         "a new store"
     );
@@ -122,7 +122,7 @@ fn written(dir: &std::path::Path) -> Vec<String> {
     assert_eq!(first.block_id(), Some(&one));
     // stored, and the head has not moved: still no head key
     assert_eq!(
-        keys(&writer, &writer.get_top_root()),
+        keys(&writer, &writer.get_top_root().unwrap()),
         [
             format!("01{h1}00"),
             format!("01{h1}01"),
@@ -159,7 +159,7 @@ fn written(dir: &std::path::Path) -> Vec<String> {
         .unwrap();
 
     // ---- root 0: the fork database ----
-    let top = writer.get_top_root();
+    let top = writer.get_top_root().unwrap();
     let top_keys = keys(&writer, &top);
     println!("root 0 (fork database):");
     for key in &top_keys {
@@ -313,7 +313,7 @@ fn written(dir: &std::path::Path) -> Vec<String> {
 
 fn part_of(writer: &WriterPtr, id: &Checksum256) -> SharedRoot {
     writer
-        .get_tree(&writer.get_top_root(), &layout::block_part_key(id, BlockPart::Objective))
+        .get_tree(&writer.get_top_root().unwrap(), &layout::block_part_key(id, BlockPart::Objective))
         .unwrap()
         .expect("the part is a tree")
 }

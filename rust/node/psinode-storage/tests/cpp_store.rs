@@ -50,7 +50,7 @@ fn check(capture: &Path, node: &str, mode: OpenMode) {
     let db = Database::open(&state, &DatabaseConfig::with_sizes(1 << 27), mode)
         .unwrap_or_else(|e| panic!("node {node}: the C++ store did not open ({mode:?}): {e}"));
     let session = db.start_write_session();
-    let top = session.get_top_root();
+    let top = session.get_top_root().unwrap();
     assert_eq!(
         session.get(&top, IDENTITY_KEY).unwrap().as_deref(),
         Some(IDENTITY)

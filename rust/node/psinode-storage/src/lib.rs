@@ -22,21 +22,21 @@
 //! session is `Send`. What they keep of the C++ arrangement, and what they do
 //! not:
 //!
-//! * **a write session per thread.** The thread that opens the store
-//!   writes the chain (the top root), through
-//!   [`Database::start_write_session`]. Every other thread has an engine
-//!   write session of its own ([`Database::start_thread_session`]): it
-//!   edits trees and writes the node-local root, and does not publish the
-//!   top root. The C++ gate around one shared writer
-//!   (`SerializedNativeAccess`) is not here;
+//! * **a write session per thread.** The thread that opens the store has
+//!   [`Database::start_write_session`]; every other thread has an engine
+//!   write session of its own ([`Database::start_thread_session`]). Any of
+//!   them edits trees, writes the node-local root and changes the fork
+//!   database (the top root), each root inside the engine's transaction on
+//!   it ([`WriteSession::edit_top_root`]). The C++ gate around one shared
+//!   writer (`SerializedNativeAccess`) is not here;
 //! * **the node-local root has one writer at a time, and the engine says
 //!   who** ([`WriteSession::begin_local`]: the engine's transaction on that
 //!   root; gofractally/psibase#2276). There is no lock of this crate around
 //!   it;
 //! * **no lock of this crate on a read.** Each session reads through an
-//!   engine session of its thread's own. The published roots of a view
-//!   (`get_top_root`, `get_local_root`) are behind a mutex taken when one
-//!   is published;
+//!   engine session of its thread's own. The top root is read from the
+//!   engine (`get_top_root`); the published node-local root of a view
+//!   (`get_local_root`) is behind a mutex taken when one is published;
 //! * a root is immutable and may be read, copied and dropped on any thread.
 //!   A copy shares one reference count with the root it was copied from;
 //!   [`SharedRoot::unshared`] gives a thread a handle whose count is its own.
