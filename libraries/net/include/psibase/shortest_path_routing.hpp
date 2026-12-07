@@ -278,6 +278,12 @@ namespace psibase::net
             deferredMessages.insert({peer, blockid, this->serialize_message(msg)});
          }
       }
+      // Whether a message waits for this peer to have been sent the block
+      bool has_deferred(peer_id peer, const Checksum256& blockid) const
+      {
+         auto r = deferredMessages.equal_range(typename DeferredMessage::MessageKey{peer, blockid});
+         return r.first != r.second;
+      }
       void on_peer_block(peer_id peer, const Checksum256& blockid)
       {
          auto r = deferredMessages.equal_range(typename DeferredMessage::MessageKey{peer, blockid});

@@ -61,6 +61,7 @@ target_include_directories(test_vectors PUBLIC ../include)
 target_link_libraries(test_vectors PUBLIC Catch2::Catch2WithMain psibase)
 target_compile_definitions(test_vectors PRIVATE
     PSIBASE_PEER_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/peer-messages.json"
+    PSIBASE_LEAVING_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/leaving.json"
     PSIBASE_RECORD_VECTOR="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/consensus-record.bin"
     PSIBASE_RECORD_VECTOR_LIST="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/consensus-record.json"
     PSIBASE_CONSENSUS_FINALITY_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/consensus-finality.json"

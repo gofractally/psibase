@@ -846,3 +846,37 @@ TEST_CASE("snapshot signatures count distinct producers", "[bft][proof]")
    CHECK_NOTHROW(chain.verifySnapshotSignatures(*state->producers, checksum, sigs({"c", "b"})));
    CHECK_NOTHROW(chain.verifySnapshotSignatures(*state->producers, checksum, sigs({"c", "b", "c"})));
 }
+
+// doc/consensus/leaving.md: a leader that stops cleanly says so, and the
+// others choose the next leader then, not when their timers end.
+TEST_CASE("bft a leader that leaves is replaced at once", "[bft]")
+{
+   TEST_START(logger);
+
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes(ctx);
+
+   setup<BftConsensus>(nodes, {"a", "b", "c", "d"});
+   runFor(ctx, 30s);
+
+   auto head   = nodes[0].chain().get_head_state()->info.header;
+   auto leader = head.producer;
+   std::size_t leaving = 0;
+   std::size_t staying = 0;
+   for (std::size_t i = 0; i < 4; ++i)
+   {
+      if (nodes[i].consensus().producer_name() == leader)
+         leaving = i;
+      else
+         staying = i;
+   }
+   REQUIRE(nodes[leaving].consensus().producer_name() == leader);
+   nodes[leaving].async_shutdown();
+   // Less than any timeout that would notice a leader that is gone
+   runFor(ctx, 2s);
+
+   auto after = nodes[staying].chain().get_head_state()->info.header;
+   CHECK(after.term > head.term);
+   CHECK(after.producer != leader);
+   CHECK(after.blockNum > head.blockNum);
+}

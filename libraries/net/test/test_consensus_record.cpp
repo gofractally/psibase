@@ -69,7 +69,7 @@ namespace
          // that is killed: a timer that is still waiting when the object
          // goes would run its handler on the destroyed object. Cancel them
          // and let the handlers run now. Nothing here is written anywhere.
-         nodes[0].async_shutdown();
+         nodes[0].async_shutdown(false);
          nodes[0].consensus().cancel();
          nodes[0]._record_timer.cancel();
          ctx.poll();
@@ -799,7 +799,7 @@ TEST_CASE("a producer that starts from a stale database waits", "[cft][record]")
       NodeSet<node_type>::adjust_connection(nodes[i], stale->node, false, {});
    ctx.poll();
    ctx.restart();
-   stale->node.async_shutdown();
+   stale->node.async_shutdown(false);
    stale->node.consensus().cancel();
    ctx.poll();
    ctx.restart();

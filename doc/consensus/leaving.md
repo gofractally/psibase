@@ -115,6 +115,10 @@ change, the cost of a leader that did leave.
 
 ## Tests
 
+- C++: `libraries/net/test/test_vectors.cpp` (`leaving vectors: the leave
+  message`), `test_cft_consensus.cpp` and `test_bft_consensus.cpp` (`a leader
+  that leaves is replaced at once`), and against a running node
+  `psinode_test_clean_stop`.
 - Rust: `rust/node/psinode/tests/leaving.rs` (the receiver),
   `rust/node/psinode-net/tests/golden.rs`
   (`the_leave_message_is_as_the_vectors_say`), and against a running node
