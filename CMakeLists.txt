@@ -469,7 +469,7 @@ ExternalProject_Add(SupervisorWasm
 # Each app's `/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Contacts:contacts)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -483,12 +483,19 @@ foreach(APP_TUPLE ${CLIENT_PLUGIN_APPS})
     list(APPEND CLIENT_PLUGIN_FILES ${CLIENT_PLUGIN_FILE})
     set(ClientPlugin_FILE_${APP_CRATE} ${CLIENT_PLUGIN_FILE})
 endforeach()
+# The contacts app's terminal view, `/cli.view.wasm`: a view has no chain
+# crate in it, so it is a plain wasm32-unknown-unknown module. It is put
+# beside the app's client plugin, where the Contacts package takes its
+# site's files from.
+set(CONTACTS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Contacts/client-plugin/dist/cli.view.wasm)
 ExternalProject_Add(ClientPlugins
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
     CONFIGURE_COMMAND   ""
     BUILD_COMMAND       ${CLIENT_PLUGIN_BUILD}
     ${CLIENT_PLUGIN_COPIES}
-    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES}
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p contacts-cli-view
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/contacts_cli_view.wasm ${CONTACTS_CLI_VIEW_FILE}
+    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE}
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -803,6 +810,18 @@ cargo_psibase_package(
     PATH packages/user/Profiles
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${Profiles_js_DEP} ClientPlugins
+)
+
+# The contacts app (gofractally/psibase#2436): its client plugin and its
+# terminal view, served from the account `contacts`; the page is not built
+# yet (packages/user/Contacts/ui/MOCK.md). Built and listed in the package
+# index, so `psibase install Contacts` finds it; it is in none of the
+# default packages a chain boots with.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Contacts.psi
+    PATH packages/user/Contacts
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
 )
 
 cargo_psibase_package(
@@ -1814,7 +1833,7 @@ function(write_package_index target dir reserve)
 endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
-    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
+    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
     Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
@@ -1873,6 +1892,7 @@ install(
           ${SERVICE_DIR}/Permissions.psi
           ${SERVICE_DIR}/Producers.psi
           ${SERVICE_DIR}/Profiles.psi
+          ${SERVICE_DIR}/Contacts.psi
           ${SERVICE_DIR}/Registry.psi
           ${SERVICE_DIR}/ReservedNames.psi
           ${SERVICE_DIR}/SetCode.psi

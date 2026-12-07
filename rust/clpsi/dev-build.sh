@@ -7,8 +7,8 @@
 #   <out>/echo/client-plugin.wasm      rust/clpsi/tests/echo-plugin         (wasm32-unknown-unknown)
 #   <out>/shop/client-plugin.wasm      the echo plugin once more, as another app: a shop
 #   <out>/shop/cli.view.wasm           rust/clpsi/tests/echo-view           (wasm32-unknown-unknown)
-#   <out>/symbol|nft|sites|profiles/client-plugin.wasm   packages/user/<App>/client-plugin   (wasm32-wasip1)
-#   <out>/symbol|profiles/cli.view.wasm   packages/user/<App>/cli-view      (wasm32-unknown-unknown)
+#   <out>/symbol|nft|sites|profiles|contacts/client-plugin.wasm   packages/user/<App>/client-plugin   (wasm32-wasip1)
+#   <out>/symbol|profiles|contacts/cli.view.wasm   packages/user/<App>/cli-view      (wasm32-unknown-unknown)
 #   <out>/www/client-plugin.wasm, cli.view.wasm   packages/user/Www/client-plugin, cli-view   (wasm32-unknown-unknown)
 #   <out>/supervisor.wasm              rust/psibase_broker                  (wasm32-unknown-unknown)
 #   <out>/vault.wasm                   rust/psibase_vault                   (wasm32-unknown-unknown; also beside clpsi)
@@ -35,12 +35,12 @@ OUT=${1:-/tmp/clpsi-dev}
 cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$TARGET/rust/release/vault.wasm"
 (cd "$ROOT/packages/user" && CARGO_TARGET_DIR="$TARGET/user" \
     cargo build --release -p tokens-client-plugin -p symbol-client-plugin -p nft-client-plugin \
-        -p sites-client-plugin -p profiles-client-plugin --target wasm32-wasip1)
+        -p sites-client-plugin -p profiles-client-plugin -p contacts-client-plugin --target wasm32-wasip1)
 # The landing page: no chain crate in it, so no WASI.
 (cd "$ROOT/packages/user" && CARGO_TARGET_DIR="$TARGET/user" \
     cargo build --release -p www-client-plugin --target wasm32-unknown-unknown)
 (cd "$ROOT/packages/user" && CARGO_TARGET_DIR="$TARGET/user" \
-    cargo build --release -p tokens-cli-view -p symbol-cli-view -p profiles-cli-view -p www-cli-view --target wasm32-unknown-unknown)
+    cargo build --release -p tokens-cli-view -p symbol-cli-view -p profiles-cli-view -p www-cli-view -p contacts-cli-view --target wasm32-unknown-unknown)
 (cd "$HERE/tests/echo-plugin" && CARGO_TARGET_DIR="$TARGET/echo" \
     cargo build --release --target wasm32-unknown-unknown)
 # The resource service's client plugin (a workspace of its own): fuel.
@@ -56,14 +56,15 @@ cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$TARGET/rus
 mkdir -p "$OUT/future"
 cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/future/client-plugin.wasm"
 cp "$TARGET/echo-future/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/future/cli.view.wasm"
-mkdir -p "$OUT/tokens" "$OUT/echo" "$OUT/shop" "$OUT/www" "$OUT/symbol" "$OUT/nft" "$OUT/sites" "$OUT/profiles"
-for app in symbol nft sites profiles; do
+mkdir -p "$OUT/tokens" "$OUT/echo" "$OUT/shop" "$OUT/www" "$OUT/symbol" "$OUT/nft" "$OUT/sites" "$OUT/profiles" "$OUT/contacts"
+for app in symbol nft sites profiles contacts; do
     cp "$TARGET/user/wasm32-wasip1/release/${app}_client_plugin.wasm" "$OUT/$app/client-plugin.wasm"
 done
 cp "$TARGET/user/wasm32-wasip1/release/tokens_client_plugin.wasm" "$OUT/tokens/client-plugin.wasm"
 cp "$TARGET/user/wasm32-unknown-unknown/release/tokens_cli_view.wasm" "$OUT/tokens/cli.view.wasm"
 cp "$TARGET/user/wasm32-unknown-unknown/release/symbol_cli_view.wasm" "$OUT/symbol/cli.view.wasm"
 cp "$TARGET/user/wasm32-unknown-unknown/release/profiles_cli_view.wasm" "$OUT/profiles/cli.view.wasm"
+cp "$TARGET/user/wasm32-unknown-unknown/release/contacts_cli_view.wasm" "$OUT/contacts/cli.view.wasm"
 cp "$TARGET/user/wasm32-unknown-unknown/release/www_client_plugin.wasm" "$OUT/www/client-plugin.wasm"
 cp "$TARGET/user/wasm32-unknown-unknown/release/www_cli_view.wasm" "$OUT/www/cli.view.wasm"
 cp "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/echo/client-plugin.wasm"
