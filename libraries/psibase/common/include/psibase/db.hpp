@@ -130,31 +130,29 @@ namespace psibase
       invalid = 0xffffffffu,
    };
 
-   struct KvResourceKey
+   /// What an execution has stored and freed so far, in billed bytes
+   /// (gofractally/psibase#2437, doc/consensus/storage-billing.md). The node
+   /// counts it in kvPut and kvRemove; all four numbers start at zero with
+   /// the execution and only grow.
+   ///
+   /// The objective pair is the databases `service` and `native` together.
+   /// The write-only pair is bytes written, not a net: the node never reads
+   /// the row a write-only put replaces, so every put adds the row's whole
+   /// cost and `writeOnlyRemoved` stays zero.
+   struct StorageUsage
    {
-      AccountNumber service = {};
-      uint32_t      db      = {};
+      std::uint64_t objectiveAdded   = 0;
+      std::uint64_t objectiveRemoved = 0;
+      std::uint64_t writeOnlyAdded   = 0;
+      std::uint64_t writeOnlyRemoved = 0;
 
-      friend auto operator<=>(const KvResourceKey&, const KvResourceKey&) = default;
-      PSIO_REFLECT(KvResourceKey, definitionWillNotChange(), service, db)
-   };
-
-   struct KvResourceDelta
-   {
-      int64_t records    = 0;
-      int64_t keyBytes   = 0;
-      int64_t valueBytes = 0;
-      PSIO_REFLECT(KvResourceDelta, definitionWillNotChange(), records, keyBytes, valueBytes)
-   };
-
-   struct KvResourcePair
-   {
-      KvResourceKey   first  = {};
-      KvResourceDelta second = {};
-
-      KvResourcePair() = default;
-      KvResourcePair(KvResourceKey first, KvResourceDelta second) : first{first}, second{second} {}
-      PSIO_REFLECT(KvResourcePair, definitionWillNotChange(), first, second)
+      friend bool operator==(const StorageUsage&, const StorageUsage&) = default;
+      PSIO_REFLECT(StorageUsage,
+                   definitionWillNotChange(),
+                   objectiveAdded,
+                   objectiveRemoved,
+                   writeOnlyAdded,
+                   writeOnlyRemoved)
    };
 
    enum class EventDb : std::uint8_t

@@ -304,6 +304,9 @@ namespace psibase
          // sets them again needs, whoever writes the row.
          if (auto error = row.callLimitsError())
             abortMessage(error);
+         // What a row is billed as (gofractally/psibase#2437)
+         if (auto error = row.storageCostError())
+            abortMessage(error);
       }
 
       void verifyWasmConfigRow(NativeTableNum     table,
@@ -688,64 +691,6 @@ namespace psibase
          self.result_value.assign(o->value.begin(), o->value.end());
          return self.result_value.size();
       }
-
-      KvResourceDelta& getDelta(KvResourceMap& deltas, const KvResourceKey& key)
-      {
-         auto pos = std::ranges::lower_bound(deltas, key, {}, &KvResourcePair::first);
-         if (pos == deltas.end())
-         {
-            pos = deltas.insert(pos, KvResourcePair{key, {}});
-         }
-         return pos->second;
-      }
-
-      void notifyKvMut(NativeFunctions& self,
-                       DbId             db,
-                       std::uint32_t    keyLen,
-                       std::uint32_t    oldValueLen,
-                       std::uint32_t    newValueLen)
-      {
-         auto& transactionStack = self.currentActContext->transactionContext.remainingStack;
-         auto  saved            = transactionStack;
-         auto  restoreStack     = psibase::finally{[&] { transactionStack = saved; }};
-         auto remainingStack = self.currentExecContext->remainingStack();
-         check(remainingStack >= VMOptions::stack_usage_for_call, "stack overflow");
-         remainingStack -= VMOptions::stack_usage_for_call;
-         self.currentActContext->transactionContext.remainingStack = remainingStack;
-         auto callOpen = self.currentActContext->transactionContext.enterCall();
-
-         Action act{
-             .service = transactionServiceNum,
-             .method  = MethodNumber{"kvNotify"},
-             .rawData =
-                 psio::to_pssz(std::tuple(self.code.codeNum, db, keyLen, oldValueLen, newValueLen)),
-         };
-
-         auto flags       = CallFlags::none;
-         auto callerFlags = self.code.flags;
-
-         auto savedImported = std::move(self.transactionContext.importedHandles);
-         auto savedExported = std::move(self.transactionContext.exportedHandles);
-         auto _ =
-             psibase::finally{[&]
-                           {
-                              self.transactionContext.importedHandles = std::move(savedImported);
-                              self.transactionContext.exportedHandles = std::move(savedExported);
-                           }};
-
-         if (!self.transactionContext.tracing)
-         {
-            ActionTrace untraced;
-            self.currentActContext->transactionContext.execCalledAction(callerFlags, act, untraced,
-                                                                        flags);
-            return;
-         }
-         self.currentActContext->actionTrace.innerTraces.push_back({ActionTrace{}});
-         auto& inner_action_trace =
-             std::get<ActionTrace>(self.currentActContext->actionTrace.innerTraces.back().inner);
-         self.currentActContext->transactionContext.execCalledAction(callerFlags, act,
-                                                                     inner_action_trace, flags);
-      }
    }  // namespace
 
    uint32_t NativeFunctions::getResult(std::span<char> dest, uint32_t offset)
@@ -1058,21 +1003,24 @@ namespace psibase
              auto w = getDbWrite(*this, bucketDb, fullKey);
              if (w.chargeable)
              {
-                auto& delta =
-                    getDelta(transactionContext.kvResourceDeltas,
-                             KvResourceKey{code.codeNum, static_cast<std::uint32_t>(bucketDb)});
-                delta.records += 1;
-                delta.keyBytes += fullKey.size();
-                delta.valueBytes += value.size();
+                // What the row is billed as is counted here and nowhere
+                // else (doc/consensus/storage-billing.md)
+                auto& usage = transactionContext.storageUsage;
+                auto  cost = transactionContext.config.storageCost(fullKey.size(), value.size());
                 if (w.refundable)
                 {
                    auto existing = database.kvGetRaw(bucketDb, fullKey);
                    if (existing)
                    {
-                      delta.records -= 1;
-                      delta.keyBytes -= fullKey.size();
-                      delta.valueBytes -= existing->size();
+                      auto old =
+                          transactionContext.config.storageCost(fullKey.size(), existing->size());
+                      if (cost > old)
+                         usage.objectiveAdded += cost - old;
+                      else
+                         usage.objectiveRemoved += old - cost;
                    }
+                   else
+                      usage.objectiveAdded += cost;
                    // nativeConstrained is both refundable and chargeable
                    if (bucketDb == DbId::native)
                    {
@@ -1080,12 +1028,12 @@ namespace psibase
                                              {value.data(), value.size()}, existing);
                       admitStoredCode(transactionContext, fullKey, {value.data(), value.size()}, false);
                    }
-                   notifyKvMut(*this, bucketDb, fullKey.size(),
-                               existing ? existing->size() : -1, value.size());
                 }
                 else
                 {
-                   notifyKvMut(*this, bucketDb, fullKey.size(), -1, value.size());
+                   // The write-only database: the row a put replaces is
+                   // never read, so every put is a new row.
+                   usage.writeOnlyAdded += cost;
                 }
              }
              else if (bucketDb == DbId::nativeSubjective)
@@ -1123,17 +1071,13 @@ namespace psibase
                     {
                        if (auto existing = database.kvGetRaw(bucketDb, fullKey))
                        {
-                          auto& delta = getDelta(
-                              transactionContext.kvResourceDeltas,
-                              KvResourceKey{code.codeNum, static_cast<std::uint32_t>(bucketDb)});
-                          delta.records -= 1;
-                          delta.keyBytes -= fullKey.size();
-                          delta.valueBytes -= existing->size();
+                          transactionContext.storageUsage.objectiveRemoved +=
+                              transactionContext.config.storageCost(fullKey.size(),
+                                                                    existing->size());
                           if (bucketDb == DbId::native)
                           {
                              verifyRemoveConstrained(transactionContext, fullKey, *existing);
                           }
-                          notifyKvMut(*this, bucketDb, fullKey.size(), existing->size(), -1);
                        }
                     }
                     if (bucketDb == DbId::nativeSubjective)
@@ -1212,12 +1156,12 @@ namespace psibase
           });
    }
 
-   // TODO: return an extensible struct instead of a vector.
-   //       maybe include intrinsic usage so transact can veto?
-   uint32_t NativeFunctions::kvGetTransactionUsage()
+   // What this execution has stored and freed so far
+   // (doc/consensus/storage-billing.md)
+   uint32_t NativeFunctions::kvGetStorageUsage()
    {
-      auto size = setResult(*this, psio::to_pssz(transactionContext.kvResourceDeltas));
-      return size;
+      check(code.flags & CodeRow::isPrivileged, "kvGetStorageUsage requires privileges");
+      return setResult(*this, psio::to_pssz(transactionContext.storageUsage));
    }
 
    void NativeFunctions::checkoutSubjective()

@@ -15,9 +15,6 @@
 //
 // What a function may do in a given context (subjective or not, privileged
 // or not) is decided when it is called, not here.
-//
-// TODO: kvGetTransactionUsage is not listed until its interface is final.
-// Leaving it out now simplifies future upgrades.
 
 #include <cstdint>
 #include <span>
@@ -46,6 +43,7 @@
    X(kvGreaterEqual)                     \
    X(kvLessThan)                         \
    X(kvMax)                              \
+   X(kvGetStorageUsage)                  \
    X(checkoutSubjective)                 \
    X(commitSubjective)                   \
    X(abortSubjective)                    \

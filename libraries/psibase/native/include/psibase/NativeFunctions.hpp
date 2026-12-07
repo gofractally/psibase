@@ -47,7 +47,7 @@ namespace psibase
       uint32_t kvGreaterEqual(uint32_t handle, std::span<const char> key, uint32_t matchKeySize);
       uint32_t kvLessThan(uint32_t handle, std::span<const char> key, uint32_t matchKeySize);
       uint32_t kvMax(uint32_t handle, std::span<const char> key);
-      uint32_t kvGetTransactionUsage();
+      uint32_t kvGetStorageUsage();
 
       void checkoutSubjective();
       bool commitSubjective();

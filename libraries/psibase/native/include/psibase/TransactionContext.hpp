@@ -16,7 +16,6 @@ namespace psizam::detail
 
 namespace psibase
 {
-   using KvResourceMap = std::vector<KvResourcePair>;
 
    struct TransactionContextImpl;
 
@@ -30,7 +29,8 @@ namespace psibase
       const SignedTransaction&            signedTransaction;
       TransactionTrace&                   transactionTrace;
       ConfigRow                           config;
-      KvResourceMap                       kvResourceDeltas;
+      // Counted by kvPut and kvRemove; read by kvGetStorageUsage
+      StorageUsage                        storageUsage;
       std::uint32_t                       remainingStack = 0;
       // How many calls are open below the action the node started
       // (ConfigRow::maxCallDepth, gofractally/psibase#2409)

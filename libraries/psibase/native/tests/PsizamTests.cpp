@@ -875,9 +875,8 @@ TEST_CASE("A block being produced takes transactions up to the chain's size limi
 namespace
 {
    // A privileged service's native writes, without a wasm service to make
-   // them: the same host function, in the same transaction context. A write
-   // to the chain's native database reports to the transaction service
-   // (kvNotify), so the fixture's service is installed as that too.
+   // them: the same host function, in the same transaction context. The
+   // fixture's service is installed as the transaction service too.
    struct CodeWriter
    {
       NativeService&              fixture;
@@ -2859,4 +2858,118 @@ TEST_CASE("UI events: only a transaction may emit, and nothing over the largest 
          CHECK(fixture.block.eventCount[0] == 0);
       }
    }
+}
+
+// gofractally/psibase#2437, doc/consensus/storage-billing.md: what kvPut and
+// kvRemove count, read back as a service reads it.
+TEST_CASE("the node counts what a transaction stores and frees", "[native][storage-usage]")
+{
+   using psibase::DbId;
+   using psibase::StorageUsage;
+   TempDirectory artifacts;
+   NativeService fixture{artifacts.path / "modules"};
+   CodeWriter    writer{fixture};
+   auto&         host = writer.host;
+
+   auto usage = [&]
+   {
+      auto size = host.kvGetStorageUsage();
+      REQUIRE(size == 32);
+      std::vector<char> bytes(size);
+      REQUIRE(host.getResult(bytes, 0) == size);
+      // Four u64, little endian
+      StorageUsage result;
+      std::memcpy(&result.objectiveAdded, bytes.data(), 8);
+      std::memcpy(&result.objectiveRemoved, bytes.data() + 8, 8);
+      std::memcpy(&result.writeOnlyAdded, bytes.data() + 16, 8);
+      std::memcpy(&result.writeOnlyRemoved, bytes.data() + 24, 8);
+      CHECK(psio::from_pssz<StorageUsage>(bytes) == result);
+      return result;
+   };
+   auto open = [&](DbId db, std::string_view prefix)
+   {
+      return host.kvOpen(static_cast<uint32_t>(db), prefix,
+                         static_cast<uint32_t>(psibase::KvMode::write));
+   };
+   auto value = [](std::size_t size) { return std::vector<char>(size, 'v'); };
+
+   // What the fixture's own start wrote is not this test's
+   const auto base = usage();
+   auto since = [&]
+   {
+      auto now = usage();
+      return StorageUsage{now.objectiveAdded - base.objectiveAdded,
+                          now.objectiveRemoved - base.objectiveRemoved,
+                          now.writeOnlyAdded - base.writeOnlyAdded,
+                          now.writeOnlyRemoved - base.writeOnlyRemoved};
+   };
+
+   // The prefix of the handle is part of the key: 6 + 4 = 10 bytes
+   auto service = open(DbId::service, "prefix");
+   // A new small row: 128 + max(10 + 5, 128)
+   host.kvPut(service, std::string_view{"key1"}, value(5));
+   CHECK(since() == StorageUsage{256, 0, 0, 0});
+   // Replaced by one that is still below the least object: nothing
+   host.kvPut(service, std::string_view{"key1"}, value(118));
+   CHECK(since() == StorageUsage{256, 0, 0, 0});
+   // Grown past it: 128 + 10 + 500 = 638, 382 more
+   host.kvPut(service, std::string_view{"key1"}, value(500));
+   CHECK(since() == StorageUsage{638, 0, 0, 0});
+   // Shrunk: 128 + 10 + 200 = 338, 300 less; added does not go down
+   host.kvPut(service, std::string_view{"key1"}, value(200));
+   CHECK(since() == StorageUsage{638, 300, 0, 0});
+   // A row that is not there
+   host.kvRemove(service, std::string_view{"none"});
+   CHECK(since() == StorageUsage{638, 300, 0, 0});
+   // Removed: its cost as it is now
+   host.kvRemove(service, std::string_view{"key1"});
+   CHECK(since() == StorageUsage{638, 638, 0, 0});
+   // An empty key and value
+   auto bare = open(DbId::service, "");
+   host.kvPut(bare, std::string_view{}, value(0));
+   CHECK(since() == StorageUsage{894, 638, 0, 0});
+
+   // The write-only database: every put is a new row, a remove is nothing
+   auto writeOnly = open(DbId::writeOnly, "");
+   host.kvPut(writeOnly, std::string_view{"event"}, value(1000));
+   CHECK(since() == StorageUsage{894, 638, 1133, 0});
+   host.kvPut(writeOnly, std::string_view{"event"}, value(1000));
+   CHECK(since() == StorageUsage{894, 638, 2266, 0});
+   host.kvRemove(writeOnly, std::string_view{"event"});
+   CHECK(since() == StorageUsage{894, 638, 2266, 0});
+
+   // Only a privileged service may ask
+   psibase::NativeFunctions other{fixture.block.db,
+                                  writer.transaction,
+                                  writer.mode,
+                                  {.codeNum = fixture.service, .flags = 0},
+                                  &writer.context};
+   CHECK_THROWS_WITH(other.kvGetStorageUsage(),
+                     Catch::Matchers::ContainsSubstring("kvGetStorageUsage requires privileges"));
+}
+
+TEST_CASE("what a row is billed as comes from the chain's configuration", "[storage-usage]")
+{
+   psibase::ConfigRow row;
+   CHECK(row.storageCost(0, 0) == 256);
+   CHECK(row.storageCost(10, 118) == 256);
+   CHECK(row.storageCost(10, 119) == 257);
+   CHECK(row.storageCostError() == nullptr);
+   // A row that sets neither is the bytes it was
+   const auto before = psio::to_pssz(row);
+   row.storageRowOverhead = 64;
+   row.storageMinObject   = 0;
+   CHECK(psio::to_pssz(row) != before);
+   CHECK(psio::from_pssz<psibase::ConfigRow>(before).storageRowOverhead == std::nullopt);
+   CHECK(row.storageCost(3, 4) == 71);
+   CHECK(row.storageCostError() == nullptr);
+   row.storageRowOverhead = 65536;
+   row.storageMinObject   = 65536;
+   CHECK(row.storageCostError() == nullptr);
+   CHECK(row.storageCost(1, 1) == 131072);
+   row.storageRowOverhead = 65537;
+   CHECK(row.storageCostError() == std::string_view{"storageRowOverhead too big"});
+   row.storageRowOverhead = 0;
+   row.storageMinObject   = 65537;
+   CHECK(row.storageCostError() == std::string_view{"storageMinObject too big"});
 }

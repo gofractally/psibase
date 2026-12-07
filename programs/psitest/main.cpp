@@ -2012,10 +2012,10 @@ struct callbacks
 
    void commitState(std::uint32_t chain_index) { assert_chain(chain_index).writeRevision(); }
 
-   uint32_t kvGetTransactionUsage(std::uint32_t chain_index)
+   uint32_t kvGetStorageUsage(std::uint32_t chain_index)
    {
       auto& n      = native(chain_index);
-      auto  result = n.kvGetTransactionUsage();
+      auto  result = n.kvGetStorageUsage();
       setResult(n);
       return result;
    }
@@ -2043,7 +2043,7 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::kvMax>("psibase", "kvMax");
    rt.add<&callbacks::kvPut>("psibase", "kvPut");
    rt.add<&callbacks::kvRemove>("psibase", "kvRemove");
-   rt.add<&callbacks::kvGetTransactionUsage>("psibase", "kvGetTransactionUsage");
+   rt.add<&callbacks::kvGetStorageUsage>("psibase", "kvGetStorageUsage");
 
    // Tester Intrinsics
    rt.add<&callbacks::testerCreateChain>("psibase", "createChain");
