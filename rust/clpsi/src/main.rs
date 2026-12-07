@@ -647,7 +647,7 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
             Ok(VaultClient::assemble(packed, vault.sign_digest(key, &call.digest)?))
         })
         .await
-        .map_err(|error| match format!("{error:#}").contains("sign-in refused") {
+        .map_err(|error| match format!("{error:#}").contains(crate::node::KEY_REFUSED) {
             // The node does not take this key for the account: not its
             // key, or no longer (replaced from the browser).
             true => anyhow!(

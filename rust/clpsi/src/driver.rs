@@ -1078,7 +1078,7 @@ impl Driver {
             }));
             // Only a refusal of the sign-in itself says the key is not the
             // account's; a node that cannot be reached says nothing.
-            let refused = attempt.as_ref().err().map_or(false, |error| format!("{error:#}").contains("sign-in refused"));
+            let refused = attempt.as_ref().err().map_or(false, |error| format!("{error:#}").contains(crate::node::KEY_REFUSED));
             let _ = tx.send(Msg::KeyChecked(!refused));
         });
     }

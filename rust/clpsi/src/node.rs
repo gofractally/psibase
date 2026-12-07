@@ -122,6 +122,48 @@ pub struct TaposHead {
     pub ref_block_index: u8,
 }
 
+/// How the error of a sign-in begins when the node says the key is not the
+/// account's (`Login failed`), and only then: what "the key was replaced"
+/// is told from.
+pub const KEY_REFUSED: &str = "sign-in refused";
+
+/// What a refusal of `/login` says (gofractally/psibase#2441).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// `Login failed`: the signature is not of the account's key.
+    NotTheKey,
+    /// `Login already used`: these very bytes were exchanged for a token
+    /// before. Nothing about the key.
+    AlreadyUsed,
+    /// Anything else: the reply's own text is what there is to say.
+    Other,
+}
+
+pub fn refusal(reply: &str) -> Refusal {
+    if reply.contains("Login already used") {
+        Refusal::AlreadyUsed
+    } else if reply.contains("Login failed") {
+        Refusal::NotTheKey
+    } else {
+        Refusal::Other
+    }
+}
+
+/// The login of `user` at `host`, made at `now`. Its expiry is a whole
+/// second, so the millisecond it is made in goes into a field of the
+/// reference block, which a login that is never broadcast has no other use
+/// for: two logins of one account in one second are not the same bytes
+/// (as the browser's plugin does, packages/system/Transact/plugin/transact).
+pub fn login_transaction(user: AccountNumber, host: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Transaction> {
+    let expiration = TimePointSec::from_chrono_floor(now + chrono::Duration::seconds(10)).ok_or_else(|| anyhow!("the clock is out of range"))?;
+    let made_at = (now.timestamp_millis() as u64 & 0xffff_ffff) as u32;
+    Ok(Transaction {
+        tapos: Tapos { expiration, refBlockSuffix: made_at, flags: Tapos::DO_NOT_BROADCAST_FLAG, refBlockIndex: 0 },
+        actions: vec![psibase::login_action(user, psibase::services::transact::SERVICE, host)],
+        claims: vec![],
+    })
+}
+
 impl Node {
     pub fn new(api: &str, proxy: Option<&str>, cacert: Option<&str>, local: bool) -> Result<Node> {
         let api = Url::parse(api).with_context(|| format!("not a node address: {api}"))?;
@@ -294,27 +336,39 @@ impl Node {
 
     /// Signs in: the node checks a signed `loginSys` that is never
     /// broadcast, and answers with a bearer token.
-    pub async fn login(&self, user: AccountNumber, sign: impl FnOnce(Transaction) -> Result<Vec<u8>>) -> Result<String> {
-        let expiration = TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(10))
-            .ok_or_else(|| anyhow!("the clock is out of range"))?;
-        let transaction = Transaction {
-            tapos: Tapos { expiration, refBlockSuffix: 0, flags: Tapos::DO_NOT_BROADCAST_FLAG, refBlockIndex: 0 },
-            actions: vec![psibase::login_action(user, psibase::services::transact::SERVICE, self.root_host())],
-            claims: vec![],
-        };
-        let reply = self
-            .client
-            .post(self.url("transact", "/login")?)
-            .header("Content-Type", "application/octet-stream")
-            .header("Accept", "application/json")
-            .body(sign(transaction)?)
-            .send()
-            .await?;
-        let status = reply.status();
-        if !status.is_success() {
-            bail!("sign-in refused ({status}): {}", reply.text().await.unwrap_or_default());
+    ///
+    /// A login is good once: the node refuses one it has already exchanged
+    /// for a token (`Login already used`). Such a refusal says nothing of
+    /// the key: a new login is made and sent, once. Only `Login failed`
+    /// says the key is not the account's ([`KEY_REFUSED`] begins that
+    /// error and no other); any other refusal is the reply's own text.
+    pub async fn login(&self, user: AccountNumber, mut sign: impl FnMut(Transaction) -> Result<Vec<u8>>) -> Result<String> {
+        let mut again = true;
+        loop {
+            let transaction = login_transaction(user, self.root_host(), chrono::Utc::now())?;
+            let reply = self
+                .client
+                .post(self.url("transact", "/login")?)
+                .header("Content-Type", "application/octet-stream")
+                .header("Accept", "application/json")
+                .body(sign(transaction)?)
+                .send()
+                .await?;
+            let status = reply.status();
+            if status.is_success() {
+                return Ok(reply.json::<LoginReply>().await?.access_token);
+            }
+            let text = reply.text().await.unwrap_or_default();
+            match refusal(&text) {
+                Refusal::AlreadyUsed if again => {
+                    again = false;
+                    // (The next login is of another millisecond: other bytes.)
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                }
+                Refusal::NotTheKey => bail!("{KEY_REFUSED} ({status}): {text}"),
+                Refusal::AlreadyUsed | Refusal::Other => bail!("the network did not sign in ({status}): {text}"),
+            }
         }
-        Ok(reply.json::<LoginReply>().await?.access_token)
     }
 
     /// Pushes a signed transaction and returns its trace once it is applied,
@@ -594,5 +648,35 @@ mod tests {
         };
         assert!(error.contains("transaction has expired"), "{error}");
         assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=applied HTTP/1.1"]);
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_of_the_login_says_which_it_is() {
+        assert_eq!(refusal("Login failed"), Refusal::NotTheKey);
+        assert_eq!(refusal(r#"{"message":"Login failed"}"#), Refusal::NotTheKey);
+        assert_eq!(refusal("Login already used"), Refusal::AlreadyUsed);
+        for other in ["", "Login expired", "service unavailable", "<html>502</html>"] {
+            assert_eq!(refusal(other), Refusal::Other, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn two_logins_of_one_account_made_in_the_same_second_are_not_the_same_bytes() {
+        use chrono::TimeZone;
+        let user = AccountNumber::from_exact("alice").unwrap();
+        let second = chrono::Utc.timestamp_opt(1_800_000_000, 0).unwrap();
+        let at = |ms: i64| login_transaction(user, "net.example", second + chrono::Duration::milliseconds(ms)).unwrap();
+        let (first, later) = (at(3), at(4));
+        assert_eq!(psio::to_pssz(&first.tapos.expiration), psio::to_pssz(&later.tapos.expiration), "the same second");
+        assert_ne!(first.tapos.refBlockSuffix, later.tapos.refBlockSuffix);
+        assert_ne!(psio::to_pssz(&first), psio::to_pssz(&later));
+        // Made at the same instant it is the same login: what was signed is what is sent.
+        assert_eq!(psio::to_pssz(&at(3)), psio::to_pssz(&first));
+        assert_eq!(first.tapos.flags, Tapos::DO_NOT_BROADCAST_FLAG);
     }
 }

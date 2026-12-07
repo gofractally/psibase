@@ -41,10 +41,6 @@ while read -r app package marker; do
     # The file as the app's package put it on the app's site (a site's files are given to who is signed in).
     site=$(unzip -p "$BUILD/share/psibase/packages/$package.psi" "data/$app/cli.view.wasm" | shasum -a 256 | cut -d' ' -f1)
     out="$WORK/$NAME.$app.screen"
-    # FOUND WITH THIS SCRIPT, on the Rust node (not fixed here): a clpsi that starts within about ten seconds of
-    # another sign-in of the same key is refused its own check of the key ("sign-in refused"), and says
-    # "<account>'s key was replaced: sign in again". Each start is therefore kept apart from the one before.
-    sleep 12
     if "$CLPSI" "${NODE[@]}" open "$app" --headless --size 110x30 --keys "until:$marker dump" > "$out" 2> "$out.err" && grep -q "$(echo "$marker" | tr _ ' ')" "$out"; then
         # clpsi keeps what it ran by the hash of the file (`cache/<sha256>.cwasm`).
         if [ -e "$CLPSI_HOME/cache/$site.cwasm" ]; then
