@@ -656,26 +656,7 @@ class Live(cc.Capture):
                 self.note('%s (C++) reported the --skip-consensus-record-wait of its first start' % node.hostname)
         return lines
 
-    V2_SKIP = ('SKIPPED: the Rust node\'s store has the v2 layout (the v2 flip, identity '
-               'psibase.psitri.big.manifest.v2); the C++ tools read it only when built from '
-               'claude/cpp-db-layout, which is not on head yet. Set PSINODE_CPP_STORE_V2=1 '
-               'with such a build to run this check')
-
-    def cpp_reads_store(self, directory):
-        """Whether the C++ tools of the build can read the store of
-        `directory`: not a v2 store, unless the build is said to be the C++
-        twin of the v2 layout (PSINODE_CPP_STORE_V2=1)."""
-        if os.environ.get('PSINODE_CPP_STORE_V2') == '1':
-            return True
-        try:
-            with open(os.path.join(directory, 'state', 'psibase-storage-format'), 'rb') as f:
-                return f.read() != b'psibase.psitri.big.manifest.v2\n'
-        except OSError:
-            return True
-
     def cpp_statedump(self, directory, path, dbs=('0', '2')):
-        if not self.cpp_reads_store(directory):
-            raise Exception('state-dump of %s by the C++ psitest: %s' % (directory, self.V2_SKIP))
         tool = self.args.state_dump
         if not os.path.exists(tool):
             raise Exception('%s not built (see psinode-difftest/state-dump)' % tool)
@@ -1049,9 +1030,6 @@ class Live(cc.Capture):
             self.check(ok, text)
             self.report.setdefault('rows', {})[rs.name] = rows
             # The same database read by the C++ storage code.
-            if not self.cpp_reads_store(rs.dir):
-                self.note("%s's database read by the C++ psitest: %s" % (rs.name, self.V2_SKIP))
-                continue
             try:
                 path_cpp = os.path.join(out, rs.name + '.by-cpp.statedump')
                 self.cpp_statedump(rs.dir, path_cpp)
@@ -1067,9 +1045,6 @@ class Live(cc.Capture):
         digests = {}
         for name, directory in (('a', a.dir), ('b', b.dir), ('rs1', rs1.dir), ('rs2', rs2.dir)):
             path = os.path.join(out, name + '.snapshot')
-            if not self.cpp_reads_store(directory):
-                digests[name] = self.V2_SKIP
-                continue
             try:
                 r = a.run_psibase(['create-snapshot', directory, path], check=False, capture_output=True, text=True)
                 if r.returncode != 0 or not os.path.exists(path):
@@ -1086,9 +1061,6 @@ class Live(cc.Capture):
         self.note('create-snapshot: %s' % digests)
         self.report['create_snapshot'] = {k: (v if isinstance(v, str) else list(v)) for k, v in digests.items()}
         for name in ('rs1', 'rs2'):
-            if digests[name] == self.V2_SKIP:
-                self.note("`psibase create-snapshot` of %s's directory: %s" % (name, self.V2_SKIP))
-                continue
             self.check(isinstance(digests['a'], tuple) and digests[name] == digests['a'],
                        "`psibase create-snapshot` of %s's directory is byte-identical to that of the C++ producer's (%s)"
                        % (name, digests[name] if isinstance(digests[name], str) else '%d bytes, sha256 %s...' % (digests[name][0], digests[name][1][:16])))
@@ -5678,8 +5650,6 @@ class Live(cc.Capture):
 
     def create_snapshot(self, node, directory, path, blocks=False):
         """`psibase create-snapshot` (the C++ tool) of a stopped node's directory."""
-        if not self.cpp_reads_store(directory):
-            raise Exception('create-snapshot of %s: %s' % (directory, self.V2_SKIP))
         argv = ['create-snapshot'] + (['--blocks'] if blocks else []) + [directory, path]
         r = node.run_psibase(argv, check=False, capture_output=True, text=True)
         if r.returncode != 0 or not os.path.exists(path):

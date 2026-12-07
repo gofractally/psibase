@@ -129,29 +129,8 @@ fn check(capture: &Path, node: &str, mode: OpenMode) {
 }
 
 
-/// The store has the v2 layout (identity `psibase.psitri.big.manifest.v2`:
-/// the fork database by block id, one objective tree, a light tree). A C++
-/// node or tool reads and writes it only from the C++ twin of that change
-/// (branch `claude/cpp-db-layout`), and the captures were made by a C++ node
-/// that wrote v1. Until both are on head this test is skipped; set
-/// `PSINODE_CPP_STORE_V2=1` to run it against a v2 C++ build and capture.
-fn cpp_writes_v2() -> bool {
-    if std::env::var_os("PSINODE_CPP_STORE_V2").is_some_and(|v| v == "1") {
-        return true;
-    }
-    eprintln!(
-        "SKIPPED: the Rust node's store has the v2 layout (the v2 flip); the C++ node and tools \
-         read and write it only on branch claude/cpp-db-layout, which is not on head yet. Set \
-         PSINODE_CPP_STORE_V2=1 with a v2 C++ build and capture to run this test."
-    );
-    false
-}
-
 #[test]
 fn a_store_written_by_cpp_psinode_reads_the_same() {
-    if !cpp_writes_v2() {
-        return;
-    }
     let Some(capture) = std::env::var_os("PSINODE_STORAGE_CPP_CAPTURE") else {
         let what = "PSINODE_STORAGE_CPP_CAPTURE is not set: it names a capture that kept its C++ node directories (see tests/cpp_store.rs)";
         if std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1") {
