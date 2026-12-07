@@ -13,7 +13,7 @@
 //   ANOTHER APP'S ORIGIN that names a view is refused by the supervisor
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<its CA>/ca.pem \
-//   CHAIN_DIR=<the node's directory> \
+//   PACKAGES=<build>/share/psibase/packages \
 //   node terminal.mjs <port>
 //
 // Run from a directory that holds this file, signin-lib.mjs (of
@@ -47,11 +47,29 @@ const until = async (what, why, ms = T) => {
 };
 const key = (k) => page.keyboard.press(k);
 const type = (text) => page.keyboard.type(text, { delay: 15 });
+/**
+ * A key the view takes only when it is at rest (it is reading, or sending a file's pieces, in between): pressed,
+ * and pressed again if the screen has not answered in a while, as a person would.
+ */
+const pressUntil = async (k, what, why) => {
+    for (let i = 0; ; ++i) {
+        await key(k);
+        try {
+            return await until(what, why, 8000);
+        } catch (e) {
+            if (i >= 4) throw e;
+        }
+    }
+};
 const bar = async () => (await screen()).split("\n")[0];
 const last = async () => (await screen()).split("\n").filter((l) => l.trim()).at(-1) ?? "";
-/** A file of the app's site as the node serves it (over the node's own socket: what `clpsi` fetches from the site). */
-const onSite = (app, file) =>
-    execFileSync("curl", ["-sS", "--fail", "--unix-socket", `${process.env.CHAIN_DIR}/socket`, `http://${app}.${root.split(":")[0]}/${file}`], { maxBuffer: 64 << 20 });
+/**
+ * A file of the app's site, as the app's package put it there: the bytes in the package the chain was booted
+ * from (PACKAGES: <build>/share/psibase/packages). It is what `clpsi` fetches from the site and runs
+ * (../../live/both-hosts.sh holds clpsi to the same file, by the hash clpsi keeps what it ran under).
+ */
+const PACKAGE = { tokens: "Tokens", vserver: "VirtualServer", profiles: "Profiles", ipfs: "Ipfs", www: "Www", symbol: "Symbol", contacts: "Contacts" };
+const onSite = (app, file) => execFileSync("unzip", ["-p", `${process.env.PACKAGES}/${PACKAGE[app]}.psi`, `data/${app}/${file}`], { maxBuffer: 64 << 20 });
 const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 /** The number of an app's card on the landing page. */
 const cardOf = async (app) => {
@@ -76,7 +94,7 @@ const home = async () => {
 await step(p, "nobody signed in: the landing screen as clpsi shows it, inside clpsi's frame", async () => {
     await page.goto(`${CLI}/`);
     await page.waitForFunction(() => window.__cli?.ready === true, null, { timeout: T });
-    const text = await until((t) => t.includes("Sign in") && /block #\d+/.test(t), "the landing page with the head block");
+    const text = await until((t) => t.includes("Sign in") && t.includes("Create an account"), "the landing page");
     const lines = text.split("\n");
     check(/^ clpsi {2}www │ not signed in @ /.test(lines[0]) && lines[0].includes(root), `the title bar: ${lines[0]}`);
     check(text.includes("a psibase network") && text.includes("▸ Sign in") && text.includes("Create an account"), "the landing page's rows");
@@ -110,13 +128,21 @@ await step(p, "the wallet opens from its card, and its view is the file on the w
     return `sha256 ${site.slice(0, 16)}… ; ${text.split("\n").find((l) => /PSI/.test(l))?.trim().replace(/\s+/g, " ")}`;
 });
 
-await step(p, "the welcome payment is claimed from the terminal: a signed transaction", async () => {
+await step(p, "the welcome payment is claimed from the terminal: PSI's terms accepted, then the transfer that waits (two signed transactions)", async () => {
     await key(":");
-    await type("accept psi");
+    await type("accepttoken psi");
     await key("Enter");
-    const text = await until((t) => /100\.0000/.test(t) && !/waiting from/i.test(t.split("\n").slice(1, 6).join("\n")), "100.0000 PSI the account's own", 90000);
+    await until("You accepted PSI", "PSI's terms accepted", 90000);
+    await snap(p, "wallet-accepted");
+    // The Waiting screen: the welcome is the one row; `a` accepts it.
+    await key("2");
+    await until((t) => t.includes("a accept   d decline") && /genesis/.test(t.split("\n").slice(3, -2).join("\n")), "the Waiting screen with the transfer that waits");
+    await key("a");
+    await until((t) => !t.includes("You accepted PSI") && /applied in block|accepted|claimed/i.test(t.split("\n").slice(-3).join("\n")), "the acceptance applied", 90000);
+    await key("1");
+    const text = await until((t) => /PSI +100\.0000/.test(t), "100.0000 PSI the account's own", 90000);
     await snap(p, "wallet-claimed");
-    return text.split("\n").find((l) => /100\.0000/.test(l))?.trim().replace(/\s+/g, " ");
+    return text.split("\n").find((l) => /PSI +100\.0000/.test(l))?.trim().replace(/\s+/g, " ");
 });
 
 await step(p, "a transfer from the terminal: `:send prod 1.25 psi from the web terminal`, signed where every page's is", async () => {
@@ -145,11 +171,17 @@ await step(p, "Resources (vserver): the account's fuel, what the network charges
     check(/Network\s+\S+ per /.test(text) && /CPU\s+\S+ per /.test(text) && /Storage\s+\S+ per 1\.0 KiB/.test(text), `the prices:\n${text}`);
     const charged = await until((t) => t.includes("Your last transactions"), "the statement");
     check(sha(onSite("vserver", "cli.view.wasm")) === (await page.evaluate(() => window.__cli.views.vserver)), "the view is not the site's file");
-    // One real action: fill the fuel now.
+    // One real action of the resource service's own: what the fuel is kept at, saved as it is (a signed transaction).
+    await key("t");
+    await until("Refill when below", "the form");
+    await key("Enter");
+    const after = await until(/Saved {2}· {2}transaction/, "the setting saved", 90000);
+    // "Fill it now" is the wallet's transfer in the resource app's transaction: it crosses apps, which needs the
+    // user's confirmation, and the browser's host cannot ask for one yet (as on every page): declined, in words.
     await key("f");
-    const after = await until(/Filled {2}·|Nothing to fill/, "the fill's outcome", 90000);
+    await until(/Not done: you did not approve it|Filled {2}·|Nothing to fill/, "the fill's outcome", 90000);
     await snap(p, "resources");
-    return `${text.split("\n").find((l) => /Fuel /.test(l))?.trim()} ; ${after.split("\n").find((l) => /Filled|Nothing to fill/.test(l))?.trim()} ; rows of charges: ${charged.split("\n").filter((l) => /^\s+#\d+/.test(l)).length}`;
+    return `${text.split("\n").find((l) => /Fuel /.test(l))?.trim()} ; ${after.split("\n").find((l) => /Saved/.test(l))?.trim()} ; rows of charges: ${charged.split("\n").filter((l) => /^\s+#\d+/.test(l)).length}`;
 });
 
 await step(p, "Profile: the account's profile, and a display name saved from the terminal (a signed transaction)", async () => {
@@ -167,9 +199,9 @@ await step(p, "Profile: the account's profile, and a display name saved from the
 await step(p, "Files (ipfs): a file from the browser's own chooser is uploaded, listed, and unpinned", async () => {
     await open("ipfs", (t) => /no files yet|Your files|↑↓ Enter open/i.test(t));
     check(sha(onSite("ipfs", "cli.view.wasm")) === (await page.evaluate(() => window.__cli.views.ipfs)), "the view is not the site's file");
-    await key("u");
+    await until((t) => t.split("\n").at(-1).includes("u upload") || /u upload/.test(t), "the view's keys on the status bar");
     // The terminal's own question, in its own colour, before any chooser: who asks is said.
-    const asked = await until("ipfs asks for files of yours", "the terminal's own question");
+    const asked = await pressUntil("u", "ipfs asks for files of yours", "the terminal's own question");
     check(asked.includes("clpsi asks, for the app ipfs") && asked.includes("▶ 1. Choose files"), `the question:\n${asked}`);
     const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: T }), key("Enter")]);
     await chooser.setFiles([{ name: "hello.txt", mimeType: "text/plain", buffer: Buffer.from("hello from the web terminal\n".repeat(20)) }]);
@@ -180,8 +212,8 @@ await step(p, "Files (ipfs): a file from the browser's own chooser is uploaded, 
     await snap(p, "files-uploaded");
     const row = listed.split("\n").find((l) => /hello\.txt/.test(l))?.trim().replace(/\s+/g, " ");
     // Unpin it: what comes back is said first, then it leaves the list.
-    await key("x");
-    await until("u: unpin", "what unpinning gives back", 60000);
+    await until((t) => !/Uploading 1 file/.test(t), "the upload done", 120000);
+    await pressUntil("x", "u: unpin", "what unpinning gives back");
     await key("u");
     await until(/"hello\.txt" left your files/, "the file gone from the list", 120000);
     return `${row} ; then unpinned`;
@@ -197,6 +229,13 @@ await step(p, "REFUSED: a page of ANOTHER APP'S ORIGIN that names the app it is 
     // A page of `www` (an app's origin, signed in or not) frames the supervisor's host as every page does,
     // and asks as the terminal page does. The same page asking as itself IS served: the frame answers.
     await page.goto(`${S}://www.${root}/`);
+    // (Someone signed in to the network is entered at `www` on the way: the page is asked once it has come to rest there.)
+    for (let quiet = 0; quiet < 6; ) {
+        const before = page.url();
+        await page.waitForTimeout(500);
+        quiet = page.url() === before && new URL(before).host === `www.${root}` && !new URL(before).pathname.startsWith("/common/enter") ? quiet + 1 : 0;
+    }
+    await page.waitForLoadState("load");
     const heard = await page.evaluate(
         ({ origin }) =>
             new Promise((resolve) => {

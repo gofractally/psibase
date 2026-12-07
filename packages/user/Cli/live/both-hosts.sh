@@ -34,9 +34,10 @@ echo "[{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"welcome\",\"dat
 echo "account: $NAME (clpsi home $CLPSI_HOME)"
 
 failed=0
-# app, what its screen must show (clpsi's --keys: `_` is a space)
-while read -r app marker; do
-    site=$(curl -sS --fail --unix-socket "$DIR/socket" "http://$app.$HOST/cli.view.wasm" | shasum -a 256 | cut -d' ' -f1)
+# app, its package, what its screen must show (clpsi's --keys: `_` is a space)
+while read -r app package marker; do
+    # The file as the app's package put it on the app's site (a site's files are given to who is signed in).
+    site=$(unzip -p "$BUILD/share/psibase/packages/$package.psi" "data/$app/cli.view.wasm" | shasum -a 256 | cut -d' ' -f1)
     out="$WORK/$NAME.$app.screen"
     if "$CLPSI" "${NODE[@]}" open "$app" --headless --size 110x30 --keys "until:$marker dump" > "$out" 2> "$out.err" && grep -q "$(echo "$marker" | tr _ ' ')" "$out"; then
         # clpsi keeps what it ran by the hash of the file (`cache/<sha256>.cwasm`).
@@ -49,10 +50,10 @@ while read -r app marker; do
         echo "FAIL $app: clpsi does not show \"$(echo "$marker" | tr _ ' ')\" (see $out, $out.err)"; failed=1
     fi
 done <<'APPS'
-tokens PSI
-vserver Your_resources
-profiles Your_profile
-ipfs upload
-www Your_apps
+tokens Tokens PSI
+vserver VirtualServer Your_resources
+profiles Profiles Your_profile
+ipfs Ipfs upload
+www Www Your_apps
 APPS
 exit $failed
