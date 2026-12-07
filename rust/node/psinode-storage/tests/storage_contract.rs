@@ -1438,3 +1438,37 @@ fn threads_each_append_to_the_fork_database() {
     assert_eq!(get(&r, &top, b"after"), b"y");
     assert!(r.get_tree(&top, format!("entry/{}/{:04}", THREADS - 1, EACH - 1).as_bytes()).unwrap().is_some());
 }
+
+/// The module cache and a read outside a thread session, from threads that
+/// did not open the store: each goes through an engine session of the
+/// calling thread, and each cache change is made inside the root's
+/// transaction, so threads that write at once all keep their changes.
+#[test]
+fn threads_write_the_module_cache_and_read_without_a_session() {
+    const THREADS: usize = 4;
+    const EACH: usize = 100;
+    let base = Scratch::new("threads-cache");
+    let path = base.join("store");
+    let db = Database::open(&path, &config(), OpenMode::CreateNew).unwrap();
+    let cache = db.get_cache_root();
+    std::thread::scope(|scope| {
+        for thread in 0..THREADS {
+            let (db, cache) = (&db, cache.clone());
+            scope.spawn(move || {
+                for n in 0..EACH {
+                    let key = format!("module/{thread}/{n:04}");
+                    cache.put(key.as_bytes(), key.as_bytes()).unwrap();
+                    assert_eq!(cache.get(key.as_bytes()).unwrap().as_deref(), Some(key.as_bytes()));
+                    // a read made with no thread session
+                    let reader = db.start_read_session_here().unwrap();
+                    reader.get_top_root().unwrap();
+                }
+            });
+        }
+        for n in 0..EACH {
+            let key = format!("module/opener/{n:04}");
+            cache.put(key.as_bytes(), b"x").unwrap();
+        }
+    });
+    assert_eq!(cache.sizes().unwrap().len(), (THREADS + 1) * EACH);
+}

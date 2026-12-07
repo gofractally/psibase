@@ -363,13 +363,13 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// (`ReaderPool`, `threadReader`), and the cache root's writer thread
 /// (`CacheWriter`). Here:
 ///
-/// * **one writer**: `writer` is used by the thread that opened the store
-///   (the node thread). Nothing in this adapter takes a lock around it; the
-///   engine's session serializes its own calls, so a second thread that used
-///   it would wait, not corrupt. Sessions for other threads
-///   ([`Database::start_thread_session`]) refuse every write before it
-///   reaches the store;
-/// * **a reader per thread**: `reader` is the writer thread's. Every other
+/// * **a writer per thread**: `writer` is the session of the thread that
+///   opened the store (the node thread). Every other thread writes through
+///   an engine write session of its own ([`Database::start_thread_session`],
+///   [`State::writer_here`]). Nothing in this adapter takes a lock around a
+///   write: a root is changed inside the engine's transaction on that root,
+///   and the engine gives a root one writer at a time;
+/// * **a reader per thread**: `reader` is the opening thread's. Every other
 ///   thread reads through an engine read session of its own, which its
 ///   [`ReadSession`] owns: a read on one thread never waits for a read on
 ///   another, and no lock of this adapter is on the read path.
@@ -380,6 +380,8 @@ struct State {
     engine: Option<engine::Database>,
     #[allow(dead_code)]
     id: u64,
+    /// The thread that opened the store: `writer` and `reader` are its.
+    opener: std::thread::ThreadId,
     path: PathBuf,
     readonly: bool,
     temporary: AtomicBool,
@@ -413,6 +415,23 @@ impl State {
         self.writer
             .as_ref()
             .ok_or_else(|| Error::runtime("database is closed"))
+    }
+    /// A write session for the calling thread: the store's on the thread that
+    /// opened the store, a new engine session on any other, so that no two
+    /// threads ever write through one engine session.
+    fn writer_here(&self) -> Result<engine::WriteSession> {
+        if std::thread::current().id() == self.opener {
+            return Ok(self.writer()?.clone());
+        }
+        self.writable()?;
+        Ok(self.engine()?.start_write_session()?)
+    }
+    /// A read session for the calling thread, as [`State::writer_here`].
+    fn reader_here(&self) -> Result<engine::ReadSession> {
+        if std::thread::current().id() == self.opener {
+            return Ok(self.reader()?.clone());
+        }
+        Ok(self.engine()?.start_read_session()?)
     }
     fn reader(&self) -> Result<&engine::ReadSession> {
         self.reader
@@ -1482,11 +1501,13 @@ impl Drop for LocalTransaction {
 /// database links it (it held engine root 3 before the v2 layout; that root
 /// is the head cache now).
 ///
-/// In the C++ it has an engine write session of its own, so that its edits
-/// never wait behind the chain's writer. The Rust engine has one session per
-/// database and one thread; this is the same edits through that session.
+/// It has the engine write session of the thread that made it (the store's
+/// on the thread that opened the store, one of its own on any other), so its
+/// edits never go through another thread's session. Make it on the thread
+/// that uses it.
 pub struct OwnedWriter {
     state: Arc<State>,
+    session: engine::WriteSession,
 }
 
 /// Publishes `tree` as root `root` in the engine's transaction on that root,
@@ -1519,8 +1540,8 @@ impl OwnedWriter {
                 return Err(foreign());
             }
         }
-        let session = state.writer()?;
-        let tree = apply_view(session, native(state, source)?, &pending)?;
+        let session = &self.session;
+        let tree = apply_view(session, native_of(state, session, source)?, &pending)?;
         // A detached tree: no root of the engine refers to it until the
         // block's entry in the fork database links it.
         *source = retain(state, session.share(tree));
@@ -1834,6 +1855,7 @@ impl Database {
                 reader: Some(reader),
                 engine: Some(db),
                 id: NEXT_STATE_ID.fetch_add(1, Ordering::Relaxed),
+                opener: std::thread::current().id(),
                 path: path.to_path_buf(),
                 readonly,
                 // Set once the store is known to be whole: until then the
@@ -1952,6 +1974,7 @@ impl Database {
         self.view.state.writable()?;
         Ok(OwnedWriter {
             state: self.view.state.clone(),
+            session: self.view.state.writer_here()?,
         })
     }
     /// The read session of the thread that opened the store (it shares the
@@ -1962,14 +1985,29 @@ impl Database {
             reader: SessionReader::Read(self.own_reader()),
         }
     }
+    /// A read session for the calling thread: the store's reader on the
+    /// thread that opened the store, an engine read session of its own on any
+    /// other, so that no two threads ever read through one engine session.
+    /// The second kind takes one of the store's session slots for as long as
+    /// it lives: it is for the rare read made outside a thread session, not
+    /// for a read per request.
+    pub fn start_read_session_here(&self) -> Result<ReadSession> {
+        let state = &self.view.state;
+        if std::thread::current().id() == state.opener {
+            return Ok(self.start_read_session());
+        }
+        Ok(ReadSession {
+            view: self.view.clone(),
+            reader: SessionReader::Read(state.engine()?.start_read_session()?),
+        })
+    }
     /// Not in the C++ (which keeps a reader per thread behind `threadReader`
     /// and gives every thread the one writer behind a gate): the session of
-    /// a thread that is not the store's writer. It has an engine read session
-    /// of its own, so its reads share nothing with any other thread's (the
-    /// engine gives it one of the store's 64 session slots at its first
-    /// read), and it refuses every write. It has the shape of a writer
-    /// because that is what the database layer holds; make one per thread
-    /// and keep it, do not make one per request.
+    /// a thread that did not open the store. It has an engine session of its
+    /// own (one of the store's 64 session slots), a write session when the
+    /// store is writable, so nothing it reads or writes goes through another
+    /// thread's session. Make one per thread and keep it, do not make one per
+    /// request.
     pub fn start_thread_session(&self) -> Result<WriteSession> {
         let state = &self.view.state;
         let (reader, own) = if state.readonly {
@@ -2096,9 +2134,11 @@ impl Database {
 ///
 /// In the C++ this root is written by a thread of its own, which owns the
 /// root's engine session; `put`, `erase` and `clear` hand the change to it
-/// and return when it is published. Here the caller's thread is the only one
-/// there is, and the change is published before the call returns just the
-/// same. Like the local root it is published without a flush.
+/// and return when it is published. Here the change is made by the calling
+/// thread on its own engine session, inside the root's transaction (two
+/// threads that write at once take turns, neither loses its change), and is
+/// published before the call returns. Like the local root it is published
+/// without a flush.
 #[derive(Clone)]
 pub struct CacheRoot {
     state: Arc<State>,
@@ -2114,7 +2154,7 @@ impl CacheRoot {
         // that happens to need a module.
         Ok(self
             .state
-            .reader()?
+            .reader_here()?
             .create_cursor(CACHE_ROOT_INDEX)?
             .get(key)?)
     }
@@ -2125,9 +2165,14 @@ impl CacheRoot {
         if self.state.readonly {
             return Ok(());
         }
-        let writer = self.state.writer()?;
-        let tree = change(writer)?;
-        publish_unflushed(writer, CACHE_ROOT_INDEX, &tree)
+        // The calling thread's session, and the root's transaction first:
+        // the change is made to the root as it is once this thread is the
+        // root's writer, never to a copy another thread has since replaced.
+        let writer = self.state.writer_here()?;
+        let mut tx = writer.start_transaction(CACHE_ROOT_INDEX)?;
+        let tree = change(&writer)?;
+        tx.primary().set_root(tree)?;
+        Ok(tx.commit_synced(psitri::SyncMode::None)?)
     }
     pub fn put(&self, key: &[u8], value: &[u8]) -> Result<()> {
         self.edit(|writer| {
@@ -2149,7 +2194,7 @@ impl CacheRoot {
     /// Every key with the size of its value, in key order.
     pub fn sizes(&self) -> Result<Vec<(Vec<u8>, u64)>> {
         let mut result = Vec::new();
-        let mut cursor = self.state.reader()?.create_cursor(CACHE_ROOT_INDEX)?;
+        let mut cursor = self.state.reader_here()?.create_cursor(CACHE_ROOT_INDEX)?;
         let mut found = cursor.seek_begin()?;
         while found {
             if let Some(size) = cursor.value_size()? {

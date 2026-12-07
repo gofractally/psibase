@@ -46,8 +46,9 @@
 //!   are each a [`Published`](crate::published::Published) value: the node
 //!   thread publishes, any thread reads with one load of a line nobody
 //!   writes between publications. The C++ `headMutex` and
-//!   `subjectiveSnapshotMutex` are not ported. `topMutex` is a mutex here
-//!   too, taken only by the writer when it publishes;
+//!   `subjectiveSnapshotMutex` are not ported, nor is `topMutex`: the fork
+//!   database is read from the engine and changed inside its root's
+//!   transaction;
 //! * a [`SharedDatabase`] is **one thread's handle** of that state (it is
 //!   not `Send`): it carries the thread's storage session, its readers of
 //!   the two published values with the thread's own copies, and the
@@ -55,9 +56,8 @@
 //!   opened the store has the writer. Another thread gets its handle from a
 //!   [`SharedDatabaseRef`] (`Send + Sync + Clone`):
 //!   `shared.share()` there, `.attach()` on the new thread. Such a handle
-//!   reads everything and writes nothing: `set_head`, a write of a
-//!   node-local row and the publication of a section fail in the storage
-//!   session, before anything is changed;
+//!   has the thread's own storage session for everything it reads and
+//!   writes;
 //! * a [`Database`] and everything above it (the contexts) stay on one
 //!   thread, as in the C++ (a `TransactionContext` never migrates).
 //!
@@ -2117,7 +2117,15 @@ impl DatabaseImpl {
             "startRead: database session already active",
         )?;
         if self.read_session.is_none() && self.write_session.is_none() {
-            self.read_session = Some(self.shared.imp.trie.start_read_session());
+            // The calling thread's own reader: this is reached off the
+            // thread that opened the store too (an HTTP thread asking whether
+            // the chain needs its genesis, the socket table being made).
+            self.read_session = Some(
+                self.shared
+                    .imp
+                    .trie
+                    .start_read_session_here()?,
+            );
         }
         self.read_only_revision = Some(self.base_revision.clone());
         Ok(())
