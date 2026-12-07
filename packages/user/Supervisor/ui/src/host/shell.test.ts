@@ -16,7 +16,7 @@ import { packTransaction } from "./transaction";
 describe("which app a channel is the view of", () => {
     it("is the origin's own app when the page names none: every page, the terminal page too", () => {
         expect(viewOf("tokens", undefined)).toEqual({ app: "tokens", shell: undefined });
-        expect(viewOf(SHELL_APP, undefined)).toEqual({ app: SHELL_APP, shell: undefined });
+        expect(viewOf(SHELL_APP, undefined)).toEqual({ app: SHELL_APP, shell: SHELL_APP });
     });
     it("is the app the terminal page names", () => {
         expect(viewOf("cli", "tokens")).toEqual({ app: "tokens", shell: "cli" });

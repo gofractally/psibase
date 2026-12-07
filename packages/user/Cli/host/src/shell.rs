@@ -23,7 +23,7 @@
 use crate::driver::{Question, QuestionKind};
 use crate::events::Connection;
 use crate::screen::{self, Chrome, Grid};
-use psibase_broker::reflect::Reflect;
+use crate::reflect::Reflect;
 use psibase_client_plugin::envelope::{view_address, Envelope, CANCEL, ERROR, HOST, LOGIN, OK, VAULT};
 use psibase_client_plugin::term::{self, Key, Mouse};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -173,8 +173,8 @@ impl Shell {
                 self.open(io, app);
             }
             Some(app) => {
-                self.notice = format!("{app} has no view for a terminal");
                 self.go_home(io);
+                self.notice = format!("{app} has no view for a terminal");
             }
             None => self.go_home(io),
         }
@@ -811,5 +811,348 @@ impl Shell {
             typed: "",
         };
         screen::compose(self.size.0, self.size.1, &chrome, frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use psibase_client_plugin::envelope::NEXT;
+    use psio::pssz::schema_ir::SchemaBuilder;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// The plugin the views of these tests talk to: its interface, for the schema.
+    mod shop {
+        psibase_client_plugin::interface! {
+            pub trait Api = "shop" {
+                fn list(first: u32) -> Vec<String>;
+                fn buy(item: String);
+            }
+        }
+        pub mod events {
+            psibase_client_plugin::interface! {
+                pub trait Api = "shop.events" {
+                    fn notice(text: String);
+                    fn changed(item: String);
+                }
+            }
+        }
+    }
+
+    fn schema() -> Vec<u8> {
+        let mut builder = SchemaBuilder::new();
+        builder.insert_interface::<shop::api::Tag>().unwrap();
+        builder.insert_argument_lists::<shop::api::Tag>().unwrap();
+        builder.insert_interface::<shop::events::api::Tag>().unwrap();
+        builder.insert_argument_lists::<shop::events::api::Tag>().unwrap();
+        psio::to_pssz(&builder.finish())
+    }
+
+    /// Views that keep what they are delivered and send, with the next
+    /// delivery, what they were told to. By the page's number for each.
+    #[derive(Default)]
+    struct Fakes {
+        got: Vec<Vec<Envelope>>,
+        next: Vec<Vec<Envelope>>,
+        trap: Vec<bool>,
+    }
+
+    #[derive(Clone, Default)]
+    struct Io(Rc<RefCell<Fakes>>);
+
+    impl ViewIo for Io {
+        fn deliver(&mut self, member: u32, envelope: &Envelope) -> Result<Vec<Envelope>, String> {
+            let mut fakes = self.0.borrow_mut();
+            let member = member as usize;
+            if fakes.trap[member] {
+                return Err("the module trapped".to_string());
+            }
+            fakes.got[member].push(envelope.clone());
+            Ok(std::mem::take(&mut fakes.next[member]))
+        }
+    }
+
+    impl Io {
+        fn add(&self) -> u32 {
+            let mut fakes = self.0.borrow_mut();
+            fakes.got.push(Vec::new());
+            fakes.next.push(Vec::new());
+            fakes.trap.push(false);
+            fakes.got.len() as u32 - 1
+        }
+        fn got(&self, member: u32) -> Vec<Envelope> {
+            self.0.borrow().got[member as usize].clone()
+        }
+        fn instance(&self, member: u32) -> u64 {
+            self.got(member).iter().find(|e| e.method == LOGIN).map(|e| e.instance).expect("it was started")
+        }
+        /// Sent with the next delivery to `member`.
+        fn will_send(&self, member: u32, to: &str, request: u64, method: &str, body: Vec<u8>) {
+            let envelope = Envelope { instance: self.instance(member), request, to: to.to_string(), method: method.to_string(), body, ..Envelope::default() };
+            self.0.borrow_mut().next[member as usize].push(envelope);
+        }
+        fn replies(&self, member: u32, local: u64) -> Vec<(String, Vec<u8>)> {
+            self.got(member).into_iter().filter(|e| e.in_reply_to == Some(local)).map(|e| (e.method, e.body)).collect()
+        }
+        fn heard(&self, member: u32, method: &str) -> Vec<Envelope> {
+            self.got(member).into_iter().filter(|e| e.in_reply_to.is_none() && e.method == method).collect()
+        }
+    }
+
+    fn frame(text: &str) -> Vec<u8> {
+        let frame = term::Frame { cols: 80, rows: 22, runs: vec![term::Run { x: 0, y: 0, text: text.to_string(), fg: 0, bg: 0, style: 0 }], cursor: None, hits: None };
+        psio::to_pssz(&(frame,))
+    }
+
+    fn key(code: &str) -> Key {
+        Key { code: code.to_string(), ctrl: false, alt: false }
+    }
+
+    fn cmds(shell: &mut Shell) -> Vec<(String, String)> {
+        shell.take_cmds().into_iter().map(|c| (c.c, if c.app.is_empty() { c.method } else { c.app })).collect()
+    }
+
+    /// alice's terminal on a network whose landing page and shop have a
+    /// view; both loaded. (io, shell, www's number, shop's number)
+    fn opened() -> (Io, Shell, u32, u32) {
+        let mut io = Io::default();
+        let mut shell = Shell::new("alice", "net.example", "c0ffee", vec!["alice".into(), "bob".into()], vec!["www".into(), "shop".into()], (80, 24));
+        shell.first(&mut io, None);
+        assert_eq!(cmds(&mut shell), [("load".to_string(), "www".to_string())], "the landing page is asked for first");
+        let www = io.add();
+        shell.loaded(&mut io, "www", www, &schema());
+        shell.open(&mut io, "shop");
+        assert_eq!(cmds(&mut shell), [("load".to_string(), "shop".to_string())]);
+        assert!(shell.grid().to_text().contains("starting…"), "until its view is there, the frame says so");
+        let shop = io.add();
+        shell.loaded(&mut io, "shop", shop, &schema());
+        (io, shell, www, shop)
+    }
+
+    #[test]
+    fn a_view_is_started_with_its_login_and_told_its_region() {
+        let (io, _shell, www, shop) = opened();
+        let login = &io.got(shop)[0];
+        assert_eq!((login.method.as_str(), login.from.as_str(), login.to.as_str()), (LOGIN, HOST, "shop/view"));
+        assert_eq!(psio::from_pssz::<(String, String, String)>(&login.body).unwrap(), ("alice".to_string(), "shop".to_string(), "c0ffee".to_string()));
+        assert_ne!(io.instance(www), io.instance(shop));
+        let resize = &io.heard(shop, "resize")[0];
+        assert_eq!(psio::from_pssz::<(u16, u16)>(&resize.body).unwrap(), (80, 22), "the screen less clpsi's two bars");
+    }
+
+    #[test]
+    fn a_views_request_to_its_own_apps_plugin_leaves_as_json_and_is_answered_under_the_views_own_number() {
+        let (mut io, mut shell, _www, shop) = opened();
+        io.will_send(shop, "shop", 7, "list", psio::to_pssz(&(3u32,)));
+        shell.key(&mut io, key("x"));
+        let out = shell.take_cmds();
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].c.as_str(), out[0].app.as_str(), out[0].method.as_str(), out[0].args.as_str()), ("call", "shop", "list", r#"{"first":3}"#));
+        shell.reply(&mut io, out[0].id, true, r#"["tea","cup"]"#);
+        assert_eq!(io.replies(shop, 7), [(OK.to_string(), psio::to_pssz(&vec!["tea".to_string(), "cup".to_string()]))]);
+        // Answered once: a second answer to the same number is nobody's.
+        shell.reply(&mut io, out[0].id, true, r#"["x"]"#);
+        assert_eq!(io.replies(shop, 7).len(), 1);
+        // A failure is the plugin's own text, packed.
+        io.will_send(shop, "shop", 8, "buy", psio::to_pssz(&("tea".to_string(),)));
+        shell.key(&mut io, key("x"));
+        let out = shell.take_cmds();
+        shell.reply(&mut io, out[0].id, false, "declined: not today");
+        assert_eq!(io.replies(shop, 8), [(ERROR.to_string(), psio::to_pssz(&"declined: not today".to_string()))]);
+        let _ = NEXT;
+    }
+
+    #[test]
+    fn what_is_not_a_views_to_ask_never_leaves_and_is_refused_in_the_brokers_words() {
+        let (mut io, mut shell, _www, shop) = opened();
+        io.will_send(shop, "tokens", 5, "balances", vec![]);
+        io.will_send(shop, "vault", 6, "sign", vec![]);
+        io.will_send(shop, "www", 9, "list", psio::to_pssz(&(1u32,)));
+        io.will_send(shop, "shop", 10, "no_such", vec![]);
+        io.will_send(shop, HOST, 11, "table_get", vec![]);
+        shell.key(&mut io, key("x"));
+        assert!(shell.take_cmds().is_empty(), "nothing was handed to the page");
+        let words = |local: u64| {
+            let replies = io.replies(shop, local);
+            assert_eq!((replies.len(), replies[0].0.as_str()), (1, ERROR), "{local}");
+            psio::from_pssz::<String>(&replies[0].1).unwrap()
+        };
+        assert!(words(5).contains("a view talks only to its own app's plugin"));
+        assert!(words(6).contains("the vault is not a module's to reach"));
+        assert!(words(9).contains("a view talks only to its own app's plugin"), "another app that is open here too");
+        assert!(words(10).contains("no method"), "{}", words(10));
+        assert!(words(11).contains("a view asks the host for nothing but its screen"));
+    }
+
+    #[test]
+    fn a_plugins_event_goes_to_its_apps_view_packed_and_a_notice_of_an_app_behind_is_on_the_bar() {
+        let (mut io, mut shell, www, shop) = opened();
+        shell.event(&mut io, "shop", "changed", r#"{"item":"tea"}"#);
+        let heard = io.heard(shop, "changed");
+        assert_eq!((heard.len(), heard[0].from.as_str(), heard[0].to.as_str()), (1, "shop", "shop/view"));
+        assert_eq!(psio::from_pssz::<(String,)>(&heard[0].body).unwrap().0, "tea");
+        assert!(io.heard(www, "changed").is_empty(), "another app's view hears nothing of it");
+        // In front: no notice. Behind: said on clpsi's bar.
+        shell.event(&mut io, "shop", "notice", r#"{"text":"bob bought tea"}"#);
+        assert!(!shell.grid().to_text().contains("bob bought tea"));
+        shell.key(&mut io, key("F1"));
+        shell.event(&mut io, "shop", "notice", r#"{"text":"bob bought tea"}"#);
+        assert!(shell.grid().to_text().lines().next().unwrap().contains("✉ shop: bob bought tea"));
+        // An event the schema does not know is not delivered.
+        shell.event(&mut io, "shop", "invented", "{}");
+        assert!(io.heard(shop, "invented").is_empty());
+    }
+
+    #[test]
+    fn the_home_key_is_the_clients_and_esc_twice_leaves_a_view_that_does_nothing_with_it() {
+        let (mut io, mut shell, www, shop) = opened();
+        io.will_send(shop, HOST, 0, "frame", frame("the shop"));
+        io.will_send(shop, HOST, 0, "hint", psio::to_pssz(&("b buy".to_string(),)));
+        shell.key(&mut io, key("x"));
+        let text = shell.grid().to_text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].contains("clpsi") && lines[0].contains("shop") && lines[0].contains("alice @ net.example"), "{}", lines[0]);
+        assert_eq!(lines[1], "the shop");
+        assert!(lines[23].contains("b buy") && lines[23].contains("Esc back  F1 or ^G home  Ctrl-C leaves"), "{}", lines[23]);
+        // F1: home, and no view heard the key. F1 again: back.
+        shell.key(&mut io, key("F1"));
+        assert!(io.heard(shop, "key").len() == 1 && io.heard(www, "key").is_empty());
+        assert!(shell.grid().to_text().lines().last().unwrap().contains("F1 back to shop"));
+        shell.key(&mut io, Key { code: "g".into(), ctrl: true, alt: false });
+        assert!(shell.grid().to_text().lines().next().unwrap().contains("shop"));
+        // Esc is the view's; twice with nothing done, the client leaves it.
+        shell.key(&mut io, key("Esc"));
+        assert!(shell.grid().to_text().lines().next().unwrap().contains("shop"));
+        shell.key(&mut io, key("Esc"));
+        assert!(shell.grid().to_text().lines().next().unwrap().contains("www"), "left for the landing page");
+        assert_eq!(io.heard(shop, "key").len(), 3, "the view was sent both");
+    }
+
+    #[test]
+    fn a_press_on_what_a_view_declared_is_that_key_and_a_press_on_the_bar_is_the_clients() {
+        let (mut io, mut shell, www, shop) = opened();
+        let mut drawn = term::Frame { cols: 80, rows: 22, runs: vec![], cursor: None, hits: None };
+        drawn.hits = Some(vec![term::Hit { x: 0, y: 2, cols: 10, rows: 1, key: "row:7".to_string() }]);
+        io.will_send(shop, HOST, 0, "frame", psio::to_pssz(&(drawn,)));
+        shell.key(&mut io, key("x"));
+        // The view's region begins under the bar: its row 2 is the screen's row 3.
+        shell.mouse(&mut io, "down", 4, 3);
+        let keys: Vec<String> = io.heard(shop, "key").iter().map(|e| psio::from_pssz::<(Key,)>(&e.body).unwrap().0.code).collect();
+        assert_eq!(keys, ["x", "row:7"]);
+        shell.mouse(&mut io, "down", 40, 10);
+        assert_eq!(io.heard(shop, "mouse").len(), 1, "anywhere else: a mouse message, in the view's own cells");
+        assert_eq!(psio::from_pssz::<(Mouse,)>(&io.heard(shop, "mouse")[0].body).unwrap().0, Mouse { kind: "down".into(), x: 40, y: 9 });
+        // The bar: `clpsi` is the home key; the account asks for the sign-in.
+        shell.mouse(&mut io, "down", 2, 0);
+        assert!(shell.grid().to_text().lines().next().unwrap().contains("www"));
+        assert!(io.heard(www, "mouse").is_empty() && io.heard(shop, "mouse").len() == 1);
+        shell.take_cmds();
+        let account = screen::bar_regions("www", "alice", "net.example").2.start + 2;
+        shell.mouse(&mut io, "down", account, 0);
+        assert_eq!(cmds(&mut shell), [("sign_in".to_string(), String::new())]);
+    }
+
+    #[test]
+    fn the_clients_services_for_a_view_identity_apps_open_and_the_browsers_rounds() {
+        let (mut io, mut shell, www, _shop) = opened();
+        shell.key(&mut io, key("F1"));
+        io.will_send(www, HOST, 1, "identity", vec![]);
+        io.will_send(www, HOST, 2, "apps", vec![]);
+        io.will_send(www, HOST, 0, "open", psio::to_pssz(&("nothere".to_string(),)));
+        io.will_send(www, HOST, 0, "sign_in", psio::to_pssz(&("shop".to_string(),)));
+        io.will_send(www, HOST, 3, "switch_to", psio::to_pssz(&("mallory".to_string(),)));
+        io.will_send(www, HOST, 0, "switch_to", psio::to_pssz(&("bob".to_string(),)));
+        io.will_send(www, HOST, 0, "sign_out", vec![]);
+        shell.key(&mut io, key("x"));
+        let identity: term::Identity = psio::from_pssz(&io.replies(www, 1)[0].1).unwrap();
+        assert_eq!(identity, term::Identity { user: "alice".into(), network: "net.example".into(), accounts: vec!["alice".into(), "bob".into()] });
+        let apps: Vec<term::AppEntry> = psio::from_pssz(&io.replies(www, 2)[0].1).unwrap();
+        assert_eq!(apps, [term::AppEntry { name: "shop".into(), open: true }], "the landing page is not one of its own cards");
+        assert!(shell.grid().to_text().contains("nothere has no view for a terminal"), "no silent fallback");
+        assert_eq!(io.replies(www, 3)[0].0, ERROR, "an account this browser was never entered as");
+        let done: Vec<(String, String)> = shell.take_cmds().into_iter().map(|c| (c.c, c.app)).collect();
+        assert_eq!(done, [("sign_in".to_string(), "shop".to_string()), ("switch".to_string(), "bob".to_string()), ("sign_out".to_string(), String::new())]);
+    }
+
+    #[test]
+    fn an_app_whose_view_cannot_be_had_is_said_so_where_it_would_be_and_the_way_home_stays() {
+        let mut io = Io::default();
+        let mut shell = Shell::new("alice", "net.example", "c0ffee", vec![], vec!["www".into(), "shop".into()], (80, 24));
+        shell.first(&mut io, Some("shop"));
+        assert_eq!(cmds(&mut shell), [("load".to_string(), "shop".to_string())]);
+        shell.failed(&mut io, "shop", "shop has no view for a terminal");
+        let text = shell.grid().to_text();
+        assert!(text.contains("shop cannot be shown here") && text.contains("shop has no view for a terminal") && text.contains("F1 (or Esc twice): back."), "{text}");
+        shell.key(&mut io, key("F1"));
+        assert_eq!(cmds(&mut shell), [("load".to_string(), "www".to_string())]);
+        // An app that was never listed is not asked for at all.
+        let mut other = Shell::new("alice", "net.example", "c0ffee", vec![], vec!["www".into()], (80, 24));
+        other.first(&mut io, Some("evil"));
+        assert_eq!(cmds(&mut other), [("load".to_string(), "www".to_string())]);
+        assert!(other.grid().to_text().contains("evil has no view for a terminal"));
+    }
+
+    #[test]
+    fn a_view_that_traps_is_stopped_and_said_and_the_others_go_on() {
+        let (mut io, mut shell, www, shop) = opened();
+        io.0.borrow_mut().trap[shop as usize] = true;
+        shell.key(&mut io, key("x"));
+        assert!(shell.grid().to_text().contains("shop stopped"));
+        shell.event(&mut io, "shop", "changed", r#"{"item":"tea"}"#);
+        shell.key(&mut io, key("F1"));
+        shell.key(&mut io, key("j"));
+        assert_eq!(io.heard(www, "key").len(), 1);
+    }
+
+    #[test]
+    fn the_landing_pages_quit_and_ctrl_c_end_the_session_and_another_user_starts_the_page_again() {
+        let (mut io, mut shell, www, _shop) = opened();
+        shell.key(&mut io, key("F1"));
+        io.will_send(www, HOST, 0, "quit", vec![]);
+        shell.key(&mut io, key("q"));
+        assert_eq!(cmds(&mut shell), [("quit".to_string(), String::new())]);
+        let (mut io, mut shell, _, _) = opened();
+        shell.key(&mut io, Key { code: "c".into(), ctrl: true, alt: false });
+        assert_eq!(cmds(&mut shell), [("quit".to_string(), String::new())]);
+        let (_io, mut shell, _, _) = opened();
+        shell.state("shop", "starting", "", "");
+        shell.state("shop", "live", "", "alice");
+        assert!(shell.take_cmds().is_empty());
+        assert!(shell.grid().to_text().lines().next().unwrap().contains("● live"));
+        shell.state("shop", "live", "", "bob");
+        assert_eq!(cmds(&mut shell), [("reload".to_string(), String::new())]);
+    }
+
+    #[test]
+    fn a_file_is_asked_for_by_the_clients_own_question_and_chosen_only_on_the_users_key() {
+        let (mut io, mut shell, _www, shop) = opened();
+        // A plugin's `pick_files`, by the page's number for it.
+        assert!(shell.ask_for_files("shop", 900, true));
+        let text = shell.grid().to_text();
+        assert!(text.contains("clpsi asks, for the app shop") && text.contains("shop asks for files of yours") && text.contains("▶ 1. Choose files"), "{text}");
+        assert!(shell.grid().reserved_map().contains('#'), "in the client's own colour");
+        assert!(!shell.ask_for_files("shop", 901, true), "one question at a time");
+        // Keys go to the question and to no view while it is open.
+        shell.key(&mut io, key("x"));
+        assert_eq!(io.heard(shop, "key").len(), 0);
+        assert!(shell.take_cmds().is_empty(), "no chooser before the user says so");
+        shell.key(&mut io, key("Enter"));
+        let out = shell.take_cmds();
+        assert_eq!((out[0].c.as_str(), out[0].id, out[0].args.as_str()), ("choose", 900, "many"));
+        // Esc: nothing is chosen.
+        assert!(shell.ask_for_files("shop", 902, false));
+        shell.key(&mut io, key("Esc"));
+        let out = shell.take_cmds();
+        assert_eq!((out[0].c.as_str(), out[0].id), ("chosen_none", 902));
+        // A view's own `term.file`: answered with the bytes of what the user chose, or a refusal.
+        io.will_send(shop, HOST, 4, "file", psio::to_pssz(&("/etc/passwd".to_string(),)));
+        shell.key(&mut io, key("x"));
+        assert!(shell.grid().to_text().contains("shop asks for a file of yours"));
+        shell.key(&mut io, key("Enter"));
+        let out = shell.take_cmds();
+        assert_eq!((out[0].c.as_str(), out[0].args.as_str()), ("choose", "one"), "the path a view said is not read: the user chooses");
+        shell.file(&mut io, out[0].id, Ok(b"icon".to_vec()));
+        assert_eq!(io.replies(shop, 4), [(OK.to_string(), psio::to_pssz(&b"icon".to_vec()))]);
     }
 }

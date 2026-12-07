@@ -124,10 +124,10 @@ impl Host {
 
 #[test]
 fn every_candidate_installed_is_listed_in_order_with_its_name_and_line() {
-    let mut host = Host::start("alice", &["ipfs", "favor", "exchange", "contacts", "profiles", "tokens"]);
+    let mut host = Host::start("alice", &["ipfs", "favor", "exchange", "contacts", "profiles", "cli", "tokens"]);
     let apps = host.apps();
-    assert_eq!(apps.iter().map(|a| a.app.as_str()).collect::<Vec<_>>(), ["ipfs", "favor", "exchange", "contacts", "profiles"]);
-    assert_eq!(apps.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Files", "Favor", "Exchange", "Contacts", "Profile"]);
+    assert_eq!(apps.iter().map(|a| a.app.as_str()).collect::<Vec<_>>(), ["ipfs", "favor", "exchange", "contacts", "profiles", "cli"]);
+    assert_eq!(apps.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Files", "Favor", "Exchange", "Contacts", "Profile", "Terminal"]);
     for app in &apps {
         assert!(!app.about.is_empty() && !app.about.contains('\n'), "{}: one line saying what it is", app.app);
     }

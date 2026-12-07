@@ -1,0 +1,244 @@
+// The web terminal: `clpsi` in a page (gofractally/psibase#2439).
+//
+// What is here is what a terminal is to clpsi: a screen to write to, keys
+// and a pointer to hear, and the things only this place has: the
+// supervisor's frame (through which every view reaches its own app's
+// plugin, and which alone holds the session and has transactions signed),
+// the browser's rounds of signing in, and the browser's file chooser.
+// Everything a person sees is composed by `cli-host.wasm`, which is
+// clpsi's own screen code; every app's screen is drawn by that app's own
+// `/cli.view.wasm`, the file clpsi runs.
+import { account } from "@psibase/common-lib/account";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+
+import { Files, type FromChooser } from "./files";
+import { cellAt, keyOf, keysOfText } from "./keys";
+import { type Channel, connect, rootHost } from "./link";
+import { startModule, toHex } from "./module";
+import { type Cmd, type Input, startShell } from "./shell";
+
+/** The apps whose sites are asked for a terminal view (clpsi's own list, rust/clpsi/src/apps.rs `candidates`, and the two apps since). */
+const CANDIDATES = ["www", "tokens", "profiles", "symbol", "vserver", "nft", "sites", "exchange", "contacts", "ipfs"];
+/** Numbers for the host's questions about files, apart from the shell's own. */
+const HOST_ASK = 1 << 30;
+
+const log = (line: string) => console.debug(`cli: ${line}`);
+
+const start = async () => {
+    const container = document.getElementById("terminal")!;
+    const term = new Terminal({
+        fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace',
+        fontSize: 14,
+        cursorBlink: true,
+        disableStdin: true,
+        scrollback: 0,
+        allowProposedApi: true,
+        theme: { background: "#101014" },
+    });
+    term.open(container);
+    try {
+        term.loadAddon(new WebglAddon());
+    } catch (e) {
+        // A browser without WebGL draws with the terminal's own renderer.
+        log(`no WebGL here: ${String((e as Error)?.message ?? e)}`);
+    }
+    // How many cells fit: from the size the terminal itself gives a cell.
+    const cell = () => {
+        const dims = (term as unknown as { _core: { _renderService: { dimensions: { css: { cell: { width: number; height: number } } } } } })._core._renderService.dimensions.css.cell;
+        return dims.width > 0 && dims.height > 0 ? dims : { width: 8.4, height: 17 };
+    };
+    const fit = () => {
+        const { width, height } = cell();
+        const cols = Math.max(20, Math.floor((container.clientWidth - 12) / width));
+        const rows = Math.max(5, Math.floor((container.clientHeight - 12) / height));
+        if (cols !== term.cols || rows !== term.rows) term.resize(cols, rows);
+        return { cols, rows };
+    };
+    fit();
+    term.write("\x1b[?25l\x1b[2;3Hstarting…");
+
+    // For a test, and for anybody who wants the screen as text: what the terminal shows now.
+    const shown = () => {
+        const lines: string[] = [];
+        const buffer = term.buffer.active;
+        for (let y = 0; y < term.rows; ++y) lines.push(buffer.getLine(y)?.translateToString(true) ?? "");
+        return lines.join("\n");
+    };
+    const hooks = { text: shown, ready: false, views: {} as Record<string, string>, flushed: Promise.resolve() };
+    (window as unknown as { __cli: typeof hooks }).__cli = hooks;
+
+    const [who, link, wasm] = await Promise.all([
+        account.ready,
+        connect().catch((e) => e as Error),
+        fetch("/cli-host.wasm").then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`cli-host.wasm: ${r.status}`)))),
+    ]);
+    // Nobody is signed in to this app, and the browser is signed in to the network: entered with no question (the page loads again).
+    if (who === null) account.enterQuietly();
+    if (link instanceof Error) {
+        term.write(`\x1b[2J\x1b[2;3H\x1b[38;2;255;135;0mclpsi: ${link.message}.\x1b[0m`);
+        return;
+    }
+    const user = who ?? "";
+    const shell = await startShell(wasm, log);
+
+    const chain = await fetch("/common/chainid").then((r) => (r.ok ? r.text() : "")).then((t) => t.trim().replace(/^"|"$/g, ""), () => "");
+    // The terminal page's own channel: the frame's own answers, and which apps have a view.
+    const own = link.open(undefined, {});
+    const [accounts, views] = await Promise.all([
+        own.ask("accounts").then((a) => (Array.isArray(a?.accounts) ? (a.accounts as unknown[]).filter((n): n is string => typeof n === "string") : [])),
+        own.ask("views", { apps: CANDIDATES }).then((a) => (Array.isArray(a?.apps) ? (a.apps as string[]) : [])),
+    ]);
+
+    const channels = new Map<string, Channel>();
+    const files = new Files((name, parts) => {
+        const url = URL.createObjectURL(new Blob(parts as BlobPart[]));
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    });
+    /** The host's questions about files that the user has not answered yet: the channel to answer on, by the shell's number. */
+    const picks = new Map<number, { channel: Channel; id: number }>();
+
+    const feed = (event: Input) => {
+        const outcome = shell.input(event);
+        if (outcome.ansi) hooks.flushed = new Promise((done) => term.write(outcome.ansi, done));
+        for (const cmd of outcome.cmds) run(cmd);
+    };
+
+    const chooser = (id: number, many: boolean) => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.id = "file-chooser";
+        input.multiple = many;
+        const done = (list: FromChooser[]) => {
+            input.remove();
+            const pick = picks.get(id);
+            if (pick) {
+                picks.delete(id);
+                return pick.channel.answer(pick.id, true, JSON.stringify(files.add(list)));
+            }
+            // A view's own request for one file's bytes (`term.file`).
+            const file = list[0];
+            if (!file) return feed({ t: "file", id, ok: false, text: "declined: no file was chosen" });
+            void file
+                .slice(0, file.size)
+                .arrayBuffer()
+                .then(
+                    (bytes) => feed({ t: "file", id, ok: true, text: toHex(new Uint8Array(bytes)) }),
+                    (e) => feed({ t: "file", id, ok: false, text: `host: the file could not be read: ${String((e as Error)?.message ?? e)}` }),
+                );
+        };
+        input.addEventListener("change", () => done([...(input.files ?? [])]));
+        input.addEventListener("cancel", () => done([]));
+        document.body.appendChild(input);
+        // (A test puts its files here instead of the chooser a person would see.)
+        (window as unknown as { __cliChooser?: HTMLInputElement }).__cliChooser = input;
+        input.click();
+    };
+
+    const load = (app: string) => {
+        let channel = channels.get(app);
+        if (!channel) {
+            channel = link.open(app, {
+                state: (s) => feed({ t: "state", app, kind: s.status, text: s.reason, user: s.user }),
+                reply: (id, ok, text) => feed({ t: "reply", id, ok, text }),
+                event: (name, json) => feed({ t: "event", app, name, text: json }),
+                present: (route, request) => feed({ t: "present", app, name: route, text: request }),
+                ask: (id, method, json) => {
+                    const mine = channels.get(app)!;
+                    const args = JSON.parse(json);
+                    if (method === "pick_files") {
+                        const local = HOST_ASK + id;
+                        picks.set(local, { channel: mine, id });
+                        return feed({ t: "pick", app, id: local, ok: args.multiple === true });
+                    }
+                    if (method === "save_file") return mine.answer(id, true, JSON.stringify([files.keep(String(args.name ?? ""))]));
+                    void files.serve(method, args).then(
+                        (answer) => mine.answer(id, true, answer),
+                        (e) => mine.answer(id, false, String((e as Error)?.message ?? e)),
+                    );
+                },
+            });
+            channels.set(app, channel);
+        }
+        void channel.ask("view-module").then(async (answer) => {
+            if (!answer || answer.ok !== true) return feed({ t: "failed", app, text: String(answer?.message ?? "the network's supervisor did not answer") });
+            try {
+                const bytes = answer.wasm as Uint8Array;
+                // Which file this is: what a test compares with the file clpsi loads.
+                hooks.views[app] = toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource)));
+                const view = await startModule(`${app}/view`, bytes, (line) => log(`[${app}/view] ${line}`));
+                feed({ t: "loaded", app, member: shell.add(view), text: toHex(answer.schema as Uint8Array) });
+            } catch (e) {
+                feed({ t: "failed", app, text: String((e as Error)?.message ?? e) });
+            }
+        });
+    };
+
+    const run = (cmd: Cmd) => {
+        switch (cmd.c) {
+            case "load":
+                return load(cmd.app);
+            case "call":
+                return channels.get(cmd.app)?.call(cmd.id, cmd.method, cmd.args);
+            case "choose":
+                return chooser(cmd.id, cmd.args === "many");
+            case "chosen_none": {
+                const pick = picks.get(cmd.id);
+                picks.delete(cmd.id);
+                return pick?.channel.answer(pick.id, true, "[]");
+            }
+            case "sign_in":
+                return void account.signIn({ path: cmd.app ? `/?open=${encodeURIComponent(cmd.app)}` : "/" });
+            case "switch":
+                return void account.switchTo(cmd.app);
+            case "sign_out":
+                return void account.signOut();
+            case "quit":
+                return window.location.assign(`${window.location.protocol}//${rootHost()}/`);
+            case "reload": {
+                // Who is signed in changed elsewhere: once, and not over and over.
+                const at = Number(sessionStorage.getItem("cli.reloaded") ?? 0);
+                if (Date.now() - at < 15_000) return log("the supervisor and this page do not agree on who is signed in");
+                sessionStorage.setItem("cli.reloaded", String(Date.now()));
+                return window.location.reload();
+            }
+            default:
+                return log(`an unknown command: ${cmd.c}`);
+        }
+    };
+
+    const size = fit();
+    const first = new URLSearchParams(window.location.search).get("open") ?? "";
+    feed({ t: "start", user, network: rootHost(), chain, accounts, apps: views, app: first, ...size });
+    hooks.ready = true;
+
+    new ResizeObserver(() => feed({ t: "resize", ...fit() })).observe(container);
+
+    document.addEventListener("keydown", (event) => {
+        const key = keyOf(event);
+        if (!key) return;
+        // Copying what is selected stays the browser's.
+        if (key.ctrl && key.code === "c" && term.hasSelection()) return;
+        event.preventDefault();
+        feed({ t: "key", ...key });
+    });
+    document.addEventListener("paste", (event) => {
+        for (const key of keysOfText(event.clipboardData?.getData("text") ?? "")) feed({ t: "key", ...key });
+    });
+    const pointer = (kind: string) => (event: MouseEvent) => {
+        const screen = container.querySelector(".xterm-screen");
+        const at = screen && cellAt(screen.getBoundingClientRect(), term.cols, term.rows, event.clientX, event.clientY);
+        if (at) feed({ t: "mouse", kind, ...at });
+    };
+    container.addEventListener("mousedown", pointer("down"));
+    container.addEventListener("mouseup", pointer("up"));
+    container.addEventListener("wheel", (event) => pointer(event.deltaY < 0 ? "scroll-up" : "scroll-down")(event), { passive: true });
+    term.focus();
+};
+
+void start();

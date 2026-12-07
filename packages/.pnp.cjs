@@ -31,6 +31,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:user/BtcWallet/ui"\
     },\
     {\
+      "name": "@psibase/cli-ui",\
+      "reference": "workspace:user/Cli/ui"\
+    },\
+    {\
       "name": "@psibase/common-lib",\
       "reference": "workspace:user/CommonApi/common/packages/common-lib"\
     },\
@@ -104,6 +108,7 @@ const RAW_RUNTIME_STATE =
   "pnpZipBackend": "libzip",\
   "fallbackExclusionList": [\
     ["@psibase/btcwallet-ui", ["workspace:user/BtcWallet/ui"]],\
+    ["@psibase/cli-ui", ["workspace:user/Cli/ui"]],\
     ["@psibase/common-lib", ["workspace:user/CommonApi/common/packages/common-lib"]],\
     ["@psibase/config-ui", ["workspace:user/Config/ui"]],\
     ["@psibase/contacts-ui", ["workspace:user/Contacts/ui"]],\
@@ -3001,6 +3006,22 @@ const RAW_RUNTIME_STATE =
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["vitest", "virtual:aa1347aedddc77a0522f7ec3425f394508a635d93b8aa178a717fd7a3271ec1e0ce5e0fea911f79c68efe0fa0d31ffad8a54a516e619c8e62e0ae6ffec600aad#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/cli-ui", [\
+      ["workspace:user/Cli/ui", {\
+        "packageLocation": "./user/Cli/ui/",\
+        "packageDependencies": [\
+          ["@psibase/cli-ui", "workspace:user/Cli/ui"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@xterm/addon-webgl", "virtual:646f3a5b74683b4be4ccaf045be0e56d7dca93df32b5de04512d3826ff0a2f9285a6a9fd462f48a0a7674977b64eb7913b8224b602655c8ad89111a5b65a9f74#npm:0.18.0"],\
+          ["@xterm/xterm", "npm:5.5.0"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:aa1347aedddc77a0522f7ec3425f394508a635d93b8aa178a717fd7a3271ec1e0ce5e0fea911f79c68efe0fa0d31ffad8a54a516e619c8e62e0ae6ffec600aad#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -8586,6 +8607,37 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "../.caches/yarn/@vue-shared-npm-3.5.38-4e5f3611c3-42c6b2118d.zip/node_modules/@vue/shared/",\
         "packageDependencies": [\
           ["@vue/shared", "npm:3.5.38"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@xterm/addon-webgl", [\
+      ["npm:0.18.0", {\
+        "packageLocation": "../.caches/yarn/@xterm-addon-webgl-npm-0.18.0-e1e8fe52ff-682a3f5f12.zip/node_modules/@xterm/addon-webgl/",\
+        "packageDependencies": [\
+          ["@xterm/addon-webgl", "npm:0.18.0"]\
+        ],\
+        "linkType": "SOFT"\
+      }],\
+      ["virtual:646f3a5b74683b4be4ccaf045be0e56d7dca93df32b5de04512d3826ff0a2f9285a6a9fd462f48a0a7674977b64eb7913b8224b602655c8ad89111a5b65a9f74#npm:0.18.0", {\
+        "packageLocation": "./.yarn/__virtual__/@xterm-addon-webgl-virtual-cd7cd9d76b/2/.caches/yarn/@xterm-addon-webgl-npm-0.18.0-e1e8fe52ff-682a3f5f12.zip/node_modules/@xterm/addon-webgl/",\
+        "packageDependencies": [\
+          ["@types/xterm__xterm", null],\
+          ["@xterm/addon-webgl", "virtual:646f3a5b74683b4be4ccaf045be0e56d7dca93df32b5de04512d3826ff0a2f9285a6a9fd462f48a0a7674977b64eb7913b8224b602655c8ad89111a5b65a9f74#npm:0.18.0"],\
+          ["@xterm/xterm", "npm:5.5.0"]\
+        ],\
+        "packagePeers": [\
+          "@types/xterm__xterm",\
+          "@xterm/xterm"\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@xterm/xterm", [\
+      ["npm:5.5.0", {\
+        "packageLocation": "../.caches/yarn/@xterm-xterm-npm-5.5.0-106735eff7-358801feec.zip/node_modules/@xterm/xterm/",\
+        "packageDependencies": [\
+          ["@xterm/xterm", "npm:5.5.0"]\
         ],\
         "linkType": "HARD"\
       }]\

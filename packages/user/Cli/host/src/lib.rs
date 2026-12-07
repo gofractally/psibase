@@ -17,7 +17,7 @@
 //!
 //! A view's request to its app's plugin leaves here as JSON (the page's
 //! frame of the supervisor takes JSON, as from any page) and its answer
-//! comes back as JSON: [`psibase_broker::reflect`] converts by the plugin's
+//! comes back as JSON: [`reflect`] converts by the plugin's
 //! own schema, the same code the broker converts with.
 //!
 //! No key, no token and no session is here or in the page: who is signed
@@ -77,6 +77,15 @@ pub mod events {
 
 #[path = "../../../../../rust/clpsi/src/screen.rs"]
 pub mod screen;
+
+/// `rust/psibase_broker/src/reflect.rs` ITSELF: a module's schema read
+/// back, JSON to packed and back; the code the broker converts with. By
+/// path and not as the crate: built for wasm32, that crate IS
+/// `supervisor.wasm` (the whole broker behind its C interface, whose
+/// exports would be this module's too).
+#[path = "../../../../../rust/psibase_broker/src/reflect.rs"]
+#[allow(dead_code)]
+pub mod reflect;
 
 pub mod paint;
 pub mod shell;

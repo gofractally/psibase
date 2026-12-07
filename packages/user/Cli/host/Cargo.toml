@@ -11,8 +11,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 psio.workspace = true
-# Only `reflect` is used (a module's schema read back: JSON to packed and
-# back); the broker itself runs in the supervisor, as for every page.
-psibase_broker = { path = "../../../../rust/psibase_broker" }
+# For `reflect` (rust/psibase_broker/src/reflect.rs, included by path: see
+# src/lib.rs).
+anyhow = "1"
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 unicode-width = "0.2"

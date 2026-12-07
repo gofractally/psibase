@@ -36,6 +36,11 @@
 //     the pinned fuel prefix, nothing else. No standing permission, no
 //     evidence, and never an action of an account-control service
 //     (consent.ts DENYLIST): those stay with their own apps' pages.
+//   - It is given, on such a channel, the app's terminal view file
+//     (`/cli.view.wasm` of the app's own site, fetched by the host as the
+//     user, as the app's client plugin is) and the plugin's schema (its
+//     interface: what the page converts a view's packed messages by).
+//     Both are what the app publishes; neither is the user's data.
 //   - The user's own files (`pick_files` and the calls that go with it)
 //     are served to a plugin only for such a channel: the page shows the
 //     browser's chooser, after its own question (host.ts, FILES).
@@ -56,7 +61,9 @@ const isApp = (name: unknown): name is string => typeof name === "string" && nam
  * be an app's.
  */
 export const viewOf = (originApp: string, named: unknown): { app: string; shell: string | undefined } | undefined => {
-    if (named === undefined) return { app: originApp, shell: undefined };
+    // (The terminal page's channel that names no view is still the terminal page's: the frame's own answers,
+    // and which apps have a terminal view, are asked on it. No plugin's transaction is ever signed for it.)
+    if (named === undefined) return { app: originApp, shell: originApp === SHELL_APP ? SHELL_APP : undefined };
     if (originApp !== SHELL_APP || !isApp(named)) return undefined;
     return { app: named, shell: SHELL_APP };
 };

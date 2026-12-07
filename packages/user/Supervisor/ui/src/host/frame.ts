@@ -492,6 +492,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             if (page.channel.shell !== undefined) page.host?.answered(page.channel, request.id, request.ok, request.json);
             return;
         }
+        if (request.action === "view-module" || request.action === "views") {
+            // THE TERMINAL PAGE'S (./shell.ts): asked of the host only for a channel this frame made as that page's.
+            if (page.channel.shell === undefined || !page.host)
+                return post(request.action === "views" ? { kind: "views", id: request.id, apps: [] } : { kind: "view-module", id: request.id, ok: false, message: "only the network's terminal page runs an app's terminal view" });
+            if (request.action === "views") page.host.views(page.channel, request.id, request.apps);
+            else page.host.viewModule(page.channel, request.id);
+            return;
+        }
         if (request.action === "network-name") {
             if (page.host) page.host.networkName(page.channel, request.id);
             else post({ kind: "network-name", id: request.id, ok: false, message: "the host could not start" });

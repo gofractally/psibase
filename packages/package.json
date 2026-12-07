@@ -23,6 +23,7 @@
             "user/Contacts/ui",
             "user/Profiles/ui",
             "user/Www/ui",
+            "user/Cli/ui",
             "user/Vault/ui",
             "user/BtcWallet/ui",
             "user/Identity/ui",

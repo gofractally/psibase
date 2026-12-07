@@ -75,7 +75,15 @@ export type Payload =
      * which answers with a `host-answer` of the same `id`. `method` is the host's own word for what it asks
      * and `json` its arguments; nothing in either is a plugin's text except a chooser's title.
      */
-    | { kind: "host-ask"; id: number; method: string; json: string };
+    | { kind: "host-ask"; id: number; method: string; json: string }
+    /**
+     * For the network's terminal page only (./shell.ts): the channel's app's terminal view file and its client
+     * plugin's packed schema; or why there is none.
+     */
+    | { kind: "view-module"; id: number; ok: true; wasm: Uint8Array; schema: Uint8Array }
+    | { kind: "view-module"; id: number; ok: false; message: string }
+    /** For the terminal page's own channel: which of the apps it named have a terminal view. */
+    | { kind: "views"; id: number; apps: string[] };
 
 /**
  * The names of the host's OWN events to a page begin with this. A plugin's
@@ -175,6 +183,8 @@ export type HostDeps = {
     broker(): Promise<WebAssembly.Module>;
     /** The app's `/client-plugin.wasm`; nothing if it has none. */
     loadPlugin(app: string): Promise<WebAssembly.Module | Response | undefined>;
+    /** The app's `/cli.view.wasm`, as the user (as its plugin is fetched); nothing if its site has none. Only asked for the terminal page. */
+    loadView?(app: string): Promise<Uint8Array | undefined>;
     /**
      * POSTs `body` to the app's query endpoint as the user: the answer's bytes. Rejects with a failure's text.
      * `atLeast` (here and below): the block the answer should be of or later, sent as `Psibase-At-Least-Block`
@@ -482,6 +492,7 @@ export class ClientHost {
                 if (!source) return false;
                 const module = source instanceof WebAssembly.Module ? source : await compilePlugin(app, source);
                 const running = await startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now);
+                this.schemas.set(app, running.schema());
                 this.process(this.broker!.addPlugin(app, running, this.deps.now()));
                 // A plugin that subscribed last time and has not by now no longer does: forgotten.
                 void habit.then((subscribed) => {
@@ -908,6 +919,51 @@ export class ClientHost {
                 // that a plugin written for a newer host falls back instead of failing.
                 return call.notification || this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
         }
+    }
+
+    /** Each started plugin's packed schema, as its `schema` export gave it. */
+    private schemas = new Map<string, Uint8Array>();
+    private viewFiles = new Map<string, Promise<Uint8Array | undefined>>();
+
+    /** `app`'s terminal view file, fetched once; undefined: its site has none (or what it answers is no wasm module). */
+    private viewFile(app: string): Promise<Uint8Array | undefined> {
+        if (!validApp(app) || !this.deps.loadView) return Promise.resolve(undefined);
+        let file = this.viewFiles.get(app);
+        if (!file) {
+            file = this.deps.loadView(app).then((bytes) => (bytes && bytes.length >= 8 && bytes[0] === 0 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d ? bytes : undefined));
+            this.viewFiles.set(app, file);
+            // What could not be asked is asked again the next time.
+            file.catch(() => this.viewFiles.delete(app));
+        }
+        return file;
+    }
+
+    /**
+     * FOR THE NETWORK'S TERMINAL PAGE ONLY (./shell.ts): the terminal view of the app the channel is the view
+     * of, and that app's plugin's schema. Any other page is told there is none for it.
+     */
+    viewModule(channel: Channel, id: number) {
+        const no = (message: string) => channel.send({ kind: "view-module", id, ok: false, message });
+        if (channel.shell === undefined || channel.app === channel.shell) return no("only the network's terminal page runs an app's terminal view");
+        const app = channel.app;
+        void Promise.all([this.plugin(app), this.viewFile(app)]).then(
+            ([there, wasm]) => {
+                const schema = this.schemas.get(app);
+                if (!wasm) return no(`${app} has no view for a terminal`);
+                if (!there || !schema) return no(`${app} has no client plugin`);
+                channel.send({ kind: "view-module", id, ok: true, wasm, schema });
+            },
+            (e) => no(String((e as Error)?.message ?? e)),
+        );
+    }
+
+    /** FOR THE TERMINAL PAGE'S OWN CHANNEL: which of `apps` (at most 32 names) have a terminal view. No plugin is started to learn it. */
+    views(channel: Channel, id: number, apps: string[]) {
+        if (channel.shell === undefined) return channel.send({ kind: "views", id, apps: [] });
+        const asked = apps.filter((app) => typeof app === "string" && validApp(app)).slice(0, 32);
+        void Promise.all(asked.map((app) => this.viewFile(app).then((file) => !!file, () => false))).then((has) =>
+            channel.send({ kind: "views", id, apps: asked.filter((_, i) => has[i]) }),
+        );
     }
 
     /** What the user chose in the terminal page's chooser, by the handle a plugin was given (see FILES). */

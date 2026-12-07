@@ -112,6 +112,14 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             }
             throw new Error(failure("refused", `the node did not give ${app}'s client plugin (${res.status})`));
         },
+        loadView: async (app) => {
+            // The app's terminal view, for the network's terminal page: the app's own site's file, asked
+            // for as the user, as its client plugin is above. "Not there" is the only "it has none".
+            const res = await fetch(env.sibling(app, "/cli.view.wasm"), { headers: authorized() });
+            if (res.ok) return new Uint8Array(await res.arrayBuffer());
+            if (res.status === 404) return undefined;
+            throw new Error(failure("refused", `the node did not give ${app}'s terminal view (${res.status})`));
+        },
         query: async (app, contentType, body, atLeast) => (await post(app, contentType, body, true, atLeast)).body,
         read: (app, contentType, body, atLeast) => post(app, contentType, body, true, atLeast),
         // The host's own question (the network's name): a refusal of it fails that question and
