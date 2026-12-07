@@ -488,6 +488,14 @@ endforeach()
 # beside the app's client plugin, where the Contacts package takes its
 # site's files from.
 set(CONTACTS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Contacts/client-plugin/dist/cli.view.wasm)
+# The landing page's client plugin and terminal view (`www`'s
+# `/client-plugin.wasm` and `/cli.view.wasm`): neither has a chain crate in
+# it, so both are plain wasm32-unknown-unknown modules. The Www package
+# takes them from Www/client-plugin/dist (gofractally/psibase#2438: the
+# page's apps section is a view of the plugin).
+set(WWW_CLIENT_DIST ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Www/client-plugin/dist)
+set(WWW_CLIENT_PLUGIN_FILE ${WWW_CLIENT_DIST}/client-plugin.wasm)
+set(WWW_CLI_VIEW_FILE ${WWW_CLIENT_DIST}/cli.view.wasm)
 ExternalProject_Add(ClientPlugins
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
     CONFIGURE_COMMAND   ""
@@ -495,7 +503,11 @@ ExternalProject_Add(ClientPlugins
     ${CLIENT_PLUGIN_COPIES}
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p contacts-cli-view
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/contacts_cli_view.wasm ${CONTACTS_CLI_VIEW_FILE}
-    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE}
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p www-client-plugin -p www-cli-view
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${WWW_CLIENT_DIST}
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/www_client_plugin.wasm ${WWW_CLIENT_PLUGIN_FILE}
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/www_cli_view.wasm ${WWW_CLI_VIEW_FILE}
+    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE}
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -812,16 +824,14 @@ cargo_psibase_package(
     DEPENDS ${Profiles_js_DEP} ClientPlugins
 )
 
-# The contacts app (gofractally/psibase#2436): its client plugin and its
-# terminal view, served from the account `contacts`; the page is not built
-# yet (packages/user/Contacts/ui/MOCK.md). Built and listed in the package
-# index, so `psibase install Contacts` finds it; it is in none of the
-# default packages a chain boots with.
+# The contacts app (gofractally/psibase#2436): its page (a view of its
+# client plugin, as packages/user/Contacts/ui/MOCK.md draws it), its client
+# plugin and its terminal view, served from the account `contacts`.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Contacts.psi
     PATH packages/user/Contacts
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
+    DEPENDS ${Contacts_js_DEP} ClientPlugins
 )
 
 cargo_psibase_package(
@@ -1173,7 +1183,7 @@ psibase_package(
 )
 
 # The network's home, served at www.<root>: static files only (no
-# service, no plugin). `www` is one of the reserved names; installing this
+# service), with its client plugin and its terminal view among them. `www` is one of the reserved names; installing this
 # package takes the account over from ReservedNames (same installer). The
 # bare network name leads here (the http service's default front page) and
 # this package's postinstall sets the network's name in Branding.
@@ -1184,9 +1194,11 @@ psibase_package(
     DESCRIPTION "The network's home page: your installed apps, live"
     SERVICE www
         DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Www/ui/dist/*  /
+        DATA ${WWW_CLIENT_PLUGIN_FILE} /client-plugin.wasm
+        DATA ${WWW_CLI_VIEW_FILE} /cli.view.wasm
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Www/postinstall.json
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
-    DEPENDS ${Www_js_DEP}
+    DEPENDS ${Www_js_DEP} ClientPlugins ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE}
 )
 
 # The key vault, served at vault.<root> (gofractally/psibase#2334): the
@@ -1752,8 +1764,11 @@ psibase_package(
     NAME DevDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with development-only apps, insecure authentication, and no governance."
-    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config CpuLimit Credentials Db
-                    Docs DiffAdjust Evaluations Events Explorer Host HostLoginPrompt HttpServer Identity Invite Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
+    # The apps the landing page shows someone signed in (gofractally/psibase#2438)
+    # are here and in no production set: Ipfs (Files), Favor, Exchange,
+    # Contacts, Profiles.
+    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config Contacts CpuLimit Credentials Db
+                    Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Genesis
 )
 

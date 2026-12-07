@@ -449,6 +449,31 @@
                 flex: 1;
                 font-size: 13.5px;
             }
+            /* the network's apps: a tile is a card that is one link (APPS-MOCK.md) */
+            a.tile {
+                color: inherit;
+                text-decoration: none;
+                min-height: 0;
+                gap: 12px;
+            }
+            a.tile:hover {
+                border-color: var(--accent);
+            }
+            a.tile:focus-visible {
+                outline: 2px solid var(--accent);
+                outline-offset: 2px;
+            }
+            .tile .about {
+                flex: 1;
+                font-size: 13.5px;
+                color: var(--muted);
+            }
+            .tile-open {
+                align-self: flex-end;
+                font-size: 13.5px;
+                font-weight: 600;
+                color: var(--accent);
+            }
             .card-foot {
                 display: flex;
                 gap: 8px;
@@ -1817,6 +1842,18 @@
 
         <main class="wrap">
             <div class="col">
+                <!--
+                    The apps of this network, for someone signed in
+                    (gofractally/psibase#2438, APPS-MOCK.md). Which tiles
+                    there are is what the page's client plugin answers
+                    (src/apps.ts): none is written here, and until it has
+                    answered with at least one there is no section.
+                -->
+                <section aria-labelledby="h-network-apps" id="network-apps" hidden>
+                    <h2 id="h-network-apps">Apps on this network</h2>
+                    <div class="grid" data-network-apps></div>
+                </section>
+
                 <section aria-labelledby="h-apps">
                     <h2 id="h-apps">Your apps</h2>
                     <div class="grid" id="apps" aria-busy="true">

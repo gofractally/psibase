@@ -14,3 +14,4 @@ doctest = false
 psio.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 www-client-api = { path = "api", version = "0.29.0" }
+serde_json.workspace = true

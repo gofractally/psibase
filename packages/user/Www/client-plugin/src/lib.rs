@@ -17,10 +17,18 @@
 //! no other time (and all of them once, when the view says which apps
 //! there are). It says `cards_changed` to its view when a card differs.
 //! Nothing here polls.
+//!
+//! Which of the network's apps are installed here (`apps`,
+//! gofractally/psibase#2438) is asked of the network, once in a session:
+//! `www` is a site with no service of its own, so a query of `www` is
+//! answered by the service that serves its site (`sites`), and that one
+//! says whether an account's site has a front page (`getContentAt`). An
+//! app with a front page at `<app>.<network>/` is one that can be opened;
+//! there is no registry and nothing is kept between sessions.
 
 pub use www_client_api as api;
 
-use api::{events, ApiHandler, AppCard, Network};
+use api::{events, ApiHandler, AppCard, Network, NetworkApp, CANDIDATES};
 use psibase_client_plugin::card::{Card, METHOD};
 use psibase_client_plugin::{self as pcp, host, table, Connection, Notify, Page, Remote, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -37,12 +45,23 @@ pub struct CardRow {
 }
 table!(CardRow as "Card", transient, u32, |row| row.place);
 
+/// An app of the network that is installed here. Keyed by its place in
+/// [`CANDIDATES`]. In memory only: asked again in each session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct InstalledRow {
+    pub place: u32,
+    pub app: NetworkApp,
+}
+table!(InstalledRow as "Installed", transient, u32, |row| row.place);
+
 #[derive(Default)]
 struct State {
     apps: Vec<String>,
     block: u32,
     live: bool,
     head_started: bool,
+    /// The network was asked which apps it has, and answered.
+    apps_read: bool,
 }
 
 thread_local! {
@@ -156,6 +175,47 @@ fn start_cards() {
     });
 }
 
+/// The one query of the installed apps: for each candidate, the front page
+/// of its site, if it has one.
+pub fn installed_query() -> String {
+    let fields: String = CANDIDATES.iter().enumerate().map(|(i, (app, _, _))| format!(r#" a{i}: getContentAt(account: "{app}", path: "/index.html") {{ path }}"#)).collect();
+    format!("query {{{fields} }}")
+}
+
+/// Which candidates the answer says have a front page, in their order.
+/// `None`: the answer is not one (refused, or not what was asked).
+pub fn installed_of(answer: &str) -> Option<Vec<NetworkApp>> {
+    let answer: serde_json::Value = serde_json::from_str(answer).ok()?;
+    let data = answer.get("data")?.as_object()?;
+    let mut apps = Vec::new();
+    for (i, (app, name, about)) in CANDIDATES.iter().enumerate() {
+        // Every candidate was asked about: an answer that leaves one out is not the answer.
+        let site = data.get(&format!("a{i}"))?;
+        if site.get("path").and_then(|path| path.as_str()).is_some() {
+            apps.push(NetworkApp { app: app.to_string(), name: name.to_string(), about: about.to_string() });
+        }
+    }
+    Some(apps)
+}
+
+/// Asks the network which apps it has, once in a session (a failure is
+/// not kept: the next call asks again).
+async fn read_installed() -> Result<()> {
+    if STATE.with(|s| s.borrow().apps_read) {
+        return Ok(());
+    }
+    let answer = host::query(installed_query()).await?;
+    let Some(apps) = installed_of(&answer) else {
+        return Err(pcp::Error::new("the network did not say which apps it has"));
+    };
+    let table = Table::<InstalledRow>::new();
+    for (place, app) in apps.into_iter().enumerate() {
+        table.put(&InstalledRow { place: place as u32, app }).await?;
+    }
+    STATE.with(|s| s.borrow_mut().apps_read = true);
+    Ok(())
+}
+
 struct Www;
 
 fn own_view() -> Result<()> {
@@ -198,6 +258,17 @@ impl ApiHandler for Www {
         refresh_one(&app).await
     }
 
+    async fn apps(&self, page: Page) -> Result<Connection<NetworkApp>> {
+        own_view()?;
+        // Nobody signed in: the landing page is as it is for a visitor,
+        // and the network is asked nothing.
+        if host::user().is_empty() {
+            return Ok(Connection::default());
+        }
+        read_installed().await?;
+        Ok(Table::<InstalledRow>::new().range(page).await?.map(|row| row.app))
+    }
+
     async fn cards(&self, page: Page) -> Result<Connection<AppCard>> {
         own_view()?;
         Ok(Table::<CardRow>::new().range(page).await?.map(|row| row.card))
@@ -206,7 +277,7 @@ impl ApiHandler for Www {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [CardRow],
+    tables: [CardRow, InstalledRow],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Www, &m.method, &m.body).await
     },

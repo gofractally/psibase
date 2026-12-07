@@ -97,10 +97,21 @@ if(RUST_HOST_TRIPLE)
     set(ipfs_tests Ipfs-client-tests)
 endif()
 
+# The landing page's client plugin with a played host: which of the
+# network's apps it says are installed (gofractally/psibase#2438).
+set(www_tests)
+if(RUST_HOST_TRIPLE)
+    add_test(
+        NAME Www-client-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/www-tests --target ${RUST_HOST_TRIPLE} -p www-client-plugin
+    )
+    set(www_tests Www-client-tests)
+endif()
+
 include(ProcessorCount)
 ProcessorCount(NPROC)
 if(NPROC)
-    set_tests_properties(rs-tests plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} PROPERTIES PROCESSORS ${NPROC})
+    set_tests_properties(rs-tests plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} ${www_tests} PROPERTIES PROCESSORS ${NPROC})
 endif()
 
 # ---------------------------------------------------------------------------

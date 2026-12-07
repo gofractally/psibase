@@ -11,6 +11,8 @@
 import type { LiveApp, LiveFeed, LiveNotice } from "@psibase/common-lib";
 import { account } from "@psibase/common-lib/account";
 
+import { type AppsPlugin, showApps } from "./apps";
+
 type Supervisor = ReturnType<
     (typeof import("@psibase/common-lib"))["getSupervisor"]
 >;
@@ -902,10 +904,14 @@ export const connect = () => {
         renderStatus();
     }, 10000);
     library
-        .then(({ getSupervisor, LIVE_APPS_NOT_GRANTED }) => {
+        .then(({ getSupervisor, clientPlugin, LIVE_APPS_NOT_GRANTED }) => {
             notGranted = LIVE_APPS_NOT_GRANTED;
             supervisor = getSupervisor({ progress: false }); // this page says "Connecting…" itself
             subscribe();
+            // The network's apps, from this page's own client plugin
+            // (gofractally/psibase#2438): only here, so only for someone
+            // signed in. A visitor's page has no plugin and no section.
+            showApps(clientPlugin() as unknown as AppsPlugin, $("network-apps"), location);
         })
         .catch(() => {
             // The supervisor's library could not be loaded: the page stays
