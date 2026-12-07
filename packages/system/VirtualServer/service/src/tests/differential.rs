@@ -10,7 +10,7 @@
 //! transaction trace, every event.
 //!
 //! THE OLD SERVICE is not in the repository. It is this crate at commit
-//! 16dccc3d3, built by
+//! 8c472338a, built by
 //! `tools/vserver-baseline.sh <build-dir>`, which prints the file's path;
 //! the test is given that path in the environment variable
 //! `VSERVER_BASELINE_WASM` and checks the file against `BASELINE_SHA256`
@@ -24,14 +24,16 @@
 //! just before the next change that is meant to alter nothing, in one
 //! commit that says so.
 //!
-//! TO BE REPLACED for gofractally/psibase#2437, which changes what billing
-//! does to every transaction that stores anything (storage is charged once
-//! at settlement, on the net, by a new cost rule; `finishTx` takes
-//! arguments; `useDiskSys` is gone), and what `transact` calls: the
-//! service of the present baseline cannot run under that `transact`. The
-//! baseline moves to the first commit after #2437 lands (a commit cannot
-//! name its own hash); until then this test, which runs only when it is
-//! given the baseline's file, has nothing to compare.
+//! REPLACED ON PURPOSE for gofractally/psibase#2437 (the baseline was
+//! 16dccc3d3). #2437 changes what billing does to every transaction that
+//! stores anything: storage is charged once at settlement, on the net of
+//! what the transaction stored, by a new cost rule (a row is billed 128
+//! and at least 128 more); `finishTx` takes what `transact` counted;
+//! `useDiskSys` is gone, with `transact`'s notice of each write. The
+//! service of 16dccc3d3 cannot run under that `transact`. The baseline is
+//! the service as #2437 left it, 8c472338a: the guard is armed for the next
+//! change that is meant to alter nothing. (It is a commit after the change
+//! and not the same commit: a commit cannot name its own hash.)
 //!
 //! REPLACED ON PURPOSE for gofractally/psibase#2404 (the baseline was
 //! 950038802, the parent of the first #2402 change). #2404 changes what
@@ -117,8 +119,8 @@ use psibase::{
 
 /// The commit the baseline is built from and the sha256 of the build
 /// (`tools/vserver-baseline.sh`).
-const BASELINE_COMMIT: &str = "16dccc3d3";
-const BASELINE_SHA256: &str = "1D8BAA39DE753D337826CBA634451EF663758E61CEAA20F9077BF5E78E0D4A7B";
+const BASELINE_COMMIT: &str = "8c472338a";
+const BASELINE_SHA256: &str = "CE57F2F722D47EBAF4A6223B7BF83607E71B68D6732C64B6F2531D37FB46911B";
 
 /// The old service and the mock clock, or why the test cannot run.
 fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
@@ -501,7 +503,6 @@ fn the_service_does_what_it_did_before_its_reads_were_removed(
     };
     assert_eq!(refused("no fuel: bandwidth"), "usenetsys");
     assert_eq!(refused("no fuel: CPU"), "usecpusys");
-    assert_eq!(refused("no fuel: disk, at settlement"), "finishtx");
     assert_eq!(refused("too little fuel: CPU again"), "usecpusys");
 
     // Every event, block by block.
