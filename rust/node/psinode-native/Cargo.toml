@@ -27,6 +27,9 @@ psizam = { path = "../psizam", features = ["engine"] }
 # The fork database logs in the C++ phrases the test harness reads (channels
 # "chain" and "block"). Already in the lock file (psinode-net).
 log = "0.4"
+# openat, readlinkat and the open flags of the mounts (src/mount.rs).
+# Already in the lock file (psizam).
+libc = "0.2"
 
 [dev-dependencies]
 # Reads the snapshot files and state dumps captured from C++ nodes.

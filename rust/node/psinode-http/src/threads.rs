@@ -95,6 +95,9 @@ pub struct LocalConfig {
     /// Modules kept in memory per thread (the node thread uses 128).
     pub cache_size: usize,
     pub logger: SharedLogger,
+    /// `HttpConfig::validate_host_config` for this thread: a request served
+    /// here that writes the host configuration is checked here.
+    pub validate_host_config: Option<psinode_native::db::SharedValidateHostConfig>,
 }
 
 /// How requests are spread over threads. Every number is a node option
@@ -641,6 +644,7 @@ impl LocalExec {
             thread_socket_base(number),
             router.clone(),
             to_node.clone(),
+            config.validate_host_config.clone(),
             Box::new({
                 let logs = logs.clone();
                 move |level, message| logs.borrow_mut().push((level, message.to_string()))

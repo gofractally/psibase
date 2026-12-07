@@ -237,6 +237,7 @@ impl TestNode {
                                         eprintln!("[{level:?}] {message}");
                                     }
                                 }),
+                                validate_host_config: None,
                             }
                         }),
                     );

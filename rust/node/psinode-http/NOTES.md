@@ -433,7 +433,8 @@ them by those headers alone.
 
 ## Not ported (each answers as a node without it)
 
-* `sendFile` bodies and the file store, mounts and `readFile` (T29): a
+* `sendFile` bodies and the file store (T29; mounts and `readFile` are
+  there: `../psinode/MOUNTS.md`): a
   file reply is "The file is not on this node" (404), as the C++ answers
   for a file it does not have.
 * TLS for outgoing requests (`socketOpen` with `tls`): the socket fails
@@ -897,6 +898,11 @@ service thread scanning the chain's buffer for its own sockets, no
 dispatch thread) is still the plan and is not built.
 
 ### UI events as built (2026-12-03; not phase 4)
+
+(Since 2026-12-06, gap 11: a transaction's events are handed to the hub
+when the transaction is applied, and delivered then. What follows describes
+the hand-off of a whole block, which is still how a block's own event and
+the blocks of a catch-up run go. `../psinode/UI-EVENTS.md`.)
 
 * **Chain (node) thread**: `ForkDb` hands the block's event buffer to
   `UiEventHub::publish` when the block is the head: one `Vec` moved into

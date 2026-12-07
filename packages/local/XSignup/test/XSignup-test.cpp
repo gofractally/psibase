@@ -1289,7 +1289,7 @@ TEST_CASE("x-signup: the service's own pages")
    auto    get = [&](const std::string& path)
    { return f.t.http(XSignup::service).get<HttpReply>(path); };
    const std::string policy =
-       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; "
        "form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
 
    using Pairs = std::vector<std::pair<std::string, std::string>>;

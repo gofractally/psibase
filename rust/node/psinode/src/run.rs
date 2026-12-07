@@ -78,6 +78,8 @@ pub enum Exit {
     StopAtBlock,
     ConsensusFailure,
     LinkGone,
+    /// A write was refused because the store is full (`storage_full.rs`).
+    StorageFull,
 }
 
 /// Something the node thread runs between two events.
@@ -307,6 +309,7 @@ async fn event_loop(
     settings: &Settings,
     subsystems: Vec<Box<dyn Subsystem>>,
     mut http: Option<crate::http::Http>,
+    storage_full: &crate::storage_full::Watch,
 ) -> Result<Exit, String> {
     let config = PeerManagerConfig {
         connector: ConnectorConfig {
@@ -405,6 +408,9 @@ async fn event_loop(
             biased;
             _ = sigint.recv() => Ok(Some(Exit::Signal)),
             _ = sigterm.recv() => Ok(Some(Exit::Signal)),
+            // A write refused on another thread ends this wait; one refused
+            // in a turn of this thread is seen at the end of that turn.
+            _ = storage_full.refused() => Ok(Some(Exit::StorageFull)),
             _ = std::future::ready(()), if due => node.on_deadline().map(|()| None),
             Some((peer, ok)) = sent_rx.recv() => node.on_sent(peer, ok).map(|()| None),
             Some(task) = tasks_rx.recv() => {
@@ -483,12 +489,24 @@ async fn event_loop(
                 Ok(None)
             }
         };
+        if storage_full.seen() {
+            // Nothing more is handled: whatever it is would write too.
+            break Exit::StorageFull;
+        }
         publish_health(node);
         if let Some(http) = &http {
             http.set_status(Status::of(node).json());
             if http.shutdown_requested() {
                 log::info!(target: "psinode", "Shutdown requested by a service");
                 break Exit::Signal;
+            }
+            // C++ `node.set_producer_id(config.producer)`: a producer name
+            // changed through x-admin (`admin_config.rs`).
+            if let Some(producer) = crate::admin_config::take_producer_change() {
+                match node.set_producer_id(producer) {
+                    Ok(()) => log::info!(target: "psinode", "Producer name changed through x-admin: {producer}"),
+                    Err(e) => log::error!(target: "psinode", "The producer name was not changed to {producer}: {e:?}"),
+                }
             }
         }
         // What the peers of the services brought (connections, messages,
@@ -497,6 +515,11 @@ async fn event_loop(
         let mut step = step;
         if service_peers.is_some() {
             loop {
+                // (A block that had no room is offered again by the peer's
+                // next message: without this the turn would not end.)
+                if storage_full.seen() {
+                    break;
+                }
                 drain_actions(node, &peers, &mut service_peers, &sent_tx);
                 match service_peers.as_mut().expect("checked").turn(node) {
                     Ok(false) => break,
@@ -537,11 +560,17 @@ async fn event_loop(
         match step {
             Ok(Some(exit)) => break exit,
             Ok(None) => {}
+            // (a production failure for lack of room is not a consensus
+            // failure: the store refused the write, the block was not made)
+            Err(_) if storage_full.seen() => break Exit::StorageFull,
             Err(ForkError::ConsensusFailure) => break Exit::ConsensusFailure,
             Err(ForkError::Other(e)) => {
                 // Not from a peer's message (those are handled in the node).
                 log::error!(target: "chain", "{e}");
             }
+        }
+        if storage_full.seen() {
+            break Exit::StorageFull;
         }
         if settings
             .stop_at_block
@@ -771,6 +800,36 @@ fn run_with(
         log::info!(target: "psinode", "Checked {keys} keys");
     }
     let (system_context, shared) = open_database(settings)?;
+    // From here a write the store has no room for stops the node
+    // (`storage_full.rs`).
+    let storage_full = crate::storage_full::Watch::install(&shared);
+    let result = run_node(
+        options,
+        startup,
+        settings,
+        config_template,
+        subsystems,
+        embedded,
+        system_context,
+        &shared,
+        &storage_full,
+    );
+    storage_full.finish(&shared, result)
+}
+
+/// [`run_with`] from the open database on.
+#[allow(clippy::too_many_arguments)]
+fn run_node(
+    options: &Options,
+    startup: &psinode_options::startup::Startup,
+    settings: &Settings,
+    config_template: &Path,
+    subsystems: Vec<Box<dyn Subsystem>>,
+    embedded: Embedded,
+    system_context: Rc<SystemContext>,
+    shared: &SharedDatabase,
+    storage_full: &crate::storage_full::Watch,
+) -> Result<i32, String> {
     #[cfg(feature = "embedding")]
     if embedded.asked.trust_producers_for_transaction_proofs {
         // The mark first: a database that may hold a block whose proofs
@@ -797,6 +856,14 @@ fn run_with(
         let hub = psinode_native::ui_events::UiEventHub::new(limits);
         hub.serve_sockets
             .store(settings.packages.is_some(), std::sync::atomic::Ordering::Relaxed);
+        // A transaction's events go to its subscribers when it is applied
+        // (`psinode_native::ui_event_stream`, UI-EVENTS.md). The node as it
+        // was, a block's events when the block is the head, is kept for
+        // comparison: PSINODE_UI_EVENTS_DELIVERY=block.
+        if std::env::var("PSINODE_UI_EVENTS_DELIVERY").as_deref() == Ok("block") {
+            hub.set_delivery(psinode_native::ui_event_stream::Delivery::PerBlock);
+            log::info!(target: "psinode", "UI events are delivered a block at a time (PSINODE_UI_EVENTS_DELIVERY=block)");
+        }
         hub.start();
         hub
     });
@@ -808,8 +875,12 @@ fn run_with(
     let chain = ForkDb::new(system_context).map_err(|e| e.to_string())?;
     {
         let head = chain.get_head_state();
-        log::info!(target: "chain", "block {} {}: Read head block",
-            head.block_num(), psio::hex::to_hex(head.block_id()));
+        // C++ `PSIBASE_LOG_CONTEXT_BLOCK(logger, head->info.header, ...)`
+        {
+            let _block = psinode_config::log::scope::block(&head.info.header, head.block_id());
+            log::info!(target: "chain", "block {} {}: Read head block",
+                head.block_num(), psio::hex::to_hex(head.block_id()));
+        }
         log::info!(target: "chain", "Last irreversible block: {}", chain.commit_index());
         // A subscription made before the first block of this run is told
         // where it starts.
@@ -875,6 +946,7 @@ fn run_with(
     )
     .map_err(|e| e.to_string())?;
     node.production.transactions_available = hooks.transactions_available.clone();
+    node.storage_full = Some(storage_full.clone());
     #[cfg(feature = "embedding")]
     if embedded.follower {
         node.follow_only();
@@ -897,7 +969,7 @@ fn run_with(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let exit = runtime.block_on(event_loop(&mut node, settings, subsystems, http))?;
+    let exit = runtime.block_on(event_loop(&mut node, settings, subsystems, http, storage_full))?;
     // The runtime goes first (the link's tasks, the subsystems'), then the
     // node, which closes the store.
     drop(runtime);
@@ -908,6 +980,8 @@ fn run_with(
         }
         Exit::Signal | Exit::StopAtBlock => 0,
         Exit::LinkGone => 1,
+        // (the line is `Watch::finish`'s, after the store's last writes)
+        Exit::StorageFull => 1,
     };
     // C++ `reportModules`
     let stats = node.chain.system_context().wasm_cache.stats();

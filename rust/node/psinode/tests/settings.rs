@@ -226,7 +226,7 @@ fn with_local_services_the_http_options_are_acted_on() {
     let settings = Settings::new(&options, &startup, Some(scratch.0.join("packages"))).unwrap();
     assert_eq!(
         settings.not_implemented,
-        ["mount", "tls-trustfile"]
+        ["tls-trustfile"]
     );
     assert_eq!(
         settings.http_listen,

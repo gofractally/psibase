@@ -434,7 +434,9 @@ impl Node {
                     }) as Box<dyn Fn()>
                 }),
                 run_queue: Some(Box::new(move || run_queue.set(true))),
-                validate_host_config: None,
+                validate_host_config: node.config.validate_host_config.clone().map(|validate| {
+                    Box::new(move |row: &[u8]| validate(row)) as psinode_native::db::ValidateHostConfig
+                }),
                 host_config: Some(Box::new(move || host_config.set(true))),
                 shutdown: Some(Box::new(move || shutdown.set(true))),
                 // C++ `node.chain().onSocketOpen(service.get_connector())`
@@ -548,6 +550,7 @@ impl Node {
         sockets_base: i32,
         router: Arc<psinode_native::socket::SocketRouter>,
         to_node: Arc<dyn Executor>,
+        validate_host_config: Option<psinode_native::db::SharedValidateHostConfig>,
         logger: Logger,
     ) -> Result<Rc<Node>, String> {
         let shared = system.shared_database.clone();
@@ -614,6 +617,11 @@ impl Node {
         shared.set_callbacks(Some(Rc::new(DatabaseCallbacks {
             next_transaction: flag(DatabaseCallbacks::NEXT_TRANSACTION_FLAG),
             run_queue: flag(DatabaseCallbacks::RUN_QUEUE_FLAG),
+            // The write of the host configuration is checked on the thread
+            // that executes it, before it is stored.
+            validate_host_config: validate_host_config.map(|validate| {
+                Box::new(move |row: &[u8]| validate(row)) as psinode_native::db::ValidateHostConfig
+            }),
             host_config: flag(DatabaseCallbacks::HOST_CONFIG_FLAG),
             shutdown: flag(DatabaseCallbacks::SHUTDOWN_FLAG),
             // An outgoing connection is the node thread's: this thread asks
@@ -1362,6 +1370,7 @@ pub fn attach_block_thread(
     router: &Arc<psinode_native::socket::SocketRouter>,
     executor: Arc<dyn Executor>,
     next_transaction: Option<Box<dyn Fn()>>,
+    validate_host_config: Option<psinode_native::db::SharedValidateHostConfig>,
     log: Box<dyn Fn(Level, &str)>,
 ) -> Result<(), String> {
     use psinode_native::socket::Foreign;
@@ -1394,6 +1403,9 @@ pub fn attach_block_thread(
     shared.set_callbacks(Some(Rc::new(DatabaseCallbacks {
         next_transaction,
         run_queue: flag(DatabaseCallbacks::RUN_QUEUE_FLAG),
+        validate_host_config: validate_host_config.map(|validate| {
+            Box::new(move |row: &[u8]| validate(row)) as psinode_native::db::ValidateHostConfig
+        }),
         host_config: flag(DatabaseCallbacks::HOST_CONFIG_FLAG),
         shutdown: flag(DatabaseCallbacks::SHUTDOWN_FLAG),
         socket_open: Some(Box::new(|_, _| {

@@ -726,9 +726,11 @@ namespace LocalService
       bool        resetPasskey = false;
       Listeners   listen;
       std::string adminPage;
+      std::vector<std::string> unknownKeys;
       PSIBASE_SUBJECTIVE_TX
       {
          resetPasskey = false;
+         unknownKeys.clear();
          HostConfigRow hostConfig = Native::session().open<HostConfigTable>().get({}).value();
          auto          json       = psio::from_ijson<PsinodeConfig>(hostConfig.config);
 
@@ -759,7 +761,12 @@ namespace LocalService
                }
                else
                {
-                  abortMessage(std::format("Unknown option: {}", key));
+                  // A key of the config file that nobody knows does not
+                  // stop the node (gofractally/psibase#2389): it is said
+                  // once, below, and the node leaves the line in the file
+                  // when it rewrites it. (An unknown argument of the
+                  // command line still stops the node: see below.)
+                  unknownKeys.push_back(key);
                }
             }
          }
@@ -829,6 +836,13 @@ namespace LocalService
       if (setupMessage)
       {
          to<XHttp>().log(LogMessage::Severity::notice, std::move(*setupMessage));
+      }
+      for (const auto& key : unknownKeys)
+      {
+         to<XHttp>().log(LogMessage::Severity::warning,
+                         std::format("Unknown option in the config file: {} (ignored; the line "
+                                     "is kept)",
+                                     key));
       }
    }
 

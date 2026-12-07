@@ -66,6 +66,8 @@ both libraries/psibase/common/tests/rust-twins.json
 none libraries/psibase/native/src/UiEvents.cpp
 none libraries/psibase/native/src/EventIndexer.cpp
 none libraries/psibase/native/src/Mount.cpp
+none libraries/psibase/native/src/ConfigFile.cpp
+none libraries/psibase/native/include/psibase/ConfigFile.hpp
 none libraries/psibase/native/src/FileStore.cpp
 none libraries/psibase/native/src/UsageMeter.cpp
 none libraries/psibase/native/src/Health
@@ -73,5 +75,9 @@ none libraries/psibase/native/include/psibase/Health
 none rust/node/psinode-native/src/usage.rs
 none rust/node/psinode-native/src/usage_meter.rs
 none rust/node/psinode-native/src/ui_events.rs
+none rust/node/psinode-native/src/ui_event_stream.rs
 none rust/node/psinode-native/src/event_indexer.rs
 none rust/node/psinode-native/src/health/
+
+# The host files a node lets its own services read (subjective only)
+none rust/node/psinode-native/src/mount.rs

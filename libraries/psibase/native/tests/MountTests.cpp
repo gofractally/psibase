@@ -6,7 +6,12 @@
 #include "TempDirectory.hpp"
 
 #include <catch2/catch_all.hpp>
+#include <rapidjson/document.h>
+#include <sys/stat.h>
 #include <iostream>
+#include <limits>
+#include <optional>
+#include <sstream>
 
 using namespace psibase;
 
@@ -310,4 +315,108 @@ TEST_CASE("symlink prefix match")
    Mount mount;
    mount.mount((dir.path / "one").string(), "/");
    CHECK_THROWS_AS(readFile(mount.open("/three/two")), std::system_error);
+}
+
+// What NativeFunctions::readFile gives a service for `path`: the file, or
+// nothing (-1). The same steps as the native function, which cannot be
+// called without a node: open under the mounts, fstat, read st_size bytes.
+static std::optional<std::string> nativeReadFile(Mount& mount, std::string_view path)
+{
+   try
+   {
+      auto        file = mount.open(path);
+      struct stat stat;
+      if (::fstat(file.fd, &stat) < 0)
+         return {};
+      if (stat.st_size >= std::numeric_limits<std::uint32_t>::max())
+         return {};
+      std::string result(static_cast<std::size_t>(stat.st_size), '\0');
+      char*       pos       = result.data();
+      std::size_t remaining = result.size();
+      while (remaining)
+      {
+         auto count = ::read(file.fd, pos, remaining);
+         if (count <= 0)
+            return {};
+         remaining -= count;
+         pos += count;
+      }
+      return result;
+   }
+   catch (std::system_error&)
+   {
+      return {};
+   }
+}
+
+// The list both nodes are tested against (mount-cases.json; the Rust node
+// reads it in rust/node/psinode-native/tests/mount.rs). `cpp` is what this
+// node returns, `rust` what the Rust node returns: where they differ the
+// Rust node refuses, on purpose, and this test is the record of what the
+// C++ node does: it reads through a symbolic link in the last place of a
+// path to any file on the host, and lets a path say `..`.
+TEST_CASE("shared mount cases")
+{
+   std::string text;
+   {
+      std::ifstream in(PSIBASE_MOUNT_CASES, std::ios::binary);
+      REQUIRE(in);
+      std::stringstream s;
+      s << in.rdbuf();
+      text = s.str();
+   }
+   rapidjson::Document doc;
+   doc.Parse(text.data(), text.size());
+   REQUIRE(!doc.HasParseError());
+   const auto& cases = doc["cases"];
+   REQUIRE(cases.Size() >= 77);
+   auto str = [](const rapidjson::Value& v) { return std::string(v.GetString(), v.GetStringLength()); };
+   std::size_t looser = 0;
+   for (const auto& c : cases.GetArray())
+   {
+      INFO(str(c["name"]));
+      TempDirectory dir;
+      auto          withRoot = [&](std::string s)
+      {
+         for (auto pos = s.find("$ROOT"); pos != std::string::npos; pos = s.find("$ROOT"))
+            s.replace(pos, 5, dir.path.string());
+         return s;
+      };
+      for (const auto& f : c["files"].GetObject())
+         writeFile(dir.path / str(f.name), str(f.value));
+      if (c.HasMember("dirs"))
+         for (const auto& d : c["dirs"].GetArray())
+            std::filesystem::create_directories(dir.path / str(d));
+      if (c.HasMember("links"))
+         for (const auto& l : c["links"].GetArray())
+         {
+            auto at = dir.path / str(l["at"]);
+            std::filesystem::create_directories(at.parent_path());
+            std::filesystem::create_symlink(withRoot(str(l["to"])), at);
+         }
+      Mount mount;
+      for (const auto& m : c["mounts"].GetArray())
+      {
+         auto host = str(m["host"]);
+         mount.mount(host.empty() ? dir.path.string() : (dir.path / host).string(), str(m["at"]));
+      }
+      auto got = nativeReadFile(mount, withRoot(str(c["open"])));
+      if (c["cpp"].IsNull())
+      {
+         CHECK(!got);
+         // The Rust node is never the looser one.
+         CHECK(c["rust"].IsNull());
+      }
+      else
+      {
+         REQUIRE(!!got);
+         // A file of the host: there, whatever is in it
+         if (str(c["cpp"]) != "host")
+            CHECK(*got == str(c["cpp"]));
+         if (c["rust"].IsNull())
+            ++looser;
+      }
+   }
+   // Where this node reads and the Rust node refuses
+   CHECK(looser == 11);
 }
