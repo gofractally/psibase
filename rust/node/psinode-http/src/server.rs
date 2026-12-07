@@ -50,11 +50,15 @@
 //!   (`pause_read`) and queues at most 8 replies it writes itself; the
 //!   order of replies on the wire is the same.
 //! * The idle timer (`start_socket_timer`): from the accept, and again
-//!   from the end of every reply, the client has `idle_timeout` to get its
-//!   next request in, whole. The timer does not run while a request is
+//!   from the end of every reply, the client has `idle_timeout` to begin
+//!   its next request, and from the request's first bytes the same time
+//!   again to get it in, whole. The timer does not run while a request is
 //!   being served, and it runs again for the writing of the reply. When it
-//!   fires the connection is closed without a reply (up to [`TICK`] late).
-//!   A negative timeout is no timer.
+//!   fires (up to [`TICK`] late) the socket is looked at once more (with a
+//!   system call: `bytes_waiting`): a connection with nothing in it is
+//!   closed without a reply; a request that arrived while the timer fired
+//!   is served. (The C++ closes at the
+//!   timer whatever has arrived.) A negative timeout is no timer.
 //! * `Connection: close` (or HTTP/1.0 without keep-alive, or a node that
 //!   is shutting down) closes after the reply: shutdown of both
 //!   directions, then close.
@@ -106,6 +110,7 @@ use psinode_native::budget::BudgetClock;
 use std::cell::{Cell, RefCell};
 use std::future::{poll_fn, Future};
 use std::net::SocketAddr;
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
@@ -1062,7 +1067,8 @@ impl Svc {
                     secure: false,
                     usage: Default::default(),
                 };
-                tokio::task::spawn_local(session(svc, Box::new(stream), peer));
+                let socket = Some(stream.as_raw_fd());
+                tokio::task::spawn_local(session(svc, Box::new(stream), socket, peer));
             }
         }
     }
@@ -1073,6 +1079,9 @@ impl Svc {
             secure,
             usage: Default::default(),
         };
+        // (Under TLS too: bytes waiting in the socket are a record of the
+        // client's, a request's or its goodbye.)
+        let socket = Some(stream.as_raw_fd());
         if secure {
             tokio::task::spawn_local(async move {
                 let Some(tls) = self.shared.tls.clone() else { return };
@@ -1090,10 +1099,10 @@ impl Svc {
                     let Ok(stream) = tls.accept(stream).await else { return };
                     stream
                 };
-                session(self, stream, peer).await;
+                session(self, stream, socket, peer).await;
             });
         } else {
-            tokio::task::spawn_local(session(self, Box::new(stream), peer));
+            tokio::task::spawn_local(session(self, Box::new(stream), socket, peer));
         }
     }
 
@@ -1483,8 +1492,27 @@ fn resolve_usage<'a>(
     connection.record(meter, &forwarded[..count])
 }
 
-/// One connection.
-async fn session(svc: Rc<Svc>, mut stream: BoxStream, mut peer: Peer) {
+/// Whether bytes are waiting in a socket's receive buffer. A system call:
+/// what tokio knows of a socket is as old as the thread's last look at its
+/// events, and the idle timer needs to know what is there now.
+fn bytes_waiting(socket: RawFd) -> bool {
+    let mut byte = 0u8;
+    // SAFETY: one byte is peeked into a byte of this frame; the caller
+    // holds the stream that owns the descriptor.
+    let n = unsafe {
+        libc::recv(
+            socket,
+            (&mut byte as *mut u8).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    n > 0
+}
+
+/// One connection. `socket`: the descriptor under `stream`, which owns it
+/// (`None`: a stream that is not a socket of this process).
+async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut peer: Peer) {
     let limits = svc.shared.limits.clone();
     // Usage metering: the connection's identity, resolved once and kept
     // here (C++ `usage_connection`).
@@ -1513,6 +1541,9 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, mut peer: Peer) {
                 // Nothing is owed on this connection.
                 return graceful_close(stream).await;
             }
+            // Nothing of a next request is here yet: the connection is
+            // idle, and what arrives now is a request's first bytes.
+            let was_idle = reader.is_idle();
             let filled = svc
                 .wait(id, !closing, poll_fn(|cx| svc.poll_fill(&mut stream, &mut reader, cx)))
                 .await;
@@ -1521,8 +1552,40 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, mut peer: Peer) {
                 // failed (close_on_error).
                 Waited::Done(Ok(0)) => return graceful_close(stream).await,
                 Waited::Done(Err(_)) => return,
-                Waited::Done(Ok(_)) => {}
+                Waited::Done(Ok(_)) => {
+                    // A request that has begun has the idle time, from its
+                    // first bytes, to be in whole: one whose head came just
+                    // before the idle deadline is not dropped because its
+                    // body came just after.
+                    if was_idle {
+                        svc.set_deadline(id, idle_deadline(&limits));
+                    }
+                }
                 Waited::Expired => {
+                    // The timer is looked at before the socket, and it is
+                    // looked at late (up to `TICK`, and after whatever
+                    // this thread was executing): a request can have
+                    // arrived on a connection its sender saw open. Closing
+                    // now would drop it unread, and its sender cannot tell
+                    // whether it was executed ("Remote end closed
+                    // connection without response" for a client that
+                    // reuses a connection `http-timeout` after its last
+                    // request). So the socket is looked at once more, and
+                    // only a connection with nothing in it is closed:
+                    // first what tokio has (bytes the thread was told of
+                    // before the timer), then the socket itself, as the
+                    // last thing before the close (bytes that came since
+                    // the thread last looked at its events; they are read
+                    // when it is told of them, in the request's own
+                    // time). A request that had begun before the deadline
+                    // and is not whole has had its time.
+                    if was_idle {
+                        let late = poll_fn(|cx| Poll::Ready(svc.poll_fill(&mut stream, &mut reader, cx))).await;
+                        if matches!(late, Poll::Ready(Ok(n)) if n > 0) || socket.is_some_and(bytes_waiting) {
+                            svc.set_deadline(id, idle_deadline(&limits));
+                            continue;
+                        }
+                    }
                     // "Idle connection closed"
                     bump(&svc.stats().idle_closed, 1);
                     return;

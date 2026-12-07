@@ -7094,6 +7094,15 @@ def main():
         worst = max(live.stop_seconds, key=lambda x: x[1])
         live.check(worst[1] < 5, 'every stop on a signal took less than 5 s: %d stops, the longest %.2f s (%s)' % (len(live.stop_seconds), worst[1], worst[0]))
         live.report['stops'] = live.stop_seconds
+    # Requests the harness sent again because a node closed an idle
+    # kept-alive connection as they were sent (psinode.py, API.request: at
+    # most KEEPALIVE_RETRY_LIMIT in a run; beyond that the request fails
+    # and so does its step).
+    if psinode.keepalive_retries:
+        live.report['keepalive_retries'] = psinode.keepalive_retries
+    print('keep-alive retries: %d (at most %d are made)%s' % (
+        len(psinode.keepalive_retries), psinode.KEEPALIVE_RETRY_LIMIT,
+        ''.join('\n  %(method)s %(host)s%(path)s, %(idle)s s idle, timeout %(timeout)s' % r for r in psinode.keepalive_retries)), flush=True)
     failed = [text for ok, text in live.checks if not ok]
     print('%d checks, %d failed' % (len(live.checks), len(failed)), flush=True)
     for text in failed:
