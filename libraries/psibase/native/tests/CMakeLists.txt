@@ -129,11 +129,16 @@ endif()
 add_executable(PsizamTests PsizamTests.cpp)
 target_compile_definitions(PsizamTests PRIVATE
     PSIBASE_PSIZAM_POLICY_WASM="${PSIZAM_POLICY_WASM}"
-    PSIBASE_PSIZAM_SERVICE_WASM="${PSIZAM_SERVICE_WASM}")
+    PSIBASE_PSIZAM_SERVICE_WASM="${PSIZAM_SERVICE_WASM}"
+    PSIBASE_STORAGE_BILLING_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/storage-billing.json")
 target_link_directories(PsizamTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(PsizamTests psibase Catch2::Catch2WithMain Threads::Threads)
-add_test(NAME PsizamTests COMMAND PsizamTests "~[limits]")
+add_test(NAME PsizamTests COMMAND PsizamTests "~[limits]~[storage-billing]")
 set_tests_properties(PsizamTests PROPERTIES TIMEOUT 30)
+# What kvPut and kvRemove count (gofractally/psibase#2437) against the
+# vectors both nodes run (doc/consensus/storage-billing.md).
+add_test(NAME StorageBillingTests COMMAND PsizamTests "[storage-billing]")
+set_tests_properties(StorageBillingTests PROPERTIES TIMEOUT 120)
 # The wasm limits (VmLimitsTests.inc): modules at the ceilings take seconds
 # to build and compile, and up to a few GB while they do.
 add_test(NAME VmLimitsTests COMMAND PsizamTests "[limits]")

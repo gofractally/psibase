@@ -1,0 +1,996 @@
+{
+ "description": "Storage billing (doc/consensus/storage-billing.md). `sequences`: each case is one execution on a chain whose config row has the two numbers given. The writes of `setup` are made in an earlier execution (they are in chain state and counted nowhere); then the writes of `ops` are made in order in one execution, and `expect` is what kvGetStorageUsage returns at its end. A write is db (service: an objective database; writeOnly), op (put or remove), row (a name: writes with the same db and row are to the same key), keyLen (the length of the whole stored key: the handle's prefix and the key passed) and, for a put, valueLen. `config`: the bytes of a ConfigRow (pssz, hex) whose other members are the defaults, and whether the node accepts it when it is written (error: the message it is refused with). rowOverhead and minObject are the numbers the node then bills with (128 where the member is absent). `usage`: the 32 bytes kvGetStorageUsage returns for the counters given.",
+ "config": [
+  {
+   "storageRowOverhead": null,
+   "storageMinObject": null,
+   "pssz": "148000000000008000000040000020000000e00000",
+   "rowOverhead": 128,
+   "minObject": 128,
+   "error": null
+  },
+  {
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "pssz": "188000000000008000000040000020000000e000001818181c8000000080000000",
+   "rowOverhead": 128,
+   "minObject": 128,
+   "error": null
+  },
+  {
+   "storageRowOverhead": 0,
+   "storageMinObject": 0,
+   "pssz": "188000000000008000000040000020000000e000001818181c0000000000000000",
+   "rowOverhead": 0,
+   "minObject": 0,
+   "error": null
+  },
+  {
+   "storageRowOverhead": 64,
+   "storageMinObject": null,
+   "pssz": "178000000000008000000040000020000000e0000017171740000000",
+   "rowOverhead": 64,
+   "minObject": 128,
+   "error": null
+  },
+  {
+   "storageRowOverhead": null,
+   "storageMinObject": 256,
+   "pssz": "188000000000008000000040000020000000e000001818181800010000",
+   "rowOverhead": 128,
+   "minObject": 256,
+   "error": null
+  },
+  {
+   "storageRowOverhead": 65536,
+   "storageMinObject": 65536,
+   "pssz": "188000000000008000000040000020000000e000001818181c0000010000000100",
+   "rowOverhead": 65536,
+   "minObject": 65536,
+   "error": null
+  },
+  {
+   "storageRowOverhead": 65537,
+   "storageMinObject": null,
+   "pssz": "178000000000008000000040000020000000e0000017171701000100",
+   "rowOverhead": 65537,
+   "minObject": 128,
+   "error": "storageRowOverhead too big"
+  },
+  {
+   "storageRowOverhead": 1,
+   "storageMinObject": 65537,
+   "pssz": "188000000000008000000040000020000000e000001818181c0100000001000100",
+   "rowOverhead": 1,
+   "minObject": 65537,
+   "error": "storageMinObject too big"
+  },
+  {
+   "storageRowOverhead": 4294967295,
+   "storageMinObject": 4294967295,
+   "pssz": "188000000000008000000040000020000000e000001818181cffffffffffffffff",
+   "rowOverhead": 4294967295,
+   "minObject": 4294967295,
+   "error": "storageRowOverhead too big"
+  }
+ ],
+ "usage": [
+  {
+   "objectiveAdded": 0,
+   "objectiveRemoved": 0,
+   "writeOnlyAdded": 0,
+   "writeOnlyRemoved": 0,
+   "bytes": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  {
+   "objectiveAdded": 256,
+   "objectiveRemoved": 0,
+   "writeOnlyAdded": 0,
+   "writeOnlyRemoved": 0,
+   "bytes": "0001000000000000000000000000000000000000000000000000000000000000"
+  },
+  {
+   "objectiveAdded": 5148,
+   "objectiveRemoved": 648,
+   "writeOnlyAdded": 428,
+   "writeOnlyRemoved": 0,
+   "bytes": "1c140000000000008802000000000000ac010000000000000000000000000000"
+  },
+  {
+   "objectiveAdded": 1099511627777,
+   "objectiveRemoved": 8589934592,
+   "writeOnlyAdded": 9223372036854775808,
+   "writeOnlyRemoved": 0,
+   "bytes": "0100000000010000000000000200000000000000000000800000000000000000"
+  }
+ ],
+ "sequences": [
+  {
+   "name": "a new row below the least object",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 9,
+     "valueLen": 10
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 256,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a new row with an empty value",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 9,
+     "valueLen": 0
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 256,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a new row at the least object",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 28,
+     "valueLen": 100
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 256,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a new row one byte over the least object",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 28,
+     "valueLen": 101
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 257,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a new large row",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 5000
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 5148,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "two new rows",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 12,
+     "valueLen": 300
+    },
+    {
+     "db": "service",
+     "op": "put",
+     "row": "b",
+     "keyLen": 40,
+     "valueLen": 7
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 696,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "an existing row removed",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 5000
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "remove",
+     "row": "a",
+     "keyLen": 20
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 5148,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a small existing row removed",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 9,
+     "valueLen": 1
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "remove",
+     "row": "a",
+     "keyLen": 9
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 256,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row that does not exist removed",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [],
+   "ops": [
+    {
+     "db": "service",
+     "op": "remove",
+     "row": "a",
+     "keyLen": 20
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row replaced by a larger one",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 500
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 900
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 400,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row replaced by a smaller one",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 900
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 500
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 400,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row replaced by one of the same size",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 500
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 500
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row replaced, both below the least object",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 10,
+     "valueLen": 10
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 10,
+     "valueLen": 100
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a replaced row crosses the least object upwards",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 10,
+     "valueLen": 90
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 10,
+     "valueLen": 190
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 72,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a replaced row crosses the least object downwards",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 10,
+     "valueLen": 190
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 10,
+     "valueLen": 90
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 72,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row removed and one of equal cost added under another key: net zero",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 5000
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "remove",
+     "row": "a",
+     "keyLen": 20
+    },
+    {
+     "db": "service",
+     "op": "put",
+     "row": "b",
+     "keyLen": 20,
+     "valueLen": 5000
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 5148,
+    "objectiveRemoved": 5148,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row removed and a smaller-keyed one of equal cost added: net zero",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 30,
+     "valueLen": 5000
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "remove",
+     "row": "a",
+     "keyLen": 30
+    },
+    {
+     "db": "service",
+     "op": "put",
+     "row": "b",
+     "keyLen": 20,
+     "valueLen": 5010
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 5158,
+    "objectiveRemoved": 5158,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row added and removed in one execution",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 5000
+    },
+    {
+     "db": "service",
+     "op": "remove",
+     "row": "a",
+     "keyLen": 20
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 5148,
+    "objectiveRemoved": 5148,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row added, grown, shrunk and grown again: neither counter decreases",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 16,
+     "valueLen": 400
+    },
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 16,
+     "valueLen": 1000
+    },
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 16,
+     "valueLen": 200
+    },
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 16,
+     "valueLen": 300
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 1244,
+    "objectiveRemoved": 800,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row removed and put back",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 700
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "remove",
+     "row": "a",
+     "keyLen": 20
+    },
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 700
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 848,
+    "objectiveRemoved": 848,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "write-only: a new row",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [],
+   "ops": [
+    {
+     "db": "writeOnly",
+     "op": "put",
+     "row": "w",
+     "keyLen": 12,
+     "valueLen": 300
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 440,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "write-only: a small row",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [],
+   "ops": [
+    {
+     "db": "writeOnly",
+     "op": "put",
+     "row": "w",
+     "keyLen": 12,
+     "valueLen": 3
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 256,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "write-only: the same key put twice counts twice",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [],
+   "ops": [
+    {
+     "db": "writeOnly",
+     "op": "put",
+     "row": "w",
+     "keyLen": 12,
+     "valueLen": 300
+    },
+    {
+     "db": "writeOnly",
+     "op": "put",
+     "row": "w",
+     "keyLen": 12,
+     "valueLen": 300
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 880,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "write-only: a put over a row of an earlier execution counts in full",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "writeOnly",
+     "op": "put",
+     "row": "w",
+     "keyLen": 12,
+     "valueLen": 300
+    }
+   ],
+   "ops": [
+    {
+     "db": "writeOnly",
+     "op": "put",
+     "row": "w",
+     "keyLen": 12,
+     "valueLen": 100
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 256,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "write-only: a remove counts nothing",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "writeOnly",
+     "op": "put",
+     "row": "w",
+     "keyLen": 12,
+     "valueLen": 300
+    }
+   ],
+   "ops": [
+    {
+     "db": "writeOnly",
+     "op": "remove",
+     "row": "w",
+     "keyLen": 12
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "write-only and objective rows are counted apart",
+   "storageRowOverhead": 128,
+   "storageMinObject": 128,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "b",
+     "keyLen": 20,
+     "valueLen": 40
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 20,
+     "valueLen": 500
+    },
+    {
+     "db": "writeOnly",
+     "op": "put",
+     "row": "w",
+     "keyLen": 12,
+     "valueLen": 300
+    },
+    {
+     "db": "service",
+     "op": "remove",
+     "row": "b",
+     "keyLen": 20
+    },
+    {
+     "db": "writeOnly",
+     "op": "remove",
+     "row": "w",
+     "keyLen": 12
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 648,
+    "objectiveRemoved": 256,
+    "writeOnlyAdded": 440,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "both numbers zero: key and value bytes alone",
+   "storageRowOverhead": 0,
+   "storageMinObject": 0,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "c",
+     "keyLen": 30,
+     "valueLen": 70
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 9,
+     "valueLen": 10
+    },
+    {
+     "db": "service",
+     "op": "put",
+     "row": "b",
+     "keyLen": 9,
+     "valueLen": 0
+    },
+    {
+     "db": "service",
+     "op": "remove",
+     "row": "c",
+     "keyLen": 30
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 28,
+    "objectiveRemoved": 100,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "an overhead of 64 and a least object of 256",
+   "storageRowOverhead": 64,
+   "storageMinObject": 256,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "c",
+     "keyLen": 20,
+     "valueLen": 400
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 9,
+     "valueLen": 10
+    },
+    {
+     "db": "service",
+     "op": "put",
+     "row": "b",
+     "keyLen": 20,
+     "valueLen": 300
+    },
+    {
+     "db": "service",
+     "op": "put",
+     "row": "c",
+     "keyLen": 20,
+     "valueLen": 100
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 704,
+    "objectiveRemoved": 164,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "both numbers at their most",
+   "storageRowOverhead": 65536,
+   "storageMinObject": 65536,
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "c",
+     "keyLen": 20,
+     "valueLen": 5
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 9,
+     "valueLen": 10
+    },
+    {
+     "db": "service",
+     "op": "put",
+     "row": "b",
+     "keyLen": 20,
+     "valueLen": 65530
+    },
+    {
+     "db": "service",
+     "op": "remove",
+     "row": "c",
+     "keyLen": 20
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 262158,
+    "objectiveRemoved": 131072,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "write-only at an overhead of 64 and a least object of 256",
+   "storageRowOverhead": 64,
+   "storageMinObject": 256,
+   "setup": [],
+   "ops": [
+    {
+     "db": "writeOnly",
+     "op": "put",
+     "row": "w",
+     "keyLen": 12,
+     "valueLen": 3
+    },
+    {
+     "db": "writeOnly",
+     "op": "put",
+     "row": "x",
+     "keyLen": 12,
+     "valueLen": 500
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 896,
+    "writeOnlyRemoved": 0
+   }
+  }
+ ]
+}

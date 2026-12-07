@@ -28,6 +28,7 @@
 #include <psibase/VmEngine.hpp>
 #include <psibase/NativeVM.hpp>
 #include <psizam/debug/debug.hpp>
+#include <rapidjson/document.h>
 #include <thread>
 #include "TempDirectory.hpp"
 
@@ -2862,7 +2863,7 @@ TEST_CASE("UI events: only a transaction may emit, and nothing over the largest 
 
 // gofractally/psibase#2437, doc/consensus/storage-billing.md: what kvPut and
 // kvRemove count, read back as a service reads it.
-TEST_CASE("the node counts what a transaction stores and frees", "[native][storage-usage]")
+TEST_CASE("the node counts what a transaction stores and frees", "[storage-billing]")
 {
    using psibase::DbId;
    using psibase::StorageUsage;
@@ -2948,7 +2949,7 @@ TEST_CASE("the node counts what a transaction stores and frees", "[native][stora
                      Catch::Matchers::ContainsSubstring("kvGetStorageUsage requires privileges"));
 }
 
-TEST_CASE("what a row is billed as comes from the chain's configuration", "[storage-usage]")
+TEST_CASE("what a row is billed as comes from the chain's configuration", "[storage-billing]")
 {
    psibase::ConfigRow row;
    CHECK(row.storageCost(0, 0) == 256);
@@ -2972,4 +2973,176 @@ TEST_CASE("what a row is billed as comes from the chain's configuration", "[stor
    row.storageRowOverhead = 0;
    row.storageMinObject   = 65537;
    CHECK(row.storageCostError() == std::string_view{"storageMinObject too big"});
+}
+
+namespace
+{
+   rapidjson::Document storageBillingVectors()
+   {
+      std::ifstream in(PSIBASE_STORAGE_BILLING_VECTORS, std::ios::binary);
+      REQUIRE(in);
+      std::string         text{std::istreambuf_iterator<char>(in), {}};
+      rapidjson::Document doc;
+      doc.Parse(text.data(), text.size());
+      REQUIRE(!doc.HasParseError());
+      return doc;
+   }
+   std::vector<char> unhexChars(const rapidjson::Value& v)
+   {
+      auto              digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+      std::string_view  text{v.GetString(), v.GetStringLength()};
+      std::vector<char> result;
+      for (std::size_t i = 0; i + 1 < text.size(); i += 2)
+         result.push_back(static_cast<char>(digit(text[i]) * 16 + digit(text[i + 1])));
+      return result;
+   }
+   std::optional<std::uint32_t> optionalU32(const rapidjson::Value& v)
+   {
+      if (v.IsNull())
+         return std::nullopt;
+      return v.GetUint();
+   }
+   psibase::StorageUsage usageOf(const rapidjson::Value& v)
+   {
+      return {v["objectiveAdded"].GetUint64(), v["objectiveRemoved"].GetUint64(),
+              v["writeOnlyAdded"].GetUint64(), v["writeOnlyRemoved"].GetUint64()};
+   }
+   psibase::StorageUsage storageUsage(psibase::NativeFunctions& host)
+   {
+      auto size = host.kvGetStorageUsage();
+      REQUIRE(size == 32);
+      std::vector<char> bytes(size);
+      REQUIRE(host.getResult(bytes, 0) == size);
+      return psio::from_pssz<psibase::StorageUsage>(bytes);
+   }
+}  // namespace
+
+// The vectors the Rust node runs too (psinode-native,
+// storage_usage_is_as_the_vectors_say).
+TEST_CASE("storage billing vectors: sequences", "[storage-billing]")
+{
+   using psibase::DbId;
+   auto        doc       = storageBillingVectors();
+   const auto& sequences = doc["sequences"];
+   REQUIRE(sequences.Size() >= 30);
+   std::uint64_t number = 0;
+   for (const auto& sequence : sequences.GetArray())
+   {
+      INFO(sequence["name"].GetString());
+      TempDirectory artifacts;
+      NativeService fixture{artifacts.path / "modules"};
+      {
+         psibase::ConfigRow config;
+         config.storageRowOverhead = sequence["storageRowOverhead"].GetUint();
+         config.storageMinObject   = sequence["storageMinObject"].GetUint();
+         fixture.block.db.kvPut(config.db, config.key(), config);
+      }
+      // Each case has keys of its own: the handle's prefix is 8 bytes, the
+      // rest of the key is the row's name, filled up to keyLen.
+      ++number;
+      char prefix[8];
+      std::memcpy(prefix, &number, 8);
+      auto apply = [&](CodeWriter& writer, const rapidjson::Value& writes)
+      {
+         auto& host    = writer.host;
+         auto  service = host.kvOpen(static_cast<uint32_t>(DbId::service), prefix,
+                                     static_cast<uint32_t>(psibase::KvMode::readWrite));
+         auto  events  = host.kvOpen(static_cast<uint32_t>(DbId::writeOnly), prefix,
+                                     static_cast<uint32_t>(psibase::KvMode::write));
+         for (const auto& write : writes.GetArray())
+         {
+            std::string_view db{write["db"].GetString()};
+            REQUIRE((db == "service" || db == "writeOnly"));
+            auto        handle = db == "service" ? service : events;
+            std::string key{write["row"].GetString()};
+            auto        keyLen = write["keyLen"].GetUint();
+            REQUIRE(keyLen >= 8 + key.size());
+            key.resize(keyLen - 8, '.');
+            std::string_view op{write["op"].GetString()};
+            if (op == "put")
+               host.kvPut(handle, key, std::vector<char>(write["valueLen"].GetUint(), 'v'));
+            else
+            {
+               REQUIRE(op == "remove");
+               host.kvRemove(handle, key);
+            }
+         }
+      };
+      {
+         // An earlier execution
+         CodeWriter writer{fixture};
+         apply(writer, sequence["setup"]);
+      }
+      CodeWriter writer{fixture};
+      // The fixture's own start is not the case's
+      auto before = storageUsage(writer.host);
+      apply(writer, sequence["ops"]);
+      auto after  = storageUsage(writer.host);
+      auto expect = usageOf(sequence["expect"]);
+      CHECK(after.objectiveAdded - before.objectiveAdded == expect.objectiveAdded);
+      CHECK(after.objectiveRemoved - before.objectiveRemoved == expect.objectiveRemoved);
+      CHECK(after.writeOnlyAdded - before.writeOnlyAdded == expect.writeOnlyAdded);
+      CHECK(after.writeOnlyRemoved - before.writeOnlyRemoved == expect.writeOnlyRemoved);
+   }
+}
+
+TEST_CASE("storage billing vectors: the config row and the result", "[storage-billing]")
+{
+   auto doc = storageBillingVectors();
+   REQUIRE(doc["config"].Size() >= 9);
+   for (const auto& item : doc["config"].GetArray())
+   {
+      auto bytes = unhexChars(item["pssz"]);
+      INFO(item["pssz"].GetString());
+      psibase::ConfigRow row;
+      row.storageRowOverhead = optionalU32(item["storageRowOverhead"]);
+      row.storageMinObject   = optionalU32(item["storageMinObject"]);
+      CHECK(psio::to_pssz(row) == bytes);
+      REQUIRE(psio::validate_strict<psibase::ConfigRow>(psio::pssz{}, bytes).ok());
+      auto read = psio::from_pssz<psibase::ConfigRow>(bytes);
+      CHECK(read.storageRowOverhead == row.storageRowOverhead);
+      CHECK(read.storageMinObject == row.storageMinObject);
+      // The numbers billed with: cost(0, 0) - cost(0, huge) tells them apart
+      const auto rowOverhead = item["rowOverhead"].GetUint64();
+      const auto minObject   = item["minObject"].GetUint64();
+      CHECK(read.storageCost(0, 0) == rowOverhead + minObject);
+      CHECK(read.storageCost(0, std::uint64_t{1} << 40) == rowOverhead + (std::uint64_t{1} << 40));
+
+      // Written through the node: taken, or refused with the message
+      NativeService               fixture;
+      auto                        mode = psibase::DbMode::transaction();
+      psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction,
+                                              fixture.trace, mode};
+      auto                        action = fixture.action();
+      psibase::ActionTrace        trace;
+      psibase::ActionContext      context{transaction, action, trace};
+      psibase::NativeFunctions    host{fixture.block.db,
+                                       transaction,
+                                       mode,
+                                       {.codeNum = fixture.service,
+                                        .flags   = psibase::CodeRow::isPrivileged},
+                                       &context};
+      auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
+                                static_cast<uint32_t>(psibase::KvMode::write));
+      auto key    = psio::encode(psio::key{}, psibase::ConfigRow::key());
+      if (item["error"].IsNull())
+      {
+         CHECK(read.storageCostError() == nullptr);
+         CHECK_NOTHROW(host.kvPut(handle, key, bytes));
+      }
+      else
+      {
+         CHECK(read.storageCostError() == std::string_view{item["error"].GetString()});
+         CHECK_THROWS_WITH(host.kvPut(handle, key, bytes),
+                           Catch::Matchers::ContainsSubstring(item["error"].GetString()));
+      }
+   }
+   REQUIRE(doc["usage"].Size() >= 4);
+   for (const auto& item : doc["usage"].GetArray())
+   {
+      auto bytes = unhexChars(item["bytes"]);
+      CHECK(bytes.size() == 32);
+      CHECK(psio::to_pssz(usageOf(item)) == bytes);
+      CHECK(psio::from_pssz<psibase::StorageUsage>(bytes) == usageOf(item));
+   }
 }
