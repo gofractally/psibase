@@ -634,6 +634,56 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
     Ok(())
 }
 
+/// The whole key of the row of a chunk's bytes, written out byte by byte
+/// (FORMAT.md): the account `ipfs` and the number 100, both big-endian,
+/// then the chunk's sha-256.
+fn chunk_key_spelled_out(hash: &[u8; 32]) -> Vec<u8> {
+    let mut key = IPFS.value.to_be_bytes().to_vec();
+    key.extend_from_slice(&100u16.to_be_bytes());
+    key.extend_from_slice(hash);
+    key
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn the_store_says_which_database_and_whole_key_hold_a_chunks_bytes_and_the_row_there_is_those_bytes(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let objective = b"bytes a transaction can read".to_vec();
+    let replicated = core::pattern(CHUNK);
+    a.putChunks(vec![ChunkIn { hash: core::sha256(&objective), data: objective.clone() }], core::OBJECTIVE).get()?;
+    a.putChunks(vec![ChunkIn { hash: core::sha256(&replicated), data: replicated.clone() }], core::REPLICATED).get()?;
+    chain.finish_block();
+    // The helper reads the chunk's row (its tier) as a service does: from this chain.
+    chain.select_chain();
+    for (bytes, db, other, tier) in [(&objective, DbId::Service, DbId::WriteOnly, "objective"), (&replicated, DbId::WriteOnly, DbId::Service, "replicated")] {
+        let hash = core::sha256(bytes);
+        let (said, key, size) = crate::store::chunk_row(IPFS, &hash).expect("a stored chunk has a row of bytes");
+        assert_eq!((said as u32, size as usize), (db as u32, bytes.len()), "{tier}");
+        assert_eq!(key, chunk_key_spelled_out(&hash), "{tier}: the key is ipfs (8 bytes), 100 (2 bytes), the hash (32)");
+        assert_eq!(key.len(), 42);
+        // Read from outside any service, by that database and key alone: the chunk's bytes, raw.
+        let row = chain.kv_get_bytes(said, &key).expect("the row is there");
+        assert!(row == *bytes && core::sha256(&row) == hash, "{tier}: the row's value is the chunk's bytes and nothing else");
+        assert!(chain.kv_get_bytes(other, &key).is_none(), "{tier}: and in no other database");
+        println!("{tier}: db {} ({said:?}), key {} = {} bytes, value {} bytes", said as u32, core::hex(&key), key.len(), row.len());
+    }
+    // A replicated chunk put as objective: the store says the other database, the same key.
+    let hash = core::sha256(&replicated);
+    a.putChunks(vec![ChunkIn { hash, data: replicated.clone() }], core::OBJECTIVE).get()?;
+    chain.finish_block();
+    chain.select_chain();
+    let (said, key, _) = crate::store::chunk_row(IPFS, &hash).unwrap();
+    assert_eq!((said as u32, &key), (DbId::Service as u32, &chunk_key_spelled_out(&hash)));
+    assert!(chain.kv_get_bytes(DbId::Service, &key).is_some_and(|row| row == replicated) && chain.kv_get_bytes(DbId::WriteOnly, &key).is_none());
+    // What is not stored has no row; nor has what nothing holds any more.
+    assert!(crate::store::chunk_row(IPFS, &core::sha256(b"never stored")).is_none());
+    a.unhold(vec![Cid::raw(hash).to_string()]).get()?;
+    chain.finish_block();
+    chain.select_chain();
+    assert!(crate::store::chunk_row(IPFS, &hash).is_none());
+    Ok(())
+}
+
 #[psibase::test_case(packages("Ipfs"))]
 fn what_a_folder_names_is_stored_whole_whatever_is_released_around_it(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (alice, bob) = people(&chain);

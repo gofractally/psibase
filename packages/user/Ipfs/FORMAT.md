@@ -379,6 +379,36 @@ chunk's BYTES are in one of two places, written on its row (`tier`):
 | 0 objective | the service database, key the hash under `(ipfs, 100)` | services in transactions, and queries | what a contract reads: service code |
 | 1 replicated | the write-only database, the same key | queries on every node; no transaction | an app's pages, its client plugin |
 
+**The row of a chunk's bytes, exactly.** In either database the WHOLE key
+(what a raw read of that database takes; a service's handle prefix and the
+key passed with it, joined) is the same 42 bytes, and the value is the
+chunk's bytes, raw, with nothing before or after them:
+
+| Bytes | What | For the account `ipfs` |
+|---|---|---|
+| 0 to 7 | the account `ipfs` (the service that WRITES the row, in both databases: not `ipfs+1`, which reads it), a 64-bit number, big-endian | `08 99 14 8c 9a 73 d6 00` |
+| 8 to 9 | 100 (`CHUNK_DATA`), a 16-bit number, big-endian | `00 64` |
+| 10 to 41 | the sha-256 of the chunk's bytes | |
+
+| `tier` | Database (`DbId`, as a number) | Key |
+|---|---|---|
+| 0 objective | `service` (0) | the 42 bytes above |
+| 1 replicated | `writeOnly` (1) | the same 42 bytes |
+
+So the chunk with hash `67e9…8f08` is the row
+`0899148c9a73d600 0064 67e9b72c…a2818f08` of database 0 or of database 1,
+and never of both: which one is `tier` in the chunk's small row (table 1
+of `ipfs`, key the hash). In code: `ipfs::store::chunk_row(service, hash)`
+answers the database, the whole key and the chunk's size;
+`chunk_data_key` is the key alone. The test
+`the_store_says_which_database_and_whole_key_hold_a_chunks_bytes…` writes
+a chunk in each tier through `putChunks`, reads the row from outside any
+service by that database and key alone, and holds its value equal to the
+chunk's bytes. The key of a chunk never changes and its value never
+changes while the row is there; a chunk put again as objective MOVES (the
+row leaves database 1 and appears in database 0 in one transaction), and a
+released chunk's row is removed.
+
 - The uploader says which with each `putChunks(chunks, tier)`. The hash is
   checked in the action before the bytes are written, either way, so the
   objective row's hash and size are true of bytes no transaction can read.
