@@ -315,8 +315,10 @@ pub mod read {
         if !only {
             return Some((0, true));
         }
+        // The entry itself leaves its folder (which is made anew, that much smaller).
         let mut reads = ESTIMATE_READS;
-        Some(release_estimate(&target.cid, &mut reads))
+        let (bytes, complete) = release_estimate(&target.cid, &mut reads);
+        Some((bytes + core::cost::entry(name.len()), complete))
     }
 
     /// The price of storing `bytes` now and the refund for freeing them,

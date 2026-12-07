@@ -714,11 +714,13 @@ mod tests {
 }
 
 /// The bytes of the rows the store writes, as storage is billed (a row's
-/// key and its value). They are estimates for showing a price before an
-/// upload or a refund before an unpin, within a few bytes a row; nothing
-/// on chain depends on them, and what is charged is what the rows are.
+/// key and its value). MEASURED on a live node (`live/live.py billing`:
+/// what the billing service was told for each row), where the row does
+/// not depend on its content; nothing on chain depends on them, and what
+/// is charged is what the rows are. They are for showing a price before
+/// an upload or a refund before an unpin.
 pub mod cost {
-    /// A chunk's two rows: its bytes, and its hash, size and count.
+    /// A chunk's two rows: its bytes, and its size, count and tier.
     pub fn chunk_rows(size: u64) -> u64 {
         (42 + size) + chunk_row()
     }
@@ -726,29 +728,25 @@ pub mod cost {
     /// whose bytes are replicated (the write-only database is not billed
     /// on this branch).
     pub fn chunk_row() -> u64 {
-        43 + 45
+        85
     }
     /// A node's two rows: its links, and its sizes and count.
     pub fn node_rows(children: usize) -> u64 {
-        (42 + 4 + 32 * children as u64) + (43 + 60)
+        (42 + 32 * children as u64) + 101
     }
     /// A folder's two rows: its stored form (`stored`: its bytes), and
     /// its size and count.
     pub fn folder_rows(stored: u64) -> u64 {
-        (42 + stored) + (43 + 53)
-    }
-    /// An account's row naming its top folder.
-    pub fn root_row() -> u64 {
-        19 + 40
+        (42 + stored) + 93
     }
     /// What one more entry adds to its folder's stored form: its name,
-    /// its 45 bytes, and its place in the map (about 8).
+    /// its 45 bytes, and its place in the map (8).
     pub fn entry(name: usize) -> u64 {
         name as u64 + 45 + 8
     }
     /// An uploader's hold, written while an upload is in progress and
-    /// removed when the file is in a folder.
+    /// removed when a folder names what it held.
     pub fn hold_row() -> u64 {
-        52 + 45
+        94
     }
 }
