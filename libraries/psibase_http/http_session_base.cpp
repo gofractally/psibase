@@ -1,4 +1,5 @@
 #include "http_session_base.hpp"
+#include "query_parking.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -136,7 +137,20 @@ namespace psibase::http
 
       // Send the response
       request_read = steady_clock::now();
-      handle_request(server, parser->release(), *this);
+      auto request = parser->release();
+      if (park(request))
+      {
+         // Nothing is read and no timer runs until the wait is over: the
+         // wait has its own end
+         stop_socket_timer();
+         return;
+      }
+      serve(std::move(request));
+   }
+
+   void http_session_base::serve(request_type&& request)
+   {
+      handle_request(server, std::move(request), *this);
 
       // The queue being empty means that we're waiting for the
       // request to be processed asynchronously, and there are
@@ -150,6 +164,102 @@ namespace psibase::http
       // If we aren't at the queue limit, try to pipeline another request
       if (can_read())
          do_read();
+   }
+
+   // A query that names a block the node has not published
+   // (gofractally/psibase#2425, query_parking.hpp) is kept here, in its
+   // connection, until the block is there or the wait has ended; then it is
+   // served as if it had just arrived. The connection reads nothing in
+   // between: it has one request at a time, as while a service answers one.
+   bool http_session_base::park(request_type& request)
+   {
+      if (!server.parking)
+         return false;
+      auto block = atLeastBlock(request);
+      if (!block)
+         return false;
+      {
+         auto [host, target] = parse_request_target(request);
+         if (!isQuery(request, target))
+            return false;
+      }
+      auto head = server.sharedState->headBlockNum();
+      if (head >= *block)
+         return false;
+      auto held = std::make_shared<request_type>();
+      // Only what decides is looked at before the request is known to be
+      // parked; it is moved only then
+      auto resume = [self = shared_from_this(), held, arrival = request_read]() mutable
+      {
+         auto* session = self.get();
+         session->post(
+             [self = std::move(self), held = std::move(held), arrival]
+             {
+                if (self->_closed)
+                   return;
+                const auto now = steady_clock::now();
+                self->waited =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - arrival);
+                // The time a client asked to wait is not time the node
+                // took to answer
+                self->request_read = now;
+                self->pause_read   = false;
+                self->serve(std::move(*held));
+             });
+      };
+      // The request is parked from this call on: `resume` may run before
+      // it returns, on another thread, and only posts to this connection
+      pause_read = true;
+      *held      = std::move(request);
+      if (server.parking->park(*block, head, sessionOf(*held), request_read, std::move(resume)))
+         return true;
+      request    = std::move(*held);
+      pause_read = false;
+      return false;
+   }
+
+   // The reply of a request that was parked says for how long, whichever
+   // way its wait ended, and a page on another origin may read that. No
+   // other reply has the header: a service cannot set it.
+   template <typename Message>
+   void http_session_base::stamp_waited(Message& msg)
+   {
+      msg.erase(waitedHeader);
+      if (!waited)
+         return;
+      msg.set(waitedHeader, std::to_string(waited->count()));
+      waited.reset();
+      std::string expose;
+      bool        named = false;
+      for (auto [iter, end] = msg.equal_range(bhttp::field::access_control_expose_headers);
+           iter != end; ++iter)
+      {
+         std::string_view value = iter->value();
+         for (auto rest = value; !rest.empty();)
+         {
+            auto comma = rest.find(',');
+            auto name  = rest.substr(0, comma);
+            rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+            while (!name.empty() && (name.front() == ' ' || name.front() == '\t'))
+               name.remove_prefix(1);
+            while (!name.empty() && (name.back() == ' ' || name.back() == '\t'))
+               name.remove_suffix(1);
+            named = named || beast::iequals(name, waitedHeader);
+         }
+         if (!value.empty())
+         {
+            if (!expose.empty())
+               expose += ", ";
+            expose += value;
+         }
+      }
+      if (!named)
+      {
+         if (!expose.empty())
+            expose += ", ";
+         expose += waitedHeader;
+      }
+      msg.set(bhttp::field::access_control_expose_headers, expose);
    }
 
    void http_session_base::do_close()
@@ -299,6 +409,7 @@ namespace psibase::http
    // Called by the HTTP handler to send a response.
    void http_session_base::operator()(message_type&& msg)
    {
+      stamp_waited(msg);
       count_reply(msg.result_int());
       // This holds a work item
       struct work_impl : work
@@ -336,6 +447,7 @@ namespace psibase::http
 
    void http_session_base::operator()(file_message_type&& msg)
    {
+      stamp_waited(msg);
       count_reply(msg.result_int());
       // This holds a work item
       struct work_impl : work

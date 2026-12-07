@@ -613,8 +613,10 @@ struct Perf
    std::optional<MemStats>                memory;
    std::optional<std::vector<ThreadInfo>> tasks;
    std::optional<EventStats>              events;
+   // Queries that named a block (gofractally/psibase#2425)
+   psibase::http::QueryWaits              queryWaits;
 };
-PSIO_REFLECT(Perf, timestamp, memory, tasks, events)
+PSIO_REFLECT(Perf, timestamp, memory, tasks, events, queryWaits)
 
 // The I-JSON of a reply body. It is written on an HTTP thread, where
 // nothing catches: a value without a JSON text (a string that is not UTF-8,
@@ -1326,6 +1328,7 @@ Perf get_perf(const SharedState& state)
                           std::chrono::steady_clock::now().time_since_epoch())
                           .count();
    result.memory    = getMemStats(state);
+   result.queryWaits = psibase::http::queryWaits();
    if (auto hub = const_cast<SharedState&>(state).uiEvents())
    {
       const auto& c    = hub->counters;

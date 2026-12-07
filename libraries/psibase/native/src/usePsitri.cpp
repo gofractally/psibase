@@ -443,6 +443,19 @@ namespace psibase
       return impl->getHead();
    }
 
+   BlockNum SharedDatabase::headBlockNum()
+   {
+      auto head = impl->getHead();
+      if (!head || !head->blockId)
+         return 0;
+      // A block's id starts with its number
+      const auto& id = *head->blockId;
+      return (BlockNum{static_cast<unsigned char>(id[0])} << 24) |
+             (BlockNum{static_cast<unsigned char>(id[1])} << 16) |
+             (BlockNum{static_cast<unsigned char>(id[2])} << 8) |
+             BlockNum{static_cast<unsigned char>(id[3])};
+   }
+
    ConstRevisionPtr SharedDatabase::emptyRevision()
    {
       return std::make_shared<Revision>();

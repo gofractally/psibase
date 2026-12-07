@@ -12,6 +12,7 @@
 
 #include "http_session.hpp"
 #include "send_request.hpp"
+#include "query_parking.hpp"
 #include "server_state.hpp"
 #include "tcp_http_session.hpp"
 #include "tls_http_session.hpp"
@@ -122,9 +123,12 @@ namespace psibase::http
                   hub->stop();
             }
          }
+         if (parking)
+            parking->stop();
          ioc.stop();
          for (auto& t : threads)
             t.join();
+         parking.reset();
          threads.clear();
          http_config.reset();
          sharedState.reset();
@@ -494,6 +498,15 @@ namespace psibase::http
             PSIBASE_LOG(loggers::generic::get(), info) << "UI events are kept and delivered";
          }
       }
+
+      // Queries that wait for a block (gofractally/psibase#2425)
+      parking = std::make_shared<QueryParking>(
+          ioc, [state = std::weak_ptr{sharedState}]() -> BlockNum
+          {
+             auto shared = state.lock();
+             // (no state: every wait ends at its own deadline)
+             return shared ? shared->headBlockNum() : 0;
+          });
 
       threads.reserve(http_config->num_threads);
       for (unsigned i = 0; i < http_config->num_threads; ++i)

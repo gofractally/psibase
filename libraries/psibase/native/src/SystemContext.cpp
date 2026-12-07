@@ -108,6 +108,16 @@ namespace psibase
          context->trace = trace;
    }
 
+   BlockNum SharedState::headBlockNum() const
+   {
+      auto sharedDb = [&]
+      {
+         std::lock_guard<std::mutex> lock{impl->mutex};
+         return impl->db;
+      }();
+      return sharedDb.headBlockNum();
+   }
+
    bool SharedState::needGenesis() const
    {
       auto sharedDb = [&]
