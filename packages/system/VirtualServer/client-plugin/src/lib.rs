@@ -103,6 +103,28 @@ pub struct Charge {
 }
 table!(Charge, persistent, (u64, u64), |row| (row.account, row.newest_first));
 
+/// What the network charges now, as its resource service says it: the same
+/// for every account, and nobody's own. Network and CPU are priced per
+/// billable unit (so many bytes, so many nanoseconds), in the billing
+/// token's smallest unit; storage by a curve, said as the service writes
+/// an amount of the token.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Prices {
+    /// Bytes in one billable unit of network use, and what one costs.
+    pub net_unit: u64,
+    pub net_price: u64,
+    /// How much of the network's capacity is in use, of late: a percentage as the service writes it.
+    pub net_usage_pct: String,
+    /// Nanoseconds in one billable unit of CPU time, and what one costs.
+    pub cpu_unit: u64,
+    pub cpu_price: u64,
+    pub cpu_usage_pct: String,
+    /// What 1024 bytes of storage cost now, in the billing token.
+    pub disk_kib: String,
+    /// How much of the storage for sale is taken: a percentage.
+    pub disk_usage_pct: String,
+}
+
 /// The key's second part for the `n`th billing event of `block`.
 pub fn newest_first(block: u32, n: usize) -> u64 {
     u64::MAX - (((block as u64) << 16) | (n as u64).min(0xffff))
@@ -156,6 +178,9 @@ interface! {
         /// `count` transactions (at most 100) cost, newest first, as the
         /// service said it while this client was listening.
         fn statement(count: u32) -> Vec<Charge>;
+        /// What the network charges now for network use, CPU time and
+        /// storage. Nobody's own: answered to anybody, signed in or not.
+        fn prices() -> Prices;
         /// Fills the user's fuel to its capacity now, from their balance
         /// of the billing token (as much as they have): one transaction of
         /// the wallet's transfer and this service's `refresh_res`. For
@@ -270,6 +295,31 @@ fn units(value: &serde_json::Value) -> Result<(u64, String)> {
         return Err(Error::new(format!("not an amount: {text}")));
     }
     Ok((digits.parse().map_err(|_| Error::new(format!("not an amount: {text}")))?, text))
+}
+
+/// The prices in the resource service's answer. A network that does not
+/// bill has no pricing: said as that.
+pub fn prices_of(data: &serde_json::Value) -> Result<Prices> {
+    let (net, cpu, disk) = (&data["networkPricing"], &data["cpuPricing"], &data["diskPricing"]);
+    if net.is_null() || cpu.is_null() {
+        return Err(Error::new("this network has no prices: it does not bill"));
+    }
+    let number = |value: &serde_json::Value| value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse().ok())).unwrap_or(0);
+    let text = |value: &serde_json::Value| match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    Ok(Prices {
+        net_unit: number(&net["billableUnit"]),
+        net_price: number(&net["pricePerUnit"]),
+        net_usage_pct: text(&net["avgUsagePct"]),
+        cpu_unit: number(&cpu["billableUnit"]),
+        cpu_price: number(&cpu["pricePerUnit"]),
+        cpu_usage_pct: text(&cpu["avgUsagePct"]),
+        disk_kib: text(&data["diskCost"]),
+        disk_usage_pct: text(&disk["utilizationPct"]),
+    })
 }
 
 async fn billing() -> Result<(bool, Option<u32>)> {
@@ -445,6 +495,14 @@ impl ApiHandler for Vserver {
         // The table is this user's on this device, newest first.
         let rows = Table::<Charge>::new().range(Page::first(count.min(pcp::page::MAX_PAGE))).await?;
         Ok(rows.nodes().cloned().collect())
+    }
+
+    async fn prices(&self) -> Result<Prices> {
+        let answer = host::query(
+            "query { networkPricing { billableUnit pricePerUnit avgUsagePct } cpuPricing { billableUnit pricePerUnit avgUsagePct } diskPricing { utilizationPct } diskCost(bytes: 1024) }",
+        )
+        .await?;
+        prices_of(&data(&answer)?)
     }
 
     async fn fuel(&self) -> Result<Fuel> {
@@ -673,6 +731,20 @@ mod tests {
         assert_eq!(written(5, 4), "0.0005");
         assert_eq!(written(0, 4), "0.0000");
         assert_eq!(written(42, 0), "42");
+    }
+
+    #[test]
+    fn the_prices_are_read_from_the_services_answer_and_a_network_that_does_not_bill_has_none() {
+        let data: serde_json::Value = serde_json::from_str(
+            r#"{"networkPricing":{"billableUnit":8,"pricePerUnit":3,"avgUsagePct":"1.2500"},"cpuPricing":{"billableUnit":1000000,"pricePerUnit":"42","avgUsagePct":"0.0000"},"diskPricing":{"utilizationPct":"7.5000"},"diskCost":"0.0153"}"#,
+        )
+        .unwrap();
+        let prices = prices_of(&data).unwrap();
+        assert_eq!((prices.net_unit, prices.net_price, prices.net_usage_pct.as_str()), (8, 3, "1.2500"));
+        assert_eq!((prices.cpu_unit, prices.cpu_price, prices.cpu_usage_pct.as_str()), (1_000_000, 42, "0.0000"));
+        assert_eq!((prices.disk_kib.as_str(), prices.disk_usage_pct.as_str()), ("0.0153", "7.5000"));
+        let none: serde_json::Value = serde_json::from_str(r#"{"networkPricing":null,"cpuPricing":null,"diskPricing":null,"diskCost":"0"}"#).unwrap();
+        assert!(prices_of(&none).unwrap_err().text().contains("does not bill"));
     }
 
     #[test]
