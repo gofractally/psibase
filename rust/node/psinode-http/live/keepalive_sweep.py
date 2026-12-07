@@ -387,7 +387,7 @@ def main():
                          log_filter='Severity >= debug') as cluster:
         (a,) = cluster.complete('aaaaaaa123')
         try:
-            a.boot(packages=['Minimal', 'Explorer', 'TokenUsers'])
+            a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
             try:
                 a.install_local(['XEvents'])
             except Exception as e:
