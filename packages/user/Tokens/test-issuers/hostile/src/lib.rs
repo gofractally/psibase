@@ -57,7 +57,7 @@ pub mod tables {
 // transfer, which calls this handler again; without it the service
 // library would stop the second entry here, before the token service's
 // own bound, the node's call depth, is what ends it.)
-#[psibase::service(name = "t2-hostile", tables = "tables", recursive = true)]
+#[psibase::service(name = "ti-hostile", tables = "tables", recursive = true)]
 pub mod service {
     use crate::tables::*;
     use crate::{check, TOKENS};
@@ -123,7 +123,7 @@ pub mod service {
             }
             // The ordinary transfer, as a stranger to the address.
             9 => tokens.transfer(other, theirs, Address::own(me), Quantity::new(1), "".into(), Vec::new(), 0, 0),
-            _ => abort_message("t2-hostile: no such attack"),
+            _ => abort_message("ti-hostile: no such attack"),
         }
     }
 
@@ -170,14 +170,14 @@ pub mod service {
             // the tester cannot hand back the trace of calls nested that
             // deep: a packed trace nests about four levels for each call,
             // and the packing stops at 64.)
-            3 if mode.asked >= 4 => abort_message("t2-hostile: deep enough"),
+            3 if mode.asked >= 4 => abort_message("ti-hostile: deep enough"),
             3 | 9 => tokens.transfer(token_id, Address::own(me), to, Quantity::new(1), "again".into(), Vec::new(), 0, 0),
             8 if mode.asked <= 2 => {
                 tokens.transfer(token_id, Address::own(me), to, Quantity::new(1), "again".into(), Vec::new(), 0, 0)
             }
             4 => tokens.setProxies(token_id, 0),
             5 => return true,
-            6 => abort_message("t2-hostile: refused"),
+            6 => abort_message("ti-hostile: refused"),
             kind @ 10..=19 => attempt(kind - 10, mode.other, mode.victim),
             _ => {}
         }

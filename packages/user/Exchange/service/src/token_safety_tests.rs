@@ -499,11 +499,11 @@ fn a_cancelled_token_is_as_taken_whole_once_the_market_is_assessed(chain: Chain)
 /// is kept, and `collect` pays it in a transaction of its own. So when the
 /// issuer's service refuses, that `collect` fails and nothing else: the
 /// trade was made, the other token was paid, the row stays.
-#[psibase::test_case(packages("Exchange", "T2Issuers"))]
+#[psibase::test_case(packages("Exchange", "TestIssuers"))]
 fn a_proxied_tokens_refusal_fails_its_own_collect_and_leaves_the_other_token_paid(chain: Chain) -> Result<(), Error> {
     people(&chain)?;
-    let (alice, bob, hostile) = (account!("alice"), account!("bob"), account!("t2-hostile"));
-    let issuer_service = t2_hostile::Wrapper::push_from(&chain, hostile);
+    let (alice, bob, hostile) = (account!("alice"), account!("bob"), account!("ti-hostile"));
+    let issuer_service = ti_hostile::Wrapper::push_from(&chain, hostile);
     let mode = |m: u8| issuer_service.setMode(m, 0, alice).get().unwrap();
     // The issuer's token (no decimals, 1,000 minted, transfers proxied) and
     // a firm quote token.
@@ -533,7 +533,7 @@ fn a_proxied_tokens_refusal_fails_its_own_collect_and_leaves_the_other_token_pai
     // THE ISSUER'S SERVICE REFUSES every transfer of its token. His
     // collect fails in the issuer's words, alone; what is his stays his.
     mode(6);
-    assert!(said(&b.collect(market, base), "t2-hostile: refused"));
+    assert!(said(&b.collect(market, base), "ti-hostile: refused"));
     assert_eq!(owed(&chain, bob, market, base), (bought, 0));
     // The market goes on for everything that does not move the token by
     // itself: he buys more (kept again); he sells nothing he was not paid.

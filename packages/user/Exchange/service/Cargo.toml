@@ -42,5 +42,5 @@ tokens = { path = "../../Tokens/service" }
 # the test chain's blocks carry.
 event-wire = { path = "../../EventWire" }
 # An issuer's service that refuses its token's transfers, for the test of a
-# proxied token's refusal (the package T2Issuers, in the test chain).
-t2-hostile = { path = "../../Tokens/test-issuers/hostile" }
+# proxied token's refusal (the package TestIssuers, in the test chain).
+ti-hostile = { path = "../../Tokens/test-issuers/hostile" }

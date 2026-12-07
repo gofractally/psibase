@@ -58,8 +58,8 @@ describe("what a token's terms page shows", () => {
     });
 
     it("says that the issuer is asked, where the issuer chooses its holders", () => {
-        const v = view(facts({ approves: true, issuer: "t2-approve", name: "Token #7" }));
-        expect(v.status).toContain("t2-approve chooses who may hold it");
+        const v = view(facts({ approves: true, issuer: "ti-approve", name: "Token #7" }));
+        expect(v.status).toContain("ti-approve chooses who may hold it");
         expect(v.accept?.does).toBe("accept");
     });
 

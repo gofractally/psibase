@@ -20,7 +20,7 @@ pub fn check(ok: bool, message: &str) {
     }
 }
 
-#[psibase::service(name = "t2-fuzz")]
+#[psibase::service(name = "ti-fuzz")]
 pub mod service {
     use crate::{check, TOKENS};
     use psibase::services::token_types::Quantity;

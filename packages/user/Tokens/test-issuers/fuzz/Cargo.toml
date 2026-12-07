@@ -1,5 +1,5 @@
 [package]
-name = "t2-fuzz"
+name = "ti-fuzz"
 description = "Test issuer: answers as the model's handler does, for the model-against-chain test"
 version.workspace = true
 rust-version.workspace = true

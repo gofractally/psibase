@@ -1,5 +1,5 @@
 [package]
-name = "r-t2-hold"
+name = "r-ti-hold"
 description = "Test trustee's query service: reads what its trustee (or, to be refused, another) holds, through tokens and its query service"
 version.workspace = true
 rust-version.workspace = true

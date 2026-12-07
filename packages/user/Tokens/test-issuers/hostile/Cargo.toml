@@ -1,5 +1,5 @@
 [package]
-name = "t2-hostile"
+name = "ti-hostile"
 description = "Test issuer: misbehaves in every way the token service must contain"
 version.workspace = true
 rust-version.workspace = true

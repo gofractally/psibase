@@ -61,12 +61,12 @@ tokens-pkg = { path = "..", version = "0.29.0" }
 # The query service, for its own actions (`heldBy`, `eventsOf`) in a test.
 r-tokens = { path = "../query-service", version = "0.29.0" }
 # The example and test issuer services the chain tests install.
-t2-issuers-pkg = { path = "../test-issuers", version = "0.29.0" }
-t2-approve = { path = "../test-issuers/approve", version = "0.29.0" }
+test-issuers-pkg = { path = "../test-issuers", version = "0.29.0" }
+ti-approve = { path = "../test-issuers/approve", version = "0.29.0" }
 fee-issuer = { path = "../test-issuers/fee", version = "0.29.0" }
-t2-allow = { path = "../test-issuers/allow", version = "0.29.0" }
+ti-allow = { path = "../test-issuers/allow", version = "0.29.0" }
 bk-issuer = { path = "../test-issuers/books", version = "0.29.0" }
-t2-hostile = { path = "../test-issuers/hostile", version = "0.29.0" }
+ti-hostile = { path = "../test-issuers/hostile", version = "0.29.0" }
 tokens-core = { path = "../core", version = "0.29.0", features = ["model"] }
 # The terms page every issuer serves: its files' addresses, in a test.
 tokens-terms = { path = "../terms", version = "0.29.0" }

@@ -842,9 +842,9 @@ cargo_psibase_package(
 
 # Example and test issuer services for the token ledger's issuer overrides (proxied
 # tokens): in the package index, so that a test chain can install them
-# (`psibase install T2Issuers`); in no default set and not installed.
+# (`psibase install TestIssuers`); in no default set and not installed.
 cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/T2Issuers.psi
+    OUTPUT ${SERVICE_DIR}/TestIssuers.psi
     PATH packages/user/Tokens/test-issuers
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
@@ -1816,7 +1816,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens T2Issuers Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Vault BtcWallet Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers Escrow Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop WsAuth Www Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(

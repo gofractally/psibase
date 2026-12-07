@@ -1,5 +1,5 @@
 [package]
-name = "t2-approve"
+name = "ti-approve"
 description = "Example issuer: approves who may hold its token (the ACCEPT proxy)"
 version.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ publish = false
 [package.metadata.psibase]
 # This service answers its own host: the terms page of each of its tokens
 # (`/token/<number>/terms`). Its own text for them is the site's file.
-server = "t2-approve"
+server = "ti-approve"
 data = [{ src = "site", dst = "/" }]
 
 [dependencies]

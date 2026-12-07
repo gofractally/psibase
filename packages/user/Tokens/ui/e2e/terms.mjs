@@ -6,7 +6,7 @@
 //
 // with the contract in words and Accept and Reject. One person signs up
 // by way of the page itself and goes through it on the network token's
-// issuer (`genesis`), and, where the test package T2Issuers is installed
+// issuer (`genesis`), and, where the test package TestIssuers is installed
 // and its tokens made (issuers.mjs, beside this file), on two example
 // issuers with powers. Every step asserts what the page SHOWS and prints
 // PASS or FAIL; console errors, page errors and HTTP >= 400 are listed at
@@ -36,10 +36,10 @@
 //   T5  a return address is shown as a link and never followed; one that
 //       is not an app's https address on this network is not shown
 //   T6  the wallet links to the terms address where it names the issuer
-//   T7  (T2Issuers) an issuer with powers: the page says so; Reject by an
+//   T7  (TestIssuers) an issuer with powers: the page says so; Reject by an
 //       account that has not accepted sends nothing and says so; Accept
 //       accepts the token, and the wallet has it
-//   T8  (T2Issuers) another issuer's token: "not this issuer's token",
+//   T8  (TestIssuers) another issuer's token: "not this issuer's token",
 //       with a link that leads to the right issuer's page
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -436,7 +436,7 @@ await step("T6", "the wallet names PSI's issuer with a link to the token's terms
 });
 
 // ---------------------------------------------------------------------
-// Issuers with powers (the test package T2Issuers)
+// Issuers with powers (the test package TestIssuers)
 
 const tokenOf = (service) => {
     try {
@@ -452,7 +452,7 @@ const books = cli ? tokenOf(BOOKS) : 0;
 const T7 = "an issuer with powers: the page says each right the issuer holds; Reject by an account that has not accepted sends nothing and says so; Accept accepts the token, and the wallet has it";
 const T8 = "another issuer's token is answered \"not this issuer's token\", with a link that leads to its terms on the right issuer's host";
 if (!fee || !books) {
-    const why = cli ? "T2Issuers is not installed, or its tokens are not made (issuers.mjs)" : "no command-line client (PSIBASE, CHAIN_DIR)";
+    const why = cli ? "TestIssuers is not installed, or its tokens are not made (issuers.mjs)" : "no command-line client (PSIBASE, CHAIN_DIR)";
     skip("T7", T7, why);
     skip("T8", T8, why);
 } else {

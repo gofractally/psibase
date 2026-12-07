@@ -41,5 +41,5 @@ psibase-user-workspace-hack.workspace = true
 escrow-pkg = { path = "..", version = "0.29.0" }
 tokens-pkg = { path = "../../Tokens", version = "0.29.0" }
 tokens = { path = "../../Tokens/service", version = "0.29.0" }
-t2-issuers-pkg = { path = "../../Tokens/test-issuers", version = "0.29.0" }
+test-issuers-pkg = { path = "../../Tokens/test-issuers", version = "0.29.0" }
 fee-issuer = { path = "../../Tokens/test-issuers/fee", version = "0.29.0" }

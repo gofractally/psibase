@@ -249,7 +249,7 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
     assert_eq!(settings.last_token, s.config.last_token);
 }
 
-#[psibase::test_case(packages("Tokens", "T2Issuers"))]
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let users = [account!("alice"), account!("bob"), account!("carol"), account!("dave")];
     let exchange = account!("exchange");
@@ -282,13 +282,13 @@ fn the_chain_agrees_with_the_model(chain: psibase::Chain) -> Result<(), psibase:
 
     // PROXIED TOKENS: EVERY ACCOUNT THAT MAY ISSUE A TOKEN IN THE SEQUENCE
     // IS A SERVICE that answers what the model's handler answers
-    // (`fuzz::handler`; on the chain the code of `t2-fuzz`, put on each
+    // (`fuzz::handler`; on the chain the code of `ti-fuzz`, put on each
     // account). The token service's own account is left as it is, and
     // so is `vserver`'s (the node itself calls a service on that name at
     // every block): a token one of those issued and proxied asks an
     // account that has no handler, which is a refusal on both sides, in
     // each side's own words.
-    let fuzz_code = wasm_of(&chain, account!("t2-fuzz"));
+    let fuzz_code = wasm_of(&chain, account!("ti-fuzz"));
     for account in users.into_iter().chain([exchange, symbols]) {
         chain.deploy_service(account, &fuzz_code)?;
         model.issuer_services.insert(account.value, handler());

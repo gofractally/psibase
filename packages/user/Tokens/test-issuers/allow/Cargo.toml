@@ -1,5 +1,5 @@
 [package]
-name = "t2-allow"
+name = "ti-allow"
 description = "Example issuer: a non-transferable or allow-listed token (the TRANSFER proxy, abort)"
 version.workspace = true
 rust-version.workspace = true

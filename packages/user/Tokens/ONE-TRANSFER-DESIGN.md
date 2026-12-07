@@ -1215,7 +1215,7 @@ database only), so that entry's bytes are charged and not refunded: to look at w
 Measured on a node of this branch at 2fc4697dd (C++ node, wasmtime, this Mac) with the
 instrumentation of `READ-PROFILE.md` (every store operation logged with the service and
 the action that made it; temporary, not committed), on a scratch chain with billing on and
-the example issuer services installed (`T2Issuers`): each case pushed as its own
+the example issuer services installed (`TestIssuers`): each case pushed as its own
 transaction, the run in the block counted. "Own gets" are the service's `kvGet` calls; the
 old row the node itself reads inside each put and remove is not counted (it is the node's,
 one per write, as before). "Counted" is the core's counting ledger
@@ -1228,12 +1228,12 @@ counted one.**
 | a transfer that waits: the send | 4, 2 | 4, 2, 0 | 1 put | 0 |
 | its claim (acceptance) | 3, 2 | 3, 1, 1 | 1 remove | 0 |
 | `accept`, a token open to all | 2, 1 | 2, 1, 0 | none (the token does not let its issuer see all) | 0 |
-| `accept`, `ACCEPT` proxied, the issuer (`t2-approve`) answers "continue" | 6, 1, 1 | 3 before the call, 3 after it; 1 put | 1 put (the holders list of a token whose issuer sees all) | 1 (the issuer itself made 2 gets) |
+| `accept`, `ACCEPT` proxied, the issuer (`ti-approve`) answers "continue" | 6, 1, 1 | 3 before the call, 3 after it; 1 put | 1 put (the holders list of a token whose issuer sees all) | 1 (the issuer itself made 2 gets) |
 | mint | 3, 2 | 3, 2, 0 (the record, the totals, the balance; THE RECORD IS NOT WRITTEN and no index is rewritten) | none | 0 |
 | burn | 3, 2 | 3, 2, 0 | none | 0 |
 | `setState` | 2, 1 | 2, 1, 0 | none | 0 |
 | `setOrder` on a row that exists | 2, 1 | 2, 1, 0 | none | 0 |
-| `TRANSFER` proxied, the issuer answers "continue" and does nothing else (`t2-hostile`, mode 0) | 4, 2, 1 | 1 before the call, then 3; 2 puts | none | 1 |
+| `TRANSFER` proxied, the issuer answers "continue" and does nothing else (`ti-hostile`, mode 0) | 4, 2, 1 | 1 before the call, then 3; 2 puts | none | 1 |
 | the same with a fee (`fee-issuer`: its handler takes the fee by `baseTransfer`, then "continue") | | 1 before the call; the `baseTransfer` 3 gets, 2 puts; then 3 gets, 2 puts: 7 gets, 4 puts in all | none | 1, and the issuer's 1 call back in |
 | `TRANSFER` proxied and handled (`bk-issuer`, its own books) | 1, 0, 1 | 1, 0, 0; and the issuer's `issuerEvent`: 1 get, no write | none | 1, and the issuer's 1 call back in (the issuer itself: 3 gets, 2 puts in its own tables) |
 | billing, before the run | 1 g by billing | 1 get by `vserver` (in `preStartTx`) of the token service's row; the token service is not entered | | |

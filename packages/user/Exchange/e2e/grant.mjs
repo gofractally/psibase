@@ -13,7 +13,7 @@
 // balance, a token known only through the grant, or an acceptance.
 //
 // The chain is a RUNNING one with Exchange, Tokens and (for the token
-// known only through the grant) T2Issuers installed. The script makes what
+// known only through the grant) TestIssuers installed. The script makes what
 // it needs with accounts of fresh random names: a maker (by the command
 // line), three tokens, and two markets:
 //   NOT   <t1> / <t2>    the person holds and accepted neither
@@ -262,7 +262,7 @@ const EXTRA = 234_567;
 let PSI = 0;
 let t1 = 0, t2 = 0, t3 = 0;
 let NOT = 0, YOURS = 0;
-/** The token of the example issuer `fee-issuer` (T2Issuers): no market has it; 0 where the package is not there. */
+/** The token of the example issuer `fee-issuer` (TestIssuers): no market has it; 0 where the package is not there. */
 let FEE = 0;
 const set = await step("G0", "the chain has what the walk needs: a maker, three tokens, a market of two the person has nothing of and a market of PSI", async () => {
     PSI = cli.networkToken();
@@ -293,7 +293,7 @@ const set = await step("G0", "the chain has what the walk needs: a maker, three 
     } catch {
         FEE = 0;
     }
-    return `maker ${MAKER}; tokens #${t1}, #${t2}, #${t3}, PSI is #${PSI}; markets #${NOT} (#${t1}/#${t2}) and #${YOURS} (#${t3}/PSI); fee-issuer's token: ${FEE || "none (T2Issuers not installed or issuers.mjs not run)"}`;
+    return `maker ${MAKER}; tokens #${t1}, #${t2}, #${t3}, PSI is #${PSI}; markets #${NOT} (#${t1}/#${t2}) and #${YOURS} (#${t3}/PSI); fee-issuer's token: ${FEE || "none (TestIssuers not installed or issuers.mjs not run)"}`;
 });
 if (!set) await finish(1);
 
@@ -652,7 +652,7 @@ if (FEE) {
         await tab.close();
         return `accepted #${FEE} at ${terms}`;
     });
-} else console.log("SKIP G11 a token known only through the grant — T2Issuers is not installed, or its tokens are not made (Tokens/ui/e2e/issuers.mjs)");
+} else console.log("SKIP G11 a token known only through the grant — TestIssuers is not installed, or its tokens are not made (Tokens/ui/e2e/issuers.mjs)");
 
 await step("G12", "with the grant: an order ticket is estimated, the account view is read and the markets are listed again (what the safety rule is then held on)", async () => {
     await open(YOURS);

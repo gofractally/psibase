@@ -46,7 +46,7 @@ pub mod tables {
     }
 }
 
-#[psibase::service(name = "t2-allow", tables = "tables")]
+#[psibase::service(name = "ti-allow", tables = "tables")]
 pub mod service {
     use crate::tables::*;
     use crate::{check, TOKENS};
@@ -104,7 +104,7 @@ pub mod service {
         check(get_sender() == TOKENS, "only the token service asks an issuer");
         let me = get_service();
         let Some(token) = TokenTable::read().get_index_pk().get(&token_id) else {
-            abort_message("t2-allow: not a token of this issuer");
+            abort_message("ti-allow: not a token of this issuer");
         };
         let to_issuer = to.trustee == me && to.beneficiary == me;
         if sender == me || to_issuer {
@@ -114,9 +114,9 @@ pub mod service {
             return false;
         }
         abort_message(if token.rule == 1 {
-            "t2-allow: the receiver is not on this token's list"
+            "ti-allow: the receiver is not on this token's list"
         } else {
-            "t2-allow: this token is not transferable"
+            "ti-allow: this token is not transferable"
         });
     }
 }

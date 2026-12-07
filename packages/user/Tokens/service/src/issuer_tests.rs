@@ -111,22 +111,22 @@ fn try_graphql(chain: &Chain, user: AccountNumber, query: &str) -> Result<serde_
 /// proxy, with a real contract on the issuer's account. Abort and
 /// continue; what is recorded in advance is not asked; the token's number
 /// is honoured; and the stored `accepted` event is read back.
-#[psibase::test_case(packages("Tokens", "T2Issuers"))]
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn an_issuers_service_approves_who_holds_its_token(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let issuer = account!("t2-approve");
+    let issuer = account!("ti-approve");
     let [alice, bob, carol, dave] = accounts(&chain, &["alice", "bob", "carol", "dave"])[..] else { unreachable!() };
-    let approve = t2_approve::Wrapper::push_from(&chain, issuer);
+    let approve = ti_approve::Wrapper::push_from(&chain, issuer);
     let listed = approve.newToken(0).get()?;
     let anyone = approve.newToken(1).get()?;
     let record = Wrapper::push(&chain).getToken(listed).get()?.unwrap();
     assert_eq!((record.issuer, record.proxies, record.may_proxy, record.flags), (issuer, PROXY_ACCEPT, PROXY_ACCEPT, TOKEN_ISSUER_SEES_ALL));
     // (Only its own account sets it up.)
-    failed(t2_approve::Wrapper::push_from(&chain, alice).newToken(0).trace.error_text(), "only this service's own account");
+    failed(ti_approve::Wrapper::push_from(&chain, alice).newToken(0).trace.error_text(), "only this service's own account");
 
     // ABORT: alice is not on the list. The message is the issuer's, and
     // no balance was opened.
     let a = Wrapper::push_from(&chain, alice);
-    failed(a.accept(listed).trace.error_text(), "t2-approve: this account is not on the issuer's list");
+    failed(a.accept(listed).trace.error_text(), "ti-approve: this account is not on the issuer's list");
     assert!(row(&chain, listed, &Address::own(alice)).is_none());
     // CONTINUE: once listed, the token service opens her balance.
     approve.allow(listed, alice, true).get()?;
@@ -154,7 +154,7 @@ fn an_issuers_service_approves_who_holds_its_token(chain: psibase::Chain) -> Res
 
     // A HANDLER ANSWERS ONLY THE TOKEN SERVICE.
     failed(
-        t2_approve::Wrapper::push_from(&chain, alice).onAccept(listed, alice).trace.error_text(),
+        ti_approve::Wrapper::push_from(&chain, alice).onAccept(listed, alice).trace.error_text(),
         "only the token service asks an issuer",
     );
 
@@ -162,9 +162,9 @@ fn an_issuers_service_approves_who_holds_its_token(chain: psibase::Chain) -> Res
     // token that sees all reads every acceptance of it; an account its
     // own; nobody another's.
     chain.finish_block();
-    let all = graphql(&chain, issuer, &format!("accepted(user: \"t2-approve\", tokenId: {listed}) {{ edges {{ node {{ tokenId account }} }} }}"));
+    let all = graphql(&chain, issuer, &format!("accepted(user: \"ti-approve\", tokenId: {listed}) {{ edges {{ node {{ tokenId account }} }} }}"));
     let who: Vec<&str> = all["data"]["accepted"]["edges"].as_array().unwrap().iter().filter_map(|e| e["node"]["account"].as_str()).collect();
-    assert_eq!(who, ["t2-approve", "alice", "carol"], "{all}");
+    assert_eq!(who, ["ti-approve", "alice", "carol"], "{all}");
     let own = graphql(&chain, alice, &format!("accepted(user: \"alice\", tokenId: {listed}) {{ edges {{ node {{ tokenId account }} }} }}"));
     assert_eq!(
         own["data"]["accepted"]["edges"],
@@ -179,7 +179,7 @@ fn an_issuers_service_approves_who_holds_its_token(chain: psibase::Chain) -> Res
 /// A FEE TOKEN, used with the ordinary transfer: the TRANSFER proxy whose
 /// handler moves funds itself by the base transfer and then lets the
 /// built-in run ("continue").
-#[psibase::test_case(packages("Tokens", "T2Issuers"))]
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn a_fee_token_charges_its_fee_through_the_ordinary_transfer(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let issuer = account!("fee-issuer");
     let [alice, bob, carol, dave] = accounts(&chain, &["alice", "bob", "carol", "dave"])[..] else { unreachable!() };
@@ -258,11 +258,11 @@ fn a_fee_token_charges_its_fee_through_the_ordinary_transfer(chain: psibase::Cha
 
 /// A NON-TRANSFERABLE TOKEN AND AN ALLOW-LISTED ONE, of one issuer: the
 /// TRANSFER proxy whose handler aborts unless its rule holds.
-#[psibase::test_case(packages("Tokens", "T2Issuers"))]
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn a_token_moves_only_where_its_issuers_contract_allows(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let issuer = account!("t2-allow");
+    let issuer = account!("ti-allow");
     let [alice, bob, carol] = accounts(&chain, &["alice", "bob", "carol"])[..] else { unreachable!() };
-    let allow = t2_allow::Wrapper::push_from(&chain, issuer);
+    let allow = ti_allow::Wrapper::push_from(&chain, issuer);
     let badge = allow.newToken(0).get()?;
     let listed = allow.newToken(1).get()?;
     for token in [badge, listed] {
@@ -273,13 +273,13 @@ fn a_token_moves_only_where_its_issuers_contract_allows(chain: psibase::Chain) -
         assert_eq!(pay(&chain, token, issuer, alice, 10), None);
     }
     // The badge goes nowhere but back to its issuer.
-    failed(pay(&chain, badge, alice, bob, 1), "t2-allow: this token is not transferable");
+    failed(pay(&chain, badge, alice, bob, 1), "ti-allow: this token is not transferable");
     assert_eq!(pay(&chain, badge, alice, issuer, 1), None);
     Wrapper::push_from(&chain, alice).burn(badge, 1.into(), "".into()).get()?;
     assert_eq!((balance(&chain, badge, alice), balance(&chain, badge, bob)), (8, 0));
     // The other token: to the accounts on its list. The list is that
     // token's: being on it does nothing for the badge.
-    failed(pay(&chain, listed, alice, bob, 1), "t2-allow: the receiver is not on this token's list");
+    failed(pay(&chain, listed, alice, bob, 1), "ti-allow: the receiver is not on this token's list");
     allow.allow(listed, bob, true).get()?;
     assert_eq!(pay(&chain, listed, alice, bob, 1), None);
     failed(pay(&chain, listed, alice, carol, 1), "not on this token's list");
@@ -292,7 +292,7 @@ fn a_token_moves_only_where_its_issuers_contract_allows(chain: psibase::Chain) -
 /// The same client calls work (accept, transfer, getBalance, the query
 /// of an address, history), and the token service's own ledger holds
 /// none of it.
-#[psibase::test_case(packages("Tokens", "T2Issuers"))]
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn a_token_whose_books_are_its_issuers_answers_the_same_calls(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let issuer = account!("bk-issuer");
     let [alice, bob, carol] = accounts(&chain, &["alice", "bob", "carol"])[..] else { unreachable!() };
@@ -429,7 +429,7 @@ fn another_issuers_token(chain: &Chain, alice: AccountNumber, bob: AccountNumber
     token
 }
 
-/// A HANDLER THAT CALLS THE PROXIED ACTION WITHOUT END (t2-hostile, mode
+/// A HANDLER THAT CALLS THE PROXIED ACTION WITHOUT END (ti-hostile, mode
 /// 9) must be ended by the node, cleanly: the transaction fails and
 /// nothing of it is kept. NOT RUN BY DEFAULT: today the tester dies
 /// packing the trace of calls nested that deep ("pssz: max depth
@@ -437,13 +437,13 @@ fn another_issuers_token(chain: &Chain, alice: AccountNumber, bob: AccountNumber
 /// fixed (remove the `cfg`); until then the bounded form (mode 3, which
 /// stops itself at the fourth question) is what the test below runs.
 /// To reproduce #2409: build this test with
-/// `--cfg t2_deep_recursion_2409` in RUSTFLAGS and run it by name.
-#[cfg(t2_deep_recursion_2409)]
-#[psibase::test_case(packages("Tokens", "T2Issuers"))]
+/// `--cfg tokens_deep_recursion_2409` in RUSTFLAGS and run it by name.
+#[cfg(tokens_deep_recursion_2409)]
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn a_handler_that_recurses_without_end_is_ended_by_the_node(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let issuer = account!("t2-hostile");
+    let issuer = account!("ti-hostile");
     let [bob, carol] = accounts(&chain, &["bob", "carol"])[..] else { unreachable!() };
-    let hostile = t2_hostile::Wrapper::push_from(&chain, issuer);
+    let hostile = ti_hostile::Wrapper::push_from(&chain, issuer);
     let token = hostile.newToken().get()?;
     for account in [bob, carol] {
         open(&chain, token, account);
@@ -459,11 +459,11 @@ fn a_handler_that_recurses_without_end_is_ended_by_the_node(chain: psibase::Chai
 /// THE HOSTILE ISSUER. Whatever its contract does while it is asked, the
 /// built-in then judges the state as it is, nothing of a failed
 /// transaction is kept, and NOTHING OF ANOTHER ISSUER'S TOKEN CHANGES.
-#[psibase::test_case(packages("Tokens", "T2Issuers"))]
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn a_hostile_issuers_damage_stays_in_its_own_token(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let issuer = account!("t2-hostile");
+    let issuer = account!("ti-hostile");
     let [alice, bob, carol, dave] = accounts(&chain, &["alice", "bob", "carol", "dave"])[..] else { unreachable!() };
-    let hostile = t2_hostile::Wrapper::push_from(&chain, issuer);
+    let hostile = ti_hostile::Wrapper::push_from(&chain, issuer);
     let as_issuer = Wrapper::push_from(&chain, issuer);
     let theirs = another_issuers_token(&chain, alice, bob, carol, dave);
     let untouched = everything_of(&chain, theirs);
@@ -509,7 +509,7 @@ fn a_hostile_issuers_damage_stays_in_its_own_token(chain: psibase::Chain) -> Res
     assert_eq!(hostile.asked().get()?, 3);
     assert_eq!(holds(&chain), (70, 22, 908));
     mode(3);
-    failed(pay(&chain, token, bob, carol, 10), "t2-hostile: deep enough");
+    failed(pay(&chain, token, bob, carol, 10), "ti-hostile: deep enough");
     assert_eq!(holds(&chain), (70, 22, 908));
     assert_eq!(hostile.asked().get()?, 0);
 
@@ -537,8 +537,8 @@ fn a_hostile_issuers_damage_stays_in_its_own_token(chain: psibase::Chain) -> Res
     assert_eq!(pay(&chain, token, bob, carol, 10), None);
     assert_eq!(holds(&chain), (59, 33, 908));
     mode(6);
-    failed(pay(&chain, token, bob, carol, 10), "t2-hostile: refused");
-    failed(pay(&chain, token, issuer, carol, 10), "t2-hostile: refused");
+    failed(pay(&chain, token, bob, carol, 10), "ti-hostile: refused");
+    failed(pay(&chain, token, issuer, carol, 10), "ti-hostile: refused");
 
     // THE BASE ACTIONS, outside a handler: the issuer's alone; only for
     // the groups the token proxies NOW; and with the issuer's whole
@@ -606,15 +606,15 @@ fn a_hostile_issuers_damage_stays_in_its_own_token(chain: psibase::Chain) -> Res
 }
 
 /// EVERY GROUP, EVERY OUTCOME, on a chain: an account whose service
-/// answers by the question (the code of `t2-fuzz`: a transfer by its
+/// answers by the question (the code of `ti-fuzz`: a transfer by its
 /// amount modulo 3, an acceptance by the account's number, a set-up by
 /// whether it sets or clears, a read by whether it is of a balance).
-#[psibase::test_case(packages("Tokens", "T2Issuers"))]
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn every_group_of_actions_is_proxied_with_every_outcome(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let names = ["alice", "bob", "carol", "dave", "erin", "frank"];
     let all = accounts(&chain, &names);
     let alice = all[0];
-    chain.deploy_service(alice, &super::tests::wasm_of(&chain, account!("t2-fuzz")))?;
+    chain.deploy_service(alice, &super::tests::wasm_of(&chain, account!("ti-fuzz")))?;
     let a = Wrapper::push_from(&chain, alice);
     let token = a.createWith(Precision::new(0).unwrap(), 1_000_000.into(), TOKEN_ISSUER_SEES_ALL, ALL).get()?;
     a.mint(token, 1_000.into(), "".into()).get()?;
@@ -889,20 +889,20 @@ fn a_cancelled_token_moves_no_more_and_is_swept(chain: psibase::Chain) -> Result
 
 /// A TRUSTEE'S OWN QUERY SERVICE READS WHAT ITS TRUSTEE HOLDS, AND ITS
 /// STORED TRANSFERS (gofractally/psibase#2410). A service that holds funds
-/// for others (`t2-hold`, an escrow service in small) has a query service
-/// at its sub-account (`t2-hold+1`), which must serve the rows and the
+/// for others (`ti-hold`, an escrow service in small) has a query service
+/// at its sub-account (`ti-hold+1`), which must serve the rows and the
 /// transfers, memo and data included, of every address its parent is the
 /// trustee of. Only an account creates its sub-accounts, so a sender
 /// whose parent is the trustee asks as the trustee: `getEscrow`, and the
 /// query service's `heldBy` and `eventsOf` (which read the display index
 /// and the stored events, so they are called while a query is served:
-/// here by `t2-hold+1` answering an HTTP request). Anybody else is
+/// here by `ti-hold+1` answering an HTTP request). Anybody else is
 /// refused: the same query service asked about another trustee, another
 /// account's sub-account, a plain account, a beneficiary's sub-account.
-#[psibase::test_case(packages("Tokens", "T2Issuers"))]
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(chain: psibase::Chain) -> Result<(), psibase::Error> {
     use psibase::services::accounts::{NewAccountMode, Wrapper as Accounts};
-    let hold = account!("t2-hold");
+    let hold = account!("ti-hold");
     let [alice, escrow, bob, carol, other] = accounts(&chain, &["alice", "escrow", "bob", "carol", "other"])[..] else {
         unreachable!()
     };
@@ -917,7 +917,7 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(chain:
         make(parent, sub(parent)).unwrap();
     }
 
-    // alice issues a token. `t2-hold` holds some of it for bob and for
+    // alice issues a token. `ti-hold` holds some of it for bob and for
     // carol, under two kinds and a tag, each funded by a transfer with a
     // memo and data; `escrow`, another trustee, holds some for bob too.
     let a = Wrapper::push_from(&chain, alice);
@@ -937,7 +937,7 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(chain:
     a.transfer(token, Address::own(alice), for_bob.clone(), 30.into(), "for bob".into(), data.clone(), 0, 0).get()?;
     a.transfer(token, Address::own(alice), for_carol.clone(), 12.into(), "ticket 7".into(), data.clone(), 0, 0).get()?;
     a.transfer(token, Address::own(alice), for_bob.clone(), 5.into(), "more".into(), vec![], 0, 0).get()?;
-    // (What `t2-hold` is no trustee of.)
+    // (What `ti-hold` is no trustee of.)
     a.transfer(token, Address::own(alice), elsewhere.clone(), 8.into(), "escrow's".into(), vec![], 0, 0).get()?;
     a.transfer(token, Address::own(alice), Address::own(bob), 9.into(), "nobody's".into(), vec![], 0, 0).get()?;
     chain.finish_block();
@@ -964,24 +964,24 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(chain:
         serde_json::from_slice(&reply.body).map_err(|e| format!("{e}: {}", String::from_utf8_lossy(&reply.body)))
     };
     let k = kind::FIRST_FREE;
-    assert_eq!(ask(&format!("/escrow?token={token}&trustee=t2-hold&beneficiary=bob&kind={k}")).unwrap(), 35);
+    assert_eq!(ask(&format!("/escrow?token={token}&trustee=ti-hold&beneficiary=bob&kind={k}")).unwrap(), 35);
 
     // The rows, a page at a time.
-    let first = ask("/held?trustee=t2-hold&limit=1").unwrap();
+    let first = ask("/held?trustee=ti-hold&limit=1").unwrap();
     assert_eq!(first["more"], true, "{first}");
     assert_eq!(first["rows"].as_array().unwrap().len(), 1);
     let row = &first["rows"][0];
     assert_eq!((row["token"].as_u64(), row["beneficiary"].as_str(), row["kind"].as_u64(), row["amount"].as_u64()), (Some(token as u64), Some("bob"), Some(k as u64), Some(35)), "{row}");
     assert_eq!(row["terms"].as_u64(), Some((terms::DEFAULT | terms::ANYONE_DEPOSITS) as u64));
-    let rest = ask(&format!("/held?trustee=t2-hold&limit=10&token={token}&beneficiary=bob&kind={k}")).unwrap();
+    let rest = ask(&format!("/held?trustee=ti-hold&limit=10&token={token}&beneficiary=bob&kind={k}")).unwrap();
     assert_eq!(rest["more"], false, "{rest}");
     assert_eq!(rest["rows"].as_array().unwrap().len(), 1, "{rest}");
     let row = &rest["rows"][0];
     assert_eq!((row["beneficiary"].as_str(), row["kind"].as_u64(), row["tag"].as_str(), row["amount"].as_u64()), (Some("carol"), Some(k as u64 + 1), Some(tag.as_str()), Some(12)), "{row}");
 
     // The stored transfers, memo and data intact, oldest first, paged by
-    // the row number; only those of addresses `t2-hold` is the trustee of.
-    let events = |more: &str| ask(&format!("/events?trustee=t2-hold{more}")).map(|v| v.as_array().unwrap().clone());
+    // the row number; only those of addresses `ti-hold` is the trustee of.
+    let events = |more: &str| ask(&format!("/events?trustee=ti-hold{more}")).map(|v| v.as_array().unwrap().clone());
     let memos = |rows: &[serde_json::Value]| rows.iter().map(|row| row["memo"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let all = events("&after=0&limit=100").unwrap();
     assert_eq!(memos(&all), ["for bob", "ticket 7", "more"], "{all:#?}");
@@ -1030,7 +1030,7 @@ fn a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers(chain:
 /// row (amount, terms, orders, whether there is one), so that a contract
 /// checks in its transaction what it set up. An issuer that keeps its own
 /// books answers in the same shape.
-#[psibase::test_case(packages("Tokens", "T2Issuers"))]
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn a_trustee_opens_an_escrow_on_stated_terms_and_reads_back_the_row(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let [alice, escrow, bob] = accounts(&chain, &["alice", "escrow", "bob"])[..] else { unreachable!() };
     let a = Wrapper::push_from(&chain, alice);
@@ -1091,12 +1091,12 @@ fn a_trustee_opens_an_escrow_on_stated_terms_and_reads_back_the_row(chain: psiba
 /// the two buttons. A token of another issuer is answered with that
 /// issuer's address. Asked as a browser asks: an HTTP request to the
 /// issuer's host.
-#[psibase::test_case(packages("Tokens", "T2Issuers"))]
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
 fn example_issuers_serve_their_tokens_terms_at_the_one_address(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let (fee_issuer, books, approver) = (account!("fee-issuer"), account!("bk-issuer"), account!("t2-approve"));
+    let (fee_issuer, books, approver) = (account!("fee-issuer"), account!("bk-issuer"), account!("ti-approve"));
     let fee = fee_issuer::Wrapper::push_from(&chain, fee_issuer).newToken().get()?;
     let own_books = bk_issuer::Wrapper::push_from(&chain, books).newToken().get()?;
-    let listed = t2_approve::Wrapper::push_from(&chain, approver).newToken(0).get()?;
+    let listed = ti_approve::Wrapper::push_from(&chain, approver).newToken(0).get()?;
 
     let page = |host: AccountNumber, token: u32| -> Result<(u16, String, HttpReply), psibase::Error> {
         let reply = chain.get(host, &format!("/token/{token}/terms"))?;

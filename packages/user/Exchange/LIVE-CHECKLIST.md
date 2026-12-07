@@ -82,7 +82,7 @@ exchange's page, the exchange asks, is not answered, and holds nothing back (ste
     rest; the market trades again.
 16. CANCEL a token of a market: the first exit is refused by the ledger, the client sends
     `assess` and the exit again by itself; the other token is paid.
-17. A PROXIED token (T2Issuers has issuers' services): buy it: the receipt reads "...
+17. A PROXIED token (TestIssuers has issuers' services): buy it: the receipt reads "...
     applied in block N · <TOKEN> paid in a transaction of its own (block M)"; with the
     issuer's service refusing: "... · <TOKEN> is kept for you: its payment was refused
     (...). Collect proceeds tries again."; the trade itself stands.

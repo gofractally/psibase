@@ -176,7 +176,7 @@ taken out: no script but this host's files, requests to this host only, frames o
 supervisor's and the key vault's, framed by nobody, no form).
 
 Who serves it today: `genesis` (PSI), the example issuers `fee-issuer`, `bk-issuer` and
-`t2-approve` (package T2Issuers), and `t2-terms` for any account that names it.
+`ti-approve` (package TestIssuers), and `t2-terms` for any account that names it.
 
 ## Tests
 

@@ -46,7 +46,7 @@
 //  10  the issuer cancels a token; its rows show "cancelled, to be
 //      removed"; a stranger and the issuer sweep it; the token is gone.
 //
-// 8 and 9 need the test package T2Issuers installed and its tokens made
+// 8 and 9 need the test package TestIssuers installed and its tokens made
 // (issuers.mjs, beside this file, says how); without them they are
 // reported NOT WALKED. FROM=<n> walks the sign-ups and the steps from n.
 //

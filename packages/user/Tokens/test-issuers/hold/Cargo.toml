@@ -1,13 +1,13 @@
 [package]
-name = "t2-hold"
-description = "Test trustee: an account that holds funds for others, whose query service (t2-hold+1) reads what it holds through tokens's query service"
+name = "ti-hold"
+description = "Test trustee: an account that holds funds for others, whose query service (ti-hold+1) reads what it holds through tokens's query service"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
 publish = false
 
 [package.metadata.psibase]
-server = "r-t2-hold"
+server = "r-ti-hold"
 
 [dependencies]
 psio.workspace = true

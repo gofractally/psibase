@@ -1,8 +1,8 @@
 // Sets the example issuer services up for addresses.mjs steps 8 and 9: on
-// a chain where the test package `T2Issuers` is installed
+// a chain where the test package `TestIssuers` is installed
 //
 //   psibase install -a http://<host>/ --package-source <build>/share/psibase/packages \
-//       -y T2Issuers --proxy unix:<chain dir>/socket
+//       -y TestIssuers --proxy unix:<chain dir>/socket
 //
 // it gives `fee-issuer` and `bk-issuer` fuel (a network that bills) and
 // has each create its token (`newToken`, as the service's own account),

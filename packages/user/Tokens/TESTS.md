@@ -250,11 +250,11 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
 - `packages/user/Tokens/ui/e2e/addresses.mjs`: one token's addresses in Chromium
   (held payment, accept and claim, a set-up escrow with its order, FREEZE and the
   issuer's take, the issuer's say over holders, the holders list; and, with the test
-  package T2Issuers installed and `ui/e2e/issuers.mjs` run, a FEE token and an
+  package TestIssuers installed and `ui/e2e/issuers.mjs` run, a FEE token and an
   OWN-BOOKS token through the standard wallet pages, then cancel and sweep). Same
   arguments; the port has no default. Asserts what the page shows.
 - RUN ON THIS BRANCH (6 December, Chromium, a scratch chain of the branch's build with
-  T2Issuers): `addresses.mjs` 39 passed, 0 failed (steps 8.1 to 8.3 the fee token,
+  TestIssuers): `addresses.mjs` 39 passed, 0 failed (steps 8.1 to 8.3 the fee token,
   9.1 to 9.3 the own-books token, 10.1 to 10.3 cancel and sweep); `wallet.mjs` 62
   passed, 0 failed. `wallet.mjs` has no fee or own-books steps: they are in
   `addresses.mjs`.
@@ -395,19 +395,19 @@ State as of the run of 5 December on this Mac (arm64, wasmtime). "done" names th
 | Proxies in the core, with a mock issuer: every outcome for every group, base actions, the mutual exclusion, the hostile cases, damage confined, `issuerEvent` | `core/src/proxies.rs` (12 tests, native) | done |
 | Cancel and sweep in the core | `core/src/cancel.rs` (5 tests, native) | done |
 | `transfer`'s `terms` byte: stated and differing refused, 0 lands; no stored row has terms 0 | `core/src/rules.rs` (native); chain: `issuer_tests::a_freeze_a_proof_and_stated_terms_on_a_chain` | done |
-| Example issuer services (Rust, test-only): the package `T2Issuers`, `test-issuers/`: `t2-approve` (`ACCEPT`: its list, or everybody, by token), `fee-issuer` (`TRANSFER`: 1% by the base transfer, then continue), `t2-allow` (`TRANSFER`: non-transferable or allow-listed, by token), `bk-issuer` (all four groups handled: its own books, `issuerEvent`), `t2-hostile` (modes), `t2-fuzz` (the model's handler, for the model == chain test). The own-books issuer is `bk-issuer`: `books-issuer` is too long for an account name | `test-issuers/*/src/lib.rs` | done |
+| Example issuer services (Rust, test-only): the package `TestIssuers`, `test-issuers/`: `ti-approve` (`ACCEPT`: its list, or everybody, by token), `fee-issuer` (`TRANSFER`: 1% by the base transfer, then continue), `ti-allow` (`TRANSFER`: non-transferable or allow-listed, by token), `bk-issuer` (all four groups handled: its own books, `issuerEvent`), `ti-hostile` (modes), `ti-fuzz` (the model's handler, for the model == chain test). The own-books issuer is `bk-issuer`: `books-issuer` is too long for an account name | `test-issuers/*/src/lib.rs` | done |
 | An issuer that is a real service answering `onAccept` on a chain (abort, continue, advance records not asked, the token's number honoured, a stranger calling the handler refused); the stored `accepted` history event read back (new query `accepted(user, tokenId, ..)`) | `issuer_tests::an_issuers_service_approves_who_holds_its_token` | done |
 | A fee token through the ordinary transfer (fee by `baseTransfer`, then continue; no fee on burns, to the issuer, the issuer's own, or out of an escrow; too little fails whole) | `issuer_tests::a_fee_token_charges_its_fee_through_the_ordinary_transfer` | done |
 | A non-transferable and an allow-listed token of one issuer (abort / continue by token) | `issuer_tests::a_token_moves_only_where_its_issuers_contract_allows` | done |
 | A token that keeps its own books: accept, transfer, burn, `getBalance`, the query `address` (through `readAs`), set-up refused, history with flag 128, nothing in the token service's own tables | `issuer_tests::a_token_whose_books_are_its_issuers_answers_the_same_calls` | done |
 | The hostile issuer on a chain: takes by the base transfer then continue; freezes then continue; calls the proxied transfer again from inside the handler (bounded, see below); clears its bit then continue; handled; abort; the issuer's own top-level transfer proxied; base actions refused for a stranger, without the bit, and for another issuer's token; ten kinds of attempt on another issuer's token, each from inside the handler and as its own action, the other token compared whole (every table) after each; then cancels and sweeps its own token | `issuer_tests::a_hostile_issuers_damage_stays_in_its_own_token` | done |
-| Every group with continue / handled / abort on a chain (a service on the issuer's account that answers by the question), `mint` never asked, base read, giving the rights up, the mutual exclusion in `createWith` and `setTokenConf` | `issuer_tests::every_group_of_actions_is_proxied_with_every_outcome` | done, except an `ACCEPT` abort by that service (every account number tried is even; the abort is in the `t2-approve` test) |
+| Every group with continue / handled / abort on a chain (a service on the issuer's account that answers by the question), `mint` never asked, base read, giving the rights up, the mutual exclusion in `createWith` and `setTokenConf` | `issuer_tests::every_group_of_actions_is_proxied_with_every_outcome` | done, except an `ACCEPT` abort by that service (every account number tried is even; the abort is in the `ti-approve` test) |
 | A freeze, directed; the content of a merkle event; stated terms and the withdraw / re-open / re-publish sequence | `issuer_tests::a_freeze_a_proof_and_stated_terms_on_a_chain` | done |
 | Cancel and sweep end to end: who may cancel; every action refused afterwards (holder, stranger, issuer, base actions); reads still answer; the issuer sweeps before the deadline, a stranger is refused; after it a stranger sweeps rows, the offer, the holder record and the record; leftovers under the number swept by anybody; a number that never was refused; the next token gets a new number | `issuer_tests::a_cancelled_token_moves_no_more_and_is_swept` | done |
 | What a stranger who sweeps is paid, with billing on | `VirtualServer`: `whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees` | done: 768 bytes freed (eight rows of 96) credit the sweeper 266,068 (what billing quotes: the refund less the half billing keeps); its transaction costs 64,062; net +202,009 units of fuel |
-| The model == chain property test with proxied tokens, cancel and sweep (the model's handler on every issuing account, `t2-fuzz`) | `tests::the_chain_agrees_with_the_model` | done: 621 actions succeeded on both, 121 questions put to issuers |
+| The model == chain property test with proxied tokens, cancel and sweep (the model's handler on every issuing account, `ti-fuzz`) | `tests::the_chain_agrees_with_the_model` | done: 621 actions succeeded on both, 121 questions put to issuers |
 | A ctest target for Genesis's two chain tests | `packages/CMakeLists.txt`: `rs-test-Genesis` | done |
-| A trustee's own query service reads its rows and their stored transfers (#2410) | core `proxies::a_trustees_own_sub_account_reads_what_its_trustee_holds`; chain `issuer_tests::a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers` with the test trustee `t2-hold` and `r-t2-hold` (in T2Issuers) | done |
+| A trustee's own query service reads its rows and their stored transfers (#2410) | core `proxies::a_trustees_own_sub_account_reads_what_its_trustee_holds`; chain `issuer_tests::a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers` with the test trustee `ti-hold` and `r-ti-hold` (in TestIssuers) | done |
 
 Not done, or limited:
 
@@ -428,7 +428,7 @@ Not done, or limited:
 - A handler that calls the proxied action without end cannot be shown ending at the
   node's bound in the tester: the tester's own packing of a trace stops at 64 levels of
   nesting (about four per call), and psitest then dies with "pssz: max depth exceeded".
-  `t2-hostile` therefore stops itself after four questions (and shows two levels deep
+  `ti-hostile` therefore stops itself after four questions (and shows two levels deep
   succeeding). What a node does with such a trace is not tested here.
   (On head's node, merged into the demo line 2026-12-06, the bound is the call depth of
   gofractally/psibase#2409: "call depth exceeded: at most 14 nested calls", held by
@@ -498,7 +498,7 @@ second line and the issuers' fuel):
 
 ```sh
 ~/psibase-t2-build/cmake/rust/release/psibase install -a http://<host name>/ \
-  --package-source ~/psibase-t2-build/cmake/share/psibase/packages -y T2Issuers --proxy unix:<chain dir>/socket
+  --package-source ~/psibase-t2-build/cmake/share/psibase/packages -y TestIssuers --proxy unix:<chain dir>/socket
 # then, as each service's own account: fee-issuer newToken, bk-issuer newToken; anybody: fund(account, amount)
 ```
 
@@ -541,7 +541,7 @@ As run on this branch (a scratch chain `<name>` on port 8664; each from a copy o
 
 ```sh
 PSIBASE_HOST=<name>.lvh.me PSIBASE_CA=$HOME/.psibase-dev-ca-lvh tools/page-load/boot-chain.sh ~/psibase-t2-build/cmake 8664 /tmp/<name>-chain
-(cd ~/psibase-t2-build/cmake && ./rust/release/psibase install -a http://<name>.lvh.me/ --package-source share/psibase/packages -y T2Issuers --proxy unix:/tmp/<name>-chain/socket)
+(cd ~/psibase-t2-build/cmake && ./rust/release/psibase install -a http://<name>.lvh.me/ --package-source share/psibase/packages -y TestIssuers --proxy unix:/tmp/<name>-chain/socket)
 export PSIBASE_HOST=<name>.lvh.me PSIBASE=$HOME/psibase-t2-build/cmake/rust/release/psibase CHAIN_DIR=/tmp/<name>-chain PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core>
 node issuers.mjs 8664        # fuel for fee-issuer and bk-issuer, and their tokens
 node addresses.mjs 8664      # 39 passed, 0 failed

@@ -1,4 +1,4 @@
-//! THE QUERY SERVICE OF A TRUSTEE (`t2-hold+1`), as an escrow service's
+//! THE QUERY SERVICE OF A TRUSTEE (`ti-hold+1`), as an escrow service's
 //! would be: it reads, from tokens, the rows of the addresses its parent
 //! is the trustee of and their stored transfers (memo and data included),
 //! to serve them under its own check. Here it serves them to anybody: it
@@ -11,7 +11,7 @@
 //! - `GET /escrow?token=K&trustee=T&beneficiary=B&kind=..[&tag=..]`
 #![allow(non_snake_case)]
 
-#[psibase::service(name = "t2-hold+1")]
+#[psibase::service(name = "ti-hold+1")]
 mod service {
     use psibase::*;
     use std::collections::HashMap;

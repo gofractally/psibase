@@ -609,7 +609,7 @@ damage confined to the one token) are his and are in the design, not here.
     accounts service checks it; the events service already depends on it). Where it
     shows: `core/src/actions.rs` (`read_as`), `query-service/src/lib.rs`; the chain
     test `a_trustees_own_query_service_reads_its_rows_and_their_stored_transfers` with
-    the test trustee `t2-hold` and its query service. Reverse: easy (remove the
+    the test trustee `ti-hold` and its query service. Reverse: easy (remove the
     actions; one line in the read rule).
 
 91. **A trustee's opening transfer states the terms** (the owner's decision of 6

@@ -1270,7 +1270,7 @@ dependencies = [
  "psio",
  "serde",
  "serde_json",
- "t2-issuers-pkg",
+ "test-issuers-pkg",
  "tokens",
  "tokens-pkg",
 ]
@@ -1396,7 +1396,7 @@ dependencies = [
  "psio",
  "serde",
  "serde_json",
- "t2-hostile",
+ "ti-hostile",
  "tokens",
 ]
 
@@ -3473,7 +3473,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "r-t2-hold"
+name = "r-ti-hold"
 version = "0.29.0"
 dependencies = [
  "psibase",
@@ -4446,77 +4446,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "t2-allow"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
-]
-
-[[package]]
-name = "t2-approve"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "tokens-terms",
-]
-
-[[package]]
-name = "t2-fuzz"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
-]
-
-[[package]]
-name = "t2-hold"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
-]
-
-[[package]]
-name = "t2-hostile"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
-]
-
-[[package]]
-name = "t2-issuers-pkg"
-version = "0.29.0"
-dependencies = [
- "bk-issuer",
- "fee-issuer",
- "psibase-user-workspace-hack",
- "r-t2-hold",
- "t2-allow",
- "t2-approve",
- "t2-fuzz",
- "t2-hold",
- "t2-hostile",
-]
-
-[[package]]
 name = "t2-terms"
 version = "0.29.0"
 dependencies = [
@@ -4539,6 +4468,21 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "test-issuers-pkg"
+version = "0.29.0"
+dependencies = [
+ "bk-issuer",
+ "fee-issuer",
+ "psibase-user-workspace-hack",
+ "r-ti-hold",
+ "ti-allow",
+ "ti-approve",
+ "ti-fuzz",
+ "ti-hold",
+ "ti-hostile",
 ]
 
 [[package]]
@@ -4591,6 +4535,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "ti-allow"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "ti-approve"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "tokens-terms",
+]
+
+[[package]]
+name = "ti-fuzz"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "ti-hold"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "ti-hostile"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
 name = "tinystr"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4630,10 +4630,10 @@ dependencies = [
  "r-tokens",
  "serde",
  "serde_json",
- "t2-allow",
- "t2-approve",
- "t2-hostile",
- "t2-issuers-pkg",
+ "test-issuers-pkg",
+ "ti-allow",
+ "ti-approve",
+ "ti-hostile",
  "tokens-core",
  "tokens-pkg",
  "tokens-terms",

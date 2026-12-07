@@ -49,7 +49,7 @@ pub mod tables {
     }
 }
 
-#[psibase::service(name = "t2-approve", tables = "tables")]
+#[psibase::service(name = "ti-approve", tables = "tables")]
 pub mod service {
     use crate::tables::*;
     use crate::{check, TOKENS};
@@ -108,10 +108,10 @@ pub mod service {
     fn onAccept(token_id: u32, account: AccountNumber) -> bool {
         check(get_sender() == TOKENS, "only the token service asks an issuer");
         let Some(token) = TokenTable::read().get_index_pk().get(&token_id) else {
-            abort_message("t2-approve: not a token of this issuer");
+            abort_message("ti-approve: not a token of this issuer");
         };
         let listed = AllowedTable::read().get_index_pk().get(&(token_id, account)).is_some();
-        check(token.rule == 1 || listed, "t2-approve: this account is not on the issuer's list");
+        check(token.rule == 1 || listed, "ti-approve: this account is not on the issuer's list");
         false
     }
 }
