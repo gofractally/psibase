@@ -60,6 +60,8 @@ export type EventSocketHandlers = {
     events(sub: number, block: number, bodies: Uint8Array[]): void;
     /** The subscription is over; `reason` is a failure with a kind. */
     ended(sub: number, reason: string): void;
+    /** The node's reset notice (the chain switched forks), told once, before the subscriptions are ended for it. */
+    reset?(): void;
 };
 
 type Wanted = { service: string; query: string; sent: boolean };
@@ -139,6 +141,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                 } else if (wanted.has(message.sub)) on.events(message.sub, message.block, message.bodies);
                 return;
             case "reset":
+                on.reset?.();
                 for (const sub of [...wanted.keys()]) on.ended(sub, failure("reset", "the chain switched forks"));
                 wanted.clear();
                 return;

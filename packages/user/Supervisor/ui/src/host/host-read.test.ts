@@ -8,6 +8,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";
+import { ASK_AGAIN as READ_AGAIN } from "./floor";
 import { ASK_AGAIN, type Channel, ClientHost, type HostDeps, type Stamped, type SubmitRequest, type Submitted, UNKNOWN_METHOD, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
 import { memoryVouches } from "./vouches";
@@ -66,7 +67,8 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
     return { call, answerTo, reads, waits, page, extra, host };
 };
 const request = { content_type: "application/graphql", body: toHex(text("{ balances }")) };
-const waitsToAskAgain = (waits: number[]) => waits.filter((ms) => ms === ASK_AGAIN.ms).length;
+/** The pauses before asking again: a read's (floor.ts) and the head's before a write (host.ts). */
+const waitsToAskAgain = (waits: number[]) => waits.filter((ms) => ms === READ_AGAIN.ms || ms === ASK_AGAIN.ms).length;
 
 describe("a plugin's read says its block", () => {
     it("`read`: the answer's bytes with the block and its id, as the node stamped them", async () => {
@@ -125,8 +127,8 @@ describe("`read_at`: a read of a block or later", () => {
         const h = made([{ body: text("old"), block: 48, id: ID }]);
         const got = await h.answerTo(h.call("read_at", { request, at_least: 50 }));
         expect(got).toEqual({ method: "ok", value: { body: toHex(text("old")), block: { number: 48, id: ID } } });
-        expect(h.reads).toHaveLength(1 + ASK_AGAIN.times);
-        expect(waitsToAskAgain(h.waits)).toBe(ASK_AGAIN.times);
+        expect(h.reads).toHaveLength(1 + READ_AGAIN.times);
+        expect(waitsToAskAgain(h.waits)).toBe(READ_AGAIN.times);
     });
     it("an answer with no stamp is taken as it is: nothing says it is too early", async () => {
         const h = made([{ body: text("a"), block: 0 }]);
@@ -174,10 +176,10 @@ describe("the session's floor: nothing is read below the block of its own last a
         expect(got.value.block.number).toBe(60);
     });
     it("`read_at` of a later block than the floor waits for that block", async () => {
-        const h = made([{ body: text("x"), block: 60, id: ID }, { body: text("y"), block: 70, id: ID }], { id: "", block: 60 });
+        const h = made([{ body: text("x"), block: 60, id: ID }, { body: text("y"), block: 62, id: ID }], { id: "", block: 60 });
         await h.answerTo(send(h));
-        const got = await h.answerTo(h.call("read_at", { request, at_least: 70 }));
-        expect(got.value.block.number).toBe(70);
+        const got = await h.answerTo(h.call("read_at", { request, at_least: 62 }));
+        expect(got.value.block.number).toBe(62);
     });
     it("before any transaction there is no floor: an answer of any block is taken", async () => {
         const h = made([{ body: text("a"), block: 3, id: ID }]);
@@ -304,11 +306,22 @@ describe("a host told the block of the user's transaction of a moment ago (a fra
         expect(h.extra).toMatchObject({ stamps: 2, submits: 1 });
     });
     it("is BOUNDED as the session's own floor is: a node that never reaches it is answered from as it is, its stamp saying so", async () => {
+        const h = made([{ body: text("old"), block: 58, id: ID }]);
+        h.host.notBelow(60);
+        const got = await h.answerTo(h.call("read", { request }));
+        expect(got.value.block.number).toBe(58);
+        expect(h.reads).toHaveLength(1 + READ_AGAIN.times);
+        // And then no longer held to it: the next read is one request.
+        await h.answerTo(h.call("read", { request }));
+        expect(h.reads).toHaveLength(2 + READ_AGAIN.times);
+    });
+    it("a stated block FAR above what the node has (a record of another chain's) holds nothing: one request, the answer is taken", async () => {
         const h = made([{ body: text("old"), block: 48, id: ID }]);
         h.host.notBelow(60);
         const got = await h.answerTo(h.call("read", { request }));
         expect(got.value.block.number).toBe(48);
-        expect(h.reads).toHaveLength(1 + ASK_AGAIN.times);
+        expect(h.reads).toHaveLength(1);
+        expect(waitsToAskAgain(h.waits)).toBe(0);
     });
     it("only raises the floor: a lower block than the session's own, and anything that is not a block number, change nothing", async () => {
         const h = made([{ body: text("a"), block: 60, id: ID }], { id: "", block: 60 });

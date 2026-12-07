@@ -58,3 +58,70 @@ describe("an app's client plugin is asked for (`loadPlugin`)", () => {
         }
     });
 });
+
+describe("a query says the block it wants to be answered at or after (gofractally/psibase#2425)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    const node = async (reply: Record<string, string>, token: string | undefined = "a-token") => {
+        const sent: { url: string; headers: Record<string, string> }[] = [];
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string, init?: { headers?: Record<string, string> }) => {
+                sent.push({ url, headers: init?.headers ?? {} });
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: (name: string) => reply[name] ?? null },
+                    arrayBuffer: async () => new Uint8Array([1, 2]).buffer,
+                    text: async () => "c0ffee",
+                };
+            }),
+        );
+        const deps = await makeDeps({
+            user: "alice",
+            token: () => token,
+            chain: "c0ffee",
+            session: 1,
+            sibling: (app, path) => `https://${app}.example${path}`,
+            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            log: () => undefined,
+        } as Environment);
+        return { deps, sent };
+    };
+    const body = new Uint8Array([0]);
+
+    it("`Psibase-At-Least-Block: N`, decimal, on a plugin's read, a plain query and the host's own question, beside the token", async () => {
+        const { deps, sent } = await node({ "Psibase-Block": "50" });
+        await deps.read("tokens2", "application/graphql", body, 50);
+        await deps.query("tokens2", "application/graphql", body, 51);
+        await deps.stamped("branding", "application/graphql", body, 52);
+        expect(sent.map((s) => [s.url, s.headers["Psibase-At-Least-Block"], s.headers.Authorization])).toEqual([
+            ["https://tokens2.example/graphql", "50", "Bearer a-token"],
+            ["https://tokens2.example/graphql", "51", "Bearer a-token"],
+            ["https://branding.example/graphql", "52", "Bearer a-token"],
+        ]);
+    });
+    it("no floor, no header: a request with none is byte for byte what it was", async () => {
+        const { deps, sent } = await node({ "Psibase-Block": "50" });
+        await deps.read("tokens2", "application/graphql", body);
+        await deps.read("tokens2", "application/graphql", body, 0);
+        await deps.read("tokens2", "application/graphql", body, NaN);
+        await deps.read("tokens2", "application/graphql", body, 2 ** 32);
+        for (const s of sent) expect(Object.keys(s.headers).sort()).toEqual(["Authorization", "Content-Type"]);
+    });
+    it("an answer the node parked says for how long (`Psibase-Waited`); one it did not park says nothing, and neither does an unreadable value", async () => {
+        const parked = await node({ "Psibase-Block": "50", "Psibase-Waited": "412" });
+        expect(await parked.deps.read("tokens2", "application/graphql", body, 50)).toMatchObject({ block: 50, waited: 412 });
+        const atOnce = await node({ "Psibase-Block": "50" });
+        expect("waited" in (await atOnce.deps.read("tokens2", "application/graphql", body, 50))).toBe(false);
+        const odd = await node({ "Psibase-Block": "50", "Psibase-Waited": "soon" });
+        expect("waited" in (await odd.deps.read("tokens2", "application/graphql", body, 50))).toBe(false);
+    });
+    it("the head's stamp is asked with no floor (it is asked to learn where the node is) and says the chain's id", async () => {
+        const { deps, sent } = await node({ "Psibase-Block": "77" });
+        let chain = "";
+        expect(await deps.headStamp((id) => (chain = id))).toBe(77);
+        expect(chain).toBe("c0ffee");
+        expect(sent[0].headers["Psibase-At-Least-Block"]).toBeUndefined();
+    });
+});
