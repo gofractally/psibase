@@ -357,7 +357,7 @@ that logs once the pipe is full (64 KiB). C++ the same.
 |---|---|
 | `logging::stream_open(socket_id, wake)` | the upgrade is accepted |
 | `logging::stream_configure(socket_id, text) -> Result<(), LogError>` | a text message arrives. `Err(e)`: close with 1008 and `e.0` |
-| `logging::stream_deliver(&mut \|socket_id, frame\| -> Sent)` | after `wake`, and when a socket that answered `Sent::Later` can take more. One text message per frame |
+| `logging::stream_deliver_to(socket_id, &mut \|frame\| -> Sent)` | after `wake`, and when a socket that answered `Sent::Later` can take more. One text message per frame |
 | `logging::stream_close(socket_id)` | the socket closes |
 
 Each reader has a queue of at most 1,024 records and 1 MiB
@@ -382,12 +382,17 @@ connected and does not read grows the node's memory by every record its
 filter passes, for as long as it stays. `LogQueue::push` takes a mutex on
 the thread that logs and `cancel` reads the callback without it.
 
-**Open: not attached.** `/native/admin/log` still answers 404
-(`psinode-http/src/handle_request.rs:1087`). The socket set was being
-moved off the block thread on `claude/http-off-main-2277` when this was
-written, and the attachment was left to that work on the instruction of
-the node's owner. It is the four calls above, marked `ATTACH HERE` in
-`psinode/src/logging.rs`. No file of that branch is changed for the stream.
+**Attached.** `psinode-http` accepts the upgrade of `/native/admin/log`
+(`handle_request.rs`; cross-origin requests are refused as for the other
+admin targets) and the connection serves the reader itself, on its own
+thread (`server.rs`, `websocket::LogStream`): the four calls above, with
+`stream_deliver_to(socket_id, ...)` for the one reader. `wake` posts to the
+connection. It takes records only while fewer than 64 messages wait to be
+written to the socket, so a reader that does not read holds those and the
+bounded queue above, and no thread of the node waits for it. Binary
+messages from a reader are ignored. A close reason is cut to 120 bytes
+(a close frame holds 123). `psinode/live/logging_live.py` reads the stream
+on a running node.
 
 ## 7. What a record costs
 
