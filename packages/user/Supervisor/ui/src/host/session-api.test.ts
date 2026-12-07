@@ -68,7 +68,7 @@ describe("the addresses of the sign-in pages", () => {
     afterEach(() => vi.unstubAllGlobals());
     const SIGN_IN = "https://supervisor.psibase.example:8443/sign-in.html";
 
-    it("are these six, each spelled once", () => {
+    it("are these seven, each spelled once", () => {
         at("https://tokens.psibase.example:8443/history?tab=2#row-5");
         const back = encodeURIComponent("/history?tab=2#row-5");
         expect(account.links.switchTo("bob")).toBe(`${SIGN_IN}?step=account&switch=bob&app=tokens&path=${back}`);
@@ -77,7 +77,9 @@ describe("the addresses of the sign-in pages", () => {
         expect(account.links.signOut()).toBe(`${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F`);
         expect(account.links.manage()).toBe(`${SIGN_IN}?step=manage&app=tokens&path=${back}`);
         expect(account.links.profile()).toBe("https://profiles.psibase.example:8443/");
-        expect(Object.keys(account.links).sort()).toEqual(["manage", "profile", "signIn", "signOut", "switchTo"]);
+        // The way back to the network's front page (gofractally/psibase#2438).
+        expect(account.links.home()).toBe("https://www.psibase.example:8443/");
+        expect(Object.keys(account.links).sort()).toEqual(["home", "manage", "profile", "signIn", "signOut", "switchTo"]);
     });
     it("come back to the path given, and logging out always to the app's first page", () => {
         at("https://tokens.psibase.example:8443/history");
