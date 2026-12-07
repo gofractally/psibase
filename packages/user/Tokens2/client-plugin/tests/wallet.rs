@@ -1866,9 +1866,15 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
     answer(subscription, 40);
     let none: Option<api::FuelSaid> = None;
     broker::request(plugin, VIEW, 905, "groups", psio::to_pssz(&(1u32, none, 0u32)));
-    // ONE query for a page of each of the two lists within the token.
-    let asked = one(sent(), "query");
-    let text = query_of(&asked);
+    // ONE query for a page of each of the two lists within the token, read
+    // FOR the block the tables are at (40): a view reads the groups again
+    // because an event said so, and the node sends a transaction's events
+    // before its block is the head, which is what a plain query is
+    // answered from. The client asks again while the answer is below it.
+    let asked = one(sent(), "read_at");
+    let read = psio::from_pssz::<args::read_at>(&asked.body).unwrap();
+    assert_eq!(read.at_least, 40);
+    let text = String::from_utf8(read.request.body).unwrap();
     assert!(text.contains(r#"mine(user: "alice", tokenId: 1, first: 100)"#) && text.contains(r#"heldByMe(user: "alice", tokenId: 1, first: 100)"#) && text.contains("headBlock"), "{text}");
     let row = |trustee: &str, beneficiary: &str, kind: u8, tag: &str, amount: u64, terms: u8| {
         format!(r#"{{"node":{{"tokenId":1,"trustee":"{trustee}","beneficiary":"{beneficiary}","kind":{kind},"tag":"{tag}","amount":"{amount}","terms":{terms},"orders":0}}}}"#)
@@ -1880,14 +1886,15 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
         row("exchange", "alice", 16, "", 125_000, 0x23),
         row("alice", "carol", 16, "", 20_000, 0x01),
     );
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
+    let answer = psibase_client_plugin::stamp::Stamped { body: rows.into_bytes(), block: Some(psibase_client_plugin::stamp::Stamp { number: 77, id: "ab".repeat(32) }) };
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
     // What the sender of the payment that waits wrote is asked of the
     // history; where that cannot be read the row is still shown.
     let asked = one(sent(), "query");
     assert!(query_of(&asked).contains("history"), "{}", query_of(&asked));
     broker::reply(plugin, asked.request, ERROR, psio::to_pssz(&"refused: not now".to_string()));
     let out = sent();
-    assert!(out.iter().all(|e| e.method != "query" && e.method != "read"), "accepted (the own row is there): nothing more is asked");
+    assert!(out.iter().all(|e| e.method != "query" && e.method != "read" && e.method != "read_at"), "accepted (the own row is there): nothing more is asked");
     let reply = out.into_iter().find(|e| e.in_reply_to == Some(905)).expect("the groups");
     assert_eq!(reply.method, OK, "{:?}", psio::from_pssz::<String>(&reply.body));
     let g: api::Groups = psio::from_pssz(&reply.body).unwrap();

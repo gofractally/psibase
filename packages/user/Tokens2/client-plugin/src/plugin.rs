@@ -1620,9 +1620,24 @@ impl ApiHandler for Tokens2 {
         };
         let (mut after_mine, mut after_held) = (Some(String::new()), Some(String::new()));
         let (mut lines, mut block, mut read) = (Vec::new(), 0, 0);
+        // The groups are the node's rows, read by a query, and a view reads
+        // them again BECAUSE an event said something of the user's changed.
+        // The node sends a transaction's events when the transaction is
+        // applied, in a block that is not the head yet, and answers a query
+        // from its head: asked plainly, the read that the event caused is
+        // of the block before, shows what the event has just changed as it
+        // was, and nothing asks again. So, as `history` is, it is read FOR
+        // the block the tables are at (`host::read_at`: the client asks
+        // again while the node answers below it; no timer here).
+        let wanted = state::block();
         while (after_mine.is_some() || after_held.is_some()) && read < want {
             let query = logic::addresses_query(&user, token, GROUP_PAGE, after_mine.as_deref(), after_held.as_deref())?;
-            let (view, at) = logic::address_view_from_json(&host::query(query).await?, me)?;
+            let answer = match host::read_at(query.clone(), wanted).await {
+                Ok(read) => String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?,
+                // (A client without that service: the plain read.)
+                Err(_) => host::query(query).await?,
+            };
+            let (view, at) = logic::address_view_from_json(&answer, me)?;
             let memos = state::sent_memos(&user, &logic::waiting_in(&view)).await;
             let page = logic::address_page(&view, at, info.precision, &memos);
             // (A list that was not asked for has no cursor: it stays ended.)
