@@ -130,7 +130,7 @@ TEST_CASE("a service that recurses until stopped fails its transaction, not the 
 
    // Whatever the depth asked for, what comes back is a trace: a failed
    // transaction that says which limit it reached.
-   for (std::uint32_t n : {11u, 12u, 100u, 100000u})
+   for (std::uint32_t n : {14u, 15u, 100u, 100000u})
    {
       INFO("nest(" << n << ")");
       auto trace = c.push(n);
