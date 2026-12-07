@@ -6,7 +6,7 @@ screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
 
 ## Try it
 
-- Address: **https://cli.CHAINHOST:8771/** (the chain is running; see "The node" below).
+- Address: **https://cli.cliweb.lvh.me:8771/** (the chain is running; see "The node" below).
 - Nobody signed in: you see the network's landing screen as clpsi shows it.
   Press **Enter** on "Sign in" (or `s`). The browser's own sign-in page
   opens: choose "New here?" → the development sign-in → a name → your
@@ -28,13 +28,13 @@ screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
   terminal while the question is open) → Enter uploads. `x` then `u`
   unpins. `d` keeps a file: the browser saves it as a download.
 - The pointer works: cards, tabs, rows, and the bar's `clpsi` and account.
-- `https://cli.CHAINHOST:8771/?open=tokens` starts in an app.
+- `https://cli.cliweb.lvh.me:8771/?open=tokens` starts in an app.
 
 ## What was verified, and by what
 
 | What | By |
 |---|---|
-| The landing screen signed out; sign-in from the terminal with a passkey; the wallet from its card; PSI's terms accepted and the welcome claimed; `:send prod 1.25 psi …` applied in a block; F1 and Esc; Resources with prices and the transfer's charge, its setting saved; Profile's name saved; Files: question, chooser, upload, list, unpin; an app with no view said to have none; the tile on `www`; another app's origin refused | `ui/e2e/terminal.mjs`, Chromium with a virtual passkey, against the running chain on the Rust node: STEPS steps pass |
+| The landing screen signed out; sign-in from the terminal with a passkey; the wallet from its card; PSI's terms accepted and the welcome claimed; `:send prod 1.25 psi …` applied in a block; F1 and Esc; Resources with prices and the transfer's charge, its setting saved; Profile's name saved; Files: question, chooser, upload, list, unpin; an app with no view said to have none; the tile on `www`; another app's origin refused | `ui/e2e/terminal.mjs`, Chromium with a virtual passkey, against the running chain on the Rust node: 12 steps pass |
 | The page in a real browser without a chain: drawing (WebGL), keys, pointer, resize, and the user's files (question, chooser inside the key press, read by number, refusal of a number nobody was given, a kept file saved) | `ui/e2e/page.mjs`: 5 steps pass |
 | The view file the web terminal ran is the file of the app's package on its site (SHA-256), for tokens, vserver, profiles, ipfs | `ui/e2e/terminal.mjs` (the hash the page computed of the bytes it started) |
 | The same five view files run in `clpsi`, from the sites of the same chain | `live/both-hosts.sh`: tokens, vserver, profiles, ipfs, www each "ok", with the same SHA-256 (tokens `59aabaa9728838e0…` in both) |
@@ -86,18 +86,62 @@ the key refused and says "<account>'s key was replaced: sign in again"
 
 | File | Bytes | gzip -9 |
 |---|---|---|
-| `index.html` | 563 | 331 |
-| `assets/index-*.js` (the page and xterm.js with its WebGL renderer) | JSBYTES | JSGZ |
+| `index.html` | 563 | 330 |
+| `assets/index-*.js` (the page and xterm.js with its WebGL renderer) | 405,965 | 102,676 |
 | `assets/style-*.css` | 4,378 | 1,772 |
-| `cli-host.wasm` (the shell) | WASMBYTES | WASMGZ |
-| **all** | **ALLBYTES** | **ALLGZ** |
+| `cli-host.wasm` (the shell) | 517,085 | 188,555 |
+| **all** | **927,991** | **293,333** |
 
 Each app's `/cli.view.wasm` is its own app's file and is fetched when the
 app is first opened (the wallet's: 832,386 bytes; the others 280 to 410 KB).
 
 ## The node
 
-NODE-PLACEHOLDER
+- Running: `https://cliweb.lvh.me:8771` (the terminal: `https://cli.cliweb.lvh.me:8771/`),
+  PID **56516** (also in `/tmp/cli-web/chain2/psinode.pid`). Certificates are
+  the lvh.me developer CA's (`~/.psibase-dev-ca-lvh`).
+- Node: the Rust node, `/Users/dlarimer/agents/app/cli-web-build/rust-node-target-2/release/psinode-rs`;
+  node and packages are of one tree (this branch, which has
+  `bytemaster/head` 59c7205d1 merged through `claude/apps-on-www-2438`).
+- Data: `/tmp/cli-web/chain2`; log: `/tmp/cli-web/chain2/node.log`; the
+  admin's one-time password: `/tmp/cli-web/chain2/admin-enroll-password.txt`.
+- There is no account made beforehand: an account's key is a passkey of
+  the browser that makes it, so the demo account is the one you make at
+  the first sign-in (the development sign-in asks for a name and nothing
+  else). The test's own accounts (`term…`, `bh…`) are on the chain.
+- Stop: `kill $(cat /tmp/cli-web/chain2/psinode.pid)`
+- Start again (the same chain):
+
+  ```sh
+  cd /Users/dlarimer/agents/app/cli-web-build
+  PSINODE_RS_PREFIX=$PWD PSIBASE_ADMIN_ENROLL_PASSWORD=$(cat /tmp/cli-web/chain2/admin-enroll-password.txt) \
+  nohup ./rust-node-target-2/release/psinode-rs /tmp/cli-web/chain2 --producer prod --host cliweb.lvh.me \
+      --listen https://127.0.0.1:8771 --listen /tmp/cli-web/chain2/socket \
+      --tls-cert ~/.psibase-dev-ca-lvh/cliweb.lvh.me.pem --tls-key ~/.psibase-dev-ca-lvh/cliweb.lvh.me.key \
+      >> /tmp/cli-web/chain2/node.log 2>&1 &
+  echo $! > /tmp/cli-web/chain2/psinode.pid
+  ```
+- A new chain: `PSIBASE_HOST=<name>.lvh.me PSIBASE_CA=$HOME/.psibase-dev-ca-lvh
+  packages/user/Cli/live/demo-chain.sh <build-dir> <port> <new chain dir>`.
+
+## Run the tests
+
+```sh
+# the shell, and clpsi's screen tests inside it
+cd packages/user && cargo test -p cli-host --target "$(rustc -vV | sed -n 's/host: //p')"
+# the page's pieces (needs the modules: ninja ClientPlugins)
+cd packages/user/Cli/ui && yarn vitest run
+# the allowance
+cd packages/user/Supervisor/ui && yarn vitest run src/host/shell.test.ts
+# a browser, no chain / a browser against the chain (from a directory with
+# node_modules/playwright-core and Supervisor/ui/e2e/signin-lib.mjs beside the scripts)
+CLI_UI=<tree>/packages/user/Cli/ui node page.mjs
+PSIBASE_HOST=cliweb.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem \
+PACKAGES=<build>/share/psibase/packages node terminal.mjs 8771
+# the same view files in clpsi, on the same chain
+PSIBASE_HOST=cliweb.lvh.me PSIBASE_CA=~/.psibase-dev-ca-lvh \
+packages/user/Cli/live/both-hosts.sh <build> 8771 /tmp/cli-web/chain2 <clpsi>
+```
 
 ## What it is made of
 
