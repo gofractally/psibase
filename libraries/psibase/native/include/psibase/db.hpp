@@ -161,6 +161,8 @@ namespace psibase
       // The store's health figures for the node's health sampler
       // (storage::database::health): no lock, any thread.
       storage::health_info storageHealth() const noexcept;
+      // storage::database::commit_flushes
+      std::uint64_t storageCommitFlushes() const noexcept;
       std::uint32_t        storageHealthSegments(storage::health_segment* out,
                                                  std::uint32_t            capacity) const;
       // The store's segment size and compactor thresholds
@@ -262,7 +264,13 @@ namespace psibase
       ConstRevisionPtr writeRevision(Session& session, const Checksum256& blockId);
       void             abort(Session&);
 
+      // The auth services of the outgoing producers (the block's light
+      // tree), as a revision whose `native` database holds them and nothing
+      // else. Null when there are none.
       ConstRevisionPtr getPrevAuthServices();
+      // The auth services of the newest consensus of the block this
+      // database was opened on, likewise.
+      ConstRevisionPtr getBaseAuthServices();
       void             setPrevAuthServices(ConstRevisionPtr revision);
 
       // Manage access to subjective database

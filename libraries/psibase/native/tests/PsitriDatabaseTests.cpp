@@ -23,6 +23,7 @@
 #include <psibase/api.hpp>
 #include <psibase/db.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psibase/storageLayout.hpp>
 #include <psio/key.hpp>
 // The engine's test seam for a system that refuses address space
 #include <sal/block_allocator.hpp>
@@ -1084,6 +1085,237 @@ TEST_CASE("psitri subjective writes and queries run beside block publication",
    Database db(reopened, reopened.getHead());
    auto     session = db.startRead();
    REQUIRE(value(db, DbId::service) == "block-40");
+}
+
+// Which commits flush (gofractally/psibase#2432, the rule until it is done):
+// only the publication that moves the head takes the store's sync mode
+// (database-sync). Appending a block to the fork database, the node-local
+// root, the head cache and the module cache are published through
+// transactions committed with none, whatever the store's mode. The Rust
+// node's test of the same rule is only_the_top_root_is_flushed
+// (psinode-storage, tests/storage_contract.rs).
+TEST_CASE("only the head's publication flushes the store", "[storage][psitri][sync]")
+{
+   using psibase::storage::durability;
+   const struct
+   {
+      const char* name;
+      durability  sync;
+   } levels[] = {{"none", durability::none}, {"flush", durability::flush}, {"full", durability::full}};
+   for (const auto& level : levels)
+   {
+      INFO("database-sync " << level.name);
+      auto path     = directory(std::string("flush-count-") + level.name);
+      auto leveled  = config;
+      leveled.sync  = level.sync;
+      SharedDatabase shared(path, leveled, psibase::storage::open_mode::create_new);
+      auto           writer = shared.createWriter();
+
+      const auto opened = shared.storageCommitFlushes();
+      shared.kvPutSubjective(*writer, DbId::nativeSubjective, span("node-local"), span("row"));
+      CHECK(shared.storageCommitFlushes() == opened);
+      shared.cacheRoot().put(span("module"), span("compiled"));
+      CHECK(shared.storageCommitFlushes() == opened);
+
+      auto first = revision(shared, writer, blockId(1), blockId(0), "block-1");
+      const auto stored = shared.storageCommitFlushes();
+      shared.setHead(*writer, first);
+      const auto headed = shared.storageCommitFlushes();
+      if (level.sync == durability::none)
+      {
+         CHECK(stored == opened);
+         CHECK(headed == opened);
+      }
+      else
+      {
+         // Two store-wide flushes for each publication: the commit flushes its
+         // data, stores the root record and flushes again (gofractally/psitri#58
+         // asks whether the second flush of the data is needed). When that
+         // changes, this is the number that changes.
+         CHECK(stored == opened);
+         CHECK(headed - stored == 2);
+      }
+   }
+}
+
+// The store as it is on disk (psibase/storageLayout.hpp), read through the
+// storage interface with no SharedDatabase: the keys of the fork database, a
+// block's three trees, the databases' bytes in them, and the node-local root.
+TEST_CASE("the store has the v2 layout", "[storage][psitri][layout]")
+{
+   namespace layout = psibase::storage::layout;
+   auto       path  = directory("layout");
+   const auto first = blockId(1), second = blockId(2);
+   auto       withByte = [](int byte, std::span<const char> key)
+   {
+      std::vector<char> result{static_cast<char>(byte)};
+      result.insert(result.end(), key.begin(), key.end());
+      return result;
+   };
+   auto idBytes = [](const Checksum256& id)
+   {
+      layout::BlockIdBytes result;
+      std::memcpy(result.data(), id.data(), result.size());
+      return result;
+   };
+   std::vector<char> consensus, header;
+   const auto        proofConfig = psio::to_key(WasmConfigRow{}.key(proofWasmConfigTable));
+   // the native keys the Rust node's test of the layout names
+   // (psinode-native, tests/store_layout.rs: light `00 000600`, objective
+   // `02 000100`)
+   CHECK(std::ranges::equal(proofConfig, std::vector<char>{0x00, 0x06, 0x00}));
+   CHECK(std::ranges::equal(psio::to_key(statusKey()), std::vector<char>{0x00, 0x01, 0x00}));
+   {
+      SharedDatabase shared(path, config, psibase::storage::open_mode::create_new);
+      auto           writer = shared.createWriter();
+      shared.kvPutSubjective(*writer, DbId::nativeSubjective, span("node-local"), span("row"));
+      auto one = revision(shared, writer, first, blockId(0), "block-1");
+
+      // the second block: on the first, with outgoing auth services (the
+      // first block's newest), an event row and one row in each database
+      Database db(shared, one);
+      auto     session = db.startWrite(writer);
+      put(db, DbId::service, "block-2");
+      put(db, DbId::writeOnly, "event");
+      put(db, DbId::blockLog, "log");
+      put(db, DbId::blockProof, "proof");
+      REQUIRE(!db.getPrevAuthServices());
+      auto base = db.getBaseAuthServices();
+      REQUIRE(base);
+      db.setPrevAuthServices(base);
+      {
+         // a set of auth services is read as the `native` database
+         auto outgoing = db.getPrevAuthServices();
+         REQUIRE(outgoing);
+         Database view(shared, outgoing);
+         auto     reading = view.startRead();
+         CHECK(view.kvGetRaw(DbId::native, proofConfig));
+         CHECK(!view.kvGetRaw(DbId::native, psio::to_key(statusKey())));
+      }
+      StatusRow status{};
+      status.head                  = BlockInfo{};
+      status.head->header.previous = first;
+      status.head->header.blockNum = 2;
+      db.kvPut(StatusRow::db, statusKey(), status);
+      consensus = psio::to_pssz(status.consensus);
+      header    = psio::to_pssz(status.head->header);
+      shared.setHead(*writer, session.writeRevision(second));
+      // through the node's own interface nothing changed
+      Database again(shared, shared.getHead());
+      auto     reading = again.startRead();
+      CHECK(value(again, DbId::service) == "block-2");
+      CHECK(value(again, DbId::writeOnly) == "event");
+      CHECK(value(again, DbId::blockLog) == "log");
+      CHECK(value(again, DbId::blockProof) == "proof");
+      CHECK(value(again, DbId::prevAuthServices, std::string_view{proofConfig.data(), proofConfig.size()}) !=
+            "<missing>");
+      // a scan of one database stops at the database's end
+      auto next = again.kvGreaterEqualRaw(DbId::service, span(""), 0);
+      REQUIRE(next);
+      CHECK(std::string(next->key.begin(), next->key.end()) == "contract");
+      CHECK(!again.kvGreaterEqualRaw(DbId::service, span("contract\x01"), 0));
+      CHECK(!again.kvLessThanRaw(DbId::native, span(""), 0));
+      auto last = again.kvMaxRaw(DbId::service, span(""));
+      REQUIRE(last);
+      CHECK(std::string(last->key.begin(), last->key.end()) == "contract");
+   }
+   {
+      std::ifstream file(path / "state" / "psibase-storage-format", std::ios::binary);
+      CHECK(std::string(std::istreambuf_iterator<char>(file), {}) ==
+            "psibase.psitri.big.manifest.v2\n");
+   }
+   psibase::storage::database raw(path / "state", config, psibase::storage::open_mode::read_write);
+   auto                       s   = raw.start_write_session();
+   auto                       top = s->get_top_root();
+   // the head is the id of the head block
+   auto head = s->get(top, layout::headKey);
+   REQUIRE(head);
+   CHECK(std::ranges::equal(*head, second));
+   // every key of the fork database: the head, each block's three parts in
+   // the order light, objective, event index, and the identity
+   {
+      std::vector<std::string> keys;
+      std::vector<char>        key;
+      while (s->get_greater_equal(top, key, &key, nullptr))
+      {
+         keys.emplace_back(key.begin(), key.end());
+         key.push_back(0);
+      }
+      auto part = [&](const Checksum256& id, layout::BlockPart p)
+      {
+         auto k = layout::blockPartKey(idBytes(id), p);
+         return std::string(k.begin(), k.end());
+      };
+      using layout::BlockPart;
+      CHECK(keys == std::vector<std::string>{
+                        std::string(1, '\0'),
+                        part(first, BlockPart::light),
+                        part(first, BlockPart::objective),
+                        part(first, layout::eventIndex(0)),
+                        part(second, BlockPart::light),
+                        part(second, BlockPart::objective),
+                        part(second, layout::eventIndex(0)),
+                        "\xffpsibase-storage-format",
+                    });
+   }
+   // the light tree's keys: block 1 `00 000600`, `02`, `03`; block 2 also
+   // `01 000600`
+   {
+      auto keysOf = [&](const Checksum256& id)
+      {
+         auto tree = s->get_tree(top, layout::blockPartKey(idBytes(id), layout::BlockPart::light));
+         std::vector<std::vector<char>> keys;
+         std::vector<char>              key;
+         while (s->get_greater_equal(tree, key, &key, nullptr))
+         {
+            keys.push_back(key);
+            key.push_back(0);
+         }
+         return keys;
+      };
+      using Keys = std::vector<std::vector<char>>;
+      CHECK(keysOf(first) == Keys{{0x00, 0x00, 0x06, 0x00}, {0x02}, {0x03}});
+      CHECK(keysOf(second) == Keys{{0x00, 0x00, 0x06, 0x00}, {0x01, 0x00, 0x06, 0x00}, {0x02}, {0x03}});
+   }
+   // both blocks have an entry: three trees each
+   for (const auto& id : {first, second})
+   {
+      CHECK(s->get_tree(top, layout::blockPartKey(idBytes(id), layout::BlockPart::light)));
+      CHECK(s->get_tree(top, layout::blockPartKey(idBytes(id), layout::BlockPart::objective)));
+      CHECK(s->get_tree(top, layout::blockPartKey(idBytes(id), layout::eventIndex(0))));
+   }
+   auto objective =
+       s->get_tree(top, layout::blockPartKey(idBytes(second), layout::BlockPart::objective));
+   auto events = s->get_tree(top, layout::blockPartKey(idBytes(second), layout::eventIndex(0)));
+   auto light  = s->get_tree(top, layout::blockPartKey(idBytes(second), layout::BlockPart::light));
+   auto text   = [&](const psibase::storage::shared_root& tree, const std::vector<char>& key)
+   {
+      auto v = s->get(tree, key);
+      return v ? std::string(v->begin(), v->end()) : "<missing>";
+   };
+   // objective: the DbId, then the key
+   CHECK(text(objective, withByte(0x00, span("contract"))) == "block-2");
+   CHECK(text(objective, withByte(0x03, span("contract"))) == "log");
+   CHECK(text(objective, withByte(0x04, span("contract"))) == "proof");
+   CHECK(s->get(objective, withByte(0x02, psio::to_key(statusKey()))));
+   CHECK(s->is_empty(objective, span("\x05"), {}));
+   CHECK(s->is_empty(objective, span("\x01"), span("\x02")));
+   // the event index: a tree of its own, no byte
+   CHECK(text(events, withByte('e', span("vent"))) == "<missing>");
+   CHECK(s->get(events, span("contract")) == std::vector<char>{'e', 'v', 'e', 'n', 't'});
+   // light: 00 the newest auth services, 01 the outgoing ones, 02 the
+   // consensus record, 03 the header
+   CHECK(s->get(light, withByte(0x00, proofConfig)));
+   CHECK(s->get(light, withByte(0x01, proofConfig)));
+   CHECK(s->get(light, withByte(0x02, {})) == consensus);
+   CHECK(s->get(light, withByte(0x03, {})) == header);
+   CHECK(s->is_empty(light, span("\x04"), {}));
+   // the first block has no outgoing auth services
+   auto firstLight =
+       s->get_tree(top, layout::blockPartKey(idBytes(first), layout::BlockPart::light));
+   CHECK(s->is_empty(firstLight, span("\x01"), span("\x02")));
+   // node-local: the DbId, then the key
+   CHECK(text(s->get_local_root(), withByte(0x41, span("node-local"))) == "row");
 }
 
 TEST_CASE("psitri persistent subjective survives while session databases reset",

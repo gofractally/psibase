@@ -38,7 +38,7 @@ namespace
    };
    const pthread_t owner   = pthread_self();
    Fault*          current = nullptr;  // accessed only on owner; background I/O is untouched
-   constexpr std::string_view identity = "psibase.psitri.big.manifest.v1\n";
+   constexpr std::string_view identity = "psibase.psitri.big.manifest.v2\n";
    template <class Function>
    Function real(const char* name)
    {

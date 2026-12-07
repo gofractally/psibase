@@ -227,6 +227,9 @@ namespace psibase::storage
                    std::vector<char>*,
                    std::vector<char>*);
       bool is_empty(const shared_root&, std::span<const char> lower, std::span<const char> upper);
+      // The tree stored whole as the value of `key` (write_session::upsert_tree).
+      // Null when the key is absent or its value is bytes.
+      shared_root get_tree(const shared_root&, std::span<const char> key);
    };
 
    class write_session : public read_session
@@ -236,7 +239,16 @@ namespace psibase::storage
 
      public:
       shared_root get_top_root();
-      void        set_top_root(shared_root);
+      // Publishes the top root (the fork database). `sync`: the commit takes
+      // the store's configured durability; false: it is committed without a
+      // flush whatever that is. Only the publication that moves the head
+      // takes the configured durability.
+      void        set_top_root(shared_root, bool sync = true);
+      // The head block's objective state, published on a root of its own
+      // (TopRoot::headCache) without a flush, so that a reader of the store
+      // finds it in one lookup. A copy: the fork database holds the same
+      // tree under the head's id.
+      void        set_head_cache(const shared_root&);
       // A second published root for node-local state. Publishing it never
       // flushes and never touches the top root, so it does not wait behind (or
       // delay) top-root publications beyond the engine's single-writer step.
@@ -246,7 +258,12 @@ namespace psibase::storage
       void        set_local_root(shared_root);
       void        upsert(shared_root&, std::span<const char>, std::span<const char>);
       void        upsert(shared_root&, std::span<const char>, std::span<const shared_root>);
+      // A tree stored whole as the value of `key`: a link to it, no copy.
+      // A null tree is stored as an empty one.
+      void        upsert_tree(shared_root&, std::span<const char> key, const shared_root& tree);
       void        remove(shared_root&, std::span<const char>);
+      // Removes every key in [lower, upper).
+      void        remove_range(shared_root&, std::span<const char> lower, std::span<const char> upper);
       // Apply changes kept aside to a tree, in key order, as one edit. With a
       // mark: the changes as they were at that mark. The delta keeps them.
       void        apply(shared_root&, delta&, const delta::mark* at = nullptr);
@@ -259,10 +276,9 @@ namespace psibase::storage
    // block). It has an engine write session of its own, made on the thread
    // that asks for the writer and used on that thread only, so its edits
    // do not enter, and never wait behind, the gate every other writer of
-   // this database shares. What it builds is committed to an engine root
-   // of its own and is from then on an immutable tree like any other: the
-   // chain's writer stores it in a revision beside the trees it built
-   // itself.
+   // this database shares. What it builds is a detached tree, in no root
+   // until the chain's writer stores it in a block's entry beside the trees
+   // it built itself; shared, it is immutable like any other.
    class owned_writer
    {
      public:
@@ -359,6 +375,10 @@ namespace psibase::storage
       // allocation, no segment read, nothing asked of the filesystem. Any
       // thread, at any time while this object lives.
       health_info health() const noexcept;
+      // How many times a commit has flushed the store since it was opened
+      // (the engine's count of store-wide flushes: a commit at a flushing
+      // level, never one at none). For tests of which commits flush.
+      std::uint64_t commit_flushes() const noexcept;
       // The meta of the first `capacity` segments, in the order of the file,
       // into `out`. Returns how many were written. Takes no lock either; it
       // allocates a buffer of `capacity` entries for the call.

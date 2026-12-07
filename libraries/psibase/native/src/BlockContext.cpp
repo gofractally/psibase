@@ -929,7 +929,9 @@ namespace psibase
          else if (!status->consensus.current.services.empty() && !db.getPrevAuthServices())
          {
             assert(status->consensus.next->blockNum == current.header.blockNum);
-            db.setPrevAuthServices(db.getBaseRevision());
+            // What the previous block's light tree holds for its newest
+            // consensus, which had no successor yet: these producers'.
+            db.setPrevAuthServices(db.getBaseAuthServices());
          }
       }
       else

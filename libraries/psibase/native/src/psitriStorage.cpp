@@ -1,5 +1,6 @@
 #include <psibase/CpuAccounting.hpp>
 #include <psibase/storage.hpp>
+#include <psibase/storageLayout.hpp>
 #include <psitri/engines/big.hpp>
 #include <psitri/transactions.hpp>
 
@@ -43,7 +44,7 @@ namespace psibase::storage
       ws.start_transaction(0).primary().set_root(tree);
    });
 
-   constexpr std::string_view identity    = "psibase.psitri.big.manifest.v1\n";
+   constexpr std::string_view identity    = "psibase.psitri.big.manifest.v2\n";
    constexpr std::string_view identityKey = "\xffpsibase-storage-format";
    constexpr std::string_view formatFile  = "psibase-storage-format";
    // Present from before the engine creates its first file until the identity
@@ -51,12 +52,28 @@ namespace psibase::storage
    // the directory is this adapter's own unfinished initialization.
    constexpr std::string_view initFile = "psibase-storage-initializing";
    constexpr std::string_view countKey    = "count";
-   // Engine root 0 is the flushed manifest (the "top root"). Root 1 is node-local
-   // state that is published without flushing.
-   constexpr std::uint32_t localRootIndex = 1;
-   // Root 2 is rebuildable data (cache_root): nothing under roots 0 and 1
-   // refers to it.
-   constexpr std::uint32_t cacheRootIndex = 2;
+   // The top roots (storageLayout.hpp). Root 0 is the fork database (the "top
+   // root"); root 1 is node-local state; root 2 is rebuildable data
+   // (cache_root), which nothing under roots 0 and 1 refers to; root 3 is a
+   // copy of the head's objective state.
+   constexpr std::uint32_t topRootIndex   = layout::rootIndex(layout::TopRoot::forkDb);
+   constexpr std::uint32_t localRootIndex = layout::rootIndex(layout::TopRoot::nodeLocal);
+   constexpr std::uint32_t cacheRootIndex = layout::rootIndex(layout::TopRoot::moduleCache);
+   constexpr std::uint32_t headRootIndex  = layout::rootIndex(layout::TopRoot::headCache);
+
+   // How every root but the fork database is published: the tree becomes the root
+   // through a transaction of that root, committed without a flush. Never a
+   // bare set_root: a transaction takes the root's writer, so two sessions that
+   // publish the same root follow one another, and a session that already has
+   // a transaction of the root open is refused instead of overwriting it.
+   // Only the fork database's commit that moves the head (set_top_root with
+   // sync) takes the store's sync mode.
+   void publishUnflushed(Engine::write_session& ws, std::uint32_t root, Snapshot tree)
+   {
+      auto tx = ws.start_transaction(root);
+      tx.primary().set_root(std::move(tree));
+      tx.commit(psitri::sync_mode::none);
+   }
 
    std::string_view bytes(std::span<const char> data)
    {
@@ -286,7 +303,7 @@ namespace psibase::storage
                {
                   if (auto hook = cacheWriteHook.load())
                      hook();
-                  session->set_root(cacheRootIndex, (*request->change)(*session));
+                  publishUnflushed(*session, cacheRootIndex, (*request->change)(*session));
                }
                catch (...)
                {
@@ -674,6 +691,22 @@ namespace psibase::storage
                      });
    }
 
+   shared_root read_session::get_tree(const shared_root& source, std::span<const char> key)
+   {
+      if (!source)
+         return {};
+      if (source->state != view->state)
+         throw std::runtime_error("foreign storage root");
+      return reading(source,
+                     [&](Engine::read_session& session) -> shared_root
+                     {
+                        auto c = session.borrow_cursor(source->tree);
+                        if (!c.lower_bound(bytes(key)) || c.key() != bytes(key) || !c.is_subtree())
+                           return {};
+                        return std::make_shared<const root>(source->state, c.subtree_shared());
+                     });
+   }
+
    // ---- changes kept aside -------------------------------------------------
    struct delta::impl
    {
@@ -908,7 +941,7 @@ namespace psibase::storage
       std::lock_guard lock(view->mutex);
       return view->top;
    }
-   void write_session::set_top_root(shared_root source)
+   void write_session::set_top_root(shared_root source, bool sync)
    {
       auto state = view->state;
       state->writable();
@@ -929,12 +962,25 @@ namespace psibase::storage
              {
                 // SAL retries interrupted flushes; the publication gate still requires
                 // accepted root/effect work to finish before cancellation is reported.
-                auto                              tx = state->writer->start_transaction(0);
+                auto tx = state->writer->start_transaction(topRootIndex);
                 tx.primary().set_root(native(state, updated));
-                tx.commit();
+                if (sync)
+                   tx.commit();
+                else
+                   tx.commit(psitri::sync_mode::none);
              });
       view->top = std::move(updated);
       publication.finish();
+   }
+   void write_session::set_head_cache(const shared_root& source)
+   {
+      auto state = view->state;
+      state->writable();
+      if (source && source->state != state)
+         throw std::runtime_error("foreign storage root");
+      if (view->publish)
+         state->access.invoke(
+             [&] { publishUnflushed(*state->writer, headRootIndex, native(state, source)); });
    }
    shared_root write_session::get_local_root()
    {
@@ -951,9 +997,10 @@ namespace psibase::storage
          state->access.invoke(
              [&]
              {
-                // Published, never flushed: it becomes durable with the next
-                // flushed publication of the top root.
-                state->writer->set_root(localRootIndex, native(state, source));
+                // Published, never flushed. It survives the process, not a
+                // power loss: a later flushed publication of the top root
+                // does not make it durable (gofractally/psibase#2432).
+                publishUnflushed(*state->writer, localRootIndex, native(state, source));
              });
       else if (source && source->state != state)
          throw std::runtime_error("foreign storage root");
@@ -996,6 +1043,36 @@ namespace psibase::storage
              }
              auto edit = state->writer->start_write_transaction(native(state, source));
              edit.upsert_subtree(bytes(key), list.get_tree());
+             return publishable(state, edit.get_tree());
+          });
+   }
+   void write_session::upsert_tree(shared_root&          source,
+                                   std::span<const char> key,
+                                   const shared_root&    tree)
+   {
+      auto state = view->state;
+      state->writable();
+      source = state->access.invoke(
+          [&]
+          {
+             auto edit = state->writer->start_write_transaction(native(state, source));
+             edit.upsert_subtree(bytes(key), native(state, tree));
+             return publishable(state, edit.get_tree());
+          });
+   }
+   void write_session::remove_range(shared_root&          source,
+                                    std::span<const char> lower,
+                                    std::span<const char> upper)
+   {
+      auto state = view->state;
+      state->writable();
+      if (!source)
+         return;
+      source = state->access.invoke(
+          [&]
+          {
+             auto edit = state->writer->start_write_transaction(native(state, source));
+             edit.remove_range_counted(bytes(lower), bytes(upper));
              return publishable(state, edit.get_tree());
           });
    }
@@ -1419,9 +1496,6 @@ namespace psibase::storage
       // mutating proxy method rejects the operation before touching storage.
       return std::shared_ptr<write_session>(new write_session(view));
    }
-   // Engine root 3: where an owned_writer commits what it builds. Nothing
-   // reads this root; a tree is reached from the revision it is stored in.
-   constexpr std::uint32_t ownedRootIndex = 3;
    struct owned_writer::impl
    {
       std::shared_ptr<State>                 state;
@@ -1461,10 +1535,9 @@ namespace psibase::storage
          else
             edit.upsert(it.key(), it.value().value());
       }
-      auto tree = edit.get_tree();
-      // Committed: an immutable tree from here on
-      session.set_root(ownedRootIndex, tree);
-      source = retain(state, session.share(std::move(tree)));
+      // A detached tree: in no root until the chain's writer stores it in a
+      // block's entry. Shared, it is immutable from here on.
+      source = retain(state, session.share(edit.get_tree()));
    }
    std::shared_ptr<owned_writer> database::start_owned_writer()
    {
@@ -1494,6 +1567,10 @@ namespace psibase::storage
    }
    // Node-local statistics (gofractally/psibase#2396): the engine's passive
    // accessor, copied field by field. No lock is taken here or there.
+   std::uint64_t database::commit_flushes() const noexcept
+   {
+      return view->state->engine->commit_flushes();
+   }
    health_info database::health() const noexcept
    {
       static_assert(std::tuple_size<decltype(sal::store_health::operations)>::value ==
