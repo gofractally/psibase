@@ -295,6 +295,27 @@ fn a_slow_or_silent_client_is_dropped_at_the_idle_timeout() {
     std::thread::sleep(Duration::from_millis(500));
     stream.write_all(&get("x-admin", "/native/admin/status")).unwrap();
     assert_eq!(read_reply(&mut stream).unwrap().status, 200);
+    // A request that begins on an idle connection has the idle time again,
+    // from its first bytes, to be in whole: its first part just before the
+    // idle deadline and the rest just after are one request (a client that
+    // sends the head and the body with two writes), not a slow client. The
+    // connection of the request above: idle 700 ms, half a request, and
+    // the other half 1.3 s after the reply.
+    std::thread::sleep(Duration::from_millis(700));
+    let request = get("x-admin", "/native/admin/status");
+    let (first, rest) = request.split_at(request.len() / 2);
+    stream.write_all(first).unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    // (A node that has closed takes the bytes or not: the reply decides.)
+    let _ = stream.write_all(rest);
+    assert_eq!(
+        read_reply(&mut stream).map(|reply| reply.status),
+        Some(200),
+        "a request that began before the idle deadline and ended after it was dropped"
+    );
+    // And no longer than that: half a request, then nothing.
+    stream.write_all(first).unwrap();
+    near(closed_after(&mut stream, Duration::from_secs(10)));
     no_sockets_left(&node);
 }
 
