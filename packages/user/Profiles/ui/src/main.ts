@@ -2,7 +2,7 @@
 // index.html. Every read and every command is a call of the plugin; what is
 // shown changes when the plugin says it changed (its events come from
 // blocks), never from a command's own return.
-import { type ClientPluginState, clientPlugin } from "@psibase/common-lib";
+import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
 type Page = { first: number | null; after: string | null; last: number | null; before: string | null };
 type Connection<T> = { edges: { node: T }[]; pageInfo: { hasNextPage: boolean }; block: number };
@@ -39,6 +39,9 @@ const when = (seconds: number) => (seconds ? new Date(seconds * 1000).toLocaleDa
 const why = (e: unknown) => (e as Error)?.message ?? String(e);
 
 // ------------------------------------------------------------ the state
+
+// The way back to the network's front page: the account module's address.
+($("home-link") as HTMLAnchorElement).href = account.links.home();
 
 let state: ClientPluginState = plugin.state();
 const drawState = () => {
