@@ -1,0 +1,74 @@
+{
+  "parameters": "CIDv1, sha2-256, raw leaves, fixed chunks of 1048576 bytes, balanced dag-pb UnixFS file, at most 174 links a node, base32 lower case",
+  "kubo": "0.43.2",
+  "importer": "17.1.1",
+  "pattern": "byte i = (i * 2654435761 mod 2^32) >> 24",
+  "vectors": [
+    {
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "chunks": 1,
+      "cid": "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"
+    },
+    {
+      "size": 1,
+      "sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "chunks": 1,
+      "cid": "bafkreidogqfzz75tpkmjzjke425xqcrmpcib2p5tg44hnbirumdbpl5adu"
+    },
+    {
+      "size": 1000,
+      "sha256": "1fc5d253afbcfa513e578376426755539827de93ebb93944a6966de00daa8c2b",
+      "chunks": 1,
+      "cid": "bafkreia7yxjfhl547jit4v4dozbgovkttat55e7lxe4ujjuwnxqa3kumfm"
+    },
+    {
+      "size": 1048575,
+      "sha256": "91d62fd1d08efb015d4df37140653062ebcb5ef5242123ff349bf50e0bca6858",
+      "chunks": 1,
+      "cid": "bafkreier2yx5dueo7mav2tptofagkmdc5pfv55jeeer76ne36uhaxstila"
+    },
+    {
+      "size": 1048576,
+      "sha256": "ca6073392ee71dbd1a2d356c3caa233f8f828ae17f8f8ba8570ee3491be128ab",
+      "chunks": 1,
+      "cid": "bafkreigkmbztslxhdw6ruljvnq6kuiz7r6bivyl7r6f2qvyo4nerxyjivm"
+    },
+    {
+      "size": 1048577,
+      "sha256": "dcb817e18265785736568cf5c70d34a3dbb83af4b943e2af23eb3aa28c4c2eaf",
+      "chunks": 2,
+      "cid": "bafybeicazqphgjf4g4qf4skxzdrp4q4ggibd5eun436hnrf7iftnvy4pde"
+    },
+    {
+      "size": 2097152,
+      "sha256": "13be75161a6f158aa8708117a980d7b34489b8c855384bc7689905b58d9a3202",
+      "chunks": 2,
+      "cid": "bafybeigud4d2hbjksewzbbxoiveg4w2lqr7khnjuz3bijzytkeg3ulahce"
+    },
+    {
+      "size": 5242881,
+      "sha256": "056d128a7c490b318015c637ac4b47a5cfa8e4abbe146fb9eb200ff9a484c718",
+      "chunks": 6,
+      "cid": "bafybeidxyp5rabiw4wmk6oz7tdprglbfkvpwbw3toyccyns5n2ohbihyf4"
+    },
+    {
+      "size": 182452224,
+      "sha256": "2858d2717d13679636e8d22d95a7e6ef07fc988b91066de8d3e49e5058cbc18b",
+      "chunks": 174,
+      "cid": "bafybeidts55gce4zcfzxee57y5lh4ol36gdcnced5w7nosx4vslo7j3n74"
+    },
+    {
+      "size": 182452225,
+      "sha256": "6199aeceeb0dec8425f830fb9f380de8978f3964b8a7d791345c07dd7ff555b9",
+      "chunks": 175,
+      "cid": "bafybeigaqxbciwpfydgqpiedgv5zz64xss4mifd3ewxwrr37yzsoo4h2fe"
+    },
+    {
+      "size": 183500800,
+      "sha256": "927b54b0164b7057de5d15be976f75a8c4adbd1206362958cfbcd4083facd738",
+      "chunks": 175,
+      "cid": "bafybeiclplpapfzw555wz7dk6n2iy2irhdn3ojcc4sh4sewo3ze6ts4kli"
+    }
+  ]
+}

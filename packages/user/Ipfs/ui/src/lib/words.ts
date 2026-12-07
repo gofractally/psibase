@@ -1,0 +1,225 @@
+// How the page says things: addresses, sizes, kinds of file, and why
+// something did not happen. Words a person sees: files, folder, site,
+// upload, download, unpin, storage, refund (../../MOCK.md).
+import type { Cost, Entry } from "./plugin";
+
+export const num = (value: number | string): number => Number(value);
+
+// ---- paths: `/a/b`; the top folder is `/` ----
+
+export const namesOf = (path: string): string[] =>
+    path.split("/").filter((part) => part !== "");
+
+export const join = (folder: string, name: string): string =>
+    `/${[...namesOf(folder), ...namesOf(name)].join("/")}`;
+
+export const parentOf = (path: string): string =>
+    `/${namesOf(path).slice(0, -1).join("/")}`;
+
+export const nameOf = (path: string): string => namesOf(path).pop() ?? "";
+
+/** Whether `path` is `folder` or inside it. */
+export const within = (path: string, folder: string): boolean =>
+    folder === "/" || path === folder || path.startsWith(`${folder}/`);
+
+// ---- the page's addresses: `/@<account>/<path>` ----
+
+export type Place = { account: string; path: string };
+
+/** The account and folder an address of the page names; none: the first page. */
+export const placeOf = (pathname: string): Place | null => {
+    const match = /^\/@([^/]*)(\/.*)?$/.exec(pathname);
+    if (!match) return null;
+    let names: string[];
+    try {
+        names = namesOf(match[2] ?? "").map(decodeURIComponent);
+    } catch {
+        return null;
+    }
+    return { account: match[1], path: `/${names.join("/")}` };
+};
+
+const encoded = (path: string) =>
+    namesOf(path).map(encodeURIComponent).join("/");
+
+/** A folder's address in the page. */
+export const folderAddress = (account: string, path: string): string =>
+    path === "/" ? `/@${account}/` : `/@${account}/${encoded(path)}/`;
+
+/** "Copy link": a file's or a folder's address by its name. */
+export const linkByName = (
+    origin: string,
+    account: string,
+    path: string,
+    kind: string,
+): string =>
+    kind === "folder"
+        ? `${origin}${folderAddress(account, path)}`
+        : `${origin}/@${account}/${encoded(path)}`;
+
+/** "Copy link by content": the address that names what is in it. */
+export const linkByContent = (origin: string, entry: Entry): string =>
+    `${origin}/ipfs/${entry.handle}`;
+
+/** A file of more than one part (1 MiB) is not answered whole by a link yet. */
+export const ONE_PART = 1048576;
+export const linkWaits = (entry: Entry): boolean =>
+    entry.kind === "file" && num(entry.size) > ONE_PART;
+export const LINK_WAITS =
+    "This link will work once large files are served. Until then, use Download.";
+
+/** `<account>.<network>`: where an account's website is. */
+export const siteOf = (
+    account: string,
+    location: { protocol: string; host: string },
+): { name: string; url: string } => {
+    const network = location.host.split(".").slice(1).join(".");
+    return {
+        name: `${account}.${network.replace(/:\d+$/, "")}`,
+        url: `${location.protocol}//${account}.${network}/`,
+    };
+};
+
+// ---- sizes and kinds ----
+
+export const sizeOf = (bytes: number): string => {
+    if (bytes < 1024) return bytes === 1 ? "1 byte" : `${bytes} bytes`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let value = bytes / 1024;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024;
+        unit++;
+    }
+    return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+};
+
+const KINDS: [RegExp, string][] = [
+    [/^text\/html/, "web page"],
+    [/^text\/css/, "style sheet"],
+    [/^text\/javascript/, "script"],
+    [/^image\//, "image"],
+    [/^video\//, "video"],
+    [/^audio\//, "sound"],
+    [/^font\//, "font"],
+    [/^text\//, "text"],
+    [/^application\/json/, "data"],
+    [/^application\/xml/, "data"],
+    [/^application\/pdf/, "document"],
+    [/^application\/wasm/, "program"],
+    [/^application\/zip/, "archive"],
+];
+
+/** The Type column: read from the end of the name, by the plugin. */
+export const kindOf = (entry: Pick<Entry, "kind" | "content_type">): string =>
+    entry.kind === "folder"
+        ? "folder"
+        : (KINDS.find(([type]) => type.test(entry.content_type))?.[1] ??
+          "file");
+
+// ---- names ----
+
+const bytesOf = (text: string): number => new TextEncoder().encode(text).length;
+
+/** Why a name cannot be given; none: it can. */
+export const nameFault = (name: string): string | null => {
+    if (name === "") return "Give it a name.";
+    if (bytesOf(name) > 255) return "A name is at most 255 bytes long.";
+    if (name === "." || name === "..") return "A name cannot be . or ..";
+    // eslint-disable-next-line no-control-regex
+    if (/[/\u0000-\u001f\u007f]/.test(name))
+        return "A name cannot have a / in it.";
+    return null;
+};
+
+/** A path has at most 16 names. */
+export const MAX_DEPTH = 16;
+/** A folder holds as many entries as fit this sum of (name + 36) bytes. */
+export const FOLDER_ROOM = 262144;
+
+/** Why these names cannot be added to a folder that has `there`; none: they can. */
+export const roomFault = (there: string[], adding: string[]): string | null => {
+    const names = new Set([...there, ...adding]);
+    let sum = 0;
+    for (const name of names) sum += bytesOf(name) + 36;
+    return sum > FOLDER_ROOM
+        ? "This folder would be too large: a folder holds about 6000 files. Make folders inside it."
+        : null;
+};
+
+/** Why a file cannot go to `path`; none: it can. */
+export const pathFault = (path: string): string | null => {
+    const names = namesOf(path);
+    if (names.length > MAX_DEPTH)
+        return `${nameOf(path)}: it would be more than 16 folders deep.`;
+    for (const name of names) {
+        const fault = nameFault(name);
+        if (fault) return `${name}: ${fault}`;
+    }
+    return null;
+};
+
+/** A name for a copy that is not taken: "a copy.txt", "a copy 2.txt". */
+export const copyName = (name: string, taken: string[]): string => {
+    const dot = name.lastIndexOf(".");
+    const [stem, end] =
+        dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+    for (let n = 1; ; n++) {
+        const made = `${stem} copy${n === 1 ? "" : ` ${n}`}${end}`;
+        if (!taken.includes(made)) return made;
+    }
+};
+
+// ---- costs ----
+
+/**
+ * The price or the refund, to show. The plugin gives it in the smallest
+ * unit of the network's billing token, with neither the token's name nor
+ * its decimals: a figure the page cannot write as a price. So it says
+ * that, and never the raw number. None: this network does not charge for
+ * storage, and the line is not shown.
+ */
+export const priceOf = (cost: Cost): string | null =>
+    cost.billed ? "not available yet" : null;
+export const PRICE_NOTE =
+    "This network charges for storage. The page cannot show the price yet; the new storage above is what is charged for.";
+export const REFUND_NOTE =
+    "This network charges for storage, and gives it back. The page cannot show the refund yet; the storage released above is what it is for.";
+
+// ---- why something did not happen ----
+
+/** The store's own words, where they are not a person's. */
+const PLAIN: [RegExp, string][] = [
+    [/content ids?/gi, "address"],
+    [/\bhandles?\b/gi, "address"],
+    [/\bchunks\b/gi, "parts"],
+    [/\bchunk\b/gi, "part"],
+    [/\bpinned\b/gi, "kept"],
+];
+
+const HOST: Record<string, string> = {
+    timeout: "The network did not answer in time. Try again.",
+    unavailable: "Files cannot be reached right now. Try again in a moment.",
+    "session-ended":
+        "You were signed out or switched account while this was under way. Look at the list to see what was done.",
+    "another-account":
+        "You are signed in as another account now. Nothing was done.",
+    "bad-arguments": "The page asked for this in a way Files does not take.",
+    "no-method": "This version of Files cannot do that yet.",
+};
+
+/** A failure in plain words. */
+export const why = (error: unknown): string => {
+    const e = error as { message?: string; source?: string; code?: string };
+    if (e?.source === "host" && e.code && HOST[e.code]) return HOST[e.code];
+    let text = (e?.message ?? String(error)).trim();
+    if (/insufficient resource balance|not enough fuel/i.test(text))
+        return "Your account does not have enough fuel to pay for this.";
+    if (/sign in to change your files/i.test(text))
+        return "Sign in to change your files.";
+    if (/folder is too large/i.test(text))
+        return "This folder is too large: a folder holds about 6000 files. Make folders inside it.";
+    for (const [word, plain] of PLAIN) text = text.replace(word, plain);
+    text = text.charAt(0).toUpperCase() + text.slice(1);
+    return /[.!?]$/.test(text) ? text : `${text}.`;
+};
