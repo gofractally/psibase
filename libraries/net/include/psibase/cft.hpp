@@ -471,7 +471,9 @@ namespace psibase::net
                       request_vote();
                       return;
                    }
-                   if (is_quorum_reachable())
+                   // (An expiry that a leaving leader brought forward says
+                   // nothing about how long an election takes.)
+                   if (is_quorum_reachable() && !_election_timer.was_brought_forward())
                       _timeout.increase();
                    if (_state == producer_state::leader)
                    {
@@ -487,6 +489,16 @@ namespace psibase::net
                    }
                 });
          }
+      }
+      // The leader of this term has said that it is going
+      // (doc/consensus/leaving.md): the wait for it is cut short. What
+      // restarts the timer afterwards restarts it with its ordinary time.
+      void on_leave()
+      {
+         if (is_cft())
+            _election_timer.bring_forward(std::chrono::milliseconds(250));
+         else
+            Base::on_leave();
       }
       void request_vote()
       {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <psibase/SignedMessage.hpp>
 #include <psibase/ConsensusRecord.hpp>
 #include <psibase/ForkDb.hpp>
 #include <psibase/Socket.hpp>
@@ -184,6 +185,27 @@ namespace psibase::net
       std::string to_string() const { return "wasm prod: producer=" + producer.str(); }
    };
    PSIO_REFLECT(WasmProducerMessage, data, producer, signer)
+
+   // A leader that stops cleanly tells the other producers that it is going
+   // (doc/consensus/leaving.md), so that they choose the next leader now
+   // and not when their timers say that this one is gone. `head` is the
+   // sender's head, a block that it produced in `term`; the signature is
+   // verified against that block, as a prepare's is against its block.
+   struct LeaveMessage
+   {
+      static constexpr unsigned type = 46;
+      TermNum                   term;
+      AccountNumber             producer;
+      Checksum256               head;
+      Claim                     signer;
+
+      std::string to_string() const
+      {
+         return "leave: term=" + std::to_string(term) + " producer=" + producer.str() +
+                " head=" + loggers::to_string(head);
+      }
+   };
+   PSIO_REFLECT(LeaveMessage, term, producer, head, signer)
 
    struct ConnectionStateStart
    {
@@ -683,7 +705,8 @@ namespace psibase::net
                                         BlockHeaderMessage,
                                         SnapshotPartMessage,
                                         SnapshotVerifyMessage,
-                                        WasmProducerMessage>;
+                                        WasmProducerMessage,
+                                        LeaveMessage>;
 
       peer_connection& get_connection(peer_id id)
       {
@@ -1904,7 +1927,10 @@ namespace psibase::net
       }
 
       // \pre common invariants
-      void async_shutdown()
+      // `clean`: the node was asked to stop and ends at a block
+      // (doc/consensus/leaving.md). Otherwise it drops what it was doing,
+      // as before.
+      void async_shutdown(bool clean = true)
       {
          // A leader that is told to stop ends at a block and not in the
          // middle of one: a transaction that was answered "applied" was
@@ -1914,9 +1940,10 @@ namespace psibase::net
          // goes to the peers the ordinary way; an empty one is abandoned.
          // (The block that start_leader opens after it is empty and is
          // abandoned below.)
-         // TODO: tell the other producers that this one is going, so that
-         // they need not wait for their timers to choose the next leader.
-         if (_state == producer_state::leader)
+         // Then the other producers are told that this one is going
+         // (send_leave), so that they need not wait for their timers to
+         // choose the next leader.
+         if (clean && _state == producer_state::leader)
          {
             if (auto* bc = chain().getBlockContext(); bc && !bc->current.transactions.empty())
             {
@@ -1928,13 +1955,20 @@ namespace psibase::net
                produce_block();
             }
          }
+         // (produce_block may have stood down: then it says nothing.)
+         if (clean && _state == producer_state::leader)
+         {
+            stop_leader();
+            send_leave();
+         }
          stop_leader();
          drop_deferred_transactions();
          _state = producer_state::shutdown;
       }
 
       // Whether every peer that blocks are sent to has been sent this
-      // node's head, and nothing is still being written to it. A node that
+      // node's head, nothing is still being written to it, and no message
+      // waits for it to have the head. A node that
       // stops waits for this (within a bound) before it closes its
       // connections, so that the last block it produced is not lost with
       // them.
@@ -1947,6 +1981,11 @@ namespace psibase::net
             {
                if (peer->sending || state->last_sent.num() != head)
                   return false;
+               if constexpr (requires { network().has_deferred(peer->id, state->last_sent.id()); })
+               {
+                  if (network().has_deferred(peer->id, state->last_sent.id()))
+                     return false;
+               }
             }
          }
          return true;
@@ -2352,7 +2391,59 @@ namespace psibase::net
          chain().recvMessage(*prods_socket, msg.data, std::move(usage));
       }
 
+      // An envelope with a leave message is passed on once the next node
+      // has been sent the block it names (its signature was verified
+      // against that block).
+      std::optional<Checksum256> validate_message(const LeaveMessage& msg) { return msg.head; }
+
+      // (The signature was verified against the block msg.head, with
+      // msg.producer: a message for a block this node does not have never
+      // gets here.) Acted on only in the term in which its signer
+      // produced that block, and only by a producer that follows.
+      void recv(peer_id, const SignedMessage<LeaveMessage>& signed_msg)
+      {
+         LeaveMessage msg = signed_msg.data.unpack();
+         if (msg.term != current_term || msg.producer == self)
+            return;
+         auto* state = chain().get_state(msg.head);
+         if (!state || state->info.header.producer != msg.producer ||
+             state->info.header.term != msg.term)
+            return;
+         if (_state != producer_state::follower || !active_producers[0] || !is_producer())
+            return;
+         PSIBASE_LOG(logger, info) << "The leader is leaving: " << msg.to_string();
+         consensus().on_leave();
+      }
+
+      // What a leader that stops sends when its head is a block that it
+      // produced in its current term: one message for each of its keys,
+      // to every producer it has a route to, behind that block.
+      // \pre _state == leader
+      void send_leave()
+      {
+         auto* head = chain().get_head();
+         if (head->producer != self || head->term != current_term)
+            return;
+         auto id = chain().get_head_state()->blockId();
+         for_each_key(
+             [&](const Claim& key)
+             {
+                try
+                {
+                   LeaveMessage msg{
+                       .term = current_term, .producer = self, .head = id, .signer = key};
+                   PSIBASE_LOG(logger, info) << "Stopping: " << msg.to_string();
+                   network().multicast_producers(id, network().sign_message(msg));
+                }
+                catch (std::exception& e)
+                {
+                   PSIBASE_LOG(logger, warning) << "Failed to send leave: " << e.what();
+                }
+             });
+      }
+
       // Default implementations
+      void                             on_leave() {}
       std::optional<std::vector<char>> makeBlockData(const BlockHeaderState*) { return {}; }
       void                             on_accept_block_header(const BlockHeaderState*) {}
       void                             on_produce_block(const BlockHeaderState*) {}

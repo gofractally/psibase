@@ -39,11 +39,44 @@ namespace psibase::net
       void async_wait(F&& f)
       {
          _callback = std::move(f);
+         _waiting  = true;
          do_wait();
       }
       // Updates existing waiters
-      void restart() { _expiration = clock_type::now() + _duration; }
-      void cancel() { _timer.cancel(); }
+      void restart()
+      {
+         _expiration      = clock_type::now() + _duration;
+         _brought_forward = false;
+      }
+      void cancel()
+      {
+         _brought_forward = false;
+         _rearm           = 0;
+         _timer.cancel();
+      }
+      // If a wait is in progress, it ends at a time uniformly distributed
+      // in [now, now + upper_bound], unless it ends sooner anyway. The
+      // duration is not changed: restart() goes back to it. Returns
+      // whether the wait was shortened.
+      bool bring_forward(duration upper_bound)
+      {
+         if (!_waiting)
+            return false;
+         std::uniform_int_distribution<typename duration::rep> dist{0, upper_bound.count()};
+         auto at = clock_type::now() + duration{dist(_rng)};
+         if (at >= _expiration)
+            return false;
+         _expiration      = at;
+         _brought_forward = true;
+         // The wait that is in progress is for the old time: it is ended
+         // and started again for this one, without telling the waiter
+         ++_rearm;
+         _timer.cancel();
+         return true;
+      }
+      // Whether the wait that has just ended (asked from its callback) was
+      // one that bring_forward shortened
+      bool was_brought_forward() const { return _ended_brought_forward; }
 
      private:
       void do_wait()
@@ -52,8 +85,16 @@ namespace psibase::net
          _timer.async_wait(
              [this](const std::error_code& ec)
              {
-                if (ec || clock_type::now() >= _expiration)
+                if (ec && _rearm)
                 {
+                   --_rearm;
+                   do_wait();
+                }
+                else if (ec || clock_type::now() >= _expiration)
+                {
+                   _ended_brought_forward = !ec && _brought_forward;
+                   _brought_forward       = false;
+                   _waiting               = false;
                    _callback(ec);
                 }
                 else
@@ -65,6 +106,10 @@ namespace psibase::net
       Timer                                       _timer;
       duration                                    _duration;
       time_point                                  _expiration;
+      bool                                        _waiting               = false;
+      bool                                        _brought_forward       = false;
+      bool                                        _ended_brought_forward = false;
+      unsigned                                    _rearm                 = 0;
       std::function<void(const std::error_code&)> _callback;
       typename random_source<Timer>::type         _rng;
    };
