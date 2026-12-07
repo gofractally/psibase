@@ -7,6 +7,9 @@ interface api {
 
     /// Directly log in a user by their account name.
     /// The user must have already been connected to the app.
+    /// Resumes the user's cached query token and never mints one; fails with a
+    /// session-expired error when none is cached or it has expired, in which
+    /// case the user must log in again through the login prompt.
     login: func(user: string) -> result<_, error>;
 
     /// Logs out the currently logged-in user.

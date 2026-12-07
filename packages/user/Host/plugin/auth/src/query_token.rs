@@ -44,10 +44,15 @@ struct Claims {
     exp: UnixSeconds,
 }
 
-fn read_exp(token: &str) -> Result<i64, String> {
-    let segments: Vec<&str> = token.split('.').collect();
-    let [_, payload, _] = segments[..] else {
-        return Err(format!("expected 3 JWT segments, found {}", segments.len()));
+fn token_expiry(token: &str) -> Result<i64, String> {
+    let mut segments = token.split('.');
+    let (Some(_), Some(payload), Some(_), None) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return Err("expected 3 JWT segments".to_string());
     };
     let payload = URL_SAFE_NO_PAD
         .decode(payload)
@@ -60,7 +65,7 @@ fn read_exp(token: &str) -> Result<i64, String> {
 /// Seconds `token` stays usable as of `now` (Unix seconds); zero or negative
 /// once it is to be treated as expired. Errs when the token has no readable `exp`.
 pub fn remaining_lifetime(token: &str, now: i64) -> Result<i64, String> {
-    Ok(read_exp(token)?
+    Ok(token_expiry(token)?
         .saturating_sub(EXPIRY_MARGIN_SECS)
         .saturating_sub(now))
 }

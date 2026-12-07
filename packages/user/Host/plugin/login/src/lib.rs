@@ -28,7 +28,7 @@ impl Api for HostLogin {
             return Err(NotConnected(user).into());
         }
 
-        session::login(&user, &app)
+        session::resume(&user, &app)
     }
 
     fn logout() -> Result<(), Error> {
