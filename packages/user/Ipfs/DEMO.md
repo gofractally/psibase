@@ -25,9 +25,9 @@ the command line and only holds the example site: `index.html`, `style.css`,
 `site` folder: `<account>.<network>/` is `index.html` of that folder, served
 on the account's own address, where its stylesheet, scripts and pictures
 load (SITES.md). The same page opened from the Files address
-(`ipfs.files.lvh.me/@demo/site/index.html`) is shown bare, without its
-picture: there it is somebody's file on the Files app's address and is
-sandboxed on purpose. The chain above was brought to this on 2026-12-07 without a restart
+(`ipfs.files.lvh.me/@demo/site/index.html`) is shown as its text: there it
+is somebody's file on the Files app's address, sandboxed and never sent as
+a page, on purpose (FORMAT.md, "What a file is served as"). The chain above was brought to this on 2026-12-07 without a restart
 (`live/upgrade-site-serving.sh`: Ipfs, CommonApi and HttpServer installed
 again, in that order), and `demo` made its site public (`setPublic(true)` on
 the `http` service), so its website opens for a visitor who is not signed

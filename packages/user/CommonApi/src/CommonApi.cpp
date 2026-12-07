@@ -393,6 +393,31 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
     document.getElementById("ways").hidden = false;
   };
 
+  // INTO THE APP, at the path the visitor asked for (the node checked it
+  // before it was put in this page). A page there replaces this one. What
+  // is there may not be a page: a file the browser keeps instead of showing
+  // (a download) leaves this document in the tab, as does a reply with no
+  // content. Nothing tells a page that this happened, and it used to wait
+  // for ever under "Signing in..." (gofractally/psibase#2442). So: a
+  // document that is still here `LANDED_MS` after it sent the browser on
+  // says where things stand and offers the ways on. A page that is only
+  // slow to come replaces this one when it comes, whatever is shown.
+  const LANDED_MS = 4000;
+  const enterApp = () => {
+    location.replace(d.path);
+    setTimeout(() => {
+      clearTimeout(slow);
+      status.textContent = "You are signed in. What you asked for did not open as a page: if it is a file, your browser has downloaded it.";
+      const again = document.getElementById("again");
+      again.textContent = "Ask for it again";
+      again.href = d.path;
+      const on = document.getElementById("on");
+      on.textContent = "Go to this app\u2019s front page";
+      on.href = "/";
+      document.getElementById("ways").hidden = false;
+    }, LANDED_MS);
+  };
+
   // To the sign-in page. `request` is the vault's and is carried unread.
   const leave = (request, again) => {
     // (`via`: the sign-in page is told that it was this page that sent the
@@ -428,8 +453,7 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
   (async () => {
     if (!returning && new URLSearchParams(location.search).get("arrived") === "1") {
       if (await arrive()) {
-        // The path was checked by the node before it was put in this page.
-        location.replace(d.path);
+        enterApp();
         return;
       }
       status.textContent = "Signing in\u2026";
@@ -452,8 +476,7 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
     }
     const a = await ask({ type: "enter/finish", grant: grant || null }, 10000);
     if (a.type === "enter/kept" || a.type === "enter/direct") {
-      // The path was checked by the node before it was put in this page.
-      location.replace(d.path);
+      enterApp();
     } else if (a.type === "enter/again" && d.again !== "1") {
       leave(a.request, true);
     } else {

@@ -208,7 +208,7 @@ def first_part():
     check('GET /ipfs/<id> of the one-chunk file: its bytes', (status, body) == (200, small), f'{status} {kind}')
     check('  with the id as its cache tag, immutable, sandboxed', f'"{small_id}"' in headers and 'immutable' in headers and 'sandbox' in headers.lower())
     status, kind, body, _ = http('/@alice/hello.txt')
-    check('GET /@alice/hello.txt: its bytes, as text/plain', (status, kind, body) == (200, 'text/plain', small), f'{status} {kind}')
+    check('GET /@alice/hello.txt: its bytes, as text/plain', (status, kind, body) == (200, 'text/plain; charset=utf-8', small), f'{status} {kind}')
     status, kind, body, _ = http(f'/ipfs/{big_id}')
     said = json.loads(body) if status == 501 else {}
     check('GET /ipfs/<id> of the three-chunk file: 501 naming the missing node feature, and where its chunks are', status == 501 and said.get('chunks') == f'/ipfs/{big_id}?chunks=0', f'{status} {body[:120]!r}')
@@ -236,7 +236,7 @@ def first_part():
     check('  GET /@alice/docs2/hi.txt: the file', (status, body) == (200, small))
     check('  GET /@alice/hello.txt: 404 not-found', http('/@alice/hello.txt')[0] == 404)
     status, kind, body, _ = http(f'/ipfs/{docs_id}/hi.txt')
-    check("  GET /ipfs/<the folder's id>/hi.txt: the file, as text/plain", (status, kind, body) == (200, 'text/plain', small))
+    check("  GET /ipfs/<the folder's id>/hi.txt: the file, as text/plain", (status, kind, body) == (200, 'text/plain; charset=utf-8', small))
     # bob names alice's folder by its id.
     check('bob puts the same folder in his files by its id', must('bob', ('setPath', {'path': '/from-alice', 'id': docs_id})))
 
@@ -292,7 +292,8 @@ def first_part():
     version, files = site()
     check('  the site is version one, whole; its version is the id computed here', (version, files) == (id1, v1), str(version))
     tiers = graphql('query { tiers(handles: ["%s"]) }' % file_of(v1['index.html'])[0])
-    check('  its files are in the write-only (replicated) tier, and ipfs+1 serves them', (tiers or {}).get('tiers') == [1] and http('/@alice/site/index.html')[1:3] == ('text/html', v1['index.html']), str(tiers))
+    # (On the Files app's origin a stored page or script is sent as its text: FORMAT.md, "What a file is served as".)
+    check('  its files are in the write-only (replicated) tier, and ipfs+1 serves them', (tiers or {}).get('tiers') == [1] and http('/@alice/site/index.html')[1:3] == ('text/plain; charset=utf-8', v1['index.html']), str(tiers))
     id2 = publish(v2, 1)
     settle()
     version, files = site()
@@ -302,7 +303,7 @@ def first_part():
     version, files = site()
     check('  the site is version two, whole', (version, files) == (id2, v2), str(version))
     status, kind, body, headers = http(f'/ipfs/{id1}/app.js')
-    check("  a file of version one is still read by the old version's id", (status, kind, body) == (200, 'text/javascript', v1['app.js']) and 'immutable' in headers)
+    check("  a file of version one is still read by the old version's id", (status, kind, body) == (200, 'text/plain; charset=utf-8', v1['app.js']) and 'immutable' in headers)
     check('  rolled back by the same write', must('alice', ('setPath', {'path': '/site', 'id': id1})))
     settle()
     version, files = site()

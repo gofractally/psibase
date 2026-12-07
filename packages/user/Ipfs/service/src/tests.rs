@@ -850,7 +850,8 @@ fn a_site_is_switched_in_one_write_and_a_reader_sees_the_old_tree_or_the_new_nev
     assert_eq!(seen.borrow().iter().filter(|(_, new)| *new).count(), 1, "only after the switch");
     // A page loaded before the switch still finds its files: by the old version's id.
     let old = chain.get(IPFS, &format!("/ipfs/{id1}/app.js"))?;
-    assert_eq!((old.status, body(&old).as_str(), old.contentType.as_str()), (200, "one()", "text/javascript"));
+    // (Its bytes, as text: on the Files app's origin nothing is sent as a script, gofractally/psibase#2442.)
+    assert_eq!((old.status, body(&old).as_str(), old.contentType.as_str()), (200, "one()", "text/plain; charset=utf-8"));
     assert!(header(&old, "Cache-Control").contains("immutable"));
     let new = chain.get(IPFS, "/@alice/site/app.js")?;
     assert_eq!((body(&new).as_str(), header(&new, "Cache-Control").as_str()), ("two()", "no-cache"));
@@ -890,14 +891,32 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
     assert_eq!(header(&reply, "ETag"), format!("\"{page}\""));
     assert!(header(&reply, "Cache-Control").contains("immutable"));
     assert!(header(&reply, "Content-Security-Policy").starts_with("sandbox"));
+    // An id says nothing of what the bytes are: a download.
     assert_eq!(reply.contentType, "application/octet-stream");
-    // By name: with the type the end of its name says.
+    // By name: sent as the end of its name says, for THIS app's origin
+    // (gofractally/psibase#2442): a stored page is its text here, shown
+    // and not run. (The same file on the account's own site is a page:
+    // tests/site.rs.)
     let reply = chain.get(IPFS, "/@alice/site/index.html")?;
-    assert_eq!((reply.status, reply.contentType.as_str(), body(&reply).as_str()), (200, "text/html", "<p>hi</p>"));
+    assert_eq!((reply.status, reply.contentType.as_str(), body(&reply).as_str()), (200, "text/plain; charset=utf-8", "<p>hi</p>"));
     assert_eq!(header(&reply, "ETag"), format!("\"{page}\""));
+    assert_eq!((header(&reply, "Content-Security-Policy").as_str(), header(&reply, "X-Content-Type-Options").as_str()), ("sandbox; default-src 'none'", "nosniff"));
     // By a folder's id and a path under it.
     let reply = chain.get(IPFS, &format!("/ipfs/{site}/index.html"))?;
-    assert_eq!((reply.status, reply.contentType.as_str(), body(&reply).as_str()), (200, "text/html", "<p>hi</p>"));
+    assert_eq!((reply.status, reply.contentType.as_str(), body(&reply).as_str()), (200, "text/plain; charset=utf-8", "<p>hi</p>"));
+    // Source is text, a picture is a picture, and a name that says nothing is a download: in any folder.
+    a.mkdir("/sites".into()).get()?;
+    put(&chain, alice, "/sites/hello.cpp", b"int main() {}");
+    put(&chain, alice, "/sites/dot.png", b"not really a picture");
+    put(&chain, alice, "/sites/blob.xyz", b"\x00\x01");
+    chain.finish_block();
+    for (name, kind) in [("hello.cpp", "text/plain; charset=utf-8"), ("dot.png", "image/png"), ("blob.xyz", "application/octet-stream")] {
+        let reply = chain.get(IPFS, &format!("/@alice/sites/{name}"))?;
+        assert_eq!((reply.status, reply.contentType.as_str()), (200, kind), "{name}");
+        assert_eq!((header(&reply, "Content-Security-Policy").as_str(), header(&reply, "X-Content-Type-Options").as_str()), ("sandbox; default-src 'none'", "nosniff"), "{name}");
+    }
+    // A path that names nothing: 404 for a request; for a page load, the Files page (this app's own, from `sites`), which says so.
+    assert_eq!(chain.get(IPFS, "/@alice/sites/nope.cpp")?.status, 404);
     assert_eq!(chain.get(IPFS, &format!("/ipfs/{site}/nothing"))?.status, 404);
     assert_eq!(chain.get(IPFS, &format!("/ipfs/{page}/index.html"))?.status, 404);
 

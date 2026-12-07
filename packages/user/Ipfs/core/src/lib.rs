@@ -433,6 +433,78 @@ pub fn content_type_of(name: &str) -> &'static str {
     }
 }
 
+/// How a stored file is answered ON THE FILES APP'S OWN ORIGIN
+/// (`ipfs.<network>/@<account>/…` and `/ipfs/<id>/…`), where it is
+/// somebody's file and never a page or a script of this app
+/// (gofractally/psibase#2442). An account's WEBSITE is another origin and
+/// another table: `content_type_of`, above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    /// The reply's `Content-Type`.
+    pub content_type: &'static str,
+    /// True: a type a browser shows in a tab. False: one it has no way to
+    /// show, which it keeps as a download, the tab staying where it was.
+    /// (The type alone decides: `Content-Disposition` is not a header the
+    /// http service lets a service's reply carry, and none is needed for
+    /// these types.)
+    pub inline: bool,
+}
+
+/// Text and source are sent as this, whatever they are text OF: a stored
+/// page or script is shown as its text there and is not run.
+pub const SHOWN_TEXT: &str = "text/plain; charset=utf-8";
+
+/// The names that are text without an ending saying so.
+const TEXT_NAMES: &[&str] = &[
+    "readme", "license", "licence", "copying", "notice", "authors", "contributors", "changelog", "changes", "todo", "version", "makefile", "dockerfile", "gemfile", "rakefile", "procfile", "justfile",
+];
+
+/// The endings that are text or source: shown as text.
+const TEXT_ENDINGS: &[&str] = &[
+    // Plain text, documents, data, settings.
+    "txt", "text", "log", "md", "markdown", "rst", "adoc", "tex", "bib", "csv", "tsv", "json", "jsonl", "ndjson", "json5", "geojson", "map", "xml", "xsd", "xsl", "yaml", "yml", "toml", "ini", "cfg",
+    "conf", "properties", "env", "lock", "editorconfig", "gitignore", "gitattributes", "gitmodules", "diff", "patch", "srt", "vtt",
+    // What a browser would run or lay out if it were given its own type: its text, here.
+    "html", "htm", "xhtml", "css", "scss", "sass", "less", "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "vue", "svelte",
+    // Source.
+    "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "ipp", "inl", "m", "mm", "rs", "go", "py", "pyi", "rb", "php", "pl", "pm", "java", "kt", "kts", "scala", "swift", "cs", "fs", "lua", "r", "jl",
+    "dart", "zig", "nim", "hs", "ml", "mli", "ex", "exs", "erl", "clj", "lisp", "el", "sol", "asm", "s", "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "sql", "graphql", "gql", "proto", "wit",
+    "wat", "cmake", "mk", "gradle", "nix", "tf",
+];
+
+/// How a file is answered on the Files app's origin, from the end of its
+/// name:
+///
+/// - text and source (`TEXT_ENDINGS`, `TEXT_NAMES`): `text/plain;
+///   charset=utf-8`, shown. NEVER `text/html`, a script's or a
+///   stylesheet's type: `page.html` and `app.js` are shown as their text;
+/// - pictures, PDF, sound and video: their own type, shown;
+/// - anything else (a name the table does not know, an archive, a font,
+///   a wasm module): its type from `content_type_of`, which no browser
+///   shows: a download.
+pub fn shown_as(name: &str) -> Shown {
+    let lower = name.to_ascii_lowercase();
+    let ending = lower.rsplit_once('.').map(|(_, ending)| ending);
+    let text = match ending {
+        Some(ending) => TEXT_ENDINGS.contains(&ending),
+        None => TEXT_NAMES.contains(&lower.as_str()),
+    };
+    if text {
+        return Shown { content_type: SHOWN_TEXT, inline: true };
+    }
+    let content_type = match ending.unwrap_or("") {
+        "bmp" => "image/bmp",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "opus" => "audio/ogg",
+        "mov" => "video/quicktime",
+        "m4v" => "video/mp4",
+        _ => content_type_of(name),
+    };
+    let inline = content_type == "application/pdf" || ["image/", "audio/", "video/"].iter().any(|kind| content_type.starts_with(kind));
+    Shown { content_type, inline }
+}
+
 /// What a link to a file of these chunks says: its handle, and the bytes
 /// of every block of it (`Tsize`).
 pub fn file_link(chunks: &[(Digest, u32)]) -> (Cid, u64) {
@@ -701,6 +773,25 @@ mod tests {
         assert_eq!(content_type_of("client-plugin.wasm"), "application/wasm");
         assert_eq!(content_type_of("a.tar.unknown"), "application/octet-stream");
         assert_eq!(content_type_of("README"), "application/octet-stream");
+    }
+
+    #[test]
+    fn on_the_files_origin_text_is_shown_as_text_and_nothing_is_a_page_or_a_script() {
+        let text = Shown { content_type: SHOWN_TEXT, inline: true };
+        for name in ["hello.cpp", "lib.rs", "main.PY", "notes.md", "data.json", "Cargo.toml", "a.yaml", "a.txt", "README", "Makefile", ".gitignore", "index.html", "app.js", "site.css", "page.xhtml", "feed.xml"] {
+            assert_eq!(shown_as(name), text, "{name}");
+        }
+        for (name, kind) in [("logo.png", "image/png"), ("a.JPG", "image/jpeg"), ("draw.svg", "image/svg+xml"), ("paper.pdf", "application/pdf"), ("song.mp3", "audio/mpeg"), ("clip.mp4", "video/mp4"), ("clip.mov", "video/quicktime")] {
+            assert_eq!(shown_as(name), Shown { content_type: kind, inline: true }, "{name}");
+        }
+        for (name, kind) in [("blob.xyz", "application/octet-stream"), ("", "application/octet-stream"), ("noending", "application/octet-stream"), ("a.zip", "application/zip"), ("m.wasm", "application/wasm"), ("f.woff2", "font/woff2")] {
+            assert_eq!(shown_as(name), Shown { content_type: kind, inline: false }, "{name}");
+        }
+        // Whatever the name: never a type a browser runs or lays out as this origin's page.
+        for name in TEXT_ENDINGS.iter().map(|e| format!("x.{e}")).chain(["x.html".to_string(), "x.wasm".to_string(), "x".to_string()]) {
+            let kind = shown_as(&name).content_type;
+            assert!(!["text/html", "text/javascript", "text/css", "application/xhtml+xml", "application/xml"].contains(&kind), "{name}: {kind}");
+        }
     }
 
     #[test]

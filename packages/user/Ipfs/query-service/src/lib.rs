@@ -10,12 +10,15 @@
 //!   node to send rows in order as one body, which it cannot do yet: the
 //!   answer is 501 and says so, with where its chunks are listed.
 //!   `GET /ipfs/<a folder's id>/<path>`: the file at that path under the
-//!   folder, with the type its name says; a folder: its listing.
+//!   folder, sent as its name says (`core::shown_as`); a folder: its listing.
 //! - `GET /ipfs/<content id>?chunks=<page>`: the file's chunks in order,
 //!   174 a page, as JSON: a client fetches them one by one and checks each.
-//! - `GET /@<account>/<path>`: a file by name (as above, with the content
-//!   type the end of its name says), or a folder's listing as JSON
-//!   (`?first=`, `?after=`). Nothing there: 404 with `{"error":"not-found"}`.
+//! - `GET /@<account>/<path>`: a file by name (as above; how it is sent is
+//!   read from the end of its name, `core::shown_as`: text and source as
+//!   `text/plain`, pictures, PDF, sound and video as what they are, the
+//!   rest as a download), or a folder's listing as JSON
+//!   (`?first=`, `?after=`). Nothing there: 404 with `{"error":"not-found"}`;
+//!   for a page load, the Files page, which says so.
 //!   That is only ever said of an id or a path that nothing names. A file
 //!   a folder names is stored whole (the service's invariant): if a part
 //!   of one is missing the request fails with a FAULT naming the handle,
@@ -38,8 +41,10 @@
 //!   (`site.rs`, SITES.md). That reply is for the ACCOUNT'S origin.
 //!
 //! WHAT IS SERVED HERE IS SOMEBODY'S FILE ON THIS APP'S OWN HOST, so every
-//! file reply carries `Content-Security-Policy: sandbox` and `nosniff`: a
-//! stored page shown from `ipfs.<host>` cannot act as this app.
+//! file reply carries `Content-Security-Policy: sandbox` and `nosniff`, and
+//! no file is sent as a page, a script or a stylesheet (`core::shown_as`:
+//! `page.html` is shown as its text): a stored page asked of `ipfs.<host>`
+//! cannot act as this app.
 
 pub const CHUNK_REQUEST: &str = "application/x-ipfs-chunk";
 /// The most entries one listing returns, and the page when none is asked for.
@@ -577,13 +582,32 @@ mod service {
             }
             return not_found();
         };
+        // How it is answered HERE, on this app's own origin
+        // (`core::shown_as`, gofractally/psibase#2442): text and source as
+        // text, which a tab shows; pictures, PDF, sound and video as what
+        // they are; anything else as a download. Never as a page, a
+        // script or a stylesheet, and sandboxed whatever it is.
+        let shown = ipfs::core::shown_as(name);
         let headers = vec![
             HttpHeader::new("ETag", &format!("\"{cid}\"")),
             HttpHeader::new("Cache-Control", if immutable { "public, max-age=31536000, immutable" } else { "no-cache" }),
             HttpHeader::new("Content-Security-Policy", "sandbox; default-src 'none'"),
             HttpHeader::new("X-Content-Type-Options", "nosniff"),
         ];
-        HttpReply { status: 200, contentType: ipfs::core::content_type_of(name).into(), body: bytes.into(), headers }
+        HttpReply { status: 200, contentType: shown.content_type.into(), body: bytes.into(), headers }
+    }
+
+    /// The Files page itself (`../ui`, this app's site), for a page load
+    /// of an address that names nothing: the page says so in its own
+    /// words ("… has no folder …") and leads to the account's files. Asked
+    /// of `sites` as its front page, whatever the address is: left to
+    /// itself, `sites` answers a missing name that has an ending
+    /// (`nope.cpp`) with its bare "The resource … was not found".
+    /// None: `sites` has no page for this app (the caller's not-found applies).
+    fn files_page(request: &HttpRequest) -> Option<HttpReply> {
+        let mut front = request.clone();
+        front.target = "/".to_string().into();
+        psibase::services::sites::Wrapper::call().serveSys(front, None)
     }
 
     fn unescape(text: &str) -> Option<String> {
@@ -663,7 +687,7 @@ mod service {
             // ../ui, which says so in its own words). A file is its bytes
             // to whoever asks.
             let wants_page = request.headers.iter().any(|h| h.matches("Accept") && h.value.to_string_lossy().starts_with("text/html"));
-            let nothing = || if wants_page { None } else { Some(not_found()) };
+            let nothing = || if wants_page { files_page(request) } else { Some(not_found()) };
             let Ok(account) = AccountNumber::from_exact(account) else { return nothing() };
             let Some(found) = read::resolve(account, "", path) else { return nothing() };
             let cid = Cid::parse(&found.handle)?;

@@ -281,7 +281,24 @@ png, jpg, jpeg, gif, webp, avif, ico, txt, md, csv, xml, pdf, woff2, woff,
 ttf, otf, mp4, webm, mp3, ogg, wav, zip; anything else
 `application/octet-stream`), as IPFS gateways do and as `x-ipfs` does
 (its table is the first fourteen of these). By id alone (`/ipfs/<file
-id>`): `application/octet-stream`.
+id>`): `application/octet-stream`. That table is what `resolve`, a
+listing and an account's WEBSITE use (SITES.md).
+
+**On the Files app's own origin** (`ipfs.<network>/@account/path`,
+`/ipfs/<id>/path`) a file is somebody's file and never a page of the app,
+and how it is SENT is another table (`core::shown_as`,
+gofractally/psibase#2442), so that an address typed into a browser shows
+the file where a browser can show it safely:
+
+| The name says | Sent as | In a tab |
+|---|---|---|
+| text or source: txt, log, md, rst, tex, csv, tsv, json, jsonl, json5, map, xml, yaml, yml, toml, ini, cfg, conf, env, lock, diff, patch; html, htm, xhtml, css, scss, less, js, mjs, cjs, jsx, ts, tsx, vue, svelte; c, h, cc, cpp, cxx, hpp, hh, m, mm, rs, go, py, rb, php, pl, java, kt, scala, swift, cs, lua, r, jl, dart, zig, hs, ml, ex, erl, clj, sol, asm, s, sh, bash, zsh, ps1, bat, sql, graphql, proto, wit, wat, cmake, mk, gradle, nix, tf (the whole list: `TEXT_ENDINGS`); and with no ending: README, LICENSE, COPYING, NOTICE, AUTHORS, CHANGELOG, Makefile, Dockerfile and the like (`TEXT_NAMES`) | `text/plain; charset=utf-8` | shown as text. A stored page, script or stylesheet is its TEXT here: nothing is ever sent as `text/html`, a script's or a stylesheet's type on this origin |
+| a picture (png, jpg, jpeg, gif, webp, avif, ico, bmp, svg), `pdf`, sound (mp3, ogg, opus, wav, m4a, flac), video (mp4, m4v, webm, mov) | its own type | shown |
+| anything else: no ending, an ending the tables lack, an archive, a font, a wasm module; and a file asked by its id alone | its type from `content_type_of` (`application/octet-stream` where it knows none) | a download (no browser shows these types); the tab stays where it was |
+
+Every one of them keeps `Content-Security-Policy: sandbox; default-src
+'none'` and `X-Content-Type-Options: nosniff`. A path that names nothing
+is `404` to a request and, to a page load, the Files page, which says so.
 
 What was lost with the per-entry fields of the first version:
 
