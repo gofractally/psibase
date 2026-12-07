@@ -272,6 +272,8 @@ host_functions! {
     chain fn kv_greater_equal = "kvGreaterEqual" (handle: u32, key: Span, match_key_size: u32) -> u32;
     chain fn kv_less_than = "kvLessThan" (handle: u32, key: Span, match_key_size: u32) -> u32;
     chain fn kv_max = "kvMax" (handle: u32, key: Span) -> u32;
+    /// Makes the storage use of the execution the result; returns its size.
+    chain fn kv_get_storage_usage = "kvGetStorageUsage" () -> u32;
     chain fn checkout_subjective = "checkoutSubjective" () -> ();
     chain fn commit_subjective = "commitSubjective" () -> bool;
     chain fn abort_subjective = "abortSubjective" () -> ();

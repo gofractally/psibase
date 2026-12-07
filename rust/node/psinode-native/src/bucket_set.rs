@@ -7,7 +7,7 @@
 
 use crate::db::KvResult;
 use crate::error::{check, Result};
-use psibase::{AccountNumber, DbId};
+use psibase::DbId;
 
 /// C++ `KvMode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,31 +44,6 @@ pub mod call_flags {
     pub const RUN_MODE_CALLBACK: u64 = 2;
 }
 
-/// C++ `KvResourceKey`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, psio::PsszPack, psio::PsszUnpack)]
-pub struct KvResourceKey {
-    pub service: AccountNumber,
-    pub db: u32,
-}
-
-/// C++ `KvResourceDelta`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
-#[allow(non_snake_case)]
-pub struct KvResourceDelta {
-    pub records: i64,
-    pub keyBytes: i64,
-    pub valueBytes: i64,
-}
-
-/// C++ `KvResourcePair`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
-pub struct KvResourcePair {
-    pub first: KvResourceKey,
-    pub second: KvResourceDelta,
-}
-
-/// C++ `KvResourceMap`: sorted by key (`getDelta`).
-pub type KvResourceMap = Vec<KvResourcePair>;
 
 /// C++ `Bucket`: one open handle.
 #[derive(Clone, Debug, PartialEq, Eq)]

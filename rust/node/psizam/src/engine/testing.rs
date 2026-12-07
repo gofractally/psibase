@@ -236,6 +236,7 @@ impl Host for Double {
         kv_greater_equal = "kvGreaterEqual" (handle: u32, key: Span, match_key_size: u32) -> u32;
         kv_less_than = "kvLessThan" (handle: u32, key: Span, match_key_size: u32) -> u32;
         kv_max = "kvMax" (handle: u32, key: Span) -> u32;
+        kv_get_storage_usage = "kvGetStorageUsage" () -> u32;
         checkout_subjective = "checkoutSubjective" () -> ();
         commit_subjective = "commitSubjective" () -> bool;
         abort_subjective = "abortSubjective" () -> ();

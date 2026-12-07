@@ -11,7 +11,7 @@
 
 use crate::action_context::ActionContext;
 use crate::block_context::BlockContext;
-use crate::bucket_set::{call_flags, Bucket, KvResourceMap};
+use crate::bucket_set::{call_flags, Bucket};
 use crate::db_mode::DbMode;
 use crate::error::{check, Error, Result};
 use crate::execution_context::{ExecutionContext, CALLER_SUDO};
@@ -105,7 +105,10 @@ pub struct TransactionContext {
     pub signed_transaction: Rc<SignedTransaction>,
     pub transaction_trace: RefCell<TransactionTrace>,
     pub config: RefCell<ConfigRow>,
-    pub kv_resource_deltas: RefCell<KvResourceMap>,
+    /// What this execution's writes added to and removed from the billed
+    /// databases (doc/consensus/storage-billing.md): zero when it starts,
+    /// never decreased, changed only by `kvPut` and `kvRemove`.
+    pub storage_usage: Cell<psibase::StorageUsage>,
     pub remaining_stack: Cell<u32>,
     /// How many calls are open below the action the node started
     /// (`ConfigRow::maxCallDepth`, gofractally/psibase#2409).
@@ -184,7 +187,7 @@ impl TransactionContext {
             signed_transaction,
             transaction_trace: RefCell::new(empty_trace()),
             config: RefCell::new(ConfigRow::default()),
-            kv_resource_deltas: RefCell::new(Vec::new()),
+            storage_usage: Cell::new(Default::default()),
             remaining_stack: Cell::new(0),
             call_depth: Cell::new(0),
             db_mode: Cell::new(db_mode),

@@ -178,6 +178,11 @@ extern "C" {
     /// replaces any previous timeout.
     pub fn setMaxCpuTime(ns: u64);
 
+    /// Makes the result the storage use of the current execution so far
+    /// (`StorageUsage`: 32 bytes) and returns its size. Privileged services
+    /// only. See doc/consensus/storage-billing.md.
+    pub fn kvGetStorageUsage() -> u32;
+
     pub fn checkoutSubjective();
     pub fn commitSubjective() -> bool;
     pub fn abortSubjective();
