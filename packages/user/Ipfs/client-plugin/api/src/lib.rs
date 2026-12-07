@@ -13,8 +13,14 @@
 //!   store does not have yet, as the plugin asks for them (`upload_next`
 //!   says which bytes, `upload_send` takes them: one transaction of at
 //!   most 2 chunks). When nothing is missing the plugin makes the file and
-//!   puts it in its folder. An upload that failed is continued by asking
-//!   `upload_next` again: what was stored is not sent again.
+//!   puts it at its path (`setPath`). An upload that failed is continued
+//!   by asking `upload_next` again: what was stored is not sent again.
+//! - A WHOLE TREE (a site) is published in one switch: its files are
+//!   uploaded with no path (stored, and held, but in no folder), then
+//!   `publish` builds every folder of the tree here, sends each folder
+//!   the store lacks once, from the bottom up, and puts the tree's top at
+//!   a path in ONE final action. Until that action a reader sees what was
+//!   there; after it, the new tree; never a mix.
 //! - A DOWNLOAD is read chunk by chunk (`download_chunk`); the plugin
 //!   checks the list of chunks against the file's handle when it is
 //!   opened, and each chunk against its hash, so what a view is given is
@@ -36,11 +42,12 @@ pub struct Entry {
     pub name: String,
     /// "file" or "folder"
     pub kind: String,
-    /// A file's size in bytes; 0 for a folder.
+    /// A file's size in bytes; a folder's: the bytes of everything in it.
     pub size: u64,
+    /// A file's type, from the end of its name; empty for a folder.
     pub content_type: String,
-    pub encoding: String,
-    /// A file's content id; empty for a folder.
+    /// The content id: a file's handle, or a folder's id (the hash of
+    /// everything in it).
     pub handle: String,
 }
 
@@ -56,8 +63,8 @@ pub struct Opened {
     pub mine: bool,
     /// The folder is (or is inside) `site`: what the account's website serves.
     pub site: bool,
-    /// The folder's hash (hex): it commits to everything in it.
-    pub hash: String,
+    /// The folder's content id: the hash of everything in it.
+    pub id: String,
     /// The block this was read at; 0: not said.
     pub block: u32,
 }
@@ -66,11 +73,10 @@ pub struct Opened {
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Upload {
     pub id: String,
-    /// Where the file goes in the user's files.
+    /// Where the file goes in the user's files. Empty: nowhere yet; it
+    /// is stored and held, to be named by a `publish`.
     pub path: String,
     pub size: u64,
-    pub content_type: String,
-    pub encoding: String,
     /// Where its bytes are kept: `tier::*`.
     pub tier: u8,
     /// `state::*`
@@ -141,8 +147,16 @@ pub struct Download {
     pub size: u64,
     /// How many chunks: ask for 0..chunks, in any order.
     pub chunks: u32,
+    /// From the end of the file's name; empty when it was opened by its id.
     pub content_type: String,
-    pub encoding: String,
+}
+
+/// A file of a tree to publish: where it is in the tree, and the handle
+/// it was stored under (`Upload.handle`, once the upload is done).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct TreeFile {
+    pub path: String,
+    pub handle: String,
 }
 
 interface! {
@@ -163,11 +177,20 @@ interface! {
         /// Moves a file or folder: `from` and `to` are full paths. A
         /// rename is a move within one folder.
         fn move_to(from: String, to: String) -> String;
-        /// A folder's copy costs one entry, whatever is in it.
+        /// A copy is the same content under one more name: it costs one
+        /// entry, whatever is in it.
         fn copy_to(from: String, to: String) -> String;
         /// Takes a file or folder out of the user's files; what nothing
         /// else holds is released and its storage refunded.
         fn unpin(path: String) -> String;
+        /// Publishes a whole tree at `path` of the user's files (`/site`,
+        /// say; `/`: the user's whole files), in place of what is there:
+        /// `files` are the tree's files, each stored already (uploaded
+        /// with an empty path). Every folder of the tree is built here;
+        /// each one the store lacks is sent once; the last action of the
+        /// last transaction puts the tree at `path`. The id of that
+        /// transaction. A file that is not stored: nothing is changed.
+        fn publish(files: Vec<TreeFile>, path: String) -> String;
 
         // ---- what it costs ----
         /// For uploads that were hashed (`ready`): what storing what the
@@ -177,9 +200,10 @@ interface! {
         fn estimate_unpin(path: String) -> Option<Cost>;
 
         // ---- uploading ----
-        /// A file of `size` bytes to be put at `path`, its bytes kept in
-        /// `tier` (`tier::*`). Its id.
-        fn upload_begin(path: String, size: u64, content_type: String, encoding: String, tier: u8) -> String;
+        /// A file of `size` bytes to be put at `path` (empty: stored and
+        /// held, for a `publish`), its bytes kept in `tier` (`tier::*`).
+        /// Its id.
+        fn upload_begin(path: String, size: u64, tier: u8) -> String;
         /// The file's bytes, from the start, in pieces of any size up to
         /// 4 MiB. After the last piece the upload is `ready`.
         fn upload_hash(id: String, bytes: Vec<u8>) -> Upload;

@@ -2684,6 +2684,8 @@ dependencies = [
 name = "ipfs-core"
 version = "0.29.0"
 dependencies = [
+ "psio",
+ "serde_json",
  "sha2",
 ]
 

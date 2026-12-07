@@ -46,7 +46,7 @@ fn number(value: &Value, name: &str) -> u64 {
 }
 
 pub struct FolderPage {
-    pub hash: String,
+    pub id: String,
     pub entries: Vec<Entry>,
     pub more: bool,
     pub end: String,
@@ -56,7 +56,7 @@ pub struct FolderPage {
 /// One page of a folder, after the name `after`. None: there is no such folder.
 pub async fn folder(account: &str, path: &str, after: &str, at_least: Option<u32>) -> Result<Option<FolderPage>> {
     let query = format!(
-        "query {{ folder(account: {}, path: {}, first: 200, after: {}) {{ hash hasNextPage endCursor entries {{ name kind size contentType encoding handle }} }} }}",
+        "query {{ folder(account: {}, path: {}, first: 200, after: {}) {{ id hasNextPage endCursor entries {{ name kind size contentType handle }} }} }}",
         quoted(account),
         quoted(path),
         quoted(after)
@@ -65,11 +65,11 @@ pub async fn folder(account: &str, path: &str, after: &str, at_least: Option<u32
     let Some(page) = data.get("folder").filter(|page| !page.is_null()) else { return Ok(None) };
     let entries = page.get("entries").and_then(Value::as_array).map(|rows| {
         rows.iter()
-            .map(|row| Entry { name: text(row, "name"), kind: text(row, "kind"), size: number(row, "size"), content_type: text(row, "contentType"), encoding: text(row, "encoding"), handle: text(row, "handle") })
+            .map(|row| Entry { name: text(row, "name"), kind: text(row, "kind"), size: number(row, "size"), content_type: text(row, "contentType"), handle: text(row, "handle") })
             .collect()
     });
     Ok(Some(FolderPage {
-        hash: text(page, "hash"),
+        id: text(page, "id"),
         entries: entries.unwrap_or_default(),
         more: page.get("hasNextPage").and_then(Value::as_bool).unwrap_or(false),
         end: text(page, "endCursor"),
@@ -118,16 +118,42 @@ pub async fn chunk(cid: &Cid) -> Result<Vec<u8>> {
 pub struct Found {
     pub handle: String,
     pub content_type: String,
-    pub encoding: String,
+}
+
+/// What the store has under a content id.
+pub struct Stat {
+    pub stored: bool,
+    /// A folder; else a file.
+    pub folder: bool,
+    /// What a folder's entry for it says: the bytes of every block of it.
+    pub tsize: u64,
+}
+
+/// For each content id, what the store has under it. At most [`MAX_HAVE`].
+pub async fn stat(cids: &[Cid]) -> Result<Vec<Stat>> {
+    if cids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list: Vec<String> = cids.iter().map(|cid| quoted(&cid.to_string())).collect();
+    let (data, _) = ask(format!("query {{ stat(handles: [{}]) {{ stored kind tsize }} }}", list.join(",")), None).await?;
+    let rows: Vec<Stat> = data
+        .get("stat")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().map(|row| Stat { stored: row.get("stored").and_then(Value::as_bool).unwrap_or(false), folder: text(row, "kind") == "folder", tsize: number(row, "tsize") }).collect())
+        .unwrap_or_default();
+    if rows.len() != cids.len() {
+        return Err(Error::new("the file store's answer does not match the question"));
+    }
+    Ok(rows)
 }
 
 /// The file at a path of an account's files. None: there is none (or it is a folder).
 pub async fn resolve(account: &str, path: &str) -> Result<Option<Found>> {
-    let (data, _) = ask(format!("query {{ resolve(account: {}, folder: \"\", path: {}) {{ kind handle contentType encoding }} }}", quoted(account), quoted(path)), None).await?;
+    let (data, _) = ask(format!("query {{ resolve(account: {}, folder: \"\", path: {}) {{ kind handle contentType }} }}", quoted(account), quoted(path)), None).await?;
     Ok(data
         .get("resolve")
         .filter(|found| !found.is_null() && text(found, "kind") == "file")
-        .map(|found| Found { handle: text(found, "handle"), content_type: text(found, "contentType"), encoding: text(found, "encoding") }))
+        .map(|found| Found { handle: text(found, "handle"), content_type: text(found, "contentType") }))
 }
 
 pub struct Price {

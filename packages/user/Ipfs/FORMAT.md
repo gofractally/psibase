@@ -9,6 +9,15 @@ Everything else in this package depends on what is written here
 (gofractally/psibase#2431, piece 0). The one copy of it in code is
 `core/src/lib.rs`; the vectors are in `vectors/`.
 
+Who decided what. The owner's: a folder is the IPFS folder, stored as
+PSSZ, keyed by its IPFS content id; counts live in rows of their own,
+apart from content; chunks of 1,048,576 bytes; what is named is stored
+whole; `ipfs+1` is the query service; one `move`. Everything else below
+about folders (the stored record and that it has no other field, the
+bound, the actions and how counts follow an edit, the content type read
+from the name) is the builder's choice where the owner has not spoken,
+and is marked "(builder's choice)" where it is first said.
+
 ## A file's handle
 
 A file's handle is the content id (CID) that the standard IPFS tools
@@ -100,7 +109,8 @@ every child but the last full (a chunk of 1,048,576 bytes; a node of 174
 full children), no empty chunk under a node. A file's handle may name a
 chunk, or a node of at least two children. So a handle in a folder is
 always the id the tools compute for the file's bytes, never another valid
-tree over the same bytes.
+tree over the same bytes. A node's links are stored as PSSZ too (a list
+of 32-byte hashes), under the node's hash, apart from its count.
 
 ## The chain's limits, and what was chosen from them
 
@@ -130,76 +140,219 @@ tree over the same bytes.
   the bound). The service takes 1 or 2; a client that wants to be gentler
   on a busy network sends 1. (Uploading smaller pieces and merging them
   on chain is a later, open item; nothing here does it.)
-- **A node has at most 174 links**: its row is under 6 KiB. A
+- **A node has at most 174 links**: its links are a row under 6 KiB. A
   transaction that finishes an upload carries at most 16 `mkNode` actions
-  and the `link`.
-- **Names and paths**: a name is 1 to 96 bytes (an entry's key is its
-  folder's id and the name, within the 128-byte key), not `.` or `..`,
-  without `/` or control characters; a path has at most 16 names; a
-  content type or encoding at most 127 bytes.
-- **A folder holds at most 512 entries.** A shared folder is copied when
-  one of its names changes it, and the copy is done in one action: the
-  bound on a folder is the bound on that loop.
+  and the `setPath`.
+- **Names and paths**: a name is 1 to 255 bytes of UTF-8 (as most file
+  systems have it; a name is no longer part of a key), not `.` or `..`,
+  without `/` or control characters; a path has at most 16 names.
+- **A folder's bound** (builder's choice): the sum, over its entries, of
+  the bytes of the name and the 36 bytes of the child's id is at most
+  **262,144**. That is exactly where kubo and the JS importer stop
+  writing a directory as one node and write a sharded one (a HAMT),
+  whose id this store could not give: with 262,144 they make one node,
+  with 262,145 a sharded directory (both in `vectors/folders.json`). So
+  every folder stored here has the id the tools give it, and sharded
+  directories are excluded. In numbers: at most 7084 entries (names of
+  one byte), 6096 with names of 7 bytes, 4681 with names of 20; the
+  largest folder is under 420 KiB as dag-pb and as stored (the vector at
+  the bound: 6096 entries, 310,916 bytes as dag-pb, 365,776 stored),
+  a twentieth of the 8 MiB a value may be and under half of a chunk. A
+  larger folder is refused: make folders inside it.
 - **Events**: each action that changes an account's files emits one
-  history event and one UI event (to that account only). `putChunks`,
-  `mkNode` and `collect` emit none.
+  history event (with the id of the account's top folder after it) and
+  one UI event (to that account only). `putChunks`, `mkNode`, `putFolder`
+  and `collect` emit none.
 - **Services in a transaction**: an action here calls no other service.
 
 ## Folders
 
-Folders are NOT the IPFS directory format: they are rows.
+A folder IS the IPFS folder: the UnixFS directory, a dag-pb node. Its id
+is the content id the IPFS tools give the directory of the same entries.
+It is STORED as PSSZ, under that id.
 
-- A folder is a row with an id. Its entries are rows keyed (folder id,
-  name): a file by its handle, with its size, content type and encoding;
-  or a child folder by its id.
-- Each account has one top folder. Opening a path is one read for each
-  name.
-- A folder is counted by the entries that name it. A copy of a folder is
-  one entry naming the same folder. A folder with more than one name is
-  never changed: the name that is about to change it gets its own copy
-  first (its entries, at most 512), and so does each folder on the way
-  down to the change. Everything off that path stays shared.
+### The canonical form: what is hashed
 
-### A folder's hash
+The dag-pb bytes of a UnixFS directory over the entries, in the order of
+their names' bytes (ascending, a name before any longer name it begins):
 
-A folder's hash commits to its entries and, through its child folders'
-hashes, to everything beneath it. It does not depend on folder ids or on
-the order in which things were done.
+    for each entry:  12 <len> { 0a 24 <the child's 36-byte CID>
+                                12 <len> <the name>
+                                18 <Tsize> }
+    then:            0a 02 08 01                      (UnixFS, type Directory)
 
-    entry hash of a file   = sha256( "psibase-ipfs-entry-v1" 00  00
-                                     len16(name) name
-                                     the handle's 36-byte CID
-                                     the file's size, 8 bytes little-endian
-                                     len16(content type) content type
-                                     len16(encoding) encoding )
-    entry hash of a folder = sha256( "psibase-ipfs-entry-v1" 00  01
-                                     len16(name) name
-                                     the child folder's hash, 32 bytes )
-    folder hash            = sha256( "psibase-ipfs-folder-v1" 00
-                                     the number of entries, 4 bytes little-endian
-                                     the folder's sum, 2048 bytes )
+`Tsize` is the bytes of every block under the child, itself included: a
+chunk's length; a file node's `Tsize` (as above); a folder's own dag-pb
+bytes plus the `Tsize` of each of its entries. Numbers are varints. The
+folder's id is CID version 1, dag-pb (0x70), sha2-256 of these bytes
+(`bafybei…`); the empty folder is
+`bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354`.
 
-(`len16`: the length in bytes as 2 bytes little-endian.)
+### The stored form (builder's choice within "PSSZ")
 
-The **sum** is what lets one entry change without reading the others: 1024
-numbers of 16 bits, little-endian, all zero for an empty folder. An entry
-is put in by adding, and taken out by subtracting (each number wrapping),
-the 2048 bytes `sha256(entry hash ‖ 0) ‖ sha256(entry hash ‖ 1) ‖ … ‖
-sha256(entry hash ‖ 63)`, the counter as 4 bytes little-endian. This is the
-construction of LtHash16 with 1024 lanes (Bellare and Micciancio's lattice
-hash, as used by Facebook's folly), with SHA-256 in counter mode in place
-of its BLAKE2 output; a plain XOR or 256-bit sum of entry hashes would let
-an account build two folders with one hash.
+The row under the id's 32-byte digest, in `(ipfs, 102)`, is the PSSZ of
 
-When an entry changes, its folder's row is rewritten, and so is the row of
-each folder above it (its entry for the folder below is taken out and put
-in again with the new hash): one row for each name of the path.
+    BoundedMap< BoundedRawString<255>,           the name's bytes
+                { id: [u8; 36], size: u64, kind: u8 },   45 bytes, fixed
+                7084 >
 
-The cost: the sum makes a folder's row a little over 2 KiB.
+and nothing else: `id` is the child's CID, `size` its `Tsize`, `kind` 0
+for a file and 1 for a folder.
+
+- **The two orders are one.** psio keeps a map in the order of the KEY
+  encoding of its keys; for a raw string that is its bytes with each
+  zero byte followed by 01, ended by two zero bytes: the order of the
+  bytes themselves, a prefix first. Canonical dag-pb wants the links in
+  the order of the names' bytes. They cannot differ (a name has no zero
+  byte in any case). The key type is the raw string because IPFS orders
+  names by their bytes, not by any reading of them as text (checked by
+  the vector with case, dots, spaces and non-ASCII names; and by
+  `a_folder_is_in_the_order_of_its_names_bytes…` in `core`).
+- **A name is found without decoding the folder**: a binary search over
+  the view of the row (`core::find`, `core::lower_bound`). psio's Rust
+  map view has no lookup at the revision psibase pins (ba2c801); these
+  two small functions have the signature of psio's own (`find`: name →
+  index; psio fe1b43a) and are marked to be replaced by them when the pin
+  moves: a one-line change each.
+- **`kind` is the one thing stored that the IPFS form does not have.**
+  It is not a property a holder chooses: it is which of the store's
+  tables the child is in, written by the service, and so true for
+  everyone who holds the folder. It saves a read per entry in a listing.
+- **No other field, and no room for one** (builder's choice). The id
+  covers only what the IPFS form holds; a field beyond it would be shared
+  by every holder of that id without being part of what the id names, so
+  one account's content type would be another's. The entry is declared
+  `definition_will_not_change`: no reserved space.
+- **What that drops from the first version**: the per-entry content type
+  and content encoding. See "What a file is served as".
+
+### Checked when it is written
+
+`putFolder(entries)` takes names and child ids, and nothing else. The
+service looks each child up in its own rows (so it is stored, whole, and
+not being released; its `Tsize` and kind are the store's word, not the
+sender's), sorts, refuses a name twice and a folder over the bound,
+encodes the canonical dag-pb, hashes it, and stores the PSSZ under that
+hash. So a folder's id is true by construction, as a node's is, and a
+folder exists only when everything it names does: folders are put from
+the bottom of a tree up. A folder that is stored already is not stored
+again: the call costs its own execution and, the first time for that
+sender, one small row (the hold).
+
+### An account's files
+
+ONE small row for each account: the 32-byte digest of the id of its top
+folder. Nothing else is kept per account.
+
+Every change (`setPath`, `mkdir`, `mv`, `cp`, `unpin`) is done the same
+way, in one action: the folder that changes and each folder above it, up
+to the top, is made anew (each names the new one below it), and the
+account's row is set. A reader of any block sees the tree before or the
+tree after. `setPath("/", id)` sets the row itself.
+
+- **A copy is free**: the same id under one more name. Nothing beneath it
+  is written, at the copy or ever after; a later change in one of the
+  two makes new folders on ITS path, and the other names what it named.
+- **Publishing a tree** is `putFolder` for each of its folders, bottom
+  up, over as many transactions as it takes (each folder is held by its
+  uploader until something names it), and then ONE `setPath(path, id)`.
+  Each folder is written once; the switch is the row and the folders
+  above `path`. Changing one file later rewrites only the folders on its
+  path.
+- **How counts follow an edit** (builder's choice). A folder is counted
+  by the folders that name it (once for each entry), the top rows that
+  name it, and uploaders' holds. When a folder on the path is made anew:
+  if the new folder is stored already, only its count changes; if the
+  old one is named by nothing but this path (the top row, then one
+  folder after another, each counted once), it is REPLACED: what both
+  name stays as it is, what only the new one names is counted once more,
+  what only the old one named once less, and the old folder's rows are
+  removed in the same action; otherwise the new folder counts everything
+  it names and the old one keeps its other names. So a change of one
+  file in a folder of 6000 writes that folder's row and two counts, not
+  6000 counts.
+
+### What a file is served as
+
+By name (`/@account/path`, `/ipfs/<folder id>/path`, `resolve`): the
+content type is read from the end of the file's name by a small fixed
+table (`core::content_type_of`: html, js, mjs, css, json, map, wasm, svg,
+png, jpg, jpeg, gif, webp, avif, ico, txt, md, csv, xml, pdf, woff2, woff,
+ttf, otf, mp4, webm, mp3, ogg, wav, zip; anything else
+`application/octet-stream`), as IPFS gateways do and as `x-ipfs` does
+(its table is the first fourteen of these). By id alone (`/ipfs/<file
+id>`): `application/octet-stream`.
+
+What was lost with the per-entry fields of the first version:
+
+- **A type its name does not say.** A file without an extension, or with
+  one the table lacks, is served as bytes. The cure is the name, or the
+  table.
+- **Pre-compressed files.** The first version stored a content encoding
+  with each entry and sent it as `Content-Encoding`, so a site could be
+  uploaded compressed (as `sites` does with brotli) and pay for the
+  compressed bytes. Nothing here does that now: a file is stored as it
+  is, and served as it is. It is not hidden in the folder: a later piece
+  can serve `name.br` beside `name` by a rule of names, which the id
+  would cover.
+- Nothing outside this package used either field yet (no app serves
+  from this store), so nothing that ran is broken by their going.
+
+### The same folder in `x-ipfs`
+
+`x-ipfs` keeps real IPFS directories: a directory is put as its dag-pb
+bytes and stored under the hash of those bytes, and read back with its
+own parser (`IpfsFormat.hpp`). `vectors/xipfs-folders-check.sh` gives
+that parser the blocks of `folders.json` (the bytes kubo stores, which
+`core`'s test holds equal to what this service hashes): it reads each as
+a directory with the same names, ids and sizes. So the same folder has
+the same id in both, and a folder of this store, converted to the IPFS
+form, can be put to `x-ipfs` as it is (its largest is under the 2 MiB
+`x-ipfs` allows a node). The differences, none of which changes an id:
+
+- `x-ipfs` stores whatever directory bytes it is given: links in any
+  order, any `Tsize` (its own test writes 0), entries that are not
+  stored ("missing block" when asked for). This store makes only the
+  canonical bytes, of stored children.
+- `x-ipfs` answers a directory with its `index.html` ("a directory
+  stands for its index.html"); `ipfs+1` answers a folder with its
+  listing as JSON, and leaves index pages to the service that will serve
+  a site.
+- `x-ipfs` accepts a sharded directory's bytes but refuses to serve it;
+  this store never makes one.
+- Its content-type table matches the extension as written; this one
+  ignores case, and knows more extensions.
+
+### What was verified, and against what (folders)
+
+`vectors/generate-folders.mjs` builds six trees and asks **kubo 0.43.2**
+(`ipfs add -r -n -Q -H --cid-version=1 --raw-leaves
+--chunker=size-1048576`) and **ipfs-unixfs-importer 17.1.1** for the id
+of each; they agree on all six (`vectors/folders.json`): the empty
+folder; one file; eighteen names that need care in sorting (case, dots,
+spaces, a prefix and its extensions, two- three- and four-byte UTF-8);
+nested folders with empty ones, an empty file and a file of two chunks;
+a folder exactly at the bound (6096 entries); and one a byte over it,
+which both tools shard.
+
+- Which flags matter to a folder's id: `--cid-version=1` (the id's form);
+  `-H` (without it kubo leaves out names that begin with a dot);
+  `--raw-leaves` and `--chunker` only through the ids and sizes of the
+  files inside. Not used and assumed at their defaults: kubo's
+  `Import.UnixFSHAMTDirectorySizeThreshold` (256 KiB, by the sum of name
+  and id lengths) and the importer's `shardSplitThresholdBytes`.
+- `core` computes the same five ids, refuses the sixth and shows that
+  its one-node encoding of it is NOT the tools' id; for the four small
+  cases its bytes equal the block kubo stores, byte for byte.
+- The service, on a simulated chain, stores all five through `putFolder`
+  and answers those ids; the sixth is refused.
+- Not verified: a case-insensitive file system cannot hold `a` and `A`
+  together, so the kubo run has no pair of names differing only in case
+  (the JS importer has no such limit; the order is by bytes either way).
 
 ## Where a chunk's bytes are kept
 
-A file's name, its place in a folder, its tree, and each chunk's hash,
+A file's name, the folders, a file's tree, and each chunk's hash,
 size and count are objective state in `ipfs`, always: naming, sharing,
 counting, release and the rule below work the same for every file. Only a
 chunk's BYTES are in one of two places, written on its row (`tier`):
@@ -239,16 +392,22 @@ chunk's BYTES are in one of two places, written on its row (`tier`):
 This is the tier every node holds by consensus, so content a folder names
 is not "found or not": it is there.
 
-- If an entry names a file, every node and every chunk of that file is
-  stored. `link` refuses a handle unless the whole file is stored, and
-  `mkNode` refuses a node unless every child is.
-- A count reaches zero only when nothing names the thing (no entry, no
-  node, no uploader's hold).
+- If a folder is stored, every file and folder it names is stored, and
+  so is everything under those: `putFolder` and every edit refuse a
+  child that is not stored, and `mkNode` refuses a node unless every
+  child is. An account's row names only a stored folder.
+- A count reaches zero only when nothing names the thing (no folder
+  entry, no node, no top row, no uploader's hold).
 - What waits to be released is looked at again when its turn comes: a
-  chunk, or a node whose release has not begun, that something took back
-  meanwhile is kept, whole. A node whose release has begun (it has let go
-  of a child) can be named by nothing until it is gone; then it can be
-  made again.
+  chunk, or a node or folder whose release has not begun, that something
+  took back meanwhile is kept, whole. A node or folder whose release has
+  begun (it has let go of a child) can be named by nothing until it is
+  gone; then it can be made again.
+- Release is in bounded steps (`collect`, and the first 400 steps inside
+  the action that let go): a folder's entries are let go of in the order
+  of their names, as many as the call has steps for, from a cursor kept
+  in the waiting-work row; the folder's row is read once a call and only
+  those entries are decoded.
 - So a named file with a missing part is a FAULT of the service. The query
   service fails such a request with an error that names the handle; it
   does not answer "not found".
@@ -259,25 +418,55 @@ is not "found or not": it is there.
   (`x-ipfs`), where content may simply not be at this provider, is where
   that answer is ordinary; the client plugin's type is the same for both.
 
+The tests look at this row by row after every step of a long release
+with other accounts' actions in between (`everything_named_is_whole`),
+and, whenever nothing waits, that every count is exactly the number of
+entries, links, top rows and holds that name the row
+(`every_count_is_exact`).
+
 ## One answer, one version
 
-A folder's hash changes when anything beneath it changes, and one query
-is answered from one block. Every listing carries the listed folder's
-hash and each child folder's; `resolve(account, folder, path)` carries
-`version`, the hash of `folder` (an account's `site`, say). That is the
-hook for a later piece: a reply can be stamped with the version of the
-site it is of, and a page already loaded can learn that the site changed
-under it. Nothing detects that yet.
+A folder's id is the hash of everything in it, and one query is answered
+from one block. Every listing carries the listed folder's id;
+`resolve(account, folder, path)` carries `version`, the id of `folder`
+(an account's `site`, say), and `root`, the id of the account's top
+folder. That is the hook for a later piece: a reply can be stamped with
+the version of the site it is of, and a page already loaded can learn
+that the site changed under it. Nothing detects that yet. A file of an
+old version is still there by `/ipfs/<the old version's id>/path` for as
+long as something keeps that folder.
 
 ## Rows
 
-| Table | Key | Value |
+Content and counts are different rows. The storage engine keeps a value
+of more than about 128 bytes (key suffix and value) as a node of its own,
+rewritten whole on any change; so nothing that changes is in a row with
+content, and every row that changes is small.
+
+CONTENT: written once under its hash, never rewritten, removed when
+released. Key: the 32-byte hash under `(ipfs, index)`.
+
+| Row | Index | Value |
 |---|---|---|
-| chunk | hash | size, how many hold it, tier |
-| chunk bytes | hash, under `(ipfs, 100)`, in the service database (objective) or the write-only database (replicated) | the bytes, raw |
-| node | hash of its dag-pb bytes | depth, whether it is full, file bytes, `Tsize`, how many hold it, whether its release has begun, its children's hashes |
-| hold | account, codec, hash | an upload in progress holds this chunk or node |
-| folder | id | owner, how many name it, number of entries, read policy (0; nothing reads it yet), sum |
-| entry | folder id, name | kind, handle, child folder id, size, content type, encoding |
-| top folder | account | folder id |
-| work | number | something nothing holds, waiting to be released |
+| chunk bytes | 100, in the service database (objective) or the write-only database (replicated) | the bytes, raw |
+| node links | 101 | the children's hashes in order (PSSZ: a list of 32-byte hashes) |
+| folder entries | 102 | PSSZ: the map of name to id, size, kind |
+
+SMALL ROWS THAT CHANGE (tables; key and value together under 128 bytes):
+
+| Table | Key | Value | What changes |
+|---|---|---|---|
+| chunk | hash | size, count, tier | the count; the tier, once, if a replicated chunk is put as objective |
+| node | hash of its dag-pb bytes | depth, whether it is full, number of links, file bytes, `Tsize`, count, whether its release has begun | the count and the flag |
+| folder | hash of its dag-pb bytes | `Tsize`, number of entries, count, whether its release has begun | the count and the flag |
+| hold | account, codec, hash | an upload in progress holds this chunk, node or folder | written and removed |
+| top folder | account | the folder's hash | set by every change of the account's files |
+| work | number | kind, hash, how many children were let go of | the cursor |
+| settings | (one row) | the next work number | |
+
+The first version's node row held its links and its count together (up
+to 5.6 KiB rewritten for every count), its folder row a 2 KiB sum with
+its count, and a folder's entries were a row each: all three are gone.
+A chunk's bytes were already apart from its count. A node's and a
+folder's sizes are in the small row beside the count (they never change,
+and are read whenever the count is).

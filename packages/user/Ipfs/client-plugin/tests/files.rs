@@ -7,9 +7,11 @@
 //! fails in the middle, and is continued without sending again what was
 //! stored; its handle is the content id the IPFS tools compute. A
 //! download is checked against its handle. Not found is an ordinary answer.
+//! A whole tree is published by sending each of its folders once, from
+//! the bottom up, and putting its top at a path in the last action.
 
 use ipfs_client_plugin::__dispatcher as plugin;
-use ipfs_client_plugin::api::{state, Cost, Download, Entry, Opened, Upload, Wanted};
+use ipfs_client_plugin::api::{state, Cost, Download, Entry, Opened, TreeFile, Upload, Wanted};
 use ipfs_core::{self as core, Cid, Digest, CHUNK};
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::host::api::args;
@@ -21,6 +23,7 @@ use psibase_client_plugin::{Connection, Page};
 use std::collections::BTreeMap;
 
 const VIEW: &str = "ipfs/view";
+const EMPTY_FOLDER: &str = "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354";
 /// vectors/vectors.json: 5 MiB and a byte of the pattern, 6 chunks.
 const FILE_SIZE: usize = 5 * CHUNK + 1;
 const FILE_ID: &str = "bafybeidxyp5rabiw4wmk6oz7tdprglbfkvpwbw3toyccyns5n2ohbihyf4";
@@ -30,8 +33,12 @@ struct Host {
     /// The file store: chunks by hash, nodes (their children), alice's top folder.
     chunks: BTreeMap<Digest, Vec<u8>>,
     nodes: BTreeMap<Digest, Vec<Digest>>,
-    files: BTreeMap<String, (String, u64, String)>,
+    files: BTreeMap<String, (String, u64)>,
     folders: Vec<String>,
+    /// The folders that were put: their entries, by the digest of their id.
+    put_folders: BTreeMap<Digest, Vec<(String, Cid)>>,
+    /// How many entries each `putFolder` carried.
+    folder_puts: Vec<usize>,
     /// Every transaction the plugin had the host submit: its actions' names.
     submitted: Vec<Vec<String>>,
     /// The chunks whose bytes are replicated, not objective.
@@ -59,7 +66,7 @@ fn arg(query: &str, name: &str) -> String {
 impl Host {
     fn start(user: &str) -> Host {
         broker::reset();
-        let mut host = Host { store: Store::default(), chunks: BTreeMap::new(), nodes: BTreeMap::new(), files: BTreeMap::new(), replicated: Default::default(), folders: vec!["/".into()], submitted: Vec::new(), put: Vec::new(), fail_after: None, corrupt: None, block: 40, next: 10 };
+        let mut host = Host { store: Store::default(), chunks: BTreeMap::new(), nodes: BTreeMap::new(), files: BTreeMap::new(), put_folders: BTreeMap::new(), folder_puts: Vec::new(), replicated: Default::default(), folders: vec!["/".into()], submitted: Vec::new(), put: Vec::new(), fail_after: None, corrupt: None, block: 40, next: 10 };
         broker::login(plugin, user, "ipfs", "c0ffee");
         host.serve(None);
         host
@@ -69,7 +76,48 @@ impl Host {
         if cid.is_raw() {
             self.chunks.contains_key(&cid.digest)
         } else {
-            self.nodes.contains_key(&cid.digest)
+            self.nodes.contains_key(&cid.digest) || self.put_folders.contains_key(&cid.digest)
+        }
+    }
+
+    /// A stored file's bytes, and what a folder's entry says of it (`Tsize`).
+    fn sizes(&self, cid: &Cid) -> (u64, u64) {
+        if cid.is_raw() {
+            let size = self.chunks[&cid.digest].len() as u64;
+            return (size, size);
+        }
+        let chunks: Vec<(Digest, u32)> = self.nodes[&cid.digest].iter().map(|c| (*c, self.chunks[c].len() as u32)).collect();
+        (chunks.iter().map(|(_, n)| *n as u64).sum(), core::file_link(&chunks).1)
+    }
+
+    /// What a link to a stored file or folder says.
+    fn entry(&self, name: &str, cid: &Cid) -> core::Entry {
+        match self.put_folders.get(&cid.digest) {
+            Some(entries) => {
+                let list: Vec<core::Entry> = entries.iter().map(|(name, cid)| self.entry(name, cid)).collect();
+                core::Entry { name: name.to_string(), cid: *cid, tsize: core::folder_id(&list).1, kind: core::FOLDER }
+            }
+            None => core::Entry { name: name.to_string(), cid: *cid, tsize: self.sizes(cid).1, kind: core::FILE },
+        }
+    }
+
+    /// Puts a stored file or folder at a path, in place of what is there.
+    fn place(&mut self, path: &str, cid: &Cid) {
+        let under = format!("{}/", path.trim_end_matches('/'));
+        self.files.retain(|file, _| file != path && !file.starts_with(&under));
+        self.folders.retain(|folder| folder == "/" || (folder != path && !folder.starts_with(&under)));
+        match self.put_folders.get(&cid.digest).cloned() {
+            Some(entries) => {
+                if path != "/" {
+                    self.folders.push(path.to_string());
+                }
+                for (name, child) in entries {
+                    self.place(&format!("{under}{name}"), &child);
+                }
+            }
+            None => {
+                self.files.insert(path.to_string(), (cid.to_string(), self.sizes(cid).0));
+            }
         }
     }
 
@@ -98,17 +146,17 @@ impl Host {
             } else {
                 let prefix = if path == "/" { "/".to_string() } else { format!("{path}/") };
                 let mut entries: Vec<String> = Vec::new();
-                for (file, (handle, size, kind)) in &self.files {
+                for (file, (handle, size)) in &self.files {
                     if let Some(name) = file.strip_prefix(&prefix).filter(|name| !name.contains('/')) {
-                        entries.push(format!(r#"{{"name":{},"kind":"file","size":{size},"contentType":{},"encoding":"","handle":{}}}"#, text(name), text(kind), text(handle)));
+                        entries.push(format!(r#"{{"name":{},"kind":"file","size":{size},"contentType":{},"handle":{}}}"#, text(name), text(core::content_type_of(name)), text(handle)));
                     }
                 }
                 for folder in &self.folders {
                     if let Some(name) = folder.strip_prefix(&prefix).filter(|name| !name.is_empty() && !name.contains('/')) {
-                        entries.push(format!(r#"{{"name":{},"kind":"folder","size":0,"contentType":"","encoding":"","handle":""}}"#, text(name)));
+                        entries.push(format!(r#"{{"name":{},"kind":"folder","size":0,"contentType":"","handle":"{EMPTY_FOLDER}"}}"#, text(name)));
                     }
                 }
-                format!(r#"{{"folder":{{"hash":"ab","hasNextPage":false,"endCursor":"","entries":[{}]}}}}"#, entries.join(","))
+                format!(r#"{{"folder":{{"id":"{EMPTY_FOLDER}","hasNextPage":false,"endCursor":"","entries":[{}]}}}}"#, entries.join(","))
             }
         } else if query.contains("chunks(") {
             let cid = Cid::parse(&arg(query, "handle")).unwrap();
@@ -122,16 +170,33 @@ impl Host {
                 }
             }
         } else if query.contains("resolve(") {
-            match self.files.get(&arg(query, "path")) {
-                Some((handle, _, kind)) => format!(r#"{{"resolve":{{"kind":"file","handle":{},"contentType":{},"encoding":""}}}}"#, text(handle), text(kind)),
+            let path = arg(query, "path");
+            match self.files.get(&path) {
+                Some((handle, _)) => format!(r#"{{"resolve":{{"kind":"file","handle":{},"contentType":{}}}}}"#, text(handle), text(core::content_type_of(&path))),
                 None => r#"{"resolve":null}"#.to_string(),
             }
+        } else if query.contains("stat(") {
+            let list = query.split('[').nth(1).unwrap().split(']').next().unwrap();
+            let rows: Vec<String> = list
+                .split(',')
+                .filter(|h| !h.trim().is_empty())
+                .map(|h| {
+                    let cid = Cid::parse(h.trim().trim_matches('"')).unwrap();
+                    if !self.has(&cid) {
+                        r#"{"stored":false,"kind":"","tsize":0}"#.to_string()
+                    } else {
+                        let entry = self.entry("", &cid);
+                        format!(r#"{{"stored":true,"kind":"{}","tsize":{}}}"#, if entry.kind == core::FOLDER { "folder" } else { "file" }, entry.tsize)
+                    }
+                })
+                .collect();
+            format!(r#"{{"stat":[{}]}}"#, rows.join(","))
         } else if query.contains("price(") {
             let bytes: u64 = query.split("bytes: ").nth(1).unwrap().split(')').next().unwrap().parse().unwrap();
             format!(r#"{{"price":{{"billed":true,"cost":"{}"}}}}"#, bytes * 3)
         } else if query.contains("unpinEstimate(") {
             match self.files.get(&arg(query, "path")) {
-                Some((_, size, _)) => format!(r#"{{"unpinEstimate":{{"bytes":{size},"complete":true,"billed":true,"refund":"{}"}}}}"#, size * 2),
+                Some((_, size)) => format!(r#"{{"unpinEstimate":{{"bytes":{size},"complete":true,"billed":true,"refund":"{}"}}}}"#, size * 2),
                 None => r#"{"unpinEstimate":null}"#.to_string(),
             }
         } else {
@@ -172,12 +237,31 @@ impl Host {
                     assert!(children.iter().all(|c| self.chunks.contains_key(c)), "a node's children are stored first");
                     self.nodes.insert(hash, children);
                 }
-                "link" => {
-                    let (path, handle, kind, _): (String, String, String, String) = psio::from_pssz(&action.data).unwrap();
-                    let cid = Cid::parse(&handle).unwrap();
-                    assert!(self.has(&cid), "a file is linked when everything of it is stored");
-                    let size = if cid.is_raw() { self.chunks[&cid.digest].len() } else { self.nodes[&cid.digest].iter().map(|c| self.chunks[c].len()).sum() };
-                    self.files.insert(path, (handle, size as u64, kind));
+                "setPath" => {
+                    let (path, id): (String, String) = psio::from_pssz(&action.data).unwrap();
+                    let cid = Cid::parse(&id).unwrap();
+                    if !self.has(&cid) {
+                        return Err("chain: that is not stored".to_string());
+                    }
+                    self.place(&path, &cid);
+                }
+                "putFolder" => {
+                    let (entries,): (Vec<ipfs::EntryIn>,) = psio::from_pssz(&action.data).unwrap();
+                    self.folder_puts.push(entries.len());
+                    let mut list = Vec::new();
+                    for entry in &entries {
+                        let cid = Cid::parse(&entry.id).unwrap();
+                        assert!(self.has(&cid), "a folder is put when everything it names is stored");
+                        list.push(self.entry(&entry.name, &cid));
+                    }
+                    core::sort_entries(&mut list);
+                    assert!(core::folder_fault(&list).is_none());
+                    self.put_folders.insert(core::folder_id(&list).0.digest, list.iter().map(|e| (e.name.clone(), e.cid)).collect());
+                }
+                "cp" => {
+                    let (from, to): (String, String) = psio::from_pssz(&action.data).unwrap();
+                    let Some(file) = self.files.get(&from).cloned() else { return Err("chain: nothing is at that path".to_string()) };
+                    self.files.insert(to, file);
                 }
                 "mkdir" => {
                     let (path,): (String,) = psio::from_pssz(&action.data).unwrap();
@@ -297,7 +381,8 @@ impl Host {
     }
 
     fn hashed_in(&mut self, path: &str, file: &[u8], kind: &str, tier: u8) -> Upload {
-        let id: String = self.ok("upload_begin", psio::to_pssz(&(path.to_string(), file.len() as u64, kind.to_string(), String::new(), tier)));
+        let _ = kind;
+        let id: String = self.ok("upload_begin", psio::to_pssz(&(path.to_string(), file.len() as u64, tier)));
         let mut upload = Upload::default();
         let pieces: Vec<&[u8]> = if file.is_empty() { vec![file] } else { file.chunks(1 << 20).collect() };
         for piece in pieces {
@@ -351,8 +436,8 @@ fn an_upload_that_failed_is_continued_from_what_was_stored_and_its_handle_is_the
     // Continued: only the 4 chunks that are not stored (two transactions) are sent, then the node and the link in one transaction.
     host.send(&upload.id, &file).unwrap();
     assert_eq!(host.put, vec![2, 2, 2], "what was stored is not sent again");
-    assert_eq!(host.submitted.last().unwrap(), &vec!["mkNode".to_string(), "link".to_string()]);
-    assert_eq!(host.files["/big.bin"], (FILE_ID.to_string(), FILE_SIZE as u64, "application/octet-stream".to_string()));
+    assert_eq!(host.submitted.last().unwrap(), &vec!["mkNode".to_string(), "setPath".to_string()]);
+    assert_eq!(host.files["/big.bin"], (FILE_ID.to_string(), FILE_SIZE as u64));
     let done: Option<Upload> = host.ok("upload", psio::to_pssz(&(upload.id.clone(),)));
     let done = done.unwrap();
     assert_eq!((done.state.as_str(), done.stored, done.error.as_str()), (state::DONE, FILE_SIZE as u64, ""));
@@ -366,7 +451,7 @@ fn an_upload_that_failed_is_continued_from_what_was_stored_and_its_handle_is_the
     let before = host.submitted.len();
     host.send(&again.id, &file).unwrap();
     assert_eq!(host.put, vec![2, 2, 2]);
-    assert_eq!(&host.submitted[before..], &[vec!["link".to_string()]]);
+    assert_eq!(&host.submitted[before..], &[vec!["setPath".to_string()]]);
 
     // Bytes that are not the file that was hashed are not sent.
     let other = host.hashed("/other.bin", &core::pattern(CHUNK + 9), "");
@@ -380,14 +465,14 @@ fn an_upload_that_failed_is_continued_from_what_was_stored_and_its_handle_is_the
 fn a_download_is_the_file_or_nothing_and_not_found_is_an_ordinary_answer() {
     let mut host = Host::start("alice");
     let file = core::pattern(FILE_SIZE);
-    let upload = host.hashed("/big.bin", &file, "video/mp4");
+    let upload = host.hashed("/big.mp4", &file, "video/mp4");
     host.send(&upload.id, &file).unwrap();
     let small = host.hashed("/empty", &[], "");
     host.send(&small.id, &[]).unwrap();
     assert_eq!(host.files["/empty"].0, "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku");
 
     // By name: the chunks, fetched one by one, are the file.
-    let download: Option<Download> = host.ok("download_open", psio::to_pssz(&(String::new(), "/big.bin".to_string())));
+    let download: Option<Download> = host.ok("download_open", psio::to_pssz(&(String::new(), "/big.mp4".to_string())));
     let download = download.unwrap();
     assert_eq!((download.handle.as_str(), download.size, download.chunks, download.content_type.as_str()), (FILE_ID, FILE_SIZE as u64, 6, "video/mp4"));
     let mut assembled = Vec::new();
@@ -494,6 +579,65 @@ fn a_file_is_kept_where_the_uploader_says_and_sent_again_only_to_be_readable_by_
     let third = host.hashed_in("/again.wasm", &wasm, "application/wasm", 1);
     host.send(&third.id, &wasm).unwrap();
     assert_eq!(host.put, vec![2, 2]);
-    let refusal = host.call("upload_begin", psio::to_pssz(&("/x".to_string(), 1u64, String::new(), String::new(), 7u8))).unwrap_err();
+    let refusal = host.call("upload_begin", psio::to_pssz(&("/x".to_string(), 1u64, 7u8))).unwrap_err();
     assert!(refusal.contains("objective (0) or replicated (1)"), "{refusal}");
+}
+
+#[test]
+fn a_tree_is_published_by_sending_each_folder_once_and_switching_in_the_last_action() {
+    let mut host = Host::start("alice");
+    let _: Opened = host.ok("open_folder", psio::to_pssz(&(String::new(), "/".to_string())));
+    let _: String = host.ok("make_folder", psio::to_pssz(&("/site".to_string(),)));
+    let old = host.hashed("/site/index.html", b"<p>one</p>", "");
+    host.send(&old.id, b"<p>one</p>").unwrap();
+
+    // The new version's files are stored with no path: in no folder yet.
+    let big = core::pattern(CHUNK + 9);
+    let files: Vec<(&str, &[u8])> = vec![("index.html", b"<p>two</p>"), ("css/a.css", b"p{}"), ("css/deep/b.css", b"b{}"), ("js/app.js", b"two()"), ("js/big.bin", &big), ("copy/a.css", b"p{}")];
+    let mut tree = Vec::new();
+    for (path, bytes) in &files {
+        let upload = host.hashed("", bytes, "");
+        host.send(&upload.id, bytes).unwrap();
+        let done: Option<Upload> = host.ok("upload", psio::to_pssz(&(upload.id.clone(),)));
+        let done = done.unwrap();
+        assert_eq!((done.state.as_str(), done.handle.as_str()), (state::DONE, core::handle_of(bytes).to_string().as_str()));
+        tree.push(TreeFile { path: path.to_string(), handle: done.handle });
+    }
+    assert!(!host.submitted.iter().flatten().any(|method| method == "setPath" && host.files.len() > 1), "a file with no path is put nowhere");
+    assert_eq!(host.files.len(), 1, "the site is version one while version two is sent");
+
+    // A file that is not stored: nothing is sent, nothing changes.
+    let mut broken = tree.clone();
+    broken.push(TreeFile { path: "missing.txt".into(), handle: Cid::of_chunk(b"never stored").to_string() });
+    let before = host.submitted.len();
+    let refusal = host.call("publish", psio::to_pssz(&(broken, "/site".to_string()))).unwrap_err();
+    assert!(refusal.contains("missing.txt is not a stored file"), "{refusal}");
+    assert_eq!(host.submitted.len(), before);
+
+    // Published: five folders (copy, css/deep, css, js, the top), each put
+    // once, every folder after the folders it names, and the switch is the
+    // last action of the one transaction.
+    let _: String = host.ok("publish", psio::to_pssz(&(tree.clone(), "/site".to_string())));
+    assert_eq!(host.submitted.len(), before + 1);
+    assert_eq!(host.submitted.last().unwrap(), &vec!["putFolder", "putFolder", "putFolder", "putFolder", "putFolder", "setPath"].iter().map(|m| m.to_string()).collect::<Vec<_>>());
+    assert_eq!(host.folder_puts, vec![1, 1, 2, 2, 4], "copy, css/deep, css, js, top");
+    // The id the plugin computed for the top is the id the IPFS tools give the tree.
+    let list: Vec<(String, Cid, u64)> = files.iter().map(|(path, bytes)| (path.to_string(), core::handle_of(bytes), core::file_link(&bytes.chunks(CHUNK).map(|c| (core::sha256(c), c.len() as u32)).collect::<Vec<_>>()).1)).collect();
+    let top = core::build_folders(&list, &[]).unwrap().last().unwrap().cid;
+    assert!(host.put_folders.contains_key(&top.digest));
+    let mut names: Vec<&str> = host.files.keys().map(String::as_str).collect();
+    names.sort();
+    assert_eq!(names, vec!["/site/copy/a.css", "/site/css/a.css", "/site/css/deep/b.css", "/site/index.html", "/site/js/app.js", "/site/js/big.bin"]);
+    assert_eq!(host.files["/site/index.html"].0, core::handle_of(b"<p>two</p>").to_string());
+    // The open folder was read again as of the switch.
+    assert_eq!(host.entries().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["site"]);
+
+    // Published again with one file changed: only the folders on its path are sent.
+    let changed = host.hashed("", b"b{color:red}", "");
+    host.send(&changed.id, b"b{color:red}").unwrap();
+    tree[2].handle = core::handle_of(b"b{color:red}").to_string();
+    host.folder_puts.clear();
+    let _: String = host.ok("publish", psio::to_pssz(&(tree, "/site".to_string())));
+    assert_eq!(host.folder_puts, vec![1, 2, 4], "deep, css and the top; js and copy are stored");
+    assert_eq!(host.files["/site/css/deep/b.css"].0, core::handle_of(b"b{color:red}").to_string());
 }

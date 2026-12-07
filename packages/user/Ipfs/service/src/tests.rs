@@ -1,18 +1,22 @@
-//! On a simulated chain: the store's handles are the content ids the IPFS
-//! tools compute (`../../vectors/vectors.json`), a chunk is refused unless
-//! its bytes have its hash, everything is counted and released when
-//! nothing holds it, in bounded steps, and an account changes only its
-//! own files. The query service's answers are read over HTTP, as a page
-//! or a client plugin reads them.
+//! On a simulated chain: the store's handles and folder ids are the
+//! content ids the IPFS tools compute (`../../vectors/`), a chunk is
+//! refused unless its bytes have its hash, a folder is stored only when
+//! everything it names is, everything is counted exactly and released when
+//! nothing holds it, in bounded steps, an account changes only its own
+//! files, and a site is switched from one tree to another in one write.
+//! The query service's answers are read over HTTP, as a page or a client
+//! plugin reads them.
 
 #![allow(non_snake_case)]
 
-use crate::core::{self, Cid, CHUNK};
+use crate::core::{self, Cid, Entry, CHUNK};
 use crate::tables::*;
-use crate::{ChunkIn, Wrapper};
+use crate::{ChunkIn, EntryIn, Wrapper, FILE, FOLDER};
 use psibase::*;
+use std::collections::BTreeMap;
 
 const IPFS: AccountNumber = Wrapper::SERVICE;
+const EMPTY_FOLDER: &str = "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354";
 
 /// (size, content id): vectors/vectors.json (kubo 0.43.2, ipfs-unixfs-importer 17.1.1).
 const VECTORS: &[(usize, &str)] = &[
@@ -50,42 +54,80 @@ fn store_in(chain: &Chain, who: AccountNumber, bytes: &[u8], tier: u8) -> Cid {
     root
 }
 
-/// A chunk's bytes as they are in a database, read from outside any service.
-fn bytes_in(chain: &Chain, db: DbId, hash: &[u8; 32]) -> Option<Vec<u8>> {
-    let mut key = psio::to_key(&(IPFS, CHUNK_DATA));
+/// A row of content as it is in a database, read from outside any service.
+fn content(chain: &Chain, db: DbId, table: u16, hash: &[u8; 32]) -> Option<Vec<u8>> {
+    let mut key = psio::to_key(&(IPFS, table));
     key.extend_from_slice(hash);
     chain.kv_get_bytes(db, &key)
 }
 
-fn put(chain: &Chain, who: AccountNumber, path: &str, bytes: &[u8], content_type: &str) -> Cid {
+fn bytes_in(chain: &Chain, db: DbId, hash: &[u8; 32]) -> Option<Vec<u8>> {
+    content(chain, db, CHUNK_DATA, hash)
+}
+
+/// Stores a file and puts it at a path.
+fn put(chain: &Chain, who: AccountNumber, path: &str, bytes: &[u8]) -> Cid {
     let cid = store(chain, who, bytes);
-    Wrapper::push_from(chain, who).link(path.into(), cid.to_string(), content_type.into(), "".into()).get().unwrap();
+    Wrapper::push_from(chain, who).setPath(path.into(), cid.to_string()).get().unwrap();
     cid
+}
+
+/// Puts a folder of (name, id): its id.
+fn put_folder(chain: &Chain, who: AccountNumber, entries: &[(&str, Cid)]) -> Cid {
+    let entries = entries.iter().map(|(name, cid)| EntryIn { name: name.to_string(), id: cid.to_string() }).collect();
+    Cid::parse(&Wrapper::push_from(chain, who).putFolder(entries).get().unwrap()).unwrap()
+}
+
+/// Stores a whole tree as a client that publishes does: every file, then
+/// each folder once, from the bottom up. The id of its top folder.
+fn put_tree(chain: &Chain, who: AccountNumber, files: &[(&str, &[u8])]) -> Cid {
+    let mut list = Vec::new();
+    for (path, bytes) in files {
+        let cid = store(chain, who, bytes);
+        let chunks: Vec<([u8; 32], u32)> = if bytes.is_empty() { vec![(core::sha256(&[]), 0)] } else { bytes.chunks(CHUNK).map(|c| (core::sha256(c), c.len() as u32)).collect() };
+        list.push((path.to_string(), cid, core::file_link(&chunks).1));
+    }
+    put_specs(chain, who, &core::build_folders(&list, &[]).unwrap())
+}
+
+fn put_specs(chain: &Chain, who: AccountNumber, folders: &[core::FolderSpec]) -> Cid {
+    for folder in folders {
+        let entries = folder.entries.iter().map(|e| EntryIn { name: e.name.clone(), id: e.cid.to_string() }).collect();
+        let id = Wrapper::push_from(chain, who).putFolder(entries).get().unwrap();
+        assert_eq!(id, folder.cid.to_string(), "the store's id for a folder is the one computed where the tree was built");
+    }
+    folders.last().unwrap().cid
 }
 
 fn chunk(chain: &Chain, bytes: &[u8]) -> Option<Chunk> {
     chain.open::<_, ChunkTable>().get_index_pk().get(&core::sha256(bytes))
 }
 
-fn root_of(chain: &Chain, who: AccountNumber) -> Folder {
-    let root = chain.open::<_, RootTable>().get_index_pk().get(&who).unwrap();
-    chain.open::<_, FolderTable>().get_index_pk().get(&root.folder).unwrap()
+fn node(chain: &Chain, cid: &Cid) -> Option<Node> {
+    chain.open::<_, NodeTable>().get_index_pk().get(&cid.digest)
 }
 
-fn root_hash(chain: &Chain, who: AccountNumber) -> [u8; 32] {
-    let root = root_of(chain, who);
-    core::folder_hash(root.count, &root.sum)
+fn folder(chain: &Chain, cid: &Cid) -> Option<Folder> {
+    chain.open::<_, FolderTable>().get_index_pk().get(&cid.digest)
+}
+
+fn entries_of(chain: &Chain, hash: &[u8; 32]) -> Vec<Entry> {
+    core::folder_unpack(&content(chain, DbId::Service, FOLDER_DATA, hash).expect("a folder's entries are stored"))
+}
+
+fn root_of(chain: &Chain, who: AccountNumber) -> Option<Cid> {
+    chain.open::<_, RootTable>().get_index_pk().get(&who).map(|root| Cid::node(root.folder))
 }
 
 fn entry_at(chain: &Chain, who: AccountNumber, path: &str) -> Option<Entry> {
-    let mut folder = chain.open::<_, RootTable>().get_index_pk().get(&who)?.folder;
-    let mut found = None;
+    let mut at = Entry { name: String::new(), cid: root_of(chain, who)?, tsize: 0, kind: FOLDER };
     for name in core::split_path(path).unwrap() {
-        let entry = chain.open::<_, EntryTable>().get_index_pk().get(&(folder, name.to_string()))?;
-        folder = entry.child;
-        found = Some(entry);
+        if at.kind != FOLDER {
+            return None;
+        }
+        at = entries_of(chain, &at.cid.digest).into_iter().find(|e| e.name == name)?;
     }
-    found
+    Some(at)
 }
 
 fn rows<R: TableRecord, T: Table<R>>(chain: &Chain) -> usize {
@@ -104,24 +146,219 @@ fn header(reply: &HttpReply, name: &str) -> String {
     reply.headers.iter().find(|h| h.matches(name)).map(|h| h.value.to_string_lossy().to_string()).unwrap_or_default()
 }
 
+/// THE INVARIANT, looked at row by row: every stored folder that something
+/// names has its entries, and everything it names is stored and held; so
+/// has every node; every chunk that is held has its bytes; every account's
+/// top row names a stored folder. And nothing whose release has begun is
+/// named by anything. How many folders were looked at.
+fn everything_named_is_whole(chain: &Chain, when: &str) -> usize {
+    let held = |cid: &Cid, by: &str| {
+        if cid.is_raw() {
+            let chunk = chain.open::<_, ChunkTable>().get_index_pk().get(&cid.digest);
+            assert!(chunk.is_some_and(|c| c.refs > 0), "{when}: chunk {cid}, named by {by}, is missing");
+        } else if let Some(node) = node(chain, cid) {
+            assert!(node.refs > 0 && !node.releasing, "{when}: node {cid}, named by {by}, is being released");
+        } else {
+            let folder = folder(chain, cid).unwrap_or_else(|| panic!("{when}: {cid}, named by {by}, is missing"));
+            assert!(folder.refs > 0 && !folder.releasing, "{when}: folder {cid}, named by {by}, is being released");
+        }
+    };
+    let mut looked = 0;
+    for row in chain.open::<_, FolderTable>().get_index_pk().iter().filter(|f: &Folder| f.refs > 0) {
+        assert!(!row.releasing, "{when}: a folder that is named is being released");
+        let entries = entries_of(chain, &row.hash);
+        assert_eq!(entries.len(), row.entries as usize);
+        assert_eq!(core::folder_id(&entries).0.digest, row.hash, "{when}: a folder's entries hash to its id");
+        for entry in &entries {
+            held(&entry.cid, &format!("the folder {}", Cid::node(row.hash)));
+        }
+        looked += 1;
+    }
+    for row in chain.open::<_, NodeTable>().get_index_pk().iter().filter(|n: &Node| n.refs > 0) {
+        let links: Vec<[u8; 32]> = psio::from_pssz(&content(chain, DbId::Service, NODE_LINKS, &row.hash).expect("a node's links are stored")).unwrap();
+        assert_eq!(links.len(), row.children as usize);
+        for child in links {
+            held(&if row.depth == 1 { Cid::raw(child) } else { Cid::node(child) }, &format!("the node {}", Cid::node(row.hash)));
+        }
+    }
+    for row in chain.open::<_, ChunkTable>().get_index_pk().iter().filter(|c: &Chunk| c.refs > 0) {
+        let db = if row.tier == core::REPLICATED { DbId::WriteOnly } else { DbId::Service };
+        assert!(bytes_in(chain, db, &row.hash).is_some_and(|bytes| bytes.len() == row.size as usize), "{when}: the bytes of a held chunk are missing");
+    }
+    for root in chain.open::<_, RootTable>().get_index_pk().iter() {
+        let root: Root = root;
+        held(&Cid::node(root.folder), &format!("{}'s top row", root.account));
+    }
+    looked
+}
+
+/// When nothing waits to be released: every count is exactly the number
+/// of things that name the row (folder entries, node links, top rows,
+/// uploaders' holds), and no row is left that nothing names.
+fn every_count_is_exact(chain: &Chain, when: &str) {
+    assert_eq!(rows::<Work, WorkTable>(chain), 0, "{when}: nothing waits");
+    everything_named_is_whole(chain, when);
+    let mut named: BTreeMap<Cid, u32> = BTreeMap::new();
+    for row in chain.open::<_, FolderTable>().get_index_pk().iter() {
+        let row: Folder = row;
+        for entry in entries_of(chain, &row.hash) {
+            *named.entry(entry.cid).or_default() += 1;
+        }
+    }
+    for row in chain.open::<_, NodeTable>().get_index_pk().iter() {
+        let row: Node = row;
+        let links: Vec<[u8; 32]> = psio::from_pssz(&content(chain, DbId::Service, NODE_LINKS, &row.hash).unwrap()).unwrap();
+        for child in links {
+            *named.entry(if row.depth == 1 { Cid::raw(child) } else { Cid::node(child) }).or_default() += 1;
+        }
+    }
+    for root in chain.open::<_, RootTable>().get_index_pk().iter() {
+        let root: Root = root;
+        *named.entry(Cid::node(root.folder)).or_default() += 1;
+    }
+    for hold in chain.open::<_, HoldTable>().get_index_pk().iter() {
+        let hold: Hold = hold;
+        *named.entry(Cid { codec: hold.codec, digest: hold.hash }).or_default() += 1;
+    }
+    let mut counted = 0;
+    for row in chain.open::<_, ChunkTable>().get_index_pk().iter() {
+        let row: Chunk = row;
+        assert_eq!(Some(&row.refs), named.get(&Cid::raw(row.hash)), "{when}: the count of chunk {}", Cid::raw(row.hash));
+        counted += 1;
+    }
+    for row in chain.open::<_, NodeTable>().get_index_pk().iter() {
+        let row: Node = row;
+        assert_eq!(Some(&row.refs), named.get(&Cid::node(row.hash)), "{when}: the count of node {}", Cid::node(row.hash));
+        counted += 1;
+    }
+    for row in chain.open::<_, FolderTable>().get_index_pk().iter() {
+        let row: Folder = row;
+        assert_eq!(Some(&row.refs), named.get(&Cid::node(row.hash)), "{when}: the count of folder {}", Cid::node(row.hash));
+        counted += 1;
+    }
+    assert_eq!(counted, named.len(), "{when}: everything named is stored");
+}
+
 #[psibase::test_case(packages("Ipfs"))]
 fn a_files_handle_is_the_content_id_the_ipfs_tools_compute(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (alice, _) = people(&chain);
     for (size, cid) in VECTORS {
-        let handle = put(&chain, alice, &format!("/f{size}"), &core::pattern(*size), "application/octet-stream");
+        let handle = put(&chain, alice, &format!("/f{size}"), &core::pattern(*size));
         assert_eq!(handle.to_string(), *cid, "{size} bytes");
         let entry = entry_at(&chain, alice, &format!("/f{size}")).unwrap();
-        assert_eq!((Cid::from_bytes(&entry.handle).unwrap().to_string().as_str(), entry.size), (*cid, *size as u64));
+        assert_eq!((entry.cid.to_string().as_str(), entry.kind), (*cid, FILE));
     }
-    // 175 chunks: a root over a node of 174 and a node of 1.
+    // 175 chunks: a root over a node of 174 and a node of 1. Its links are a row of their own.
     let root = Cid::parse(VECTORS[5].1).unwrap();
-    let node = chain.open::<_, NodeTable>().get_index_pk().get(&root.digest).unwrap();
-    assert_eq!((node.depth, node.children.len(), node.size), (2, 2, 183500800));
+    let row = node(&chain, &root).unwrap();
+    assert_eq!((row.depth, row.children, row.size), (2, 2, 183500800));
+    assert_eq!(content(&chain, DbId::Service, NODE_LINKS, &root.digest).unwrap().len(), 64);
+    every_count_is_exact(&chain, "six files");
+    Ok(())
+}
+
+/// The files (path, size) and empty folders of a case of vectors/folders.json.
+fn case_tree(case: &serde_json::Value) -> (Vec<(String, usize)>, Vec<String>) {
+    if let Some(repeat) = case.get("repeat") {
+        let mut files: Vec<(String, usize)> = (0..repeat["count"].as_u64().unwrap()).map(|i| (format!("f{i:06}"), 1)).collect();
+        files.push(("z".repeat(repeat["last"].as_u64().unwrap() as usize), 1));
+        return (files, Vec::new());
+    }
+    let files = case["files"].as_array().unwrap().iter().map(|f| (f[0].as_str().unwrap().to_string(), f[1].as_u64().unwrap() as usize)).collect();
+    (files, case["folders"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn a_folders_id_is_the_content_id_the_ipfs_tools_compute_and_a_large_one_is_released_in_bounded_steps(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let vectors: serde_json::Value = serde_json::from_str(include_str!("../../vectors/folders.json"))?;
+    let mut ids = Vec::new();
+    for case in vectors["folders"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let (files, empty) = case_tree(case);
+        // Each distinct file is stored once; its link is what the store's rows say.
+        let mut links: BTreeMap<usize, (Cid, u64)> = BTreeMap::new();
+        for (_, size) in &files {
+            links.entry(*size).or_insert_with(|| {
+                let bytes = core::pattern(*size);
+                let cid = store(&chain, alice, &bytes);
+                (cid, node(&chain, &cid).map_or(*size as u64, |n| n.tsize))
+            });
+        }
+        let list: Vec<(String, Cid, u64)> = files.iter().map(|(path, size)| (path.clone(), links[size].0, links[size].1)).collect();
+        if case.get("refused").is_some() {
+            // One byte over the bound: where the tools make a sharded directory.
+            let entries = list.iter().map(|(name, cid, _)| EntryIn { name: name.clone(), id: cid.to_string() }).collect();
+            assert!(a.putFolder(entries).trace.error_text().unwrap().contains("too large"), "{name}");
+            continue;
+        }
+        let top = put_specs(&chain, alice, &core::build_folders(&list, &empty).unwrap());
+        assert_eq!(top.to_string(), case["cid"].as_str().unwrap(), "{name}");
+        ids.push(top);
+    }
+    assert_eq!(ids[0].to_string(), EMPTY_FOLDER);
+    everything_named_is_whole(&chain, "the vectors' folders, held by their uploader");
+
+    // The folder at the bound (6096 entries) is put in alice's files: one write.
+    let big = ids[4];
+    let stored = content(&chain, DbId::Service, FOLDER_DATA, &big.digest).unwrap();
+    println!("the folder at the bound: {} entries, {} bytes stored", folder(&chain, &big).unwrap().entries, stored.len());
+    a.setPath("/many".into(), big.to_string()).get()?;
+    assert!(!chain.open::<_, HoldTable>().get_index_pk().iter().any(|hold: Hold| hold.hash == big.digest), "the uploader's hold on it passed to the path");
+    assert_eq!(entry_at(&chain, alice, "/many/f006094").unwrap().kind, FILE);
+    // A name is found in it by the query service by binary search, and it lists a page at a time.
+    chain.finish_block();
+    let found = r_ipfs::Wrapper::push(&chain).resolve(alice, "many".into(), "zzzzzzzzzzzzzzzzzzzzzzz".into()).get()?.unwrap();
+    assert_eq!((found.kind.as_str(), found.size, found.version), ("file", 1, big.to_string()));
+    let reply = chain.get(IPFS, "/@alice/many?first=3&after=f006093")?;
+    assert_eq!(reply.status, 200, "{}", body(&reply));
+    let page: serde_json::Value = serde_json::from_slice(&reply.body)?;
+    let names: Vec<&str> = page["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert_eq!((names, page["count"].as_u64(), page["hasNextPage"].as_bool()), (vec!["f006094", "zzzzzzzzzzzzzzzzzzzzzzz"], Some(6096), Some(false)));
+
+    // One more entry is refused: the folder cannot grow past the bound.
+    let one = store(&chain, alice, &core::pattern(1));
+    assert!(refused(a.setPath("/many/x".into(), one.to_string())).contains("too large"));
+    a.unhold(vec![one.to_string()]).get()?;
+
+    // Unpinned: the unpin does a bounded part (400 steps) and leaves the rest waiting, with a cursor.
+    let shared = chunk(&chain, &core::pattern(1)).unwrap().refs;
+    a.unpin("/many".into()).get()?;
+    assert!(entry_at(&chain, alice, "/many").is_none());
+    let work: Vec<Work> = chain.open::<_, WorkTable>().get_index_pk().iter().collect();
+    assert_eq!(work.len(), 1);
+    assert!(work[0].at > 0 && work[0].at <= 400, "{}", work[0].at);
+    assert_eq!(chunk(&chain, &core::pattern(1)).unwrap().refs, shared - work[0].at);
+    assert!(folder(&chain, &big).unwrap().releasing);
+    everything_named_is_whole(&chain, "a large folder half released");
+    // What is being released can be named by nothing until it is gone.
+    assert!(refused(a.setPath("/again".into(), big.to_string())).contains("being released"));
+    // Anyone takes more steps; each call lets go of at most what it was given.
+    let b = Wrapper::push_from(&chain, bob);
+    assert!(b.collect(10).get()?, "more waits");
+    let after: Vec<Work> = chain.open::<_, WorkTable>().get_index_pk().iter().collect();
+    assert_eq!(after[0].at, work[0].at + 10);
+    let mut calls = 0;
+    while b.collect(2000).get()? {
+        calls += 1;
+        assert!(calls < 10);
+    }
+    assert!(calls >= 2, "6096 entries are more than two calls of 2000 steps");
+    assert!(folder(&chain, &big).is_none() && content(&chain, DbId::Service, FOLDER_DATA, &big.digest).is_none());
+    assert_eq!(chunk(&chain, &core::pattern(1)).unwrap().refs, shared - 6096);
+    // Gone: it can be put again.
+    a.unhold(ids.iter().map(|id| id.to_string()).collect()).get()?;
+    while a.collect(2000).get()? {}
+    every_count_is_exact(&chain, "the vectors' folders let go of");
+    assert_eq!((rows::<Chunk, ChunkTable>(&chain), rows::<Node, NodeTable>(&chain)), (0, 0));
+    assert_eq!(rows::<Folder, FolderTable>(&chain), 1, "alice's top folder: the empty one");
+    assert_eq!(root_of(&chain, alice).unwrap().to_string(), EMPTY_FOLDER);
     Ok(())
 }
 
 #[psibase::test_case(packages("Ipfs"))]
-fn only_what_hashes_to_its_name_is_stored_and_only_the_shape_the_tools_make(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn only_what_hashes_to_its_name_is_stored_and_a_folder_names_only_what_is_stored(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (alice, _) = people(&chain);
     let a = Wrapper::push_from(&chain, alice);
     let good = b"the bytes".to_vec();
@@ -143,30 +380,59 @@ fn only_what_hashes_to_its_name_is_stored_and_only_the_shape_the_tools_make(chai
     assert!(refused(a.mkNode(nodes[0].digest, 1, vec![core::sha256(&full), [1; 32]])).contains("not stored"));
     let (_, backwards) = core::build_tree(&[(core::sha256(&short), 4), (core::sha256(&full), CHUNK as u32)]);
     assert!(refused(a.mkNode(backwards[0].digest, 1, backwards[0].children.clone())).contains("every child but the last is full"));
-    // A file whose parts are not stored cannot be put in a folder; nor can a part of a file.
-    assert!(refused(a.link("/x".into(), root.to_string(), "".into(), "".into())).contains("not stored"));
+    // A file whose parts are not stored cannot be put at a path or in a folder.
+    assert!(refused(a.setPath("/x".into(), root.to_string())).contains("not stored"));
+    let named = |name: &str, cid: &Cid| EntryIn { name: name.to_string(), id: cid.to_string() };
+    assert!(a.putFolder(vec![named("x", &root)]).trace.error_text().unwrap().contains("only what is stored"));
     a.mkNode(nodes[0].digest, 1, nodes[0].children.clone()).get()?;
-    a.link("/x".into(), root.to_string(), "".into(), "".into()).get()?;
-    assert_eq!(entry_at(&chain, alice, "/x").unwrap().size, CHUNK as u64 + 4);
-    assert!(refused(a.link("/y".into(), "not-an-id".into(), "".into(), "".into())).contains("not a content id"));
+    a.setPath("/x".into(), root.to_string()).get()?;
+    assert_eq!(entry_at(&chain, alice, "/x").unwrap().tsize, node(&chain, &root).unwrap().tsize);
+    assert!(refused(a.setPath("/y".into(), "not-an-id".into())).contains("not a content id"));
+
+    // A folder: a name once, names that can be names, and a folder that
+    // is not stored cannot be named (a tree is put from the bottom up).
+    let x = Cid::raw(core::sha256(&short));
+    a.putChunks(vec![ChunkIn { hash: x.digest, data: short.clone() }], 0).get()?;
+    assert!(a.putFolder(vec![named("a", &x), named("a", &x)]).trace.error_text().unwrap().contains("once"));
+    assert!(a.putFolder(vec![named("a/b", &x)]).trace.error_text().unwrap().contains("no /"));
+    assert!(a.putFolder(vec![named("..", &x)]).trace.error_text().unwrap().contains(". or .."));
+    let inner = core::folder_id(&[Entry { name: "t".into(), cid: x, tsize: 4, kind: FILE }]).0;
+    assert!(a.putFolder(vec![named("inner", &inner)]).trace.error_text().unwrap().contains("only what is stored"));
+    assert!(refused(a.setPath("/".into(), inner.to_string())).contains("not stored"));
+    // Stored, the same folder is the id that was computed for it; put
+    // again (in any order of its entries) it is the same row.
+    assert_eq!(put_folder(&chain, alice, &[("t", x)]), inner);
+    let outer = put_folder(&chain, alice, &[("z", x), ("inner", inner)]);
+    assert_eq!(put_folder(&chain, alice, &[("inner", inner), ("z", x)]), outer);
+    assert_eq!(folder(&chain, &outer).unwrap().refs, 1, "put twice by one account: held once");
+    assert_eq!(folder(&chain, &inner).unwrap().refs, 1, "the hold on it passed to the folder that names it");
+    // The size a link to a folder says is the size the IPFS tools say: its own block and everything under it.
+    let inner_block = core::folder_node(&[Entry { name: "t".into(), cid: x, tsize: 4, kind: FILE }]).len() as u64;
+    assert_eq!(folder(&chain, &inner).unwrap().tsize, inner_block + 4);
+    // An account's files are a folder, not a file.
+    assert!(refused(a.setPath("/".into(), x.to_string())).contains("are a folder"));
+    a.setPath("/".into(), outer.to_string()).get()?;
+    assert!(entry_at(&chain, alice, "/x").is_none() && entry_at(&chain, alice, "/inner/t").is_some());
+    every_count_is_exact(&chain, "alice's files set whole");
     Ok(())
 }
 
 #[psibase::test_case(packages("Ipfs"))]
-fn a_chunk_and_a_folder_are_shared_and_released_when_nothing_holds_them(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn counts_are_exact_when_accounts_share_chunks_files_and_folders(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (alice, bob) = people(&chain);
     let a = Wrapper::push_from(&chain, alice);
     let b = Wrapper::push_from(&chain, bob);
     let words = b"shared words".to_vec();
 
-    // One chunk under two of alice's names and one of bob's: stored once, held three times.
-    let cid = put(&chain, alice, "/one.txt", &words, "text/plain");
-    a.link("/two.txt".into(), cid.to_string(), "text/plain".into(), "".into()).get()?;
-    assert_eq!(chunk(&chain, &words).unwrap().refs, 2);
-    put(&chain, bob, "/mine.txt", &words, "text/plain");
+    // One chunk under two of alice's names and one of bob's: stored once.
+    let cid = put(&chain, alice, "/one.txt", &words);
+    a.setPath("/two.txt".into(), cid.to_string()).get()?;
+    assert_eq!(chunk(&chain, &words).unwrap().refs, 2, "two entries of alice's top folder");
+    put(&chain, bob, "/mine.txt", &words);
     assert_eq!(chunk(&chain, &words).unwrap().refs, 3);
     assert_eq!(rows::<Chunk, ChunkTable>(&chain), 1);
-    assert_eq!(rows::<Hold, HoldTable>(&chain), 0, "a hold passes to the entry");
+    assert_eq!(rows::<Hold, HoldTable>(&chain), 0, "a hold passes to the folder");
+    every_count_is_exact(&chain, "one chunk, three names");
     a.unpin("/one.txt".into()).get()?;
     a.unpin("/two.txt".into()).get()?;
     assert_eq!(chunk(&chain, &words).unwrap().refs, 1, "bob still has it");
@@ -174,130 +440,134 @@ fn a_chunk_and_a_folder_are_shared_and_released_when_nothing_holds_them(chain: p
     b.unpin("/mine.txt".into()).get()?;
     assert!(chunk(&chain, &words).is_none());
     assert_eq!(chain.get(IPFS, &format!("/ipfs/{cid}"))?.status, 404);
+    every_count_is_exact(&chain, "all three unpinned");
 
-    // A folder's copy is one entry; it is shared until one of the two changes.
+    // A folder's copy is its id once more: no row is written for what is in it.
     a.mkdir("/d".into()).get()?;
     a.mkdir("/d/deep".into()).get()?;
-    let x = put(&chain, alice, "/d/deep/x", b"x", "");
-    let entries_before = rows::<Entry, EntryTable>(&chain);
+    let x = put(&chain, alice, "/d/deep/x", b"x");
+    let d = entry_at(&chain, alice, "/d").unwrap().cid;
+    let folders_before = rows::<Folder, FolderTable>(&chain);
     a.cp("/d".into(), "/e".into()).get()?;
-    assert_eq!(rows::<Entry, EntryTable>(&chain), entries_before + 1, "a folder copy is one entry");
-    let d = entry_at(&chain, alice, "/d").unwrap().child;
-    assert_eq!(entry_at(&chain, alice, "/e").unwrap().child, d);
-    assert_eq!(chain.open::<_, FolderTable>().get_index_pk().get(&d).unwrap().refs, 2);
+    assert_eq!(entry_at(&chain, alice, "/e").unwrap().cid, d, "the same id");
+    assert_eq!(rows::<Folder, FolderTable>(&chain), folders_before, "the top folder was made anew in place of the old; nothing else");
+    assert_eq!(folder(&chain, &d).unwrap().refs, 2);
     assert_eq!(chunk(&chain, b"x").unwrap().refs, 1);
-    // Changing /e/deep copies /e and /e/deep, and nothing of /d.
-    put(&chain, alice, "/e/deep/y", b"y", "");
-    assert_ne!(entry_at(&chain, alice, "/e").unwrap().child, d);
-    assert_eq!(entry_at(&chain, alice, "/d").unwrap().child, d);
+    every_count_is_exact(&chain, "a folder copied");
+    // Changing /e/deep makes /e and /e/deep anew, and nothing of /d.
+    put(&chain, alice, "/e/deep/y", b"y");
+    assert_ne!(entry_at(&chain, alice, "/e").unwrap().cid, d);
+    assert_eq!(entry_at(&chain, alice, "/d").unwrap().cid, d);
     assert!(entry_at(&chain, alice, "/d/deep/y").is_none() && entry_at(&chain, alice, "/e/deep/y").is_some());
-    assert_eq!(chunk(&chain, b"x").unwrap().refs, 2, "x is in both folders now");
-    assert_eq!(Cid::from_bytes(&entry_at(&chain, alice, "/e/deep/x").unwrap().handle), Some(x));
+    assert_eq!(chunk(&chain, b"x").unwrap().refs, 2, "x is in two folders now");
+    assert_eq!(entry_at(&chain, alice, "/e/deep/x").unwrap().cid, x);
+    every_count_is_exact(&chain, "a copy changed");
+
+    // Another account names the same folder by its id: one row, two holders.
+    b.setPath("/from-alice".into(), d.to_string()).get()?;
+    assert_eq!(folder(&chain, &d).unwrap().refs, 2, "alice's top folder and bob's");
+    assert_eq!(entry_at(&chain, bob, "/from-alice/deep/x").unwrap().cid, x);
+    // Alice changes her /d: bob's is as it was, and whole.
+    put(&chain, alice, "/d/deep/z", b"z");
+    assert_eq!(entry_at(&chain, bob, "/from-alice").unwrap().cid, d);
+    assert!(entry_at(&chain, bob, "/from-alice/deep/z").is_none());
+    every_count_is_exact(&chain, "a folder shared between accounts, changed by one");
     a.unpin("/d".into()).get()?;
-    assert_eq!(chunk(&chain, b"x").unwrap().refs, 1);
     a.unpin("/e".into()).get()?;
-    assert!(chunk(&chain, b"x").is_none() && chunk(&chain, b"y").is_none());
-    assert_eq!(rows::<Entry, EntryTable>(&chain), 0);
-    assert_eq!(rows::<Folder, FolderTable>(&chain), 2, "the two accounts' top folders");
-    assert_eq!(rows::<Work, WorkTable>(&chain), 0);
+    assert_eq!(chunk(&chain, b"x").unwrap().refs, 1, "bob's copy of the folder holds it");
+    assert!(chunk(&chain, b"y").is_none() && chunk(&chain, b"z").is_none());
+    assert_eq!(chain.get(IPFS, "/@bob/from-alice/deep/x")?.status, 200);
+    every_count_is_exact(&chain, "alice unpinned hers");
+    b.unpin("/from-alice".into()).get()?;
+    assert!(chunk(&chain, b"x").is_none());
+    assert_eq!(rows::<Folder, FolderTable>(&chain), 1, "both accounts' files are the one empty folder");
+    assert_eq!(folder(&chain, &Cid::parse(EMPTY_FOLDER).unwrap()).unwrap().refs, 2);
+    every_count_is_exact(&chain, "everything unpinned");
 
     // An upload that is given up: what it held is released.
     let orphan = store(&chain, alice, &core::pattern(CHUNK + 5));
     assert_eq!(rows::<Hold, HoldTable>(&chain), 1, "the node is held; its chunks are the node's");
-    a.unhold(vec![orphan.to_string()]).get()?;
-    assert_eq!((rows::<Chunk, ChunkTable>(&chain), rows::<Node, NodeTable>(&chain), rows::<Hold, HoldTable>(&chain)), (0, 0, 0));
+    let tree = put_tree(&chain, alice, &[("a/b.txt", b"b"), ("c.txt", b"c")]);
+    assert_eq!(rows::<Hold, HoldTable>(&chain), 2, "and the tree's top; what is in it is the tree's");
+    every_count_is_exact(&chain, "two uploads held");
+    a.unhold(vec![orphan.to_string(), tree.to_string()]).get()?;
+    assert_eq!((rows::<Chunk, ChunkTable>(&chain), rows::<Node, NodeTable>(&chain), rows::<Hold, HoldTable>(&chain), rows::<Folder, FolderTable>(&chain)), (0, 0, 0, 1));
     Ok(())
 }
 
 #[psibase::test_case(packages("Ipfs"))]
-fn move_and_copy_rewrite_one_entry_and_a_folders_hash_commits_to_what_is_in_it(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn every_change_makes_the_folders_on_its_path_anew_and_the_same_files_are_the_same_id(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (alice, bob) = people(&chain);
     let a = Wrapper::push_from(&chain, alice);
     let b = Wrapper::push_from(&chain, bob);
 
     a.mkdir("/site".into()).get()?;
     a.mkdir("/site/css".into()).get()?;
-    let empty_site = root_hash(&chain, alice);
-    let page = put(&chain, alice, "/site/index.html", b"<p>hi</p>", "text/html");
-    put(&chain, alice, "/site/css/a.css", b"p{}", "text/css");
-    let built = root_hash(&chain, alice);
-    assert_ne!(built, empty_site, "a file two folders down changes the top folder's hash");
+    let empty_site = root_of(&chain, alice).unwrap();
+    let page = put(&chain, alice, "/site/index.html", b"<p>hi</p>");
+    put(&chain, alice, "/site/css/a.css", b"p{}");
+    let built = root_of(&chain, alice).unwrap();
+    assert_ne!(built, empty_site, "a file two folders down changes the top folder's id");
+    assert!(folder(&chain, &empty_site).is_none(), "the folders that were replaced are not kept");
+    assert_eq!(rows::<Folder, FolderTable>(&chain), 3, "the top, site and css");
 
-    // The same files made in another order, by another account: the same hash.
+    // The same files made in another order, by another account: the same
+    // ids, and the same rows.
     b.mkdir("/site".into()).get()?;
-    put(&chain, bob, "/site/index.html", b"<p>hi</p>", "text/html");
+    put(&chain, bob, "/site/index.html", b"<p>hi</p>");
     b.mkdir("/site/css".into()).get()?;
-    put(&chain, bob, "/site/css/a.css", b"p{}", "text/css");
-    assert_eq!(root_hash(&chain, bob), built);
+    put(&chain, bob, "/site/css/a.css", b"p{}");
+    assert_eq!(root_of(&chain, bob).unwrap(), built);
+    assert_eq!((rows::<Folder, FolderTable>(&chain), folder(&chain, &built).unwrap().refs), (3, 2));
+    // And built where a client is, as a whole tree, it is the same id again.
+    assert_eq!(put_tree(&chain, bob, &[("site/css/a.css", b"p{}"), ("site/index.html", b"<p>hi</p>")]), built);
+    b.unhold(vec![built.to_string()]).get()?;
+    every_count_is_exact(&chain, "one tree, two accounts");
 
-    // A rename is a move within one folder; the type and handle go with it.
+    // A rename is a move within one folder; the handle goes with it.
     a.mv("/site".into(), "index.html".into(), "/site".into(), "home.html".into()).get()?;
     assert!(entry_at(&chain, alice, "/site/index.html").is_none());
-    let moved = entry_at(&chain, alice, "/site/home.html").unwrap();
-    assert_eq!((Cid::from_bytes(&moved.handle), moved.content_type.as_str()), (Some(page), "text/html"));
-    assert_ne!(root_hash(&chain, alice), built);
+    assert_eq!(entry_at(&chain, alice, "/site/home.html").unwrap().cid, page);
+    assert_ne!(root_of(&chain, alice).unwrap(), built);
+    assert_eq!(root_of(&chain, bob).unwrap(), built, "bob's files are as they were");
     a.mv("/site".into(), "home.html".into(), "/site".into(), "index.html".into()).get()?;
-    assert_eq!(root_hash(&chain, alice), built, "moved back: the hash it had");
+    assert_eq!(root_of(&chain, alice).unwrap(), built, "moved back: the id it had");
+    every_count_is_exact(&chain, "renamed and renamed back");
 
-    // A folder moves whole: one entry out, one in.
-    let entries = rows::<Entry, EntryTable>(&chain);
-    let css = entry_at(&chain, alice, "/site/css").unwrap().child;
+    // A folder moves whole: it is the same id under another name.
+    let css = entry_at(&chain, alice, "/site/css").unwrap().cid;
     a.mv("/site".into(), "css".into(), "/".into(), "styles".into()).get()?;
-    assert_eq!(rows::<Entry, EntryTable>(&chain), entries);
-    assert_eq!(entry_at(&chain, alice, "/styles").unwrap().child, css);
+    assert_eq!(entry_at(&chain, alice, "/styles").unwrap().cid, css);
     assert!(entry_at(&chain, alice, "/styles/a.css").is_some() && entry_at(&chain, alice, "/site/css").is_none());
+    every_count_is_exact(&chain, "a folder moved");
 
     // What is refused.
     assert!(refused(a.mv("/".into(), "site".into(), "/site".into(), "inner".into())).contains("into itself"));
     assert!(refused(a.mv("/".into(), "styles".into(), "/".into(), "site".into())).contains("taken"));
     assert!(refused(a.mv("/".into(), "nothing".into(), "/".into(), "x".into())).contains("nothing is at that path"));
     assert!(refused(a.cp("/styles".into(), "/nowhere/x".into())).contains("no folder nowhere"));
+    assert!(refused(a.cp("/styles".into(), "/site/index.html/x".into())).contains("is a file, not a folder"));
     assert!(refused(a.mkdir("/site".into())).contains("taken"));
     assert!(refused(a.mkdir("/a/../b".into())).contains(". or .."));
+    assert!(refused(a.unpin("/".into())).contains("cannot be named here"));
 
     // A file's copy is another name for the same handle; a folder may be copied into itself.
     a.cp("/site/index.html".into(), "/copy.html".into()).get()?;
-    assert_eq!(chunk(&chain, b"<p>hi</p>").unwrap().refs, 3, "two of alice's names and bob's");
+    assert_eq!(chunk(&chain, b"<p>hi</p>").unwrap().refs, 3, "alice's site, alice's top folder, and the site folder bob's files name");
+    let site = entry_at(&chain, alice, "/site").unwrap().cid;
     a.cp("/site".into(), "/site/old".into()).get()?;
-    assert!(entry_at(&chain, alice, "/site/old/index.html").is_some());
-    assert!(entry_at(&chain, alice, "/site/old/old").is_none(), "the copy is the folder as it was");
+    assert_eq!(entry_at(&chain, alice, "/site/old").unwrap().cid, site, "the copy is the folder as it was");
+    assert!(entry_at(&chain, alice, "/site/old/index.html").is_some() && entry_at(&chain, alice, "/site/old/old").is_none());
+    every_count_is_exact(&chain, "a folder copied into itself");
 
-    // Linking over a file replaces it; an empty folder exists.
-    put(&chain, alice, "/copy.html", b"<p>new</p>", "text/html");
-    assert_eq!(chunk(&chain, b"<p>hi</p>").unwrap().refs, 3, "site, site/old and bob");
+    // Setting a path over a file replaces it; over a folder too; an empty folder exists.
+    put(&chain, alice, "/copy.html", b"<p>new</p>");
+    assert_eq!(chunk(&chain, b"<p>hi</p>").unwrap().refs, 3, "alice's site, the copy of it inside it, and bob's");
     a.mkdir("/empty".into()).get()?;
-    let empty = entry_at(&chain, alice, "/empty").unwrap();
-    assert_eq!(chain.open::<_, FolderTable>().get_index_pk().get(&empty.child).unwrap().count, 0);
-    Ok(())
-}
-
-#[psibase::test_case(packages("Ipfs"))]
-fn a_large_folder_is_released_in_bounded_steps_and_anyone_may_take_them(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let (alice, bob) = people(&chain);
-    let a = Wrapper::push_from(&chain, alice);
-    a.mkdir("/many".into()).get()?;
-    let count = 260u32;
-    for i in 0..count {
-        put(&chain, alice, &format!("/many/f{i}"), &i.to_le_bytes(), "");
-    }
-    assert_eq!((rows::<Chunk, ChunkTable>(&chain), rows::<Entry, EntryTable>(&chain)), (count as usize, count as usize + 1));
-
-    // The unpin does a bounded part (400 steps: an entry and its chunk are two) and leaves the rest waiting.
-    a.unpin("/many".into()).get()?;
-    assert!(entry_at(&chain, alice, "/many").is_none());
-    let left = rows::<Chunk, ChunkTable>(&chain);
-    assert!(left > 0 && left < count as usize, "{left}");
-    assert!(rows::<Work, WorkTable>(&chain) >= 1);
-    let before = left + rows::<Entry, EntryTable>(&chain);
-
-    // Anyone takes more steps; each call lets go of at most what it was given.
-    let b = Wrapper::push_from(&chain, bob);
-    assert!(b.collect(10).get()?, "more waits");
-    let after = rows::<Chunk, ChunkTable>(&chain) + rows::<Entry, EntryTable>(&chain);
-    assert!(before - after <= 10 && after < before, "{before} -> {after}");
-    assert!(!b.collect(2000).get()?, "nothing waits");
-    assert_eq!((rows::<Chunk, ChunkTable>(&chain), rows::<Entry, EntryTable>(&chain), rows::<Work, WorkTable>(&chain)), (0, 0, 0));
-    assert_eq!(rows::<Folder, FolderTable>(&chain), 1, "alice's top folder");
+    assert_eq!(entry_at(&chain, alice, "/empty").unwrap().cid.to_string(), EMPTY_FOLDER);
+    a.setPath("/site".into(), EMPTY_FOLDER.into()).get()?;
+    assert!(entry_at(&chain, alice, "/site/old").is_none());
+    every_count_is_exact(&chain, "a folder replaced by another");
     Ok(())
 }
 
@@ -313,10 +583,9 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
     let cid = store_in(&chain, bob, &wasm, core::REPLICATED);
     assert_eq!(cid, core::handle_of(&wasm), "the handle does not depend on where the bytes are");
     b.mkdir("/site".into()).get()?;
-    b.link("/site/client-plugin.wasm".into(), cid.to_string(), "application/wasm".into(), "".into()).get()?;
+    b.setPath("/site/client-plugin.wasm".into(), cid.to_string()).get()?;
     let row = chain.open::<_, ChunkTable>().get_index_pk().get(&first).unwrap();
     assert_eq!((row.tier, row.size, row.refs), (core::REPLICATED, CHUNK as u32, 1));
-    assert_eq!(entry_at(&chain, bob, "/site/client-plugin.wasm").unwrap().size, wasm.len() as u64);
     // Its bytes are in the write-only database and nowhere a transaction can read.
     assert!(bytes_in(&chain, DbId::Service, &first).is_none() && bytes_in(&chain, DbId::Service, &tail).is_none());
     assert_eq!(bytes_in(&chain, DbId::WriteOnly, &tail).as_deref(), Some(&wasm[CHUNK..]));
@@ -324,10 +593,10 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
     assert!(refused(b.putChunks(vec![ChunkIn { hash: [3; 32], data: b"x".to_vec() }], core::REPLICATED)).contains("do not have the hash"));
     assert!(refused(b.putChunks(vec![ChunkIn { hash: core::sha256(b"x"), data: b"x".to_vec() }], 2)).contains("a tier is"));
 
-    // The query service serves it: listed, and read chunk by chunk.
+    // The query service serves it: listed (with the type its name says), and read chunk by chunk.
     chain.finish_block();
     let listing: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, "/@bob/site")?.body)?;
-    assert_eq!(listing["entries"][0]["handle"], cid.to_string());
+    assert_eq!((listing["entries"][0]["handle"].as_str(), listing["entries"][0]["size"].as_u64(), listing["entries"][0]["type"].as_str()), (Some(cid.to_string().as_str()), Some(wasm.len() as u64), Some("application/wasm")));
     let list: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, &format!("/ipfs/{cid}?chunks=0"))?.body)?;
     let mut assembled = Vec::new();
     for c in list["chunks"].as_array().unwrap() {
@@ -340,9 +609,9 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
     assert_eq!(tiers["data"]["tiers"], serde_json::json!([1, 0, -1]));
 
     // Shared like any other: alice names the same file; bob unpins; it is whole.
-    a.link("/plugin.wasm".into(), cid.to_string(), "application/wasm".into(), "".into()).get()?;
+    a.setPath("/plugin.wasm".into(), cid.to_string()).get()?;
     b.unpin("/site/client-plugin.wasm".into()).get()?;
-    assert_eq!(every_named_file_is_whole(&chain, "one of two names unpinned"), 1);
+    every_count_is_exact(&chain, "one of two names unpinned");
     assert!(bytes_in(&chain, DbId::WriteOnly, &first).is_some());
 
     // Put as objective, a replicated chunk becomes objective (the reverse changes nothing).
@@ -359,31 +628,10 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
     a.unpin("/plugin.wasm".into()).get()?;
     assert_eq!((rows::<Chunk, ChunkTable>(&chain), rows::<Node, NodeTable>(&chain), rows::<Work, WorkTable>(&chain)), (0, 0, 0));
     assert!(bytes_in(&chain, DbId::WriteOnly, &first).is_none() && bytes_in(&chain, DbId::Service, &tail).is_none());
+    assert!(content(&chain, DbId::Service, NODE_LINKS, &cid.digest).is_none());
     chain.finish_block();
     assert_eq!(chain.get(IPFS, &format!("/ipfs/{cid}"))?.status, 404);
     Ok(())
-}
-
-/// Every file that any entry names is stored whole: its nodes and its
-/// chunks, each held by something. How many files were looked at.
-fn every_named_file_is_whole(chain: &Chain, when: &str) -> usize {
-    fn whole(chain: &Chain, cid: &Cid, when: &str) {
-        if cid.is_raw() {
-            let chunk = chain.open::<_, ChunkTable>().get_index_pk().get(&cid.digest);
-            assert!(chunk.is_some_and(|c| c.refs > 0), "{when}: chunk {cid} of a named file is missing");
-        } else {
-            let node = chain.open::<_, NodeTable>().get_index_pk().get(&cid.digest).unwrap_or_else(|| panic!("{when}: node {cid} of a named file is missing"));
-            assert!(node.refs > 0 && !node.releasing, "{when}: node {cid} of a named file is being released");
-            for child in &node.children {
-                whole(chain, &if node.depth == 1 { Cid::raw(*child) } else { Cid::node(*child) }, when);
-            }
-        }
-    }
-    let files: Vec<Entry> = chain.open::<_, EntryTable>().get_index_pk().iter().filter(|e| e.kind == crate::FILE).collect();
-    for entry in &files {
-        whole(chain, &Cid::from_bytes(&entry.handle).unwrap(), when);
-    }
-    files.len()
 }
 
 #[psibase::test_case(packages("Ipfs"))]
@@ -394,48 +642,69 @@ fn what_a_folder_names_is_stored_whole_whatever_is_released_around_it(chain: psi
     let big_bytes = core::pattern(3 * CHUNK + 7);
     let other_bytes: Vec<u8> = big_bytes.iter().map(|b| b ^ 0x5a).collect();
 
-    // A folder too large to be released by the unpin itself; a file of
-    // four chunks is the last name in it, and bob has the same file.
-    a.mkdir("/many".into()).get()?;
-    for i in 0..205u32 {
-        put(&chain, alice, &format!("/many/f{i:03}"), &i.to_le_bytes(), "");
-    }
-    let big = put(&chain, alice, "/many/zz-big", &big_bytes, "");
-    let other = put(&chain, alice, "/many/zz-other", &other_bytes, "");
-    b.link("/shared".into(), big.to_string(), "".into(), "".into()).get()?;
-    let node = |cid: &Cid| chain.open::<_, NodeTable>().get_index_pk().get(&cid.digest);
-    assert_eq!(node(&big).unwrap().refs, 2);
+    // A tree too large to be released by the unpin itself: folders in
+    // folders, 1350 small files, and two files of four chunks; bob has one
+    // of those files, and one of the inner folders.
+    let small: Vec<(String, Vec<u8>)> = (0..1350u32).map(|i| (format!("many/d{:02}/f{i:03}", i % 30), i.to_le_bytes().to_vec())).collect();
+    let mut files: Vec<(&str, &[u8])> = small.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())).collect();
+    files.push(("many/zz-big", &big_bytes));
+    // The first name of its folder: the first let go of, and so (the
+    // newest is released first) the last to be released.
+    files.push(("many/aa-other", &other_bytes));
+    let tree = put_tree(&chain, alice, &files);
+    a.setPath("/".into(), tree.to_string()).get()?;
+    let (big, other) = (entry_at(&chain, alice, "/many/zz-big").unwrap().cid, entry_at(&chain, alice, "/many/aa-other").unwrap().cid);
+    let kept = entry_at(&chain, alice, "/many/d07").unwrap().cid;
+    b.setPath("/shared".into(), big.to_string()).get()?;
+    b.setPath("/d07".into(), kept.to_string()).get()?;
+    assert_eq!((node(&chain, &big).unwrap().refs, folder(&chain, &kept).unwrap().refs), (2, 2));
+    every_count_is_exact(&chain, "a tree published, part of it named by another account");
 
-    // Two folders share a file; one is unpinned: the other's is whole.
+    // Unpinned: bob's file and folder are whole, at once and after every step.
     a.unpin("/many".into()).get()?;
-    assert!(rows::<Work, WorkTable>(&chain) > 0, "the unpin left work waiting");
-    every_named_file_is_whole(&chain, "after the unpin");
-
-    // Released one step at a time, with other actions in between; after
-    // every step every named file is whole.
-    let mut steps: u32 = 0;
-    while node(&other).is_some_and(|n| n.refs > 0) {
-        a.collect(1).get()?;
-        steps += 1;
-        every_named_file_is_whole(&chain, &format!("step {steps}"));
-        if steps % 7 == 0 {
-            put(&chain, bob, &format!("/note{steps}"), &steps.to_le_bytes(), "");
-        }
-        assert!(steps < 2000);
-    }
+    assert!(rows::<Work, WorkTable>(&chain) > 5, "the unpin left work waiting");
+    everything_named_is_whole(&chain, "after the unpin");
     // `other` is named by nothing now and waits, whole: its release has
-    // not begun. Linked again before its turn, it is kept.
-    assert_eq!((node(&other).unwrap().refs, node(&other).unwrap().releasing), (0, false));
-    a.link("/again".into(), other.to_string(), "".into(), "".into()).get()?;
-    assert_eq!(node(&other).unwrap().refs, 1);
+    // not begun. Named again before its turn, it is kept.
+    assert_eq!((node(&chain, &other).unwrap().refs, node(&chain, &other).unwrap().releasing), (0, false));
+    a.setPath("/again".into(), other.to_string()).get()?;
+    assert_eq!(node(&chain, &other).unwrap().refs, 1);
+    everything_named_is_whole(&chain, "taken back");
+
+    // Released one step at a time, with other actions in between: uploads,
+    // folders made and put that name what waits to be released, a copy
+    // and a move in bob's files (each of which takes release steps of its own).
+    let mut steps: u32 = 0;
     while a.collect(1).get()? {
         steps += 1;
-        every_named_file_is_whole(&chain, &format!("step {steps}"));
-        assert!(steps < 4000);
+        if steps < 80 || steps % 9 == 0 {
+            everything_named_is_whole(&chain, &format!("step {steps}"));
+        }
+        match steps {
+            7 | 47 | 87 => {
+                store(&chain, bob, &steps.to_le_bytes());
+                b.mkdir(format!("/n{steps}")).get()?;
+            }
+            // Files that wait to be released (or are gone) are put again, in a folder: kept, or stored anew.
+            19 | 59 | 99 => {
+                let again: Vec<(String, Vec<u8>)> = (0..20u32).map(|i| (format!("g{i}"), (steps + i).to_le_bytes().to_vec())).collect();
+                let files: Vec<(&str, &[u8])> = again.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())).collect();
+                put_tree(&chain, bob, &files);
+            }
+            23 => b.cp("/d07".into(), "/copy".into()).get()?,
+            31 => b.mv("/".into(), "shared".into(), "/d07".into(), "big".into()).get()?,
+            _ => {}
+        }
+        assert!(steps < 8000);
     }
-    assert!(every_named_file_is_whole(&chain, "when nothing waits") >= 2);
-    assert_eq!(node(&other).unwrap().children.len(), 4);
-    assert_eq!(node(&big).unwrap().refs, 1, "bob's");
+    assert!(steps > 100, "{steps}");
+    everything_named_is_whole(&chain, "when nothing waits");
+    assert_eq!(rows::<Work, WorkTable>(&chain), 0);
+    assert_eq!(node(&chain, &other).unwrap().children, 4);
+    assert_eq!(node(&chain, &big).unwrap().refs, 1, "bob's");
+    assert!(entry_at(&chain, bob, "/d07/f007").is_some() && entry_at(&chain, bob, "/copy/f007").is_some(), "bob's folders are whole");
+    assert_eq!(entry_at(&chain, bob, "/d07/big").unwrap().cid, big);
+    every_count_is_exact(&chain, "when nothing waits");
     // Both read whole, chunk by chunk.
     for (cid, bytes) in [(&big, &big_bytes), (&other, &other_bytes)] {
         let list: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, &format!("/ipfs/{cid}?chunks=0"))?.body)?;
@@ -446,27 +715,39 @@ fn what_a_folder_names_is_stored_whole_whatever_is_released_around_it(chain: psi
         assert!(&assembled == bytes, "{cid}");
     }
 
-    // A node whose release HAS begun can be named by nothing: a link is
-    // refused, and so is making it again, until it is gone.
-    a.mkdir("/pile".into()).get()?;
-    for i in 0..205u32 {
-        put(&chain, alice, &format!("/pile/f{i:03}"), &(i + 1000).to_le_bytes(), "");
-    }
-    a.mv("/".into(), "again".into(), "/pile".into(), "zz-other".into()).get()?;
+    // A node whose release HAS begun can be named by nothing: a path, a
+    // folder and making it again are refused, until it is gone.
+    let pile: Vec<(String, Vec<u8>)> = (0..405u32).map(|i| (format!("f{i:03}"), (i + 1000).to_le_bytes().to_vec())).collect();
+    let mut files: Vec<(&str, &[u8])> = pile.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())).collect();
+    files.push(("zz-other", &other_bytes));
+    let held: Vec<String> = chain.open::<_, HoldTable>().get_index_pk().iter().map(|hold: Hold| Cid { codec: hold.codec, digest: hold.hash }.to_string()).collect();
+    b.unhold(held).get()?;
+    while b.collect(2000).get()? {}
+    every_count_is_exact(&chain, "bob let go of what he uploaded and did not use");
+    let pile_id = put_tree(&chain, alice, &files);
+    a.setPath("/pile".into(), pile_id.to_string()).get()?;
+    a.unpin("/again".into()).get()?;
     a.unpin("/pile".into()).get()?;
-    while !node(&other).is_some_and(|n| n.releasing) {
+    let mut steps = 0;
+    while !node(&chain, &other).is_some_and(|n| n.releasing) {
         a.collect(1).get()?;
-        every_named_file_is_whole(&chain, "towards the release of the node");
+        steps += 1;
+        if steps % 9 == 0 {
+            everything_named_is_whole(&chain, "towards the release of the node");
+        }
+        assert!(steps < 4000);
     }
-    assert!(refused(a.link("/late".into(), other.to_string(), "".into(), "".into())).contains("being released"));
+    everything_named_is_whole(&chain, "a node half released");
+    assert!(refused(a.setPath("/late".into(), other.to_string())).contains("being released"));
+    assert!(a.putFolder(vec![EntryIn { name: "late".into(), id: other.to_string() }]).trace.error_text().unwrap().contains("being released"));
     let (_, nodes) = core::build_tree(&other_bytes.chunks(CHUNK).map(|c| (core::sha256(c), c.len() as u32)).collect::<Vec<_>>());
     assert!(refused(a.mkNode(nodes[0].digest, 1, nodes[0].children.clone())).contains("being released"));
     assert!(entry_at(&chain, alice, "/late").is_none());
     while a.collect(50).get()? {}
-    assert!(node(&other).is_none());
+    assert!(node(&chain, &other).is_none());
     // Gone: it is stored again from its bytes, and named.
-    put(&chain, alice, "/late", &other_bytes, "");
-    every_named_file_is_whole(&chain, "stored again");
+    put(&chain, alice, "/late", &other_bytes);
+    every_count_is_exact(&chain, "stored again");
     // An id nothing names: not found. That is the only "not found" here.
     a.unpin("/late".into()).get()?;
     assert_eq!(chain.get(IPFS, &format!("/ipfs/{other}"))?.status, 404);
@@ -480,7 +761,7 @@ fn an_account_changes_only_its_own_files_and_is_told_when_they_change(chain: psi
     let b = Wrapper::push_from(&chain, bob);
     chain.finish_block();
     chain.take_events();
-    put(&chain, alice, "/note.txt", b"alice's", "text/plain");
+    put(&chain, alice, "/note.txt", b"alice's");
     chain.finish_block();
     let ui: Vec<_> = chain.take_events().into_iter().filter(|e| e.service == IPFS && e.kind == event_wire::Kind::Ui as u32).collect();
     assert_eq!(ui.len(), 1);
@@ -488,17 +769,106 @@ fn an_account_changes_only_its_own_files_and_is_told_when_they_change(chain: psi
     assert_eq!(audience, event_wire::Audience::of(&[alice.value]), "to alice and nobody else");
 
     // Every path is in the sender's own files: bob's actions do not reach alice's.
+    let alices = root_of(&chain, alice).unwrap();
     assert!(refused(b.unpin("/note.txt".into())).contains("nothing is at that path"));
     assert!(refused(b.mv("/".into(), "note.txt".into(), "/".into(), "taken.txt".into())).contains("nothing is at that path"));
     b.mkdir("/note.txt".into()).get()?;
-    let note = entry_at(&chain, alice, "/note.txt").unwrap();
-    assert_eq!((note.kind, note.size), (crate::FILE, 7));
+    // Bob may name alice's whole files as his own (an id is anyone's to name), and change HIS: hers are as they were.
+    b.setPath("/".into(), alices.to_string()).get()?;
+    b.unpin("/note.txt".into()).get()?;
+    assert_eq!(root_of(&chain, alice).unwrap(), alices);
+    assert_eq!((entry_at(&chain, alice, "/note.txt").unwrap().kind, chunk(&chain, b"alice's").unwrap().refs), (FILE, 1));
+    assert_eq!(root_of(&chain, bob).unwrap().to_string(), EMPTY_FOLDER);
     // Nor can bob let go of what alice holds.
     let held = store(&chain, alice, b"held by alice");
     b.unhold(vec![held.to_string()]).get()?;
     assert_eq!(chunk(&chain, b"held by alice").unwrap().refs, 1);
     a.unhold(vec![held.to_string()]).get()?;
     assert!(chunk(&chain, b"held by alice").is_none());
+    every_count_is_exact(&chain, "at the end");
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn a_site_is_switched_in_one_write_and_a_reader_sees_the_old_tree_or_the_new_never_a_mix(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let v1: Vec<(&str, &[u8])> = vec![("index.html", b"<p>one</p>"), ("app.js", b"one()"), ("css/a.css", b"p{color:red}"), ("img/logo.svg", b"<svg/>")];
+    let v2: Vec<(&str, &[u8])> = vec![("index.html", b"<p>two</p>"), ("app.js", b"two()"), ("css/a.css", b"p{color:blue}"), ("img/logo.svg", b"<svg/>"), ("new.html", b"<p>new</p>")];
+    let handles = |files: &[(&str, &[u8])]| -> BTreeMap<String, String> { files.iter().map(|(path, bytes)| (path.to_string(), core::handle_of(bytes).to_string())).collect() };
+    let (one, two) = (handles(&v1), handles(&v2));
+
+    // What a reader sees of the site in one block: the version, and under
+    // it every file of exactly one of the two trees.
+    let seen = std::cell::RefCell::new(Vec::new());
+    let look = |when: &str| {
+        chain.finish_block();
+        let site = r_ipfs::Wrapper::push(&chain).resolve(alice, "site".into(), "".into()).get().unwrap().unwrap();
+        let mut files = BTreeMap::new();
+        for path in two.keys() {
+            if let Some(found) = r_ipfs::Wrapper::push(&chain).resolve(alice, "site".into(), path.clone()).get().unwrap() {
+                assert_eq!(found.version, site.version, "{when}: one answer, one version");
+                files.insert(path.clone(), found.handle);
+            }
+        }
+        assert!(files == one || files == two, "{when}: the site is a mix of two versions: {files:?}");
+        seen.borrow_mut().push((site.version.clone(), files == two));
+        site.version
+    };
+
+    let id1 = put_tree(&chain, alice, &v1);
+    a.mkdir("/site".into()).get()?;
+    a.setPath("/site".into(), id1.to_string()).get()?;
+    assert_eq!(look("version one published"), id1.to_string());
+
+    // Version two is uploaded over many transactions: every file, every
+    // folder from the bottom up. The site is version one all the while.
+    let mut list = Vec::new();
+    for (path, bytes) in &v2 {
+        let cid = store(&chain, alice, bytes);
+        list.push((path.to_string(), cid, bytes.len() as u64));
+        assert_eq!(look("while version two's files are sent"), id1.to_string());
+    }
+    let folders = core::build_folders(&list, &[]).unwrap();
+    let id2 = folders.last().unwrap().cid;
+    for spec in &folders {
+        put_specs(&chain, alice, std::slice::from_ref(spec));
+        assert_eq!(look("while version two's folders are put"), id1.to_string());
+    }
+    every_count_is_exact(&chain, "version two stored beside version one");
+    // What the two have in common is stored once: the logo and its folder.
+    assert_eq!(chunk(&chain, b"<svg/>").unwrap().refs, 1);
+    let img = entry_at(&chain, alice, "/site/img").unwrap().cid;
+    assert_eq!(folder(&chain, &img).unwrap().refs, 2, "both versions name the one img folder");
+
+    // Version one is kept under another name (a copy is free), and the
+    // site is switched: one action, one small row and the top folder.
+    a.cp("/site".into(), "/site-v1".into()).get()?;
+    assert_eq!(look("version one kept under another name"), id1.to_string());
+    a.setPath("/site".into(), id2.to_string()).get()?;
+    assert_eq!(look("switched"), id2.to_string());
+    assert_eq!(seen.borrow().iter().filter(|(_, new)| *new).count(), 1, "only after the switch");
+    // A page loaded before the switch still finds its files: by the old version's id.
+    let old = chain.get(IPFS, &format!("/ipfs/{id1}/app.js"))?;
+    assert_eq!((old.status, body(&old).as_str(), old.contentType.as_str()), (200, "one()", "text/javascript"));
+    assert!(header(&old, "Cache-Control").contains("immutable"));
+    let new = chain.get(IPFS, "/@alice/site/app.js")?;
+    assert_eq!((body(&new).as_str(), header(&new, "Cache-Control").as_str()), ("two()", "no-cache"));
+    every_count_is_exact(&chain, "switched");
+
+    // Rolled back by the same write; and forward again.
+    a.setPath("/site".into(), id1.to_string()).get()?;
+    assert_eq!(look("rolled back"), id1.to_string());
+    assert!(refused(a.setPath("/site".into(), id2.to_string())).contains("not stored"), "version two was not kept: it was released when the site let go of it");
+    every_count_is_exact(&chain, "rolled back");
+    // The whole of an account's files can be switched the same way.
+    let whole = put_tree(&chain, alice, &[("site/index.html", b"<p>three</p>")]);
+    a.setPath("/".into(), whole.to_string()).get()?;
+    assert_eq!(root_of(&chain, alice), Some(whole));
+    assert!(entry_at(&chain, alice, "/site-v1").is_none());
+    while a.collect(2000).get()? {}
+    every_count_is_exact(&chain, "the whole files switched");
+    assert_eq!((rows::<Chunk, ChunkTable>(&chain), rows::<Folder, FolderTable>(&chain)), (1, 2));
     Ok(())
 }
 
@@ -507,11 +877,12 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
     let (alice, _) = people(&chain);
     let a = Wrapper::push_from(&chain, alice);
     a.mkdir("/site".into()).get()?;
-    let page = put(&chain, alice, "/site/index.html", b"<p>hi</p>", "text/html");
+    let page = put(&chain, alice, "/site/index.html", b"<p>hi</p>");
     let big_bytes = core::pattern(CHUNK + 1);
-    let big = put(&chain, alice, "/site/big.bin", &big_bytes, "application/octet-stream");
+    let big = put(&chain, alice, "/site/big.bin", &big_bytes);
     a.mkdir("/site/img".into()).get()?;
     chain.finish_block();
+    let site = entry_at(&chain, alice, "/site").unwrap().cid;
 
     // By id: one chunk is answered whole, the id is its cache tag, and it cannot act as this app.
     let reply = chain.get(IPFS, &format!("/ipfs/{page}"))?;
@@ -520,10 +891,15 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
     assert!(header(&reply, "Cache-Control").contains("immutable"));
     assert!(header(&reply, "Content-Security-Policy").starts_with("sandbox"));
     assert_eq!(reply.contentType, "application/octet-stream");
-    // By name: with its type.
+    // By name: with the type the end of its name says.
     let reply = chain.get(IPFS, "/@alice/site/index.html")?;
     assert_eq!((reply.status, reply.contentType.as_str(), body(&reply).as_str()), (200, "text/html", "<p>hi</p>"));
     assert_eq!(header(&reply, "ETag"), format!("\"{page}\""));
+    // By a folder's id and a path under it.
+    let reply = chain.get(IPFS, &format!("/ipfs/{site}/index.html"))?;
+    assert_eq!((reply.status, reply.contentType.as_str(), body(&reply).as_str()), (200, "text/html", "<p>hi</p>"));
+    assert_eq!(chain.get(IPFS, &format!("/ipfs/{site}/nothing"))?.status, 404);
+    assert_eq!(chain.get(IPFS, &format!("/ipfs/{page}/index.html"))?.status, 404);
 
     // More than one chunk: 501 naming the node feature, and where the chunks are.
     for target in [format!("/ipfs/{big}"), "/@alice/site/big.bin".to_string()] {
@@ -546,55 +922,67 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
     assert_eq!(assembled, big_bytes);
 
     // Not found is an ordinary, typed answer.
-    for target in ["/@alice/site/nothing.html", "/@alice/nowhere/x", "/@carol/", &format!("/ipfs/{}", Cid::of_chunk(b"never stored"))] {
+    for target in ["/@alice/site/nothing.html", "/@alice/nowhere/x", "/@alice/site/index.html/x", "/@carol/", &format!("/ipfs/{}", Cid::of_chunk(b"never stored"))] {
         let reply = chain.get(IPFS, target)?;
         assert_eq!((reply.status, body(&reply).as_str()), (404, r#"{"error":"not-found"}"#), "{target}");
     }
     assert_eq!(chain.get(IPFS, "/ipfs/nonsense")?.status, 400);
 
-    // A folder's listing, a page at a time.
+    // A folder's listing, a page at a time, in the order of the names; with the folder's id.
     let listing: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, "/@alice/site?first=2")?.body)?;
     let names: Vec<&str> = listing["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
-    assert_eq!((names, listing["hasNextPage"].as_bool(), listing["endCursor"].as_str()), (vec!["big.bin", "img"], Some(true), Some("img")));
-    let rest: serde_json::Value = chain.graphql(IPFS, r#"query { folder(account: "alice", path: "/site", first: 2, after: "img") { hash hasNextPage entries { name kind size contentType handle } } }"#)?;
+    assert_eq!((names, listing["hasNextPage"].as_bool(), listing["endCursor"].as_str(), listing["count"].as_u64()), (vec!["big.bin", "img"], Some(true), Some("img"), Some(3)));
+    assert_eq!((listing["id"].as_str(), listing["entries"][0]["size"].as_u64()), (Some(site.to_string().as_str()), Some(CHUNK as u64 + 1)));
+    assert_eq!((listing["entries"][1]["kind"].as_str(), listing["entries"][1]["handle"].as_str()), (Some("folder"), Some(EMPTY_FOLDER)));
+    let rest: serde_json::Value = chain.graphql(IPFS, r#"query { folder(account: "alice", path: "/site", first: 2, after: "img") { id count hasNextPage entries { name kind size contentType handle } } }"#)?;
     let entry = &rest["data"]["folder"]["entries"][0];
     assert_eq!((entry["name"].as_str(), entry["kind"].as_str(), entry["size"].as_u64(), entry["contentType"].as_str()), (Some("index.html"), Some("file"), Some(9), Some("text/html")));
     assert_eq!(entry["handle"], page.to_string());
-    assert_eq!(rest["data"]["folder"]["hasNextPage"], false);
-    let site = entry_at(&chain, alice, "/site").unwrap().child;
-    let folder = chain.open::<_, FolderTable>().get_index_pk().get(&site).unwrap();
-    assert_eq!(rest["data"]["folder"]["hash"], core::hex(&core::folder_hash(folder.count, &folder.sum)));
-    let none: serde_json::Value = chain.graphql(IPFS, r#"query { folder(account: "alice", path: "/nothing") { hash } }"#)?;
+    assert_eq!((rest["data"]["folder"]["hasNextPage"].as_bool(), rest["data"]["folder"]["id"].as_str()), (Some(false), Some(site.to_string().as_str())));
+    // `after` a name that is not there starts at the next one.
+    let from: serde_json::Value = chain.graphql(IPFS, r#"query { folder(account: "alice", path: "/site", after: "c") { entries { name } } }"#)?;
+    assert_eq!(from["data"]["folder"]["entries"][0]["name"], "img");
+    let none: serde_json::Value = chain.graphql(IPFS, r#"query { folder(account: "alice", path: "/nothing") { id } }"#)?;
     assert!(none["data"]["folder"].is_null());
 
-    // Which of these do you have.
+    // Which of these do you have, and what an entry for each would say.
     let never = Cid::of_chunk(b"never stored");
-    let have: serde_json::Value = chain.graphql(IPFS, &format!(r#"query {{ have(handles: ["{page}", "{never}", "{big}", "junk"]) }}"#))?;
-    assert_eq!(have["data"]["have"], serde_json::json!([true, false, true, false]));
+    let have: serde_json::Value = chain.graphql(IPFS, &format!(r#"query {{ have(handles: ["{page}", "{never}", "{big}", "junk", "{site}"]) stat(handles: ["{big}", "{site}", "{never}"]) {{ stored kind size tsize }} }}"#))?;
+    assert_eq!(have["data"]["have"], serde_json::json!([true, false, true, false, true]));
+    let stat = &have["data"]["stat"];
+    assert_eq!((stat[0]["kind"].as_str(), stat[0]["size"].as_u64(), stat[0]["tsize"].as_u64()), (Some("file"), Some(CHUNK as u64 + 1), Some(node(&chain, &big).unwrap().tsize)));
+    assert_eq!((stat[1]["kind"].as_str(), stat[1]["tsize"].as_u64(), stat[2]["stored"].as_bool()), (Some("folder"), Some(folder(&chain, &site).unwrap().tsize), Some(false)));
 
-    // The call the site server will make: (account, folder, path).
+    // The call the site server will make: (account, folder, path). Its
+    // answer says which version of the folder it is of: the folder's id.
     let found = r_ipfs::Wrapper::push(&chain).resolve(alice, "site".into(), "/index.html".into()).get()?.unwrap();
     assert_eq!((found.kind.as_str(), found.handle.clone(), found.size, found.content_type.as_str(), found.single_chunk), ("file", page.to_string(), 9, "text/html", true));
+    assert_eq!((found.version.clone(), found.root.clone()), (site.to_string(), root_of(&chain, alice).unwrap().to_string()));
     assert!(r_ipfs::Wrapper::push(&chain).resolve(alice, "site".into(), "/missing".into()).get()?.is_none());
+    assert!(r_ipfs::Wrapper::push(&chain).resolve(alice, "site/index.html".into(), "".into()).get()?.is_none(), "a file is not a folder to resolve under");
     assert_eq!(r_ipfs::Wrapper::push(&chain).resolve(alice, "site".into(), "img".into()).get()?.unwrap().kind, "folder");
-    // Every answer says which version of the folder it is of: the site folder's hash.
-    let site_hash = core::hex(&core::folder_hash(folder.count, &folder.sum));
-    assert_eq!(found.version, site_hash);
     let whole_site = r_ipfs::Wrapper::push(&chain).resolve(alice, "site".into(), "".into()).get()?.unwrap();
-    assert_eq!((whole_site.kind.as_str(), whole_site.hash.as_str(), whole_site.version.as_str()), ("folder", site_hash.as_str(), site_hash.as_str()));
-    assert_eq!(listing["hash"], site_hash);
-    assert_eq!(listing["entries"][1]["hash"].as_str().map(str::len), Some(64), "a child folder's hash is in the listing");
-    put(&chain, alice, "/site/img/dot.gif", b"GIF", "image/gif");
+    assert_eq!((whole_site.kind.as_str(), whole_site.handle.as_str(), whole_site.version.as_str()), ("folder", site.to_string().as_str(), site.to_string().as_str()));
+    let top = r_ipfs::Wrapper::push(&chain).resolve(alice, "".into(), "".into()).get()?.unwrap();
+    assert_eq!((top.kind.as_str(), top.handle.clone(), top.version.clone()), ("folder", top.root.clone(), top.root.clone()));
+    put(&chain, alice, "/site/img/dot.gif", b"GIF");
     let after = r_ipfs::Wrapper::push(&chain).resolve(alice, "site".into(), "/index.html".into()).get()?.unwrap();
     assert_eq!(after.handle, found.handle);
     assert_ne!(after.version, found.version, "a file changed two folders down: another version of the site");
+    assert_eq!(after.version, entry_at(&chain, alice, "/site").unwrap().cid.to_string());
 
-    // What an unpin would release: the entry, and what only it holds.
+    // What an unpin would release: the file's rows; nothing, where the
+    // folder that names it is named elsewhere too.
     let estimate: serde_json::Value = chain.graphql(IPFS, r#"query { unpinEstimate(account: "alice", path: "/site/big.bin") { bytes complete billed } price(bytes: 1000) { billed cost } }"#)?;
     let bytes = estimate["data"]["unpinEstimate"]["bytes"].as_u64().unwrap();
     assert!(bytes > CHUNK as u64 + 1 && bytes < CHUNK as u64 + 1025, "{bytes}");
     assert_eq!(estimate["data"]["unpinEstimate"]["complete"], true);
     assert_eq!(estimate["data"]["price"]["billed"], false, "this test chain does not bill");
+    let whole: serde_json::Value = chain.graphql(IPFS, r#"query { unpinEstimate(account: "alice", path: "/site") { bytes } }"#)?;
+    assert!(whole["data"]["unpinEstimate"]["bytes"].as_u64().unwrap() > bytes);
+    a.cp("/site".into(), "/kept".into()).get()?;
+    let shared: serde_json::Value = chain.graphql(IPFS, r#"query { unpinEstimate(account: "alice", path: "/site/big.bin") { bytes } }"#)?;
+    assert_eq!(shared["data"]["unpinEstimate"]["bytes"], 0, "the site folder has another name: it stays as it is");
     let none: serde_json::Value = chain.graphql(IPFS, r#"query { unpinEstimate(account: "alice", path: "/site/none") { bytes } }"#)?;
     assert!(none["data"]["unpinEstimate"].is_null());
     Ok(())

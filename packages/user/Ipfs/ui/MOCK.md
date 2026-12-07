@@ -45,14 +45,14 @@ Copy link · Copy link by content · Unpin**.
 
 | Element | What it calls |
 |---|---|
-| the page opening at `/@alice/site/` | `open_folder("alice", "/site")` → `Opened { found, mine, site, hash }` |
+| the page opening at `/@alice/site/` | `open_folder("alice", "/site")` → `Opened { found, mine, site, id }` |
 | the file list | `entries(page)`; listed again on the event `folder_changed` |
 | the folder tree, a folder opened in it | `open_folder(account, path)`; its children are that folder's `entries` of kind `folder` |
 | "● This folder is your website" and the `● live` mark | `Opened.site` (the folder is `site` or inside it); the link is `<account>.<network>` |
 | New folder | `make_folder(path)` |
 | a name edited in place (Rename) | `move_to(from, to)` with `to` in the same folder |
 | a row dragged onto a folder, or Move to… | `move_to(from, to)` with `to` in the other folder |
-| Make a copy | `copy_to(from, to)` |
+| Make a copy | `copy_to(from, to)`: free, whatever is in it (the same content under one more name) |
 | Download | `download_open(account, path)` → `Download { size, chunks }`, then `download_chunk(id, i)` for each, written to the file as they come; `download_close(id)` |
 | Copy link | no call: `ipfs.<network>/@alice/site/index.html` |
 | Copy link by content | no call: `ipfs.<network>/ipfs/<Entry.handle>` |
@@ -92,7 +92,8 @@ already has) and before anything is sent.
 | Element | What it calls |
 |---|---|
 | "Keep them" | the `tier` of `upload_begin`: "for pages and apps" is replicated (every node serves it; no contract reads it), "for contracts" is objective (dearer; needed for a service's code). Changing it asks the estimate again |
-| reading each file | `upload_begin(path, size, type, encoding, tier)` → id; `upload_hash(id, bytes)` in pieces, until `Upload.state` is `ready` |
+| reading each file | `upload_begin(path, size, tier)` → id; `upload_hash(id, bytes)` in pieces, until `Upload.state` is `ready` |
+| a whole folder dropped (a site) | each file `upload_begin("", size, tier)` (stored, in no folder yet) and sent as below; then `publish([{ path, handle }], "/site")`: the folders are built and sent, and the site switches in one step |
 | "New storage" and "Cost" | `estimate_upload([ids])` → `Cost { bytes, billed, amount }`; where `billed` is false the two cost lines are not shown |
 | "Already stored" | the files' sizes less `Cost.bytes` |
 | "replaces the one there" | the name is in `entries` |
@@ -162,6 +163,17 @@ row's menu is **Download · Copy link · Copy link by content**. Calls:
 A visitor who is not signed in sees any account's files exactly as in 4
 (what the node lets them reach), and is asked to sign in only for what
 changes files.
+
+## Limits the page has to say
+
+- A folder holds as many entries as fit a sum of 262,144 bytes over
+  (name + 36): about 6000 files with short names, 4700 with names of 20
+  bytes. One more is refused by the chain ("a folder is too large …
+  make folders inside it"); the page says so before sending, from the
+  names it is about to add.
+- A name is at most 255 bytes; a path at most 16 names.
+- The Type column is read from the end of the name; a file's type cannot
+  be set, and a file is stored as it is (no compressed upload).
 
 ## For the owner to decide
 

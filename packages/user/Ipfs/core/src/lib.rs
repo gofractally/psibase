@@ -13,14 +13,18 @@ pub const MAX_LINKS: usize = 174;
 /// The most chunks one `putChunks` action takes (and so one transaction
 /// of an upload): 2 MiB, half of a block's 4 MiB.
 pub const MAX_CHUNKS_PER_ACTION: usize = 2;
-/// The most bytes of a name in a folder.
-pub const NAME_MAX: usize = 96;
+/// The most bytes of a name in a folder (as most file systems have it).
+pub const NAME_MAX: usize = 255;
 /// The most names in a path.
 pub const MAX_DEPTH: usize = 16;
-/// The most entries one folder holds.
-pub const MAX_ENTRIES: u32 = 512;
-/// The most bytes of a content type or an encoding.
-pub const TYPE_MAX: usize = 127;
+/// A folder's bound: the sum, over its entries, of the bytes of the name
+/// and the 36 bytes of the child's id is at most this. One more and the
+/// IPFS tools store the directory in another form (sharded, a HAMT),
+/// whose id this store could not give; so it is refused.
+pub const MAX_FOLDER_WEIGHT: usize = 262_144;
+/// The most entries that bound allows (names of one byte): the bound of
+/// the stored map.
+pub const MAX_ENTRIES: usize = MAX_FOLDER_WEIGHT / (1 + Cid::BYTES);
 
 /// Where a chunk's bytes are kept. Everything else about it (its hash,
 /// size and count, the nodes and folders that name it) is objective
@@ -235,77 +239,279 @@ pub fn handle_of(bytes: &[u8]) -> Cid {
     build_tree(&chunks).0
 }
 
-// ---- the folder hash ----
+// ---- folders ----
 
-/// The bytes of a folder's running sum: 1024 numbers of 16 bits.
-pub const SUM_BYTES: usize = 2048;
+/// What an entry of a folder names.
+pub const FILE: u8 = 0;
+pub const FOLDER: u8 = 1;
 
-/// An entry's hash spread over 2048 bytes: block `i` (0..64) is
-/// `sha256(hash ‖ i as u32 LE)`.
-fn spread(hash: &Digest) -> [u8; SUM_BYTES] {
-    let mut out = [0u8; SUM_BYTES];
-    let mut input = [0u8; 36];
-    input[..32].copy_from_slice(hash);
-    for i in 0..SUM_BYTES / 32 {
-        input[32..].copy_from_slice(&(i as u32).to_le_bytes());
-        out[i * 32..(i + 1) * 32].copy_from_slice(&sha256(&input));
+/// One entry of a folder: a name, the content id of the file or folder
+/// it names, and the bytes of every block under that id, itself included
+/// (dag-pb `Tsize`: for a file of one chunk, the file's size).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub cid: Cid,
+    pub tsize: u64,
+    /// `FILE` or `FOLDER`. Not in the IPFS form: there it is read from
+    /// the child. It is a fact about the child, so it is true for
+    /// everyone who holds the folder.
+    pub kind: u8,
+}
+
+/// The bytes of a UnixFS directory node over `entries` (which are in the
+/// order of their names' bytes), as kubo and the JS importer write them:
+/// each link (`Hash`, `Name`, `Tsize`), then the UnixFS data (type
+/// Directory). A folder's content id is the hash of these bytes.
+pub fn folder_node(entries: &[Entry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(entries.iter().map(|e| e.name.len() + 56).sum::<usize>() + 4);
+    for entry in entries {
+        let mut body = Vec::with_capacity(entry.name.len() + 52);
+        body.extend_from_slice(&[0x0a, 36]);
+        body.extend_from_slice(&entry.cid.to_bytes());
+        body.push(0x12);
+        varint(&mut body, entry.name.len() as u64);
+        body.extend_from_slice(entry.name.as_bytes());
+        body.push(0x18);
+        varint(&mut body, entry.tsize);
+        out.push(0x12);
+        varint(&mut out, body.len() as u64);
+        out.extend_from_slice(&body);
     }
+    out.extend_from_slice(&[0x0a, 0x02, 0x08, 0x01]);
     out
 }
 
-/// Adds (`add`) or takes out an entry's hash: each of the 1024 16-bit
-/// little-endian numbers is added or subtracted, wrapping.
-pub fn sum_apply(sum: &mut [u8], entry: &Digest, add: bool) {
-    assert_eq!(sum.len(), SUM_BYTES);
-    let spread = spread(entry);
-    for i in 0..SUM_BYTES / 2 {
-        let a = u16::from_le_bytes([sum[2 * i], sum[2 * i + 1]]);
-        let b = u16::from_le_bytes([spread[2 * i], spread[2 * i + 1]]);
-        let c = if add { a.wrapping_add(b) } else { a.wrapping_sub(b) };
-        sum[2 * i..2 * i + 2].copy_from_slice(&c.to_le_bytes());
+/// A folder's content id, and the bytes of every block under it, itself
+/// included: what a link to it says.
+pub fn folder_id(entries: &[Entry]) -> (Cid, u64) {
+    let bytes = folder_node(entries);
+    (Cid::node(sha256(&bytes)), bytes.len() as u64 + entries.iter().map(|e| e.tsize).sum::<u64>())
+}
+
+/// What the tools count to decide that a directory is too large to be one
+/// node: for each entry, the bytes of its name and of its child's id.
+pub fn folder_weight(entries: &[Entry]) -> usize {
+    entries.iter().map(|e| e.name.len() + Cid::BYTES).sum()
+}
+
+/// Puts entries in a folder's order: the bytes of their names, ascending.
+pub fn sort_entries(entries: &mut [Entry]) {
+    entries.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+}
+
+/// Why these entries, in order, cannot be a folder; none: they can.
+pub fn folder_fault(entries: &[Entry]) -> Option<&'static str> {
+    if folder_weight(entries) > MAX_FOLDER_WEIGHT {
+        return Some("a folder is too large: its names and 36 bytes for each entry come to more than 262144 bytes (make folders inside it)");
+    }
+    for (i, entry) in entries.iter().enumerate() {
+        if let Some(fault) = name_fault(&entry.name) {
+            return Some(fault);
+        }
+        if i > 0 && entries[i - 1].name.as_bytes() >= entry.name.as_bytes() {
+            return Some("a name is in a folder once");
+        }
+        if entry.kind != FILE && entry.kind != FOLDER {
+            return Some("an entry is a file or a folder");
+        }
+    }
+    None
+}
+
+/// An entry as a folder's stored form has it, under its name: 45 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView)]
+#[psio(definition_will_not_change)]
+pub struct Stored {
+    /// The 36 bytes of the child's content id.
+    pub id: [u8; 36],
+    /// The link's `Tsize`.
+    pub size: u64,
+    /// `FILE` or `FOLDER`.
+    pub kind: u8,
+}
+
+/// A folder as it is stored (PSSZ): a map from name to entry, in the order
+/// of the names' bytes, and nothing else. No room is declared for later
+/// fields. The bound on the number of entries is what [`MAX_FOLDER_WEIGHT`]
+/// allows names of one byte.
+pub type StoredFolder = psio::pssz::BoundedMap<psio::pssz::BoundedRawString<NAME_MAX>, Stored, MAX_ENTRIES>;
+pub type FolderView<'a> = psio::PsszView<'a, StoredFolder, psio::Pssz>;
+
+/// The stored form of entries that are in order and pass [`folder_fault`].
+pub fn folder_pack(entries: &[Entry]) -> Vec<u8> {
+    let mut map = StoredFolder::default();
+    for entry in entries {
+        map.0.insert(psio::pssz::BoundedRawString(entry.name.as_bytes().to_vec()), Stored { id: entry.cid.to_bytes(), size: entry.tsize, kind: entry.kind });
+    }
+    psio::to_pssz(&map)
+}
+
+/// A view of a stored folder: nothing is decoded until it is asked for.
+/// The bytes are the store's own row (written by `folder_pack`).
+pub fn folder_view(bytes: &[u8]) -> FolderView<'_> {
+    psio::PsszView::trusted(bytes)
+}
+
+/// Entry `i` of a stored folder, in the order of the names.
+pub fn entry_at(view: &FolderView<'_>, i: usize) -> Entry {
+    let row = view.get(i);
+    let name = String::from_utf8_lossy(row.key().bytes()).into_owned();
+    let value = row.value();
+    let id = value.field::<0>();
+    Entry { name, cid: Cid::from_bytes(id.bytes()).expect("a stored folder's entry is a content id"), tsize: value.field::<1>().get(), kind: value.field::<2>().get() }
+}
+
+/// The first entry whose name is not before `name`: a binary search over
+/// the view; only the names it compares are looked at.
+// TO BE REPLACED by psio's own `lower_bound` on the map view (psio
+// fe1b43a, `pssz_assoc_lookup!`) when psibase's pin of psio has it.
+pub fn lower_bound(view: &FolderView<'_>, name: &str) -> usize {
+    let (mut low, mut high) = (0, view.len());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if view.get(middle).key().bytes() < name.as_bytes() {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
+/// The index of the entry named `name`, by binary search over the view.
+// TO BE REPLACED by psio's own `find` on the map view (same signature:
+// name -> Option<index>), as `lower_bound` above: `view.find(name)`.
+pub fn find(view: &FolderView<'_>, name: &str) -> Option<usize> {
+    let at = lower_bound(view, name);
+    (at < view.len() && view.get(at).key().bytes() == name.as_bytes()).then_some(at)
+}
+
+/// Every entry of a stored folder.
+pub fn folder_unpack(bytes: &[u8]) -> Vec<Entry> {
+    let view = folder_view(bytes);
+    (0..view.len()).map(|i| entry_at(&view, i)).collect()
+}
+
+/// The content type a file is served with: from the end of its name, by a
+/// small fixed table (as an IPFS gateway does, and as `x-ipfs` does: its
+/// table, and more). A name the table does not know is bytes.
+pub fn content_type_of(name: &str) -> &'static str {
+    let extension = match name.rsplit_once('.') {
+        Some((_, extension)) => extension.to_ascii_lowercase(),
+        None => return "application/octet-stream",
+    };
+    match extension.as_str() {
+        "html" | "htm" => "text/html",
+        "js" | "mjs" => "text/javascript",
+        "css" => "text/css",
+        "json" | "map" => "application/json",
+        "wasm" => "application/wasm",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "xml" => "application/xml",
+        "pdf" => "application/pdf",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
+        "wav" => "audio/wav",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
     }
 }
 
-fn field(out: &mut Vec<u8>, bytes: &[u8]) {
-    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
-    out.extend_from_slice(bytes);
+/// What a link to a file of these chunks says: its handle, and the bytes
+/// of every block of it (`Tsize`).
+pub fn file_link(chunks: &[(Digest, u32)]) -> (Cid, u64) {
+    let (root, nodes) = build_tree(chunks);
+    (root, nodes.last().map_or(chunks[0].1 as u64, |node| node.tsize))
 }
 
-/// The hash of a file's entry in a folder.
-pub fn file_entry_hash(name: &str, handle: &Cid, size: u64, content_type: &str, encoding: &str) -> Digest {
-    let mut bytes = b"psibase-ipfs-entry-v1\0".to_vec();
-    bytes.push(0);
-    field(&mut bytes, name.as_bytes());
-    bytes.extend_from_slice(&handle.to_bytes());
-    bytes.extend_from_slice(&size.to_le_bytes());
-    field(&mut bytes, content_type.as_bytes());
-    field(&mut bytes, encoding.as_bytes());
-    sha256(&bytes)
+/// A folder to be stored: its id, what a link to it says, its entries in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderSpec {
+    pub cid: Cid,
+    pub tsize: u64,
+    pub entries: Vec<Entry>,
 }
 
-/// The hash of a folder's entry in its parent: it commits to the child
-/// folder's own hash, so a folder's hash commits to everything beneath it.
-pub fn folder_entry_hash(name: &str, child: &Digest) -> Digest {
-    let mut bytes = b"psibase-ipfs-entry-v1\0".to_vec();
-    bytes.push(1);
-    field(&mut bytes, name.as_bytes());
-    bytes.extend_from_slice(child);
-    sha256(&bytes)
+#[derive(Default)]
+struct Tree {
+    files: std::collections::BTreeMap<String, (Cid, u64)>,
+    folders: std::collections::BTreeMap<String, Tree>,
 }
 
-/// A folder's hash, from the number of its entries and its running sum.
-pub fn folder_hash(count: u32, sum: &[u8]) -> Digest {
-    assert_eq!(sum.len(), SUM_BYTES);
-    let mut bytes = b"psibase-ipfs-folder-v1\0".to_vec();
-    bytes.extend_from_slice(&count.to_le_bytes());
-    bytes.extend_from_slice(sum);
-    sha256(&bytes)
+impl Tree {
+    fn folder(&mut self, names: &[&str]) -> Result<&mut Tree, &'static str> {
+        let mut at = self;
+        for name in names {
+            if at.files.contains_key(*name) {
+                return Err("a name is a file and a folder");
+            }
+            at = at.folders.entry(name.to_string()).or_default();
+        }
+        Ok(at)
+    }
+
+    fn build(&self, out: &mut Vec<FolderSpec>) -> Result<(Cid, u64), &'static str> {
+        let mut entries: Vec<Entry> = self.files.iter().map(|(name, (cid, tsize))| Entry { name: name.clone(), cid: *cid, tsize: *tsize, kind: FILE }).collect();
+        for (name, tree) in &self.folders {
+            let (cid, tsize) = tree.build(out)?;
+            entries.push(Entry { name: name.clone(), cid, tsize, kind: FOLDER });
+        }
+        sort_entries(&mut entries);
+        if let Some(fault) = folder_fault(&entries) {
+            return Err(fault);
+        }
+        let (cid, tsize) = folder_id(&entries);
+        if !out.iter().any(|folder| folder.cid == cid) {
+            out.push(FolderSpec { cid, tsize, entries });
+        }
+        Ok((cid, tsize))
+    }
+}
+
+/// The folders of a whole tree, built where it is (a client, before a
+/// byte of them is sent): `files` are (path, handle, `Tsize`), `empty`
+/// the paths of folders to make though nothing is in them. Each folder is
+/// there once, every folder after the folders it names; the last is the
+/// tree's top.
+pub fn build_folders(files: &[(String, Cid, u64)], empty: &[String]) -> Result<Vec<FolderSpec>, &'static str> {
+    let mut top = Tree::default();
+    for path in empty {
+        top.folder(&split_path(path)?)?;
+    }
+    for (path, cid, tsize) in files {
+        let names = split_path(path)?;
+        let Some((name, above)) = names.split_last() else { return Err("a file needs a name") };
+        let folder = top.folder(above)?;
+        if folder.folders.contains_key(*name) {
+            return Err("a name is a file and a folder");
+        }
+        folder.files.insert(name.to_string(), (*cid, *tsize));
+    }
+    let mut out = Vec::new();
+    top.build(&mut out)?;
+    Ok(out)
 }
 
 /// Why a name cannot be in a folder; none: it can.
 pub fn name_fault(name: &str) -> Option<&'static str> {
     if name.is_empty() || name.len() > NAME_MAX {
-        return Some("a name is 1 to 96 bytes");
+        return Some("a name is 1 to 255 bytes");
     }
     if name == "." || name == ".." {
         return Some("a name is not . or ..");
@@ -395,22 +601,106 @@ mod tests {
         assert_eq!(nodes[2].size, 175 * CHUNK as u64);
     }
 
+    fn link_of(size: usize) -> (Cid, u64) {
+        let bytes = pattern(size);
+        let chunks: Vec<(Digest, u32)> = if bytes.is_empty() { vec![(sha256(&[]), 0)] } else { bytes.chunks(CHUNK).map(|c| (sha256(c), c.len() as u32)).collect() };
+        file_link(&chunks)
+    }
+
+    /// The files and empty folders of a case of `vectors/folders.json`.
+    pub fn case_tree(case: &serde_json::Value) -> (Vec<(String, Cid, u64)>, Vec<String>) {
+        let mut files = Vec::new();
+        if let Some(repeat) = case.get("repeat") {
+            let one = link_of(1);
+            for i in 0..repeat["count"].as_u64().unwrap() {
+                files.push((format!("f{i:06}"), one.0, one.1));
+            }
+            files.push(("z".repeat(repeat["last"].as_u64().unwrap() as usize), one.0, one.1));
+            return (files, Vec::new());
+        }
+        for file in case["files"].as_array().unwrap() {
+            let (cid, tsize) = link_of(file[1].as_u64().unwrap() as usize);
+            files.push((file[0].as_str().unwrap().to_string(), cid, tsize));
+        }
+        (files, case["folders"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect())
+    }
+
     #[test]
-    fn a_folder_sum_does_not_depend_on_the_order_and_taking_out_undoes_adding() {
-        let a = file_entry_hash("a.txt", &Cid::of_chunk(b"a"), 1, "text/plain", "");
-        let b = folder_entry_hash("b", &folder_hash(0, &[0; SUM_BYTES]));
-        let (mut one, mut two) = (vec![0u8; SUM_BYTES], vec![0u8; SUM_BYTES]);
-        sum_apply(&mut one, &a, true);
-        sum_apply(&mut one, &b, true);
-        sum_apply(&mut two, &b, true);
-        sum_apply(&mut two, &a, true);
-        assert_eq!(one, two);
-        assert_ne!(folder_hash(2, &one), folder_hash(0, &[0; SUM_BYTES]));
-        sum_apply(&mut one, &a, false);
-        sum_apply(&mut one, &b, false);
-        assert_eq!(one, vec![0u8; SUM_BYTES]);
-        // The same name with another type is another entry.
-        assert_ne!(a, file_entry_hash("a.txt", &Cid::of_chunk(b"a"), 1, "text/html", ""));
+    fn a_folders_id_is_the_content_id_the_ipfs_tools_compute() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!("../../vectors/folders.json")).unwrap();
+        let cases = vectors["folders"].as_array().unwrap();
+        assert_eq!(cases.len(), 6);
+        for case in cases {
+            let (files, empty) = case_tree(case);
+            let name = case["name"].as_str().unwrap();
+            if case.get("refused").is_some() {
+                // One byte more than the bound: the tools make a sharded
+                // directory (their id is not the one node's), and it is refused here.
+                assert!(build_folders(&files, &empty).unwrap_err().contains("too large"), "{name}");
+                let mut entries: Vec<Entry> = files.iter().map(|(name, cid, tsize)| Entry { name: name.clone(), cid: *cid, tsize: *tsize, kind: FILE }).collect();
+                sort_entries(&mut entries);
+                assert_eq!(folder_weight(&entries), MAX_FOLDER_WEIGHT + 1);
+                assert_ne!(folder_id(&entries).0.to_string(), case["cid"].as_str().unwrap(), "{name}");
+                continue;
+            }
+            let folders = build_folders(&files, &empty).unwrap();
+            let top = folders.last().unwrap();
+            assert_eq!(top.cid.to_string(), case["cid"].as_str().unwrap(), "{name}");
+            // Byte for byte the block kubo stores (which is what x-ipfs keeps under the same id).
+            if let Some(block) = case.get("block") {
+                assert_eq!(hex(&folder_node(&top.entries)), block.as_str().unwrap(), "{name}");
+            }
+            // The stored form gives the same entries back, in the same order, and so the same id.
+            for folder in &folders {
+                let stored = folder_pack(&folder.entries);
+                assert_eq!(folder_unpack(&stored), folder.entries, "{name}");
+                assert_eq!(folder_id(&folder_unpack(&stored)).0, folder.cid);
+                let view = folder_view(&stored);
+                for (i, entry) in folder.entries.iter().enumerate() {
+                    assert_eq!(find(&view, &entry.name), Some(i), "{name}: {}", entry.name);
+                }
+                assert_eq!(find(&view, "not there"), None);
+                assert_eq!(lower_bound(&view, ""), 0);
+                assert_eq!(lower_bound(&view, "\u{10ffff}\u{10ffff}"), folder.entries.len());
+            }
+            if case.get("repeat").is_some() {
+                assert_eq!(folder_weight(&top.entries), MAX_FOLDER_WEIGHT, "{name}");
+                println!("a folder at the bound: {} entries, {} bytes as dag-pb, {} bytes stored", top.entries.len(), folder_node(&top.entries).len(), folder_pack(&top.entries).len());
+            }
+        }
+        // The empty folder: the id every IPFS tool gives it.
+        assert_eq!(folder_id(&[]).0.to_string(), "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354");
+        assert_eq!(folder_node(&[]), [0x0a, 0x02, 0x08, 0x01]);
+    }
+
+    #[test]
+    fn a_folder_is_in_the_order_of_its_names_bytes_whatever_order_it_was_given_in() {
+        let x = Cid::of_chunk(b"x");
+        let names = ["b", "a", "B", "\u{e9}", "a.b", "ab", "a-b", "~", "_"];
+        let mut entries: Vec<Entry> = names.iter().map(|name| Entry { name: name.to_string(), cid: x, tsize: 1, kind: FILE }).collect();
+        // The stored map sorts by psio's key order of the name; the IPFS form by the name's bytes: the same order.
+        let stored = folder_unpack(&folder_pack(&entries));
+        sort_entries(&mut entries);
+        assert_eq!(stored, entries);
+        assert_eq!(entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["B", "_", "a", "a-b", "a.b", "ab", "b", "~", "\u{e9}"]);
+        assert!(folder_fault(&entries).is_none());
+        entries.swap(0, 1);
+        assert_eq!(folder_fault(&entries), Some("a name is in a folder once"));
+        // A prefix sorts before what it is a prefix of, in both orders.
+        let mut two = vec![Entry { name: "ab".into(), cid: x, tsize: 1, kind: FILE }, Entry { name: "a".into(), cid: x, tsize: 1, kind: FOLDER }];
+        assert_eq!(folder_unpack(&folder_pack(&two))[0].name, "a");
+        sort_entries(&mut two);
+        assert_eq!((two[0].name.as_str(), two[0].kind), ("a", FOLDER));
+        assert!(build_folders(&[("a/b".into(), x, 1), ("a".into(), x, 1)], &[]).is_err(), "a name is a file or a folder, not both");
+    }
+
+    #[test]
+    fn a_files_type_is_read_from_the_end_of_its_name() {
+        assert_eq!(content_type_of("index.html"), "text/html");
+        assert_eq!(content_type_of("APP.JS"), "text/javascript");
+        assert_eq!(content_type_of("client-plugin.wasm"), "application/wasm");
+        assert_eq!(content_type_of("a.tar.unknown"), "application/octet-stream");
+        assert_eq!(content_type_of("README"), "application/octet-stream");
     }
 
     #[test]
@@ -419,7 +709,7 @@ mod tests {
         assert!(split_path("/").unwrap().is_empty());
         assert!(split_path("/a/../b").is_err());
         assert!(split_path(&"/x".repeat(17)).is_err());
-        assert!(split_path(&format!("/{}", "n".repeat(97))).is_err());
+        assert!(split_path(&format!("/{}", "n".repeat(256))).is_err());
     }
 }
 
@@ -438,17 +728,23 @@ pub mod cost {
     pub fn chunk_row() -> u64 {
         43 + 45
     }
-    /// A node's row.
-    pub fn node_row(children: usize) -> u64 {
-        43 + 70 + 32 * children as u64
+    /// A node's two rows: its links, and its sizes and count.
+    pub fn node_rows(children: usize) -> u64 {
+        (42 + 4 + 32 * children as u64) + (43 + 60)
     }
-    /// A folder's row (its running sum is 2048 bytes).
-    pub fn folder_row() -> u64 {
-        19 + 40 + 2048
+    /// A folder's two rows: its stored form (`stored`: its bytes), and
+    /// its size and count.
+    pub fn folder_rows(stored: u64) -> u64 {
+        (42 + stored) + (43 + 53)
     }
-    /// An entry's row.
-    pub fn entry_row(name: usize, file: bool, types: usize) -> u64 {
-        (21 + name as u64) + 60 + name as u64 + if file { 36 } else { 0 } + types as u64
+    /// An account's row naming its top folder.
+    pub fn root_row() -> u64 {
+        19 + 40
+    }
+    /// What one more entry adds to its folder's stored form: its name,
+    /// its 45 bytes, and its place in the map (about 8).
+    pub fn entry(name: usize) -> u64 {
+        name as u64 + 45 + 8
     }
     /// An uploader's hold, written while an upload is in progress and
     /// removed when the file is in a folder.

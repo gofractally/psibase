@@ -12,7 +12,7 @@ pub use ipfs_client_api as api;
 
 mod node;
 
-use api::{events, state, ApiHandler, Cost, Download, Entry, Opened, Upload, Wanted};
+use api::{events, state, ApiHandler, Cost, Download, Entry, Opened, TreeFile, Upload, Wanted};
 use ipfs_core::{self as core, Cid, Digest, CHUNK, MAX_CHUNKS_PER_ACTION};
 use psibase::AccountNumber;
 use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Result, Table};
@@ -27,6 +27,12 @@ pub const MAX_PIECE: usize = 4 << 20;
 const WINDOW: usize = 64;
 /// The most `mkNode` actions in one transaction.
 const NODES_PER_TRANSACTION: usize = 16;
+/// The most `putFolder` actions in one transaction of a `publish`, and
+/// the most bytes of names and ids they carry together (a quarter of a block).
+const FOLDERS_PER_TRANSACTION: usize = 16;
+const FOLDER_BYTES_PER_TRANSACTION: usize = 1 << 20;
+/// The most files one `publish` takes.
+pub const MAX_PUBLISH: usize = 65_536;
 
 /// An entry of the open folder, keyed by its name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -151,12 +157,13 @@ async fn reload(at_least: Option<u32>) -> Result<Opened> {
     let mut entries = Vec::new();
     let mut after = String::new();
     let mut found = false;
-    // A folder holds at most 512 entries: three pages of 200.
-    for _ in 0..4 {
+    // A folder holds at most 7084 entries (and so few only with names
+    // of one byte): 36 pages of 200.
+    for _ in 0..36 {
         let page = node::folder(&opened.account, &opened.path, &after, at_least).await?;
         let Some(page) = page else { break };
         found = true;
-        opened.hash = page.hash;
+        opened.id = page.id;
         opened.block = page.block;
         entries.extend(page.entries);
         if !page.more {
@@ -231,10 +238,12 @@ async fn failed<T>(mut row: UploadRow, error: Error) -> Result<T> {
 }
 
 /// The bytes the store would newly hold for this upload: the chunks and
-/// nodes it does not have, and the file's entry.
+/// nodes it does not have, and the file's entry in its folder (the
+/// folders on its path are made anew and the old ones removed: what is
+/// added is the entry).
 async fn new_bytes(row: &UploadRow, chunks: &UploadChunks) -> Result<u64> {
     let list = chunks.list();
-    let mut bytes = core::cost::entry_row(row.upload.path.rsplit('/').next().unwrap_or("").len(), true, row.upload.content_type.len() + row.upload.encoding.len());
+    let mut bytes = core::cost::entry(row.upload.path.rsplit('/').next().unwrap_or("").len());
     let mut seen = std::collections::BTreeSet::new();
     for group in list.chunks(node::MAX_HAVE) {
         let have = node::have(&group.iter().map(|(hash, _)| Cid::raw(*hash)).collect::<Vec<_>>(), row.upload.tier).await?;
@@ -249,7 +258,7 @@ async fn new_bytes(row: &UploadRow, chunks: &UploadChunks) -> Result<u64> {
         let have = node::have(&group.iter().map(|n| Cid::node(n.digest)).collect::<Vec<_>>(), core::OBJECTIVE).await?;
         for (spec, have) in group.iter().zip(have) {
             if !have {
-                bytes += core::cost::node_row(spec.children.len());
+                bytes += core::cost::node_rows(spec.children.len());
             }
         }
     }
@@ -257,7 +266,7 @@ async fn new_bytes(row: &UploadRow, chunks: &UploadChunks) -> Result<u64> {
 }
 
 /// Every chunk is stored: makes the nodes the store lacks and puts the
-/// file in its folder.
+/// file at its path (or, with no path, leaves it held for a `publish`).
 async fn finish(mut row: UploadRow, chunks: &UploadChunks) -> Result<UploadRow> {
     let (root, nodes) = core::build_tree(&chunks.list());
     let mut missing = Vec::new();
@@ -265,14 +274,16 @@ async fn finish(mut row: UploadRow, chunks: &UploadChunks) -> Result<UploadRow> 
         let have = node::have(&group.iter().map(|n| Cid::node(n.digest)).collect::<Vec<_>>(), core::OBJECTIVE).await?;
         missing.extend(group.iter().zip(have).filter(|(_, have)| !have).map(|(spec, _)| spec.clone()));
     }
-    let link = ("link", psio::to_pssz(&(row.upload.path.clone(), root.to_string(), row.upload.content_type.clone(), row.upload.encoding.clone())));
     let mut groups: Vec<Vec<(&str, Vec<u8>)>> = missing
         .chunks(NODES_PER_TRANSACTION)
         .map(|group| group.iter().map(|spec| ("mkNode", psio::to_pssz(&(spec.digest, spec.depth, spec.children.clone())))).collect())
         .collect();
-    match groups.last_mut() {
-        Some(last) if last.len() < NODES_PER_TRANSACTION => last.push(link),
-        _ => groups.push(vec![link]),
+    if !row.upload.path.is_empty() {
+        let set = ("setPath", psio::to_pssz(&(row.upload.path.clone(), root.to_string())));
+        match groups.last_mut() {
+            Some(last) if last.len() < NODES_PER_TRANSACTION => last.push(set),
+            _ => groups.push(vec![set]),
+        }
     }
     for actions in groups {
         act(actions).await?;
@@ -289,7 +300,7 @@ async fn finish(mut row: UploadRow, chunks: &UploadChunks) -> Result<UploadRow> 
 
 /// Opens a file by its handle: its chunk list is read and checked
 /// against the handle before anything is handed out.
-async fn open_download(cid: Cid, content_type: String, encoding: String) -> Result<Option<Download>> {
+async fn open_download(cid: Cid, content_type: String) -> Result<Option<Download>> {
     let mut chunks: Vec<(Digest, u32)> = Vec::new();
     let mut page = 0;
     let size = loop {
@@ -305,7 +316,7 @@ async fn open_download(cid: Cid, content_type: String, encoding: String) -> Resu
     if chunks.is_empty() || !sizes_fit || core::build_tree(&chunks).0 != cid || chunks.iter().map(|(_, n)| *n as u64).sum::<u64>() != size {
         return Err(Error::new("the store's list of this file's chunks does not match the file's handle: nothing was downloaded"));
     }
-    let download = Download { id: new_id("download"), handle: cid.to_string(), size, chunks: chunks.len() as u32, content_type, encoding };
+    let download = Download { id: new_id("download"), handle: cid.to_string(), size, chunks: chunks.len() as u32, content_type };
     STATE.with(|s| s.borrow_mut().downloads.insert(download.id.clone(), Open { chunks }));
     Ok(Some(download))
 }
@@ -367,6 +378,67 @@ impl ApiHandler for Files {
         act(vec![("unpin", psio::to_pssz(&(clean(&path)?,)))]).await
     }
 
+    async fn publish(&self, files: Vec<TreeFile>, path: String) -> Result<String> {
+        own_view()?;
+        signed_in()?;
+        let path = clean(&path)?;
+        if files.len() > MAX_PUBLISH {
+            return Err(Error::new("at most 65536 files in one publish"));
+        }
+        // What an entry for each file says is the store's to say: asked
+        // for, 1024 at a time. A file that is not stored: nothing is sent.
+        let mut cids = Vec::with_capacity(files.len());
+        for file in &files {
+            cids.push(Cid::parse(&file.handle).ok_or_else(|| Error::new(format!("{}: not a content id", file.path)))?);
+        }
+        let mut list = Vec::with_capacity(files.len());
+        for (group, named) in cids.chunks(node::MAX_HAVE).zip(files.chunks(node::MAX_HAVE)) {
+            for ((cid, file), stat) in group.iter().zip(named).zip(node::stat(group).await?) {
+                if !stat.stored || stat.folder {
+                    return Err(Error::new(format!("{} is not a stored file: upload it first", file.path)));
+                }
+                list.push((file.path.clone(), *cid, stat.tsize));
+            }
+        }
+        // Every folder of the tree, built here; each one the store lacks
+        // is sent once, after the folders it names.
+        let folders = core::build_folders(&list, &[]).map_err(Error::new)?;
+        let top = folders.last().map(|folder| folder.cid).ok_or_else(|| Error::new("nothing to publish"))?;
+        let mut missing = Vec::new();
+        for group in folders.chunks(node::MAX_HAVE) {
+            let have = node::have(&group.iter().map(|folder| folder.cid).collect::<Vec<_>>(), core::OBJECTIVE).await?;
+            missing.extend(group.iter().zip(have).filter(|(_, have)| !have).map(|(folder, _)| folder));
+        }
+        let mut groups: Vec<Vec<(&str, Vec<u8>)>> = vec![Vec::new()];
+        let mut bytes = 0;
+        for folder in missing {
+            let entries: Vec<ipfs::EntryIn> = folder.entries.iter().map(|entry| ipfs::EntryIn { name: entry.name.clone(), id: entry.cid.to_string() }).collect();
+            let size = core::folder_weight(&folder.entries) + 32 * entries.len();
+            if !groups.last().unwrap().is_empty() && (groups.last().unwrap().len() >= FOLDERS_PER_TRANSACTION || bytes + size > FOLDER_BYTES_PER_TRANSACTION) {
+                groups.push(Vec::new());
+                bytes = 0;
+            }
+            bytes += size;
+            groups.last_mut().unwrap().push(("putFolder", psio::to_pssz(&(entries,))));
+        }
+        // The switch: the last action of the last transaction.
+        groups.last_mut().unwrap().push(("setPath", psio::to_pssz(&(path, top.to_string()))));
+        let last = groups.len() - 1;
+        let mut id = String::new();
+        for (i, actions) in groups.into_iter().enumerate() {
+            if i < last {
+                let mut transaction = host::transaction();
+                for (method, data) in actions {
+                    transaction.add(method, data);
+                }
+                transaction.submit().await?;
+            } else {
+                id = act(actions).await?;
+            }
+        }
+        Ok(id)
+    }
+
     async fn estimate_upload(&self, uploads: Vec<String>) -> Result<Cost> {
         own_view()?;
         let mut bytes = 0;
@@ -385,22 +457,20 @@ impl ApiHandler for Files {
         node::unpin_estimate(&user, &clean(&path)?).await
     }
 
-    async fn upload_begin(&self, path: String, size: u64, content_type: String, encoding: String, tier: u8) -> Result<String> {
+    async fn upload_begin(&self, path: String, size: u64, tier: u8) -> Result<String> {
         own_view()?;
         signed_in()?;
-        let path = clean(&path)?;
+        // No path: the file is stored and held, to be named by a `publish`.
+        let path = if path.is_empty() { path } else { clean(&path)? };
         if path == "/" {
             return Err(Error::new("a file needs a name"));
-        }
-        if content_type.len() > core::TYPE_MAX || encoding.len() > core::TYPE_MAX {
-            return Err(Error::new("a content type or encoding is at most 127 bytes"));
         }
         if tier != core::OBJECTIVE && tier != core::REPLICATED {
             return Err(Error::new("a file is kept objective (0) or replicated (1)"));
         }
         let id = new_id("upload");
         STATE.with(|s| s.borrow_mut().hashing.insert(id.clone(), Hashing::default()));
-        save(&UploadRow { upload: Upload { id: id.clone(), path, size, content_type, encoding, tier, state: state::HASHING.to_string(), ..Upload::default() }, next_chunk: 0 }).await?;
+        save(&UploadRow { upload: Upload { id: id.clone(), path, size, tier, state: state::HASHING.to_string(), ..Upload::default() }, next_chunk: 0 }).await?;
         Ok(id)
     }
 
@@ -569,13 +639,13 @@ impl ApiHandler for Files {
         let account = account_of(&account)?;
         let Some(found) = node::resolve(&account, &clean(&path)?).await? else { return Ok(None) };
         let Some(cid) = Cid::parse(&found.handle) else { return Ok(None) };
-        open_download(cid, found.content_type, found.encoding).await
+        open_download(cid, found.content_type).await
     }
 
     async fn download_open_id(&self, handle: String) -> Result<Option<Download>> {
         own_view()?;
         let Some(cid) = Cid::parse(&handle) else { return Err(Error::new("that is not a content id")) };
-        open_download(cid, String::new(), String::new()).await
+        open_download(cid, String::new()).await
     }
 
     async fn download_chunk(&self, id: String, index: u32) -> Result<Vec<u8>> {
