@@ -41,9 +41,9 @@ export const rootHost = (host: string = window.location.host) => host.split(".")
 export const siblingUrl = (app: string, path = "/", here: { protocol: string; host: string } = window.location) => `${here.protocol}//${app}.${rootHost(here.host)}${path}`;
 
 /** The supervisor's host-only frame, once it has said it is ready. */
-export const connect = (doc: Document = document, win: Window = window): Promise<Link> =>
+export const connect = (doc: Document = document, win: Window = window, here: { protocol: string; host: string } = win.location): Promise<Link> =>
     new Promise((resolve, reject) => {
-        const origin = new URL(siblingUrl("supervisor")).origin;
+        const origin = new URL(siblingUrl("supervisor", "/", here)).origin;
         const element = doc.createElement("iframe");
         element.src = `${origin}/host.html`;
         element.style.display = "none";
