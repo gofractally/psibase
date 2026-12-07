@@ -28,6 +28,7 @@ pub mod parking;
 pub mod parser;
 pub mod perf;
 pub mod ring;
+pub mod rows;
 pub mod run_pool;
 pub mod send_request;
 pub mod server;

@@ -136,6 +136,9 @@ pub struct Response {
     pub version: u8,
     pub headers: Fields,
     pub body: Vec<u8>,
+    /// The body is sent from rows of the state, after the head, and
+    /// `body` is empty (`rows.rs`).
+    pub rows: Option<crate::rows::RowsBody>,
     /// Whether the connection goes on after this response.
     pub keep_alive: bool,
     /// Whom the bytes of this reply are charged to, if not the connection
@@ -150,6 +153,7 @@ impl Response {
             version,
             headers: Fields::default(),
             body: Vec::new(),
+            rows: None,
             keep_alive: true,
             usage: Charged::default(),
         }
@@ -196,13 +200,22 @@ impl Response {
     }
 
     /// The bytes on the wire. `Content-Length` is the size of the body
-    /// (Beast `prepare_payload`), whatever a service said.
+    /// (Beast `prepare_payload`), whatever a service said. For a body
+    /// that is sent from rows: the head, with the length of what follows.
     pub fn serialize(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(256 + self.body.len());
         self.write_head(&mut out);
-        out.extend_from_slice(format!("Content-Length: {}\r\n\r\n", self.body.len()).as_bytes());
+        out.extend_from_slice(format!("Content-Length: {}\r\n\r\n", self.body_len()).as_bytes());
         out.extend_from_slice(&self.body);
         out
+    }
+
+    /// The bytes of the body as the client is told.
+    pub fn body_len(&self) -> u64 {
+        match &self.rows {
+            Some(rows) => rows.length,
+            None => self.body.len() as u64,
+        }
     }
 
     fn write_head(&self, out: &mut Vec<u8>) {
