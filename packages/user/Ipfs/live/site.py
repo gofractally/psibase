@@ -21,7 +21,10 @@ import base64, hashlib, json, os, struct, subprocess, sys, zlib
 BUILD, DIR, PORT = sys.argv[1], sys.argv[2], sys.argv[3]
 HOST, CA = os.environ['PSIBASE_HOST'], os.environ['PSIBASE_CA']
 HERE = os.path.dirname(os.path.abspath(__file__))
-SITE, NONE = 'sitedemo', 'nosite'
+# New names each run, so that it can be run again on the same chain.
+import random
+TAG = ''.join(random.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(6))
+SITE, NONE = f'site{TAG}', f'none{TAG}'
 failed = []
 count = 0
 
@@ -49,7 +52,9 @@ def push(sender, service, *actions):
 def http(account, target, method='GET', headers=()):
     """(status, content type, body bytes, {header: value}) from https://<account>.<host>:<port>, as any client gets it."""
     out, head = f'{DIR}/site-reply.bin', f'{DIR}/site-reply.head'
-    cmd = ['curl', '-sS', '--cacert', f'{CA}/ca.pem', '--resolve', f'{account}.{HOST}:{PORT}:127.0.0.1', '-o', out, '-D', head, f'https://{account}.{HOST}:{PORT}{target}']
+    if os.path.exists(out):
+        os.remove(out)
+    cmd = ['curl', '-sS', '-H', 'Accept-Encoding: identity', '--cacert', f'{CA}/ca.pem', '--resolve', f'{account}.{HOST}:{PORT}:127.0.0.1', '-o', out, '-D', head, f'https://{account}.{HOST}:{PORT}{target}']
     cmd += ['-I'] if method == 'HEAD' else ['-X', method]
     for h in headers:
         cmd += ['-H', h]
@@ -58,7 +63,7 @@ def http(account, target, method='GET', headers=()):
         return 0, '', run.stderr.encode(), {}
     lines = open(head).read().splitlines()
     got = {k.strip().lower(): v.strip() for k, v in (line.split(':', 1) for line in lines[1:] if ':' in line)}
-    return int(lines[0].split()[1]), got.get('content-type', ''), open(out, 'rb').read() if method != 'HEAD' else b'', got
+    return int(lines[0].split()[1]), got.get('content-type', ''), open(out, 'rb').read() if method != 'HEAD' and os.path.exists(out) else b'', got
 
 
 def handle(data):
@@ -169,7 +174,7 @@ status, _, body, headers = http(SITE, '/img/logo.png')
 check('gate on, no session: a file of the site is refused (401) and nothing of the site is said', status == 401 and 'psibase-site-version' not in headers, f'{status} {body[:60]}')
 status, _, _, headers = http(SITE, '/', headers=['Accept: text/html', 'Sec-Fetch-Mode: navigate', 'Sec-Fetch-Dest: document'])
 check('gate on, no session: a page load is sent to sign in', status == 302 and headers.get('location'), f'{status} {headers.get("location")}')
-push(SITE, 'http-server', ('setPublic', {'isPublic': True}))
+push(SITE, 'http', ('setPublic', {'isPublic': True}))
 status, kind, body, _ = http(SITE, '/img/logo.png')
 check('the account made its site public: the picture is 200 for a visitor with no session', (status, kind, body) == (200, 'image/png', FILES['img/logo.png'][0]), f'{status} {kind}')
 status, kind, body, _ = http(SITE, '/', headers=['Accept: text/html', 'Sec-Fetch-Mode: navigate', 'Sec-Fetch-Dest: document'])

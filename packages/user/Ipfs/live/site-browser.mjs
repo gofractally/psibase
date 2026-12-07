@@ -62,7 +62,7 @@ try {
         text: document.querySelector("main")?.innerText ?? "",
         shown: !document.querySelector("[data-files]")?.hidden,
     }));
-    check('an account with no site gets the "nothing here yet" page (404)', first.status() === 404 && said.text.includes("Nothing here yet"), `${first.status()}`);
+    check('an account with no site gets the "nothing here yet" page (404)', first.status() === 404 && said.text.toLowerCase().includes("nothing here yet"), `${first.status()}`);
     check(`its "publish one here" leads to https://ipfs.${root}/@${none}/site/`, said.href === `https://ipfs.${root}/@${none}/site/` && said.link === "publish one here", said.href);
     check('it says "Put an index.html in your site folder in Files and it is live at this address." and nothing of the Workshop',
         said.shown && said.text.replace(/\s+/g, " ").includes("Put an index.html in your site folder in Files and it is live at this address.") && !said.text.includes("Workshop"), said.text.replace(/\s+/g, " ").slice(0, 300));

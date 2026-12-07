@@ -32,7 +32,7 @@ sandboxed on purpose. This needs a chain whose `HttpServer`, `CommonApi` and
 it answers 404 at the website address until those three are installed again.
 With the identity gate on, a visitor who is not signed in is sent to sign
 in, unless the account made its site public (`setPublic(true)` on
-`http-server`).
+the `http` service).
 
 ## Fuel (billing is ON)
 
