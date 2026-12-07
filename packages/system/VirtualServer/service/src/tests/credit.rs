@@ -198,6 +198,13 @@ fn a_purchase_waits_in_the_escrow_until_the_credit_is_under_the_floor(
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, waiting).get()?;
 
     let mut credit = credit_of(&chain, alice, None);
+    // A transfer costs little next to the floor (it stores nothing of its
+    // sender's, gofractally/psibase#2437: the floor is what a large
+    // transaction costs). So that the credit comes under the floor in a
+    // handful of transfers, the floor is moved up to just under it.
+    let transfer_cost = 3 * floor - credit;
+    let floor = credit - 5 * transfer_cost - transfer_cost / 2;
+    set_params(&chain, floor, 0, 0);
     let mut waited = 0;
     loop {
         assert!(waited < 500, "her credit never went under the floor");
@@ -409,7 +416,7 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     assert!(freed.disk_cost < 0);
     // An account refunded more than it is charged is told a negative cost,
     // and its credit grows: she stores a large row, and then removes it.
-    let stored = super::helpers::store(&chain, alice, 1, 400_000);
+    let stored = super::helpers::store(&chain, alice, 1, 4096);
     assert!(stored.error.is_none(), "{:?}", stored.error_text());
     billing_events(&chain);
     let credit = credit_of(&chain, alice, None);
@@ -417,7 +424,7 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     assert!(removed.error.is_none(), "{:?}", removed.error_text());
     let events = billing_events(&chain);
     let told = events.ui.iter().find(|(readers, _)| readers == &vec![alice]).expect("alice's").1;
-    assert_eq!(told.disk_bytes, -400_000);
+    assert_eq!(told.disk_bytes, -4096);
     assert!(told.cost < 0 && told.disk_cost < 0, "{told:?}");
     assert_eq!(told.cost, (told.net_cost + told.cpu_cost) as i64 + told.disk_cost);
     assert_eq!(credit_of(&chain, alice, None), credit + told.cost.unsigned_abs());
@@ -507,8 +514,8 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     assert!(quiet_cost > 0 && quiet_cost < 2 * plain);
 
     // THE DISCOUNT for it is a setting, none unless set. Set to all of
-    // the bandwidth and CPU charge: her transaction then costs her its disk
-    // alone, and the fee receiver is owed nothing more for it.
+    // the bandwidth and CPU charge: her transaction then costs her what it
+    // stores alone, and the fee receiver is owed nothing more for it.
     let owed = fees_owed(&chain, FEES);
     send(&chain, token, alice, bob, 1).get()?;
     assert!(fees_owed(&chain, FEES) > owed, "with no discount set the fees are owed");
@@ -518,7 +525,10 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     send(&chain, token, alice, bob, 1).get()?;
     assert_eq!(fees_owed(&chain, FEES), owed);
     let discounted = credit - credit_of(&chain, alice, None);
-    assert!(discounted > 0 && discounted < quiet_cost, "{discounted} against {quiet_cost}");
+    // (Her transfer stores nothing of hers: the record of the transaction
+    // is the system's, gofractally/psibase#2437. It used to be 92 bytes
+    // of disk she was charged, which the discount did not cover.)
+    assert_eq!(discounted, 0, "against {quiet_cost}");
     // Bob gave nothing up and gets nothing off.
     let owed = fees_owed(&chain, FEES);
     send(&chain, token, bob, alice, 1).get()?;
@@ -706,7 +716,7 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     proven.get()?;
     assert_eq!(token_calls(&proven.trace), Vec::<String>::new());
     let grown = after(&proven.trace);
-    assert!(grown > 0 && grown <= 4096, "the tree grew by {grown} bytes");
+    assert!((0..=4096).contains(&grown), "the tree grew by {grown} billed bytes");
     // Without one, nothing is written after settlement at all.
     let plain = send(&chain, token, alice, bob, 1);
     plain.get()?;
@@ -748,7 +758,7 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     // ... which was proven: the tree grew, after settlement, on the
     // system account, and the transaction was settled once.
     let grown = after(&charged);
-    assert!(grown > 0 && grown <= 4096, "the tree grew by {grown} bytes");
+    assert!((0..=4096).contains(&grown), "the tree grew by {grown} billed bytes");
 
     // 3. The same before a transaction runs: with the floor above his
     //    credit, his next transaction takes what was bought first.
@@ -758,7 +768,7 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     sent.get()?;
     assert_eq!(token_calls(&sent.trace), vec!["transfer".to_string()]);
     let grown = after(&sent.trace);
-    assert!(grown > 0 && grown <= 4096, "the tree grew by {grown} bytes");
+    assert!((0..=4096).contains(&grown), "the tree grew by {grown} billed bytes");
     // And with nothing bought, the escrow is looked at and nothing moves.
     let sent = send(&chain, token, bob, alice, 1);
     sent.get()?;

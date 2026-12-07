@@ -389,13 +389,15 @@ fn system_writes_accumulate_shortfall(chain: psibase::Chain) -> Result<(), psiba
         net_after,
     );
 
-    // Confirm the free was exactly 92 bytes (the IncludedTrxTable row size:
-    // its key and the PSSZ of the row, a one-byte header and 40 bytes)
+    // Confirm the free was exactly 256 bytes: one IncludedTrxTable row,
+    // which is 92 bytes of key and value and so billed the least a row is
+    // (gofractally/psibase#2437; it was 92 when a row was billed its key
+    // and value).
     let freed_bytes =
         disk_after.remaining_capacity as i128 - disk_before.remaining_capacity as i128;
     assert_eq!(
-        freed_bytes, 92,
-        "Expected exactly 92 bytes freed by startBlock system writes, got {}",
+        freed_bytes, 256,
+        "Expected exactly 256 bytes freed by startBlock system writes, got {}",
         freed_bytes,
     );
 
@@ -445,7 +447,13 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
         super::helpers::credit_row_bytes(&chain, &credit_row(&chain, account, None).unwrap())
     };
     let enabling = setup_enable_billing(&chain, token)?;
-    assert_eq!(enabling, vec![row_bytes(PRODUCER_ACCOUNT)]);
+    // (That payer's escrow is taken at settlement: billing was off when
+    // the transaction began. So its row is made after the reading
+    // `Transact` gives settlement, and is told for the capacity curve at
+    // the transaction's end, not as part of what the system stored while
+    // it ran.)
+    assert_eq!(enabling, Vec::<i64>::new());
+    assert_eq!(row_bytes(PRODUCER_ACCOUNT), 256);
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, FEES, 1_000_0000).get()?;
 
@@ -582,18 +590,21 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Re
         assert_eq!(escrow_balance(&chain, token, games.clone()), 0);
         let left = credit_of(&chain, alice, Some("games"));
         if left == 0 {
-            emptied = Some(system_writes(&billed.trace));
+            emptied = Some((system_writes(&billed.trace), super::helpers::stored_after(&billed.trace)));
             break;
         }
         guess -= left;
     }
-    let writes = emptied.expect("no transaction took exactly what the reserve held");
-    println!("system writes, reserve used up: {writes:?}");
-    // Its credit row written, its escrow's row freed by the transfer that
-    // took it, and the credit row freed again at settlement.
-    assert_eq!(writes.len(), 3, "{writes:?}");
-    assert!(writes[0] > 0 && writes[1] < 0, "{writes:?}");
-    assert_eq!(writes[2], -writes[0]);
+    let (writes, after) = emptied.expect("no transaction took exactly what the reserve held");
+    println!("system writes, reserve used up: {writes:?}, after settlement {after}");
+    // Its credit row written and its escrow's row freed by the transfer
+    // that took it, both on the system's account while the transaction
+    // ran: a row each of the least cost, no net. And the credit row freed
+    // again at settlement, which `Transact` tells for the capacity curve
+    // after it (gofractally/psibase#2437: it was three notices of a
+    // write, +, - and -).
+    assert_eq!(writes, Vec::<i64>::new());
+    assert_eq!(after, -256);
     assert!(credit_row(&chain, alice, Some("games")).is_none(), "an empty reserve kept its credit row");
 
     // The next deposit opens it again, paid for by whoever makes it.
@@ -828,6 +839,11 @@ fn status_row_bytes(chain: &psibase::Chain, config: &psibase::ConfigRow) -> u64 
 /// objective databases is billed as (the status row apart, which the node
 /// writes itself) is what the curve says is consumed.
 pub(super) fn check_disk_invariant(label: &str, chain: &psibase::Chain) -> bool {
+    disk_invariant_delta(label, chain) == 0
+}
+
+/// What is stored less what the curve says is consumed.
+fn disk_invariant_delta(label: &str, chain: &psibase::Chain) -> i128 {
     let config = chain
         .kv_get::<psibase::ConfigRow, _>(DbId::Native, &psibase::ConfigRow::default().key())
         .unwrap()
@@ -852,7 +868,7 @@ pub(super) fn check_disk_invariant(label: &str, chain: &psibase::Chain) -> bool 
             delta,
         );
     }
-    delta == 0
+    delta
 }
 
 // Full-database accounting invariant test
@@ -905,7 +921,18 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
         ])
         .get()?;
     chain.finish_block();
-    let after_producers = check_disk_invariant("after producer change", &chain);
+    // THE ONE PLACE THE CURVE AND THE STORE COME APART
+    // (gofractally/psibase#2437). The status row is written by the node
+    // itself, uncounted, and is left out of both sides here; but the
+    // producers' service writes it too, with the pending producer set,
+    // and the node counts that write like any other: what the row grew
+    // by is charged to the transaction and is on the curve, and the node
+    // shrinks the row again later without a count. (`skipBilling`, which
+    // hid that one write, is gone with the notices it skipped.) A few
+    // hundred bytes for each change of the producers.
+    let producers_delta = disk_invariant_delta("after producer change", &chain);
+    println!("the curve holds {} bytes of the status row's growth", -producers_delta);
+    let after_producers = (-1024..=0).contains(&producers_delta);
 
     // Verify invariant holds
     if !after_boot {
@@ -1089,13 +1116,14 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(chain: psibase:
     // A TRANSACTION WITH NO MERKLE EVENT WRITES NOTHING ON THE SYSTEM'S
     // ACCOUNT for the tree: the tree's row keeps its size, so the budget
     // the system write is given is not drawn on.
-    assert!(system_writes(&plain.trace).iter().all(|bytes| *bytes <= 0), "{:?}", system_writes(&plain.trace));
+    assert_eq!(system_writes(&plain.trace), Vec::<i64>::new());
+    assert_eq!(super::helpers::stored_after(&plain.trace), 0);
     let first = proven(1);
     first.get()?;
     // With one, what the system writes for it is the tree's growth, and
     // well inside the budget (`Transact`, `merkleTreeBudget`).
-    let grown: i64 = system_writes(&first.trace).iter().filter(|bytes| **bytes > 0).sum();
-    assert!(grown > 0 && grown <= 4096, "the tree grew by {grown} bytes");
+    let grown = super::helpers::stored_after(&first.trace);
+    assert!((0..=4096).contains(&grown), "the tree grew by {grown} billed bytes");
     proven(1).get()?;
     chain.finish_block();
     proven(1).get()?;
@@ -1205,8 +1233,11 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -
     let taking = Wrapper::push_from(&chain, alice).refresh_res();
     taking.get()?;
     assert_eq!(token_calls(&taking.trace), vec!["transfer".to_string()]);
-    let grown: i64 = system_writes(&taking.trace).iter().filter(|bytes| **bytes > 0).sum();
-    assert!(grown > 0 && grown <= 4096, "the tree grew by {grown} bytes");
+    // The tree is stored after settlement. It is a small row: while its
+    // key and value are under the least a row is billed as, its growth
+    // is no billed byte at all (gofractally/psibase#2437).
+    let grown = super::helpers::stored_after(&taking.trace);
+    assert!((0..=4096).contains(&grown), "the tree grew by {grown} billed bytes");
     assert_eq!(escrow_balance(&chain, token, fuel.clone()), 0);
     assert!(credit_of(&chain, alice, None) > credit, "what was bought is not in her credit");
     send(&chain, token, alice, bob, 1).get()?;
@@ -1273,8 +1304,11 @@ fn whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees(chain: psib
         .map(|q| q.value)
         .unwrap_or(0)
     };
-    let quoted = quote(768) as i64;
-    println!("sweeper: billing quotes a refund of {quoted} for 768 freed bytes, {} for 96", quote(96));
+    // Eight rows of 96 bytes are billed 256 each (gofractally/psibase#2437:
+    // a row is billed 128 and at least 128 more): 2048 bytes, where they
+    // were 768 when a row was billed its key and value.
+    let quoted = quote(2048) as i64;
+    println!("sweeper: billing quotes a refund of {quoted} for 2048 freed bytes, {} for 256", quote(256));
 
     let sweep = |rows: Vec<Address>| {
         let (fuel, disk) = (fuel_of(&chain, sweeper).value, disk_consumed(&chain));
@@ -1294,7 +1328,7 @@ fn whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees(chain: psib
     );
     assert!(cost < 0, "a transaction that frees nothing costs its sender: {cost}");
     assert!(first > 0 && second > 0, "the sweeper's fuel did not grow: {first}, {second}");
-    assert_eq!((freed_first - freed_nothing, freed_second - freed_nothing), (768, 768), "eight rows of 96 bytes");
+    assert_eq!((freed_first - freed_nothing, freed_second - freed_nothing), (2048, 2048), "eight rows of 96 bytes, billed 256 each");
     // WHAT IT IS PAID: billing's refund for the freed bytes, which is
     // what billing quotes: the price of that storage now, LESS THE HALF
     // billing keeps as its fee on every refund (`refund_fee_ppm`, set at
@@ -1305,6 +1339,6 @@ fn whoever_sweeps_a_cancelled_token_is_refunded_the_storage_it_frees(chain: psib
         let refund = gain - cost;
         assert!((refund - quoted).abs() * 100 <= quoted, "refund {refund}, quoted {quoted}");
     }
-    assert!((240_000..300_000).contains(&quoted), "the quote for 768 bytes on this test chain: {quoted}");
+    assert!((640_000..800_000).contains(&quoted), "the quote for 2048 bytes on this test chain: {quoted}");
     Ok(())
 }

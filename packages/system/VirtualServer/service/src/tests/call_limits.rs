@@ -163,9 +163,11 @@ fn the_producers_set_the_call_limits_with_billing_on(chain: psibase::Chain) -> R
     println!("GOVERNANCE needs: call depth {k}, services {s}");
     // What the floors were chosen from. If either of these fails the path
     // has grown and the floors must be looked at again.
-    // (5 is the setter at depth 2 and the three levels of its write when
-    // the row grows; a setter that leaves the row its size needs 4.)
-    assert_eq!((k_plain, k_delegated, k_wide), (5, 4, 5));
+    // (3: the setter runs at depth 2 and calls one level below itself. Its
+    // write is not a call, whether the row grows or keeps its size
+    // (gofractally/psibase#2437); it was 5, 4 and 5 when a write that grew
+    // a row was three calls deep.)
+    assert_eq!((k_plain, k_delegated, k_wide), (3, 3, 3));
     // The trace shows 12 names; the transaction's service count
     // (doc/consensus/service-count.md) is 11: one of them is only called in
     // another run mode, which is not counted. (Measured from the node, and
@@ -263,19 +265,29 @@ fn a_write_costs_no_call_depth(chain: psibase::Chain) -> Result<(), psibase::Err
         let bottom = depth_of(&trace, service, method!("nest")).unwrap();
         (bottom, error.is_none(), path[(bottom as usize + 1).min(path.len())..].to_vec())
     };
-    // What a write that makes a row calls: nothing.
-    let below: Vec<String> = vec![];
+    // A write that makes a row is applied as deep as one that leaves a row
+    // its size: at the bottom of the deepest nest there is. Nothing of
+    // the transaction service or of this one is called below it.
+    let no_billing_below = |below: &[String]| {
+        assert!(
+            !below.iter().any(|call| call.starts_with("transact::") || call.starts_with("vserver::")),
+            "{below:?}"
+        );
+    };
 
-    assert_eq!(deepest(&chain), 13);
-    assert_eq!(first_write(&chain, fresh[0], 13), (14, true, below.clone()));
-    assert_eq!(first_write(&chain, fresh[1], 14).1, false);
+    assert_eq!(deepest(&chain), 12);
+    let (bottom, applied, below) = first_write(&chain, fresh[0], 12);
+    assert_eq!((bottom, applied), (13, true), "{below:?}");
+    no_billing_below(&below);
+    assert_eq!(first_write(&chain, fresh[1], 13).1, false);
 
     billing_on(&chain, token);
     chain.finish_block();
-    // A write that leaves the row its size, and one that makes a row: the
-    // same.
-    assert_eq!(deepest(&chain), 13);
-    assert_eq!(first_write(&chain, fresh[3], 13), (14, true, below.clone()));
-    assert_eq!(first_write(&chain, fresh[4], 14).1, false);
+    // The same with billing on.
+    assert_eq!(deepest(&chain), 12);
+    let (bottom, applied, below) = first_write(&chain, fresh[3], 12);
+    assert_eq!((bottom, applied), (13, true), "{below:?}");
+    no_billing_below(&below);
+    assert_eq!(first_write(&chain, fresh[4], 13).1, false);
     Ok(())
 }
