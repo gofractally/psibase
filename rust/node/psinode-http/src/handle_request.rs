@@ -247,7 +247,8 @@ impl HttpConfig {
             let memory = crate::perf::memory(&node.system.shared_database.directory());
             let tasks = crate::perf::tasks(chain_thread);
             let events = node.system.ui_events.borrow().as_ref().map(|hub| crate::perf::EventStats::of(hub));
-            crate::perf::json(timestamp, memory.as_ref(), tasks.as_deref(), events.as_ref())
+            let waits = node.threads_status().map(|status| crate::perf::QueryWaits::of(&status));
+            crate::perf::json(timestamp, memory.as_ref(), tasks.as_deref(), events.as_ref(), waits.as_ref())
         }));
         // The usage totals per kind (C++ `write_om_usage`); the C++ node's
         // memory, task and event metrics before them are not here.
@@ -326,6 +327,11 @@ pub const BLOCK_ID_HEADER: &str = "Psibase-Block-Id";
 /// applied: the number of the block it is in, which is being executed and
 /// has no id yet (`BlockStamp::in_block`).
 pub const IN_BLOCK_HEADER: &str = "Psibase-In-Block";
+/// On the answer of a request that was parked for a block
+/// (gofractally/psibase#2425; `parking.rs`): how long, in milliseconds.
+/// Set by the node and by nothing else: an answer that was not parked has
+/// no such header.
+pub const WAITED_HEADER: &str = "Psibase-Waited";
 
 fn trim_ows(mut text: &[u8]) -> &[u8] {
     while let [b' ' | b'\t', rest @ ..] = text {
@@ -411,6 +417,40 @@ pub fn stamp_block(res: &mut Response, head: Option<&BlockStamp>) {
     if head.in_block != 0 {
         res.headers.set(IN_BLOCK_HEADER, head.in_block.to_string());
         expose.extend_from_slice(format!(", {IN_BLOCK_HEADER}").as_bytes());
+    }
+    res.headers.set("Access-Control-Expose-Headers", expose);
+}
+
+/// Says that the request this answers was parked, and for how long, and
+/// adds the name to what a page on another origin may read, after whatever
+/// is exposed already (the stamp's names, the service's own).
+pub fn set_waited(res: &mut Response, waited: std::time::Duration) {
+    res.headers.set(WAITED_HEADER, waited.as_millis().to_string());
+    let mut expose: Vec<u8> = Vec::new();
+    let mut named = false;
+    for field in res
+        .headers
+        .0
+        .iter()
+        .filter(|f| f.name.eq_ignore_ascii_case("access-control-expose-headers"))
+    {
+        named = named
+            || field
+                .value
+                .split(|b| *b == b',')
+                .any(|name| trim_ows(name).eq_ignore_ascii_case(WAITED_HEADER.as_bytes()));
+        if !field.value.is_empty() {
+            if !expose.is_empty() {
+                expose.extend_from_slice(b", ");
+            }
+            expose.extend_from_slice(&field.value);
+        }
+    }
+    if !named {
+        if !expose.is_empty() {
+            expose.extend_from_slice(b", ");
+        }
+        expose.extend_from_slice(WAITED_HEADER.as_bytes());
     }
     res.headers.set("Access-Control-Expose-Headers", expose);
 }
@@ -635,6 +675,8 @@ impl HttpReplyBuilder {
             }
         }
         res.headers.set("Content-Type", reply.contentType.as_bytes());
+        // Only the node says that a request was parked (`set_waited`).
+        res.headers.erase(WAITED_HEADER);
         stamp_block(&mut res, head);
         self.fix_sibling_cors(&mut res);
         self.set_keep_alive(&mut res);
