@@ -54,6 +54,7 @@ set(UI_PROJECTS
     user/TokenStream/ui:TokenStream_js
     user/Tokens2/ui:Tokens2_js
     user/Escrow/ui:Escrow_js
+    user/Ipfs/ui:Ipfs_js
     user/Profiles/ui:Profiles_js
     user/Www/ui:Www_js
     user/Vault/ui:Vault_js

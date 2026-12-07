@@ -1,9 +1,9 @@
 # Files: a layout to look at before any page is built
 
-Nothing here is built. This is the page at `ipfs.<network>/@<account>/…`
-as it would be drawn over the client plugin that exists
-(`../client-plugin/api/src/lib.rs`), for the owner to change before a line
-of UI is written. The page holds no logic: every element below names the
+The page is built from this (`src/`; where to try it and what differs:
+`../DEMO.md`). This is the page at `ipfs.<network>/@<account>/…`
+as it is drawn over the client plugin
+(`../client-plugin/api/src/lib.rs`), for the owner to change. The page holds no logic: every element below names the
 plugin method it calls.
 
 Words a person sees: **files, folder, site, upload, download, unpin,

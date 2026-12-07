@@ -1,0 +1,126 @@
+import { describe, expect, it } from "vitest";
+
+import {
+    LINK_WAITS,
+    copyName,
+    folderAddress,
+    join,
+    kindOf,
+    linkByContent,
+    linkByName,
+    linkWaits,
+    nameFault,
+    nameOf,
+    parentOf,
+    pathFault,
+    placeOf,
+    priceOf,
+    roomFault,
+    siteOf,
+    sizeOf,
+    why,
+    within,
+} from "./words";
+
+const entry = (name: string, size: number, content_type = "", kind = "file") => ({
+    name, kind, size, content_type, handle: "bafyexample",
+});
+
+describe("the page's addresses", () => {
+    it("reads the account and the folder from /@<account>/<path>", () => {
+        expect(placeOf("/@alice/site/")).toEqual({ account: "alice", path: "/site" });
+        expect(placeOf("/@alice/site/css")).toEqual({ account: "alice", path: "/site/css" });
+        expect(placeOf("/@alice")).toEqual({ account: "alice", path: "/" });
+        expect(placeOf("/@alice/")).toEqual({ account: "alice", path: "/" });
+        expect(placeOf("/@bob/my%20photos/")).toEqual({ account: "bob", path: "/my photos" });
+        expect(placeOf("/")).toBeNull();
+        expect(placeOf("/index.html")).toBeNull();
+    });
+    it("writes a folder's address with a / at its end", () => {
+        expect(folderAddress("alice", "/")).toBe("/@alice/");
+        expect(folderAddress("alice", "/site/css")).toBe("/@alice/site/css/");
+        expect(folderAddress("bob", "/my photos")).toBe("/@bob/my%20photos/");
+    });
+    it("copies a link by name and a link by content", () => {
+        const origin = "https://ipfs.files.lvh.me:8741";
+        expect(linkByName(origin, "alice", "/site/index.html", "file")).toBe(`${origin}/@alice/site/index.html`);
+        expect(linkByName(origin, "alice", "/site/img", "folder")).toBe(`${origin}/@alice/site/img/`);
+        expect(linkByContent(origin, entry("a", 1))).toBe(`${origin}/ipfs/bafyexample`);
+    });
+    it("notes a link to a file of more than one part", () => {
+        expect(linkWaits(entry("a.mp4", 1048576))).toBe(false);
+        expect(linkWaits(entry("a.mp4", 1048577))).toBe(true);
+        expect(linkWaits(entry("big", 5 << 20, "", "folder"))).toBe(false);
+        expect(LINK_WAITS).toContain("once large files are served");
+    });
+    it("names the account's website", () => {
+        expect(siteOf("alice", { protocol: "https:", host: "ipfs.files.lvh.me:8741" })).toEqual({
+            name: "alice.files.lvh.me",
+            url: "https://alice.files.lvh.me:8741/",
+        });
+    });
+    it("joins and splits paths", () => {
+        expect(join("/", "a")).toBe("/a");
+        expect(join("/site", "css")).toBe("/site/css");
+        expect(parentOf("/site/css")).toBe("/site");
+        expect(parentOf("/site")).toBe("/");
+        expect(nameOf("/site/index.html")).toBe("index.html");
+        expect(within("/site/css", "/site")).toBe(true);
+        expect(within("/site-next", "/site")).toBe(false);
+    });
+});
+
+describe("sizes and kinds", () => {
+    it("writes sizes as a person reads them", () => {
+        expect(sizeOf(0)).toBe("0 bytes");
+        expect(sizeOf(1)).toBe("1 byte");
+        expect(sizeOf(4198)).toBe("4.1 KB");
+        expect(sizeOf(217088)).toBe("212 KB");
+        expect(sizeOf(40055603)).toBe("38.2 MB");
+        expect(sizeOf(3 << 20)).toBe("3.0 MB");
+    });
+    it("reads the Type from what the plugin says of the name", () => {
+        expect(kindOf(entry("index.html", 1, "text/html"))).toBe("web page");
+        expect(kindOf(entry("app.js", 1, "text/javascript"))).toBe("script");
+        expect(kindOf(entry("a.css", 1, "text/css"))).toBe("style sheet");
+        expect(kindOf(entry("intro.mp4", 1, "video/mp4"))).toBe("video");
+        expect(kindOf(entry("logo.png", 1, "image/png"))).toBe("image");
+        expect(kindOf(entry("x.bin", 1, "application/octet-stream"))).toBe("file");
+        expect(kindOf(entry("css", 0, "", "folder"))).toBe("folder");
+    });
+});
+
+describe("names", () => {
+    it("says why a name cannot be given", () => {
+        expect(nameFault("a.txt")).toBeNull();
+        expect(nameFault("")).toBe("Give it a name.");
+        expect(nameFault("a/b")).toContain("/");
+        expect(nameFault("..")).toContain("..");
+        expect(nameFault("x".repeat(256))).toContain("255");
+    });
+    it("says so before sending when a folder would be too large, or a path too deep", () => {
+        const many = Array.from({ length: 6000 }, (_, i) => `file-${i}.txt`);
+        expect(roomFault([], ["a.txt"])).toBeNull();
+        expect(roomFault(many, ["one-more-with-a-long-name.txt"])).toContain("too large");
+        expect(pathFault("/a/b/c.txt")).toBeNull();
+        expect(pathFault(`/${Array.from({ length: 17 }, () => "d").join("/")}`)).toContain("16 folders");
+    });
+    it("names a copy", () => {
+        expect(copyName("index.html", ["index.html"])).toBe("index copy.html");
+        expect(copyName("index.html", ["index.html", "index copy.html"])).toBe("index copy 2.html");
+        expect(copyName("photos", [])).toBe("photos copy");
+    });
+});
+
+describe("what the page says of a price and of a failure", () => {
+    it("never shows the raw number of a price", () => {
+        expect(priceOf({ bytes: 10, billed: true, amount: "124830", complete: true })).toBe("not available yet");
+        expect(priceOf({ bytes: 10, billed: false, amount: "0", complete: true })).toBeNull();
+    });
+    it("says a failure in plain words", () => {
+        expect(why(Object.assign(new Error("x"), { source: "host", code: "timeout" }))).toContain("did not answer in time");
+        expect(why(new Error("alice has insufficient resource balance"))).toBe("Your account does not have enough fuel to pay for this.");
+        expect(why(new Error("these are not the next chunks of the file's handle"))).toBe("These are not the next parts of the file's address.");
+        expect(why(new Error("there is already a folder of that name"))).toBe("There is already a folder of that name.");
+    });
+});

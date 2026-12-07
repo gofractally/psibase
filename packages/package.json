@@ -22,6 +22,7 @@
             "user/TokenStream/ui",
             "user/Tokens2/ui",
             "user/Escrow/ui",
+            "user/Ipfs/ui",
             "user/Profiles/ui",
             "user/Www/ui",
             "user/Vault/ui",

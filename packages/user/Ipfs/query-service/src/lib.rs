@@ -602,8 +602,15 @@ mod service {
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
         if request.method == "POST" && path == "/graphql" && request.contentType == CHUNK_REQUEST {
             let cid = std::str::from_utf8(&request.body).ok().and_then(|text| Cid::parse(text.trim())).filter(|cid| cid.is_raw());
-            let Some(bytes) = cid.and_then(|cid| read::chunk_bytes(&cid.digest)) else { return Some(not_found()) };
-            return Some(HttpReply { status: 200, contentType: "application/octet-stream".into(), body: bytes.into(), headers: Vec::new() });
+            // Asked by the client's host, which is a page of another origin
+            // (the supervisor's): the reply says it may be read there, as a
+            // GraphQL reply does. Without it a browser gives the host nothing.
+            let Some(bytes) = cid.and_then(|cid| read::chunk_bytes(&cid.digest)) else {
+                let mut reply = not_found();
+                reply.headers = psibase::allow_cors_with_origin("*");
+                return Some(reply);
+            };
+            return Some(HttpReply { status: 200, contentType: "application/octet-stream".into(), body: bytes.into(), headers: psibase::allow_cors_with_origin("*") });
         }
         if request.method != "GET" && request.method != "HEAD" {
             return None;
@@ -641,15 +648,18 @@ mod service {
         if let Some(rest) = path.strip_prefix("/@") {
             let rest = unescape(rest)?;
             let (account, path) = rest.split_once('/').unwrap_or((&rest, ""));
-            let Ok(account) = AccountNumber::from_exact(account) else { return Some(not_found()) };
-            let Some(found) = read::resolve(account, "", path) else { return Some(not_found()) };
+            // A page asks for the app, not for a listing or for "nothing
+            // is there": the site's files answer it (the file manager,
+            // ../ui, which says so in its own words). A file is its bytes
+            // to whoever asks.
+            let wants_page = request.headers.iter().any(|h| h.matches("Accept") && h.value.to_string_lossy().starts_with("text/html"));
+            let nothing = || if wants_page { None } else { Some(not_found()) };
+            let Ok(account) = AccountNumber::from_exact(account) else { return nothing() };
+            let Some(found) = read::resolve(account, "", path) else { return nothing() };
             let cid = Cid::parse(&found.handle)?;
             if found.kind == "file" {
                 return Some(file_reply(&cid, path.rsplit('/').next().unwrap_or(""), true, false));
             }
-            // A page asks for the app, not for the listing: the site's
-            // files answer it (the file manager, when it is built).
-            let wants_page = request.headers.iter().any(|h| h.matches("Accept") && h.value.to_string_lossy().starts_with("text/html"));
             if wants_page {
                 return None;
             }

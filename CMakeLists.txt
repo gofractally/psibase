@@ -863,12 +863,13 @@ cargo_psibase_package(
 )
 
 # The file store on chain (gofractally/psibase#2431): the `ipfs` service, its
-# query service and its client plugin. In no default package set yet.
+# query service, its client plugin and its page (a view of the plugin). In
+# no default package set yet.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Ipfs.psi
     PATH packages/user/Ipfs
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
+    DEPENDS ${Ipfs_js_DEP} ClientPlugins
 )
 
 # The escrow demo over tokens2 (gofractally/psibase#2410).
