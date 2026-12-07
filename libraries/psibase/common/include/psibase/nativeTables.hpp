@@ -92,7 +92,7 @@ namespace psibase
       //
       // maxCallDepth: how many calls may be open below the action the node
       // started, one inside another (a service calling a service, itself
-      // included, and the node's own nested calls such as kvNotify). It is
+      // included). It is
       // the depth of the chain, not the number of calls. The call that
       // would be one deeper fails in its caller ("call depth exceeded: at
       // most N nested calls"). A trace nests one ActionTrace for each open
@@ -101,13 +101,10 @@ namespace psibase
       static constexpr uint32_t callDepthCeiling = 14;
       // The least it may be: what the transaction that sets it again
       // needs, so that no row the node accepts leaves the chain unable to
-      // change it (callLimitsError). Measured with billing on: the
-      // producers' staged transaction runs the setter at depth 2 and the
-      // write of a row that grows is three calls below it (kvNotify, the
-      // resource service, the kvNotify of its write): 5, also when a
-      // producer's authority is delegated; plus 3 to spare.
-      // (packages/system/VirtualServer/service/src/tests/call_limits.rs
-      // holds the numbers.)
+      // change it (callLimitsError). Measured when a write was billed by
+      // calls the node made (three more levels below the setter's depth of
+      // 2, plus 3 to spare); a write costs no depth any more
+      // (gofractally/psibase#2437), so the number is more than is needed.
       static constexpr uint32_t callDepthFloor = 8;
       std::optional<uint32_t>   maxCallDepth;
       uint32_t callDepthLimit() const { return maxCallDepth.value_or(callDepthCeiling); }
@@ -132,6 +129,36 @@ namespace psibase
       uint32_t                  servicesLimit() const
       {
          return maxServicesPerTransaction.value_or(defaultServicesPerTransaction);
+      }
+
+      // What a stored row is billed as (gofractally/psibase#2437,
+      // doc/consensus/storage-billing.md):
+      //   storageRowOverhead + max(key size + value size, storageMinObject)
+      // storageRowOverhead: the fixed bytes of every row. storageMinObject:
+      // the least a row's key and value count as. Both default to one
+      // cache line of the store. A transaction is counted at the values of
+      // the row as it was when the transaction started.
+      static constexpr uint32_t defaultStorageRowOverhead = 128;
+      static constexpr uint32_t defaultStorageMinObject   = 128;
+      static constexpr uint32_t storageCostCeiling        = 65536;
+      std::optional<uint32_t>   storageRowOverhead;
+      std::optional<uint32_t>   storageMinObject;
+      constexpr uint64_t storageCost(uint64_t keySize, uint64_t valueSize) const
+      {
+         uint64_t object = keySize + valueSize;
+         uint64_t least  = storageMinObject.value_or(defaultStorageMinObject);
+         return storageRowOverhead.value_or(defaultStorageRowOverhead) +
+                (object < least ? least : object);
+      }
+      // Why the two numbers are not ones a chain may have, or nullptr:
+      // checked by the node whenever the row is written.
+      constexpr const char* storageCostError() const
+      {
+         if (storageRowOverhead.value_or(defaultStorageRowOverhead) > storageCostCeiling)
+            return "storageRowOverhead too big";
+         if (storageMinObject.value_or(defaultStorageMinObject) > storageCostCeiling)
+            return "storageMinObject too big";
+         return nullptr;
       }
 
       // Why the two limits on calls are not ones a chain may have, or
@@ -160,7 +187,9 @@ namespace psibase
                    maxUiEvents,
                    maxHistoryEvents,
                    maxCallDepth,
-                   maxServicesPerTransaction)
+                   maxServicesPerTransaction,
+                   storageRowOverhead,
+                   storageMinObject)
    };
    using ConfigTable = Table<ConfigRow, SingletonKey{}>;
 

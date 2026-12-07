@@ -86,6 +86,11 @@ namespace psibase::tester::raw
    TESTER_NATIVE(kvMax)
    std::uint32_t kvMax(std::uint32_t chain, DbId db, const char* key, std::uint32_t keyLen);
 
+   // What the tester's own context of the chain has counted; a
+   // transaction's count is read by a service inside it.
+   TESTER_NATIVE(kvGetStorageUsage)
+   std::uint32_t kvGetStorageUsage(std::uint32_t chain);
+
    TESTER_NATIVE(kvPut)
    void kvPut(std::uint32_t chain,
               psibase::DbId db,
