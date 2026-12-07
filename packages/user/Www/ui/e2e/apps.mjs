@@ -12,7 +12,8 @@
 //   node apps.mjs <port>
 //
 // APPS=<accounts, comma separated> names the tiles expected, in order
-// (default: ipfs,favor,exchange,contacts,profiles). SHOTS=<dir> is where
+// (default: ipfs,favor,exchange,contacts,profiles; the terminal's tile, `cli`,
+// is expected after them and is not opened here). SHOTS=<dir> is where
 // pictures go (default /tmp/apps-www/shots). Every step prints "ok" or
 // "FAIL"; the first failure ends the run.
 import fs from "node:fs";
@@ -33,7 +34,10 @@ const A = process.argv[3] ?? `ap${rand()}`;
 const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
 const WWW = `https://www.${root}`;
 const EXPECTED = (process.env.APPS ?? "ipfs,favor,exchange,contacts,profiles").split(",").filter(Boolean);
-const NAMES = { ipfs: "Files", favor: "Favor", exchange: "Exchange", contacts: "Contacts", profiles: "Profile" };
+const NAMES = { ipfs: "Files", favor: "Favor", exchange: "Exchange", contacts: "Contacts", profiles: "Profile", cli: "Terminal" };
+// The tiles shown: the apps opened here, then the web terminal (gofractally/psibase#2439), whose tile and page
+// packages/user/Cli/ui/e2e/terminal.mjs goes through. TERMINAL=0: a network without the `Cli` package.
+const TILES = process.env.TERMINAL === "0" ? EXPECTED : [...EXPECTED, "cli"];
 const shots = process.env.SHOTS ?? "/tmp/apps-www/shots";
 fs.mkdirSync(shots, { recursive: true });
 const exe =
@@ -271,13 +275,13 @@ await step("a visitor who is not signed in sees the landing page and no apps sec
     await shot("0-visitor");
 });
 
-await step(`signing up at www shows the network's apps: ${EXPECTED.map((a) => NAMES[a]).join(", ")}`, async () => {
+await step(`signing up at www shows the network's apps: ${TILES.map((a) => NAMES[a]).join(", ")}`, async () => {
     await signUp(A);
     await atHome();
     // (The tiles are drawn in one go; a moment for a second drawing to show itself if there were one.)
     await page.waitForTimeout(500);
     const got = await tiles();
-    check(JSON.stringify(got.map((t) => t.app)) === JSON.stringify(EXPECTED), `tiles: ${got.map((t) => t.app)}`);
+    check(JSON.stringify(got.map((t) => t.app)) === JSON.stringify(TILES), `tiles: ${got.map((t) => t.app)}`);
     for (const t of got) {
         check(t.name === NAMES[t.app], `${t.app} is named ${t.name}`);
         check(t.about && !t.about.includes("\n") && t.about.length > 10, `${t.app} has no line saying what it is`);
@@ -301,7 +305,7 @@ for (const app of EXPECTED) {
     });
     await step(`${NAMES[app]}: its page leads back to www, signed in, with the apps`, async () => {
         await back(its.home);
-        check(JSON.stringify((await tiles()).map((t) => t.app)) === JSON.stringify(EXPECTED), "the tiles are not the same");
+        check(JSON.stringify((await tiles()).map((t) => t.app)) === JSON.stringify(TILES), "the tiles are not the same");
     });
     await step(`${NAMES[app]}: opened a second time, nothing is asked`, async () => {
         const asked = await open(app);

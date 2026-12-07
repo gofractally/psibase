@@ -346,7 +346,7 @@ await step("(d) the owner types a path that names nothing (in the folder, and in
         check(owner.downloads.length === 0 && !owner.been.some(onSignIn), `downloads ${owner.downloads.map((d) => d.name)}; by ${owner.been.join(" > ")}`);
         check(seen.url === `${FILES}/@${A}/${missing}` || seen.url === `${FILES}/@${A}/${missing}/`, `the tab is at ${seen.url}`);
         const words = (await owner.page.locator('[data-testid="nothing-there"]').innerText()).replace(/\s+/g, " ").trim();
-        check(/You have no /.test(words), `the page says: ${words}`);
+        check(/You have nothing named /.test(words), `the page says: ${words}`);
         said.push(words.replace(/ Go to.*$/, ""));
     }
     return said.join(" | ");
@@ -443,7 +443,7 @@ await step("(d) ... and a path that names nothing: the page says so; no download
     await guest.page.waitForSelector('[data-testid="nothing-there"]', { timeout: T });
     const words = (await guest.page.locator('[data-testid="nothing-there"]').innerText()).replace(/\s+/g, " ").trim();
     check(guest.downloads.length === 0 && !guest.been.some(onSignIn), `downloads ${guest.downloads.map((d) => d.name)}; by ${guest.been.join(" > ")}`);
-    check(new RegExp(`${A} has no `).test(words), `the page says: ${words}`);
+    check(new RegExp(`${A} has nothing named `).test(words), `the page says: ${words}`);
     return words.replace(/ Go to.*$/, "");
 });
 if (isPublic)
