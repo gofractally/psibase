@@ -69,7 +69,13 @@ export type Payload =
     | { kind: "session-changed" }
     /** The network's name as of `block` (0: the node did not say which). */
     | { kind: "network-name"; id: number; ok: true; name: string; block: number }
-    | { kind: "network-name"; id: number; ok: false; message: string };
+    | { kind: "network-name"; id: number; ok: false; message: string }
+    /**
+     * THE HOST ASKS THE PAGE (see FILES in `hostCall`): sent only on a channel of the network's terminal page,
+     * which answers with a `host-answer` of the same `id`. `method` is the host's own word for what it asks
+     * and `json` its arguments; nothing in either is a plugin's text except a chooser's title.
+     */
+    | { kind: "host-ask"; id: number; method: string; json: string };
 
 /**
  * The names of the host's OWN events to a page begin with this. A plugin's
@@ -96,7 +102,11 @@ export type RequestWaiting = {
 };
 
 /** One page (or anything that stands for one) of `app`. */
-export type Channel = { app: string; send(payload: Payload): void };
+/**
+ * `shell`: set only by the frame of the network's terminal page (./shell.ts): the channel is the view of `app`
+ * because that page said so, and the page's own origin is `shell`'s.
+ */
+export type Channel = { app: string; shell?: string; send(payload: Payload): void };
 
 /**
  * An answer's bytes with the block the node says they are as of (`block` 0: it did not say; `id` "" where only the number is known).
@@ -219,6 +229,8 @@ const NETWORK_NAME_QUERY = "{ networkName }";
 const HEAD = "application/x-psibase-head";
 /** How a module says it has no such method (rust/psibase_client_plugin/src/lib.rs `UNKNOWN_METHOD`). */
 export const UNKNOWN_METHOD = "no such method: ";
+/** The most bytes one `read_file` gives (psibase_client_plugin::host::MAX_READ). */
+export const MAX_READ = 4 << 20;
 /** `psibase_client_plugin::stamp::Stamped` as the broker reads it: the bytes in hex, the block if the node said one. */
 const stampedJson = (answer: Stamped) => ({ body: toHex(answer.body), block: answer.block > 0 ? { number: answer.block, id: answer.id ?? "" } : null });
 const GRAPHQL = "application/graphql";
@@ -349,6 +361,13 @@ export class ClientHost {
         this.served.delete(channel);
         this.floors.delete(channel);
         for (const [request, open] of this.open) if (open.channel === channel) this.open.delete(request);
+        // What the page held of the user's files went with it, and what it was being asked is not answered.
+        for (const [handle, grant] of this.grants) if (grant.channel === channel) this.grants.delete(handle);
+        for (const [n, asked] of this.asking)
+            if (asked.channel === channel) {
+                this.asking.delete(n);
+                asked.reject(new Error(failure("host", "the page that holds the file is gone")));
+            }
     }
 
     /** A page calls its own app's plugin. Answered by a `reply` with `id`. */
@@ -650,7 +669,7 @@ export class ClientHost {
                 return void settle(
                     // The floor holds for a WRITE as for a read: not sent while the node's head is below it.
                     this.reachedFloor()
-                        .then(() => checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores()))
+                        .then(() => checkSubmit({ ...request, opener: call.app }, channel.app, this.deps.user, this.deps.chain, this.stores(), channel.shell))
                         .then(() => this.deps.submit(request))
                         .then(({ id, block, floor }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
@@ -814,6 +833,70 @@ export class ClientHost {
             }
             case "dismiss":
                 return call.notification || this.reply(id, "ok", null);
+            // FILES: THE USER'S OWN FILES (psibase_client_plugin::host `pick_files`, `save_file` and the four
+            // calls that read and write by a handle; clpsi's side is rust/clpsi/src/files.rs). A plugin has no
+            // file system and names no path: it asks, THE CLIENT shows a chooser of its own, and the plugin is
+            // given numbers. In a browser only a page can show the chooser, and only one page is the client's
+            // own: the network's terminal page (./shell.ts). So these are served only for its channels; every
+            // other page's plugin is answered as before ("no such method": the default below), and uses its own
+            // page's file input.
+            // THE RULE, as every host keeps it:
+            //   - a chooser is shown only for a request the app's OWN view started (`pageThatAsked`: a call of a
+            //     channel that is the view of the asking plugin's app, still open, at the root);
+            //   - a handle is this host's own number (`grants`), good only for the app whose plugin was given
+            //     it, while this host lasts and the page that holds the file is attached. Any other number, and
+            //     another app's, is refused in the same words: a plugin cannot tell them apart.
+            case "pick_files":
+            case "save_file": {
+                const page = pageThatAsked(this.open, call.root, call.origin);
+                if (typeof page === "string" || page.shell === undefined)
+                    return call.notification || this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                if (page.app !== call.app)
+                    return call.notification || this.fail(id, failure("host", `${call.app} is not asked for your files from ${page.app}'s view`));
+                const save = call.method === "save_file";
+                const json = save
+                    ? JSON.stringify({ app: call.app, name: String(args.suggested_name ?? "") })
+                    : JSON.stringify({ app: call.app, title: String(args.options?.title ?? ""), multiple: args.options?.multiple === true, folders: args.options?.folders === true });
+                return void this.askPage(page, call.method, json).then(
+                    (answer) => {
+                        // What the page chose: each becomes a handle of this host's own.
+                        const chosen = (Array.isArray(answer) ? answer : []).filter((f) => f && Number.isSafeInteger(f.key) && typeof f.name === "string");
+                        const picked = chosen.map((f) => {
+                            const handle = ++this.lastGrant;
+                            this.grants.set(handle, { app: call.app, channel: page, key: f.key });
+                            return { handle, name: f.name, path: typeof f.path === "string" ? f.path : f.name, size: Number.isSafeInteger(f.size) ? f.size : 0 };
+                        });
+                        this.reply(id, "ok", save ? (picked[0] ?? null) : picked);
+                    },
+                    (e) => this.fail(id, String((e as Error)?.message ?? e)),
+                );
+            }
+            case "file_info":
+            case "read_file":
+            case "write_file":
+            case "finish_file": {
+                const grant = this.grants.get(Number(args.handle));
+                // (One sentence for a number never given and for another app's.)
+                if (!grant || grant.app !== call.app || !this.channels.has(grant.channel))
+                    return call.notification || this.fail(id, failure("host", "no such file was chosen"));
+                const more =
+                    call.method === "read_file"
+                        ? { offset: Number(args.offset), length: Math.min(Number(args.length) || 0, MAX_READ) }
+                        : call.method === "write_file"
+                          ? { offset: Number(args.offset), bytes: typeof args.bytes === "string" ? args.bytes : toHex(Uint8Array.from(args.bytes ?? [])) }
+                          : {};
+                return void this.askPage(grant.channel, call.method, JSON.stringify({ key: grant.key, ...more })).then(
+                    (answer) => {
+                        if (call.method === "file_info") {
+                            const f = answer as { name?: unknown; path?: unknown; size?: unknown };
+                            return this.reply(id, "ok", { handle: Number(args.handle), name: String(f?.name ?? ""), path: String(f?.path ?? ""), size: Number(f?.size) || 0 });
+                        }
+                        // Bytes are hex text, as the broker reads them; the other two answer nothing.
+                        this.reply(id, "ok", call.method === "read_file" ? String(answer ?? "") : null);
+                    },
+                    (e) => this.fail(id, String((e as Error)?.message ?? e)),
+                );
+            }
             case "ask":
                 // The host's own question to the user: this host has no
                 // surface of its own to ask on yet, and never asks through
@@ -824,6 +907,36 @@ export class ClientHost {
                 // (`psibase_client_plugin::Error::is_unknown_method`), with no kind before it, so
                 // that a plugin written for a newer host falls back instead of failing.
                 return call.notification || this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+        }
+    }
+
+    /** What the user chose in the terminal page's chooser, by the handle a plugin was given (see FILES). */
+    private grants = new Map<number, { app: string; channel: Channel; key: number }>();
+    /** Handles are this host's own numbers: one of another host means nothing here. (Below 2^53.) */
+    private lastGrant = Math.floor(Math.random() * 2 ** 40) + 1;
+    private asking = new Map<number, { channel: Channel; resolve(value: unknown): void; reject(e: Error): void }>();
+    private lastAsk = 0;
+
+    /** Asks the terminal page behind `channel` (a channel of its own, never another page's) and resolves with its answer. */
+    private askPage(channel: Channel, method: string, json: string): Promise<unknown> {
+        return new Promise((resolve, reject) => {
+            if (channel.shell === undefined || !this.channels.has(channel)) return reject(new Error(failure("host", "the page that holds the file is gone")));
+            const id = ++this.lastAsk;
+            this.asking.set(id, { channel, resolve, reject });
+            channel.send({ kind: "host-ask", id, method, json });
+        });
+    }
+
+    /** The terminal page's answer to `askPage`: taken only from the channel that was asked. */
+    answered(channel: Channel, id: number, ok: boolean, json: string) {
+        const asked = this.asking.get(id);
+        if (!asked || asked.channel !== channel) return;
+        this.asking.delete(id);
+        if (!ok) return asked.reject(new Error(json.startsWith("declined") ? json : failure("host", json)));
+        try {
+            asked.resolve(JSON.parse(json));
+        } catch {
+            asked.reject(new Error(failure("host", "the page's answer cannot be read")));
         }
     }
 

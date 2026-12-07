@@ -91,7 +91,13 @@ export type ClientPluginRequest = {
     type: typeof CLIENT_PLUGIN_REQUEST;
     channel: string;
 } & (
-    | { action: "open" }
+    /**
+     * `view`: ONLY THE NETWORK'S TERMINAL PAGE (the account `cli`) names the app this channel is the view of;
+     * the supervisor's frame refuses an `open` that names one from any other origin (Supervisor host/shell.ts).
+     */
+    | { action: "open"; view?: string }
+    /** The terminal page's answer to a `host-ask` of the same `id` (`json`: the answer, or why not). From no other page. */
+    | { action: "host-answer"; id: number; ok: boolean; json: string }
     | { action: "call"; id: number; method: string; args: string; as?: string }
     | { action: "close" }
     | { action: "session"; id: number }
@@ -135,7 +141,9 @@ export type ClientPluginPayload =
     /** The answer to `sign-out`: whether the frame ended this app's session itself. Not done: the page visits the sign-in page, which asks. */
     | { kind: "sign-out"; id: number; done: boolean }
     /** The answer to `switch-intent`: whether the frame noted it. */
-    | { kind: "switch-intent"; id: number; noted: boolean };
+    | { kind: "switch-intent"; id: number; noted: boolean }
+    /** The host asks the network's terminal page (the user's own files); answered by a `host-answer`. Sent to no other page. */
+    | { kind: "host-ask"; id: number; method: string; json: string };
 
 export interface ClientPluginMessage {
     type: typeof CLIENT_PLUGIN_MESSAGE;
@@ -147,8 +155,9 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
     !!data &&
     data.type === CLIENT_PLUGIN_REQUEST &&
     typeof data.channel === "string" &&
-    (data.action === "open" ||
+    ((data.action === "open" && (data.view === undefined || typeof data.view === "string")) ||
         data.action === "close" ||
+        (data.action === "host-answer" && typeof data.id === "number" && typeof data.ok === "boolean" && typeof data.json === "string") ||
         ((data.action === "session" ||
             data.action === "network-name" ||
             data.action === "accounts" ||

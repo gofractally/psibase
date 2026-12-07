@@ -1,0 +1,18 @@
+[package]
+name = "cli-host"
+description = "The web terminal's shell (cli-host.wasm): clpsi's frame, navigation and view routing for a browser page that runs each app's cli.view.wasm"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+psio.workspace = true
+# Only `reflect` is used (a module's schema read back: JSON to packed and
+# back); the broker itself runs in the supervisor, as for every page.
+psibase_broker = { path = "../../../../rust/psibase_broker" }
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+unicode-width = "0.2"

@@ -29,6 +29,17 @@
 //   The branches are exclusive on the broker's fields: `under` with
 //   `confirm` true is refused, not resolved.
 //
+// THE NETWORK'S TERMINAL PAGE (`shell`; ./shell.ts says why it alone may).
+// For a page of the account `cli`, and of no other origin, `p` is the app
+// the page's channel is the view of (the page names it; the frame that
+// read the page's ORIGIN says, as `shell`, that the origin is `cli`'s).
+// Then: the session that must be `u`'s is `cli`'s own (the key store has
+// `cli` entered as `u`; the named app need not be entered at all); and only
+// OWN is signed, narrower than for the app's own page: no `under`, no
+// evidence, and no action of a DENYLIST service (an account-control
+// service's actions stay with its own app's page). A `shell` that is any
+// other name is refused.
+//
 // EVIDENCE (a claim a verify service of the chain checks against a proof
 // before any action runs; the plugin's `submit_with`) is carried by an OWN
 // transaction and by no other: with `under`, or with `confirm` true, a
@@ -93,6 +104,7 @@
 // to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
 import { failure } from "./failure";
+import { isShell } from "./shell";
 import { NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, signedOf, transferOf } from "./transaction";
 
 /**
@@ -188,6 +200,12 @@ export type Claims = {
     confirm: boolean;
     /** The broker's `evidence`: what the plugin's `submit_with` carries, in its order. Absent: none. */
     evidence?: Evidence[];
+    /**
+     * Set only for a channel of THE NETWORK'S TERMINAL PAGE (./shell.ts): the app of the page's ORIGIN, as the
+     * frame that recorded the origin says it, where that is not `page`. Only `SHELL_APP` is accepted. Absent: the
+     * page's origin's app is `page`, as for every other page.
+     */
+    shell?: string;
 };
 
 /** The user's own auto-fill setting on the chain (the resource service's `userResources` and `getBillingConfig`). */
@@ -310,6 +328,11 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         const sender = user ? accountNumber(user) : undefined;
         if (sender === undefined) return no("nobody is signed in");
         if (!isApp(page)) return no("the page that asked is not an app's");
+        // THE TERMINAL PAGE'S MARK: the one name or none. Whose session is checked follows from it.
+        const shell = claims.shell;
+        if (shell !== undefined && !isShell(shell)) return no("only the network's terminal page speaks for an app it names");
+        if (shell !== undefined && page === shell) return no("the terminal page has no actions of its own");
+        const session = shell ?? page;
         if (typeof confirm !== "boolean") return no("whether the user is asked is not said");
         if (under !== undefined && !isApp(under)) return no("what vouches is not an app");
 
@@ -337,7 +360,13 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         // (Before the next line, and for good: when the consent page is built, evidence is still not asked about.)
         if (confirm && evidence.length > 0) return no("evidence: a transaction with evidence is the app's own, started in its own page: it is not asked about");
         if (confirm) return no("declined: this needs your confirmation, which this client cannot ask for yet");
-        if ((await stores.enteredAs(page)) !== user) return no(`not-signed-in: ${page} is not entered as ${user} in this browser`);
+        if ((await stores.enteredAs(session)) !== user) return no(`not-signed-in: ${session} is not entered as ${user} in this browser`);
+        // The terminal page: the named app's OWN actions only, and never an account-control service's.
+        if (shell !== undefined) {
+            if (under !== undefined) return no("a standing permission is not used from the terminal page");
+            if (evidence.length > 0) return no("evidence: a transaction with evidence is sent from the app's own page, not from the terminal page");
+            if (denied(page)) return no(`an action of ${page} is sent from its own page only, not from the terminal page`);
+        }
 
         if (under === undefined) {
             if (rest.some((a) => a.service !== number(page))) return no(`an action of another service is not signed for a page of ${page} unasked`);
@@ -576,8 +605,14 @@ export type HostTransaction = {
     opener: string;
     /** The broker's `evidence` (the plugin's `submit_with`). Absent: none. */
     evidence?: Evidence[];
+    /**
+     * Set only by the frame of THE NETWORK'S TERMINAL PAGE (./shell.ts), for the key store's side: the app the
+     * page's channel is the view of. Whoever takes it checks that the page's origin is the terminal page's.
+     */
+    view?: string;
 };
-export const checkSubmit = async (request: HostTransaction, page: string, user: string, chain: string, stores: ConsentStores) => {
+/** `shell`: see `Claims.shell`. */
+export const checkSubmit = async (request: HostTransaction, page: string, user: string, chain: string, stores: ConsentStores, shell?: string) => {
     let packed: Uint8Array;
     try {
         packed = packTransaction(request.actions.map((a) => ({ sender: user, ...a })));
@@ -595,6 +630,7 @@ export const checkSubmit = async (request: HostTransaction, page: string, user: 
             fuel: request.fuel,
             confirm: request.confirm,
             evidence: request.evidence,
+            ...(shell !== undefined ? { shell } : {}),
         },
         stores,
     );

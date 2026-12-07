@@ -184,6 +184,15 @@ impl Reflect {
             .unwrap_or_else(|| "null".to_string())
     }
 
+    /// An event's arguments, JSON (an object by parameter name) to packed:
+    /// what a host that was handed an event as JSON (a page's host, by the
+    /// supervisor's frame) gives a view that is a module.
+    pub fn event_body(&self, name: &str, json: &str) -> Result<Vec<u8>> {
+        let (interface, _) = self.func(name, true).ok_or_else(|| anyhow!("{} has no event `{name}`", self.service))?;
+        json_to_pssz::<Json>(&self.schema, self.arguments(interface, name)?, json.as_bytes())
+            .map_err(|e| anyhow!("the arguments of the event {name}: {e}"))
+    }
+
     /// `{"event": name, "args": {...}}`
     pub fn event_json(&self, name: &str, body: &[u8]) -> String {
         format!("{{\"event\":{},\"args\":{}}}", quoted(name), self.event_args_json(name, body))

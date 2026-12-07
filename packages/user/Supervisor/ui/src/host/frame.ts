@@ -60,6 +60,7 @@ import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
 import { freshFloor, recordFloor } from "./floor-record";
 import { serviceFromOrigin } from "./origin";
+import { viewOf } from "./shell";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
@@ -108,6 +109,13 @@ export type Legacy = {
 type Page = {
     key: string;
     channel: Channel;
+    /**
+     * The app of the page's ORIGIN: whose session the page has. It is the
+     * channel's app for every page but the network's terminal page, whose
+     * channels are each the view of an app it names (./shell.ts) while its
+     * session stays its own.
+     */
+    sessionApp: string;
     origin: string;
     window: Window;
     host: HostLike | undefined;
@@ -160,6 +168,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // host's record of standing permissions in IndexedDB).
         const app = serviceFromOrigin(origin);
         if (!app) throw new Error(failure("host", "the page that asked is not an app's"));
+        // THE PAGE'S APP FOR THE CHECK: the origin's, as the browser gave it. Only for a channel of the
+        // network's terminal page (./shell.ts: this frame made that channel so because the ORIGIN was the
+        // terminal page's, and for no other origin) it is the app that channel is the view of, and the
+        // origin's app is said beside it (`shell`): the check then holds the session to the origin's app.
+        const shell = request.channel.shell;
+        if (shell !== undefined && shell !== app) throw new Error(failure("host", "the page that asked is not the network's terminal page"));
+        const page = shell !== undefined ? request.channel.app : app;
         const transaction: HostTransaction = {
             actions: request.actions,
             confirm: request.confirm,
@@ -167,10 +182,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             fuel: request.fuel,
             opener: request.app,
             ...(request.evidence ? { evidence: request.evidence } : {}),
+            ...(shell !== undefined ? { view: page } : {}),
         };
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
-        await checkSubmit(transaction, app, user, await chainIdPromise, await stores(origin, user));
+        await checkSubmit(transaction, page, user, await chainIdPromise, await stores(origin, user), shell);
         const { block, floor } = await legacy.submit(origin, user, transaction);
         // The receipt's block is written down for a host that starts in the next moment (this tab
         // reloaded: the host that holds the floor ends with it). A block number and a time, at this
@@ -346,9 +362,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     /** Who the page's app is entered as: the key store's record, or the device's where that cannot be read. No plugin is loaded to learn it. */
     const who = async (page: Page): Promise<string> => {
-        const read = await sessionOf(page.channel.app);
+        const read = await sessionOf(page.sessionApp);
         page.seen = sight(read);
-        return entered(page.channel.app, read);
+        return entered(page.sessionApp, read);
     };
     // (The device's record is read beside a readable sealed one only to say, once, that they differ: ./entered-as.ts. Nothing is repaired.)
     const entered = enteredAs(accountFor, (line) => console.debug(`client host: ${line}`));
@@ -392,9 +408,18 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             from.postMessage({ type: CLIENT_PLUGIN_MESSAGE, channel: request.channel, payload }, event.origin);
         if (request.action === "open") {
             if (pages.has(key)) return;
+            // WHICH APP'S VIEW THE CHANNEL IS: the origin's own app; or, for the network's terminal page ONLY,
+            // the app it names (./shell.ts, which says why that one origin may). A request that names a view
+            // from any other origin is refused whole: nothing is opened for it.
+            const viewed = viewOf(app, request.view);
+            if (!viewed) {
+                console.error(`client host: a page of ${app} named the app it is a view of: refused (only the network's terminal page does)`);
+                return;
+            }
             const page: Page = {
                 key,
-                channel: { app, send: post },
+                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), send: post },
+                sessionApp: app,
                 origin: event.origin,
                 window: from,
                 host: undefined,
@@ -461,6 +486,12 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             return post({ kind: "switch-intent", id: request.id, noted: noteAsked(app, request.account, request.n) });
         }
         await entering.get(key);
+        if (request.action === "host-answer") {
+            // The terminal page's answer to what the host asked IT (the user's own files: host.ts, FILES). Taken
+            // only on a channel this frame made as the terminal page's; the host matches it to what it asked.
+            if (page.channel.shell !== undefined) page.host?.answered(page.channel, request.id, request.ok, request.json);
+            return;
+        }
         if (request.action === "network-name") {
             if (page.host) page.host.networkName(page.channel, request.id);
             else post({ kind: "network-name", id: request.id, ok: false, message: "the host could not start" });
@@ -520,7 +551,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     window.addEventListener("storage", (event) => {
         if (event.storageArea !== window.localStorage) return;
         for (const page of pages.values()) {
-            const names = sealedNames.get(page.channel.app);
+            const names = sealedNames.get(page.sessionApp);
             const mine =
                 // Everything was removed, or the device's record changed (the fallback's source).
                 event.key === null ||
@@ -544,7 +575,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
      * followed; false: this frame serves no page of the app.
      */
     const reread = async (app: string): Promise<boolean> => {
-        const mine = [...pages.values()].filter((page) => page.channel.app === app);
+        const mine = [...pages.values()].filter((page) => page.sessionApp === app);
         for (const origin of new Set(mine.map((page) => page.origin))) {
             const again = (legacy.seed?.(origin, true) ?? Promise.resolve()).catch(() => undefined);
             seeds.set(origin, again);
@@ -558,7 +589,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) && handle(event)),
         reread,
         /** The apps of the pages this frame serves. */
-        serves: () => [...new Set([...pages.values()].map((page) => page.channel.app))],
+        serves: () => [...new Set([...pages.values()].map((page) => page.sessionApp))],
         /**
          * This frame's own relay (../own-events.ts) sent the page at `origin` an answer or events of `block`:
          * the floor of that page's view rises to it in its host (floor.ts), so that what the page then reads
