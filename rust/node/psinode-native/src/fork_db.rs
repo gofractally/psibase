@@ -1516,8 +1516,9 @@ impl ForkDb {
             // block too; nothing is left to choose, and the caller ends
             // with a consensus failure. (Before: nothing was removed, and
             // `async_switch_fork` chose the same block and executed this
-            // one again, without end. C++ `ForkDb.hpp:1037` has the same
-            // early end.)
+            // one again, without end. The C++ node:
+            // `ForkDb::blacklist_subtree`, the same branch;
+            // gofractally/psibase#2434.)
             let ids: Vec<Checksum256> = self.states.range(*root..).map(|(id, _)| *id).collect();
             // (ids are in order of height: a block comes after the block
             // it is on)

@@ -288,9 +288,9 @@ The same lines, severity and status. Deliberate differences:
 * A block that fails below a block that later headers made irreversible
   before it was executed is executed once; everything on it is invalid and
   the node ends with a consensus failure (`blacklist_subtree`). Before, it
-  was executed again without end, and the C++ `blacklist_subtree`
-  (`ForkDb.hpp:1033-1053`) has the same early end: read, not tried against
-  a C++ node.
+  was executed again without end, in both nodes (gofractally/psibase#2434):
+  the C++ `ForkDb::blacklist_subtree` gets the same branch in the same
+  push. Only the Rust test builds the case.
 
 * The callback is installed when the store is opened, so a refusal while
   the node starts (reading the head, the start of the HTTP session, the
