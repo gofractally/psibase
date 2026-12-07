@@ -141,6 +141,24 @@ namespace psibase::http
    using tls_context_ptr = std::shared_ptr<boost::asio::ssl::context>;
 #endif
 
+   // What became of the queries that named a block
+   // (`Psibase-At-Least-Block`, gofractally/psibase#2425) since the process
+   // started: parked, and of those answered at their block or when their
+   // wait ended; and not parked because the session had its limit parked,
+   // the request presented no session, or the block was too far ahead. A
+   // query whose block was the head already is counted in none.
+   struct QueryWaits
+   {
+      std::uint64_t parked       = 0;
+      std::uint64_t atBlock      = 0;
+      std::uint64_t waitEnded    = 0;
+      std::uint64_t sessionLimit = 0;
+      std::uint64_t noSession    = 0;
+      std::uint64_t tooFar       = 0;
+      PSIO_REFLECT(QueryWaits, parked, atBlock, waitEnded, sessionLimit, noSession, tooFar)
+   };
+   QueryWaits queryWaits();
+
    struct http_config
    {
       uint32_t                 num_threads      = {};
