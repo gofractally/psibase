@@ -31,12 +31,10 @@ import {
 } from "@/lib/files";
 import { type Cost, type Entry, type FilesPlugin, TIER, type Tier } from "@/lib/plugin";
 import {
-    LINK_WAITS,
     copyName,
     join,
     linkByContent,
     linkByName,
-    linkWaits,
     nameFault,
     nameOf,
     namesOf,
@@ -221,12 +219,12 @@ export const App = ({ plugin }: { plugin: FilesPlugin }) => {
     const moveRow = (from: string, folder: string) =>
         void act(nameOf(from), () => moveInto(plugin, from, folder));
 
-    const copyText = async (name: string, text: string, note?: string) => {
+    const copyText = async (name: string, text: string) => {
         try {
             await navigator.clipboard.writeText(text);
-            say(name, { text: note ? `Link copied. ${note}` : "Link copied." });
+            say(name, { text: "Link copied." });
         } catch {
-            say(name, { text: note ? `${text} ${note}` : text });
+            say(name, { text });
         }
     };
 
@@ -265,14 +263,10 @@ export const App = ({ plugin }: { plugin: FilesPlugin }) => {
                 );
                 break;
             case "link":
-                void copyText(
-                    entry.name,
-                    linkByName(origin, account, at, entry.kind),
-                    linkWaits(entry) ? LINK_WAITS : undefined,
-                );
+                void copyText(entry.name, linkByName(origin, account, at, entry.kind));
                 break;
             case "content":
-                void copyText(entry.name, linkByContent(origin, entry), linkWaits(entry) ? LINK_WAITS : undefined);
+                void copyText(entry.name, linkByContent(origin, entry));
                 break;
             case "unpin":
                 setUnpinning({ entry, error: null, busy: false });

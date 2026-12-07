@@ -276,7 +276,7 @@ await step("Download of the large file, part by part: the same bytes", async () 
     return `${got.length} bytes, sha256 ${sha(got)}…`;
 });
 
-await step("Copy link: the address by name; for the large file, the note that it will work later", async () => {
+await step("Copy link: the address by name, of a small file and of a large one; and by content", async () => {
     await menu("notes.txt", "link");
     await page.waitForFunction(() => /Link copied\.$/.test(document.querySelector('[data-name="notes.txt"] [data-testid="row-note"]')?.textContent ?? ""), null, { timeout: T });
     const link = await page.evaluate(() => navigator.clipboard.readText());
@@ -284,15 +284,18 @@ await step("Copy link: the address by name; for the large file, the note that it
     const small = await context.request.get(link);
     check(small.status() === 200 && (await small.body()).equals(NOTES), `the link answers ${small.status()}`);
     await menu("big.bin", "link");
-    await page.waitForFunction(() => /once large files are served/.test(document.querySelector('[data-name="big.bin"] [data-testid="row-note"]')?.textContent ?? ""), null, { timeout: T });
-    const big = await context.request.get(`${FILES}/@${A}/big.bin`);
+    await page.waitForFunction(() => /Link copied\.$/.test(document.querySelector('[data-name="big.bin"] [data-testid="row-note"]')?.textContent ?? ""), null, { timeout: T });
+    const bigLink = await page.evaluate(() => navigator.clipboard.readText());
+    check(bigLink === `${FILES}/@${A}/big.bin`, `the large file's link is ${bigLink}`);
+    const big = await context.request.get(bigLink);
+    check(big.status() === 200 && (await big.body()).equals(BIG), `the large file's link answers ${big.status()}`);
     await menu("notes.txt", "content");
     await page.waitForTimeout(300);
     const byContent = await page.evaluate(() => navigator.clipboard.readText());
     check(byContent.startsWith(`${FILES}/ipfs/b`), `the link by content is ${byContent}`);
     const same = await context.request.get(byContent);
     check(same.status() === 200 && (await same.body()).equals(NOTES), `the link by content answers ${same.status()}`);
-    return `small file's link: 200; large file's link today: ${big.status()}`;
+    return `small file's link: 200; large file's link: ${big.status()}, ${BIG.length} bytes`;
 });
 
 await step("a site folder, uploaded whole into `site`: one switch", async () => {

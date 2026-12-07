@@ -146,6 +146,35 @@ fn header(reply: &HttpReply, name: &str) -> String {
     reply.headers.iter().find(|h| h.matches(name)).map(|h| h.value.to_string_lossy().to_string()).unwrap_or_default()
 }
 
+/// A reply that names rows for the node to send as its body, held to what
+/// the node holds it to and to the file's bytes: status 200, the one
+/// header, no encoding; a record of the file's size, rows of 1,048,576
+/// bytes, as many as that takes; and each row, read from outside any
+/// service by the database and whole key the record gives, is that part of
+/// the file, raw, under the key FORMAT.md spells out. The record.
+fn rows_of(chain: &Chain, reply: &HttpReply, bytes: &[u8], what: &str) -> HttpRows {
+    assert_eq!(reply.status, 200, "{what}: {}", body(reply));
+    assert_eq!(reply.headers.iter().filter(|h| h.matches("X-Psibase-Send-Rows")).count(), 1, "{what}: the header that says the body is a record of rows, once");
+    assert_eq!((header(reply, SEND_ROWS_HEADER).as_str(), header(reply, "Content-Encoding").as_str(), header(reply, "Content-Length").as_str()), ("1", "", ""), "{what}");
+    let record: HttpRows = psio::from_pssz(&reply.body).unwrap_or_else(|_| panic!("{what}: the body is not the record"));
+    assert_eq!((record.size, record.rowSize), (bytes.len() as u64, CHUNK as u64), "{what}");
+    assert!(record.size > 0 && record.rows.len() <= 65_536 && record.rows.len() == bytes.len().div_ceil(CHUNK), "{what}: {} rows for {} bytes", record.rows.len(), bytes.len());
+    let mut sent = 0;
+    for (row, part) in record.rows.iter().zip(bytes.chunks(CHUNK)) {
+        let db = match row.db {
+            0 => DbId::Service,
+            1 => DbId::WriteOnly,
+            other => panic!("{what}: database {other}"),
+        };
+        assert_eq!(row.key, chunk_key_spelled_out(&core::sha256(part)), "{what}: row {}", sent / CHUNK);
+        let value = chain.kv_get_bytes(db, &row.key).unwrap_or_else(|| panic!("{what}: row {} is not in database {}", sent / CHUNK, row.db));
+        assert!(value == part, "{what}: row {} is not that part of the file", sent / CHUNK);
+        sent += value.len();
+    }
+    assert_eq!(sent, bytes.len(), "{what}: every row but the last is 1,048,576 bytes and the last is the rest");
+    record
+}
+
 /// THE INVARIANT, looked at row by row: every stored folder that something
 /// names has its entries, and everything it names is stored and held; so
 /// has every node; every chunk that is held has its bytes; every account's
@@ -634,6 +663,144 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
     Ok(())
 }
 
+/// The whole key of the row of a chunk's bytes, written out byte by byte
+/// (FORMAT.md): the account `ipfs` and the number 100, both big-endian,
+/// then the chunk's sha-256.
+fn chunk_key_spelled_out(hash: &[u8; 32]) -> Vec<u8> {
+    let mut key = IPFS.value.to_be_bytes().to_vec();
+    key.extend_from_slice(&100u16.to_be_bytes());
+    key.extend_from_slice(hash);
+    key
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn the_store_says_which_database_and_whole_key_hold_a_chunks_bytes_and_the_row_there_is_those_bytes(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let objective = b"bytes a transaction can read".to_vec();
+    let replicated = core::pattern(CHUNK);
+    a.putChunks(vec![ChunkIn { hash: core::sha256(&objective), data: objective.clone() }], core::OBJECTIVE).get()?;
+    a.putChunks(vec![ChunkIn { hash: core::sha256(&replicated), data: replicated.clone() }], core::REPLICATED).get()?;
+    chain.finish_block();
+    // The helper reads the chunk's row (its tier) as a service does: from this chain.
+    chain.select_chain();
+    for (bytes, db, other, tier) in [(&objective, DbId::Service, DbId::WriteOnly, "objective"), (&replicated, DbId::WriteOnly, DbId::Service, "replicated")] {
+        let hash = core::sha256(bytes);
+        let (said, key, size) = crate::store::chunk_row(IPFS, &hash).expect("a stored chunk has a row of bytes");
+        assert_eq!((said as u32, size as usize), (db as u32, bytes.len()), "{tier}");
+        assert_eq!(key, chunk_key_spelled_out(&hash), "{tier}: the key is ipfs (8 bytes), 100 (2 bytes), the hash (32)");
+        assert_eq!(key.len(), 42);
+        // Read from outside any service, by that database and key alone: the chunk's bytes, raw.
+        let row = chain.kv_get_bytes(said, &key).expect("the row is there");
+        assert!(row == *bytes && core::sha256(&row) == hash, "{tier}: the row's value is the chunk's bytes and nothing else");
+        assert!(chain.kv_get_bytes(other, &key).is_none(), "{tier}: and in no other database");
+        println!("{tier}: db {} ({said:?}), key {} = {} bytes, value {} bytes", said as u32, core::hex(&key), key.len(), row.len());
+    }
+    // A replicated chunk put as objective: the store says the other database, the same key.
+    let hash = core::sha256(&replicated);
+    a.putChunks(vec![ChunkIn { hash, data: replicated.clone() }], core::OBJECTIVE).get()?;
+    chain.finish_block();
+    chain.select_chain();
+    let (said, key, _) = crate::store::chunk_row(IPFS, &hash).unwrap();
+    assert_eq!((said as u32, &key), (DbId::Service as u32, &chunk_key_spelled_out(&hash)));
+    assert!(chain.kv_get_bytes(DbId::Service, &key).is_some_and(|row| row == replicated) && chain.kv_get_bytes(DbId::WriteOnly, &key).is_none());
+    // What is not stored has no row; nor has what nothing holds any more.
+    assert!(crate::store::chunk_row(IPFS, &core::sha256(b"never stored")).is_none());
+    a.unhold(vec![Cid::raw(hash).to_string()]).get()?;
+    chain.finish_block();
+    chain.select_chain();
+    assert!(crate::store::chunk_row(IPFS, &hash).is_none());
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn a_file_of_more_than_one_chunk_is_answered_with_the_rows_of_its_chunks_in_order(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    a.mkdir("/docs".into()).get()?;
+    // One chunk and a byte; two chunks exactly; five chunks and a byte. Each by its id, by its name (three kinds of name), and by a folder's id.
+    for (size, name, shown) in [(CHUNK + 1, "notes.txt", "text/plain; charset=utf-8"), (2 * CHUNK, "film.mp4", "video/mp4"), (5 * CHUNK + 1, "blob.bin", "application/octet-stream")] {
+        let bytes = core::pattern(size);
+        let cid = put(&chain, alice, &format!("/docs/{name}"), &bytes);
+        chain.finish_block();
+        let docs = entry_at(&chain, alice, "/docs").unwrap().cid;
+        let mut records = Vec::new();
+        for (target, kind, cache) in [
+            (format!("/ipfs/{cid}"), "application/octet-stream", "public, max-age=31536000, immutable"),
+            (format!("/@alice/docs/{name}"), shown, "no-cache"),
+            (format!("/ipfs/{docs}/{name}"), shown, "public, max-age=31536000, immutable"),
+        ] {
+            let reply = chain.get(IPFS, &target)?;
+            let record = rows_of(&chain, &reply, &bytes, &target);
+            // The type and the headers are the whole file's, as a file of one chunk has them.
+            assert_eq!(reply.contentType, kind, "{target}");
+            assert_eq!((header(&reply, "ETag"), header(&reply, "Cache-Control").as_str()), (format!("\"{cid}\""), cache), "{target}");
+            assert_eq!((header(&reply, "Content-Security-Policy").as_str(), header(&reply, "X-Content-Type-Options").as_str()), ("sandbox; default-src 'none'", "nosniff"), "{target}");
+            assert!(record.rows.iter().all(|row| row.db == DbId::Service as u32), "{target}: stored objective");
+            records.push(reply.body.clone());
+        }
+        assert!(records[0] == records[1] && records[1] == records[2], "{name}: one file, one record, however it is asked for");
+        println!("{size} bytes: {} rows, last row {} bytes, the record is {} bytes", size.div_ceil(CHUNK), size - (size - 1) / CHUNK * CHUNK, records[0].len());
+    }
+
+    // Chunks in both tiers: the first and the third objective, the others replicated. Each row is in its chunk's database.
+    let mixed = core::pattern(3 * CHUNK + 9).iter().map(|b| b ^ 0xa5).collect::<Vec<u8>>();
+    for i in [0, 2] {
+        let part = &mixed[i * CHUNK..(i + 1) * CHUNK];
+        a.putChunks(vec![ChunkIn { hash: core::sha256(part), data: part.to_vec() }], core::OBJECTIVE).get()?;
+    }
+    let cid = store_in(&chain, alice, &mixed, core::REPLICATED);
+    a.setPath("/docs/mixed.wasm".into(), cid.to_string()).get()?;
+    chain.finish_block();
+    let reply = chain.get(IPFS, "/@alice/docs/mixed.wasm")?;
+    let record = rows_of(&chain, &reply, &mixed, "chunks in both tiers");
+    assert_eq!(record.rows.iter().map(|row| row.db).collect::<Vec<_>>(), [0, 1, 0, 1]);
+    assert_eq!(reply.contentType, "application/wasm");
+    // The third chunk put as objective too: its row moved, and the next answer says so.
+    let part = &mixed[CHUNK..2 * CHUNK];
+    a.putChunks(vec![ChunkIn { hash: core::sha256(part), data: part.to_vec() }], core::OBJECTIVE).get()?;
+    chain.finish_block();
+    let record = rows_of(&chain, &chain.get(IPFS, &format!("/ipfs/{cid}"))?, &mixed, "after a chunk became objective");
+    assert_eq!(record.rows.iter().map(|row| row.db).collect::<Vec<_>>(), [0, 0, 0, 1]);
+
+    // A file of one chunk (a full one too) and the empty file are ordinary replies: their bytes, and no such header.
+    for size in [0, 1, CHUNK] {
+        let bytes = core::pattern(size);
+        let cid = put(&chain, alice, &format!("/docs/one-{size}.bin"), &bytes);
+        chain.finish_block();
+        for target in [format!("/ipfs/{cid}"), format!("/@alice/docs/one-{size}.bin")] {
+            let reply = chain.get(IPFS, &target)?;
+            assert_eq!((reply.status, header(&reply, SEND_ROWS_HEADER).as_str(), header(&reply, "ETag")), (200, "", format!("\"{cid}\"")), "{target}");
+            assert!(reply.body == bytes, "{target}");
+        }
+    }
+    // Unpinned, it is not found: no record is given for what nothing names.
+    a.unpin("/docs/mixed.wasm".into()).get()?;
+    chain.finish_block();
+    assert_eq!(chain.get(IPFS, &format!("/ipfs/{cid}"))?.status, 404);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Ipfs"))]
+fn a_file_of_175_chunks_a_tree_two_nodes_deep_is_answered_with_all_its_rows_in_order(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let (size, id) = VECTORS[5];
+    let bytes = core::pattern(size);
+    let cid = put(&chain, alice, "/large.bin", &bytes);
+    assert_eq!(cid.to_string(), id);
+    assert_eq!(node(&chain, &cid).map(|row| (row.depth, row.children)), Some((2, 2)), "a root over a node of 174 chunks and a node of one");
+    chain.finish_block();
+    let reply = chain.get(IPFS, "/@alice/large.bin")?;
+    let record = rows_of(&chain, &reply, &bytes, "175 chunks");
+    assert_eq!((record.rows.len(), record.size), (175, 183500800));
+    println!("175 chunks: the record is {} bytes ({} a row)", reply.body.len(), (reply.body.len() - 16) / 175);
+    // The second page of its chunks (the node of one) is the last row.
+    let list: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, &format!("/ipfs/{cid}?chunks=1"))?.body)?;
+    assert_eq!((list["pages"].as_u64(), list["chunks"].as_array().unwrap().len()), (Some(2), 1));
+    assert_eq!(list["chunks"][0]["hash"].as_str().unwrap(), core::hex(&record.rows[174].key[10..]));
+    Ok(())
+}
+
 #[psibase::test_case(packages("Ipfs"))]
 fn what_a_folder_names_is_stored_whole_whatever_is_released_around_it(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (alice, bob) = people(&chain);
@@ -920,14 +1087,14 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
     assert_eq!(chain.get(IPFS, &format!("/ipfs/{site}/nothing"))?.status, 404);
     assert_eq!(chain.get(IPFS, &format!("/ipfs/{page}/index.html"))?.status, 404);
 
-    // More than one chunk: 501 naming the node feature, and where the chunks are.
-    for target in [format!("/ipfs/{big}"), "/@alice/site/big.bin".to_string()] {
+    // More than one chunk: the reply names the rows of its chunks, which the node sends as the body
+    // (a_file_of_more_than_one_chunk_is_answered_with_the_rows_of_its_chunks_in_order has the whole of it).
+    for target in [format!("/ipfs/{big}"), "/@alice/site/big.bin".to_string(), format!("/ipfs/{site}/big.bin")] {
         let reply = chain.get(IPFS, &target)?;
-        let said: serde_json::Value = serde_json::from_slice(&reply.body)?;
-        assert_eq!(reply.status, 501, "{target}");
-        assert!(said["missing"].as_str().unwrap().contains("rows in order"));
-        assert_eq!(said["chunks"], format!("/ipfs/{big}?chunks=0"));
+        assert_eq!(rows_of(&chain, &reply, &big_bytes, &target).rows.len(), 2, "{target}");
+        assert_eq!(header(&reply, "ETag"), format!("\"{big}\""), "{target}");
     }
+    // Its chunks are listed too, for a client that checks each as it comes.
     let list: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, &format!("/ipfs/{big}?chunks=0"))?.body)?;
     assert_eq!((list["size"].as_u64(), list["pages"].as_u64(), list["chunks"].as_array().unwrap().len()), (Some(CHUNK as u64 + 1), Some(1), 2));
     // The chunks, fetched one by one as a client does, are the file.

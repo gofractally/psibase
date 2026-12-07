@@ -897,6 +897,9 @@ struct Svc {
     park_seen: Cell<u64>,
     /// How long a parked request waits: a block interval and the margin.
     park_wait: Duration,
+    /// This thread's handle of the database for replies sent from rows
+    /// (`rows.rs`), when it has no executor whose handle it can use.
+    rows_db: RefCell<Option<psinode_native::db::SharedDatabase>>,
     this: Weak<Svc>,
 }
 
@@ -972,6 +975,18 @@ enum Waited<T> {
 }
 
 impl Svc {
+    /// This thread's handle of the database, to read the rows of a reply.
+    fn rows_db(&self, rows: &crate::rows::RowsBody) -> Result<psinode_native::db::SharedDatabase, String> {
+        if let Some(exec) = &self.exec {
+            return Ok(exec.node.system.shared_database.clone());
+        }
+        let mut kept = self.rows_db.borrow_mut();
+        if kept.is_none() {
+            let shared = rows.db.as_ref().ok_or("a reply of rows without a database")?;
+            *kept = Some(shared.attach().map_err(|e| e.to_string())?);
+        }
+        Ok(kept.clone().expect("set above"))
+    }
     fn stats(&self) -> &ThreadStats {
         &self.me.stats
     }
@@ -1520,6 +1535,7 @@ fn service_thread(start: ThreadStart) {
         parking: RefCell::new(ParkingList::new(shared.sessions.clone())),
         park_seen: Cell::new(u64::MAX),
         park_wait: config.block_interval + parking::WAIT_MARGIN,
+        rows_db: RefCell::new(None),
         this: this.clone(),
     });
     let local = tokio::task::LocalSet::new();
@@ -1791,7 +1807,7 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
         }
         if let Some((logger, method, host, target, native)) = logged {
             let (status, bytes) = match &outcome {
-                Outcome::Response(response) => (response.status, Some(response.body.len() as u64)),
+                Outcome::Response(response) => (response.status, Some(response.body_len())),
                 Outcome::Upgrade { response, .. } => (response.status, None),
             };
             let endpoint = peer.endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default();
@@ -1810,6 +1826,7 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
             Outcome::Response(response) => {
                 svc.set_deadline(id, idle_deadline(&limits));
                 let bytes = response.serialize();
+                let mut sent_from_rows = 0u64;
                 // The idle time is for each part of the reply, not for the
                 // whole of it: a client that reads a large reply slowly is
                 // making progress, and is cut off only when nothing more
@@ -1826,6 +1843,28 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
                             rest = &rest[n..];
                             svc.set_deadline(id, idle_deadline(&limits));
                         }
+                        // A body of rows (`rows.rs`): each is read when
+                        // the one before has been taken.
+                        if let Some(rows) = response.rows.as_ref().filter(|rows| !rows.parts.is_empty()) {
+                            let shared = svc.rows_db(rows).map_err(std::io::Error::other)?;
+                            for index in 0..rows.parts.len() {
+                                let read = |db, key: &[u8]| crate::rows::read_row(&shared, db, key);
+                                let part = rows.read_part(index, &read).map_err(|e| {
+                                    log::error!(target: "http", "FAULT: a reply was cut short: {e}");
+                                    std::io::Error::other(e)
+                                })?;
+                                sent_from_rows += part.len() as u64;
+                                let mut rest = &part[..];
+                                while !rest.is_empty() {
+                                    let n = stream.write(rest).await?;
+                                    if n == 0 {
+                                        return Err(std::io::ErrorKind::WriteZero.into());
+                                    }
+                                    rest = &rest[n..];
+                                    svc.set_deadline(id, idle_deadline(&limits));
+                                }
+                            }
+                        }
                         stream.flush().await
                     })
                     .await;
@@ -1836,7 +1875,7 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
                 // when it was answered; a reply of the node's own to the
                 // connection's.
                 if let Some(who) = response.usage.0.as_ref().or(peer.usage.0.as_ref()) {
-                    who.add(UsageField::BytesOut, bytes.len() as u64);
+                    who.add(UsageField::BytesOut, bytes.len() as u64 + sent_from_rows);
                 }
                 if !response.keep_alive {
                     return graceful_close(stream).await;

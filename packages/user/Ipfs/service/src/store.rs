@@ -25,8 +25,40 @@ const BEING_RELEASED: &str = "that is being released: call collect, then try aga
 
 /// The rows of the chunks' bytes, in the database of a tier.
 pub fn chunk_data(service: AccountNumber, tier: u8, mode: KvMode) -> KvHandle {
-    let db = if tier == core::REPLICATED { DbId::WriteOnly } else { DbId::Service };
-    KvHandle::new(db, &psio::to_key(&(service, CHUNK_DATA)), mode)
+    KvHandle::new(chunk_db(tier), &psio::to_key(&(service, CHUNK_DATA)), mode)
+}
+
+/// The database a tier's chunk bytes are in.
+pub fn chunk_db(tier: u8) -> DbId {
+    if tier == core::REPLICATED {
+        DbId::WriteOnly
+    } else {
+        DbId::Service
+    }
+}
+
+/// The WHOLE key of the row of a chunk's bytes, as the database has it
+/// (what the handle of `chunk_data` and the hash passed with it come to):
+/// 42 bytes, the same in either tier's database (FORMAT.md, "Where a
+/// chunk's bytes are kept"):
+///
+/// - 8: the account `service` (`ipfs`), big-endian;
+/// - 2: `CHUNK_DATA` (100), big-endian;
+/// - 32: the sha-256 of the chunk's bytes.
+pub fn chunk_data_key(service: AccountNumber, hash: &Checksum256) -> Vec<u8> {
+    let mut key = psio::to_key(&(service, CHUNK_DATA));
+    key.extend_from_slice(hash);
+    key
+}
+
+/// Where a stored chunk's bytes are: the database of its tier and the
+/// whole key of the row in it, with the chunk's size. The row's value is
+/// the chunk's bytes and nothing else, so a reply can be made of such rows
+/// as they are (`psibase::HttpRows`). None: the chunk is not stored, or
+/// nothing holds it.
+pub fn chunk_row(service: AccountNumber, hash: &Checksum256) -> Option<(DbId, Vec<u8>, u32)> {
+    let chunk = ChunkTable::with_service(service).get_index_pk().get(hash).filter(|chunk| chunk.refs > 0)?;
+    Some((chunk_db(chunk.tier), chunk_data_key(service, hash), chunk.size))
 }
 
 /// The rows of content under `(service, table)`: `NODE_LINKS`, `FOLDER_DATA`.

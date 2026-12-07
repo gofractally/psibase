@@ -379,6 +379,36 @@ chunk's BYTES are in one of two places, written on its row (`tier`):
 | 0 objective | the service database, key the hash under `(ipfs, 100)` | services in transactions, and queries | what a contract reads: service code |
 | 1 replicated | the write-only database, the same key | queries on every node; no transaction | an app's pages, its client plugin |
 
+**The row of a chunk's bytes, exactly.** In either database the WHOLE key
+(what a raw read of that database takes; a service's handle prefix and the
+key passed with it, joined) is the same 42 bytes, and the value is the
+chunk's bytes, raw, with nothing before or after them:
+
+| Bytes | What | For the account `ipfs` |
+|---|---|---|
+| 0 to 7 | the account `ipfs` (the service that WRITES the row, in both databases: not `ipfs+1`, which reads it), a 64-bit number, big-endian | `08 99 14 8c 9a 73 d6 00` |
+| 8 to 9 | 100 (`CHUNK_DATA`), a 16-bit number, big-endian | `00 64` |
+| 10 to 41 | the sha-256 of the chunk's bytes | |
+
+| `tier` | Database (`DbId`, as a number) | Key |
+|---|---|---|
+| 0 objective | `service` (0) | the 42 bytes above |
+| 1 replicated | `writeOnly` (1) | the same 42 bytes |
+
+So the chunk with hash `67e9…8f08` is the row
+`0899148c9a73d600 0064 67e9b72c…a2818f08` of database 0 or of database 1,
+and never of both: which one is `tier` in the chunk's small row (table 1
+of `ipfs`, key the hash). In code: `ipfs::store::chunk_row(service, hash)`
+answers the database, the whole key and the chunk's size;
+`chunk_data_key` is the key alone. The test
+`the_store_says_which_database_and_whole_key_hold_a_chunks_bytes…` writes
+a chunk in each tier through `putChunks`, reads the row from outside any
+service by that database and key alone, and holds its value equal to the
+chunk's bytes. The key of a chunk never changes and its value never
+changes while the row is there; a chunk put again as objective MOVES (the
+row leaves database 1 and appears in database 0 in one transaction), and a
+released chunk's row is removed.
+
 - The uploader says which with each `putChunks(chunks, tier)`. The hash is
   checked in the action before the bytes are written, either way, so the
   objective row's hash and size are true of bytes no transaction can read.
@@ -407,6 +437,49 @@ chunk's BYTES are in one of two places, written on its row (`tier`):
   description of that database is that a node may expire or wipe it. Both
   have to be settled before the replicated tier holds anything that
   matters: a price, and that nodes keep it.
+
+## A file of more than one chunk, as a reply
+
+A query answers with at most a few MiB, and a file may be many chunks. So
+for a file of more than one chunk `ipfs+1` does not answer with the bytes:
+it answers WHERE they are, and the node sends them (piece 2 of
+gofractally/psibase#2431; the node's part is `psinode-http`, `rows.rs`).
+
+The reply is an ordinary one: status 200, the content type and every
+header of the whole file (`ETag: "<the file's id>"`, `Cache-Control`, the
+policy, `nosniff`; on an account's site also the site's version and its
+cross-origin headers), and ONE more header, `X-Psibase-Send-Rows: 1`. Its
+body is the PSSZ of `psibase::HttpRows`:
+
+    { size: u64,           the file's bytes
+      rowSize: u64,        1,048,576: every row but the last holds exactly this many
+      rows: [ { db: u32,   0 `service` or 1 `writeOnly`: the chunk's tier
+                key } ] }  the WHOLE 42-byte key of the chunk's bytes there (above)
+
+- The rows are the file's chunks in order, read from its tree (a node's
+  links 174 at a time, depth first: `read::file_rows`); for each chunk its
+  small row is read (its tier and size), and none of its bytes.
+- `ipfs+1` holds the record to the store's own rule before giving it out:
+  every chunk but the last is 1,048,576 bytes, the last at least one, and
+  they come to the file's size; so `rows` has `ceil(size / rowSize)`
+  entries. Anything else is a FAULT of the store and fails the request.
+- The node takes the header off, sends the rows' values one after the
+  other as the body, sets `Content-Length`, and answers `Range`,
+  `If-Range`, `If-None-Match` and `HEAD` itself. It reads each row when
+  it is about to send it: a chunk's row never changes while it is there,
+  but a file unpinned and released (or a replicated chunk made objective)
+  while it is being sent ends that reply short.
+- A file of one chunk, and the empty file, are answered with their bytes
+  as before: no header, no record.
+- The record is 58 bytes for each chunk and 24 more (5 MiB + 1: 372
+  bytes; 175 MiB: 10,174). The node takes at most 65,536 rows (64 GiB, a
+  record of 3.6 MiB); a larger file is answered `500
+  {"error":"too-many-chunks"}` with where its chunks are listed, and is
+  read chunk by chunk.
+- The header is one the `http` service lets a service set
+  (`allowedHeaders` in `HttpServer.cpp`); any service may answer this way
+  for rows of the `service` and `writeOnly` databases, which a query can
+  read anyway.
 
 ## What it costs
 

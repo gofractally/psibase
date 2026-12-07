@@ -117,7 +117,13 @@ namespace SystemService
                                                      "Psibase-Site-Version",
                                                      "Set-Cookie",
                                                      "Vary",
-                                                     "X-Content-Type-Options"};
+                                                     "X-Content-Type-Options",
+                                                     // The reply's body is not the content but a
+                                                     // record of the rows that hold it, which the
+                                                     // node sends in order (`HttpRows`,
+                                                     // gofractally/psibase#2431). The node takes
+                                                     // the header off: no client sees it.
+                                                     "X-Psibase-Send-Rows"};
       // The list is searched by binary search: a name out of its place
       // would be refused with no other sign.
       static_assert(std::ranges::is_sorted(allowedHeaders));
