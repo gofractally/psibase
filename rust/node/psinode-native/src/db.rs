@@ -518,9 +518,8 @@ const WRITTEN_INSIDE_A_SECTION: &str =
 /// What every thread shares of a store. `Send + Sync`.
 struct SharedDatabaseImpl {
     trie: storage::Database,
-    /// C++ `topMutex`. The writer's: taken when it publishes a head or a
-    /// revision and when it looks a revision up, never by a query.
-    top_root: Mutex<SharedRoot>,
+    // (C++ `topMutex` has no counterpart: the fork database is engine root
+    // 0, changed in that root's transaction and read from the engine.)
     /// C++ `head` under `headMutex`.
     head: Arc<Published<ConstRevisionPtr>>,
     /// C++ `subjective` under `subjectiveSnapshotMutex`: the persistent
@@ -735,7 +734,7 @@ impl SharedDatabaseImpl {
         }
         let trie = storage::Database::open(&native_directory, config, target_mode)?;
         let s = trie.start_write_session();
-        let top_root = s.get_top_root();
+        let top_root = s.get_top_root()?;
         // The head is the entry of the block the head's key names. A store
         // with no head has no such key.
         let head = match s.get(&top_root, &layout::HEAD_KEY)? {
@@ -761,16 +760,12 @@ impl SharedDatabaseImpl {
         let subjective: IndependentRevision = s.get_local_root();
         Ok(SharedDatabaseImpl {
             trie,
-            top_root: Mutex::new(top_root),
             head: Arc::new(Published::new(Arc::new(head))),
             subjective: Arc::new(Published::new(subjective)),
             memory: memory::MemDatabase::new(NUM_MEMORY_DATABASES as u32),
         })
     }
 
-    fn get_top_root(&self) -> SharedRoot {
-        locked(&self.top_root).clone()
-    }
     fn owns(&self, session: &Writer) -> Result<()> {
         check(
             self.trie.owns(session),
@@ -787,12 +782,12 @@ impl SharedDatabaseImpl {
         let Some(block_id) = r.block_id else {
             return fail("setHead needs the revision of a block");
         };
-        let mut proposed = self.get_top_root();
-        link_entry(session, &mut proposed, &block_id, &r)?;
-        session.upsert(&mut proposed, &layout::HEAD_KEY, &block_id)?;
-        // (C++: accounting::Publication from here)
-        session.set_top_root(proposed.clone())?;
-        *locked(&self.top_root) = proposed;
+        // One transaction of the fork database on this thread's session,
+        // edited from the tree that is committed when it opens.
+        session.edit_top_root(true, |top| {
+            link_entry(session, top, &block_id, &r)?;
+            Ok::<(), Error>(session.upsert(top, &layout::HEAD_KEY, &block_id)?)
+        })?;
         session.set_head_cache(&r.trees[OBJECTIVE_TREE])?;
         self.head.publish(r);
         Ok(())
@@ -803,11 +798,7 @@ impl SharedDatabaseImpl {
     /// not moved.
     fn write_revision(&self, session: &Writer, block_id: &Checksum256, r: &Revision) -> Result<()> {
         self.owns(session)?;
-        let mut proposed = self.get_top_root();
-        link_entry(session, &mut proposed, block_id, r)?;
-        session.set_top_root_unflushed(proposed.clone())?;
-        *locked(&self.top_root) = proposed;
-        Ok(())
+        session.edit_top_root(false, |top| link_entry(session, top, block_id, r))
     }
 
     /// Publishes the node-local databases and gives up the node-local
@@ -1207,11 +1198,11 @@ impl SharedDatabase {
         let other = &self.imp;
         // (`session` and `nativeSession` are the clone's own, and empty)
         let subjective = self.get_subjective();
-        let trie = other.trie.clone_view();
+        // (the clone starts from the fork database as it is committed)
+        let trie = other.trie.clone_view().expect("the fork database is read for the clone");
         let session = trie.start_write_session();
         let imp = Arc::new(SharedDatabaseImpl {
             trie,
-            top_root: Mutex::new(other.get_top_root()),
             head: Arc::new(Published::new(self.get_head())),
             subjective: Arc::new(Published::new(subjective)),
             memory: memory::MemDatabase::new(NUM_MEMORY_DATABASES as u32),
@@ -1284,14 +1275,14 @@ impl SharedDatabase {
         block_id: &Checksum256,
     ) -> Result<Option<ConstRevisionPtr>> {
         self.imp.owns(writer)?;
-        Ok(load_revision(writer, &self.imp.get_top_root(), block_id)?.map(Arc::new))
+        Ok(load_revision(writer, &writer.get_top_root()?, block_id)?.map(Arc::new))
     }
 
     /// Rust only (`psinode::truncate_block_log`): the block ids a revision
     /// is stored for, in key order (so by height).
     pub fn stored_revision_ids(&self, writer: &Writer) -> Result<Vec<Checksum256>> {
         self.imp.owns(writer)?;
-        let top_root = self.imp.get_top_root();
+        let top_root = writer.get_top_root()?;
         // An entry of the fork database is a block id and a part; a block
         // whose state is stored has the objective part.
         let mut key = layout::BLOCKS_BEGIN.to_vec();
@@ -1329,98 +1320,97 @@ impl SharedDatabase {
         let imp = &self.imp;
         imp.owns(writer)?;
         let local = self.get_native_subjective();
-        let mut proposed = imp.get_top_root();
-        // The head's entry stays whatever the rules below say: the head's
-        // key names it.
-        let head = writer.get(&proposed, &layout::HEAD_KEY)?;
-        let is_head = |id: &Checksum256| head.as_deref() == Some(&id[..]);
-        let entry_key = |key: &[u8]| key.len() == 2 + layout::ID_LEN && key[0] == layout::BLOCK_TAG;
-        let remove_entry = |proposed: &mut SharedRoot, id: &Checksum256| {
-            let prefix = layout::block_prefix(id);
-            writer.remove_range(proposed, &prefix, &storage::prefix_end(&prefix))
-        };
-        let mut key = layout::BLOCKS_BEGIN.to_vec();
-        let mut found = Vec::new();
-        let mut has_irreversible = false;
+        // (pruning is not the head's publication: no flush)
+        writer.edit_top_root(false, |proposed| {
+            // The head's entry stays whatever the rules below say: the head's
+            // key names it.
+            let head = writer.get(&*proposed, &layout::HEAD_KEY)?;
+            let is_head = |id: &Checksum256| head.as_deref() == Some(&id[..]);
+            let entry_key = |key: &[u8]| key.len() == 2 + layout::ID_LEN && key[0] == layout::BLOCK_TAG;
+            let remove_entry = |proposed: &mut SharedRoot, id: &Checksum256| {
+                let prefix = layout::block_prefix(id);
+                writer.remove_range(proposed, &prefix, &storage::prefix_end(&prefix))
+            };
+            let mut key = layout::BLOCKS_BEGIN.to_vec();
+            let mut found = Vec::new();
+            let mut has_irreversible = false;
 
-        // Remove everything with a blockNum <= irreversible's, except
-        // irreversible and saved snapshots.
-        while writer.get_greater_equal(&proposed, &key, Some(&mut found), None, None)? {
-            key.clone_from(&found);
-            if !entry_key(&key) || key[1..5] > irreversible[..4] {
-                break;
-            }
-            let id: Checksum256 = key[1..=layout::ID_LEN].try_into().expect("checked");
-            if id == *irreversible {
-                has_irreversible = true;
-            } else if !is_head(&id) {
-                let snapshot = placed(
-                    persistent_prefix(DbId::NativeSubjective),
-                    &psio::to_key(&snapshot_key(&id)),
-                );
-                if !writer.get_into(&local, &snapshot, None, None)? {
-                    remove_entry(&mut proposed, &id)?;
-                }
-            }
-            // The next block
-            key = storage::prefix_end(&layout::block_prefix(&id));
-        }
-
-        if has_irreversible {
-            // Remove everything with a blockNum > irreversible's which builds
-            // on a block no longer present.
-            let sk = placed(DbId::Native as u32 as u8, &psio::to_key(&status_key()));
-            while writer.get_greater_equal(&proposed, &key, Some(&mut found), None, None)? {
+            // Remove everything with a blockNum <= irreversible's, except
+            // irreversible and saved snapshots.
+            while writer.get_greater_equal(&*proposed, &key, Some(&mut found), None, None)? {
                 key.clone_from(&found);
-                if !entry_key(&key) {
+                if !entry_key(&key) || key[1..5] > irreversible[..4] {
                     break;
                 }
                 let id: Checksum256 = key[1..=layout::ID_LEN].try_into().expect("checked");
-                let Some(objective) =
-                    writer.get_tree(&proposed, &layout::block_part_key(&id, BlockPart::Objective))?
-                else {
-                    return fail("a block of the fork database has no objective state");
-                };
-                let Some(status_bytes) = writer.get(&objective, &sk)? else {
-                    // (Rust only.) An empty state is the state of no chain's
-                    // block: a fork database whose blocks are not executed
-                    // (`ForkDb::new_for_test`) has such heads, and since the
-                    // head is an entry they are stored. There is no block
-                    // before it to look for: it goes, unless it is the head.
-                    if writer.is_empty(&objective, &[], &[])? {
-                        if !keep(&id) && !is_head(&id) {
-                            remove_entry(&mut proposed, &id)?;
-                        }
-                        key = storage::prefix_end(&layout::block_prefix(&id));
-                        continue;
+                if id == *irreversible {
+                    has_irreversible = true;
+                } else if !is_head(&id) {
+                    let snapshot = placed(
+                        persistent_prefix(DbId::NativeSubjective),
+                        &psio::to_key(&snapshot_key(&id)),
+                    );
+                    if !writer.get_into(&local, &snapshot, None, None)? {
+                        remove_entry(proposed, &id)?;
                     }
-                    return fail("Status row missing in fork");
-                };
-                // (C++: psio::trusted; a row that does not decode is an error here)
-                let status: StatusRow = psio::from_pssz(&status_bytes)
-                    .map_err(|e| Error::Message(format!("Status row in fork: {e}")))?;
-                let Some(head) = &status.head else {
-                    return fail("Status row is missing head information in fork");
-                };
-                if !keep(&id)
-                    && !is_head(&id)
-                    && !writer.get_into(
-                        &proposed,
-                        &layout::block_part_key(&head.header.previous, BlockPart::Objective),
-                        None,
-                        None,
-                    )?
-                {
-                    remove_entry(&mut proposed, &id)?;
                 }
+                // The next block
                 key = storage::prefix_end(&layout::block_prefix(&id));
             }
-        }
 
-        // (pruning is not the head's publication: no flush)
-        writer.set_top_root_unflushed(proposed.clone())?;
-        *locked(&imp.top_root) = proposed;
-        Ok(())
+            if has_irreversible {
+                // Remove everything with a blockNum > irreversible's which builds
+                // on a block no longer present.
+                let sk = placed(DbId::Native as u32 as u8, &psio::to_key(&status_key()));
+                while writer.get_greater_equal(&*proposed, &key, Some(&mut found), None, None)? {
+                    key.clone_from(&found);
+                    if !entry_key(&key) {
+                        break;
+                    }
+                    let id: Checksum256 = key[1..=layout::ID_LEN].try_into().expect("checked");
+                    let Some(objective) =
+                        writer.get_tree(&*proposed, &layout::block_part_key(&id, BlockPart::Objective))?
+                    else {
+                        return fail("a block of the fork database has no objective state");
+                    };
+                    let Some(status_bytes) = writer.get(&objective, &sk)? else {
+                        // (Rust only.) An empty state is the state of no chain's
+                        // block: a fork database whose blocks are not executed
+                        // (`ForkDb::new_for_test`) has such heads, and since the
+                        // head is an entry they are stored. There is no block
+                        // before it to look for: it goes, unless it is the head.
+                        if writer.is_empty(&objective, &[], &[])? {
+                            if !keep(&id) && !is_head(&id) {
+                                remove_entry(proposed, &id)?;
+                            }
+                            key = storage::prefix_end(&layout::block_prefix(&id));
+                            continue;
+                        }
+                        return fail("Status row missing in fork");
+                    };
+                    // (C++: psio::trusted; a row that does not decode is an error here)
+                    let status: StatusRow = psio::from_pssz(&status_bytes)
+                        .map_err(|e| Error::Message(format!("Status row in fork: {e}")))?;
+                    let Some(head) = &status.head else {
+                        return fail("Status row is missing head information in fork");
+                    };
+                    if !keep(&id)
+                        && !is_head(&id)
+                        && !writer.get_into(
+                            &*proposed,
+                            &layout::block_part_key(&head.header.previous, BlockPart::Objective),
+                            None,
+                            None,
+                        )?
+                    {
+                        remove_entry(proposed, &id)?;
+                    }
+                    key = storage::prefix_end(&layout::block_prefix(&id));
+                }
+            }
+
+            Ok(())
+        })
     }
 
     /// One row of a node-local database, written by native code outside any

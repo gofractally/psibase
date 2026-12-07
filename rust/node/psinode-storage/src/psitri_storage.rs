@@ -556,9 +556,12 @@ fn publishable(state: &Arc<State>, tree: engine::Tree) -> Result<SharedRoot> {
 /// (or, for a clone, what it would have).
 struct DatabaseView {
     state: Arc<State>,
-    // Written by the store's writer when it publishes, read by it when it
-    // prepares the next publication: never on a read of the state.
+    // The fork database of a clone (a view that publishes nothing); null
+    // and unused on a view that publishes, whose fork database is engine
+    // root 0 and is read from there.
     top: Mutex<SharedRoot>,
+    // Written by whoever commits the node-local root, read when the next
+    // publication is prepared: never on a read of the state.
     local: Mutex<SharedRoot>,
     publish: bool,
     /// A view that publishes nothing (a clone) has no root of the engine
@@ -830,6 +833,21 @@ impl ReadSession {
         let result = function(&self.reader)?;
         accounting::check()?;
         Ok(result)
+    }
+
+    /// The fork database as it is committed now (engine root 0), read
+    /// through this session; on a clone, what the clone holds.
+    pub fn get_top_root(&self) -> Result<SharedRoot> {
+        if !self.view.publish {
+            return Ok(locked(&self.view.top).clone());
+        }
+        self.reading(|session| {
+            let tree = match session {
+                SessionReader::Read(session) => session.get_root(TOP_ROOT_INDEX)?,
+                SessionReader::Write(session) => session.get_root(TOP_ROOT_INDEX)?,
+            };
+            publishable(&self.view.state, tree)
+        })
     }
 
     fn own(&self, source: &SharedRoot) -> Result<()> {
@@ -1118,16 +1136,6 @@ impl WriteSession {
     fn writable(&self) -> Result<()> {
         self.read.view.state.writable()
     }
-    /// Whether this session may publish the top root: it is the session of
-    /// the thread that opened the store.
-    fn chain_writable(&self) -> Result<()> {
-        if self.detached {
-            return Err(Error::runtime(
-                "this session does not publish the chain: the top root is written by the thread that opened the store",
-            ));
-        }
-        self.read.view.state.writable()
-    }
     /// Not in the C++: whether this is the session of a thread that did not
     /// open the store (it writes the node-local root, not the chain's).
     pub fn is_detached(&self) -> bool {
@@ -1160,39 +1168,82 @@ impl WriteSession {
         })
     }
 
-    pub fn get_top_root(&self) -> SharedRoot {
-        locked(&self.read.view.top).clone()
+    /// The fork database as it is committed now (engine root 0); on a view
+    /// that publishes nothing (a clone), what the clone holds. Read from the
+    /// engine through this session each time: nothing of it is kept in the
+    /// process, so a commit of any thread is seen by the next call.
+    pub fn get_top_root(&self) -> Result<SharedRoot> {
+        self.read.get_top_root()
     }
-    /// Publishes `source` as the store's top root (engine root 0), flushed as
-    /// the database's durability says, and stamps it with the identity. The
-    /// commit that moves the head.
+    /// One change of the fork database (engine root 0), as the root's
+    /// transaction on this thread's own session: the transaction is opened
+    /// first (it **waits** while a transaction of another thread is the
+    /// root's writer), `change` is given the tree that is committed at
+    /// that moment and edits it, and the result is committed. Nothing can
+    /// be committed in between, so two threads that each add an entry both
+    /// end with their entry there; there is no copy of the root in the
+    /// process that could be stale.
+    ///
+    /// `flush`: the commit takes the store's sync mode (`database-sync`):
+    /// the commit that moves the head. Otherwise it is not flushed, in a
+    /// store of any sync mode.
+    ///
+    /// An error of `change` ends the transaction with nothing committed.
+    /// The thread that holds this transaction must not start another of
+    /// the same root (the engine refuses at once).
+    pub fn edit_top_root<T, E: From<Error>>(
+        &self,
+        flush: bool,
+        change: impl FnOnce(&mut SharedRoot) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let state = self.state();
+        self.writable()?;
+        if !self.read.view.publish {
+            let mut root = locked(&self.read.view.top).clone();
+            let result = change(&mut root)?;
+            self.read.own(&root)?;
+            *locked(&self.read.view.top) = self.edit(&root, |edit| Ok(edit.upsert(IDENTITY_KEY, IDENTITY)?))?;
+            return Ok(result);
+        }
+        let writer = self.engine()?;
+        let mut tx = state.invoke(|| Ok(writer.start_transaction(TOP_ROOT_INDEX)?))?;
+        // (the committed tree: this thread is the root's writer, nobody
+        // can replace it before the commit below)
+        let mut root = state.invoke(|| publishable(state, writer.get_root(TOP_ROOT_INDEX)?))?;
+        let result = change(&mut root)?;
+        self.read.own(&root)?;
+        // (C++: accounting::Publication from here to the end)
+        state.invoke(|| {
+            let mut edit = writer.start_write_transaction(native_of(state, writer, &root)?)?;
+            edit.upsert(IDENTITY_KEY, IDENTITY)?;
+            tx.primary().set_root(edit.get_tree()?)?;
+            if flush {
+                Ok(tx.commit()?)
+            } else {
+                Ok(tx.commit_synced(psitri::SyncMode::None)?)
+            }
+        })?;
+        Ok(result)
+    }
+    /// Replaces the fork database with `source`, flushed as the database's
+    /// durability says, and stamps it with the identity. For a store that
+    /// one thread writes (the tests of this adapter, a tool): a tree that
+    /// was built from an earlier [`WriteSession::get_top_root`] replaces
+    /// whatever was committed since. The node uses
+    /// [`WriteSession::edit_top_root`].
     pub fn set_top_root(&self, source: SharedRoot) -> Result<()> {
-        self.publish_top_root(source, true)
+        self.edit_top_root(true, |root| {
+            *root = source;
+            Ok::<(), Error>(())
+        })
     }
     /// [`WriteSession::set_top_root`] committed without a flush, in a store
-    /// of any sync mode: a block's entry that is not the head, and pruning.
-    /// Only the commit that moves the head takes `database-sync`.
+    /// of any sync mode.
     pub fn set_top_root_unflushed(&self, source: SharedRoot) -> Result<()> {
-        self.publish_top_root(source, false)
-    }
-    fn publish_top_root(&self, source: SharedRoot, flush: bool) -> Result<()> {
-        let state = self.state();
-        self.chain_writable()?;
-        let updated = self.edit(&source, |edit| Ok(edit.upsert(IDENTITY_KEY, IDENTITY)?))?;
-        // (C++: accounting::Publication from here to the end)
-        if self.read.view.publish {
-            state.invoke(|| {
-                let mut tx = state.writer()?.start_transaction(TOP_ROOT_INDEX)?;
-                tx.primary().set_root(native(state, &updated)?)?;
-                if flush {
-                    Ok(tx.commit()?)
-                } else {
-                    Ok(tx.commit_synced(psitri::SyncMode::None)?)
-                }
-            })?;
-        }
-        *locked(&self.read.view.top) = updated;
-        Ok(())
+        self.edit_top_root(false, |root| {
+            *root = source;
+            Ok::<(), Error>(())
+        })
     }
     /// Sets the head cache (engine root 3) to `tree`: the objective state of
     /// the head block, for a reader that wants it in one lookup. A copy of
@@ -1200,15 +1251,13 @@ impl WriteSession {
     /// a view that publishes nothing (a clone).
     pub fn set_head_cache(&self, tree: &SharedRoot) -> Result<()> {
         let state = self.state();
-        self.chain_writable()?;
+        self.writable()?;
         self.read.own(tree)?;
         if !self.read.view.publish {
             return Ok(());
         }
-        state.invoke(|| {
-            let writer = state.writer()?;
-            publish_unflushed(writer, HEAD_CACHE_ROOT_INDEX, &native(state, tree)?)
-        })
+        let writer = self.engine()?;
+        state.invoke(|| publish_unflushed(writer, HEAD_CACHE_ROOT_INDEX, &native_of(state, writer, tree)?))
     }
     /// A second published root for node-local state. Publishing it never
     /// touches the top root. It is published in the engine's transaction
@@ -1826,7 +1875,9 @@ impl Database {
             Ok(Database {
                 view: Arc::new(DatabaseView {
                     state,
-                    top: Mutex::new(top),
+                    // (a view that publishes reads the fork database
+                    // from the engine: `ReadSession::get_top_root`)
+                    top: Mutex::new(SharedRoot::null()),
                     local: Mutex::new(local),
                     publish: true,
                     local_writer: AtomicBool::new(false),
@@ -1859,16 +1910,17 @@ impl Database {
 
     /// C++ `clone()`: a view that starts from what this one has published
     /// and publishes nothing itself. The storage is shared.
-    pub fn clone_view(&self) -> Database {
-        Database {
+    pub fn clone_view(&self) -> Result<Database> {
+        let top = self.start_read_session().get_top_root()?;
+        Ok(Database {
             view: Arc::new(DatabaseView {
                 state: self.view.state.clone(),
-                top: Mutex::new(locked(&self.view.top).clone()),
+                top: Mutex::new(top),
                 local: Mutex::new(locked(&self.view.local).clone()),
                 publish: false,
                 local_writer: AtomicBool::new(false),
             }),
-        }
+        })
     }
     /// The store's own reader: the writer thread's.
     fn own_reader(&self) -> engine::ReadSession {

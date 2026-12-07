@@ -139,14 +139,13 @@ fn a_thread_that_is_not_the_node_thread_writes_the_node_local_databases() {
     let share = shared.share();
     let head_before = shared.head_version();
     std::thread::spawn(move || {
-        const REFUSED: &str =
-            "this session does not publish the chain: the top root is written by the thread that opened the store";
         let shared = share.attach().unwrap();
         let session = shared.create_writer();
         assert!(session.is_detached());
-        // The head cannot be moved: the chain is the node thread's.
+        // (The fork database is not the node thread's alone: any thread's
+        // session opens the root's transaction. psinode-storage's
+        // `threads_each_append_to_the_fork_database` has that.)
         let head = shared.get_head();
-        assert_eq!(message(shared.set_head(&session, head.clone())), REFUSED);
         // A node-local row is put directly, through the thread's own
         // write session.
         shared.kv_put_subjective(&session, DbId::Subjective, b"direct", b"1").unwrap();
