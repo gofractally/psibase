@@ -1384,9 +1384,12 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   (`packages/user/Ipfs/cli-view`, installed as `/cli.view.wasm`). Tests: `files::tests` (the
   chooser's keys, completion, marking; the rule) and three in `driver::tests` (a number that
   was not given, another app's, a request another app's view started, nobody at a screen,
-  files named on the command line), `reflect::tests` (a command line), the plugin with a
+  files named on the command line), `tui::tests` (the chooser on a terminal: clpsi's bar,
+  every key its own), `reflect::tests` (a command line), the plugin with a
   played host (`Ipfs/client-plugin/tests/files.rs`: a file of 5 MiB read in pieces, stored
-  and kept again byte for byte) and the view (`Ipfs/cli-view/tests/screen.rs`). NOT built:
+  and kept again byte for byte) and the view (`Ipfs/cli-view/tests/screen.rs`). `packages/user/Ipfs/live/terminal.py` is
+  the same against a node (a real clpsi: sign in, upload, list, download and compare,
+  publish, unpin, and the view with keys); it was WRITTEN AND NOT YET RUN. NOT built:
   the browser's half; a chooser on a terminal ATTACHED to a broker process is drawn by that
   process (same machine, same user) from the directory the terminal said it was started in;
   a folder kept on the device whole; a clipboard.

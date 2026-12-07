@@ -98,6 +98,7 @@ fn device() -> local::api::Proxy<Remote> {
 const HINT_MINE: &str = "↑↓ Enter open  ← up  n new folder  u upload  p publish a folder  d download  r rename  m move  c copy  x unpin  l link  g account  Tab uploads";
 const HINT_THEIRS: &str = "↑↓ Enter open  ← up  d download  l link  g another account's files  Esc back";
 const HINT_LANDING: &str = "s sign in   g look at an account's files   Esc leave";
+const HINT_UNREAD: &str = "r read again   g look at an account's files   Esc leave";
 const HINT_INPUT: &str = "Enter: do it   Esc: cancel";
 const HINT_COST: &str = "Enter upload   t keep them for pages and apps / for contracts   Esc cancel";
 const HINT_UNPIN: &str = "u unpin   Esc keep";
@@ -171,6 +172,7 @@ fn hint_now(b: &Book) -> &'static str {
         (Some(Dialog::Link { .. }), _) => HINT_LINK,
         (None, Some(_)) => HINT_STRIP,
         (None, None) if b.landing => HINT_LANDING,
+        (None, None) if b.opened.account.is_empty() => HINT_UNREAD,
         (None, None) if b.opened.mine => HINT_MINE,
         (None, None) => HINT_THEIRS,
     }
@@ -235,6 +237,13 @@ fn draw(frame: &mut ratatui::Frame, b: &Book) {
         return;
     }
     let o = &b.opened;
+    if o.account.is_empty() {
+        // Nothing could be read (the network did not answer): said, with the way on.
+        let lines = vec![Line::styled("Files", head), Line::from(""), Line::from("  Your files could not be read.   r: read again   g: an account's files   Esc: leave"), Line::from(""), status];
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+        draw_dialog(frame, b, area);
+        return;
+    }
     let whose = if o.mine { "Your files".to_string() } else { format!("{}'s files", o.account) };
     let mut path_line = whose.clone();
     for name in o.path.split('/').filter(|name| !name.is_empty()) {
@@ -802,6 +811,17 @@ impl ViewHandler for View {
             return Ok(());
         }
         let (mine, path, account, found) = with(|b| (b.opened.mine, b.opened.path.clone(), b.opened.account.clone(), b.opened.found));
+        if account.is_empty() {
+            // Nothing is open: the folder could not be read.
+            match code {
+                "r" => open(String::new(), "/".to_string()).await,
+                "g" | "@" => with(|b| b.dialog = Some(Dialog::Input(Ask::Account, String::new()))),
+                "Esc" | "q" => term::client().quit(),
+                _ => {}
+            }
+            redraw();
+            return Ok(());
+        }
         let up = |path: &str| (path != "/").then(|| parent(path));
         match code {
             "Up" | "k" => with(|b| b.selected = b.selected.saturating_sub(1)),

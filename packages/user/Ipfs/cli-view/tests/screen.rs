@@ -514,3 +514,22 @@ fn nobody_signed_in_is_offered_the_clients_sign_in_and_an_accounts_files() {
     // Esc at the top, with nobody signed in: out.
     assert!(key("Esc").is_empty() && told("quit").is_some());
 }
+
+#[test]
+fn files_that_cannot_be_read_are_said_so_and_read_again_on_r() {
+    let asked = one(start("alice"), "open_folder");
+    let asked = refuse(&asked, "the network did not answer");
+    // (The uploads are still asked for: they are the plugin's own.)
+    assert!(reply(&one(asked, "uploads"), &page(Vec::<api::Upload>::new(), false)).is_empty());
+    let screen_now = screen();
+    assert!(screen_now.contains("Your files could not be read. r: read again") && screen_now.contains("the network did not answer"), "{screen_now}");
+    assert_eq!(hint(), "r read again   g look at an account's files   Esc leave");
+    // Nothing that changes files is asked of the plugin meanwhile.
+    for code in ["u", "n", "x", "d", "Enter"] {
+        assert!(key(code).is_empty(), "{code}");
+    }
+    let asked = one(key("r"), "open_folder");
+    let asked = reply(&asked, &opened("alice", "/"));
+    assert!(shows(asked, &opened("alice", "/"), home(), false).is_empty());
+    assert!(screen().starts_with("Your files\n"));
+}

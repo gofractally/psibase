@@ -621,7 +621,11 @@ impl Picker {
             Mode::Open { .. } => "Choose a file of this computer",
         };
         line(0, if self.title.is_empty() { what.to_string() } else { format!("{what}   ·   {}", self.title) }, 15, term::style::BOLD);
-        line(1, format!("In  {}", shown(&self.dir)), 7, 0);
+        // (A long path keeps its end: where the user is.)
+        let place = shown(&self.dir);
+        let room = width.saturating_sub(4);
+        let place = if place.chars().count() > room { format!("…{}", place.chars().skip(place.chars().count() + 1 - room).collect::<String>()) } else { place };
+        line(1, format!("In  {place}"), 7, 0);
         let label = if self.save() { "Name" } else if self.typed_path() { "Path" } else { "Filter" };
         line(2, format!("{label}  {}", self.input), 0, 0);
         let cursor = Some((2 + label.chars().count() as u16 + 2 + self.input.chars().count() as u16, 2)).filter(|(x, y)| *x < cols && *y < rows);
