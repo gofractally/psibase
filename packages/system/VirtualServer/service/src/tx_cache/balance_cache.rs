@@ -314,27 +314,23 @@ pub fn close_reserve(token: TID, account: AccountNumber, sub: String) -> u64 {
 
     let main = (account, None);
     load(&main);
-    let (row, had_row) = with(|m| {
+    let row = with(|m| {
         let bal = m.get_mut(&main).unwrap();
         let credit = bal
             .credit
             .unwrap()
             .checked_add(total)
             .unwrap_or_else(|| abort_message("credit overflow"));
-        let had_row = bal.row;
         if total > 0 {
             bal.credit = Some(credit);
             bal.row = true;
         }
-        (
-            Credit {
-                account,
-                reserve: String::new(),
-                credit,
-                events: bal.events,
-            },
-            had_row,
-        )
+        Credit {
+            account,
+            reserve: String::new(),
+            credit,
+            events: bal.events,
+        }
     });
     Transact::call().systemWrite(true);
     if total > 0 {

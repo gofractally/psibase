@@ -210,6 +210,7 @@ mod service {
     use crate::fuel;
     use crate::tables::tables::{UserSettings, *};
     use crate::tx_cache;
+    use crate::tx_cache::accrual;
     use crate::tx_cache::balance_cache;
     use psibase::services::events;
     use psibase::services::{
