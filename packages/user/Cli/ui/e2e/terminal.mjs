@@ -225,6 +225,19 @@ await step(p, "an app with no view for a terminal is said to have none: no silen
     await until("accounts has no view for a terminal", "the sentence on the terminal's own bar");
 });
 
+await step(p, "the network's home page shows the terminal among the apps of someone signed in, and the tile leads to it", async () => {
+    await page.goto(`${S}://www.${root}/`);
+    const tile = page.locator('[data-network-app="cli"]');
+    await tile.waitFor({ state: "visible", timeout: T });
+    check((await tile.getAttribute("href")) === `${CLI}/`, `the tile's address: ${await tile.getAttribute("href")}`);
+    const said = (await tile.innerText()).replace(/\s+/g, " ").trim();
+    check(/Terminal/.test(said), `the tile: ${said}`);
+    await tile.click();
+    await page.waitForFunction(() => window.__cli?.ready === true, null, { timeout: T });
+    await until((t) => t.includes(`signed in as ${NAME}`), "the terminal, as the same account");
+    return said;
+});
+
 await step(p, "REFUSED: a page of ANOTHER APP'S ORIGIN that names the app it is a view of is served nothing by the supervisor", async () => {
     // A page of `www` (an app's origin, signed in or not) frames the supervisor's host as every page does,
     // and asks as the terminal page does. The same page asking as itself IS served: the frame answers.
