@@ -484,10 +484,19 @@ async fn sustained(
     let mut tasks = Vec::with_capacity(args.connections);
     for _ in 0..args.connections {
         let (client, url, receiver) = (client.clone(), push_url.clone(), receiver.clone());
+        // (branch claude/bench-block-finalize) --rate with --duration: each
+        // connection sends its share at even intervals, so a block holds
+        // about `rate` transfers of a one-second chain.
+        let pace = (args.rate > 0.0).then(|| Duration::from_secs_f64(args.connections as f64 / args.rate));
         tasks.push(tokio::spawn(async move {
             let mut stats = Stats::default();
             let mut more = Sustained::default();
+            let mut slot = 0u32;
             while start.elapsed() < length {
+                if let Some(pace) = pace {
+                    tokio::time::sleep_until((start + pace * slot).into()).await;
+                    slot += 1;
+                }
                 let waiting = Instant::now();
                 let packed = match receiver.lock().await.recv().await {
                     Some(packed) => packed,

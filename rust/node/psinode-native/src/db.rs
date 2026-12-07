@@ -781,14 +781,21 @@ impl SharedDatabaseImpl {
         let Some(block_id) = r.block_id else {
             return fail("setHead needs the revision of a block");
         };
+        use crate::block_timing as bt;
+        let t = bt::scope("head.link_entry+head_key");
         let mut proposed = self.get_top_root();
         link_entry(session, &mut proposed, &block_id, &r)?;
         session.upsert(&mut proposed, &layout::HEAD_KEY, &block_id)?;
+        drop(t);
         // (C++: accounting::Publication from here)
+        let t = bt::scope("head.set_top_root(commit at database-sync)");
         session.set_top_root(proposed.clone())?;
+        drop(t);
         *locked(&self.top_root) = proposed;
+        let t = bt::scope("head.set_head_cache+publish");
         session.set_head_cache(&r.trees[OBJECTIVE_TREE])?;
         self.head.publish(r);
+        drop(t);
         Ok(())
     }
 
@@ -2166,8 +2173,14 @@ impl DatabaseImpl {
     fn final_revision(&mut self, block_id: &Checksum256) -> Result<ConstRevisionPtr> {
         check(self.write_session.is_some(), "writeSession is missing")?;
         check(self.writing && self.frames.is_empty(), "not final commit")?;
-        self.fold(true)?;
-        self.write_light()?;
+        {
+            let _t = crate::block_timing::scope("wr.session.fold");
+            self.fold(true)?;
+        }
+        {
+            let _t = crate::block_timing::scope("wr.session.write_light");
+            self.write_light()?;
+        }
         let mut rev = self.work.clone_revision();
         rev.block_id = Some(*block_id);
         Ok(Arc::new(rev))

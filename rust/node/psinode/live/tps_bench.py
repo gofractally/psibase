@@ -408,6 +408,9 @@ class Bench:
         result = {'connections': connections, 'seconds': a.seconds, 'warmup': a.warmup, 'load_before': os.getloadavg()}
         total = a.warmup + a.seconds + 3
         argv = self.load_argv(node, push + ['-c', str(connections), '--duration', str(total)])
+        if getattr(a, 'rate', 0):
+            # (benchmarks of the block's end: blocks of about this many transfers)
+            argv += ['-r', str(a.rate)]
         start = time.time()
         os_before = os.times()
         with open(os.path.join(node.dir, 'load.err'), 'w') as err:
@@ -887,6 +890,7 @@ def main():
     run.add_argument('--snapshot-replay', action='store_true',
                      help='also: psibase create-snapshot --blocks of the stopped producer, replayed by psinode-replay')
     run.add_argument('--keep', action='store_true', help='keep the node directories and the snapshot')
+    run.add_argument('--rate', type=int, default=0, help='offered transfers per second (psibase-load -r); 0: as fast as the node answers')
     sweep = sub.add_parser('sweep', help='short loads on one chain, one per number of connections')
     sweep.add_argument('--impl', choices=['cpp', 'rust'], required=True)
     sweep.add_argument('--label', default='')

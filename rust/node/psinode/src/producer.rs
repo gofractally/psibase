@@ -432,8 +432,13 @@ impl Node {
         // producer's. Recording "about to produce at this height" before
         // finish_block would close it, at the price of one more update of
         // the record for every block.
-        if !self.save_consensus_record() {
-            return self.stand_down();
+        use psinode_native::block_timing as bt;
+        let _t_timer = bt::scope("on_block_timer(total)");
+        {
+            let _t = bt::scope("timer.save_consensus_record(before)");
+            if !self.save_consensus_record() {
+                return self.stand_down();
+            }
         }
         if !self.chain.is_producing() {
             // The last start_leader failed.
@@ -441,6 +446,12 @@ impl Node {
         }
         match self.chain.finish_block() {
             Some(b) => {
+                // The line of the block just finished: everything since
+                // the last line (its start_block, its transactions, its
+                // finish). What follows goes to the next block's line as
+                // `after.*` (the next block is started first).
+                bt::emit();
+                let _t_after = bt::scope("after.total(start next block, consensus, gc, record)");
                 self.production.blocks_produced += 1;
                 let data = self.make_block_data(&b)?;
                 self.chain.set_produced_block_data(b.block_id(), data);
@@ -448,6 +459,7 @@ impl Node {
                 // to rely on the invariant that there is an active block
                 // iff state == leader.
                 self.start_leader()?;
+                let _t_after2 = bt::scope("after.consensus+gc+record");
                 let mut updated_producers = false;
                 // If a new consensus was set while building this block,
                 // our current producers might be out-dated

@@ -744,21 +744,31 @@ pub fn execute_block_state(
         let Some(prev_revision) = &prev.revision else {
             return Err(Error::msg("the block before has not been executed"));
         };
+        use crate::block_timing as bt;
+        let _t_all = bt::scope("execute_block");
         let ctx = BlockContext::new(system_context, prev_revision.clone(), writer.clone(), false)?;
         ctx.store_revision.set(store_revision);
         // C++ `ctx.keepUiEvents = true`
         ctx.keep_ui_events.set(true);
         let claim = if verify_signature {
+            let _t = bt::scope("ex.validate_block_signature(verify service)");
             validate_block_signature(system_context, prev, &state.info, &block.signature)?
         } else {
             prev.get_next_producer_claim(state.info.header.producer)
                 .ok_or_else(|| Error::msg("Invalid producer for block"))?
         };
+        let t = bt::scope("ex.start_block");
         ctx.start_block(block.block.clone())?;
         let current = ctx.current.borrow().clone();
+        drop(t);
+        let t = bt::scope("ex.validate_transaction_signatures");
         let proof_traces =
             validate_transaction_signatures(system_context, &ctx, &current, prev_revision)?;
+        drop(t);
+        let t = bt::scope("ex.exec_all_in_block");
         let executed = ctx.exec_all_in_block();
+        drop(t);
+        bt::meta("applied", current.header.blockNum, current.transactions.len(), 0);
         traces = std::mem::take(&mut *ctx.transaction_traces.borrow_mut());
         executed?;
         let (new_revision, id) = ctx.write_revision(
@@ -1776,6 +1786,7 @@ impl ForkDb {
                     stored.packed.len() as u64,
                     transactions as u64,
                 );
+                let _t_accept = crate::block_timing::scope("on_accept_block");
                 match on_accept_block(self, &executed) {
                     Ok(()) => {}
                     Err(ForkError::ConsensusFailure) => return Err(ForkError::ConsensusFailure),
@@ -1783,6 +1794,8 @@ impl ForkDb {
                         log::error!(target: "block", "{text}: on_accept_block needs to handle any errors, but it failed with: {e}");
                     }
                 }
+                drop(_t_accept);
+                crate::block_timing::emit();
                 log::info!(target: "block", "{text}: Accepted block");
                 Ok(true)
             }
@@ -2697,6 +2710,7 @@ impl ForkDb {
         irreversible: BlockNum,
     ) -> Result<()> {
         debug_assert!(self.block_context.is_none());
+        let _t = crate::block_timing::scope("start_block");
         let bc = BlockContext::new(
             &self.system_context,
             self.get_head_revision(),
@@ -2737,6 +2751,8 @@ impl ForkDb {
             return None;
         }
         let finish_started = std::time::Instant::now();
+        use crate::block_timing as bt;
+        let _t_fin = bt::scope("finish_block");
         let result = (|| -> Result<BlockHeaderState> {
             let head = self.head_state().clone();
             let producer = bc.current.borrow().header.producer;
@@ -2756,16 +2772,21 @@ impl ForkDb {
             bc.store_revision.set(false);
             let (revision, id) =
                 bc.write_revision(&self.prover, &claim, Some(&head.get_next_auth_revision()?))?;
+            let t = bt::scope("fin.set_head");
             self.system_context
                 .shared_database
                 .set_head(&self.writer, revision.clone())?;
+            drop(t);
             // The block is the head: its events go to the node's hub
             // (C++ `takeUiEvents`, `addBlockEvent`, `hub->publish`). The
             // hand-off is one move of the buffer; nothing is waited for.
+            let t = bt::scope("fin.ui_events_publish");
             if let Some(hub) = self.system_context.ui_events.borrow().clone() {
                 let events = std::mem::take(&mut *bc.events.borrow_mut());
                 hub.publish(published_block(&bc.current.borrow().header, &id, events));
             }
+            drop(t);
+            let _t_rest = bt::scope("fin.rest(header state, proof read back, block re-encode)");
             let block = bc.current.borrow().clone();
             let info = BlockInfo {
                 header: block.header.clone(),
@@ -2804,6 +2825,7 @@ impl ForkDb {
                 stored.packed.len() as u64,
                 transactions as u64,
             );
+            bt::meta("produced", number, transactions, stored.packed.len());
             self.blocks.insert(id, stored);
             self.blocks_produced += 1;
             // Counted above, not told (gofractally/psibase#2401).
@@ -2858,6 +2880,7 @@ impl ForkDb {
             // trace.error = "Node is not connected to any psibase network."
             return Ok(None);
         }
+        let _t = crate::block_timing::scope("push_transaction(proofs+execution+onTransaction)");
         let claims = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(trx.transaction.bytes())
             .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
             .claims
@@ -2919,6 +2942,7 @@ impl ForkDb {
         if bc.need_genesis_action.get() {
             return Ok(None);
         }
+        let _t = crate::block_timing::scope("next_transaction(callback)");
         let session = bc.db.start_write(self.writer.clone())?;
         let result = bc.call_next_transaction()?;
         session.commit()?;

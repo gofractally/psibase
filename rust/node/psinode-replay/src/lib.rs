@@ -588,6 +588,7 @@ impl Replayer {
             .set_head(&self.node.writer, revision)
             .map_err(|e| e.to_string())?;
         self.prev = state;
+        psinode_native::block_timing::emit();
         Ok(())
     }
 

@@ -726,6 +726,9 @@ impl BlockContext {
             "missing genesis action in block",
         )?;
         self.active.set(false);
+        use crate::block_timing as bt;
+        let _t_all = bt::scope("write_revision");
+        let t_pre = bt::scope("wr.pre(status read, auth services)");
 
         let Some(mut status) = self.status()? else {
             return Err(Error::msg("missing status record"));
@@ -803,17 +806,24 @@ impl BlockContext {
             )?;
         }
 
+        drop(t_pre);
+        let t = bt::scope("wr.consensus_state_hash");
         let consensus_state = psibase::sha256(&psio::to_pssz(&status.consensus));
+        drop(t);
         current.header.consensusState = consensus_state;
         status.current.consensusState = consensus_state;
+        let t = bt::scope("wr.trx_merkle_root");
         let trx_merkle_root = psibase::trx_merkle_root(&current.transactions)
             .map_err(|e| Error::msg(e.to_string()))?;
+        drop(t);
         current.header.trxMerkleRoot = trx_merkle_root;
         status.current.trxMerkleRoot = trx_merkle_root;
         current.header.eventMerkleRoot = status.current.eventMerkleRoot;
 
         // Also calculates blockId
+        let t = bt::scope("wr.header_encode_hash");
         let mut head = BlockInfo::new(current.header.clone());
+        drop(t);
         // authCode can be loaded from the database. We don't need an extra
         // copy in the status table.
         head.header.authCode = None;
@@ -831,18 +841,30 @@ impl BlockContext {
         status.current.time = head.header.time + one_second();
         status.head = Some(head);
 
+        let t = bt::scope("wr.status_row_put");
         self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
+        drop(t);
 
         // TODO (C++): avoid repacking
+        let t = bt::scope("wr.block_log_put");
         self.db
             .kv_put(DbId::BlockLog, &current.header.blockNum, &*current)?;
+        drop(t);
+        let t = bt::scope("wr.prove(sign or return given proof)");
         let proof = prover.prove(&BlockSignatureInfo::new(&block_id).data, claim)?;
+        drop(t);
+        let t = bt::scope("wr.block_proof_put");
         self.db
             .kv_put(DbId::BlockProof, &current.header.blockNum, &proof)?;
+        drop(t);
         let block_num = current.header.blockNum;
         drop(current);
 
+        let t = bt::scope("wr.call_on_block");
         self.call_on_block()?;
+        drop(t);
+        let t_index = bt::scope("wr.event_index(x-index run + adopt_root)");
+        let mut history_events = 0u64;
 
         // The block waits for its history index and stores the tree the
         // indexer built beside the state. What this context wrote to that
@@ -861,6 +883,7 @@ impl BlockContext {
                 // to the service at all. The service would store nothing,
                 // and the tree it would return is the base's, which is
                 // what this session has.)
+                history_events = events.len() as u64;
                 if !events.is_empty() {
                     if let Some(index) =
                         indexer.index_block(block_num, self.db.get_base_revision(), events)
@@ -871,12 +894,20 @@ impl BlockContext {
             }
         }
 
+        drop(t_index);
+        if bt::enabled() {
+            // (a count, not a time: the number of history events given to
+            // the indexer, in the ns field)
+            bt::add("wr.history_events(count)", history_events);
+        }
         let Some(session) = self.session.borrow_mut().take() else {
             return Err(Error::msg("Session ended; can not create revision"));
         };
         if self.store_revision.get() {
+            let _t = bt::scope("wr.session.write_revision(fold+light+link entry, unflushed)");
             Ok((session.write_revision(&block_id)?, block_id))
         } else {
+            let _t = bt::scope("wr.session.finish_revision(fold+light)");
             Ok((session.finish_revision(&block_id)?, block_id))
         }
     }
