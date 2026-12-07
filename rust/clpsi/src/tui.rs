@@ -171,6 +171,10 @@ pub struct App {
     /// The home's session was changed by another process: what it is now,
     /// how this terminal goes on, and since when this is shown.
     moved: Option<(String, String, Instant)>,
+    /// The client's own chooser of files, while a plugin's request for
+    /// the user's files is the question open here (its number, and the
+    /// chooser). See [`crate::files`].
+    chooser: Option<(u64, crate::files::Picker)>,
 }
 
 impl App {
@@ -211,6 +215,7 @@ impl App {
             esc_idle: 0,
             key_replaced_shown: false,
             moved: None,
+            chooser: None,
         }
     }
 
@@ -399,8 +404,46 @@ impl App {
             .on(&self.network, &driver.chain)
     }
 
+    /// The chooser of files is there exactly while a request for the
+    /// user's files is the question open on this terminal.
+    fn sync_chooser(&mut self, driver: &Driver) {
+        use crate::driver::QuestionKind;
+        use crate::files::{Mode, Picker};
+        let Some(question) = driver.question(self.seat).filter(|question| question.is_chooser()) else {
+            self.chooser = None;
+            return;
+        };
+        if self.chooser.as_ref().is_some_and(|(call, _)| *call == question.call()) {
+            return;
+        }
+        let start = driver.term(self.seat).cwd.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+        let picker = match &question.kind {
+            QuestionKind::Pick { options, .. } => Picker::new(Mode::Open { files: options.files, folders: options.folders, multiple: options.multiple }, &options.title, &start, ""),
+            QuestionKind::Save { name, .. } => Picker::new(Mode::Save, "", &start, name),
+            _ => return,
+        };
+        self.chooser = Some((question.call(), picker));
+    }
+
+    /// A key while the chooser of files is shown: it is the chooser's.
+    fn chooser_key(&mut self, driver: &mut Driver, key: &Key) {
+        self.sync_chooser(driver);
+        let Some((_, picker)) = self.chooser.as_mut() else { return };
+        let answer = match picker.key(key) {
+            crate::files::Step::Stay => return,
+            crate::files::Step::Cancel => Answer::Dismiss,
+            crate::files::Step::Done(paths) => Answer::Files(paths, picker.hidden),
+        };
+        // The next chooser of this terminal opens where this one was.
+        driver.terminal(self.seat).cwd = Some(picker.dir.clone());
+        self.chooser = None;
+        driver.answer(self.seat, answer);
+        self.settle(driver);
+    }
+
     pub fn settle(&mut self, driver: &mut Driver) {
         driver.settle();
+        self.sync_chooser(driver);
         for message in driver.heard(self.seat) {
             if message.in_reply_to.is_some() || message.method != "notice" {
                 continue;
@@ -649,6 +692,9 @@ impl App {
             }
             return;
         };
+        if question.is_chooser() {
+            return self.chooser_key(driver, &key);
+        }
         let choices = question.choices().len();
         let secret = question.is_secret();
         let answer = match key.code.as_str() {
@@ -727,6 +773,16 @@ impl App {
 
     pub fn mouse(&mut self, driver: &mut Driver, kind: &str, x: u16, y: u16) {
         if self.moved.is_some() {
+            return;
+        }
+        // The chooser of files declares its rows as a view does.
+        if let Some((_, picker)) = self.chooser.as_ref().filter(|_| driver.question(self.seat).is_some_and(|question| question.is_chooser())) {
+            let (vx, vy, cols, rows) = screen::view_region(self.size.0, self.size.1);
+            if kind == "down" && x >= vx && y >= vy && x < vx + cols && y < vy + rows {
+                if let Some(code) = picker.frame(cols, rows).hit_at(x - vx, y - vy).map(str::to_string) {
+                    self.chooser_key(driver, &Key { code, ctrl: false, alt: false });
+                }
+            }
             return;
         }
         if driver.question(self.seat).is_some() {
@@ -850,7 +906,15 @@ impl App {
             );
         }
         let home;
+        let chooser = self.chooser.as_ref().filter(|_| driver.question(self.seat).is_some_and(|question| question.is_chooser()));
         let (name, frame, hint) = match (&self.signin, &self.front) {
+            // The client's chooser of files, in the view's region.
+            _ if chooser.is_some() => {
+                let (_, picker) = chooser.unwrap();
+                let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+                home = picker.frame(cols, rows);
+                ("your files", Some(&home), picker.hint())
+            }
             (Some(signin), _) => {
                 let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
                 home = signin.frame(cols, rows);

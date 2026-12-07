@@ -28,6 +28,7 @@
 //! - [`table`]: tables, transient or persistent, with one async API.
 //! - [`page`]: every list is a connection.
 //! - [`host`]: the broker's services.
+//! - [`command`]: a method made for one line of a command line.
 //! - [`term`]: a terminal view's side of the screen.
 //!
 //! Built natively the three imports are a thread-local outbox and clock
@@ -35,6 +36,7 @@
 
 pub mod call;
 pub mod card;
+pub mod command;
 pub mod envelope;
 pub mod host;
 mod macros;

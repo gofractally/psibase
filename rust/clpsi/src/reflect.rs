@@ -60,6 +60,110 @@ impl Plugin {
         }
     }
 
+    /// The app's commands ([`psibase_client_plugin::command`]): the word
+    /// of each, and how it is written on a command line.
+    pub fn commands(&self) -> Vec<(String, String)> {
+        use psibase_client_plugin::command::{NEXT, PREFIX};
+        let mut out = Vec::new();
+        for func in self.schema.interfaces.iter().filter(|i| !i.name.ends_with(".events")).flat_map(|i| i.funcs.iter()) {
+            let Some(word) = func.name.strip_prefix(PREFIX).filter(|_| func.name != NEXT) else { continue };
+            let mut usage = format!("clpsi {} {}", self.service, word.replace('_', "-"));
+            for param in &func.params {
+                let ty = psibase_broker::reflect::type_text(&self.schema, &param.r#type);
+                match ty.strip_suffix('?') {
+                    Some(_) => usage.push_str(&format!(" [--{} <{}>]", param.name.replace('_', "-"), param.name)),
+                    None => usage.push_str(&format!(" <{}>", param.name)),
+                }
+            }
+            out.push((word.replace('_', "-"), usage));
+        }
+        out
+    }
+
+    /// One command line of the app, `clpsi <app> <word> <words…>`, as the
+    /// call it is: see [`CommandLine`].
+    pub fn command_line(&self, word: &str, words: &[String]) -> Result<CommandLine> {
+        let method = psibase_client_plugin::command::method_of(word);
+        let Some((_, func)) = self.reflect.func(&method, false) else {
+            let known: Vec<String> = self.commands().into_iter().map(|(_, usage)| format!("  {usage}")).collect();
+            if known.is_empty() {
+                bail!("{} has no commands; `clpsi {}` opens it, `clpsi call {} <method> [json]` calls a method", self.service, self.service, self.service);
+            }
+            bail!("{} has no command `{word}`. Its commands:\n{}\n{COMMAND_NOTE}", self.service, known.join("\n"));
+        };
+        let params: Vec<(String, String)> = func.params.iter().map(|p| (p.name.clone(), psibase_broker::reflect::type_text(&self.schema, &p.r#type))).collect();
+        let mut values: Vec<Option<String>> = vec![None; params.len()];
+        let mut line = CommandLine { method, json: String::new(), files: Vec::new(), save: None, yes: false };
+        let mut free: Vec<&String> = Vec::new();
+        let mut at = 0;
+        let mut only_words = false;
+        while at < words.len() {
+            let text = &words[at];
+            at += 1;
+            if only_words || !text.starts_with('-') || text == "-" {
+                free.push(text);
+                continue;
+            }
+            if text == "--" {
+                only_words = true;
+                continue;
+            }
+            if text == "--yes" {
+                line.yes = true;
+                continue;
+            }
+            let (name, mut value) = match text.strip_prefix("--").and_then(|rest| rest.split_once('=')) {
+                Some((name, value)) => (name.to_string(), Some(value.to_string())),
+                None => (text.trim_start_matches('-').to_string(), None),
+            };
+            let name = if text == "-o" { "output".to_string() } else { name.replace('-', "_") };
+            let found = params.iter().position(|(param, _)| *param == name);
+            if found.is_none() && name != "output" {
+                bail!("`{word}` has no option {text}");
+            }
+            if value.is_none() {
+                value = Some(words.get(at).ok_or_else(|| anyhow!("{text} needs a value"))?.clone());
+                at += 1;
+            }
+            match found {
+                Some(index) => values[index] = value,
+                None => line.save = value.map(std::path::PathBuf::from),
+            }
+        }
+        // A required parameter is the next word; the words left over are
+        // files of this computer, which the user named.
+        let mut free = free.into_iter();
+        let mut members = Vec::new();
+        for ((name, ty), value) in params.iter().zip(values) {
+            let optional = ty.ends_with('?');
+            let value = match value {
+                Some(value) => Some(value),
+                None if optional => None,
+                None => Some(free.next().ok_or_else(|| anyhow!("`{word}` needs <{name}>"))?.clone()),
+            };
+            let json = match value {
+                None => "null".to_string(),
+                Some(value) if ty.trim_end_matches('?') == "string" => psibase_broker::reflect::quoted(&value),
+                // A number, true or false: as it is written.
+                Some(value) => match serde_json::from_str::<serde_json::Value>(&value) {
+                    Ok(json) => json.to_string(),
+                    Err(_) => psibase_broker::reflect::quoted(&value),
+                },
+            };
+            members.push(format!("{}:{json}", psibase_broker::reflect::quoted(name)));
+        }
+        line.json = format!("{{{}}}", members.join(","));
+        let here = std::env::current_dir().context("the current directory")?;
+        for file in free {
+            let path = here.join(file);
+            if !path.exists() {
+                bail!("there is no {file} here (a word that is not an option is a file or a folder of this computer)");
+            }
+            line.files.push(path);
+        }
+        Ok(line)
+    }
+
     fn event_json(&self, name: &str, body: &[u8]) -> String {
         self.reflect.event_json(name, body)
     }
@@ -86,6 +190,48 @@ impl Plugin {
             }
             driver.step((end - now).min(Duration::from_millis(500))).await;
         }
+    }
+}
+
+/// One line of an app's commands, read: the method and its arguments;
+/// the files the user named, which the host takes as chosen by them (what
+/// the plugin's `host.pick_files` then answers); where a file is to be
+/// kept (`-o`, for its `host.save_file`); and `--yes`.
+pub struct CommandLine {
+    pub method: String,
+    pub json: String,
+    pub files: Vec<std::path::PathBuf>,
+    pub save: Option<std::path::PathBuf>,
+    pub yes: bool,
+}
+
+/// What is said with an app's list of commands.
+pub const COMMAND_NOTE: &str = "A word that is not an option is a file or a folder of this computer: your shell completes it (Tab)\nand expands it (*.png, ~/site), and clpsi takes each as chosen by you: the app reads those and no\nothers. -o <file> is where a file the command keeps goes. --yes approves its transactions.\nclpsi's own options (-a <node>, --dev) go before the app's name.";
+
+/// `clpsi <app> <word> …`: one command of the app
+/// ([`psibase_client_plugin::command`]). Its lines are printed as they
+/// come; the plugin is asked again until the command is over.
+pub async fn command(driver: &mut Driver, plugin: &Plugin, line: CommandLine) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Progress {
+        lines: Vec<String>,
+        done: bool,
+    }
+    let terminal = driver.terminal(0);
+    terminal.given_files = (!line.files.is_empty()).then_some(line.files);
+    terminal.given_save = line.save;
+    let mut events = VecDeque::new();
+    let mut answer = plugin.call(driver, &line.method, &line.json, &mut events).await?;
+    loop {
+        let progress: Progress = serde_json::from_str(&answer).map_err(|_| anyhow!("{} is not a command: it does not answer with lines", line.method))?;
+        for text in progress.lines {
+            println!("{text}");
+        }
+        if progress.done {
+            return Ok(());
+        }
+        events.clear();
+        answer = plugin.call(driver, psibase_client_plugin::command::NEXT, "", &mut events).await?;
     }
 }
 
@@ -150,5 +296,79 @@ pub async fn session(driver: &mut Driver, plugin: &Plugin) -> Result<()> {
         println!("{out}");
         use std::io::Write;
         std::io::stdout().flush().context("standard output")?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use psibase_client_plugin::command::Progress;
+
+    mod probe {
+        use super::Progress;
+        psibase_client_plugin::interface! {
+            pub trait Api = "probe" {
+                fn cmd_upload(to: Option<String>) -> Progress;
+                fn cmd_ls(path: String) -> Progress;
+                fn cmd_resize(width: u32, name: Option<String>) -> Progress;
+                fn cmd_next() -> Progress;
+                fn other(x: u32);
+            }
+        }
+    }
+
+    fn plugin() -> Plugin {
+        let mut builder = psio::pssz::schema_ir::SchemaBuilder::new();
+        builder.insert_interface::<probe::api::Tag>().unwrap();
+        builder.insert_argument_lists::<probe::api::Tag>().unwrap();
+        let schema = builder.finish();
+        Plugin { service: "probe".to_string(), schema: schema.clone(), reflect: Reflect::of("probe", schema).unwrap() }
+    }
+
+    fn words(text: &str) -> Vec<String> {
+        text.split_whitespace().map(str::to_string).collect()
+    }
+
+    /// A directory of this test's own with `a.txt` and `site/`; the test runs in it.
+    fn here() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("clpsi-command-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("site")).unwrap();
+        std::fs::write(dir.join("a.txt"), b"a").unwrap();
+        std::fs::write(dir.join("--odd"), b"o").unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        std::env::current_dir().unwrap()
+    }
+
+    #[test]
+    fn a_command_line_is_a_method_its_options_and_words_and_the_files_the_user_named() {
+        let plugin = plugin();
+        let dir = here();
+        // An optional parameter is an option by name; the words left over are the user's files.
+        let line = plugin.command_line("upload", &words("a.txt site --to @me/docs --yes")).unwrap();
+        assert_eq!((line.method.as_str(), line.json.as_str(), line.yes), ("cmd_upload", r#"{"to":"@me/docs"}"#, true));
+        assert_eq!(line.files, [dir.join("a.txt"), dir.join("site")]);
+        assert!(line.save.is_none());
+        // Not given: null, written. `--name=value` is the same option.
+        assert_eq!(plugin.command_line("upload", &words("a.txt")).unwrap().json, r#"{"to":null}"#);
+        assert_eq!(plugin.command_line("upload", &words("--to=/x a.txt")).unwrap().json, r#"{"to":"/x"}"#);
+        // A required parameter is the next word, and is not a file; `-o` is where a file is kept.
+        let line = plugin.command_line("ls", &words("@bob/site -o out.bin")).unwrap();
+        assert_eq!((line.json.as_str(), line.files.len(), line.save), (r#"{"path":"@bob/site"}"#, 0, Some(std::path::PathBuf::from("out.bin"))));
+        // A number is written as one; text that looks like one stays text where text is asked for.
+        assert_eq!(plugin.command_line("resize", &words("640 --name 7")).unwrap().json, r#"{"width":640,"name":"7"}"#);
+        // After `--` everything is a word, whatever it begins with.
+        assert_eq!(plugin.command_line("upload", &words("-- --odd")).unwrap().files, [dir.join("--odd")]);
+        // What is wrong is said in words.
+        let error = |word: &str, rest: &str| format!("{:#}", plugin.command_line(word, &words(rest)).err().unwrap());
+        assert_eq!(error("ls", ""), "`ls` needs <path>");
+        assert_eq!(error("upload", "--too x"), "`upload` has no option --too");
+        assert_eq!(error("upload", "--to"), "--to needs a value");
+        assert!(error("upload", "nothing.txt").starts_with("there is no nothing.txt here"));
+        // A method that is not a command is not one; the commands are listed, with how files are named.
+        let unknown = error("other", "");
+        assert!(unknown.starts_with("probe has no command `other`. Its commands:\n  clpsi probe upload [--to <to>]\n  clpsi probe ls <path>\n  clpsi probe resize <width> [--name <name>]\n"), "{unknown}");
+        assert!(unknown.contains("your shell completes it (Tab)") && !unknown.contains("clpsi probe next"));
+        std::env::set_current_dir(std::env::temp_dir()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

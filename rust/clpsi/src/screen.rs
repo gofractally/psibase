@@ -293,7 +293,7 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
             }
             grid.text(vx + run.x, vy + run.y, vx + vcols, &run.text, allowed(run.fg), allowed(run.bg), run.style);
         }
-        if chrome.question.is_none() {
+        if chrome.question.map_or(true, |question| question.is_chooser()) {
             grid.cursor = frame.cursor.filter(|(x, y)| *x < vcols && *y < vrows).map(|(x, y)| (vx + x, vy + y));
         }
     } else {
@@ -356,6 +356,14 @@ fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
             };
             grid.text(1, last, cols.saturating_sub(leave + 1), &shown, BAR_FG, BAR_BG, 0);
             grid.text(cols.saturating_sub(leave), last, cols, chrome.leave, 9, BAR_BG, 0);
+        }
+        // The chooser of files: clpsi's own screen in the view's region
+        // (the frame it was handed). The bar says, in clpsi's colour,
+        // which app asked for the user's files, and the keys.
+        Some(question) if question.is_chooser() => {
+            grid.fill(0, last, cols, last + 1, 1, RESERVED);
+            let text = format!("⚠ clpsi, for the app {}: {}", question.app, chrome.hint);
+            grid.text(1, last, cols, &text, 1, RESERVED, term::style::BOLD);
         }
         Some(question) => {
             grid.fill(0, last, cols, last + 1, 1, RESERVED);

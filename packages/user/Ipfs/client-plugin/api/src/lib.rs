@@ -36,6 +36,9 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub const SERVICE: &str = "ipfs";
 
+/// Choosing files of the device through the host, and the app's commands.
+pub mod local;
+
 /// An entry of the open folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Entry {

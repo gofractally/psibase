@@ -482,12 +482,18 @@ foreach(APP_TUPLE ${CLIENT_PLUGIN_APPS})
     list(APPEND CLIENT_PLUGIN_FILES ${CLIENT_PLUGIN_FILE})
     set(ClientPlugin_FILE_${APP_CRATE} ${CLIENT_PLUGIN_FILE})
 endforeach()
+# The file store's terminal view (`/cli.view.wasm`, packages/user/Ipfs/cli-view):
+# no chain crate in it, so no WASI. It goes beside the app's client plugin,
+# in the directory its package takes its site's files from.
+set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plugin/dist/cli.view.wasm)
 ExternalProject_Add(ClientPlugins
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
     CONFIGURE_COMMAND   ""
     BUILD_COMMAND       ${CLIENT_PLUGIN_BUILD}
     ${CLIENT_PLUGIN_COPIES}
-    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES}
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ipfs-cli-view
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/ipfs_cli_view.wasm ${IPFS_CLI_VIEW_FILE}
+    BUILD_BYPRODUCTS    ${CLIENT_PLUGIN_FILES} ${IPFS_CLI_VIEW_FILE}
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -863,7 +869,8 @@ cargo_psibase_package(
 )
 
 # The file store on chain (gofractally/psibase#2431): the `ipfs` service, its
-# query service and its client plugin. In no default package set yet.
+# query service, its client plugin and its terminal view (`/cli.view.wasm`,
+# gofractally/psibase#2430). In no default package set yet.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Ipfs.psi
     PATH packages/user/Ipfs

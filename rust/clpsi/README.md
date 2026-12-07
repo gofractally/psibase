@@ -16,6 +16,7 @@ clpsi tokens2                                                        # the walle
 clpsi describe tokens2                                               # methods, events, tables (from the module's schema)
 clpsi call tokens2 balances '{"page":{"first":10}}'                  # JSON in, JSON out
 clpsi call tokens2 send '{"token":1,"to":"bob","amount":"5","memo":"","require_ack":false}' --yes
+clpsi ipfs upload notes.txt shots/ --to @me/docs                     # an app's own command; the files named are chosen by you
 clpsi session tokens2 --yes          # lines on stdin: `call <method> [json]`, `wait <event> [s]`, `events`
 clpsi open tokens2 --headless --size 100x30 --keys 'until:PSI 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
@@ -89,6 +90,7 @@ to the RFC's own vectors (Appendix A.3.1) by the unit test `hpke_is_rfc_9180s_by
 | `tui.rs` | the terminal itself (crossterm), and the headless mode |
 | `reflect.rs` | `call`, `describe` (`--typescript`: the types a web view is checked with), `session`: a plugin with no view, by its schema |
 | `apps.rs` | where modules come from: the app's site, or `--dev` |
+| `files.rs` | the user's own files for an app: clpsi's chooser of files (a plugin's `host.pick_files` / `save_file`; no view draws it), and what an app may then read or write by the handles it was given: only what the user chose, for that app, in this session. Files named on `clpsi <app> <command> <file>…` are chosen the same way |
 | `signin.rs` | signing in: clpsi's own screen, reached from a view's `sign_in` (the landing page's "Sign in"). An account whose key is in the vault, or an account name and a key file; the node says whether the key is the account's. Its first entry, signing in through the browser, is one function still to be written |
 
 ## Build
