@@ -332,8 +332,17 @@ chosen. Keeping a file is the same screen with a name to type; a file that is th
 replaced only after Enter was pressed a second time.
 
 *In a browser* the same six services are answered by the browser's own chooser: the file
-input and a drop (`pick_files`; the browser's `File` objects stay with the host and are read
-with `slice`), and the save dialog or a download (`save_file`). **Not built.** Until it is, a
+input and a drop (`pick_files`; the browser's `File` objects stay with the page that showed
+the chooser and are read with `slice`), and a download (`save_file`). **Built for the
+network's terminal page** (`cli.<network>`, below under "The hosts"), which is the one page
+that is the client's own: the supervisor's host asks that page, the page shows ITS OWN
+question first, in the client's colour and naming the app, and opens the browser's chooser
+on the user's Enter (a browser shows one only inside the user's own key press); files
+dropped onto the terminal while that question is open are what was chosen. A handle is the
+host's own number, good for the app it was given to while that page is open; another number
+and another app's are refused in the same words (`host/host.ts`, FILES;
+`host/shell.test.ts`). **Not built for an app's own page:** there the host still answers "no
+such method", and a
 web page hands its plugin a file's bytes itself (the ipfs plugin's `upload_hash` /
 `upload_send` take them from the page), which works because a page CAN read a file the user
 gave it. That path stays; the one to move to is the plugin pulling from the host, because
@@ -343,8 +352,11 @@ these services answers "no such method", and a plugin says so in words.
 
 (`term.file(path)`, a VIEW's request for the bytes of a file whose path the user typed into
 the view, is older and is not this: the view names the path. It is bounded to 512 KiB of a
-plain file and is used by the wallet's icon form. It should be replaced by a plugin's
-`pick_files`; until then a view is trusted with what its user types into it.)
+plain file and is used by the wallet's icon form and the contacts' import. It should be
+replaced by a plugin's `pick_files`; until then, in `clpsi`, a view is trusted with what its
+user types into it. The network's terminal page does not read a path at all: there the same
+request brings up the client's question and the browser's chooser, and the view is given the
+bytes of what the user chose, whatever was typed.)
 
 ### An app's commands
 
@@ -1172,6 +1184,38 @@ read that storage; a host in a worker reaches it through the frame. A read-modif
 one record is made under a Web Lock named for the record, and an app served by the host does
 not reach the legacy plugin for the same record. **The binding is built; that adapter is
 not.**
+
+### The terminal in a page: `cli.<network>`
+
+(gofractally/psibase#2439; `packages/user/Cli`.) The network's terminal page is `clpsi` for a
+browser: the same landing screen, the same keys, and each app's screen drawn by THE SAME
+`/cli.view.wasm` file `clpsi` loads from the app's site, byte for byte. A view is a wasm
+module in the page with the three imports of the wasm boundary and nothing else; it cannot
+reach the page, the network or another view.
+
+- **The shell** is `/cli-host.wasm` (`packages/user/Cli/host`): `rust/clpsi/src/screen.rs`
+  itself (included by path: clpsi's frame, bars and reserved colour), and a port of clpsi's
+  navigation and view routing (`tui.rs`'s `App`, `views.rs`). It hands the page what to
+  write to the terminal (xterm.js) and what to do.
+- **The broker is the supervisor's**, as for every page. The page opens, in the supervisor's
+  frame, a channel per app AS THAT APP'S VIEW, and carries on it what that app's view sends
+  to that app's plugin; the shell refuses anything else before it leaves. A view's packed
+  messages are converted to the frame's JSON and back by the plugin's own schema
+  (`rust/psibase_broker/src/reflect.rs`, the code the broker converts with), which the
+  host gives the page with the view's file.
+- **The one allowance.** Everywhere else the app a page speaks for is read from its origin
+  and never from a message. For the origin of the account `cli`, and for no other, a channel
+  may name the app it is the view of: `cli` is the network's own client, installed at boot
+  like the supervisor, not an app author's code. The rule it is an allowance to, why that
+  rule exists, and everything the allowance is, are written in
+  `packages/user/Supervisor/ui/src/host/shell.ts`; "The check where a transaction is signed"
+  holds for such a channel with the terminal page's own session, the named app's OWN actions
+  only, no standing permission, no evidence, and never an account-control service.
+- **No key hand-off.** Who the terminal acts as is who `cli` is entered as in this browser;
+  signing in, out and switching are the browser's own rounds; a transaction is signed where
+  every page's is. `clpsi`'s sign-in screen, hand-off and vault have no part in it.
+- It asks no question of its own yet except the one before the file chooser: what would
+  need the user's confirmation is declined by the browser's host, as for every page.
 
 ## While legacy plugins exist
 
