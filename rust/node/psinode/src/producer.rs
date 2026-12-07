@@ -94,6 +94,11 @@ impl psinode_native::socket::Socket for ProducerMulticastSocket {
     }
 }
 
+/// The time between two blocks (C++ `_block_interval`'s value). The HTTP
+/// side is told it: a query that waits for a block waits this long and a
+/// margin (`psinode_http::parking`).
+pub const BLOCK_INTERVAL: Duration = Duration::from_secs(1);
+
 /// The producer's part of the node's state (C++ members of `blocknet`).
 pub struct ProductionState {
     /// C++ `_block_timer`: when the block being built is finished. `None`:
@@ -148,7 +153,7 @@ impl Default for ProductionState {
     fn default() -> ProductionState {
         ProductionState {
             block_timer: None,
-            block_interval: Duration::from_secs(1),
+            block_interval: BLOCK_INTERVAL,
             trx_loop_running: false,
             held_transaction: None,
             deferred_transactions: Vec::new(),

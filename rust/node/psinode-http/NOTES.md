@@ -145,6 +145,114 @@ except for localhost names; `Connection` / `Keep-Alive: timeout=N` by the
 request's version and the node's state; `Content-Length` always the body's
 size.
 
+## A query that names a block (gofractally/psibase#2425; Rust first, the C++ twin follows)
+
+`src/parking.rs` (the rules, the list, its unit tests), `Svc::park` and
+`Svc::park_tick` in `src/server.rs`, `tests/parking.rs`,
+`programs/psinode/tests/test_at_least_block.py` (a real node:
+`rust-node-at-least-block`).
+
+A query may carry `Psibase-At-Least-Block: N` (one field, decimal digits, a
+block number; anything else and the header is as if absent). It is a
+request to wait, never a condition for answering.
+
+| the published head, the request | what happens |
+|---|---|
+| head >= N | runs at once |
+| head < N, N - head <= 3, a session with fewer than 8 parked | **parked** until block N is published or `block interval + 500 ms` (1.5 s) after the request's arrival, then runs against the head as it is |
+| N - head > 3 | runs at once (`tooFar`) |
+| no session | runs at once (`noSession`) |
+| the session has 8 parked | runs at once (`sessionLimit`) |
+
+The answer of a request that was parked has `Psibase-Waited:
+<milliseconds>`, whichever way its wait ended, and the name is added to
+`Access-Control-Expose-Headers` after what is there (`set_waited`); an
+answer that was not parked has no such header, and a service cannot set it
+(`service_reply` removes it). Which way the wait ended is told by the stamp:
+`Psibase-Block` below N, the block did not come.
+
+**What a query is** (`parking::is_query`): a `GET`, or a `POST` whose path
+ends in `/graphql`, that is not the node thread's (`is_node_request`: a
+native endpoint, an upgrade to a WebSocket, a target that is not a path).
+A pushed transaction, any other `POST`, `HEAD`, `PUT`, `DELETE` and
+`OPTIONS` are never parked, whatever they carry. Nothing in the code told
+queries from other requests before this (the stamp is put on every reply a
+service sends); the rule is the issue's "a GET or a GraphQL POST", with the
+path as the test of GraphQL.
+
+**What a session is** (`parking::session_of`): the node has no notion of
+one. `x-http` gives a request's credential to `r-transact`, which is the
+only thing that can say whose it is, and that is a service's run. So the
+node counts by the credential a request *presents*, unchecked: the
+`Authorization` field, else the cookie `__Host-SESSION`, else the cookie
+`__Secure-ANON` (the three `XHttp.cpp`'s `identifyUser` looks for), kept as
+a hash under a key of the process. A request that presents none is not
+parked. **Open:** a client may present a credential that is no session and
+is parked all the same, eight at a time for each one it invents. What that
+costs the node is a record and a connection that waits at most 1.5 s, on
+no thread; a connection already serves one request at a time. If parking
+is to be for signed-in users only, `session_of` is the one function to
+change, and it then needs the answer of a service (or the usage record of
+the connection's last request, which is the account once a request was
+authenticated).
+
+**Where it runs.** The issue has "the thread that publishes a block's state
+to the query workers hands the records for that block to them; nothing on
+the thread that executes blocks". In this node the publication is one
+atomic swap on the thread that executes blocks (`Published::publish` in
+`set_head`), so that thread cannot be the one that hands anything over. It
+does nothing and is told nothing: each service thread keeps the records of
+its own connections' parked requests (`ParkingList`: by block and by
+deadline) and, **only while it has any**, looks at the version of the
+published head every millisecond (`parking::TICK`; one load of a line that
+only a publication writes, on a timer of the thread's runtime). When the
+version has changed it reads the head it would run a query on and gives
+every record whose block has come to its connection (`Delivered::Released`,
+the way a worker's answer reaches a connection); the same look ends the
+waits whose deadline has passed. So a parked request holds no thread, a
+timeout needs no thread, and a release is at most a millisecond behind the
+publication. The request then runs as any query does: inline, or on a
+worker. A request reads the head before it parks and the next look reads it
+again whatever version the last look saw (`park_seen`), so a block published
+in between is not missed.
+
+The one thing every service thread shares is the count of parked requests
+per session (`Sessions`: a mutex, taken when a request is parked and when it
+leaves the list; a request that is not parked takes it only if it was
+refused for the limit).
+
+**The index.** "Block N is published" is "block N is indexed" here: `x-index`
+runs on the thread that executes the block, inside the block's
+`write_revision` (`psinode-native/src/event_indexer.rs`), and its writes are
+in the revision that becomes the head. There is no second progress to wait
+for. (The C++ node has an indexer thread and needs the second condition.)
+
+**Counters.** Six in each service thread's `ThreadStats` (`parked`,
+`parkedAtBlock`, `parkedWaitEnded`, `unparkedSessionLimit`,
+`unparkedNoSession`, `unparkedTooFar` in `/native/admin/rs/threads`), summed
+in `/native/admin/perf` as `queryWaits` (`parked`, `atBlock`, `waitEnded`,
+`sessionLimit`, `noSession`, `tooFar`; null before the server has started).
+A request whose head was at N already, and one whose header is not a block
+number, are counted in none.
+
+**Time.** The log's response time of a parked request has its wait in it
+(it is how long the client waited); the health record's request time
+(`ThreadStats::answer_us`) has not: a wait the client asked for is not the
+node's time to answer. A connection's task is not larger for a request that
+waits: the wait is in `session`, before `Svc::serve`, and holds a ticket and
+a time (`tests/alloc.rs`: 1865 bytes for an idle connection, ceiling 2048).
+
+**For gofractally/psibase#2419** (the `block` level of a push): the reply to
+a request always leaves through the service thread that owns the
+connection, also when a worker or a callback in block execution made it. So
+that thread's `ParkingList` can hold the finished reply until the block is
+published: a record need not have a session (`park(block, None, ...)`), and
+`T` is whatever the thread needs to go on. Not built here.
+
+**Not done:** no limit on parked requests over all sessions (see "open"
+above); a request with a server that executes nothing on its service threads
+(`ThreadsConfig::local` is `None`, a test's setting) is never parked.
+
 ## Limits and timeouts, with their sources
 
 | What | Value | C++ source | Verified |

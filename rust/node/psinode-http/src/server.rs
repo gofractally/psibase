@@ -18,6 +18,12 @@
 //!   or an upgrade to a WebSocket: decided by the request, before it runs.
 //!   No run that began on one thread is finished on another.
 //!
+//! A query that names a block to be answered at or after
+//! (`Psibase-At-Least-Block`, gofractally/psibase#2425) and finds the
+//! published head behind it waits first, parked in its thread's list
+//! ([`crate::parking`]); it runs, as above, when the block is published or
+//! its wait ends.
+//!
 //! Every hand-over is bounded: a ring per pair of threads to the workers
 //! and back ([`crate::ring`]), a ring from the node thread back, and a
 //! count of what a service thread has with the node thread. A full queue
@@ -91,6 +97,7 @@ use psinode_native::usage_meter::{UsageConnection, UsageHandle, UsageMeter};
 use crate::handle_request::{handle_request, Limits, Outcome};
 use crate::message::{Peer, Request};
 use crate::node::Executor;
+use crate::parking::{self, ParkingList, Release, Wish};
 use crate::parser;
 use crate::ring::{ring, Consumer, Producer};
 use crate::threads::{
@@ -437,6 +444,7 @@ impl Server {
             threads: service.clone(),
             config: threads_config.clone(),
             accept_dropped: AtomicU64::new(0),
+            sessions: Arc::new(parking::Sessions::default()),
         });
         let clock = threads_config
             .local
@@ -661,6 +669,9 @@ pub(crate) struct Shared {
     /// Connections the acceptor closed because no thread had room
     /// (written by the acceptor only).
     accept_dropped: AtomicU64,
+    /// How many requests each session has parked, on every service thread
+    /// (`parking.rs`).
+    sessions: Arc<parking::Sessions>,
 }
 
 async fn stopped(stop: &mut watch::Receiver<u8>, at_least: u8) {
@@ -827,6 +838,8 @@ async fn graceful_close(mut stream: BoxStream) {
 enum Delivered {
     Node(Option<Outcome>),
     Worker(WorkDone),
+    /// The wait of a parked request ended (`Svc::park_tick`).
+    Released(Release),
 }
 
 struct Entry {
@@ -869,7 +882,33 @@ struct Svc {
     accept_wakers: RefCell<Vec<Option<Waker>>>,
     /// A run longer than this is counted as an overrun.
     overrun_ns: u64,
+    /// The requests of this thread's connections that wait for a block
+    /// (`parking.rs`), each as the token of its connection.
+    parking: RefCell<ParkingList<u64>>,
+    /// The version of the published head at the last look of
+    /// [`Svc::park_tick`] (`u64::MAX`: look at the head whatever its
+    /// version).
+    park_seen: Cell<u64>,
+    /// How long a parked request waits: a block interval and the margin.
+    park_wait: Duration,
     this: Weak<Svc>,
+}
+
+/// A parked request's record, for as long as its connection waits for it:
+/// taken out of the list if the connection's task ends first.
+struct Parked<'a> {
+    svc: &'a Svc,
+    ticket: u64,
+    /// When the request arrived: its wait is counted from here.
+    arrived: std::time::Instant,
+}
+
+impl Drop for Parked<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut parking) = self.svc.parking.try_borrow_mut() {
+            parking.cancel(self.ticket);
+        }
+    }
 }
 
 /// A connection's place in its thread's table, for as long as it lives.
@@ -1203,7 +1242,86 @@ impl Svc {
         }
         match self.delivery(id).await {
             Delivered::Node(outcome) => outcome,
-            Delivered::Worker(_) => None,
+            Delivered::Worker(_) | Delivered::Released(_) => None,
+        }
+    }
+
+    /// The request names a block to be answered at or after
+    /// (gofractally/psibase#2425) and the published head is behind it: the
+    /// request is parked in this thread's list, on no thread, until the
+    /// block is published or its wait has ended ([`Svc::park_tick`]); its
+    /// connection waits for that ([`Svc::released`]) and serves it then.
+    /// `None`: it is served at once.
+    fn park(&self, id: u32, request: &Request) -> Option<Parked<'_>> {
+        let exec = self.exec.as_ref()?;
+        // A request without the header: one look through its fields.
+        parking::at_least_block(request)?;
+        let arrived = std::time::Instant::now();
+        let stats = self.stats();
+        let (block, session) = match parking::wish(request, exec.head_block(), &self.shared.sessions) {
+            Wish::Park { block, session } => (block, session),
+            refused => {
+                match refused {
+                    Wish::TooFar => bump(&stats.unparked_too_far, 1),
+                    Wish::NoSession => bump(&stats.unparked_no_session, 1),
+                    Wish::SessionLimit => bump(&stats.unparked_session_limit, 1),
+                    _ => {}
+                }
+                return None;
+            }
+        };
+        bump(&stats.parked, 1);
+        let ticket = self
+            .parking
+            .borrow_mut()
+            .park(block, Some(session), arrived + self.park_wait, self.token(id));
+        // A head published since this request read it is seen by the next
+        // look, whatever the version the last look saw; and the thread's
+        // loop starts looking, if this is the first.
+        self.park_seen.set(u64::MAX);
+        self.me.waker.wake();
+        Some(Parked {
+            svc: self,
+            ticket,
+            arrived,
+        })
+    }
+
+    /// Waits until the parked request of connection `id` is given back.
+    /// How long it was parked, from its arrival.
+    async fn released(&self, id: u32, parked: Parked<'_>) -> Duration {
+        let stats = self.stats();
+        match self.delivery(id).await {
+            Delivered::Released(Release::AtBlock) => bump(&stats.parked_at_block, 1),
+            Delivered::Released(Release::WaitEnded) => bump(&stats.parked_wait_ended, 1),
+            // (Nothing else is sent to a connection that has no request
+            // with another thread.)
+            Delivered::Node(_) | Delivered::Worker(_) => {}
+        }
+        parked.arrived.elapsed()
+    }
+
+    /// The thread's look for its parked requests, every `parking::TICK`
+    /// while it has any: those whose block is published by now and those
+    /// whose wait has ended go back to their connections, which serve
+    /// them. When no head was published since the last look this is one
+    /// load of the head's version and a look at the nearest deadline.
+    fn park_tick(&self) {
+        let Some(exec) = &self.exec else {
+            return;
+        };
+        let mut released: Vec<(u64, Release)> = Vec::new();
+        {
+            let mut parking = self.parking.borrow_mut();
+            let version = exec.head_version();
+            if version != self.park_seen.get() {
+                self.park_seen.set(version);
+                parking.published(exec.head_block(), |token| released.push((token, Release::AtBlock)));
+            }
+            parking.expired(std::time::Instant::now(), |token| released.push((token, Release::WaitEnded)));
+        }
+        for (token, release) in released {
+            self.deliver(token, Delivered::Released(release));
         }
     }
 
@@ -1266,7 +1384,7 @@ impl Svc {
                     drop(shared_request);
                     return match self.delivery(id).await {
                         Delivered::Node(outcome) => outcome,
-                        Delivered::Worker(_) => None,
+                        Delivered::Worker(_) | Delivered::Released(_) => None,
                     };
                 }
                 Ran::Elsewhere => {
@@ -1389,6 +1507,9 @@ fn service_thread(start: ThreadStart) {
         pool: RefCell::new(Vec::new()),
         accept_wakers: RefCell::new(Vec::new()),
         overrun_ns,
+        parking: RefCell::new(ParkingList::new(shared.sessions.clone())),
+        park_seen: Cell::new(u64::MAX),
+        park_wait: config.block_interval + parking::WAIT_MARGIN,
         this: this.clone(),
     });
     let local = tokio::task::LocalSet::new();
@@ -1399,6 +1520,12 @@ fn service_thread(start: ThreadStart) {
         }
         let mut timer = tokio::time::interval(TICK);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Polled only while a request of this thread is parked: a thread
+        // without one has no such timer running. (The first poll after a
+        // pause is ready at once: a request that is parked is looked at
+        // then.)
+        let mut park_timer = tokio::time::interval(parking::TICK);
+        park_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         poll_fn(|cx| {
             // First: whatever is pushed after this is seen by a wake.
             svc.me.waker.register(cx.waker());
@@ -1408,6 +1535,9 @@ fn service_thread(start: ThreadStart) {
             }
             while timer.poll_tick(cx).is_ready() {
                 svc.tick();
+            }
+            while !svc.parking.borrow().is_empty() && park_timer.poll_tick(cx).is_ready() {
+                svc.park_tick();
             }
             Poll::Pending
         })
@@ -1562,16 +1692,31 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, mut peer: Peer) {
                 target.starts_with("/native/"),
             )
         });
-        let Some(outcome) = svc.serve(id, request, &peer).await else {
+        // A query that names a block the published head is behind waits
+        // for it first (gofractally/psibase#2425): in the thread's list,
+        // this task suspended (it is not made larger by the request that
+        // waits: a ticket and a time).
+        let waited = match svc.park(id, &request) {
+            Some(parked) => Some(svc.released(id, parked).await),
+            None => None,
+        };
+        let Some(mut outcome) = svc.serve(id, request, &peer).await else {
             // The node dropped the request (it is stopping).
             return;
         };
+        // The answer of a request that was parked says for how long.
+        if let (Some(waited), Outcome::Response(response)) = (waited, &mut outcome) {
+            crate::handle_request::set_waited(response, waited);
+        }
         // For the health record: a request answered and how long that
-        // took, in this thread's own block of counters.
+        // took, in this thread's own block of counters. The wait a request
+        // asked for is not the node's time to answer it (the log's
+        // response time, below, has it).
         {
             let stats = svc.stats();
             bump(&stats.answered, 1);
-            bump(&stats.answer_us, served.elapsed().as_micros() as u64);
+            let took = served.elapsed().saturating_sub(waited.unwrap_or_default());
+            bump(&stats.answer_us, took.as_micros() as u64);
             let status = match &outcome {
                 Outcome::Response(response) => response.status,
                 Outcome::Upgrade { response, .. } => response.status,

@@ -24,6 +24,7 @@ pub mod health;
 pub mod init;
 pub mod message;
 pub mod node;
+pub mod parking;
 pub mod parser;
 pub mod perf;
 pub mod ring;
@@ -193,6 +194,7 @@ pub fn start(
     )?;
     node.set_reply_ports(server.take_node_ports());
     node.set_client(server.client());
+    node.set_threads_status(server.status.clone());
     start_run_pool(&node, &pool_threads, server.clock(), Arc::new(executor.clone()), server.status.clone())?;
     if let Some(health) = &node.config.health {
         health.attach(server.status.clone(), Arc::new(executor.clone()));
@@ -232,6 +234,7 @@ pub fn start_on(
     )?;
     node.set_reply_ports(server.take_node_ports());
     node.set_client(server.client());
+    node.set_threads_status(server.status.clone());
     start_run_pool(node, &pool_threads, server.clock(), executor.clone(), server.status.clone())?;
     if let Some(health) = &node.config.health {
         health.attach(server.status.clone(), executor);
