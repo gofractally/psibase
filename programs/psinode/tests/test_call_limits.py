@@ -79,9 +79,10 @@ class TestCallLimits(unittest.TestCase):
                 break
             most += 1
         # The number, held: on this chain a service's first action runs
-        # at call depth 1, nest(n)'s bottom at n + 1, and its write is one
-        # call more (kvNotify): 12 + 2 = 14. If it changes, transactions
-        # that were applied may no longer be.
+        # at call depth 1, nest(n)'s bottom at n + 1, and opening its
+        # table is one call more (db::open; the write is not a call):
+        # 12 + 2 = 14. If it changes, transactions that were applied may
+        # no longer be.
         self.assertEqual(most, MOST)
         return most
 

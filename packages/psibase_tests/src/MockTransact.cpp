@@ -12,29 +12,15 @@ namespace TestService
    struct MockTransact : psibase::Service
    {
       static constexpr auto service = SystemService::Transact::service;
-      /// Called by native code on objective writes to the database
-      void kvNotify(psibase::AccountNumber service,
-                    psibase::DbId          db,
-                    std::uint32_t          keyLen,
-                    std::uint32_t          oldValueLen,
-                    std::uint32_t          newValueLen);
       void setConsensus(psibase::ConsensusData consensus);
    };
-   PSIO_REFLECT(MockTransact, method(kvNotify, service, db, keyLen, oldValueLen, newValueLen))
+   PSIO_REFLECT(MockTransact)
 
 }  // namespace TestService
 
 using namespace TestService;
 using namespace SystemService;
 using namespace psibase;
-
-void MockTransact::kvNotify(psibase::AccountNumber service,
-                            psibase::DbId          db,
-                            std::uint32_t          keyLen,
-                            std::uint32_t          oldValueLen,
-                            std::uint32_t          newValueLen)
-{
-}
 
 void MockTransact::setConsensus(ConsensusData consensus)
 {

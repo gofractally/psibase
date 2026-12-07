@@ -111,7 +111,8 @@ namespace
       // The deepest nest(n) that is applied, found by trying: how deep the
       // first action of a transaction already is depends on the chain (the
       // transaction service, and what authorizes and bills), and the
-      // bottom's write is a call too (kvNotify). Each one applied is a run.
+      // bottom opens its table, which is a call (db::open); its write is
+      // not. Each one applied is a run.
       std::uint32_t most()
       {
          std::uint32_t n = 0;
@@ -130,7 +131,7 @@ TEST_CASE("a service that recurses until stopped fails its transaction, not the 
 
    // Whatever the depth asked for, what comes back is a trace: a failed
    // transaction that says which limit it reached.
-   for (std::uint32_t n : {11u, 12u, 100u, 100000u})
+   for (std::uint32_t n : {13u, 14u, 100u, 100000u})
    {
       INFO("nest(" << n << ")");
       auto trace = c.push(n);
@@ -298,18 +299,18 @@ TEST_CASE("a transaction opens no more services than the producers allow")
    CHECK(!c.push(width, width).error);
 }
 
-// The numbers, held: on the tester's default chain (billing off) the
-// service's first action runs at call depth 1 (the transaction service
-// calls it), so nest(n)'s bottom runs at depth n + 1. A write is a call
-// (the node tells the transaction service: kvNotify), one level below the
-// service that writes, so a bottom that writes its row again runs down to
-// depth 13 and nest(12) is the deepest applied. A write that changes how
-// much the account stores (the first: it makes the row) goes two levels
-// further: kvNotify calls the resource service, whose own write is a
-// kvNotify again. It is applied at depth 11 and not at 12: three levels
-// below the service that writes. (VirtualServer's tests hold the same
-// numbers with billing on and off.) If these change, a transaction that was applied may no longer
-// be, which is a consensus change to announce, not to absorb.
+// The numbers, held: on the tester's default chain the service's first
+// action runs at call depth 1 (the transaction service calls it), so
+// nest(n)'s bottom runs at depth n + 1. The bottom opens its table, which
+// is a call to the database service one level below it, so it runs down
+// to depth 13 and nest(12) is the deepest applied. A write is not a call:
+// the node counts what it stores (gofractally/psibase#2437) and calls no
+// service for it, so a write that makes a row is applied wherever the
+// bottom runs. (When the node billed a write by calling the transaction
+// service, such a write went three levels below the service that wrote
+// and was applied at depth 11 and not at 12.) If these change, a
+// transaction that was applied may no longer be, which is a consensus
+// change to announce, not to absorb.
 TEST_CASE("how deep a service's own calls go is a number")
 {
    // Where nest(0) ran, as a call depth
@@ -331,7 +332,7 @@ TEST_CASE("how deep a service's own calls go is a number")
    {
       // A write that makes a row, at depths 11 to 14
       for (auto [n, depth, applied] :
-           {std::tuple{10u, 11u, true}, std::tuple{11u, 12u, false}, std::tuple{12u, 13u, false},
+           {std::tuple{10u, 11u, true}, std::tuple{11u, 12u, true}, std::tuple{12u, 13u, true},
             std::tuple{13u, 14u, false}})
       {
          INFO("a write at call depth " << depth);
