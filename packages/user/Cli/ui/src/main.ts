@@ -101,7 +101,9 @@ const start = async () => {
         setTimeout(() => URL.revokeObjectURL(url), 60_000);
     });
     /** The host's questions about files that the user has not answered yet: the channel to answer on, by the shell's number. */
-    const picks = new Map<number, { channel: Channel; id: number; folder: boolean }>();
+    const picks = new Map<number, { channel: Channel; id: number; folder: boolean; many: boolean }>();
+    /** The host's question that is open on the terminal now, if one is. */
+    let asking: number | undefined;
 
     const feed = (event: Input) => {
         const outcome = shell.input(event);
@@ -155,7 +157,8 @@ const start = async () => {
                     const args = JSON.parse(json);
                     if (method === "pick_files") {
                         const local = HOST_ASK + id;
-                        picks.set(local, { channel: mine, id, folder: args.folders === true && args.multiple !== true });
+                        picks.set(local, { channel: mine, id, folder: args.folders === true && args.multiple !== true, many: args.multiple === true });
+                        asking = local;
                         return feed({ t: "pick", app, id: local, ok: args.multiple === true });
                     }
                     if (method === "save_file") return mine.answer(id, true, JSON.stringify([files.keep(String(args.name ?? ""))]));
@@ -181,6 +184,22 @@ const start = async () => {
         });
     };
 
+    // Files dropped onto the terminal WHILE ITS QUESTION FOR FILES IS OPEN are what the user chose: the same
+    // rule as the chooser (the user's own act, for the app the question names). At any other time a drop is
+    // nothing: no app is given a file it did not ask for.
+    container.addEventListener("dragover", (event) => event.preventDefault());
+    container.addEventListener("drop", (event) => {
+        event.preventDefault();
+        const id = asking;
+        const pick = id === undefined ? undefined : picks.get(id);
+        const dropped = [...(event.dataTransfer?.files ?? [])];
+        if (id === undefined || !pick || pick.folder || dropped.length === 0) return;
+        asking = undefined;
+        picks.delete(id);
+        feed({ t: "picked", id });
+        pick.channel.answer(pick.id, true, JSON.stringify(files.add(pick.many ? dropped : dropped.slice(0, 1))));
+    });
+
     const run = (cmd: Cmd) => {
         switch (cmd.c) {
             case "load":
@@ -188,8 +207,10 @@ const start = async () => {
             case "call":
                 return channels.get(cmd.app)?.call(cmd.id, cmd.method, cmd.args);
             case "choose":
+                if (asking === cmd.id) asking = undefined;
                 return chooser(cmd.id, cmd.args === "many");
             case "chosen_none": {
+                if (asking === cmd.id) asking = undefined;
                 const pick = picks.get(cmd.id);
                 picks.delete(cmd.id);
                 return pick?.channel.answer(pick.id, true, "[]");

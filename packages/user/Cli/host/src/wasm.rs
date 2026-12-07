@@ -27,6 +27,7 @@
 //!   present    app, name (the route), text (the request)
 //!   pick       app, id, ok (more than one may be chosen): the client's own question before the
 //!              browser's chooser; `choose` or `chosen_none` comes out for `id`
+//!   picked     id: the question was answered in the page (files dropped onto the terminal)
 //!   file       id, ok, text (the bytes, hex; or why not): a view's `term.file`
 
 use crate::paint::paint;
@@ -167,6 +168,7 @@ pub unsafe extern "C" fn input(ptr: *const u8, len: usize) -> u64 {
                     shell.refuse_files(event.id);
                 }
             }
+            "picked" => shell.question_done(event.id),
             "file" => {
                 let result = if event.ok { unhex(&event.text) } else { Err(event.text) };
                 shell.file(io, event.id, result);

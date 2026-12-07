@@ -543,8 +543,8 @@ impl Shell {
             app: app.to_string(),
             title: format!("{app} asks for {what}"),
             lines: vec![
-                "You choose in your browser's own file chooser. The app is given".to_string(),
-                "what you choose there and nothing else: no path, no other file.".to_string(),
+                "You choose in your browser's own file chooser, or drop files here.".to_string(),
+                "The app is given what you choose and nothing else: no path, no other file.".to_string(),
             ],
             kind: QuestionKind::Ask { call: id as u64, choices: vec![if many { "Choose files" } else { "Choose a file" }.to_string(), "Choose nothing".to_string()] },
         };
@@ -552,6 +552,16 @@ impl Shell {
         self.question = Some((question, id));
         self.files_many = many;
         true
+    }
+
+    /// The question `id` was answered in the page itself (the user dropped
+    /// files onto the terminal while it was open): it is closed, and
+    /// nothing more is asked of the page for it.
+    pub fn question_done(&mut self, id: u32) {
+        if self.question.as_ref().is_some_and(|(_, open)| *open == id) {
+            self.question = None;
+            self.selected = 0;
+        }
     }
 
     /// A question that was not asked (another is open): nothing was chosen.
@@ -1154,6 +1164,12 @@ mod tests {
         shell.key(&mut io, key("Enter"));
         let out = shell.take_cmds();
         assert_eq!((out[0].c.as_str(), out[0].id, out[0].args.as_str()), ("choose", 900, "many"));
+        // Files dropped onto the terminal while the question is open answer it: it closes, and no chooser is asked for.
+        assert!(shell.ask_for_files("shop", 903, true));
+        shell.question_done(999);
+        assert!(shell.grid().to_text().contains("shop asks for files of yours"), "another number closes nothing");
+        shell.question_done(903);
+        assert!(!shell.grid().to_text().contains("shop asks for files of yours") && shell.take_cmds().is_empty());
         // Esc: nothing is chosen.
         assert!(shell.ask_for_files("shop", 902, false));
         shell.key(&mut io, key("Esc"));
