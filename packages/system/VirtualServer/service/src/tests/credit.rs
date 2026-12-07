@@ -19,7 +19,7 @@ use psibase::services::token_types::{Quantity, TID};
 use psibase::services::tokens::Address;
 use psibase::services::virtual_server::{fuel_address, BILLING_HISTORY, BILLING_QUIET};
 use psibase::{
-    account, tester::PRODUCER_ACCOUNT, AccountNumber, ActionTrace, Chain, DbId, InnerTraceEnum,
+    account, tester::PRODUCER_ACCOUNT, AccountNumber, ActionTrace, Chain, InnerTraceEnum,
     Push, RunMode, ServiceWrapper, Table, TransactionTrace,
 };
 

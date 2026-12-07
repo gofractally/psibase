@@ -206,12 +206,11 @@ namespace SystemService
       check(getSender().value == 0, "Only native code may call startBlock");
       auto _ = recurse();
 
-      // This function is executed outside the context of any transaction:
-      // nobody is charged for what it writes. It is counted (the node's
-      // counters, read at the end) and told to the resource service, which
-      // accounts it on the capacity curve (gofractally/psibase#2437).
-      resMonitoringCache.reset();
-      storageWindow = {};
+      // The node runs this as the one action of a transaction of its own,
+      // which has no payer: what it writes and frees here is counted like
+      // any transaction's and settled at that transaction's end, where the
+      // resource service accounts it on the capacity curve and charges
+      // nobody (gofractally/psibase#2437).
 
       if (auto eventIndexer = open<EventIndexerTable>().get({}))
       {
@@ -264,7 +263,7 @@ namespace SystemService
       if (resMonitoringEnabled())
       {
          auto _ = recurse();
-         to<VirtualServer>().notifyBlock(stat.current.blockNum, getStorageUsage());
+         to<VirtualServer>().notifyBlock(stat.current.blockNum);
       }
    }
 

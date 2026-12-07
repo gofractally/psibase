@@ -705,6 +705,13 @@ impl Chain {
         self.database_usage_as(db, |key, value| (key + value) as u64)
     }
 
+    /// Every row of a database: its key and the size of its value
+    pub fn database_rows(&self, db: DbId) -> Vec<(Vec<u8>, usize)> {
+        let rows = std::cell::RefCell::new(Vec::new());
+        self.database_scan(db, |key, value| rows.borrow_mut().push((key.to_vec(), value)));
+        rows.into_inner()
+    }
+
     /// What every row of a database is billed as, in all
     /// (`ConfigRow::storage_cost`, gofractally/psibase#2437): what the
     /// node's storage counters add up to for the rows that are there.
@@ -714,7 +721,12 @@ impl Chain {
 
     /// The sum over every row of a database of `row(key size, value size)`
     pub fn database_usage_as(&self, db: DbId, row: impl Fn(usize, usize) -> u64) -> u64 {
-        let mut total: u64 = 0;
+        let total = std::cell::Cell::new(0u64);
+        self.database_scan(db, |key, value| total.set(total.get() + row(key.len(), value)));
+        total.get()
+    }
+
+    fn database_scan(&self, db: DbId, row: impl Fn(&[u8], usize)) {
         let mut key: Vec<u8> = Vec::new();
         loop {
             let value_size = unsafe {
@@ -729,10 +741,9 @@ impl Chain {
                 tester_raw::getKey(key.as_mut_ptr(), key_size);
                 key.set_len(key_size as usize);
             }
-            total += row(key_size as usize, value_size as usize);
+            row(&key, value_size as usize);
             key.push(0); // advance the cursor past the matched key
         }
-        total
     }
 
     fn push_transactions(

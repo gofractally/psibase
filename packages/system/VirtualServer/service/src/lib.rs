@@ -115,8 +115,9 @@ mod tx_cache;
 /// every byte there is: what the system stored in the transaction (`system`: the payer's
 /// credit row when its escrow is first taken, the record of the transaction), what it stored
 /// after settlement (`sysStored`: a credit row settlement made, the block's event merkle
-/// tree), what the start of a block stored and freed (`notifyBlock`), and everything a
-/// transaction without a payer stored (the boot's; any transaction while billing is off).
+/// tree), and everything a transaction without a payer stored (the boot's; the node's own
+/// transaction at the start of each block, which frees the records of expired
+/// transactions; any transaction while billing is off).
 ///
 /// A transaction that fails is not settled: no charge, no row, the curve where it was.
 ///
@@ -865,15 +866,13 @@ mod service {
         RateLimitPricing::get(Net).map_or(true, |n| !n.is_full())
     }
 
-    /// Called by `Transact` at the start of each block. `storage` is what
-    /// the block's start stored and freed (the records of expired
-    /// transactions, for one): accounted on the capacity curve, charged to
-    /// nobody.
+    /// Called by `Transact` at the start of each block. (What the block's
+    /// start stores and frees, the records of expired transactions for
+    /// one, is settled like any transaction's: the block's start is a
+    /// transaction of the node's own, without a payer.)
     #[action]
-    fn notifyBlock(block_num: BlockNum, storage: StorageUsage) {
+    fn notifyBlock(block_num: BlockNum) {
         assert_eq!(get_sender(), Transact::SERVICE, "Unauthorized");
-
-        billing::account_system_storage(billing::objective_net(&storage));
 
         let net_usage = RateLimitPricing::get_assert(Net).new_block();
         let cpu_usage = RateLimitPricing::get_assert(Cpu).new_block();

@@ -439,10 +439,7 @@ namespace SystemService
       /// Whether the current block can hold another transaction
       bool can_push_tx();
 
-      /// Called by `transact` at the start of each block. `storage` is
-      /// what the block's start stored and freed: accounted on the
-      /// capacity curve, charged to nobody.
-      void notifyBlock(psibase::BlockNum block_num, psibase::StorageUsage storage);
+      void notifyBlock(psibase::BlockNum block_num);
 
       /// A notification called before the start of a transaction that specifies the primary
       /// actor responsible for the transaction. Used for any pre-tx initialization.
@@ -544,7 +541,7 @@ namespace SystemService
                 method(sysStored, storage),
                 method(get_resources, user),
                 method(can_push_tx),
-                method(notifyBlock, block_num, storage),
+                method(notifyBlock, block_num),
                 method(prestartTx, actor),
                 method(setBillableAcc, account),
                 method(set_billing_params, floor, history_price, quiet_discount_ppm),

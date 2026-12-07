@@ -547,12 +547,8 @@ mod service {
         unimplemented!()
     }
 
-    /// Called by `transact` at the start of each block. `storage` is what
-    /// the block's start stored and freed (the records of expired
-    /// transactions, for one): accounted on the capacity curve, charged to
-    /// nobody.
     #[action]
-    fn notifyBlock(block_num: BlockNum, storage: StorageUsage) {
+    fn notifyBlock(block_num: BlockNum) {
         unimplemented!()
     }
 
