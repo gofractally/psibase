@@ -98,7 +98,7 @@ somebody's file on the Files app's origin. That is unchanged.)
 | `ETag` | `"<the file's content id>"` |
 | `Cache-Control` | `no-cache`: the browser keeps the file and asks each time whether it is still that one. A request whose `If-None-Match` names the id gets `304` and no body (the bytes are not read) |
 | `Content-Security-Policy` | the policy `sites` gives a site by default, word for word (`{{root}}` replaced by the network's host and port); or the site's own (`_csp`, below) |
-| `Psibase-Site-Version` | the id of the site folder: the hash of everything in it. On every reply from a site folder (200, 304, 302, 404, 501). All replies of one block name one version; a page already open can learn from it that the site changed under it. Nothing detects that yet |
+| `Psibase-Site-Version` | the id of the site folder: the hash of everything in it. On every reply from a site folder (200, 304, 302, 404). All replies of one block name one version; a page already open can learn from it that the site changed under it. Nothing detects that yet |
 | `Access-Control-Allow-Origin: *` and the two beside it, `Access-Control-Expose-Headers: ETag, Psibase-Site-Version` | as `sites` sends for a site's file |
 
 The default policy is written twice (`sites` is C++, this is Rust); a test
@@ -171,11 +171,15 @@ An app's own server calling `serve_site` pays only the first table.
 
 ## Limits
 
-- **A file over 1 MiB cannot be served yet.** It is more than one chunk,
-  and the node cannot send a reply whose body is rows in order (piece 2 of
-  #2431). Such a file answers `501` with the same body the Files app gives
-  (it names the missing node feature and where the file's chunks are
-  listed). Site files over 1 MiB wait for that node piece.
+- **A file over 1 MiB is sent by the node, chunk by chunk** (piece 2 of
+  #2431). It is more than one chunk, so `serveSite` does not answer with
+  its bytes: it answers with the type and headers of the file and, as the
+  body, the record of the rows that hold its chunks, in order (FORMAT.md,
+  "A file of more than one chunk, as a reply"). The node sends those rows
+  as the body, with the length, and answers ranges (video seeks, resumed
+  downloads) and `HEAD` itself. `If-None-Match` is answered `304` here,
+  before the file's tree is read. A file of more than 65,536 chunks
+  (64 GiB) is not answered as one reply.
 - No compression: a file is stored and served as it is.
 - A type its name does not say is `application/octet-stream`.
 - The site's own 404 is plain text; there is no `404.html` yet.

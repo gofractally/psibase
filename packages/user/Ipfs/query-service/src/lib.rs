@@ -5,10 +5,12 @@
 //! to the write-only database (the replicated tier), which only a query
 //! may read.
 //!
-//! - `GET /ipfs/<content id>`: a file by its id. A file of one chunk is
-//!   answered whole, with the id as its cache tag. A larger file needs the
-//!   node to send rows in order as one body, which it cannot do yet: the
-//!   answer is 501 and says so, with where its chunks are listed.
+//! - `GET /ipfs/<content id>`: a file by its id, with the id as its cache
+//!   tag. A file of one chunk is answered with its bytes. A larger file is
+//!   answered with WHERE its bytes are: the rows of its chunks, in order
+//!   (`psibase::HttpRows`, marked by the header `X-Psibase-Send-Rows`),
+//!   which the node sends one after the other as the body; ranges, HEAD
+//!   and the length are the node's (`rows_reply`).
 //!   `GET /ipfs/<a folder's id>/<path>`: the file at that path under the
 //!   folder, sent as its name says (`core::shown_as`); a folder: its listing.
 //! - `GET /ipfs/<content id>?chunks=<page>`: the file's chunks in order,
@@ -54,8 +56,9 @@ pub const DEFAULT_PAGE: usize = 100;
 pub const MAX_HAVE: usize = 1024;
 /// The most rows an unpin estimate reads before it says "at least".
 pub const ESTIMATE_READS: u32 = 600;
-/// The node feature a file of more than one chunk waits for.
-pub const MISSING_NODE_FEATURE: &str = "a reply whose body is rows in order (gofractally/psibase#2431, piece 2)";
+/// The most rows the node sends as one body (`psibase::HttpRows`): a file
+/// of more chunks than this (64 GiB) cannot be answered as one reply.
+pub const MAX_ROWS: u64 = 65_536;
 
 /// What a path names, as `resolve` answers it.
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde, async_graphql::SimpleObject)]
@@ -69,7 +72,7 @@ pub struct Resolved {
     pub size: u64,
     /// A file's content type, from the end of its name; empty for a folder.
     pub content_type: String,
-    /// A file that is one chunk: it can be answered whole.
+    /// A file that is one chunk: its bytes are one row.
     pub single_chunk: bool,
     /// The id of the folder the path was resolved under (`folder`: an
     /// account's `site`, say): which version of that folder this answer
@@ -81,19 +84,28 @@ pub struct Resolved {
 
 pub mod site;
 
-/// The answer for a stored file of more than one chunk, which the node
-/// cannot send as one reply yet: 501, naming what is missing and where
-/// the file's chunks are listed. The same for a file asked of `ipfs.<host>`
-/// and for one of an account's site.
-pub fn many_part_reply(cid: &ipfs::core::Cid) -> psibase::HttpReply {
+/// The answer for a stored file of more than one chunk: an ordinary reply
+/// (status 200, the content type and headers of the whole file) whose body
+/// is not the file but the record of the rows that hold it, in order, and
+/// the one header that says so. The node sends those rows' values as the
+/// body, sets its length, and answers `Range`, `If-Range`, `If-None-Match`
+/// and `HEAD` itself (gofractally/psibase#2431, piece 2). The same for a
+/// file asked of `ipfs.<host>` and for one of an account's site.
+pub fn rows_reply(content_type: &str, mut headers: Vec<psibase::HttpHeader>, rows: &psibase::HttpRows) -> psibase::HttpReply {
+    headers.push(psibase::HttpHeader::new(psibase::SEND_ROWS_HEADER, "1"));
+    psibase::HttpReply { status: 200, contentType: content_type.into(), body: psio::to_pssz(rows).into(), headers }
+}
+
+/// The answer for a stored file of more chunks than one reply can name
+/// (`MAX_ROWS`): it is there, and is read chunk by chunk.
+pub fn too_many_rows_reply(cid: &ipfs::core::Cid, chunks: u64) -> psibase::HttpReply {
     let value = serde_json::json!({
-        "error": "not-implemented",
-        "message": format!("this file is more than one chunk, and the node cannot send it as one reply yet: it lacks {MISSING_NODE_FEATURE}. Fetch its chunks one by one."),
-        "missing": MISSING_NODE_FEATURE,
+        "error": "too-many-chunks",
+        "message": format!("this file is {chunks} chunks, and one reply sends at most {MAX_ROWS}. Fetch its chunks one by one."),
         "handle": cid.to_string(),
         "chunks": format!("/ipfs/{cid}?chunks=0"),
     });
-    psibase::HttpReply { status: 501, contentType: "application/json".into(), body: value.to_string().into_bytes().into(), headers: Vec::new() }
+    psibase::HttpReply { status: 500, contentType: "application/json".into(), body: value.to_string().into_bytes().into(), headers: Vec::new() }
 }
 
 pub mod read {
@@ -228,10 +240,55 @@ pub mod read {
     /// The file's size, how many pages of chunks it has, and one page:
     /// the chunks under its `page`th lowest node, in order.
     pub fn chunks(cid: &Cid, page: u32) -> Option<(u64, u32, Vec<([u8; 32], u32)>)> {
+        let (size, pages, rows) = chunk_rows(cid, page)?;
+        Some((size, pages, rows.into_iter().map(|row| (row.hash, row.size)).collect()))
+    }
+
+    /// A stored file of more than one chunk as the rows that hold its
+    /// bytes, in order: each chunk's database (its tier's) and the whole
+    /// key of its bytes there (`store::chunk_data_key`), for a reply the
+    /// node sends from them (`rows_reply`). Read a page of chunks at a
+    /// time, as `chunks` lists them: a row for each node on the way and
+    /// one small row for each chunk; no chunk's bytes are read. None: not
+    /// stored. Err: it has more chunks (that many) than one reply names.
+    ///
+    /// What the record says is held to the store's own rule before it is
+    /// given out: every chunk but the last is 1,048,576 bytes, the last at
+    /// least one, and together they are the file's size.
+    pub fn file_rows(cid: &Cid) -> Option<Result<psibase::HttpRows, u64>> {
+        let (size, pages, first) = chunk_rows(cid, 0)?;
+        let count = size.div_ceil(core::CHUNK as u64);
+        if count > MAX_ROWS {
+            return Some(Err(count));
+        }
+        let mut rows = Vec::with_capacity(count as usize);
+        let mut bytes = 0u64;
+        let mut page = first;
+        for next in 1..=pages {
+            for chunk in &page {
+                if bytes % core::CHUNK as u64 != 0 || chunk.size == 0 {
+                    fault(cid, &format!("the whole of a chunk before {}", Cid::raw(chunk.hash)));
+                }
+                bytes += chunk.size as u64;
+                rows.push(psibase::HttpRow { db: store::chunk_db(chunk.tier) as u32, key: store::chunk_data_key(IPFS, &chunk.hash) });
+            }
+            if next == pages {
+                break;
+            }
+            page = chunk_rows(cid, next).unwrap_or_else(|| fault(cid, "its top node")).2;
+        }
+        if bytes != size || rows.len() as u64 != count {
+            fault(cid, &format!("{} of its {size} bytes", size.saturating_sub(bytes)));
+        }
+        Some(Ok(psibase::HttpRows { size, rowSize: core::CHUNK as u64, rows }))
+    }
+
+    /// As `chunks`, with each chunk's whole small row (its tier too).
+    fn chunk_rows(cid: &Cid, page: u32) -> Option<(u64, u32, Vec<Chunk>)> {
         let chunks = ChunkTable::with_service(IPFS);
         if cid.is_raw() {
             let row = chunks.get_index_pk().get(&cid.digest).filter(|c| c.refs > 0)?;
-            return Some((row.size as u64, 1, if page == 0 { vec![(row.hash, row.size)] } else { Vec::new() }));
+            return Some((row.size as u64, 1, if page == 0 { vec![row] } else { Vec::new() }));
         }
         let nodes = NodeTable::with_service(IPFS);
         let root = nodes.get_index_pk().get(&cid.digest).filter(|n| n.refs > 0)?;
@@ -254,7 +311,7 @@ pub mod read {
         }
         let mut out = Vec::with_capacity(children.len());
         for hash in &children {
-            out.push((*hash, chunks.get_index_pk().get(hash).unwrap_or_else(|| fault(cid, &format!("its chunk {}", Cid::raw(*hash)))).size));
+            out.push(chunks.get_index_pk().get(hash).unwrap_or_else(|| fault(cid, &format!("its chunk {}", Cid::raw(*hash)))));
         }
         Some((size, pages, out))
     }
@@ -621,23 +678,20 @@ mod service {
         json(404, serde_json::json!({ "error": "not-found" }))
     }
 
-    /// A stored file's bytes, if it is one chunk; else what is missing.
+    /// A stored file: its bytes, if it is one chunk; the rows of its
+    /// chunks, for the node to send in order, if it is more (`rows_reply`).
+    /// The type and the headers are the same either way.
     /// `named`: a folder names it (it was reached by a path), so it must be there.
     fn file_reply(cid: &Cid, name: &str, named: bool, immutable: bool) -> HttpReply {
-        if !cid.is_raw() {
-            if !read::stored(cid) {
-                if named {
-                    read::fault(cid, "its root node");
-                }
-                return not_found();
+        let rows = if cid.is_raw() {
+            None
+        } else {
+            match read::stored(cid).then(|| read::file_rows(cid)).flatten() {
+                Some(Ok(rows)) => Some(rows),
+                Some(Err(chunks)) => return too_many_rows_reply(cid, chunks),
+                None if named => read::fault(cid, "its root node"),
+                None => return not_found(),
             }
-            return many_part_reply(cid);
-        }
-        let Some(bytes) = read::chunk_bytes(&cid.digest) else {
-            if named {
-                read::fault(cid, "its chunk");
-            }
-            return not_found();
         };
         // How it is answered HERE, on this app's own origin
         // (`core::shown_as`, gofractally/psibase#2442): text and source as
@@ -651,6 +705,15 @@ mod service {
             HttpHeader::new("Content-Security-Policy", "sandbox; default-src 'none'"),
             HttpHeader::new("X-Content-Type-Options", "nosniff"),
         ];
+        if let Some(rows) = rows {
+            return rows_reply(shown.content_type, headers, &rows);
+        }
+        let Some(bytes) = read::chunk_bytes(&cid.digest) else {
+            if named {
+                read::fault(cid, "its chunk");
+            }
+            return not_found();
+        };
         HttpReply { status: 200, contentType: shown.content_type.into(), body: bytes.into(), headers }
     }
 

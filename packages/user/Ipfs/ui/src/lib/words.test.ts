@@ -1,14 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
-    LINK_WAITS,
     copyName,
     folderAddress,
     join,
     kindOf,
     linkByContent,
     linkByName,
-    linkWaits,
     nameFault,
     nameOf,
     parentOf,
@@ -46,12 +44,6 @@ describe("the page's addresses", () => {
         expect(linkByName(origin, "alice", "/site/index.html", "file")).toBe(`${origin}/@alice/site/index.html`);
         expect(linkByName(origin, "alice", "/site/img", "folder")).toBe(`${origin}/@alice/site/img/`);
         expect(linkByContent(origin, entry("a", 1))).toBe(`${origin}/ipfs/bafyexample`);
-    });
-    it("notes a link to a file of more than one part", () => {
-        expect(linkWaits(entry("a.mp4", 1048576))).toBe(false);
-        expect(linkWaits(entry("a.mp4", 1048577))).toBe(true);
-        expect(linkWaits(entry("big", 5 << 20, "", "folder"))).toBe(false);
-        expect(LINK_WAITS).toContain("once large files are served");
     });
     it("names the account's website", () => {
         expect(siteOf("alice", { protocol: "https:", host: "ipfs.files.lvh.me:8741" })).toEqual({

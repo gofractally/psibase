@@ -152,14 +152,23 @@ fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_befo
     // Only GET and HEAD are a site's.
     assert_eq!(ask(&chain, "alice", "POST", "/index.html", &[]).status, 404);
 
-    // More than one chunk: the node cannot send it as one reply yet. The same answer as the Files app gives.
+    // More than one chunk: the reply names the rows of its chunks, for the node to send as the body,
+    // with the type and the headers of any file of the site (not sandboxed; of this version).
     let reply = get(&chain, "alice", "/big.bin");
-    let said: serde_json::Value = serde_json::from_slice(&reply.body)?;
-    assert_eq!(reply.status, 501);
-    assert!(said["missing"].as_str().unwrap().contains("rows in order"));
-    let there: serde_json::Value = serde_json::from_slice(&chain.get(IPFS, "/@alice/site/big.bin")?.body)?;
-    assert_eq!(said, there);
-    assert_eq!(header(&reply, VERSION), version);
+    let record = rows_of(&chain, &reply, &big, "a site's file of two chunks");
+    assert_eq!(record.rows.len(), 2);
+    let tag = format!("\"{}\"", core::handle_of(&big));
+    assert_eq!((reply.contentType.as_str(), header(&reply, "ETag"), header(&reply, VERSION)), ("application/octet-stream", tag.clone(), version.clone()));
+    assert_eq!((header(&reply, "Cache-Control").as_str(), header(&reply, "X-Content-Type-Options").as_str(), header(&reply, "Access-Control-Allow-Origin").as_str()), ("no-cache", "nosniff", "*"));
+    assert_eq!(header(&reply, "Content-Security-Policy"), default.replace("{{root}}", HOST));
+    // The same rows as the Files app names for it, where the reply is sandboxed.
+    let there = chain.get(IPFS, "/@alice/site/big.bin")?;
+    assert!(there.body == reply.body && header(&there, "Content-Security-Policy") == "sandbox; default-src 'none'" && header(&there, VERSION).is_empty());
+    // A browser that has it is told so here, without the file's tree being read; HEAD gets the record too (the node answers it with the length).
+    let again = ask(&chain, "alice", "GET", "/big.bin", &[("If-None-Match", &tag)]);
+    assert_eq!((again.status, again.body.len(), header(&again, "ETag"), header(&again, SEND_ROWS_HEADER)), (304, 0, tag, String::new()));
+    let head = ask(&chain, "alice", "HEAD", "/big.bin", &[]);
+    assert!(head.status == 200 && head.body == reply.body && header(&head, SEND_ROWS_HEADER) == "1");
 
     // SINGLE-PAGE MODE is a file in the folder: a path with no extension that names nothing is the app's.
     put(&chain, alice, "/site/_spa", b"");

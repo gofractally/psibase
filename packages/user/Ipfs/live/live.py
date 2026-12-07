@@ -230,12 +230,12 @@ def first_part():
     check('  with the id as its cache tag, immutable, sandboxed', f'"{small_id}"' in headers and 'immutable' in headers and 'sandbox' in headers.lower())
     status, kind, body, _ = http('/@alice/hello.txt')
     check('GET /@alice/hello.txt: its bytes, as text/plain', (status, kind, body) == (200, 'text/plain; charset=utf-8', small), f'{status} {kind}')
-    status, kind, body, _ = http(f'/ipfs/{big_id}')
-    said = json.loads(body) if status == 501 else {}
-    check('GET /ipfs/<id> of the three-chunk file: 501 naming the missing node feature, and where its chunks are', status == 501 and said.get('chunks') == f'/ipfs/{big_id}?chunks=0', f'{status} {body[:120]!r}')
+    status, kind, body, headers = http(f'/ipfs/{big_id}')
+    check('GET /ipfs/<id> of the three-chunk file: its bytes, sent by the node from the rows of its chunks', (status, body) == (200, big), f'{status} {kind} {len(body)} bytes')
+    check('  with the id as its cache tag, and the header that asked for it taken off', f'"{big_id}"' in headers and 'send-rows' not in headers.lower())
     check('  its chunks, fetched one by one from ipfs+1 and checked, are the file', fetch_whole(big_id) == big)
     status, kind, body, _ = http('/@alice/big.bin')
-    check('GET /@alice/big.bin: the same 501', status == 501, str(status))
+    check('GET /@alice/big.bin: the same bytes', (status, body) == (200, big), f'{status} {len(body)} bytes')
 
     # 2. Listing.
     top = {'hello.txt': (small_id, small_t), 'big.bin': (big_id, big_t)}

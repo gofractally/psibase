@@ -67,12 +67,6 @@ PSIBASE_HOST=files.lvh.me /Users/dlarimer/agents/app/ipfs/packages/user/Ipfs/liv
 
 ## What does not work yet
 
-- **Links to a file over 1 MiB** (Copy link, Copy link by content) answer
-  501 "not implemented" from the query service: the node cannot send a file
-  of several parts as one reply yet. The page adds a note to such a link.
-  Download works.
-- **A site's file over 1 MiB** answers 501 at the website address too, for
-  the same reason (SITES.md, "Limits").
 - **Prices**: the plugin gives an estimated cost and an estimated refund
   (the billing service's quotes when asked; a transaction is settled at
   the price when it is applied) as a raw number of the billing token's

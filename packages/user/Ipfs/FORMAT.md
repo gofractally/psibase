@@ -438,6 +438,49 @@ released chunk's row is removed.
   have to be settled before the replicated tier holds anything that
   matters: a price, and that nodes keep it.
 
+## A file of more than one chunk, as a reply
+
+A query answers with at most a few MiB, and a file may be many chunks. So
+for a file of more than one chunk `ipfs+1` does not answer with the bytes:
+it answers WHERE they are, and the node sends them (piece 2 of
+gofractally/psibase#2431; the node's part is `psinode-http`, `rows.rs`).
+
+The reply is an ordinary one: status 200, the content type and every
+header of the whole file (`ETag: "<the file's id>"`, `Cache-Control`, the
+policy, `nosniff`; on an account's site also the site's version and its
+cross-origin headers), and ONE more header, `X-Psibase-Send-Rows: 1`. Its
+body is the PSSZ of `psibase::HttpRows`:
+
+    { size: u64,           the file's bytes
+      rowSize: u64,        1,048,576: every row but the last holds exactly this many
+      rows: [ { db: u32,   0 `service` or 1 `writeOnly`: the chunk's tier
+                key } ] }  the WHOLE 42-byte key of the chunk's bytes there (above)
+
+- The rows are the file's chunks in order, read from its tree (a node's
+  links 174 at a time, depth first: `read::file_rows`); for each chunk its
+  small row is read (its tier and size), and none of its bytes.
+- `ipfs+1` holds the record to the store's own rule before giving it out:
+  every chunk but the last is 1,048,576 bytes, the last at least one, and
+  they come to the file's size; so `rows` has `ceil(size / rowSize)`
+  entries. Anything else is a FAULT of the store and fails the request.
+- The node takes the header off, sends the rows' values one after the
+  other as the body, sets `Content-Length`, and answers `Range`,
+  `If-Range`, `If-None-Match` and `HEAD` itself. It reads each row when
+  it is about to send it: a chunk's row never changes while it is there,
+  but a file unpinned and released (or a replicated chunk made objective)
+  while it is being sent ends that reply short.
+- A file of one chunk, and the empty file, are answered with their bytes
+  as before: no header, no record.
+- The record is 58 bytes for each chunk and 24 more (5 MiB + 1: 372
+  bytes; 175 MiB: 10,174). The node takes at most 65,536 rows (64 GiB, a
+  record of 3.6 MiB); a larger file is answered `500
+  {"error":"too-many-chunks"}` with where its chunks are listed, and is
+  read chunk by chunk.
+- The header is one the `http` service lets a service set
+  (`allowedHeaders` in `HttpServer.cpp`); any service may answer this way
+  for rows of the `service` and `writeOnly` databases, which a query can
+  read anyway.
+
 ## What it costs
 
 `live/boot.sh` boots one Rust node (psinode-rs) with TestDefault and this

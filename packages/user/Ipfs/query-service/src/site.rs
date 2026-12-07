@@ -32,7 +32,8 @@
 //! | the top folder (to find `site`) | 1 |
 //! | the site folder: the first name of the path, `index.html`, `_spa`, `_csp` are all looked up in this one row | 1 |
 //! | each further folder of the path | 1 each |
-//! | the file: its chunk row (where its bytes are), its bytes | 2 |
+//! | the file, of one chunk: its chunk row (where its bytes are), its bytes | 2 |
+//! | the file, of more: its top node, the links of each node on the way to a chunk, each chunk's small row (where its bytes are); none of its bytes: the node sends those | 2 + 1 for each chunk (+ 2 for each 174 chunks above 174) |
 //! | a `_csp` file, where there is one | 2 |
 //!
 //! `/`: 5. `/css/site.css`: 6. A path that names nothing: 3 (4 a folder
@@ -245,14 +246,22 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         HttpHeader::new("Access-Control-Expose-Headers", &format!("ETag, {VERSION_HEADER}")),
     ];
     common(&mut headers);
-    if !entry.cid.is_raw() {
-        // More than one chunk: the node cannot send it as one reply yet.
-        let mut reply = crate::many_part_reply(&entry.cid);
-        reply.headers = vec![HttpHeader::new("Cache-Control", "no-store"), HttpHeader::new("X-Content-Type-Options", "nosniff"), HttpHeader::new(VERSION_HEADER, &version)];
-        return Some(reply);
-    }
     if names_tag(request, &entry.cid.to_string()) {
         return Some(HttpReply { status: 304, contentType: String::new(), body: Vec::new().into(), headers });
+    }
+    if !entry.cid.is_raw() {
+        // More than one chunk: the reply names the rows of its chunks, in
+        // order, and the node sends them as the body (to GET; to HEAD it
+        // sends the length they come to). Its type and headers are those
+        // of any file of the site.
+        return Some(match read::file_rows(&entry.cid).unwrap_or_else(|| read::fault(&entry.cid, "its top node")) {
+            Ok(rows) => crate::rows_reply(core::content_type_of(name), headers, &rows),
+            Err(chunks) => {
+                let mut reply = crate::too_many_rows_reply(&entry.cid, chunks);
+                reply.headers = vec![HttpHeader::new("Cache-Control", "no-store"), HttpHeader::new("X-Content-Type-Options", "nosniff"), HttpHeader::new(VERSION_HEADER, &version)];
+                reply
+            }
+        });
     }
     let body = if request.method == "HEAD" { Vec::new() } else { read::chunk_bytes(&entry.cid.digest).unwrap_or_else(|| read::fault(&entry.cid, "its chunk")) };
     Some(HttpReply { status: 200, contentType: core::content_type_of(name).into(), body: body.into(), headers })

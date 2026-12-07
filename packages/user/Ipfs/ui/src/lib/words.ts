@@ -61,13 +61,6 @@ export const linkByName = (
 export const linkByContent = (origin: string, entry: Entry): string =>
     `${origin}/ipfs/${entry.handle}`;
 
-/** A file of more than one part (1 MiB) is not answered whole by a link yet. */
-export const ONE_PART = 1048576;
-export const linkWaits = (entry: Entry): boolean =>
-    entry.kind === "file" && num(entry.size) > ONE_PART;
-export const LINK_WAITS =
-    "This link will work once large files are served. Until then, use Download.";
-
 /** `<account>.<network>`: where an account's website is. */
 export const siteOf = (
     account: string,
