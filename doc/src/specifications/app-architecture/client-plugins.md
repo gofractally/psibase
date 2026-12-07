@@ -564,6 +564,40 @@ transpiling in a browser. The typed interface is the psio schema.
   what is of a lower block is dropped (an answer that was on its way while something newer
   arrived); the same number under another id is a reset; an answer that says no block is
   older than anything tagged.
+- **A query says the block it wants, and the host says it by itself**
+  (gofractally/psibase#2425). Every query a host makes carries the request header
+  `Psibase-At-Least-Block: N`: "answer at N or later if you can". A node that knows the
+  header waits for N for a bounded time and then answers with what it has (a parked answer
+  says `Psibase-Waited`); a node that does not know it answers at once. The header is a
+  request to wait, never a condition. N is the FLOOR, and it is the host's: no plugin, view
+  or page supplies it.
+  - *The floor belongs to a page view* (browser: `host/floor.ts`, `host.ts` "the floor of a
+    page view"), not to the host, which in a shared worker outlives a page. A new page view
+    has none and takes the node's head from its first answer. It rises with the block of
+    every event the host delivers while the page is open (and of what the legacy relay in
+    the page's own frame sends that page), the block the user's own transaction is in (for
+    the pages open, and for ten seconds for a page opened right after), and the stamp of
+    every answer used. A plugin's read is for the pages of its app and for the page whose
+    call it is serving.
+  - *An answer below the floor is judged in one place* (`floor.ts` `judge`; the same rule
+    and numbers in `psibase_client_plugin::stamp::against_floor`). At or above, or with no
+    stamp: used. 1 to 3 blocks short: the plugin's call stays open, so what is shown is
+    kept, and the node is asked again: 3 more times 350 ms apart after an answer the node
+    did not wait for, once more at once after one it parked; then the answer is given as it
+    is and the floor comes down to it. More than 3 short (the chain the page knew is gone,
+    or another node answered): every floor is dropped, the answer is taken, and the
+    plugins' subscriptions end with the kind `reset`, at most once in ten seconds. The
+    floor is also dropped on `EventsReset` and when the chain's id is another (asked when a
+    lost socket speaks again).
+  - *Why:* the node sends a transaction's events when it is applied, which on a producer is
+    before its block is the head a query is answered from. A read made because of an event
+    of block N was answered at N−1 and nothing asked again: a page did not show another
+    account's transaction until it was reloaded. With the floor the read asks for N: one
+    request against a node that waits, one more a moment later against one that does not.
+  - *What does not carry it:* an app's `/client-plugin.wasm` (a file, not a query), the
+    head's stamp (asked to learn where the node is), a subscription (its answer is the
+    socket's), and the legacy plugins' requests, which are synchronous: a parked one would
+    stop the supervisor's frame for the node's whole wait.
 - **A fork is learned of from the socket.** A lower number on another branch cannot be told
   from an older answer by an HTTP reply alone. The event socket says it (`EventsReset`: the
   host ends the subscription with the kind `reset`): every row tagged from that subscription
@@ -1186,17 +1220,23 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   `clearHostState(app)` instead.
 - **Reads and receipts say their block in the browser host too** (host.ts, as
   `rust/clpsi/src/driver.rs`): `host.read` answers the bytes with the node's `Psibase-Block`
-  and `Psibase-Block-Id`; `host.read_at(query, block)` asks again while the node answers below
-  that block (34 times, 300 ms apart, about 10 s; then the answer is given as it is and its
-  stamp says so); `query`, `read` and `read_at` are never answered below the block of the
-  session's own last applied transaction. *That floor holds for a write too:* a receipt
+  and `Psibase-Block-Id`; `query`, `read` and `host.read_at(query, block)` are asked for at the
+  floor of the page views they are for (`Psibase-At-Least-Block`, gofractally/psibase#2425;
+  `read_at` at its own block where that is higher), and an answer below it is judged by
+  `host/floor.ts` as "Everything read is tagged with its block" says: asked again at most 3
+  times 350 ms apart (once, at once, after an answer the node parked), then given as it is
+  with its stamp; more than 3 blocks short drops the floor. (Before #2425 a read was held
+  for up to 34 asks 300 ms apart under the session's floor alone, and a read made because
+  of ANOTHER account's event was not held at all.) Tests: `host/host-floor.test.ts` (a
+  played node that ignores the header and one that honours it), `host/deps.test.ts`,
+  `host/host-read.test.ts`. *The floor of the user's own transaction holds for a write too:* a receipt
   names the block its transaction is in while that block is still being produced, and the
   node tries the next transaction against its last head, so a transaction that depends on
   the one before would be refused for a state that does not have it yet; the host does not
   send one until it has seen the node's head at or above the floor (nothing is asked when a
   read or an event already showed it; otherwise the event socket's blocks say it, or one
-  small stamped request of the supervisor's own origin, asked again as `read_at` asks, and
-  at that bound the transaction fails as the host's, not sent). Nothing refused is re-sent
+  small stamped request of the supervisor's own origin, asked again 34 times 300 ms apart,
+  and at that bound the transaction fails as the host's, not sent). Nothing refused is re-sent
   blind from the browser, and no transaction is pushed twice: so a receipt's block is always
   that of a first push (a node names a later block when a transaction already applied is
   pushed again, gofractally/psibase#2368; a host that re-sends must keep the first reply's). *A host transaction waits for application, not

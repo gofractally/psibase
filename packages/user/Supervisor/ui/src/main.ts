@@ -100,6 +100,8 @@ registerOwnEvents(
     (origin) => supervisor.ownEventsIdentity(origin),
     // What it relays means queries answer differently now.
     chainMoved,
+    // And what the page reads through its client plugin because of it is asked for at that block (host/floor.ts).
+    (origin, block) => void clientPluginHost?.then((host) => host.sawEvent(origin, block)),
 );
 // The feed of the user's installed apps (#2311), for the home page and for
 // the apps the user granted it to. See live/home-page.ts.
@@ -110,7 +112,9 @@ registerLiveApps(callHandlers, (origin, app, run) =>
 // `supervisor.wasm`, for the pages that ask for it. It is fetched when the
 // first page asks, and it loads no legacy plugin to answer a page. Its
 // messages do not wait in the queue of the calls above.
-let clientPluginHost: Promise<{ handle(event: MessageEvent): void; reread(app: string): Promise<boolean>; serves(): string[] }> | undefined;
+let clientPluginHost:
+    | Promise<{ handle(event: MessageEvent): void; reread(app: string): Promise<boolean>; serves(): string[]; sawEvent(origin: string, block: number): void }>
+    | undefined;
 let clientPluginApps: () => string[] = () => [];
 callHandlers.push({
     checkType: isClientPluginRequest,

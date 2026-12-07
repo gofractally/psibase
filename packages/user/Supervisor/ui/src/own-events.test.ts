@@ -245,6 +245,8 @@ describe("the relay", () => {
         // How often the supervisor was told that the chain moved (it
         // forgets the query answers it remembers then).
         let moved = 0;
+        // What the client host was told the page was sent (its floor rises to it: host/floor.ts).
+        const saw: string[] = [];
         registerOwnEvents(
             handlers,
             async (origin) => {
@@ -252,6 +254,7 @@ describe("the relay", () => {
                 return { app: "myapp", origin, token };
             },
             () => moved++,
+            (origin, block) => void saw.push(`${origin} ${block}`),
         );
         const ask = (id: string, query?: string) =>
             handlers[0].dispatch({
@@ -323,6 +326,14 @@ describe("the relay", () => {
         ]);
         expect(posted.every((p) => p.data.id === "one")).toBe(true);
         expect(posted[0].data.type).toBe("OWN_EVENTS_MESSAGE");
+        // The client host is told the block of this subscription's events and of its answer, for the page's
+        // origin: not another subscription's, and not a block with no event of the page's service.
+        expect(saw).toEqual([`${PAGE} 6`, `${PAGE} 5`, `${PAGE} 7`]);
+        say(first, events(7, sub, other));
+        expect(saw).toHaveLength(3);
+        expect(payloads(3)).toEqual([{ kind: "events", block: 7, bodies: [] }]);
+        posted.pop();
+        moved -= 1;
 
         // A reset is the whole socket's; a gap is this subscription's.
         say(first, reset(8));

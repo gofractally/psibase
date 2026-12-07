@@ -210,6 +210,8 @@ let live: Live | undefined;
 let wire: Socket | undefined;
 // What to do when the node says something changed (see registerOwnEvents).
 let chainMoved: () => void = () => {};
+// The page at `origin` is sent an answer or events of `block` (see registerOwnEvents).
+let pageSaw: (origin: string, block: number) => void = () => {};
 // The node wants a number used once per socket; these are used once at all.
 let lastSub = 0;
 
@@ -268,6 +270,13 @@ const received = (from: Socket, data: ArrayBuffer) => {
     if (!message || (read.sub !== undefined && read.sub !== to.sub)) return;
     if (message.kind === "result" || message.kind === "events")
         to.block = Math.max(to.block, message.block);
+    // The page will read again BECAUSE of these events, and the node sends
+    // them before their block is the head a query is answered from: the
+    // client host is told the block, and asks for it (host/floor.ts). An
+    // answer's block the same; a block with no event of the service raises
+    // nothing.
+    if ((message.kind === "result" && message.status === 200) || (message.kind === "events" && message.bodies.length > 0))
+        pageSaw(to.origin, message.block);
     // Events, a reset, a gap: something changed, and the page will ask its
     // service again because of it. It is not to be answered from memory.
     if (message.kind !== "result") chainMoved();
@@ -338,8 +347,15 @@ export const registerOwnEvents = (
      * (plugin-host.ts `chainMoved`).
      */
     moved: () => void = () => {},
+    /**
+     * Called with the page's origin and the block of an answer or of events
+     * relayed to it: the client host raises that page view's floor
+     * (gofractally/psibase#2425; host/floor.ts).
+     */
+    saw: (origin: string, block: number) => void = () => {},
 ) => {
     chainMoved = moved;
+    pageSaw = saw;
     return addCallHandler(handlers, isOwnEventsRequest, async (msg) => {
         const request = msg.data;
         if (request.action === "stop") {

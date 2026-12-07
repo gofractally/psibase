@@ -559,5 +559,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         reread,
         /** The apps of the pages this frame serves. */
         serves: () => [...new Set([...pages.values()].map((page) => page.channel.app))],
+        /**
+         * This frame's own relay (../own-events.ts) sent the page at `origin` an answer or events of `block`:
+         * the floor of that page's view rises to it in its host (floor.ts), so that what the page then reads
+         * through its client plugin is asked for at that block. A page with no host yet has no floor to raise.
+         */
+        sawEvent: (origin: string, block: number) => {
+            for (const page of pages.values()) if (page.origin === origin && !page.closed) page.host?.pageSaw(page.channel, block);
+        },
     };
 };
