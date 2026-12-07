@@ -789,6 +789,12 @@ impl Shell {
     }
 
     fn connection(&self) -> Connection {
+        // Nobody signed in: the supervisor's host follows nothing for a
+        // visitor (the node gives its events to an account), so there is
+        // nothing to say of a connection, and the bar says nothing.
+        if self.user.is_empty() {
+            return Connection::Quiet;
+        }
         let Some((status, reason)) = self.front.as_ref().and_then(|app| self.states.get(app)) else { return Connection::Quiet };
         match status.as_str() {
             "live" => Connection::Live,
