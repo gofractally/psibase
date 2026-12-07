@@ -84,13 +84,15 @@ pub enum Message {
     SnapshotPart(SnapshotPartMessage),
     BlockHeader(BlockHeaderMessage),
     SnapshotVerify(SnapshotVerifyMessage),
+    /// Type 46 (`doc/consensus/leaving.md`).
+    Leave(SignedMessage<LeaveMessage>),
     /// Type 64. Reached only through a [`RoutingEnvelope`].
     WasmProducer(SignedMessage<WasmProducerMessage>),
 }
 
 /// The types of the native dispatch table, in ascending order.
-pub const NATIVE_MESSAGE_TYPES: [u8; 19] = [
-    1, 3, 4, 5, 6, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 64,
+pub const NATIVE_MESSAGE_TYPES: [u8; 20] = [
+    1, 3, 4, 5, 6, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 64,
 ];
 
 /// A message of the `x-peers` service.
@@ -178,6 +180,7 @@ pub fn decode_native(frame: &[u8]) -> Result<Option<Message>, DecodeError> {
         43 => Message::SnapshotPart(body(type_, rest)?),
         44 => Message::BlockHeader(body(type_, rest)?),
         45 => Message::SnapshotVerify(body(type_, rest)?),
+        46 => Message::Leave(body(type_, rest)?),
         64 => Message::WasmProducer(body(type_, rest)?),
         _ => return Ok(None),
     }))
@@ -232,6 +235,7 @@ impl Message {
             Message::SnapshotPart(_) => 43,
             Message::BlockHeader(_) => 44,
             Message::SnapshotVerify(_) => 45,
+            Message::Leave(_) => 46,
             Message::WasmProducer(_) => 64,
         }
     }
@@ -246,6 +250,7 @@ impl Message {
                 | Message::Prepare(_)
                 | Message::Commit(_)
                 | Message::ViewChange(_)
+                | Message::Leave(_)
                 | Message::WasmProducer(_)
         )
     }
@@ -271,6 +276,7 @@ impl Message {
             Message::SnapshotPart(_) => "SnapshotPartMessage",
             Message::BlockHeader(_) => "BlockHeaderMessage",
             Message::SnapshotVerify(_) => "SnapshotVerifyMessage",
+            Message::Leave(_) => "LeaveMessage",
             Message::WasmProducer(_) => "WasmProducerMessage",
         }
     }
@@ -296,6 +302,7 @@ impl Message {
             Message::SnapshotPart(m) => serialize_unsigned_message(m),
             Message::BlockHeader(m) => serialize_unsigned_message(m),
             Message::SnapshotVerify(m) => serialize_unsigned_message(m),
+            Message::Leave(m) => serialize_signed_message(m),
             Message::WasmProducer(m) => serialize_signed_message(m),
         }
     }
@@ -322,6 +329,7 @@ impl Message {
             Message::SnapshotPart(m) => m.log_string(),
             Message::BlockHeader(m) => m.log_string(),
             Message::SnapshotVerify(m) => m.log_string(),
+            Message::Leave(m) => m.log_string(),
             Message::WasmProducer(m) => m.log_string(),
         }
     }

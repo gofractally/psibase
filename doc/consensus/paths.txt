@@ -24,6 +24,7 @@ rust rust/node/psinode-net/src/
 rust rust/node/psinode/src/cft.rs
 rust rust/node/psinode/src/bft.rs
 rust rust/node/psinode/src/blocknet.rs
+rust rust/node/psinode/src/leaving.rs
 rust rust/node/psinode/src/consensus_record.rs
 rust rust/node/psinode/src/snapshot.rs
 rust rust/node/psinode/src/load_snapshot.rs

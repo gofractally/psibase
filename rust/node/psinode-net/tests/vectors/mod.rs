@@ -316,6 +316,18 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
                 s,
             )
         }
+        Message::Leave(m) => {
+            let (v, s) = signed(m);
+            (
+                J::Obj(vec![
+                    ("term", J::Num(v.term as u64)),
+                    ("producer", J::account(v.producer)),
+                    ("head", J::hex(&v.head)),
+                    ("signer", claim(&v.signer)),
+                ]),
+                s,
+            )
+        }
         Message::StateChecksum(m) => (
             J::Obj(vec![
                 ("blockId", J::hex(&m.blockId)),

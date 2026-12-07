@@ -4084,6 +4084,11 @@ class Live(cc.Capture):
                 # another producer is dropped with "Wrong message type".
                 # C++ producers cause it as Rust producers do.
                 dropped = re.findall(r'Received message: to (\S+): wasm prod: producer=(\S+)\s*\n[^\n]*\[warning\][^\n]*Wrong message type', log)
+                # The same for an envelope that carries a leave message
+                # (doc/consensus/leaving.md), until the C++ node knows
+                # type 46: a C++ node on the way drops it, and the others
+                # wait out their timeout as they did.
+                dropped += re.findall(r'Received message: to (\S+): leave: term=\d+ producer=(\S+) head=\S+\s*\n[^\n]*\[warning\][^\n]*Wrong message type', log)
                 wrong = [line for line in p2p if 'Wrong message type' in line]
                 # A peer that was killed with SIGKILL while this node was
                 # writing to it: "Broken pipe", once per kill at most.
@@ -4114,7 +4119,7 @@ class Live(cc.Capture):
                     self.report.setdefault('link_lines', {})[n.hostname] = link[:60]
                 from_cpp = sum(1 for _, sender in dropped if sender.startswith('c'))
                 self.check(not other_lines and len(wrong) <= len(dropped),
-                           'C++ node %s logged nothing above info about a peer, a block or consensus, except %d "Wrong message type" for forwarded-transaction envelopes it does not route (%d of them from C++ producers, %d from Rust producers)%s; %d lines above info in all'
+                           'C++ node %s logged nothing above info about a peer, a block or consensus, except %d "Wrong message type" for forwarded-transaction and leave envelopes it does not route (%d of them from C++ producers, %d from Rust producers)%s; %d lines above info in all'
                            % (n.hostname, len(wrong), from_cpp, len(dropped) - from_cpp,
                               '' if not mesh else ' and %d lines of the transport about a peer that was stopped or killed at that moment' % len(link),
                               len(lines)))

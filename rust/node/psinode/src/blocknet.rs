@@ -120,16 +120,27 @@ impl Node {
         self.snapshot.forget(id); // T26
     }
 
-    /// How many ready peers have not been sent this node's head yet, or
-    /// have a block still being written to them. A clean stop keeps its
-    /// links until it is zero (`run.rs`, the owner's rule of 2026-12-07:
-    /// the last block is broadcast before the node goes).
+    /// How many ready peers have not been sent this node's head yet, have
+    /// a block still being written to them, or have a message that waits
+    /// for them to have the head. A clean stop keeps its links until it is
+    /// zero (`run.rs`, the owner's rule of 2026-12-07: the last block is
+    /// broadcast before the node goes).
     pub fn peers_owed_the_head(&self) -> usize {
         let head = self.chain.get_head().blockNum;
+        let head_id = *self.chain.get_head_state().block_id();
         self.peers
             .iter()
             .filter(|peer| match &peer.state {
-                ConnectionState::Ready { last_sent, .. } => peer.sending || last_sent.num < head,
+                ConnectionState::Ready { last_sent, .. } => {
+                    peer.sending
+                        || last_sent.num < head
+                        || self
+                            .routing
+                            .deferred_messages
+                            .range((peer.id, head_id, Vec::new())..)
+                            .next()
+                            .is_some_and(|(p, id, _)| *p == peer.id && *id == head_id)
+                }
                 _ => false,
             })
             .count()

@@ -631,6 +631,14 @@ impl Node {
                 }
             }
             Message::StateChecksum(m) => Verdict::After(m.blockId),
+            Message::Leave(m) => {
+                let data = m.unpack().map_err(|e| other(e.to_string()))?;
+                if self.check_signature(m, Some((data.head, data.producer))).is_ok() {
+                    Verdict::After(data.head)
+                } else {
+                    Verdict::Drop
+                }
+            }
             // (C++: no `validate_message` for these, so an envelope with a
             // view change, a wasm producer message or anything else is not
             // forwarded. See NOTES.md, "In the C++".)

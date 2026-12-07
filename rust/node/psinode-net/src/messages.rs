@@ -434,6 +434,27 @@ net_message!(RequestVoteResponse, 37, |self| format!(
 needs_signature!(RequestVoteResponse);
 
 // ---------------------------------------------------------------------------
+// leaving (doc/consensus/leaving.md): cft and bft
+// ---------------------------------------------------------------------------
+
+/// A leader that stops cleanly says so: the block `head` is the last it
+/// produces in `term`. Sent as the prepares are, behind the block.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct LeaveMessage {
+    pub term: TermNum,
+    pub producer: AccountNumber,
+    pub head: Checksum256,
+    pub signer: Claim,
+}
+net_message!(LeaveMessage, 46, |self| format!(
+    "leave: term={} producer={} head={}",
+    self.term,
+    self.producer,
+    checksum_to_string(&self.head)
+));
+needs_signature!(LeaveMessage);
+
+// ---------------------------------------------------------------------------
 // bft.hpp
 // ---------------------------------------------------------------------------
 
