@@ -397,15 +397,17 @@ TEST_CASE("x-ipfs: a file of more than 174 parts is the tree the IPFS tools buil
    CHECK(s.header(range, "content-range") ==
          "bytes " + std::to_string(edge - 2) + "-" + std::to_string(edge + 1) + "/183500800");
 
-   // A file's root that links more than 174 parts itself: the ids this service gave
-   // such files before it knew the tree are still taken
-   auto flat = fileNode(parts);
-   CHECK(s.put(idOf(codecDagPb, flat), flat) == HttpStatus::created);
-   CHECK(textOf(s.get("/file/" + cidToString(idOf(codecDagPb, flat)))) == "0");
-   // ... but not under another node
-   std::vector<Under> over{under(parts, flat)};
-   auto               bad = fileNode(over);
-   CHECK(s.put(idOf(codecDagPb, bad), bad) == HttpStatus::badRequest);
+   // One node that links all 175 parts is another id for the same file: not taken,
+   // and the reply says why
+   auto flat      = fileNode(parts);
+   auto flatReply = s.client().put<HttpReply>("/block/" + cidToString(idOf(codecDagPb, flat)),
+                                              Bytes{flat});
+   CHECK(flatReply.status == HttpStatus::badRequest);
+   CHECK(textOf(flatReply).find("at most 174 links") != std::string::npos);
+   CHECK(s.get("/file/" + cidToString(idOf(codecDagPb, flat))).status == HttpStatus::notFound);
+   // 174 are one node
+   auto most = fileNode(firstLinks);
+   CHECK(s.put(idOf(codecDagPb, most), most) == HttpStatus::ok);
 }
 
 TEST_CASE("x-ipfs: a tree of three levels, and no more than four")

@@ -189,9 +189,8 @@ namespace
    // A larger file is a tree, as the IPFS tools build it: a node of depth 1
    // links the file's parts (raw blocks, each `partSize` but the last); a
    // deeper node links 1 to `maxLinks` nodes of the depth below, every one
-   // but the last full. A node of depth 1 that is a file's root may link
-   // any number of parts: that is how this service knew files of more than
-   // `maxLinks` parts before, and those ids go on working.
+   // but the last full. No node has more than `maxLinks` links: a file has
+   // one tree, and one id.
    struct Shape
    {
       unsigned      depth = 1;
@@ -215,6 +214,8 @@ namespace
 
    std::optional<Shape> shapeOfParts(const Node& node)
    {
+      if (node.links.size() > XIpfs::maxLinks)
+         return std::nullopt;
       Shape shape{.parts = node.links.size()};
       for (std::size_t i = 0; i < node.links.size(); ++i)
       {
@@ -254,12 +255,13 @@ namespace
    // Why a file node with links may not be stored; null: it may.
    const char* faultOfFileNode(const Node& node, const UnixFs& fs)
    {
+      if (node.links.size() > XIpfs::maxLinks)
+         return "a node has at most 174 links: a file of more parts is a tree of nodes, as the "
+                "IPFS tools build it";
       if (linksParts(node))
          return shapeOfParts(node) ? nullptr
                                    : "this node stores files in parts of exactly 1 MiB (the last "
                                      "may be shorter), each a raw block";
-      if (node.links.size() > XIpfs::maxLinks)
-         return "a node over nodes has at most 174 links";
       Shape all{.depth = 0};
       for (std::size_t i = 0; i < node.links.size(); ++i)
       {
@@ -278,11 +280,9 @@ namespace
             all.depth = shape->depth;
          auto full = fullParts(shape->depth);
          bool last = i + 1 == node.links.size();
-         if (shape->depth != all.depth || child->links.size() > XIpfs::maxLinks ||
-             shape->parts > full ||
+         if (shape->depth != all.depth ||
              (!last && (shape->parts != full || shape->size != full * XIpfs::partSize)))
-            return "the nodes under a node are of one depth, with at most 174 links each, and "
-                   "every one but the last is full";
+            return "the nodes under a node are of one depth, and every one but the last is full";
          all.size += shape->size;
          all.parts += shape->parts;
       }

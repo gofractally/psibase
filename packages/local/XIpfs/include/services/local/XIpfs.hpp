@@ -46,9 +46,7 @@ namespace LocalService
       // what `ipfs add --cid-version=1 --raw-leaves --chunker=size-1048576`
       // produces.
       static constexpr std::uint64_t partSize = 1024 * 1024;
-      // The links of a node over nodes, and of a node of parts under one:
-      // the IPFS tools' number. (A file's root that links parts directly
-      // may link more: ids made before the tree was known go on working.)
+      // The links of a node of a file: the IPFS tools' number.
       static constexpr std::size_t maxLinks = 174;
       // The levels of nodes over a file's parts: 174^4 MiB
       static constexpr unsigned maxDepth = 4;
