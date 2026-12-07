@@ -865,6 +865,43 @@ impl HttpSocket {
         Ok(())
     }
 
+    /// A reply whose body is rows of the state (`rows.rs`): the first row
+    /// that will be sent is read here, so that a row that is not there is
+    /// a `500` and not a reply that stops.
+    fn send_rows(&self, reply: HttpReply, plan: crate::rows::Plan, head: Option<&BlockStamp>) -> Result<()> {
+        use crate::rows::{Plan, RowsBody};
+        let mut response = self.builder.service_reply(reply, head);
+        match plan {
+            Plan::Bare { status, set } => crate::rows::apply(&mut response, status, &set),
+            Plan::Rows { status, set, length, parts } => {
+                let Some(node) = self.node.upgrade() else {
+                    return Ok(());
+                };
+                let shared = &node.system.shared_database;
+                let body = RowsBody { length, parts, db: Some(shared.share()) };
+                if !body.parts.is_empty() {
+                    if let Err(e) = body.read_part(0, &|db, key| crate::rows::read_row(shared, db, key)) {
+                        log::error!(target: "http", "FAULT: {e}");
+                        self.send_outcome(Outcome::Response(self.builder.service_reply(
+                            HttpReply {
+                                status: 500,
+                                contentType: "text/plain".into(),
+                                body: e.into_bytes(),
+                                headers: Vec::new(),
+                            },
+                            None,
+                        )));
+                        return Ok(());
+                    }
+                }
+                crate::rows::apply(&mut response, status, &set);
+                response.rows = Some(body);
+            }
+        }
+        self.send_outcome(Outcome::Response(response));
+        Ok(())
+    }
+
     fn accept_web_socket(&self, writer: &Writer, result: HttpReply) -> Result<()> {
         let Some(node) = self.node.upgrade() else {
             return Ok(());
@@ -1287,8 +1324,26 @@ impl Socket for HttpSocket {
         if self.reply_sent() {
             return Ok(());
         }
-        let result: HttpReply =
+        let mut result: HttpReply =
             psio::from_pssz(data).map_err(|e| Error::msg(format!("HttpReply: {e}")))?;
+        // A body that is rows of the state (gofractally/psibase#2431).
+        match crate::rows::plan(&self.req, &mut result) {
+            Ok(None) => {}
+            Ok(Some(plan)) => return self.send_rows(result, plan, head.as_ref()),
+            Err(e) => {
+                log::warn!(target: "http", "{e}");
+                self.send_outcome(Outcome::Response(self.builder.service_reply(
+                    HttpReply {
+                        status: 500,
+                        contentType: "text/plain".into(),
+                        body: e.into_bytes(),
+                        headers: Vec::new(),
+                    },
+                    None,
+                )));
+                return Ok(());
+            }
+        }
         if result.status == 101 {
             if is_websocket_upgrade(&self.req, &result) {
                 self.accept_web_socket(writer, result)
