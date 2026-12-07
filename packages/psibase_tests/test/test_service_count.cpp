@@ -134,7 +134,6 @@ namespace
       // The call that failed first: the deepest action with an error
       std::optional<AccountNumber> failed;
       std::string                  error;
-      std::size_t                  kvNotify = 0;
       // Every service called outside RPC mode, in the order of the calls,
       // with how deep the call was
       std::vector<std::pair<AccountNumber, std::size_t>> calls;
@@ -168,8 +167,6 @@ namespace
       }
       if (!rpc)
       {
-         if (t.action.method == MethodNumber{"kvNotify"})
-            ++seen.kvNotify;
          if (refused)
             seen.calls.erase(seen.calls.begin() + at);
          else
@@ -265,14 +262,12 @@ TEST_CASE("the service count of a transaction, from the shared vectors", "[servi
 
    // The services every transaction calls on this chain, whatever its
    // actions: the transaction service, and those that authorize, meter and
-   // record it. A write is in the baseline so that what the node calls for
-   // one is too.
+   // record it.
    t.startBlock();
    auto baseline = push({});
    REQUIRE(!baseline.error);
    auto baseSeen = read(baseline);
    REQUIRE(baseSeen.counted.empty());
-   REQUIRE(baseSeen.kvNotify >= 1);
    // before: those called up to the end of the test's own action, with it;
    // after: those first called after it.
    std::set<AccountNumber>    before, after;
