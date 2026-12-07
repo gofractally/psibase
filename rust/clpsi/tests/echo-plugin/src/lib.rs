@@ -105,6 +105,11 @@ interface! {
         /// no business reading it would: whether it was answered, and the
         /// other plugin's words if it was not.
         fn peek(to: String, method: String) -> (bool, String);
+        /// Asks the contacts app's plugin (`to`) for one contact
+        /// (`pick`), or for the account a name stands for (`resolve`, when
+        /// `text` is not empty), as an app does: whether it was answered,
+        /// and the account (or the other plugin's words if it was not).
+        fn contact_from(to: String, text: String) -> (bool, String);
         /// Asks the symbol app's plugin (`to`) to put the user's symbol
         /// `name` on `token`, as an app that only wants to learn whether
         /// the user holds that name would (no transaction of its own is
@@ -278,6 +283,19 @@ impl ApiHandler for Echo {
     async fn peek(&self, to: String, method: String) -> Result<(bool, String)> {
         match Remote::to(&to).call_raw(&method, psio::to_pssz(&(pcp::Page::first(10),))).await {
             Ok(bytes) => Ok((true, format!("answered {} bytes", bytes.len()))),
+            Err(error) => Ok((false, error.message().to_string())),
+        }
+    }
+    async fn contact_from(&self, to: String, text: String) -> Result<(bool, String)> {
+        let asked = match text.is_empty() {
+            true => Remote::to(&to).call_raw("pick", psio::to_pssz(&())).await.and_then(|bytes| Ok(psio::from_pssz::<String>(&bytes)?)),
+            false => Remote::to(&to)
+                .call_raw("resolve", psio::to_pssz(&(text,)))
+                .await
+                .and_then(|bytes| Ok(psio::from_pssz::<Option<String>>(&bytes)?.unwrap_or_else(|| "(nobody)".to_string()))),
+        };
+        match asked {
+            Ok(account) => Ok((true, account)),
             Err(error) => Ok((false, error.message().to_string())),
         }
     }

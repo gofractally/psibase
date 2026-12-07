@@ -1341,6 +1341,23 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
 - A decision about another app's data is shown by that app's own view: `host.present` /
   `host.dismiss`, the failure kind `needs-user`, the broker holding the caller's request and
   delivering the call once more. Built for profiles (the wallet asking for a display name).
+- **Contacts (a candidate, gofractally/psibase#2436; not on head, not covered by
+  `wallet_test.py`, in no default package set):** `packages/user/Contacts`: a client plugin
+  whose state is NOT a mirror of the chain: the user's contacts are a persistent table kept
+  by the host (this device, this user), never on chain; the list moves to another device as
+  a text (`export_list` / `import_list`). Its service has no table and no action: it
+  answers the one query the plugin needs (does an account exist), since a plugin queries
+  only its own service. Another app gets one contact the user chooses in Contacts' own view
+  (`pick`: `host.present`, `needs-user`, the choice kept in a persistent table until the
+  app's call is delivered once more) or a name resolved (`resolve`, under a permission
+  asked once, as profiles'). A terminal view. Tested against a played host and a played
+  plugin only (`client-plugin/tests`, `cli-view/tests`): NOT yet run under `clpsi` or the
+  browser host against a node (`packages/user/Contacts/test/contacts_clpsi_test.py` is
+  written for that and has not been run). *Not built:* the page (a layout to review:
+  `packages/user/Contacts/ui/MOCK.md`); a way for an app's page in a browser to send the
+  user to Contacts for a `pick` and back (the general gap of `present` across apps'
+  pages, above); carrying over the legacy Profiles plugin's list (a client plugin cannot
+  read the legacy store).
 - What a plugin asks its own service is opaque to the host and the broker: `host.query` and
   `host.subscribe` take a content type and bytes and give the answer's bytes (today GraphQL
   text and JSON; a compiled query with a packed answer is another content type). Query text

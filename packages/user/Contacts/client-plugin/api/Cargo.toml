@@ -1,0 +1,11 @@
+[package]
+name = "contacts-client-api"
+description = "The interface of the contacts app's client plugin: the user's own list for the app's views; picking a contact and resolving a name for other apps, with the user's permission"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }
