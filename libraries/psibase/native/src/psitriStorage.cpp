@@ -97,12 +97,17 @@ namespace psibase::storage
       return result;
    }
 
-   // The engine has one writer. SAL's session contract permits serialized
-   // cross-thread use of it, so every MUTATING native operation enters this
-   // gate and runs on its caller. Reads and root lifetimes do not: they use
-   // per-thread reader sessions and thread-safe shared references (see
-   // ReaderPool and root). Application callbacks stay outside this boundary,
-   // after the higher-level publication locks.
+   // Every MUTATING native operation runs on its caller, through that thread's
+   // own engine write session (see threadWriter and writing): an engine write
+   // session is used by one thread at a time, and threads with their own never
+   // wait for each other here. What they share is serialized by the engine
+   // (one transaction per root) and by the locks of whoever publishes.
+   //
+   // This gate is what is left of the single writer: the session made when
+   // the store opens. It is used to open and close the store, and by a thread
+   // beyond State::maxThreadWriters, one at a time. Reads and root lifetimes
+   // never enter it. Application callbacks stay outside this boundary, after
+   // the higher-level publication locks.
    class SerializedNativeAccess
    {
       std::recursive_mutex mutex;
@@ -111,14 +116,20 @@ namespace psibase::storage
       unsigned        depth = 0;
 #endif
      public:
+      // `gated`: false for a thread that uses its own write session.
       template <class F>
-      auto invoke(F&& function, bool cleanup = false) -> std::invoke_result_t<F>
+      auto invoke(F&& function, bool cleanup = false, bool gated = true)
+          -> std::invoke_result_t<F>
       {
          auto context =
              cleanup ? std::shared_ptr<accounting::Context>{} : accounting::currentContext();
          if (context)
             context->check();
-         std::unique_lock lock(mutex);
+         std::unique_lock lock(mutex, std::defer_lock);
+         if (gated)
+            lock.lock();
+         else
+            return run(std::forward<F>(function), std::move(context));
 #ifndef NDEBUG
          // Also covers recursive native cleanup; a second OS thread can never
          // be active inside this database's engine/session/handle graph.
@@ -136,6 +147,14 @@ namespace psibase::storage
             }
          } exit{this};
 #endif
+         return run(std::forward<F>(function), std::move(context));
+      }
+
+     private:
+      template <class F>
+      auto run(F&& function, std::shared_ptr<accounting::Context> context)
+          -> std::invoke_result_t<F>
+      {
          // Recheck after a potentially long mutex wait. A cancelled caller
          // never starts mutable native work or a new publication afterward.
          accounting::Scope request(context, accounting::adoptContext);
@@ -167,6 +186,8 @@ namespace psibase::storage
             throw;
          }
       }
+
+     public:
       std::function<void(const full_info&)> onFull;
    };
 
@@ -176,7 +197,7 @@ namespace psibase::storage
    // uncontended atomic exchange; the pool bounds how many engine sessions exist.
    class ReaderPool
    {
-      static constexpr unsigned size = 32;
+      static constexpr unsigned size = 16;
       struct Slot
       {
          std::atomic<bool>                     busy{false};
@@ -340,18 +361,23 @@ namespace psibase::storage
    };
    struct State : database_state
    {
-      SerializedNativeAccess                 access;  // the single writer; never taken by reads
+      SerializedNativeAccess                 access;  // the shared writer's gate; never taken by reads
       std::shared_ptr<Engine::database>      engine;
+      // The shared writer, used inside `access` only.
       std::shared_ptr<Engine::write_session> writer;
       ReaderPool                             readers;
-      // One engine reader per thread that has read this database.
+      // One engine reader per thread that has read this database, and one
+      // engine writer per thread that has written it.
       // Engine sessions on one database: 64 slots. This layer uses at most
-      // maxThreadReaders + the pool's 32 for reads and three for writes
-      // (chain, subjective, compiled modules); the rest is the engine's own
+      // maxThreadReaders + the pool's 16 for reads, and for writes
+      // maxThreadWriters + the shared writer, the compiled modules' writer
+      // and one per owned writer (the indexer); the rest is the engine's own
       // background threads and headroom.
       static constexpr std::size_t                                         maxThreadReaders = 16;
+      static constexpr std::size_t                                         maxThreadWriters = 16;
       std::mutex                                                           threadReadersMutex;
       std::map<std::thread::id, std::shared_ptr<Engine::read_session>>     threadReaders;
+      std::map<std::thread::id, std::shared_ptr<Engine::write_session>>    threadWriters;
       // The cache root's own writer thread (see cache_root), started by the
       // first write. Never involved with `access`.
       std::mutex                   cacheWriterMutex;
@@ -371,6 +397,7 @@ namespace psibase::storage
              {
                 readers.close();
                 threadReaders.clear();
+                threadWriters.clear();
                 writer.reset();
                 engine.reset();
              },
@@ -403,20 +430,25 @@ namespace psibase::storage
          return {};
       return std::make_shared<const root>(state, std::move(tree));
    }
-   // Writer side, inside the gate: continue from a root. The shared reference
-   // makes every edit copy-on-write, so concurrent readers never see a change.
-   Snapshot native(const std::shared_ptr<State>& state, const shared_root& r)
+   // Writer side, on the session of the thread that writes: continue from a
+   // root. The shared reference makes every edit copy-on-write, so concurrent
+   // readers, and writers that continue from the same root, never see a change.
+   Snapshot native(const std::shared_ptr<State>& state,
+                   Engine::write_session&        writer,
+                   const shared_root&            r)
    {
       state->writable();
       if (!r)
-         return state->writer->create_temporary_tree();
+         return writer.create_temporary_tree();
       if (r->state != state)
          throw std::runtime_error("foreign storage root");
-      return state->writer->adopt(r->tree);
+      return writer.adopt(r->tree);
    }
-   shared_root publishable(const std::shared_ptr<State>& state, Snapshot tree)
+   shared_root publishable(const std::shared_ptr<State>& state,
+                           Engine::write_session&        writer,
+                           Snapshot                      tree)
    {
-      return retain(state, state->writer->share(std::move(tree)));
+      return retain(state, writer.share(std::move(tree)));
    }
    struct database_view
    {
@@ -476,6 +508,62 @@ namespace psibase::storage
          cache.erase(cache.begin());
       cache.push_back({&state, state.id, session});
       return session;
+   }
+
+   // The same for writing: a thread takes an engine writer per database the
+   // first time it writes and keeps it. Null once State::maxThreadWriters
+   // threads have one; such a thread uses the shared writer, inside its gate.
+   Engine::write_session* threadWriter(State& state)
+   {
+      struct Cached
+      {
+         const State*           state;
+         std::uint64_t          id;
+         Engine::write_session* session;
+      };
+      thread_local std::vector<Cached> cache;
+      for (const auto& entry : cache)
+         if (entry.state == &state && entry.id == state.id)
+            return entry.session;
+      Engine::write_session* session = nullptr;
+      {
+         std::lock_guard lock(state.threadReadersMutex);
+         // Counted, not tried, as the readers are. An entry is kept until the
+         // database closes, also for a thread that has exited.
+         if (state.threadWriters.size() >= State::maxThreadWriters &&
+             !state.threadWriters.contains(std::this_thread::get_id()))
+            return nullptr;
+         auto& slot = state.threadWriters[std::this_thread::get_id()];
+         if (!slot)
+         {
+            try
+            {
+               slot = state.engine->start_write_session();
+            }
+            catch (const std::runtime_error&)
+            {
+               state.threadWriters.erase(std::this_thread::get_id());
+               return nullptr;
+            }
+         }
+         session = slot.get();
+      }
+      if (cache.size() >= 8)
+         cache.erase(cache.begin());
+      cache.push_back({&state, state.id, session});
+      return session;
+   }
+
+   // Run a mutating native operation on the caller's thread, through that
+   // thread's writer. Threads with a writer of their own do not wait for each
+   // other here.
+   template <class F>
+   auto writing(State& state, F&& function)
+   {
+      if (auto* session = threadWriter(state))
+         return state.access.invoke([&]() -> decltype(auto) { return function(*session); }, false,
+                                    false);
+      return state.access.invoke([&]() -> decltype(auto) { return function(*state.writer); });
    }
 
    // Run a read on the caller's thread through that thread's reader.
@@ -921,10 +1009,11 @@ namespace psibase::storage
       // One edit for all of it: each node on the way to a changed key is
       // copied once, however many of the keys below it changed, and the
       // writer's gate is entered once.
-      source = state->access.invoke(
-          [&]
+      source = writing(
+          *state,
+          [&](Engine::write_session& writer)
           {
-             auto edit = state->writer->start_write_transaction(native(state, source));
+             auto edit = writer.start_write_transaction(native(state, writer, source));
              for (auto it = pending.begin(), end = pending.end(); it != end; ++it)
              {
                 accounting::check();
@@ -933,7 +1022,7 @@ namespace psibase::storage
                 else
                    edit.upsert(it.key(), it.value().value());
              }
-             return publishable(state, edit.get_tree());
+             return publishable(state, writer, edit.get_tree());
           });
    }
    shared_root write_session::get_top_root()
@@ -948,22 +1037,24 @@ namespace psibase::storage
       // Keep publication and the logical view's cached manifest in the same
       // order even when independent callers publish through one physical DB.
       std::lock_guard viewLock(view->mutex);
-      auto            updated = state->access.invoke(
-          [&]
+      auto            updated = writing(
+          *state,
+          [&](Engine::write_session& writer)
           {
-             auto edit = state->writer->start_write_transaction(native(state, source));
+             auto edit = writer.start_write_transaction(native(state, writer, source));
              edit.upsert(identityKey, identity);
-             return publishable(state, edit.get_tree());
+             return publishable(state, writer, edit.get_tree());
           });
       accounting::Publication publication;
       if (view->publish)
-         state->access.invoke(
-             [&]
+         writing(
+             *state,
+             [&](Engine::write_session& writer)
              {
                 // SAL retries interrupted flushes; the publication gate still requires
                 // accepted root/effect work to finish before cancellation is reported.
-                auto tx = state->writer->start_transaction(topRootIndex);
-                tx.primary().set_root(native(state, updated));
+                auto tx = writer.start_transaction(topRootIndex);
+                tx.primary().set_root(native(state, writer, updated));
                 if (sync)
                    tx.commit();
                 else
@@ -979,8 +1070,9 @@ namespace psibase::storage
       if (source && source->state != state)
          throw std::runtime_error("foreign storage root");
       if (view->publish)
-         state->access.invoke(
-             [&] { publishUnflushed(*state->writer, headRootIndex, native(state, source)); });
+         writing(*state,
+                 [&](Engine::write_session& writer)
+                 { publishUnflushed(writer, headRootIndex, native(state, writer, source)); });
    }
    shared_root write_session::get_local_root()
    {
@@ -994,13 +1086,14 @@ namespace psibase::storage
       std::lock_guard         viewLock(view->mutex);
       accounting::Publication publication;
       if (view->publish)
-         state->access.invoke(
-             [&]
+         writing(
+             *state,
+             [&](Engine::write_session& writer)
              {
                 // Published, never flushed. It survives the process, not a
                 // power loss: a later flushed publication of the top root
                 // does not make it durable (gofractally/psibase#2432).
-                publishUnflushed(*state->writer, localRootIndex, native(state, source));
+                publishUnflushed(writer, localRootIndex, native(state, writer, source));
              });
       else if (source && source->state != state)
          throw std::runtime_error("foreign storage root");
@@ -1013,12 +1106,13 @@ namespace psibase::storage
    {
       auto state = view->state;
       state->writable();
-      source = state->access.invoke(
-          [&]
+      source = writing(
+          *state,
+          [&](Engine::write_session& writer)
           {
-             auto edit = state->writer->start_write_transaction(native(state, source));
+             auto edit = writer.start_write_transaction(native(state, writer, source));
              edit.upsert(bytes(key), bytes(value));
-             return publishable(state, edit.get_tree());
+             return publishable(state, writer, edit.get_tree());
           });
    }
    void write_session::upsert(shared_root&                 source,
@@ -1029,21 +1123,22 @@ namespace psibase::storage
          throw std::runtime_error("root-list too large");
       auto state = view->state;
       state->writable();
-      source = state->access.invoke(
-          [&]
+      source = writing(
+          *state,
+          [&](Engine::write_session& writer)
           {
              auto list =
-                 state->writer->start_write_transaction(state->writer->create_temporary_tree());
+                 writer.start_write_transaction(writer.create_temporary_tree());
              list.upsert(countKey, bytes(indexKey(roots.size())));
              for (std::uint32_t i = 0; i < roots.size(); ++i)
              {
                 accounting::check();
                 if (roots[i])
-                   list.upsert_subtree(bytes(indexKey(i)), native(state, roots[i]));
+                   list.upsert_subtree(bytes(indexKey(i)), native(state, writer, roots[i]));
              }
-             auto edit = state->writer->start_write_transaction(native(state, source));
+             auto edit = writer.start_write_transaction(native(state, writer, source));
              edit.upsert_subtree(bytes(key), list.get_tree());
-             return publishable(state, edit.get_tree());
+             return publishable(state, writer, edit.get_tree());
           });
    }
    void write_session::upsert_tree(shared_root&          source,
@@ -1052,12 +1147,13 @@ namespace psibase::storage
    {
       auto state = view->state;
       state->writable();
-      source = state->access.invoke(
-          [&]
+      source = writing(
+          *state,
+          [&](Engine::write_session& writer)
           {
-             auto edit = state->writer->start_write_transaction(native(state, source));
-             edit.upsert_subtree(bytes(key), native(state, tree));
-             return publishable(state, edit.get_tree());
+             auto edit = writer.start_write_transaction(native(state, writer, source));
+             edit.upsert_subtree(bytes(key), native(state, writer, tree));
+             return publishable(state, writer, edit.get_tree());
           });
    }
    void write_session::remove_range(shared_root&          source,
@@ -1068,12 +1164,13 @@ namespace psibase::storage
       state->writable();
       if (!source)
          return;
-      source = state->access.invoke(
-          [&]
+      source = writing(
+          *state,
+          [&](Engine::write_session& writer)
           {
-             auto edit = state->writer->start_write_transaction(native(state, source));
+             auto edit = writer.start_write_transaction(native(state, writer, source));
              edit.remove_range_counted(bytes(lower), bytes(upper));
-             return publishable(state, edit.get_tree());
+             return publishable(state, writer, edit.get_tree());
           });
    }
    void write_session::remove(shared_root& source, std::span<const char> key)
@@ -1082,12 +1179,13 @@ namespace psibase::storage
       state->writable();
       if (!source)
          return;
-      source = state->access.invoke(
-          [&]
+      source = writing(
+          *state,
+          [&](Engine::write_session& writer)
           {
-             auto edit = state->writer->start_write_transaction(native(state, source));
+             auto edit = writer.start_write_transaction(native(state, writer, source));
              edit.remove(bytes(key));
-             return publishable(state, edit.get_tree());
+             return publishable(state, writer, edit.get_tree());
           });
    }
    std::string readIdentityFile(const std::filesystem::path& path)
@@ -1312,8 +1410,9 @@ namespace psibase::storage
                       tx.upsert(identityKey, identity);
                       tx.commit();
                    }
-                   view->top   = publishable(state, state->writer->get_root(0));
-                   view->local = publishable(state, state->writer->get_root(localRootIndex));
+                   view->top   = publishable(state, *state->writer, state->writer->get_root(0));
+                   view->local = publishable(state, *state->writer,
+                                             state->writer->get_root(localRootIndex));
                    // The sidecar identified this store as ours; after recovery the
                    // manifest must still agree before anything is published to it.
                    if (unclean &&
@@ -1342,6 +1441,7 @@ namespace psibase::storage
                 {
                    owner->readers.close();
                    owner->threadReaders.clear();
+                   owner->threadWriters.clear();
                    owner->writer.reset();
                    owner->engine.reset();
                 },

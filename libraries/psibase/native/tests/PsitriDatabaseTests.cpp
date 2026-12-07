@@ -2014,3 +2014,88 @@ TEST_CASE("a tree committed by another thread's own session is stored in a revis
       checkBlock(shared, four, {"one", "two-b", "three", "four"}, {"two-a"});
    }
 }
+
+TEST_CASE("threads write blocks at the same time, each through a writer of its own",
+          "[storage][psitri][threads]")
+{
+   // More threads than have an engine writer of their own: the rest share
+   // one. Each builds a fork of its own on a common first block.
+   constexpr unsigned numThreads = 24;
+   constexpr unsigned numBlocks  = 8;
+   auto               path       = directory("thread-writers");
+   {
+      SharedDatabase   shared(path, config, psibase::storage::open_mode::create_new);
+      ConstRevisionPtr first;
+      {
+         auto     writer = shared.createWriter();
+         Database db(shared, shared.emptyRevision());
+         auto     session = db.startWrite(writer);
+         put(db, DbId::service, "first", "common");
+         first = session.writeRevision(blockId(1));
+      }
+      std::vector<std::string> errors(numThreads);
+      std::atomic<bool>        go{false};
+      {
+         std::vector<std::jthread> threads;
+         for (unsigned t = 0; t < numThreads; ++t)
+            threads.emplace_back(
+                [&, t]
+                {
+                   try
+                   {
+                      while (!go.load())
+                         std::this_thread::yield();
+                      auto writer = shared.createWriter();
+                      auto base   = first;
+                      for (unsigned b = 0; b < numBlocks; ++b)
+                      {
+                         Database db(shared, base);
+                         auto     session = db.startWrite(writer);
+                         for (unsigned k = 0; k < 64; ++k)
+                            put(db, DbId::service, std::to_string(t) + "." + std::to_string(b),
+                                "key-" + std::to_string(k));
+                         put(db, DbId::writeOnly, std::to_string(b), "last");
+                         base = session.writeRevision(blockId(2 + b, t));
+                      }
+                   }
+                   catch (std::exception& e)
+                   {
+                      errors[t] = e.what();
+                   }
+                });
+         go = true;
+      }
+      for (unsigned t = 0; t < numThreads; ++t)
+      {
+         INFO(t);
+         CHECK(errors[t] == "");
+      }
+      auto writer = shared.createWriter();
+      for (unsigned t = 0; t < numThreads; ++t)
+      {
+         INFO(t);
+         auto last = shared.getRevision(*writer, blockId(1 + numBlocks, t));
+         REQUIRE(last != nullptr);
+         Database db(shared, last);
+         auto     session = db.startRead();
+         CHECK(value(db, DbId::service, "common") == "first");
+         CHECK(value(db, DbId::service, "key-63") ==
+               std::to_string(t) + "." + std::to_string(numBlocks - 1));
+         CHECK(value(db, DbId::writeOnly, "last") == std::to_string(numBlocks - 1));
+         // Another thread's fork is not in this one
+         auto other = shared.getRevision(*writer, blockId(2, (t + 1) % numThreads));
+         REQUIRE(other != nullptr);
+         Database otherDb(shared, other);
+         auto     otherSession = otherDb.startRead();
+         CHECK(value(otherDb, DbId::service, "key-0") ==
+               std::to_string((t + 1) % numThreads) + ".0");
+      }
+      shared.setHead(*writer, shared.getRevision(*writer, blockId(1 + numBlocks, 5)));
+   }
+   {
+      SharedDatabase shared(path, config, psibase::storage::open_mode::read_only);
+      Database       db(shared, shared.getHead());
+      auto           session = db.startRead();
+      CHECK(value(db, DbId::service, "key-63") == "5." + std::to_string(numBlocks - 1));
+   }
+}
