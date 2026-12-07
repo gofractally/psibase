@@ -59,7 +59,8 @@
 //!   from the end of every reply, the client has `idle_timeout` to begin
 //!   its next request, and from the request's first bytes the same time
 //!   again to get it in, whole. The timer does not run while a request is
-//!   being served, and it runs again for the writing of the reply. When it
+//!   being served, and it runs again for the writing of the reply, from
+//!   the start with each part of it that is written. When it
 //!   fires (up to [`TICK`] late) the socket is looked at once more (with a
 //!   system call: `bytes_waiting`): a connection with nothing in it is
 //!   closed without a reply; a request that arrived while the timer fired
@@ -1809,9 +1810,22 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
             Outcome::Response(response) => {
                 svc.set_deadline(id, idle_deadline(&limits));
                 let bytes = response.serialize();
+                // The idle time is for each part of the reply, not for the
+                // whole of it: a client that reads a large reply slowly is
+                // making progress, and is cut off only when nothing more
+                // could be written for the idle time
+                // (gofractally/psibase#2440).
                 let written = svc
                     .wait(id, false, async {
-                        stream.write_all(&bytes).await?;
+                        let mut rest = &bytes[..];
+                        while !rest.is_empty() {
+                            let n = stream.write(rest).await?;
+                            if n == 0 {
+                                return Err(std::io::ErrorKind::WriteZero.into());
+                            }
+                            rest = &rest[n..];
+                            svc.set_deadline(id, idle_deadline(&limits));
+                        }
                         stream.flush().await
                     })
                     .await;

@@ -456,6 +456,21 @@ set_tests_properties(rust-node-at-least-block PROPERTIES
     TIMEOUT 700
 )
 
+# Clients that go away with a reset, and a client that reads a large reply
+# for longer than the idle time (gofractally/psibase#2440;
+# programs/psinode/tests/test_disconnect.py, the C++ node's test of the
+# same, written against the node's ordinary interface).
+add_test(
+    NAME rust-node-disconnect
+    COMMAND ${rust_node_python_test} --test test_disconnect --time-limit 600
+)
+set_tests_properties(rust-node-disconnect PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 700
+)
+
 # psinode-rs with file loggers: made to log, its files rotated by size, by
 # time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
 # The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging
