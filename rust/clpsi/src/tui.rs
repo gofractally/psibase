@@ -1277,3 +1277,81 @@ pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
         None => app.leave(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::driver::tests::{a_driver, answer_of, asks_host, the_view_asks};
+    use crate::views::tests::Fake;
+    use psibase_client_plugin::host;
+
+    fn press(app: &mut App, driver: &mut Driver, codes: &[&str]) {
+        for code in codes {
+            app.key(driver, Key { code: code.to_string(), ctrl: false, alt: false });
+        }
+    }
+
+    /// A plugin's request for the user's files brings up clpsi's OWN
+    /// chooser on the terminal whose view asked: in the view's region,
+    /// under a bar in clpsi's colour that names the app; every key goes
+    /// to it and none to the view; what is taken there is the answer.
+    #[test]
+    fn the_chooser_of_files_is_clpsis_own_screen_and_takes_every_key_until_it_is_answered() {
+        let (mut driver, plugin, home) = a_driver("tui-chooser", true);
+        let dir = std::fs::canonicalize(&home.0).unwrap().join("device");
+        std::fs::create_dir_all(dir.join("site")).unwrap();
+        std::fs::write(dir.join("a.txt"), b"abc").unwrap();
+        std::fs::write(dir.join("b.txt"), b"defg").unwrap();
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        // (The directory the terminal was started in: where its chooser opens.)
+        driver.terminal(1).cwd = Some(dir.clone());
+        let mut app = App::new(&mut driver, 1, true, Vec::new(), "psibase.test", (100, 20));
+        let view = Fake::default();
+        driver.open_view(1, "shop", Box::new(view.clone()));
+        app.front = Some("shop".to_string());
+        app.settle(&mut driver);
+        let serving = the_view_asks(&mut driver, &plugin, &view, 1);
+        let options = host::PickOptions { title: "add to @alice".to_string(), multiple: true, files: true, folders: true };
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 20, "pick_files", &(options.clone(),));
+        app.settle(&mut driver);
+
+        let grid = app.grid(&driver);
+        let text = grid.to_text();
+        assert!(text.contains("Choose files of this computer   ·   add to @alice"), "{text}");
+        assert!(text.contains("[ ] site/") && text.contains("[ ] a.txt") && text.contains("3 B"), "{text}");
+        // The bar is clpsi's, in the colour no view can use, and names the app that asked.
+        let last = text.lines().last().unwrap();
+        assert!(last.contains("⚠ clpsi, for the app shop:") && last.contains("Space mark"), "{last}");
+        assert!(crate::screen::is_reserved(grid.at(3, 19).bg));
+        // No box of a question is drawn over it.
+        assert!(!text.contains("clpsi asks, for the app"));
+
+        // Keys are the chooser's: the view hears none of them.
+        let heard = view.got().len();
+        press(&mut app, &mut driver, &["b", ".", "t"]);
+        assert!(app.grid(&driver).to_text().contains("Filter  b.t"));
+        assert_eq!(view.got().len(), heard);
+        assert!(plugin.replies(20).is_empty());
+        // Enter takes the file the arrow is on: the plugin has a handle, and the view is back.
+        press(&mut app, &mut driver, &["Enter"]);
+        let picked: Vec<host::Picked> = answer_of(&plugin, 20);
+        assert_eq!(picked.iter().map(|p| (p.path.as_str(), p.size)).collect::<Vec<_>>(), [("b.txt", 4)]);
+        assert!(driver.question(1).is_none() && !app.grid(&driver).to_text().contains("Choose files"));
+
+        // The next chooser opens where the last one was left; Esc there: nothing is chosen.
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 21, "pick_files", &(options,));
+        app.settle(&mut driver);
+        press(&mut app, &mut driver, &["Down", "Right"]);
+        assert!(app.grid(&driver).to_text().contains("/device/site"));
+        press(&mut app, &mut driver, &["Esc"]);
+        assert!(answer_of::<Vec<host::Picked>>(&plugin, 21).is_empty());
+        asks_host(&mut driver, &plugin, "shop", Some(serving), 22, "save_file", &("report.pdf".to_string(),));
+        app.settle(&mut driver);
+        let text = app.grid(&driver).to_text();
+        assert!(text.contains("Keep a file on this computer") && text.contains("/device/site") && text.contains("Name  report.pdf"), "{text}");
+        press(&mut app, &mut driver, &["Enter"]);
+        let kept: Option<host::Picked> = answer_of(&plugin, 22);
+        assert_eq!(kept.unwrap().name, "report.pdf");
+        assert!(dir.join("site/.report.pdf.part").exists());
+    }
+}

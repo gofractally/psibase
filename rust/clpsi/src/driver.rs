@@ -2376,7 +2376,7 @@ pub(crate) mod tests {
     use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, VIEWS};
 
     /// A home in a directory of this test's own, removed with it.
-    pub(crate) struct OwnHome(PathBuf);
+    pub(crate) struct OwnHome(pub(crate) PathBuf);
     impl Drop for OwnHome {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -2421,7 +2421,7 @@ pub(crate) mod tests {
 
     /// `seat`'s view asks its plugin something (the view's number 7);
     /// the plugin's number for that request.
-    fn the_view_asks(driver: &mut Driver, plugin: &Fake, view: &Fake, seat: SeatId) -> u64 {
+    pub(crate) fn the_view_asks(driver: &mut Driver, plugin: &Fake, view: &Fake, seat: SeatId) -> u64 {
         view.will_send("shop", 7, "buy", b"");
         driver.tell_view(seat, "shop", "poke", vec![]);
         driver.settle();
@@ -2863,7 +2863,7 @@ pub(crate) mod tests {
 
     /// A plugin asks the host something while it serves `serving`, as its
     /// request `number`.
-    fn asks_host<T: psio::pssz::PsszPack<psio::Pssz>>(driver: &mut Driver, plugin: &Fake, app: &str, serving: Option<u64>, number: u64, method: &str, arguments: &T) {
+    pub(crate) fn asks_host<T: psio::pssz::PsszPack<psio::Pssz>>(driver: &mut Driver, plugin: &Fake, app: &str, serving: Option<u64>, number: u64, method: &str, arguments: &T) {
         plugin.will_say(Envelope {
             instance: plugin.instance(),
             request: number,
@@ -2877,7 +2877,7 @@ pub(crate) mod tests {
         driver.settle();
     }
 
-    fn answer_of<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(plugin: &Fake, number: u64) -> T {
+    pub(crate) fn answer_of<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(plugin: &Fake, number: u64) -> T {
         let replies = plugin.replies(number);
         assert_eq!(replies.len(), 1, "answered once");
         assert_eq!(replies[0].0, psibase_client_plugin::envelope::OK, "{}", psio::from_pssz::<String>(&replies[0].1).unwrap_or_default());
