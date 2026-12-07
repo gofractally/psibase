@@ -1,5 +1,8 @@
 import shutil
 import socket
+import sys
+import threading
+import http.client
 import urllib3
 import requests
 import subprocess
@@ -21,6 +24,32 @@ class _LocalConnection(urllib3.connection.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(family=socket.AF_UNIX)
         self.sock.connect(self.socketpath)
+        # (API.request: a request that failed on a socket opened for it is
+        # not the keep-alive race. A pool's connection object connects
+        # again after a close, so the pool's own count does not say.)
+        key = (self.socketpath, self.host)
+        with _connects_lock:
+            _connects[key] = _connects.get(key, 0) + 1
+    def getresponse(self, *args, **kwargs):
+        response = super().getresponse(*args, **kwargs)
+        # When the node last answered this host, and the idle timeout it
+        # announced then ("Keep-Alive: timeout=N"), if it keeps the
+        # connection
+        announced = None
+        if 'close' not in (response.headers.get('Connection') or '').lower():
+            for part in (response.headers.get('Keep-Alive') or '').split(','):
+                name, _, value = part.strip().partition('=')
+                if name.strip().lower() == 'timeout' and value.strip().isdigit():
+                    announced = int(value)
+        with _connects_lock:
+            _replies[(self.socketpath, self.host)] = (time.monotonic(), announced)
+        return response
+
+# How many sockets were opened to (socket path, host), and its last reply:
+# (when, announced idle timeout or None)
+_connects = {}
+_replies = {}
+_connects_lock = threading.Lock()
 
 class _LocalConnectionPool(urllib3.HTTPConnectionPool):
     ConnectionCls = _LocalConnection
@@ -393,6 +422,40 @@ class PrivateKey:
         algorithm = _VERIFIERS[self.private.curve.name][1]
         return bytes([0x30, len(algorithm) + 3 + len(point)]) + algorithm + bytes([0x03, len(point) + 1, 0x00]) + point
 
+# Requests that were sent again because the node closed an idle kept-alive
+# connection as they were sent (API.request, API._idle_close): one entry
+# each, in order. A harness prints the count with its result; more than
+# KEEPALIVE_RETRY_LIMIT in one process are not retried and fail as they
+# would have without the rule (the node's idle close is meant to lose the
+# race rarely: many retries are a fault to look at, not to hide).
+keepalive_retries = []
+KEEPALIVE_RETRY_LIMIT = 3
+# How much earlier than the announced timeout a close is still the idle
+# close: the node's timer starts when it has written its reply, the
+# client's when it has read it, and the announced time is in whole seconds.
+KEEPALIVE_MARGIN = 0.5
+# How much later than the announced timeout a request can still meet the
+# idle close: how late a loaded node looks at its timers.
+KEEPALIVE_LATE = 2.0
+_keepalive_lock = threading.Lock()
+
+def _count_keepalive_retry(method, host, path, idle):
+    '''Records a retry and says so; False if the process has had its share.'''
+    with _keepalive_lock:
+        allowed = len(keepalive_retries) < KEEPALIVE_RETRY_LIMIT
+        if allowed:
+            keepalive_retries.append({'method': method, 'host': host, 'path': path,
+                                      'idle': round(idle[0], 3), 'timeout': idle[1]})
+        count = len(keepalive_retries)
+    what = '%s %s%s: the node closed the connection without a reply, %.3f s after its last reply on it (Keep-Alive: timeout=%d)' % (
+        method, host, path.split('?')[0], idle[0], idle[1])
+    if allowed:
+        print('keep-alive retry %d (at most %d): %s; sent again on a new connection' % (count, KEEPALIVE_RETRY_LIMIT, what),
+              file=sys.stderr, flush=True)
+    else:
+        print('keep-alive retry refused, %d already: %s' % (count, what), file=sys.stderr, flush=True)
+    return allowed
+
 class API:
     '''Provides an interface to the HTTP API of a psinode server based on requests'''
     def __init__(self, url, session=None):
@@ -414,8 +477,78 @@ class API:
             host = url.host
         return urllib3.util.Url(url.scheme, url.auth, host, url.port, path).url
     def request(self, method, path, service=None, timeout=10, **kw):
-        '''Makes an HTTP request and returns a Response. Other named parameters are passed through to requests.request.'''
-        return self.session.request(method, self._make_url(path, service), timeout=timeout, **kw)
+        '''Makes an HTTP request and returns a Response. Other named parameters are passed through to requests.request.
+
+        A request is sent a second time, once, in one case only: the node
+        closed a kept-alive connection at its idle timeout while the
+        request was on its way (see _idle_close). Every such retry is
+        printed and counted in keepalive_retries, and after
+        KEEPALIVE_RETRY_LIMIT of them in a process there are no more.
+        '''
+        url = self._make_url(path, service)
+        if self.session is requests:
+            return self.session.request(method, url, timeout=timeout, **kw)
+        # How many sockets have been opened to each host so far: a request
+        # that fails on a socket opened for it is not retried.
+        socketpath = getattr(self.session.get_adapter(url), 'socketpath', None)
+        with _connects_lock:
+            opened = dict(_connects)
+        started = time.monotonic()
+        try:
+            reply = self.session.request(method, url, timeout=timeout, **kw)
+        except requests.exceptions.ConnectionError as e:
+            failed = e.request.url if getattr(e, 'request', None) is not None else url
+            host = urllib3.util.parse_url(failed).host
+            idle = self._idle_close(e, (socketpath, host), opened, started)
+            if idle is None or not _count_keepalive_retry(method, host, path, idle):
+                raise
+            reply = self.session.request(method, url, timeout=timeout, **kw)
+        return reply
+    def _idle_close(self, error, key, opened, started):
+        '''Whether a failed request is the keep-alive race, and nothing
+        else: (seconds idle, announced timeout), or None.
+
+        The race: a node closes a connection that has had no request for
+        its idle timeout (http-timeout; announced in every reply as
+        "Keep-Alive: timeout=N"). A client that sends its next request at
+        that moment sees an open connection, sends, and reads end of
+        stream. The node did not execute the request: it closes an idle
+        connection without reading it (C++ start_socket_timer; Rust
+        psinode-http server.rs, where a request that is already there when
+        the timer is looked at is served instead), so sending it again is
+        safe for a POST too. (A pushed transaction is the same bytes again:
+        the chain refuses a duplicate.)
+
+        All of this must hold, so that no other dropped connection is
+        taken for it:
+        - nothing of a reply was received: the error is end of stream
+          where the status line should be, or a broken pipe while sending;
+        - the request went out on a connection that had been used before:
+          no socket was opened to that host of that node while it was
+          tried (by this or any other thread);
+        - the last reply from that host of that node (to any connection
+          of this process: _LocalConnection) announced an idle timeout, and the
+          request was sent when that time had just passed: no earlier than
+          KEEPALIVE_MARGIN before it and no later than KEEPALIVE_LATE
+          after it. A connection that is closed earlier than the node
+          said it would be is a fault, and is not retried; one that is
+          found closed later was closed long ago, and the request went out
+          on a new socket.
+        '''
+        cause = error.args[0] if error.args else None
+        if not (isinstance(cause, urllib3.exceptions.ProtocolError) and len(cause.args) > 1
+                and isinstance(cause.args[1], (http.client.RemoteDisconnected, BrokenPipeError))):
+            return None
+        with _connects_lock:
+            if key[0] is None or key not in opened or _connects.get(key) != opened[key]:
+                return None
+            last, announced = _replies.get(key, (None, None))
+        if last is None or announced is None:
+            return None
+        idle = started - last
+        if not (announced - KEEPALIVE_MARGIN <= idle <= announced + KEEPALIVE_LATE):
+            return None
+        return (idle, announced)
     def head(self, path, service=None, **kw):
         '''HTTP HEAD request'''
         return self.request('HEAD', path, service, **kw)
