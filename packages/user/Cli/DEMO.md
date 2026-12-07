@@ -4,7 +4,100 @@
 in a real one: the same landing screen, the same navigation, the same app
 screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
 
-RESULTS-PLACEHOLDER
+## Try it
+
+- Address: **https://cli.CHAINHOST:8771/** (the chain is running; see "The node" below).
+- Nobody signed in: you see the network's landing screen as clpsi shows it.
+  Press **Enter** on "Sign in" (or `s`). The browser's own sign-in page
+  opens: choose "New here?" → the development sign-in → a name → your
+  passkey. You come back to the terminal as that account. If this browser is
+  already signed in to the network, the terminal enters as that account by
+  itself.
+- A new account has 100 PSI waiting. In the wallet (press `1`, or click
+  its card): type `:accepttoken psi` Enter, then `2` (Waiting) and `a`
+  (accept). Then `1` for the balances.
+- A transfer: `:send prod 1.25 psi hello` Enter. The line at the foot says
+  "Sent 1.2500 PSI to @prod: applied in block N".
+- **F1** (or Ctrl-G, or a click on `clpsi` in the bar): home; again: back to
+  the app you came from. **Esc**: back one level; at an app's top, home.
+- Resources (`4`): your fuel, what the network charges now for network, CPU
+  and storage, your last charges. `t` Enter saves the refill setting.
+- Profile (`2`): `e`, type a name, Enter.
+- Files (`7`): `u` → the terminal asks, in its orange, "ipfs asks for files
+  of yours" → Enter → your browser's file chooser (or drop a file onto the
+  terminal while the question is open) → Enter uploads. `x` then `u`
+  unpins. `d` keeps a file: the browser saves it as a download.
+- The pointer works: cards, tabs, rows, and the bar's `clpsi` and account.
+- `https://cli.CHAINHOST:8771/?open=tokens` starts in an app.
+
+## What was verified, and by what
+
+| What | By |
+|---|---|
+| The landing screen signed out; sign-in from the terminal with a passkey; the wallet from its card; PSI's terms accepted and the welcome claimed; `:send prod 1.25 psi …` applied in a block; F1 and Esc; Resources with prices and the transfer's charge, its setting saved; Profile's name saved; Files: question, chooser, upload, list, unpin; an app with no view said to have none; the tile on `www`; another app's origin refused | `ui/e2e/terminal.mjs`, Chromium with a virtual passkey, against the running chain on the Rust node: STEPS steps pass |
+| The page in a real browser without a chain: drawing (WebGL), keys, pointer, resize, and the user's files (question, chooser inside the key press, read by number, refusal of a number nobody was given, a kept file saved) | `ui/e2e/page.mjs`: 5 steps pass |
+| The view file the web terminal ran is the file of the app's package on its site (SHA-256), for tokens, vserver, profiles, ipfs | `ui/e2e/terminal.mjs` (the hash the page computed of the bytes it started) |
+| The same five view files run in `clpsi`, from the sites of the same chain | `live/both-hosts.sh`: tokens, vserver, profiles, ipfs, www each "ok", with the same SHA-256 (tokens `59aabaa9728838e0…` in both) |
+| The shell: routing, refusals in the broker's words, F1/Esc, hit regions, the bar, the file question | `host/` `cargo test`: 16 (and clpsi's own 4 screen tests, run inside this crate) |
+| The page's pieces: keys and pointer, loader of modules (and its refusals), files, the supervisor link (other origin and other window refused), and the landing page's REAL view under the shell | `ui/` `yarn vitest run`: 22 |
+| The allowance: only `cli` may name a view; the check for it; what the terminal page is given and nobody else; the user's files (invented handle, another app's handle, a chooser only for the app's own view) | `Supervisor/ui/src/host/shell.test.ts`: 23 |
+
+## What matches clpsi, and what does not yet
+
+Matches: the frame (title bar, status bar, the reserved orange), the
+landing page and its cards, opening by number, Enter or click, F1/Ctrl-G,
+Esc and Esc-twice, hit regions and mouse messages, notices of apps in the
+background on the bar, `● live #block`, every app's own screen and keys.
+
+Does not, yet:
+
+- **What needs the user's confirmation is declined.** A transaction that
+  crosses apps (Resources' "f Fill it now" is the wallet's transfer in the
+  resource app's transaction; a symbol bought from the wallet) is asked
+  about in clpsi; the browser's host cannot ask yet (for any page), so the
+  view shows its "not approved" sentence though nobody was asked. The
+  automatic refill of fuel is not affected.
+- **No sign-in screen of clpsi's, no `u` (next account of the vault).**
+  Signing in, out and switching are the browser's rounds. `s`/`o` on the
+  landing page lead to them.
+- **Signed out, the landing page says "connecting to the network…"** and
+  lists no apps: the supervisor's host follows nothing for a visitor who
+  has no session, and other apps' files are given to someone signed in.
+- **One app asking another for the user's data** is not brought to the
+  front (as on every page: the request waits in the asked app).
+- **`clpsi <app> <command>`** (an app's `cmd_` methods) has no place here:
+  clpsi's landing page has no prompt; they are commands of the shell.
+- **`term.file(path)` is still in the view interface** (the wallet's icon
+  form, the contacts' import). In the page no path is read: the same
+  request brings up the terminal's question and the browser's chooser.
+  Moving those two forms to the plugin's `pick_files` and dropping
+  `term.file` changes the wallet plugin's form (its field "File" is a
+  path, and the page's tests are held to the same cases); not done here.
+- A stream (`next`) from a plugin to a view and `held` are not carried by
+  the supervisor's frame to any page; no view here uses them.
+- Not tried: real Safari, a phone, Firefox.
+
+Found on the way, not fixed: on the Rust node a `clpsi` that starts within
+about ten seconds of another sign-in of the same key has its own check of
+the key refused and says "<account>'s key was replaced: sign in again"
+(`live/both-hosts.sh` keeps its starts apart and says so).
+
+## Shipped size of the page
+
+| File | Bytes | gzip -9 |
+|---|---|---|
+| `index.html` | 563 | 331 |
+| `assets/index-*.js` (the page and xterm.js with its WebGL renderer) | JSBYTES | JSGZ |
+| `assets/style-*.css` | 4,378 | 1,772 |
+| `cli-host.wasm` (the shell) | WASMBYTES | WASMGZ |
+| **all** | **ALLBYTES** | **ALLGZ** |
+
+Each app's `/cli.view.wasm` is its own app's file and is fetched when the
+app is first opened (the wallet's: 832,386 bytes; the others 280 to 410 KB).
+
+## The node
+
+NODE-PLACEHOLDER
 
 ## What it is made of
 
