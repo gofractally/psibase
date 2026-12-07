@@ -102,6 +102,11 @@ impl Api for HostAuth {
         query_tokens_table(&user).delete(&app);
     }
 
+    fn clear_cookie(app: String) {
+        check_caller(&["host"], "clear-cookie@host:auth/api");
+        remove_auth_cookie(&app);
+    }
+
     fn get_active_query_token(app: String, user: String) -> Option<String> {
         check_caller(
             &["host", "supervisor"],

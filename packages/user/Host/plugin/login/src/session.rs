@@ -28,9 +28,12 @@ pub(crate) fn login(user: &str, app: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Clears the current user and the session cookie for `app`. The cached
+/// token and the connection stay, so a later direct login resumes without
+/// a prompt until the token expires.
 pub(crate) fn logout(app: &str) {
-    if let Some(user) = HostAccounts::get_current_user(app) {
-        HostAuth::clear_session(&user, app);
+    if HostAccounts::get_current_user(app).is_some() {
+        HostAuth::clear_cookie(app);
         HostAccounts::clear_current_user(app);
     }
 }

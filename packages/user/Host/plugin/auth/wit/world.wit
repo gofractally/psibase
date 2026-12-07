@@ -9,6 +9,10 @@ interface api {
     /// Host-only.
     clear-session: func(user: string, app: string);
 
+    /// Remove `__Host-SESSION` for `app`. The cached query token stays.
+    /// Host-only.
+    clear-cookie: func(app: string);
+
     /// Privileged callers can get the query token to make calls on the user's behalf.
     /// `none` (evicting the entry) when missing or expired.
     /// Host + supervisor.

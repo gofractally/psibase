@@ -12,7 +12,10 @@ interface api {
     /// case the user must log in again through the login prompt.
     login: func(user: string) -> result<_, error>;
 
-    /// Logs out the currently logged-in user.
+    /// Ends the browser session for the logged-in user: clears that user and
+    /// removes the session cookie. The cached query token and the connection
+    /// stay, so a later direct login resumes without a prompt until the token
+    /// expires.
     logout: func() -> result<_, error>;
 
     /// Disconnects a previously connected account from the active app
@@ -52,7 +55,9 @@ interface admin {
     /// Host-only; the caller is responsible for any connection policy.
     login-to-app: func(user: string, app: string) -> result<_, error>;
 
-    /// Logs out the user logged into the specified app
+    /// Ends the browser session for `app`: clears the current user and removes
+    /// the session cookie. The cached query token and the connection stay, so
+    /// a later direct login resumes without a prompt until the token expires.
     logout: func(app: string);
 
     /// Connects the account to the specified app
