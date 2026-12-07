@@ -39,6 +39,8 @@ import { Broker, type HostCall, type Outcome } from "./broker";
 import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
 import { readVerifiers } from "./verifiers";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
+import { FLOOR_STATED_MS } from "./floor-record";
+import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
 import type { VouchStore } from "./vouches";
 import type { SubscribedStore } from "./subscribed";
@@ -96,8 +98,11 @@ export type RequestWaiting = {
 /** One page (or anything that stands for one) of `app`. */
 export type Channel = { app: string; send(payload: Payload): void };
 
-/** An answer's bytes with the block the node says they are as of (`block` 0: it did not say; `id` "" where only the number is known). */
-export type Stamped = { body: Uint8Array; block: number; id?: string };
+/**
+ * An answer's bytes with the block the node says they are as of (`block` 0: it did not say; `id` "" where only the number is known).
+ * `waited`: the node parked the request for this many milliseconds before it answered (`Psibase-Waited`); absent: it did not.
+ */
+export type Stamped = { body: Uint8Array; block: number; id?: string; waited?: number };
 /**
  * What became of a transaction that was applied: its id (the key store does
  * not say it: "") and the block it is IN, which is the node's own word
@@ -114,7 +119,11 @@ export type Submitted = {
      */
     floor?: number;
 };
-/** How often an answer of too early a block is asked for again, and how long apart: about 10 s in all (clpsi's `ASK_AGAIN`). Then it is given as it is. */
+/**
+ * How often the node's HEAD is asked for before a transaction is sent, while it is below the block of the
+ * session's last one, and how long apart: about 10 s in all (`reachedFloor`). A READ is not held so: what
+ * an answer below the floor is, and how often it is asked for again, is floor.ts.
+ */
 export const ASK_AGAIN = { times: 34, ms: 300 };
 
 export type TxAction = { service: string; method: string; /** packed arguments */ data: Uint8Array };
@@ -156,19 +165,26 @@ export type HostDeps = {
     broker(): Promise<WebAssembly.Module>;
     /** The app's `/client-plugin.wasm`; nothing if it has none. */
     loadPlugin(app: string): Promise<WebAssembly.Module | Response | undefined>;
-    /** POSTs `body` to the app's query endpoint as the user: the answer's bytes. Rejects with a failure's text. */
-    query(app: string, contentType: string, body: Uint8Array): Promise<Uint8Array>;
+    /**
+     * POSTs `body` to the app's query endpoint as the user: the answer's bytes. Rejects with a failure's text.
+     * `atLeast` (here and below): the block the answer should be of or later, sent as `Psibase-At-Least-Block`
+     * (floor.ts); 0 or absent: nothing is asked for. A request to wait, never a condition.
+     */
+    query(app: string, contentType: string, body: Uint8Array, atLeast?: number): Promise<Uint8Array>;
     /**
      * The same as the user, with the block the node says the answer is as
      * of (`Psibase-Block`, `Psibase-Block-Id`): what a plugin's `read` and
      * `read_at` are answered from. A refusal of the sign-in is told as for
      * `query`.
      */
-    read(app: string, contentType: string, body: Uint8Array): Promise<Stamped>;
+    read(app: string, contentType: string, body: Uint8Array, atLeast?: number): Promise<Stamped>;
     /** The host's OWN question, stamped the same way; a refusal of it does not put the user's sign-in in doubt. */
-    stamped(app: string, contentType: string, body: Uint8Array): Promise<Stamped>;
-    /** The block the node's head is at now: the stamp of the cheapest answer there is. 0: it could not be learned. */
-    headStamp(): Promise<number>;
+    stamped(app: string, contentType: string, body: Uint8Array, atLeast?: number): Promise<Stamped>;
+    /**
+     * The block the node's head is at now: the stamp of the cheapest answer there is. 0: it could not be learned.
+     * `chain` is told the chain's id as that answer says it, where it says one.
+     */
+    headStamp(chain?: (id: string) => void): Promise<number>;
     /** Signs and pushes; resolves when APPLIED, with the block it was applied in where the node said. Rejects with a failure's text. */
     submit(request: SubmitRequest): Promise<Submitted>;
     socket: Omit<EventSocketDeps, "token" | "setTimeout">;
@@ -261,6 +277,8 @@ export class ClientHost {
     private socket: EventSocket | undefined;
     private socketState: SocketState | undefined;
     private head = 0;
+    /** The event socket's connection was lost since it last spoke (see `events`, the state handler). */
+    private wasLost = false;
     private timer: unknown;
     private timerAt = 0;
     private ended = false;
@@ -283,6 +301,8 @@ export class ClientHost {
     /** A page of `channel.app` is there: its plugin is started if it is not. */
     attach(channel: Channel) {
         this.channels.add(channel);
+        // A new page view has no floor: it takes the node's head from its first answer (floor.ts).
+        if (!this.floors.has(channel)) this.floors.set(channel, 0);
         this.serve(channel);
     }
 
@@ -327,6 +347,7 @@ export class ClientHost {
     detach(channel: Channel) {
         this.channels.delete(channel);
         this.served.delete(channel);
+        this.floors.delete(channel);
         for (const [request, open] of this.open) if (open.channel === channel) this.open.delete(request);
     }
 
@@ -359,8 +380,9 @@ export class ClientHost {
      */
     networkName(channel: Channel, id: number) {
         const asked = (this.network ??= this.deps
-            .stamped(BRANDING, GRAPHQL, new TextEncoder().encode(NETWORK_NAME_QUERY))
+            .stamped(BRANDING, GRAPHQL, new TextEncoder().encode(NETWORK_NAME_QUERY), this.floorOf([channel]))
             .then(({ body, block }) => {
+                this.raise([channel], block);
                 const name = JSON.parse(new TextDecoder().decode(body))?.data?.networkName;
                 if (typeof name !== "string") throw new Error("the branding service did not answer a name");
                 return { name, block };
@@ -398,6 +420,7 @@ export class ClientHost {
         this.open.clear();
         this.channels.clear();
         this.served.clear();
+        this.floors.clear();
     }
 
     // --------------------------------------------------------- plugins
@@ -564,13 +587,14 @@ export class ClientHost {
             // A plugin's reads of its own service. EVERY ONE is of the block of
             // this session's own last applied transaction or later (the
             // floor: a client reads its own writes), and says its block.
+            // (the floor of the page views it is for: `readFor`, floor.ts.)
             case "query":
-                return void settle(this.readAtLeast(call.app, args.request, this.floor).then((answer) => toHex(answer.body)));
+                return void settle(this.readFor(call, args.request, 0).then((answer) => toHex(answer.body)));
             case "read":
-                return void settle(this.readAtLeast(call.app, args.request, this.floor).then(stampedJson));
+                return void settle(this.readFor(call, args.request, 0).then(stampedJson));
             case "read_at":
                 // Of block `at_least` or later: an event of that block, or the plugin's own write in it.
-                return void settle(this.readAtLeast(call.app, args.request, Math.max(Number(args.at_least) || 0, this.floor)).then(stampedJson));
+                return void settle(this.readFor(call, args.request, blockNumber(Number(args.at_least))).then(stampedJson));
             case "subscribe":
                 return this.subscribe(call, args.request);
             case "cancelled": {
@@ -641,6 +665,8 @@ export class ClientHost {
                             const number = whole(block);
                             const from = number || whole(floor);
                             if (from > this.floor) this.floor = from;
+                            // The floor of every page view open now, and of one opened in the next moments (`pushed`).
+                            this.pushedIn(from);
                             // (A reply that names no block gave its own stamp: the node's head was there.)
                             if (!number) this.saw(from);
                             // `Applied { id, block }`: the block has no id yet (it is not finished when the node answers).
@@ -812,15 +838,153 @@ export class ClientHost {
      * floor only rises; anything but a block number is ignored.
      */
     notBelow(block: number) {
-        if (Number.isSafeInteger(block) && block > this.floor && block <= 0xffff_ffff) this.floor = block;
+        if (!Number.isSafeInteger(block) || block <= 0 || block > 0xffff_ffff) return;
+        if (block > this.floor) this.floor = block;
+        this.pushedIn(block);
+    }
+
+    // ------------------------------------------- the floor of a page view
+    //
+    // floor.ts says what the floor is and what an answer below it is. Here:
+    // who holds it, what raises it and which requests carry it.
+    //
+    //   - ONE PER PAGE VIEW (`floors`, by the page's channel): made at
+    //     `attach` with no block, gone at `detach`. Nothing of it is the
+    //     host's own, which may outlive the page (a shared worker).
+    //   - IT RISES with (1) the block of every event the host delivers to a
+    //     plugin, for every page open then; (2) the block of the user's own
+    //     transaction, for every page open then and, for `FLOOR_STATED_MS`,
+    //     for a page opened right after and for a plugin's read that is for
+    //     no page (`pushed`); (3) the stamp of every answer used for a page.
+    //   - A READ IS FOR the pages of the app whose plugin reads and for the
+    //     page whose call is at the root of what the plugin is serving
+    //     (`pagesFor`); its floor is the highest of theirs (`floorOf`).
+    //   - IT IS SENT with every query the host makes: a plugin's `query`,
+    //     `read`, `read_at` (`readFor`), and the host's own (the network's
+    //     name, the lists the check reads).
+    //   - IT IS DROPPED (`dropFloors`) by an answer far below it, by the
+    //     event socket's reset notice and by another chain id.
+
+    /** Each attached page view's floor (0: none yet). */
+    private floors = new Map<Channel, number>();
+    /** The block of the user's own last transaction as READS take it, and when it was learned; lowered and dropped as a page's floor is. */
+    private pushed = { block: 0, at: 0 };
+    /** Counts the times every floor was dropped: a read that was asking again for the floor of before stops. */
+    private epoch = 0;
+    /** When the plugins were last told to read again (`REREAD_EVERY_MS`). */
+    private rereadAt = -Infinity;
+
+    private pushedIn(block: number) {
+        if (block > this.pushed.block) this.pushed = { block, at: this.deps.now() };
+        this.raise(this.channels, block);
+    }
+
+    /** The page views a read by `app`'s plugin is for: the app's own pages, and the page whose call is at the root of what it serves. */
+    private pagesFor(app: string, root: number): Channel[] {
+        const pages = [...this.channels].filter((channel) => channel.app === app);
+        const asked = root ? this.open.get(root)?.channel : undefined;
+        if (asked && !pages.includes(asked)) pages.push(asked);
+        return pages;
+    }
+
+    /** The floor a request for `pages` carries: the highest of theirs, and the user's own transaction of a moment ago. */
+    private floorOf(pages: Iterable<Channel>): number {
+        const { block, at } = this.pushed;
+        let floor = block && this.deps.now() - at < FLOOR_STATED_MS ? block : 0;
+        for (const page of pages) floor = Math.max(floor, this.floors.get(page) ?? 0);
+        return floor;
+    }
+
+    /** The highest floor of any page view open now: what the host's own questions carry when they are for no one page. */
+    private anyFloor(): number {
+        return this.floorOf(this.channels);
+    }
+
+    /** Something of `block` was shown to `pages` (an event, an answer): their floors rise to it. */
+    private raise(pages: Iterable<Channel>, block: number) {
+        if (!blockNumber(block)) return;
+        for (const page of pages) if (this.floors.has(page) && block > this.floors.get(page)!) this.floors.set(page, block);
+    }
+
+    /** The node did not get to the floor in the time it was given: the floors of `pages` come down to what it answered, so that the next read does not wait again. */
+    private lower(pages: Iterable<Channel>, block: number) {
+        for (const page of pages) if ((this.floors.get(page) ?? 0) > block) this.floors.set(page, block);
+        if (this.pushed.block > block) this.pushed = { block: 0, at: 0 };
     }
 
     /**
-     * A query's answer of block `atLeast` or later: an answer the node stamps
-     * with an earlier block is asked for again, a bounded number of times
-     * (`ASK_AGAIN`); then it is given as it is, and its stamp says so. An
-     * answer with no stamp is taken as it is. (clpsi's `read_at_least`.)
+     * The chain the pages knew is gone (an answer far below the floor, the
+     * socket's reset notice, another chain id): NO floor is held any more,
+     * the next answer is taken whatever its block, and (`tell`) the plugins
+     * are told that what they hold is to be read again, in the one way a
+     * plugin already knows: its subscription ends with the kind `reset`,
+     * its state says stale, it subscribes again and the new answer replaces
+     * what it held whatever its block. At most once in `REREAD_EVERY_MS`.
      */
+    private dropFloors(why: string, tell: boolean) {
+        this.deps.log(`the floor is dropped: ${why}`);
+        this.epoch += 1;
+        for (const page of this.floors.keys()) this.floors.set(page, 0);
+        this.pushed = { block: 0, at: 0 };
+        this.floor = 0;
+        this.seen = 0;
+        if (!tell || this.ended || this.deps.now() - this.rereadAt < REREAD_EVERY_MS) return;
+        this.rereadAt = this.deps.now();
+        for (const [number, sub] of [...this.subs]) {
+            this.subs.delete(number);
+            if (!sub.head) this.socket?.unsubscribe(number);
+            this.fail(sub.call, failure("reset", why));
+        }
+    }
+
+    /** The chain's id as the node says it now: another than this host's is another chain, and nothing held of this one is a floor for it. */
+    chainIs(id: string) {
+        const says = id.trim().replace(/^"|"$/g, "").toLowerCase();
+        if (says && /^[0-9a-f]+$/.test(says) && says !== this.deps.chain.toLowerCase())
+            this.dropFloors(`the node's chain is ${says.slice(0, 16)}, not the one this page was following`, true);
+    }
+
+    /**
+     * A plugin's read of its service, for the page views it is for
+     * (`pagesFor`), carrying their floor (and the plugin's own `explicit`
+     * block, for `read_at`) as `Psibase-At-Least-Block`. The answer is
+     * judged by floor.ts: at the floor or above (or with no stamp) it is
+     * given; a little below, the plugin's call stays open (what it shows is
+     * kept) while the node is asked again, a bounded number of times, and
+     * then the answer is given as it is, its stamp says so, and the floors
+     * come down to it; far below, every floor is dropped and it is given.
+     * Whatever is given raises those pages' floors to its stamp.
+     */
+    private async readFor(call: { app: string; root: number }, request: { content_type: string; body: string }, explicit: number): Promise<Stamped> {
+        const body = fromHex(request.body);
+        const epoch = this.epoch;
+        const pages = this.pagesFor(call.app, call.root);
+        const held = this.floorOf(pages);
+        let answer = await this.deps.read(call.app, request.content_type, body, Math.max(held, explicit));
+        for (let asked = 0; !this.ended && this.epoch === epoch; ++asked) {
+            const floor = wanted(held, explicit, answer.block);
+            const verdict = judge(floor, answer.block);
+            if (verdict === "use") break;
+            if (verdict === "far") {
+                this.dropFloors(`${call.app}: a read for block ${floor} was answered as of block ${answer.block}`, true);
+                break;
+            }
+            const pause = askAgain(asked, answer.waited !== undefined);
+            if (pause === undefined) {
+                this.deps.log(`${call.app}: the node did not reach block ${floor} (it answers as of block ${answer.block}): taken as it is`);
+                this.lower(pages, answer.block);
+                break;
+            }
+            this.deps.log(`${call.app}: a read for block ${floor} was answered as of block ${answer.block}: asked again`);
+            if (pause > 0) await new Promise<void>((resolve) => this.deps.setTimeout(resolve, pause));
+            if (this.ended || this.epoch !== epoch) break;
+            answer = await this.deps.read(call.app, request.content_type, body, floor);
+        }
+        this.raise(pages, answer.block);
+        this.saw(answer.block);
+        return answer;
+    }
+
     /** The highest block the node has been SEEN at: a read's stamp, a subscription's answer, the head on the event socket. */
     private seen = 0;
     private saw(block: number) {
@@ -858,22 +1022,12 @@ export class ClientHost {
         }
     }
 
-    private async readAtLeast(app: string, request: { content_type: string; body: string }, atLeast: number): Promise<Stamped> {
-        const body = fromHex(request.body);
-        let answer = await this.deps.read(app, request.content_type, body);
-        for (let asked = 0; asked < ASK_AGAIN.times && !this.ended && answer.block > 0 && answer.block < atLeast; ++asked) {
-            this.deps.log(`${app}: a read for block ${atLeast} was answered as of block ${answer.block}: asked again`);
-            await new Promise<void>((resolve) => this.deps.setTimeout(resolve, ASK_AGAIN.ms));
-            answer = await this.deps.read(app, request.content_type, body);
-        }
-        this.saw(answer.block);
-        return answer;
-    }
-
     /** The verify services `app`'s plugin may name in evidence, as the chain says now; undefined: it could not be read. */
     private verifiers(app: string): Promise<string[] | undefined> {
         if (!validApp(app)) return Promise.resolve(undefined);
-        return readVerifiers(app, async (service, query) => new TextDecoder().decode(await this.deps.query(service, GRAPHQL, new TextEncoder().encode(query))));
+        return readVerifiers(app, async (service, query) =>
+            new TextDecoder().decode(await this.deps.query(service, GRAPHQL, new TextEncoder().encode(query), this.anyFloor())),
+        );
     }
 
     /** The check's stores as this host has them. */
@@ -886,7 +1040,9 @@ export class ClientHost {
             enteredAs: (app) => (deps.enteredAs ? deps.enteredAs(app) : Promise.resolve(deps.user)),
             vouched: (chain, user, service, app) => deps.vouches.has(chain, user, service, app),
             autoFill: (user) =>
-                readAutoFill(user, async (service, query) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(query)))),
+                readAutoFill(user, async (service, query) =>
+                    new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(query), this.anyFloor())),
+                ),
         };
     }
 
@@ -897,6 +1053,17 @@ export class ClientHost {
                 state: (state) => {
                     // The socket was lost and is being made again: the name is asked again by whoever asks next.
                     if (state.status !== "live" && this.socketState?.status === "live") this.network = undefined;
+                    // The connection was LOST and speaks again: the node behind it may be another, or the
+                    // chain made again. One small request says the chain's id (and the head): another id
+                    // drops every floor (`chainIs`). Not asked on the first connection.
+                    if (state.status === "stale" || state.status === "not live") this.wasLost = true;
+                    else if (state.status === "live" && this.wasLost) {
+                        this.wasLost = false;
+                        void this.deps.headStamp((id) => this.chainIs(id)).then(
+                            (block) => this.saw(block),
+                            () => undefined,
+                        );
+                    }
                     this.socketState = state;
                     if (state.status !== "live") this.head = 0;
                     for (const channel of this.channels)
@@ -923,13 +1090,25 @@ export class ClientHost {
                     }
                     sub.answered = block;
                     this.saw(block);
+                    // An answer used for the app's pages: they do not read below it (floor.ts, 3).
+                    this.raise(this.pagesFor(sub.app, 0), block);
                     this.failedSubs.delete(sub.app);
                     this.reply(sub.call, "next", { block, answer: toHex(body), events: [] });
                 },
                 events: (number, block, bodies) => {
                     const sub = this.subs.get(number);
-                    if (sub?.answered !== undefined) this.reply(sub.call, "next", { block, answer: null, events: bodies.map(toHex) });
+                    if (sub?.answered === undefined) return;
+                    // AN EVENT OF BLOCK `block` IS DELIVERED: the floor of every page view open now rises to
+                    // it BEFORE the plugin hears of it, so that the read the event causes (the plugin's, or a
+                    // view's through it, in the same turn or later) asks for that block. The node sends a
+                    // transaction's events when it is applied, which is before its block is the head a query
+                    // is answered from: asked plainly, that read was of the block before, and nothing asked
+                    // again (floor.ts, 1). A block's notice with no event of this service in it raises nothing.
+                    if (bodies.length > 0) this.raise(this.channels, block);
+                    this.reply(sub.call, "next", { block, answer: null, events: bodies.map(toHex) });
                 },
+                // The chain switched forks: what was held of the other branch is no floor (the socket ends the subscriptions itself).
+                reset: () => this.dropFloors("the chain switched forks", false),
                 ended: (number, reason) => {
                     const sub = this.subs.get(number);
                     if (!sub) return;

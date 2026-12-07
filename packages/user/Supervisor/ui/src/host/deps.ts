@@ -6,6 +6,7 @@
 import { accountNumber } from "../sign-in/account-keys";
 import { socketCodec } from "./codec";
 import { failure } from "./events";
+import { AT_LEAST_BLOCK, WAITED, blockNumber } from "./floor";
 import type { HostDeps, SubmitRequest, Submitted } from "./host";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { idbSubscribed, memorySubscribed } from "./subscribed";
@@ -56,10 +57,15 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         const token = env.token();
         return token ? { Authorization: `Bearer ${token}` } : {};
     };
-    const post = async (app: string, contentType: string, body: Uint8Array, tellRefused: boolean) => {
+    // THE FLOOR (floor.ts): "answer at this block or later if you can". A node that knows the header waits
+    // for the block, for a bounded time; one that does not answers at once, as it always did. No new
+    // preflight comes of it: these requests are preflighted already (their content type, the token), and
+    // the node allows whatever header a preflight asks for.
+    const floor = (atLeast: number | undefined): Record<string, string> => (blockNumber(atLeast) ? { [AT_LEAST_BLOCK]: String(atLeast) } : {});
+    const post = async (app: string, contentType: string, body: Uint8Array, tellRefused: boolean, atLeast?: number) => {
         const res = await fetch(env.sibling(app, "/graphql"), {
             method: "POST",
-            headers: { "Content-Type": contentType, ...authorized() },
+            headers: { "Content-Type": contentType, ...authorized(), ...floor(atLeast) },
             body: body as BodyInit,
         });
         if (res.status === 401 || res.status === 403) {
@@ -72,7 +78,11 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         // (Both are exposed to a page of another origin by the node's Access-Control-Expose-Headers.)
         const block = Number(res.headers.get("Psibase-Block") ?? 0);
         const id = res.headers.get("Psibase-Block-Id") ?? "";
+        // A parked request's answer says for how long (`Psibase-Waited`); where the header cannot be read
+        // (a node that does not expose it) the answer reads as not waited for, which only asks again sooner.
+        const waited = res.headers.get(WAITED);
         return {
+            ...(waited !== null && /^[0-9]{1,9}$/.test(waited.trim()) ? { waited: Number(waited.trim()) } : {}),
             body: new Uint8Array(await res.arrayBuffer()),
             block: Number.isSafeInteger(block) && block > 0 ? block : 0,
             id: /^[0-9a-fA-F]{64}$/.test(id) ? id.toLowerCase() : "",
@@ -102,16 +112,18 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             }
             throw new Error(failure("refused", `the node did not give ${app}'s client plugin (${res.status})`));
         },
-        query: async (app, contentType, body) => (await post(app, contentType, body, true)).body,
-        read: (app, contentType, body) => post(app, contentType, body, true),
+        query: async (app, contentType, body, atLeast) => (await post(app, contentType, body, true, atLeast)).body,
+        read: (app, contentType, body, atLeast) => post(app, contentType, body, true, atLeast),
         // The host's own question (the network's name): a refusal of it fails that question and
         // does not put the user's sign-in in doubt (a guest without a token is refused it).
-        stamped: (app, contentType, body) => post(app, contentType, body, false),
+        stamped: (app, contentType, body, atLeast) => post(app, contentType, body, false, atLeast),
         // The node stamps every answer with its head (`Psibase-Block`): the chain id at the supervisor's
         // own origin is the smallest there is, needs nobody's token and, from here, no preflight.
-        headStamp: async () => {
+        // (It carries no floor: it is asked to learn where the node IS.)
+        headStamp: async (chain) => {
             const res = await fetch(env.sibling("supervisor", "/common/chainid"), { cache: "no-store" });
             const block = Number(res.headers.get("Psibase-Block") ?? 0);
+            if (res.ok && chain) chain(await res.text().catch(() => ""));
             return res.ok && Number.isSafeInteger(block) && block > 0 ? block : 0;
         },
         submit: env.submit,
